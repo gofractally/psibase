@@ -13,6 +13,7 @@ use crate::events::Event;
 use crate::tables::{Closed, ClosedTable, Member, Proposal, ProposalTable, Record, RecordTable};
 use crate::{Wrapper, APPROVE, DEFAULT_LIFETIME, PROPOSE, VIEW};
 use crate::{EXECUTED, EXPIRED, MAX_CLOSED, MAX_OPEN, MIN_LIFETIME, REJECTED, WITHDRAWN};
+use auth_multi_core::ui::{AuthMultiUi, MemberLevel, Method};
 use p256::ecdsa::{signature::hazmat::PrehashSigner, Signature, SigningKey};
 use p256::pkcs8::EncodePublicKey;
 use psibase::services::{accounts, auth_delegate, auth_sig, nft, transact};
@@ -995,10 +996,21 @@ fn reject_withdraw_and_expiry_end_a_proposal_and_say_how(
 
 // ---- members change -------------------------------------------------------------
 
-/// The events of auth-multi since the last call, with their readers.
-pub fn told(chain: &Chain) -> Vec<(Event, Vec<u64>)> {
+/// The events of one family since the last call, each with who it was
+/// sent to (sorted).
+pub type ToldOf<E> = Vec<(E, Vec<u64>)>;
+
+/// EVERY EVENT OF AUTH-MULTI SINCE THE LAST CALL, each with who it was
+/// sent to (sorted), in the order it was emitted within its family. The
+/// service emits two families: the proposals' and the members' steps
+/// (`events::Event`, indices 0 to 6) and what a page holds, whole
+/// (`auth_multi_core::ui::AuthMultiUi`, indices 7 and up). This is the
+/// one place the tests read them: an event of the service that neither
+/// family decodes fails here, and none is left out.
+pub fn told_both(chain: &Chain) -> (ToldOf<Event>, ToldOf<AuthMultiUi>) {
+    use psibase::UiEvents;
     chain.finish_block();
-    let mut list = Vec::new();
+    let (mut steps, mut whole) = (Vec::new(), Vec::new());
     for e in chain.take_events() {
         if e.service != Wrapper::SERVICE {
             continue;
@@ -1010,18 +1022,78 @@ pub fn told(chain: &Chain) -> Vec<(Event, Vec<u64>)> {
             event_wire::Audience::Public => panic!("a public event"),
         };
         readers.sort();
-        list.push((
-            Event::from_data(index, data).expect("one of its events"),
-            readers,
-        ));
+        let ui = 1u64
+            .checked_shl(index.into())
+            .and_then(|bit| AuthMultiUi::decode(bit, data));
+        match (Event::from_data(index, data), ui) {
+            (Some(event), None) => steps.push((event, readers)),
+            (None, Some(event)) => whole.push((event, readers)),
+            (None, None) => panic!(
+                "an event of auth-multi that is of neither of its families: index {index}, sent to {readers:?}"
+            ),
+            (Some(step), Some(ui)) => {
+                panic!("index {index} is read by both families: {step:?} and {ui:?}")
+            }
+        }
     }
-    list
+    (steps, whole)
+}
+
+/// The proposals' and the members' steps since the last call
+/// (`events::Event`), with their readers. What the pages were told whole
+/// in the same steps is read with them (`told_both`) and not returned.
+pub fn told(chain: &Chain) -> ToldOf<Event> {
+    told_both(chain).0
 }
 
 fn sorted(accounts: &[AccountNumber]) -> Vec<u64> {
     let mut list: Vec<u64> = accounts.iter().map(|a| a.value).collect();
     list.sort();
     list
+}
+
+/// A record as the pages are told it whole: its members that are
+/// accounts in the record's order, no keys, not public.
+fn record_changed(
+    account: AccountNumber,
+    members: &[(AccountNumber, u8)],
+    needed: u8,
+    control: u8,
+) -> AuthMultiUi {
+    AuthMultiUi::RecordChanged {
+        account,
+        members: psio::pssz::BoundedList(
+            members
+                .iter()
+                .map(|(account, level)| MemberLevel {
+                    account: *account,
+                    level: *level,
+                })
+                .collect(),
+        ),
+        keys: 0,
+        needed,
+        control,
+        public: false,
+    }
+}
+
+/// Of what the pages were told: the records, and who was told they are
+/// out.
+fn of_the_record(whole: &ToldOf<AuthMultiUi>) -> ToldOf<AuthMultiUi> {
+    whole
+        .iter()
+        .filter(|(event, _)| matches!(event, AuthMultiUi::RecordChanged { .. }))
+        .cloned()
+        .collect()
+}
+
+fn of_the_removed(whole: &ToldOf<AuthMultiUi>) -> ToldOf<AuthMultiUi> {
+    whole
+        .iter()
+        .filter(|(event, _)| matches!(event, AuthMultiUi::Removed { .. }))
+        .cloned()
+        .collect()
 }
 
 // FAULT: the approval of somebody who was removed still counts (now, or
@@ -1044,11 +1116,33 @@ fn a_removed_members_approval_is_dropped_and_the_registry_and_sessions_are_told(
     // The board invites dave (carol proposes, bob approves), who accepts:
     // the record adds nobody who has not.
     invite_by_proposal(&chain, BOARD, CAROL, BOB, vec![member(DAVE, APPROVE)]);
-    assert!(told(&chain).iter().any(|(event, readers)| {
+    let (steps, whole) = told_both(&chain);
+    assert!(steps.iter().any(|(event, readers)| {
         matches!(event, Event::MembersChanged { added, removed, changed, .. }
             if added == &vec![DAVE.value] && removed.is_empty() && changed.is_empty())
             && readers == &sorted(&[ALICE, BOB, CAROL, DAVE, BOARD])
     }));
+    // The pages' family, of the same step: the record with dave in it,
+    // to the four who are in it and the account; nobody is told they are
+    // out.
+    assert_eq!(
+        of_the_record(&whole),
+        vec![(
+            record_changed(
+                BOARD,
+                &[
+                    (ALICE, APPROVE),
+                    (BOB, APPROVE),
+                    (CAROL, APPROVE),
+                    (DAVE, APPROVE)
+                ],
+                2,
+                2
+            ),
+            sorted(&[ALICE, BOB, CAROL, DAVE, BOARD])
+        )]
+    );
+    assert_eq!(of_the_removed(&whole), vec![]);
     // Then (carol proposes, bob approves) it takes alice out and makes
     // carol a viewer.
     let change = propose(
@@ -1084,7 +1178,7 @@ fn a_removed_members_approval_is_dropped_and_the_registry_and_sessions_are_told(
         vec![("board".to_string(), "view".to_string())]
     );
     // The event: to everybody who was or is a member, and the account.
-    let events = told(&chain);
+    let (events, whole) = told_both(&chain);
     let change_event = events
         .iter()
         .find(|(event, _)| matches!(event, Event::MembersChanged { .. }))
@@ -1099,6 +1193,26 @@ fn a_removed_members_approval_is_dropped_and_the_registry_and_sessions_are_told(
         }
     );
     assert_eq!(change_event.1, sorted(&[ALICE, BOB, CAROL, DAVE, BOARD]));
+    // The pages' family, of the same change. Alice, who is out, is told
+    // that, she alone, and is not told the record; the record as it is
+    // now goes to who is in it now and to the account, and to nobody
+    // else.
+    assert_eq!(
+        of_the_removed(&whole),
+        vec![(AuthMultiUi::Removed { account: BOARD }, sorted(&[ALICE]))]
+    );
+    assert_eq!(
+        of_the_record(&whole),
+        vec![(
+            record_changed(
+                BOARD,
+                &[(BOB, APPROVE), (DAVE, APPROVE), (CAROL, VIEW)],
+                2,
+                2
+            ),
+            sorted(&[BOB, CAROL, DAVE, BOARD])
+        )]
+    );
 
     // Alice is back (invited again, and accepts): her old approval does
     // not come back with her.
@@ -1646,15 +1760,44 @@ fn a_proposals_events_go_to_the_members_and_nobody_else(
     board_of_three(&chain);
     told(&chain);
     let id = propose(&chain, ALICE, BOARD, vec![mint(BOARD, 641)]);
+    let expires = stored(&chain, id).unwrap().expires;
     Wrapper::push_from(&chain, BOB).approve(id).get()?;
     ok(send(&chain, BOARD, id));
     let second = propose(&chain, ALICE, BOARD, vec![mint(BOARD, 642)]);
+    let second_expires = stored(&chain, second).unwrap().expires;
     Wrapper::push_from(&chain, ALICE).withdraw(second).get()?;
-    let events = told(&chain);
+    let (events, whole) = told_both(&chain);
     let readers = sorted(&[ALICE, BOB, CAROL, BOARD]);
     for (_, to) in &events {
         assert_eq!(to, &readers);
     }
+    // The pages' family, of the same steps: each proposal whole as it
+    // was made (alice may approve: it carries her approval), to the
+    // members and the account and nobody else; and nothing more, since
+    // no record changed.
+    let made = |id: u64, expires: u32| {
+        let what = mint(BOARD, 0);
+        AuthMultiUi::ProposalMade {
+            id,
+            account: BOARD,
+            proposer: ALICE,
+            reason: psio::pssz::BoundedString("because".to_string()),
+            expires,
+            control: false,
+            approved: true,
+            methods: psio::pssz::BoundedList(vec![Method {
+                service: what.service,
+                method: what.method,
+            }]),
+        }
+    };
+    assert_eq!(
+        whole,
+        vec![
+            (made(id, expires), readers.clone()),
+            (made(second, second_expires), readers.clone()),
+        ]
+    );
     let (account, alice, bob) = (BOARD.value, ALICE.value, BOB.value);
     assert_eq!(
         events.into_iter().map(|(e, _)| e).collect::<Vec<_>>(),

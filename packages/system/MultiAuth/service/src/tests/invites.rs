@@ -6,7 +6,8 @@ use super::*;
 use crate::tables::{Invitation, InviteTable};
 use crate::{Invite, Invited};
 
-const TEAM: AccountNumber = account!("teamone");
+/// (Eight characters: `accounts` makes no shorter name for anybody but itself.)
+const TEAM: AccountNumber = account!("team-one");
 
 fn invite_of(chain: &Chain, account: AccountNumber, person: AccountNumber) -> Option<Invitation> {
     chain
@@ -91,15 +92,15 @@ fn a_new_account_has_its_maker_alone_until_the_others_accept(
     refused(
         push(
             &chain,
-            vec![Wrapper::pack_from(BOB).propose(TEAM, vec![mint(TEAM, 1)], "".into(), None)],
+            vec![Wrapper::pack_from(BOB).propose(TEAM, vec![mint(TEAM, 811)], "".into(), None)],
             &[],
         ),
         "only a member who may propose",
     );
     // The maker, alone, acts for it meanwhile: one approval is all there is.
-    let id = propose(&chain, ALICE, TEAM, vec![mint(TEAM, 1)]);
+    let id = propose(&chain, ALICE, TEAM, vec![mint(TEAM, 811)]);
     ok(send(&chain, TEAM, id));
-    assert_eq!(issuer_of(&chain, 1), Some(TEAM));
+    assert_eq!(issuer_of(&chain, 811), Some(TEAM));
 
     // Bob accepts: a member, told to the registry; two approvers, so 2.
     ok(push(
@@ -112,7 +113,7 @@ fn a_new_account_has_its_maker_alone_until_the_others_accept(
     assert!(in_roles(&chain, BOB, TEAM));
     assert!(invite_of(&chain, TEAM, BOB).is_none());
     // Now the maker alone is not enough.
-    let id = propose(&chain, ALICE, TEAM, vec![mint(TEAM, 2)]);
+    let id = propose(&chain, ALICE, TEAM, vec![mint(TEAM, 812)]);
     refused(send(&chain, TEAM, id), &no_authority(TEAM));
     // A viewer accepts: nothing more is needed for it.
     ok(push(
@@ -204,7 +205,7 @@ fn an_invite_is_the_persons_to_accept_or_decline_and_its_makers_to_withdraw(
     refused(
         push(
             &chain,
-            vec![Wrapper::pack_from(ALICE).newAccount(account!("teamtwo"), 4, 4, people())],
+            vec![Wrapper::pack_from(ALICE).newAccount(account!("team-two"), 4, 4, people())],
             &[],
         ),
         "the approvals needed are from 1",
@@ -212,7 +213,7 @@ fn an_invite_is_the_persons_to_accept_or_decline_and_its_makers_to_withdraw(
     refused(
         push(
             &chain,
-            vec![Wrapper::pack_from(BOB).newAccount(account!("teamtwo"), 1, 1, people())],
+            vec![Wrapper::pack_from(BOB).newAccount(account!("team-two"), 1, 1, people())],
             &[],
         ),
         "you are a member already",
@@ -258,30 +259,20 @@ fn an_account_invites_by_its_control_rule(chain: psibase::Chain) -> Result<(), p
 }
 
 /// The UI events of auth-multi since the last call that are of invites:
-/// (the event, who it was sent to, sorted).
-fn invite_events(chain: &Chain) -> Vec<(auth_multi_core::ui::AuthMultiUi, Vec<u64>)> {
-    use auth_multi_core::ui::AuthMultiUi;
-    use psibase::UiEvents;
-    chain.finish_block();
-    let mut list = Vec::new();
-    for e in chain.take_events() {
-        if e.service != Wrapper::SERVICE {
-            continue;
-        }
-        let (audience, body) = event_wire::unpack(&e.event).expect("a packed event");
-        let (_, index, data) = event_wire::unpack_body(body).expect("an event body");
-        let mut readers = match audience {
-            event_wire::Audience::Accounts(readers) => readers,
-            event_wire::Audience::Public => panic!("a public event"),
-        };
-        readers.sort();
-        if let Some(event @ (AuthMultiUi::Invited { .. } | AuthMultiUi::InviteClosed { .. })) =
-            AuthMultiUi::decode(1u64 << index, data)
-        {
-            list.push((event, readers));
-        }
-    }
-    list
+/// (the event, who it was sent to, sorted). Every event of the service
+/// in those steps is read (`told_both`): one that is of neither family
+/// fails there.
+fn invite_events(chain: &Chain) -> ToldOf<AuthMultiUi> {
+    told_both(chain)
+        .1
+        .into_iter()
+        .filter(|(event, _)| {
+            matches!(
+                event,
+                AuthMultiUi::Invited { .. } | AuthMultiUi::InviteClosed { .. }
+            )
+        })
+        .collect()
 }
 
 fn readers(accounts: &[AccountNumber]) -> Vec<u64> {
