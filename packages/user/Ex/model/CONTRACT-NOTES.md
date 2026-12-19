@@ -2371,3 +2371,56 @@ Fault to red:
 | `OldBatchDropped`, `OlderNotCounted` | as before | now checked by the words of the promise each trips: "a new notice drops nothing from the level's count: 6329166 before it, 4900000 after" |
 
 `InterestPastWeakest` is removed.
+
+**What the text did not decide** (the smallest reading is built; each question is at its
+rule in actions-2.md with its shapes):
+
+1. K3: no closed form exists, so the search is the rule (65 trials at most).
+   `cover_step_ppm` is no longer read. Shapes: (a) strike it [built: kept in the row, not
+   read]; (b) keep it as the floor of the search (a step takes at least that part).
+2. K1a, taking out of a margin row and a lend order's withdrawal (`toSpot`,
+   `withdrawMargin`, `cancel` of a lend order): (a) refused `covers come first` with no K1
+   [built]; (b) K1 first, refused if somebody is still outside; (c) K1 first, accepted with
+   nothing moved, as a trade is.
+3. K1a does not place `claim`, `exitPool` and its queue's slice, `giveNotice`, `endNotice`,
+   `setParams`: never stopped [built]. The slice of the exit queue takes reserves and can
+   leave a position short (`lend-earn-pool-short` step 10): a finding at C5, the mend (the
+   slice waits while somebody is outside) offered as text, not built.
+4. K2a: where COVER is open K1a ends what K2a ends (planted off alone it changes nothing).
+   (a) keep both [built]; (b) strike K2a.
+5. `covers_per_action` 0 is valid: then only `cover` covers, and every action that takes
+   ends while somebody is outside. (a) allowed [built]; (b) rule 21 asks at least 1.
+6. Point 3, "the cover step in the same clock step after the interest": (a) the order as it
+   stands, the cover is K1 of the action [built, the default]; (b) K1 follows every clock
+   step, `poke`'s and `payBack`'s too (`s2.clock_covers`, model only, measured in the poke
+   case; it changes section 6's bounds; not run on the streams); (c) an outside position's
+   interest waits (not built).
+7. Point 4, "creation refuses": `createMarket` carries no parameters, the defaults hold;
+   the three refused vectors are `setParams`.
+8. Under the tie K5's cap and K6 are not reached (dust apart), so their accounting vectors
+   are made by hand (`config.byHand`, model only, named in each note). Whether the service
+   needs those paths at all is for points 5 and 6.
+9. The count of vectors that became `bad params`: the decision says 15; 16 were found, and
+   the accepted edges of `params-bad-each` beside them (the table above).
+
+**Checks.** `ex-vec check`: 183 vectors, 0 failed. `ex-vec coverage`: 33 rules and 25
+refusal texts looked for, 0 not covered (`pool is lent out` cannot be reached, as before;
+rule 17 and 2g are not looked for). `ex-vec faults` (194 faults): 181 caught by a vector of their family, 0 still passing, 12 that
+name no family and are held by the crate's tests, 1 waits (`LossFromOwed`, for the rule of
+the loss). The suite through the logger
+("run 5: cover to inside, legs end, the tie"): pass, 123 tests, 1 ignored (the long run),
+209.8 s.
+
+**The long run, for another machine** (about 1.7 s a seed; 6 seeds here gave non-dust
+breaks 0, dust `[171, 249, 11, 148, 0, 7]`), as in "Building" above with the host's target:
+
+    cd packages/user/Ex/model
+    EX_SEEDS=1000 cargo test --offline --locked -p ex-model --target aarch64-apple-darwin \
+      --test fuzz2 the_streams_hold_no_default_long -- --ignored --nocapture
+
+**Not built here** (part two): point 5 (dust), point 6 (covers before the action that
+causes them), and I16 and "K6 books nothing" asserted in every walk and stream by default.
+What stands between the tree and that end is exactly the pinned list above: `noDefaultWaits`
+on `lend-earn-pool-short`, `World::held = false` in the worlds of `adv_weakest` and
+`adv_interest_in_full`, the dust column of `the_streams_hold_no_default`, and the by-hand
+vectors.
