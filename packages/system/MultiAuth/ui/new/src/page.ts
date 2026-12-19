@@ -217,11 +217,11 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
         );
     };
 
-    /** [Review]: the account's own page is asked for. Opened, this page is gone; not opened, the notice says why. */
+    /** [Review]: the proposal's own page is asked for. Opened, this page is gone; not opened, the notice says why. */
     const review = (account: string, id: number) => {
         if (!hooks.review) return;
         if (reviewProblem.delete(id)) drawShared();
-        hooks.review(account).catch((e) => {
+        hooks.review(account, id).catch((e) => {
             reviewProblem.set(id, why(e));
             drawShared();
         });
@@ -431,7 +431,7 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
 
     /**
      * Something that waits in a shared account: A NOTICE. Who proposed it, how many approved, and one control,
-     * [Review], which opens the account's own page: there it is described by its service and approved, here it is not. The
+     * [Review], which opens its own page on the account's page: there it is said in full and approved, here it is not. The
      * proposer's reason is THEIR words: quoted, under their name, and never the notice's own line.
      */
     const waitingRow = (account: string, one: Waiting) =>

@@ -274,6 +274,13 @@ add_test(
     COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p auth-delegate --test logic
 )
 
+# What auth-multi's plugin says an action would do, against the record as it is now (the one decoder the
+# account page draws: packages/system/MultiAuth/plugin/src/logic.rs `describe`), run natively.
+add_test(
+    NAME plugin-auth-multi-tests
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p auth-multi --test logic
+)
+
 # auth-delg's client plugin with a played host (packages/system/AuthDelegate/client-plugin): the one action
 # `new_account` sends and for whom, who may ask for it, and the facts of a name's rule against its check.
 add_test(
@@ -343,7 +350,14 @@ add_test(
     COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/MultiAuth/ui/new
 )
-set_tests_properties(AuthDelegate-ui-tests MultiAuth-new-ui-tests PROPERTIES TIMEOUT 600)
+# The account page of a shared account (packages/system/AuthSig/ui/site/main.js, plain modules with no package
+# of their own): its drawing's unit tests live in MultiAuth/ui/new/account-page and have a config of their own.
+add_test(
+    NAME MultiAuth-account-ui-tests
+    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run --config vitest.account.config.mts
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/MultiAuth/ui/new
+)
+set_tests_properties(AuthDelegate-ui-tests MultiAuth-new-ui-tests MultiAuth-account-ui-tests PROPERTIES TIMEOUT 600)
 
 # The Profile page (packages/user/Profiles/ui): its unit tests, with the project's installed packages (nothing
 # is fetched).

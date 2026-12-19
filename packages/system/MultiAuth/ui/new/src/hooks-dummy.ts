@@ -278,8 +278,8 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
         ...(options.canReview === false
             ? {}
             : {
-                  review: async (account: string) => {
-                      calls.push(`review ${account}`);
+                  review: async (account: string, id: number) => {
+                      calls.push(`review ${account} ${id}`);
                       if (options.reviewFails) throw new Error(options.reviewFails);
                   },
               }),

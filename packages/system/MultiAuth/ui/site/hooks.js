@@ -11,8 +11,8 @@
 //             person's own transactions; send-pre-approved is the account's own UNSIGNED send, charged to the
 //             account, which the host pushes (supervisor:roles/host push-pre-approved).
 //
-// A page never packs bytes: packed arguments travel as the plugin gave them (hex text from the client plugin),
-// and are shown only through `describe`.
+// A page never packs or reads bytes: packed arguments travel as the plugin gave them (hex text from the client
+// plugin), and what they say is the plugin's to work out (`describe`).
 import { clientPlugin, getSupervisor } from "/common/common-lib.js";
 
 /** False: every answer below is read from this network. */
@@ -164,22 +164,27 @@ export const hooks = {
     // The client plugin says `roles_members_changed` {account} for every change of an account's people that this
     // person is sent (the service's event 6). Returns the function that stops it.
     onMembersChanged: (fn) => reads.on("roles_members_changed", (args) => fn(args?.account)),
-    // What an action says is its own service's to tell: the host asks that service's plugin (`render` of the roles
-    // contract) for this service's plugin (`describe`), and answers the plain "service: method" for a service
-    // that has no such word. The page asks no other service's plugin itself.
+    // WHAT ONE ACTION WOULD DO, in full (`Told`): worked out by this service's plugin (`describe`: the one decoder,
+    // packages/system/MultiAuth/plugin/src/logic.rs) from the action's own data and the account's record as it is
+    // now. This file only carries its answer to the page; nothing is decoded here. Of another service's action
+    // the plugin says the service and the method and nothing else, and passes that service's own line of it on as
+    // that service's (the host asks its plugin, `render` of the roles contract). No answer at all is "cannot say".
     describe: async (action) => {
-        // (A method is a number, and its text for a name that does not fit the number is `#` and the digits of a
-        // hash: no name. The plain line then says the service alone; Details says the number.)
-        const plain = { app: action.service, title: String(action.method).startsWith("#") ? action.service : `${action.service}: ${action.method}`, lines: [] };
         try {
             // (The host asks only a plugin that is loaded: it loads nothing in the middle of a call.)
             await getSupervisor().preLoadPlugins([{ service: action.service, plugin: "plugin" }]);
-            const said = await command("api", "describe", [{ sender: action.sender, service: action.service, method: action.method, rawData: action.rawData }]);
-            // (What an approver must be told beyond that line is this service's own word about its own actions.)
-            const cautions = action.service === SERVICE ? await command("api", "cautions", [{ sender: action.sender, service: action.service, method: action.method, rawData: action.rawData }]) : [];
-            return { ...plain, ...(said?.headline ? { title: said.headline } : {}), cautions: [...(cautions ?? [])] };
+            const d = await command("api", "describe", [{ sender: action.sender, service: action.service, method: action.method, rawData: action.rawData }]);
+            return {
+                title: d.title,
+                unknown: !d.known,
+                says: or(d.says),
+                quoted: or(d.quoted),
+                sections: d.sections.map((s) => ({ title: s.title, lines: s.lines.map((l) => ({ name: l.name, value: l.value, now: l.now ?? undefined, change: l.change, label: l.label, labelNow: l.labelNow ?? undefined })) })),
+                cautions: [...d.cautions],
+                compared: d.compared,
+            };
         } catch {
-            return plain;
+            return { title: `${action.service}: ${action.method}`, unknown: true, sections: [], cautions: [], compared: true };
         }
     },
     nameOf: (account) => account,
