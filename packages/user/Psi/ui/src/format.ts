@@ -28,6 +28,25 @@ export const typedAmount = (text: string, places: number): bigint | null => {
     return units > 0n && units <= U64_MAX ? units : null;
 };
 
+/**
+ * A part's share of a whole, to a tenth of a percent, rounded down: `98.5%`.
+ * A part that is something and under a tenth says so; "none" where the whole
+ * is nothing.
+ */
+export const share = (part: bigint, whole: bigint): string => {
+    if (whole <= 0n) return "none";
+    const tenths = (part * 1000n) / whole;
+    return part > 0n && tenths === 0n ? "<0.1%" : `${amount(tenths, 1)}%`;
+};
+
+/** A large amount in a few characters, for a figure read at a glance: `1.00B`, `987.4M`, else the whole part in threes. */
+export const short = (units: bigint, places: number): string => {
+    const whole = units / 10n ** BigInt(places);
+    if (whole >= 1_000_000_000n) return `${amount(whole / 10_000_000n, 2)}B`;
+    if (whole >= 1_000_000n) return `${amount(whole / 100_000n, 1)}M`;
+    return amount(whole, 0);
+};
+
 const two = (n: number) => String(n).padStart(2, "0");
 
 /** A yield in hundredths of a percent, as a percentage: `13.23%`. */

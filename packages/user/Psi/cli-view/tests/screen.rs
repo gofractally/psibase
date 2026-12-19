@@ -1,4 +1,4 @@
-//! The psi view on a terminal, as text. Its two prepared queries are
+//! The psi view on a terminal, as text. Its prepared queries are
 //! opened on THE PLUGIN ITSELF behind the host the plugin's own tests
 //! play (a node the test sets, the wallet's plugin as far as psi asks
 //! it): the bytes the view reads are the bytes the plugin writes, and
@@ -11,7 +11,7 @@ mod common;
 
 use common::*;
 use psi_cli_view::model::{
-    lines, Ask, Asked, Kind, Model, Refusal, Target, APPROVE_FIRST, DUE_EVERY, NOT_FOLLOWED,
+    lines, share, Ask, Asked, Kind, Model, Refusal, Target, APPROVE_FIRST, DUE_EVERY, NOT_FOLLOWED,
     NOT_STARTED, SIGN_IN,
 };
 use psi_cli_view::queries;
@@ -25,6 +25,7 @@ struct Open {
     /// The live queries, by the number the host gave each.
     public: Option<u64>,
     mine: u64,
+    supply: u64,
     /// How often what everybody sees was asked about.
     asked: usize,
     /// The live query of what the amount typed would buy, while one is
@@ -57,11 +58,13 @@ impl Open {
     fn new(mut host: Host, at: u32) -> Open {
         host.clock(at);
         let mine = host.open_request(queries::mine::Variables {}.request().unwrap());
+        let supply = host.open_request(queries::supply::Variables {}.request().unwrap());
         let mut open = Open {
             host,
             model: Model::default(),
             public: None,
             mine,
+            supply,
             asked: 0,
             quote: None,
             quoted: Vec::new(),
@@ -133,6 +136,9 @@ impl Open {
         }
         for item in self.host.items(self.mine) {
             self.model.mine(Ok(item));
+        }
+        for item in self.host.items(self.supply) {
+            self.model.supply(Ok(item));
         }
         if let Some((quote, asked)) = self.quote {
             for item in self.host.items(quote) {
@@ -319,6 +325,8 @@ fn the_screen_says_what_is_open_what_is_yours_and_the_budget() {
             "   0  @producers   70.0000 psi a day   due 352.0000",
             "",
             "Reserves 300.0000   owed on bonds 900.0000   newly issued 5.0000",
+            // Of the 1,000,000 psi the wallet says were issued, 13,000 are retired and 300 are psi's own.
+            "Liquid 986,700.0000 98.6%   in bonds 900.0000 <0.1%   retired 13,000.0000 1.2%",
             "",
             "  ",
         ]
@@ -970,6 +978,83 @@ fn what_is_held_at_psi_is_taken_out_and_a_matured_bond_redeemed() {
             token: 9,
             amount: 20 * UNIT
         }]
+    );
+}
+
+// THE FAULTS THIS CATCHES: a part said under another's name; a share of another whole than the plugin's,
+// rounded up, or a part that is something said as nothing; the line not following the wallet or psi's own
+// events with nothing pressed; a figure left standing, or made up, where the plugin could not say; the
+// plugin's word for "nobody is signed in" shown as it is.
+#[test]
+fn where_every_psi_is_is_said_as_the_plugin_says_and_follows_by_itself() {
+    let mut open = Open::new(a_chain(), 9_500);
+    assert_eq!(
+        open.line("Liquid"),
+        "Liquid 986,700.0000 98.6%   in bonds 900.0000 <0.1%   retired 13,000.0000 1.2%"
+    );
+    // A pool takes its first payment of 50 psi: its 1,000 bonds are owed, and the reserves hold the 50.
+    open.host.next_block(vec![PsiUi::Totals {
+        reserves: 350 * UNIT,
+        sold: 2 * FOR_SALE,
+        redeemed: 100 * UNIT,
+        paid_lines: 0,
+        paid_btc: 0,
+        minted_lines: 5 * UNIT,
+        minted_redeem: 0,
+        minted_btc: 0,
+        btc: 0,
+    }]);
+    open.pushed();
+    assert_eq!(
+        open.line("Liquid"),
+        "Liquid 986,650.0000 98.5%   in bonds 1,900.0000 0.1%   retired 13,000.0000 1.2%"
+    );
+    // The wallet says that half of what exists was retired: the line follows, and nothing was pressed.
+    open.host
+        .wallet
+        .issued
+        .insert(PSI, (ISSUED, 500_000 * UNIT));
+    open.host.wallet_says();
+    open.pushed();
+    assert_eq!(
+        open.line("Liquid"),
+        "Liquid 499,650.0000 49.8%   in bonds 1,900.0000 0.1%   retired 500,000.0000 49.9%"
+    );
+    // The view asked how much psi there is once, and the plugin asked the wallet once.
+    assert_eq!(open.host.wallet.asked_of, vec![vec![PSI]]);
+
+    // A wallet that cannot say: the plugin's words, and no figure.
+    let mut host = a_chain();
+    host.wallet.tokens_fail = Some("the node could not be asked".into());
+    let open = Open::new(host, 9_500);
+    assert!(open.has("Where every psi is: the node could not be asked"));
+    assert!(open.text().iter().all(|line| !line.starts_with("Liquid")));
+
+    // Nobody is signed in: the wallet says it to a person. The view says "sign in" once, of what is yours.
+    let node = a_chain().node;
+    let mut host = Host::start_as("");
+    host.node = node;
+    let open = Open::new(host, 9_500);
+    let text = open.text();
+    assert!(
+        text.iter()
+            .all(|line| !line.starts_with("Liquid") && !line.contains("not-signed-in")),
+        "{text:#?}"
+    );
+    assert_eq!(text.iter().filter(|l| l.contains(SIGN_IN)).count(), 1);
+
+    // A share is rounded down to a tenth of a percent; what is something is not said as nothing.
+    assert_eq!(
+        [
+            share(986_700, 1_000_600),
+            share(900, 1_000_600),
+            share(999, 1_000_000),
+            share(5, 5),
+            share(0, 5),
+            share(1, 0),
+            share(u64::MAX, u64::MAX),
+        ],
+        ["98.6%", "<0.1%", "<0.1%", "100.0%", "0.0%", "none", "100.0%"]
     );
 }
 

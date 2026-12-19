@@ -97,9 +97,22 @@ has, and whether the payment fits in it. `quoteBtc(at, amount)` says the
 same of btc into the day's pool: the price of a psi and the psi bought.
 Both count the person's own unconfirmed payment and are answered again as
 the pool is paid into. A pool stays open to others until it closes, so a
-price said can only rise from there. (The two are the last fields of
+price said can only rise from there. (New fields are added at the end of
 `Query`: a prepared query names a field by its place, so one prepared
-before they were added still asks what it meant.)
+before a field was added still asks what it meant.)
+
+`supply` says where every psi is: how much was ever issued and how much
+retired, the reserves, and three parts that make a whole, every psi issued
+or promised: `liquid` (what exists and is not in psi's reserves), `bonds`
+(what the bonds not yet redeemed will pay) and `retired`. The reserves are
+in no part: they are held to pay the bonds, and the bonds are counted. How
+much was issued and retired are the token's own totals, which the token
+service tells its own plugin: psi's plugin asks the wallet's plugin, live
+(`tokens(ids)`, from the first query that selects `supply` until no query
+of psi's is open, as `heldBy` is), and follows no events but psi's. The wallet says a token's details to a signed-in person,
+so `supply` fails `not-signed-in` for nobody; where the wallet fails later,
+what it said stands and the answer says it is not followed. Psi paid in as
+fuel is counted as liquid: nothing public says how much that is.
 
 ## The terminal view
 
@@ -107,17 +120,19 @@ before they were added still asks what it meant.)
 and the day's btc pool, each with what was paid in, its price (a bond
 pool's yield a year beside it) and the person's own part; what is the person's own (psi and btc held at psi, bond
 tokens, payments not yet taken); the budget's lines with what each is due;
-psi's totals. Keys act on the line pointed at: an amount typed and Enter
+psi's totals, and where every psi is (liquid, in bonds, retired, each with
+its share). Keys act on the line pointed at: an amount typed and Enter
 pays into a pool (said back first: it is not taken back), `c` takes bonds
 or a day's psi, `r` redeems, `t` takes out to the person's own balance, `p`
 pays a budget line.
 
-It opens two prepared queries on the plugin (`cli-view/src/queries.rs`) and
-keeps no figure of its own. It has the clock: it counts down to the times
+It opens three prepared queries on the plugin (`cli-view/src/queries.rs`:
+what everybody sees, the person's own, the supply) and keeps no figure of
+its own. It has the clock: it counts down to the times
 the plugin told it, and asks `open(at)` again when one has passed. What the
 lines are due is asked about again every 15 seconds, and only while the
 plugin is sent the chain's events (asking then reads nothing of the node).
-While an amount stands typed for a pool a third query is open, `quote` (or
+While an amount stands typed for a pool one more query is open, `quote` (or
 `quoteBtc`): the line under the amount says what the plugin answers ("As
 the pool stands: ≈ 76.9230 bonds at 0.3250 psi a bond, …"), again when the
 pool is paid into; where the pool has no room for the amount the line says
@@ -137,9 +152,11 @@ at its own address it hands the tab to Home). Five sections and a write-up:
   each with the press the clock allows.
 - **History.** Bond prices and yields at the last 12 closings; the btc pool
   day by day.
-- **Supply.** Reserves, what is owed on bonds, how far the reserves cover
-  it, what was newly issued; what was paid out, from reserves and newly
-  issued.
+- **Supply.** Where every psi is: a ring of three parts (liquid, in bonds,
+  retired) with the same three as a table, as the plugin's `supply` says
+  them, asked only while the section is shown. Then the reserves, what is
+  owed on bonds, how far the reserves cover it, what was newly issued; what
+  was paid out, from reserves and newly issued.
 - **Budget.** The lines, what each is due now, "Pay it".
 - **How psi works** (the foot's link, and the "i" beside a heading). The
   write-up, with this network's own figures. Its text is proposed: the
@@ -184,11 +201,15 @@ Appearance set to Dark and back to Light. Chromium by default;
 ## Not here yet
 
 - On the page, of the mock's design: the yield by term as a chart (each
-  pool's yield a year is said as a figure), the ring of the supply (liquid, in bonds, in fuel,
-  retired: wants the token's supply from the wallet), the bonds maturing at
-  each coming closing, accepting psi with its terms. A part of a holding
+  pool's yield a year is said as a figure), the bonds maturing at each
+  coming closing, accepting psi with its terms. A part of a holding
   cannot be taken out on the page (the whole of it is; the terminal view
   takes an amount).
+- Of the supply's ring: psi locked in fuel as a part of its own (no public
+  figure says how much the billing service holds: it is in "liquid"), and
+  psi's part of a psi/btc market (there is none yet). And the ring for
+  somebody who is not signed in: the wallet's plugin says a token's public
+  details to a signed-in person only.
 - The sentence a view says after a press ("Paid in.") is each view's own,
   the same six in both: the plugin should say it.
 - Back does not step between the page's sections (see "The page": no

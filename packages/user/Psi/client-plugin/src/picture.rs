@@ -204,6 +204,20 @@ struct Wallet {
     followed: bool,
 }
 
+/// What the wallet's plugin said of psi's token: how much was issued and
+/// how much retired.
+#[derive(Debug, Default)]
+struct Issued {
+    status: Asked,
+    /// The token the open query names.
+    token: u32,
+    /// (issued, retired); none: the wallet has not answered yet.
+    said: Option<(u64, u64)>,
+    /// Why it could not say; empty otherwise.
+    failed: String,
+    followed: bool,
+}
+
 /// The pools and days the events of one block said: a payment's own event
 /// comes after its pool's, and takes the pool's totals from here where
 /// the pool's closing is not held.
@@ -237,6 +251,7 @@ struct State {
     mine_failed: Option<String>,
     said: Said,
     wallet: Wallet,
+    issued: Issued,
     /// In the order they were made.
     unconfirmed: Vec<(u64, Change)>,
     /// The open live queries, and what each selected last.
@@ -260,6 +275,8 @@ thread_local! {
     static READ: Signal = Signal::new();
     /// The live query on the wallet's plugin; dropped, it is withdrawn.
     static WATCH: RefCell<Option<pcp::live::Watch>> = const { RefCell::new(None) };
+    /// The one for how much psi there is.
+    static ISSUED: RefCell<Option<pcp::live::Watch>> = const { RefCell::new(None) };
 }
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -283,6 +300,7 @@ pub fn announce() {
 #[doc(hidden)]
 pub fn start_again_for_tests() {
     WATCH.with(|w| w.borrow_mut().take());
+    ISSUED.with(|w| w.borrow_mut().take());
     with(|s| *s = State::default());
 }
 
@@ -301,10 +319,13 @@ pub fn user_is(user: &str) {
         s.mine_failed = None;
         s.unconfirmed.clear();
         s.wallet = Wallet::default();
+        // (The wallet says a token's totals to a signed-in person: who asks matters.)
+        s.issued = Issued::default();
         true
     });
     if other {
         WATCH.with(|w| w.borrow_mut().take());
+        ISSUED.with(|w| w.borrow_mut().take());
         announce();
     }
 }
@@ -395,6 +416,17 @@ pub fn followed() -> bool {
 /// Whether the wallet's plugin says its answer is followed too.
 pub fn wallet_followed() -> bool {
     with(|s| s.wallet.rows.is_none() || s.wallet.followed)
+}
+
+/// What the wallet said of psi's token: (issued, retired) (none: it has
+/// not answered yet), and why it could not say.
+pub fn issued() -> (Option<(u64, u64)>, String) {
+    with(|s| (s.issued.said, s.issued.failed.clone()))
+}
+
+/// Whether the wallet's plugin says that answer is followed.
+pub fn issued_followed() -> bool {
+    with(|s| s.issued.said.is_none() || s.issued.followed)
 }
 
 /// Of `wanted`, what is not held or may have missed a change.
@@ -1347,6 +1379,9 @@ impl Reader {
             if s.wallet.status == Asked::Ended {
                 s.wallet.status = Asked::No;
             }
+            if s.issued.status == Asked::Ended {
+                s.issued.status = Asked::No;
+            }
             (id, start)
         });
         if start {
@@ -1386,6 +1421,7 @@ impl Drop for Reader {
                         // open: a view that opens later is told nothing of
                         // it until the wallet has answered anew.
                         s.wallet = Wallet::default();
+                        s.issued = Issued::default();
                     }
                     last
                 })
@@ -1394,6 +1430,7 @@ impl Drop for Reader {
         // Nobody shows what the person holds any more: the wallet's query is withdrawn.
         if last {
             let _ = WATCH.try_with(|w| w.try_borrow_mut().map(|mut w| w.take()));
+            let _ = ISSUED.try_with(|w| w.try_borrow_mut().map(|mut w| w.take()));
         }
     }
 }
@@ -1471,6 +1508,71 @@ fn wallet_said(asked: &[u32], item: Result<Live>) {
                 Err(why) => {
                     s.wallet.followed = false;
                     s.wallet.failed = why;
+                }
+            },
+        }
+        true
+    });
+    if ours {
+        announce();
+    }
+}
+
+/// A query selects how much psi there is: the wallet's plugin is asked,
+/// live, for the token's totals.
+pub fn watch_issued() {
+    let token = with(|s| s.config.map_or(0, |c| c.token));
+    let open = with(|s| {
+        if token == 0 || (s.issued.status != Asked::No && s.issued.token == token) {
+            return false;
+        }
+        s.issued = Issued {
+            status: Asked::Open,
+            token,
+            ..Issued::default()
+        };
+        true
+    });
+    if !open {
+        return;
+    }
+    match wallet::totals_request(token) {
+        Err(why) => with(|s| {
+            s.issued.status = Asked::Ended;
+            s.issued.failed = why;
+        }),
+        Ok(request) => {
+            let watch =
+                pcp::live::watch(api::WALLET, request, move |item| issued_said(token, item));
+            ISSUED.with(|w| *w.borrow_mut() = Some(watch));
+        }
+    }
+}
+
+/// What the wallet's query said of the token. A query that ended, or a
+/// field that failed, leaves what was held standing, not followed, and
+/// says why.
+fn issued_said(asked: u32, item: Result<Live>) {
+    let ours = with(|s| {
+        // (A late answer of a query that was since replaced.)
+        if s.issued.token != asked || s.issued.status == Asked::No {
+            return false;
+        }
+        match item {
+            Err(error) => {
+                s.issued.status = Asked::Ended;
+                s.issued.followed = false;
+                s.issued.failed = error.text().to_string();
+            }
+            Ok(live) => match wallet::totals_read(asked, &live.answer) {
+                Ok(totals) => {
+                    s.issued.said = Some(totals);
+                    s.issued.followed = live.followed;
+                    s.issued.failed.clear();
+                }
+                Err(why) => {
+                    s.issued.followed = false;
+                    s.issued.failed = why;
                 }
             },
         }

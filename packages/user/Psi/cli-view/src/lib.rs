@@ -39,6 +39,8 @@ struct Book {
     mine: Option<live::Watch>,
     /// The live query of what the amount typed would buy, while one stands typed.
     quote: Option<live::Watch>,
+    /// The live query of where every psi is.
+    supply: Option<live::Watch>,
 }
 
 thread_local! {
@@ -196,6 +198,18 @@ fn watch_mine() {
     with(|b| b.mine = Some(watch));
 }
 
+/// Opens the live query of where every psi is, the same way.
+fn watch_supply() {
+    let request = queries::supply::Variables {}
+        .request()
+        .expect("a query without parameters");
+    let watch = live::watch(&host::service(), request, |item| {
+        with(|b| b.model.supply(item.map_err(|e| e.text().to_string())));
+        shown();
+    });
+    with(|b| b.supply = Some(watch));
+}
+
 fn refusal<T>(result: Result<T>) -> std::result::Result<(), Refusal> {
     result.map(|_| ()).map_err(|e| {
         // The wallet has to ask the person first: said plainly; the
@@ -250,6 +264,7 @@ impl ViewHandler for View {
         });
         if first {
             watch_mine();
+            watch_supply();
         }
         tick();
         redraw();

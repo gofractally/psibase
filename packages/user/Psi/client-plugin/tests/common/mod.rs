@@ -34,6 +34,9 @@ pub const PERIOD: u32 = 1_000;
 pub const DAY: u32 = 100;
 pub const FOR_SALE: u64 = 1_000 * UNIT;
 pub const BTC_RATE: u64 = 700 * UNIT;
+/// How much psi the played wallet says was issued, and how much retired.
+pub const ISSUED: u64 = 1_000_000 * UNIT;
+pub const RETIRED: u64 = 13_000 * UNIT;
 
 /// What the node has now.
 #[derive(Default)]
@@ -96,6 +99,15 @@ pub struct Wallet {
     pub fails: Option<String>,
     /// The tokens each live query opened on it named, in order.
     pub opened: Vec<Vec<u32>>,
+    /// How much of each token it says was issued and retired, in units. A
+    /// token that is not among them is none it knows.
+    pub issued: BTreeMap<u32, (u64, u64)>,
+    /// The wallet's `tokens` fails with these words.
+    pub tokens_fail: Option<String>,
+    /// The tokens each live query's `tokens` named, in order.
+    pub asked_of: Vec<Vec<u32>>,
+    /// Whether it says its answers are followed.
+    pub silent: bool,
     /// The live queries open on it: request -> (query, the answer sent last).
     lives: BTreeMap<u64, (Vec<u8>, Vec<u8>)>,
     /// The decimal places of each token.
@@ -106,20 +118,36 @@ mod wallet_schema {
     use std::collections::BTreeMap;
     use tokens_client_api as api;
 
-    /// THE WALLET'S LIVE SCHEMA AS FAR AS PSI ASKS IT: `heldBy`, at the
-    /// place it has among the root's fields in the schema the wallet
-    /// publishes (the 23rd: the 22 before it are the wallet's own view's
-    /// and are not asked here), with the wallet's own record types. The
-    /// engine holds a request to the definitions it was prepared against,
-    /// so a wallet that moves or changes `heldBy` is answered "other
-    /// definitions" here, and the plugin's tests are red until this
-    /// follows. (As the exchange's plugin's tests play it.)
-    #[derive(Default)]
+    /// THE WALLET'S LIVE SCHEMA AS FAR AS PSI ASKS IT: `tokens` and
+    /// `heldBy`, each at the place it has among the root's fields in the
+    /// schema the wallet publishes (the 11th and the 23rd: the others
+    /// before them are the wallet's own view's and are not asked here),
+    /// with the wallet's own record types. The engine holds a request to
+    /// the definitions it was prepared against, so a wallet that moves or
+    /// changes either is answered "other definitions" here, and the
+    /// plugin's tests are red until this follows. (As the exchange's
+    /// plugin's tests play it.)
     pub struct WalletRoot {
         pub signed_in: bool,
         pub rows: Option<Result<BTreeMap<u32, Vec<api::HeldByRow>>, String>>,
         /// The tokens the query's `heldBy` named.
         pub asked: std::cell::RefCell<Vec<u32>>,
+        /// What `tokens` says of each token it knows.
+        pub tokens: Result<BTreeMap<u32, api::TokenInfo>, String>,
+        /// The tokens the query's `tokens` named; none: it selected none.
+        pub asked_of: std::cell::RefCell<Option<Vec<u32>>>,
+    }
+
+    impl Default for WalletRoot {
+        fn default() -> WalletRoot {
+            WalletRoot {
+                signed_in: false,
+                rows: None,
+                asked: Default::default(),
+                tokens: Ok(BTreeMap::new()),
+                asked_of: Default::default(),
+            }
+        }
     }
 
     #[rustfmt::skip]
@@ -135,7 +163,15 @@ mod wallet_schema {
         fn d7(&self) -> bool { false }
         fn d8(&self) -> bool { false }
         fn d9(&self) -> bool { false }
-        fn d10(&self) -> bool { false }
+        // (For a signed-in person: what is public of each token, a number that is no token's null at its place.)
+        fn tokens(&self, ids: Vec<u32>) -> std::result::Result<Vec<Option<api::TokenInfo>>, String> {
+            *self.asked_of.borrow_mut() = Some(ids.clone());
+            if !self.signed_in {
+                return Err("not-signed-in".to_string());
+            }
+            let known = self.tokens.clone()?;
+            Ok(ids.iter().map(|id| known.get(id).cloned()).collect())
+        }
         fn d11(&self) -> bool { false }
         fn d12(&self) -> bool { false }
         fn d13(&self) -> bool { false }
@@ -162,6 +198,12 @@ mod wallet_schema {
     }
 }
 use wallet_schema::WalletRoot;
+
+/// Which of the wallet's two fields a live query selected, with the tokens it named.
+enum Asked {
+    HeldBy(Vec<u32>),
+    Tokens(Vec<u32>),
+}
 
 /// `units` as a token with `places` decimal places writes them.
 pub fn written(units: u64, places: u8) -> String {
@@ -269,6 +311,7 @@ impl Host {
             wallet: Wallet {
                 places: [(PSI, 4), (BTC, 8)].into(),
                 held: Some(BTreeMap::new()),
+                issued: [(PSI, (ISSUED, RETIRED))].into(),
                 ..Wallet::default()
             },
             next: 10,
@@ -399,8 +442,9 @@ impl Host {
         }
     }
 
-    /// What the wallet answers a live `heldBy` now.
-    fn held_answer(&self, query: &[u8], read: bool) -> (Vec<u32>, Vec<u8>) {
+    /// What the wallet answers a live query now: which of the two it
+    /// selected, with the tokens it named.
+    fn held_answer(&self, query: &[u8], read: bool) -> (Asked, Vec<u8>) {
         let rows = match (&self.wallet.fails, &self.wallet.held, read) {
             (Some(why), _, _) => Some(Err(why.clone())),
             (None, Some(held), true) => Some(Ok(held
@@ -423,14 +467,39 @@ impl Host {
                 .collect())),
             _ => None,
         };
+        let tokens = match &self.wallet.tokens_fail {
+            Some(why) => Err(why.clone()),
+            None => Ok(self
+                .wallet
+                .issued
+                .iter()
+                .map(|(&id, &(issued, retired))| {
+                    let places = self.wallet.places.get(&id).copied().unwrap_or(4);
+                    (
+                        id,
+                        tokens::TokenInfo {
+                            id,
+                            precision: places,
+                            issued: written(issued, places),
+                            retired: written(retired, places),
+                            ..tokens::TokenInfo::default()
+                        },
+                    )
+                })
+                .collect()),
+        };
         let root = WalletRoot {
             signed_in: !self.user.is_empty(),
             rows,
+            tokens,
             ..WalletRoot::default()
         };
         let answer =
             psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
-        (root.asked.take(), answer)
+        if let Some(ids) = root.asked_of.take() {
+            return (Asked::Tokens(ids), answer);
+        }
+        (Asked::HeldBy(root.asked.take()), answer)
     }
 
     /// A live query opened on the wallet's plugin, as the real one serves
@@ -439,19 +508,26 @@ impl Host {
     fn wallet_live(&mut self, id: u64, body: &[u8]) {
         let (query,): (Vec<u8>,) = psio::from_pssz(body).unwrap();
         let block = self.node.block;
-        let (tokens, unread) = self.held_answer(&query, false);
-        self.wallet.opened.push(tokens);
-        broker::reply(
-            plugin,
-            id,
-            NEXT,
-            psio::to_pssz(&Live {
-                block,
-                pending: false,
-                followed: true,
-                answer: unread,
-            }),
-        );
+        let followed = !self.wallet.silent;
+        let (asked, unread) = self.held_answer(&query, false);
+        match asked {
+            Asked::HeldBy(tokens) => {
+                self.wallet.opened.push(tokens);
+                broker::reply(
+                    plugin,
+                    id,
+                    NEXT,
+                    psio::to_pssz(&Live {
+                        block,
+                        pending: false,
+                        followed,
+                        answer: unread,
+                    }),
+                );
+            }
+            // (A token's details are read before the wallet answers: one answer.)
+            Asked::Tokens(ids) => self.wallet.asked_of.push(ids),
+        }
         let (_, answer) = self.held_answer(&query, true);
         broker::reply(
             plugin,
@@ -460,7 +536,7 @@ impl Host {
             psio::to_pssz(&Live {
                 block,
                 pending: false,
-                followed: true,
+                followed,
                 answer: answer.clone(),
             }),
         );
@@ -482,7 +558,7 @@ impl Host {
                     psio::to_pssz(&Live {
                         block,
                         pending: false,
-                        followed: true,
+                        followed: !self.wallet.silent,
                         answer: answer.clone(),
                     }),
                 );

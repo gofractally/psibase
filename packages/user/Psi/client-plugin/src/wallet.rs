@@ -4,9 +4,15 @@
 //! removed). Psi says no balance of its own: the token service keeps
 //! them, and no event of `psi` carries one.
 //!
-//! The query is prepared when this crate is built, against the schema the
-//! wallet's plugin publishes (`tokens-client-api`'s `schema.bin`): a
-//! wallet whose `heldBy` is defined otherwise answers "other definitions",
+//! HOW MUCH PSI THERE IS: the wallet plugin's live `tokens(ids)` (a
+//! token's public details, of which this reads how much was issued and
+//! how much retired; answered again when the wallet hears of a change).
+//! The token service keeps those totals too, and tells them to its own
+//! plugin: psi follows no events but its own.
+//!
+//! Each query is prepared when this crate is built, against the schema
+//! the wallet's plugin publishes (`tokens-client-api`'s `schema.bin`): a
+//! wallet whose field is defined otherwise answers "other definitions",
 //! and this plugin then says so, not a wrong figure. (As the exchange's
 //! plugin reads its balances.)
 
@@ -16,6 +22,12 @@ psio_pql_macros::pql_query! {
     pub mod held_by,
     schema = "../../Tokens/client-plugin/api/schema.bin",
     query = "query($tokens: [Int!]!) { heldBy(tokens: $tokens) { rows { tokenId kind tag amount } more } }",
+}
+
+psio_pql_macros::pql_query! {
+    pub mod token_totals,
+    schema = "../../Tokens/client-plugin/api/schema.bin",
+    query = "query($ids: [Int!]!) { tokens(ids: $ids) { id issued retired } }",
 }
 
 /// The most tokens one query names (the wallet's own limit).
@@ -79,4 +91,42 @@ pub fn read(answer: &[u8]) -> Result<Option<BTreeMap<u32, u64>>, String> {
         );
     }
     Ok(Some(rows))
+}
+
+/// The words for a wallet whose `tokens` is not the one this was built against.
+pub const OTHER_WALLET_TOTALS: &str =
+    "the wallet's plugin is another version: how much psi there is cannot be read";
+
+/// The request for how much of `token` was issued and retired.
+pub fn totals_request(token: u32) -> Result<Vec<u8>, String> {
+    token_totals::Variables { ids: vec![token] }
+        .request()
+        .map_err(str::to_string)
+}
+
+/// One answer of that query: how much of `token` was ever issued and how
+/// much retired, in its smallest unit. `Err`: the field failed, in the
+/// wallet's words (`not-signed-in`: it says a token's details to a
+/// signed-in person only), or the wallet knows no such token.
+pub fn totals_read(token: u32, answer: &[u8]) -> Result<(u64, u64), String> {
+    let data = match token_totals::read(answer)
+        .map_err(|_| "the wallet's answer could not be read".to_string())?
+    {
+        token_totals::Answer::Data { errors, .. } if !errors.is_empty() => {
+            return Err(errors[0].message.clone())
+        }
+        token_totals::Answer::Data { data, .. } => data,
+        token_totals::Answer::Refused(why) => return Err(why),
+        token_totals::Answer::OtherDefinitions => return Err(OTHER_WALLET_TOTALS.to_string()),
+    };
+    let said = data
+        .and_then(|d| d.tokens)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .find(|t| t.id == token)
+        .ok_or_else(|| format!("the wallet knows no token {token}"))?;
+    let units =
+        |text: &str| units(text).ok_or_else(|| format!("the wallet says no amount: {text}"));
+    Ok((units(&said.issued)?, units(&said.retired)?))
 }

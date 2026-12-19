@@ -11,7 +11,8 @@
 //      and a transfer from another account would only wait in the Wallet until it is accepted there.)
 //   4. psi's page is opened in Home by a link to it: the store's page of psi, "Add app", then the page in Home's frame;
 //   5. EVERY SECTION is opened: it draws figures, nothing is wider than the window, no error is said; the reserves on
-//      the page are the reserves the terminal view shows;
+//      the page are the reserves the terminal view shows; Supply's ring is drawn of three parts that make its whole,
+//      and the terminal view says the same three figures (how much psi there is is the Wallet's plugin's to say);
 //   6. THE PAGE TO THE TERMINAL: with the terminal view open (dumped each second, no key sent), psi is paid into the
 //      first pool on the page. The Wallet's own page comes up in Home to ask; it is approved there. The page says
 //      "Paid in." and shows the payment; the time until a dump of the terminal has it is measured;
@@ -24,9 +25,10 @@
 // Held to: 6 and 7 within 5 s of the other side's "Paid in.", the page not loaded again, its note "not followed"
 // not shown, no error on the page's console. The last line is "<n> ok, <m> FAIL"; the exit code is 0 only with no
 // FAIL. The terminal's broker and vault are stopped by the walk at its end; its home is left for a look.
-// NOT WALKED HERE: btc paid into the day's pool, bonds taken, redeemed or taken out on the page (they need a closing
-// to pass and a maturity; the unit tests in ../src/page.test.ts draw them from recorded answers), a line paid, the
-// page while the node sends no changes, WebKit's own passkey. WebKit is Playwright's WebKit: NOT Safari.
+// NOT WALKED HERE: Supply while nobody is signed in or the Wallet cannot say; btc paid into the day's pool, bonds
+// taken, redeemed or taken out on the page (they need a closing to pass and a maturity). The unit tests in
+// ../src/page.test.ts draw those from recorded answers. Nor: a line paid, the page while the node sends no changes,
+// WebKit's own passkey. WebKit is Playwright's WebKit: NOT Safari.
 //
 //   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> CLPSI=<the clpsi built from this tree>
 //   [WALK_BROWSER=webkit] [VIEW=1280x800] [SHOTS=<dir>]
@@ -223,12 +225,18 @@ const first = await sections("");
 await uncovered("after every section was opened");
 await go("supply");
 const reservesPage = words(await view.locator(".tile").filter({ hasText: "Reserves" }).first().locator(".tile-value").innerText());
+// (Where every psi is: the ring's slices, and its table, a row a part and the last the whole.)
+const ring = await view.evaluate(() => ({ slices: [...document.querySelectorAll("#ring svg .slice")].map((s) => s.getAttribute("class").replace("slice ", "")), rows: [...document.querySelectorAll("#ring tbody tr")].map((r) => [...r.children].map((c) => c.textContent.trim())), said: document.getElementById("ring")?.textContent.trim().slice(0, 120) ?? "", issued: document.getElementById("issued")?.textContent ?? "" }));
+const ringParts = ring.rows.slice(0, 3).map((r) => r[1]), ringWhole = ring.rows[3]?.[1] ?? "?";
+const units = (s) => BigInt(String(s).replace(/[,.]/g, "") || "0");
 await go("auctions");
 await unlock();
-const termA = await clpsi(["open", "psi", "--headless", "--size", "130x44", "--keys", "until:Bond_pools until:Reserves wait:1500 dump"]);
+const termA = await clpsi(["open", "psi", "--headless", "--size", "130x44", "--keys", "until:Bond_pools until:Reserves wait:2500 dump"]);
 const reservesTerm = words(termA.out.split("----\n")[0]).match(/Reserves ([\d,.]+)/)?.[1] ?? "?";
+const supplyTerm = words(termA.out.split("----\n")[0]).match(/Liquid ([\d,.]+) \S+ in bonds ([\d,.]+) \S+ retired ([\d,.]+) /)?.slice(1) ?? [];
 say(`5. sections: ${first.map((s) => `${s.id} "${s.head}" (${s.over > 0 ? `${s.over}px WIDER than` : "within"} ${s.width}px${s.notice ? `; says: ${s.notice}` : ""})`).join("; ")}`);
 say(`   reserves: the page "${reservesPage}", the terminal view "${reservesTerm}"`);
+say(`   supply: the page's ring ${ring.slices.join(", ") || `none ("${ring.said}")`}; ${ring.rows.map((r) => r.join(" ")).join("; ")}; ${ring.issued}; the terminal view ${supplyTerm.join(" / ") || "says none"}`);
 
 // (A closing that is about to pass would move the pools under the walk: wait for the next one.)
 const closesIn = async () => (await pageShows()).closes - Date.now() / 1000;
@@ -359,6 +367,8 @@ const checks = [
     ["5 every section draws and says no error", first.every((s) => s.head && !s.notice)],
     ["5 nothing is wider than the window", first.every((s) => s.over <= 0)],
     [`5 the page's reserves are the terminal view's (${reservesPage} / ${reservesTerm})`, reservesPage.startsWith(`${reservesTerm} `)],
+    [`5 Supply's ring is drawn, a slice for each part that is something, and the parts make the whole (${ringParts.join(" + ")} = ${ringWhole})`, ring.rows.length === 4 && ring.slices.length > 0 && ring.slices.length === ringParts.filter((p) => units(p) > 0n).length && ringParts.reduce((sum, p) => sum + units(p), 0n) === units(ringWhole)],
+    [`5 the terminal view says the same three parts (${supplyTerm.join(" / ")})`, supplyTerm.length === 3 && supplyTerm.every((figure, i) => figure === ringParts[i])],
     [`6 what the page said ${PAGE_PAYS} psi would buy is what the pool showed once it was paid (${quotedC[2]} psi a bond, ${quotedC[1]} bonds / ${thenC.price}, ${thenC.bonds})`, !!quotedC[1] && quotedC[2] === thenC.price && quotedC[1] === thenC.bonds],
     ["6 the Wallet's own page asked, naming psi", /psi/.test(asks)],
     [`6 the page's payment is in the open terminal view within 5 s of the page's "Paid in." (${felt(seenAtC - paidC.at)})`, seenAtC - paidC.at <= 5000],

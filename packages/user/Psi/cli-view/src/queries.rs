@@ -1,6 +1,6 @@
 //! The view's live queries, prepared when the view is built against the
 //! schema psi's plugin publishes (`psi_client_api::live`). At run time
-//! each is constant bytes (with the time, and for the last two the
+//! each is constant bytes (with the time, and for the two quotes the
 //! payment, it is asked about);
 //! its answers are read with the types made here. A query that no longer
 //! fits the schema does not build.
@@ -33,4 +33,11 @@ psio_pql_macros::pql_query! {
     pub mod btc_quote,
     schema = "../client-plugin/api/schema.bin",
     query = "query($now: UInt64!, $amount: UInt64!) { quoteBtc(at: $now, amount: $amount) { day price psi } }",
+}
+
+// Where every psi is: the three parts of all that was issued or promised.
+psio_pql_macros::pql_query! {
+    pub mod supply,
+    schema = "../client-plugin/api/schema.bin",
+    query = "{ supply { liquid bonds retired whole } }",
 }

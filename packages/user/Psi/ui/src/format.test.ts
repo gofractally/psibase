@@ -1,7 +1,7 @@
 // How figures and times are said, and what is taken as an amount.
 import { describe, expect, it } from "vitest";
 
-import { amount, dayIn, dayOf, left, lengthOf, moons, percent, typedAmount, u64, when } from "./format";
+import { amount, dayIn, dayOf, left, lengthOf, moons, percent, share, short, typedAmount, u64, when } from "./format";
 
 describe("figures", () => {
     // THE FAULT THIS CATCHES: an amount written short of its places, or grouped from the wrong end.
@@ -17,6 +17,17 @@ describe("figures", () => {
 
     it("writes a yield kept in hundredths of a percent as a percentage", () => {
         expect([percent(1323n), percent(0n), percent(5n), percent(100000000n)]).toEqual(["13.23%", "0.00%", "0.05%", "1,000,000.00%"]);
+    });
+
+    // THE FAULTS THIS CATCHES: a share rounded up past what it is, or a part that is something said to be
+    // nothing; a share of nothing; a large figure cut to the wrong unit.
+    it("says a part's share of a whole, and a large amount in a few characters", () => {
+        expect([share(9861000000n, 10040000000n), share(49000000n, 10040000000n), share(5n, 5n), share(0n, 5n)]).toEqual(["98.2%", "0.4%", "100.0%", "0.0%"]);
+        // 0.0999…% is not a tenth; one unit of a billion is something.
+        expect([share(999n, 1000000n), share(1n, 1000000000n)]).toEqual(["<0.1%", "<0.1%"]);
+        expect([share(1n, 0n), share(0n, 0n)]).toEqual(["none", "none"]);
+        expect([short(10040000000n, 4), short(9999999999n, 4), short(12345678n, 4), short(5n, 4)]).toEqual(["1.0M", "999,999", "1,234", "0"]);
+        expect([short(10000000000000n, 4), short(12349999990000n, 4), short(999999999n * 10000n, 4)]).toEqual(["1.00B", "1.23B", "999.9M"]);
     });
 
     it("takes what a person typed as an amount, or as none", () => {

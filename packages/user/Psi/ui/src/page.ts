@@ -2,8 +2,9 @@
 //
 // EVERYTHING SHOWN IS A WATCHED ANSWER. Five live queries (queries/): what
 // everybody sees at the time the page means, what the budget's lines are due
-// then, the signed-in person's own, and the past days and closings; and, while
-// a person types an amount into a pool's panel, what it would buy. After a
+// then, the signed-in person's own, and the past days and closings; while a
+// person types an amount into a pool's panel, what it would buy; and, while
+// the Supply section is shown, where every psi is. After a
 // payment, a claim or a redemption the page reads nothing: the plugin hands
 // it the changed answers (marked pending until the chain has said so), and
 // they are drawn. A second open view of the same account, this page or the
@@ -17,9 +18,9 @@
 // A screen shows figures and little else. What a figure means is one step
 // away: an "i" beside a heading says it in a sentence or two, and links to
 // the part of the write-up (guide.ts, the place #how) that says the rest.
-import { type Column, columnChart } from "./chart";
+import { type Column, columnChart, ringChart } from "./chart";
 import { type Child, account, closeInfo, h, head, info, svg, token } from "./dom";
-import { amount, dayIn, dayOf, left, moons, percent, typedAmount, u64, when } from "./format";
+import { amount, dayIn, dayOf, left, moons, percent, share, short, typedAmount, u64, when } from "./format";
 import { btcQuoteQuery } from "./generated/btcQuote.pql";
 import { daysQuery } from "./generated/days.pql";
 import { dueQuery } from "./generated/due.pql";
@@ -27,9 +28,10 @@ import { mineQuery } from "./generated/mine.pql";
 import { poolsQuery } from "./generated/pools.pql";
 import { publicQuery } from "./generated/public.pql";
 import { quoteQuery } from "./generated/quote.pql";
+import { supplyQuery } from "./generated/supply.pql";
 import { type Block, TERMS, guide } from "./guide";
 import { WAITING, watch } from "./live";
-import { type Ask, type Asked, DONE, NOT_FOLLOWED, NOT_STARTED, SIGN_IN, askAgain, bidState, closingsShown, cover, daysShown, dueAgain, phase, quoteOf, sameAsked, samePayment, start } from "./model";
+import { type Ask, type Asked, DONE, NOT_FOLLOWED, NOT_SIGNED_IN, NOT_STARTED, SIGN_IN, SIGN_IN_SUPPLY, askAgain, bidState, closingsShown, cover, daysShown, dueAgain, phase, quoteOf, sameAsked, samePayment, start, supplyParts } from "./model";
 import type { PsiPlugin } from "./plugin";
 
 export type Hooks = {
@@ -113,7 +115,7 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
     const ui = { paying: null as number | "btc" | null, typed: "", busy: false };
     /** What to take down before the view is drawn again (a chart's observer). */
     let undo: (() => void)[] = [];
-    const stops: { pub?: () => void; due?: () => void; mine?: () => void; days?: () => void; pools?: () => void; quote?: () => void } = {};
+    const stops: { pub?: () => void; due?: () => void; mine?: () => void; days?: () => void; pools?: () => void; quote?: () => void; supply?: () => void } = {};
     let daysOf = "";
     let poolsOf = "";
     /** The payment the open quote is of. */
@@ -592,12 +594,66 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
             over > 0n && h("p", { class: "muted small" }, `mark at 100% · ${psi(over)} psi over`),
         );
     };
+    /** WHERE EVERY PSI IS IS ASKED WHILE THE SECTION IS SHOWN, and not before it is first opened: the plugin asks the Wallet's plugin for it. */
+    const askSupply = () => {
+        const want = place().id === "supply";
+        if (want === (stops.supply !== undefined)) return;
+        stops.supply?.();
+        stops.supply = undefined;
+        m.supply = WAITING;
+        if (want) stops.supply = watch(plugin, supplyQuery, {}, (answer) => ((m.supply = answer), place().id === "supply" && draw()));
+    };
+    /** The ring and its table: the plugin's three parts of every psi issued or promised. */
+    const ring = (): Child => {
+        const s = m.supply.data?.supply;
+        // (The Wallet says how much of a token there is to a person: the plugin's word for that is said in the page's.)
+        if (!s) return h("p", { class: "empty", id: "ring" }, m.supply.error === undefined ? "…" : m.supply.error === NOT_SIGNED_IN ? SIGN_IN_SUPPLY : m.supply.error);
+        const parts = supplyParts(s);
+        const box = h("div", {});
+        undo.push(
+            ringChart(box, {
+                label: `Every psi issued or promised, ${psi(s.whole)} in all, by where it is now`,
+                centre: { figure: `${short(s.whole, places())} psi`, caption: "issued or promised" },
+                parts: parts.map((p) => ({
+                    name: p.name,
+                    cls: p.key,
+                    value: Number(p.value),
+                    share: share(p.value, s.whole),
+                    rows: [
+                        { name: "psi", value: psi(p.value) },
+                        { name: "of all issued or promised", value: share(p.value, s.whole) },
+                    ],
+                })),
+            }),
+        );
+        return [
+            h(
+                "div",
+                { class: "supply", id: "ring" },
+                h("div", { class: "card" }, box),
+                h(
+                    "table",
+                    { class: "rtable" },
+                    heads(["Where", "psi", "Share"]),
+                    h(
+                        "tbody",
+                        {},
+                        parts.map((p) => h("tr", { "data-part": p.key }, h("th", { scope: "row", "data-label": "Where" }, h("span", { class: `swatch ${p.key}`, "aria-hidden": "true" }), p.name), cell("psi", psi(p.value)), cell("Share", share(p.value, s.whole)))),
+                        h("tr", { class: "total" }, h("th", { scope: "row", "data-label": "Where" }, "Issued or promised"), cell("psi", psi(s.whole)), cell("Share", share(s.whole, s.whole))),
+                    ),
+                ),
+            ),
+            h("p", { class: "muted small", id: "issued" }, `${psi(s.issued)} psi ever issued · ${psi(s.existing)} exist`),
+        ];
+    };
     const supply = (): Child[] => {
         const pub = m.pub.data!;
         const t = pub.totals;
         const paidRow = (name: string, paid: bigint, minted: bigint) => h("tr", {}, h("th", { scope: "row", "data-label": "Paid for" }, name), cell("Paid out", psi(paid)), cell("From reserves", psi(paid - minted)), cell("Newly issued", psi(minted)));
         return [
-            head("h1", "Supply", "What psi holds, what it owes, and how much new psi it has issued. psi pays from its reserves first and issues only what they do not cover.", "reserves"),
+            head("h1", "Supply", "Every psi issued or promised, by where it is now. A bond counts as the one psi it will pay. psi's own reserves are in no part.", "supply"),
+            ring(),
+            head("h2", "Reserves", "What psi holds, what it owes, and how much new psi it has issued. psi pays from its reserves first and issues only what they do not cover.", "reserves"),
             h("div", { class: "tiles" }, tile("Reserves", `${psi(t.reserves)} psi`), tile("Owed on bonds", `${psi(t.owed)} psi`, `${psi(t.sold)} sold · ${psi(t.redeemed)} redeemed`), coverTile(), tile("Newly issued", `${psi(t.minted)} psi`)),
             head("h2", "Paid out", "Everything psi has paid, by what for, and how much of it had to be newly issued.", "reserves"),
             h(
@@ -690,6 +746,7 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
         closeInfo();
         tellPanel = undefined;
         askQuote();
+        askSupply();
         const now = place().id;
         $("tabs").replaceChildren(...SECTIONS.map(([id, name]) => h("a", { href: `#${id}`, class: id === now ? "tab on" : "tab", "aria-current": id === now ? "page" : null }, tabIcon(id), h("span", { class: "tab-label" }, name))));
         doc.title = `${now === "how" ? "How psi works" : SECTIONS.find(([id]) => id === now)![1]} · psi`;

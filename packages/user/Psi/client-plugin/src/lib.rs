@@ -335,12 +335,18 @@ async fn evaluate(query: &[u8], reader: &picture::Reader) -> Result<Live> {
         if wallet {
             picture::watch_wallet();
         }
+        let issued = root.issued.get();
+        if issued {
+            picture::watch_issued();
+        }
         let block = picture::as_of(&reads);
         reader.selected(reads);
         return Ok(Live {
             block,
             pending: root.pending.get(),
-            followed: picture::followed() && (!wallet || picture::wallet_followed()),
+            followed: picture::followed()
+                && (!wallet || picture::wallet_followed())
+                && (!issued || picture::issued_followed()),
             answer,
         });
     }

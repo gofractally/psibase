@@ -969,6 +969,175 @@ fn what_the_person_holds_at_psi_is_the_wallets_to_say() {
     assert_eq!(host.wallet_lives(), 0);
 }
 
+const SUPPLY: &str = "{ supply { issued retired existing reserves liquid bonds whole } }";
+
+// THE FAULTS THIS CATCHES: a part counted twice or left out of the whole; the reserves counted as
+// liquid; a figure of psi's own that does not follow its event, or one of the wallet's that does not
+// follow the wallet; the node read for it again; the wallet asked for more than the one token, or
+// asked again; what the wallet said kept past its query.
+#[test]
+fn where_every_psi_is_is_said_of_the_wallets_totals_and_psis_own() {
+    // Reserves of 300 psi; 2,000 bonds sold and 100 redeemed. The wallet: 1,000,000 issued, 13,000 retired.
+    let mut host = two_pools();
+    let query = Prepared::new(SUPPLY);
+    let page = host.open(&query);
+    let items = host.items(page);
+    // Before the wallet has answered, nothing is said: null, not noughts.
+    assert_eq!(query.data(&items[0])["supply"], json!(null));
+    let item = items.last().unwrap();
+    assert_eq!(
+        query.data(item)["supply"],
+        json!({
+            "issued": ISSUED,
+            "retired": RETIRED,
+            "existing": 987_000 * UNIT,
+            "reserves": 300 * UNIT,
+            // What exists and is not psi's own.
+            "liquid": 986_700 * UNIT,
+            "bonds": 1_900 * UNIT,
+            // The three parts: 986,700 and 1,900 and 13,000.
+            "whole": 1_001_600 * UNIT,
+        })
+    );
+    assert!(item.followed);
+    // The wallet's plugin was asked, live, for psi's token and nothing else; psi's node once.
+    assert_eq!(
+        (&host.wallet.asked_of, host.wallet.opened.len()),
+        (&vec![vec![PSI]], 0)
+    );
+    assert_eq!(host.reads.len(), 1, "{:?}", host.reads);
+
+    // A pool takes its first payment (its bonds are owed from then on) and 50 psi are paid out of the reserves.
+    host.next_block(vec![totals(250 * UNIT, 3 * FOR_SALE, 100 * UNIT)]);
+    let data = query.data(&host.shown(page));
+    assert_eq!(
+        (
+            &data["supply"]["reserves"],
+            &data["supply"]["liquid"],
+            &data["supply"]["bonds"],
+            &data["supply"]["whole"]
+        ),
+        (
+            &json!(250 * UNIT),
+            &json!(986_750 * UNIT),
+            &json!(2_900 * UNIT),
+            &json!(1_002_650 * UNIT)
+        )
+    );
+
+    // The wallet says a change by itself (500 psi newly issued, 100 retired): the query is answered again.
+    host.wallet
+        .issued
+        .insert(PSI, (ISSUED + 500 * UNIT, RETIRED + 100 * UNIT));
+    host.wallet_says();
+    assert_eq!(
+        query.data(&host.shown(page))["supply"],
+        json!({
+            "issued": 1_000_500 * UNIT,
+            "retired": 13_100 * UNIT,
+            "existing": 987_400 * UNIT,
+            "reserves": 250 * UNIT,
+            "liquid": 987_150 * UNIT,
+            "bonds": 2_900 * UNIT,
+            "whole": 1_003_150 * UNIT,
+        })
+    );
+    // Neither psi's node nor the wallet was asked anything more.
+    assert_eq!(
+        (host.reads.len(), host.wallet.asked_of.len()),
+        (1, 1),
+        "{:?}",
+        host.reads
+    );
+
+    // The wallet cannot say any more: what it said stands, and the answer says it is not followed.
+    host.wallet.tokens_fail = Some("the node could not be asked".into());
+    host.wallet_says();
+    let item = host.shown(page);
+    assert_eq!(
+        (&query.data(&item)["supply"]["issued"], item.followed),
+        (&json!(1_000_500 * UNIT), false)
+    );
+
+    // Nobody shows it any more: the wallet's query is withdrawn, and what it said is not kept.
+    host.withdraw(page);
+    assert_eq!(host.wallet_lives(), 0);
+    host.wallet.tokens_fail = None;
+    host.wallet.issued.insert(PSI, (2 * ISSUED, RETIRED));
+    let page = host.open(&query);
+    let items = host.items(page);
+    assert_eq!(query.data(&items[0])["supply"], json!(null));
+    assert_eq!(
+        query.data(items.last().unwrap())["supply"]["issued"],
+        json!(2 * ISSUED)
+    );
+}
+
+// THE FAULTS THIS CATCHES: a figure made up where the wallet said none (nobody signed in, a wallet
+// that failed, a token it does not know); reserves said to be more than exists, or a part below nought;
+// a wallet that says its answer is not followed passed on as followed.
+#[test]
+fn where_the_wallet_cannot_say_how_much_psi_there_is_nothing_is_made_up() {
+    // Nobody is signed in: the wallet says a token's details to a person. The field fails in its
+    // words, and what anybody may read of psi is answered.
+    let query = Prepared::new("{ totals { reserves } supply { issued whole } }");
+    let mut host = Host::start_as("");
+    host.node.totals.insert("reserves", 9);
+    let page = host.open(&query);
+    let answer = query.read(&host.shown(page).answer);
+    assert_eq!(
+        answer["data"],
+        json!({ "totals": { "reserves": 9 }, "supply": null })
+    );
+    assert_eq!(answer["errors"][0]["message"], json!("not-signed-in"));
+
+    // The wallet fails, then knows no such token: its words, and the words for that.
+    for (fails, words) in [
+        (
+            Some("the node could not be asked"),
+            "the node could not be asked",
+        ),
+        (None, "the wallet knows no token 1"),
+    ] {
+        let mut host = Host::start();
+        host.wallet.tokens_fail = fails.map(str::to_string);
+        host.wallet.issued.clear();
+        let page = host.open(&query);
+        let answer = query.read(&host.shown(page).answer);
+        assert_eq!(answer["data"]["supply"], json!(null), "{answer}");
+        assert_eq!(answer["errors"][0]["message"], json!(words));
+        assert_eq!(host.ended(page), None);
+    }
+
+    // Psi not started: there is no token to ask about, and the wallet is not asked.
+    let mut host = Host::start();
+    host.node.started = false;
+    let page = host.open(&query);
+    let answer = query.read(&host.shown(page).answer);
+    assert_eq!(
+        (&answer["data"]["supply"], &answer["errors"]),
+        (&json!(null), &json!(null))
+    );
+    assert!(host.wallet.asked_of.is_empty());
+
+    // Reserves the wallet's totals do not account for (it is a block behind psi's own): no more is
+    // said to be in the reserves than exists, and nothing is liquid.
+    let mut host = Host::start();
+    host.node.totals.insert("reserves", 300 * UNIT);
+    host.wallet.issued.insert(PSI, (250 * UNIT, 50 * UNIT));
+    host.wallet.silent = true;
+    let query = Prepared::new(SUPPLY);
+    let page = host.open(&query);
+    let item = host.shown(page);
+    assert_eq!(
+        query.data(&item)["supply"],
+        json!({ "issued": 250 * UNIT, "retired": 50 * UNIT, "existing": 200 * UNIT, "reserves": 200 * UNIT, "liquid": 0, "bonds": 0, "whole": 50 * UNIT })
+    );
+    // The wallet says its answer is not followed: so does this one.
+    assert!(!item.followed);
+}
+
+// ---- the page's own queries
 // ---- the page's own queries
 
 fn kept(name: &str, bytes: &[u8]) {
@@ -1006,6 +1175,7 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
         Prepared::new(include_str!("../../ui/src/queries/quote.graphql")),
         Prepared::new(include_str!("../../ui/src/queries/btcQuote.graphql")),
     );
+    let supply = Prepared::new(include_str!("../../ui/src/queries/supply.graphql"));
     // Psi not started: what the page is told then.
     let mut host = Host::start();
     host.node.started = false;
@@ -1013,6 +1183,26 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     let item = host.shown(page);
     assert_eq!(public.data(&item)["config"], json!(null));
     kept("public.unstarted.answer", &item.answer);
+
+    // Nobody is signed in, and a wallet that cannot say: what the page is told of where psi is.
+    for (user, fails, name) in [
+        ("", None, "supply.nobody.answer"),
+        (
+            "alice",
+            Some("the node could not be asked"),
+            "supply.failed.answer",
+        ),
+    ] {
+        let mut host = Host::start_as(user);
+        host.wallet.tokens_fail = fails.map(str::to_string);
+        let page = host.open(&supply);
+        let item = host.shown(page);
+        assert_eq!(
+            supply.read(&item.answer)["errors"][0]["message"],
+            json!(fails.unwrap_or("not-signed-in"))
+        );
+        kept(name, &item.answer);
+    }
 
     // The third closing is open (it closes at 13,000) and day 123 (it ends at 12,400).
     let mut host = Host::start();
@@ -1123,6 +1313,27 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     assert_eq!(data["pools"].as_array().unwrap().len(), 5, "{data}");
     // (Closing 2's pool of 60 moons closed at 0.999 psi a bond.)
     assert_eq!(data["pools"][3]["yearly"], json!(6_925), "{data}");
+
+    // Where every psi is: 1,000,000 issued and 13,000 retired by the wallet's word; 900 in psi's
+    // reserves; 5,000 bonds sold and 100 redeemed.
+    kept("supply.request", &supply.request("{}"));
+    let s = host.open(&supply);
+    let (data, _) = said(&mut host, &supply, s, "supply.answer");
+    assert_eq!(
+        data["supply"],
+        json!({ "issued": ISSUED, "retired": RETIRED, "existing": 987_000 * UNIT, "reserves": 900 * UNIT, "liquid": 986_100 * UNIT, "bonds": 4_900 * UNIT, "whole": 1_004_000 * UNIT })
+    );
+    // The wallet says 500 psi more were issued and 100 more retired: the page is told again.
+    host.wallet
+        .issued
+        .insert(PSI, (ISSUED + 500 * UNIT, RETIRED + 100 * UNIT));
+    host.wallet_says();
+    let (data, _) = said(&mut host, &supply, s, "supply.more.answer");
+    assert_eq!(
+        (&data["supply"]["liquid"], &data["supply"]["whole"]),
+        (&json!(986_500 * UNIT), &json!(1_004_500 * UNIT))
+    );
+    host.withdraw(s);
 
     // What she types into the panel of the pool of 1 moon (250 psi are in it): 25 psi, and then more
     // than the pool has room for; and 0.004 btc into the day's pool (0.00004 btc are in it).

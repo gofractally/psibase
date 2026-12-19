@@ -177,6 +177,37 @@ pub struct BtcQuote {
     pub psi: u64,
 }
 
+/// WHERE EVERY PSI IS: every psi ever issued or promised, in three parts
+/// (`liquid`, `bonds`, `retired`) that make `whole`. `issued` and
+/// `retired` are the token's own totals, which the wallet's plugin says;
+/// the reserves and what the bonds will pay are psi's. The reserves are
+/// psi's own and are in no part: what is locked in bonds is what the
+/// bonds will pay, and the reserves are held to pay it.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
+)]
+pub struct Supply {
+    /// How much psi was ever issued. From the wallet's plugin.
+    pub issued: u64,
+    /// How much of it was retired (destroyed for good). From the
+    /// wallet's plugin.
+    pub retired: u64,
+    /// The psi that exists: `issued` less `retired`. Derived.
+    pub existing: u64,
+    /// Of that, psi's own reserves (as `Totals.reserves`, and no more
+    /// than exists).
+    pub reserves: u64,
+    /// The psi that exists and is not in the reserves: held by accounts,
+    /// free to send. It includes what was paid in as fuel: nothing
+    /// public says how much that is. Derived.
+    pub liquid: u64,
+    /// What the bonds not yet redeemed will pay (as `Totals.owed`).
+    pub bonds: u64,
+    /// `liquid`, `bonds` and `retired` together: every psi issued or
+    /// promised. Derived.
+    pub whole: u64,
+}
+
 /// A day's btc pool: `psi` is sold for `btc`. From the service, but `ends_at`.
 #[derive(
     Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,

@@ -86,6 +86,16 @@ type Query {
     "The payment, in the smallest unit of btc."
     amount: UInt64!
   ): BtcQuote
+  """
+  WHERE EVERY PSI IS: how much was ever issued and how much of it
+  retired (the token's own totals, which the wallet's plugin says),
+  psi's reserves and what its bonds will pay, and the three parts
+  they make. Null until the wallet's plugin has answered. It fails
+  in the wallet's words where the wallet could not say:
+  `not-signed-in` where nobody is signed in (the wallet says a
+  token's details to a signed-in person).
+  """
+  supply: Supply
 }
 
 "What psi runs by. From the service, but `terms`."
@@ -424,4 +434,42 @@ type BtcQuote {
   day's psi, rounded down.
   """
   psi: UInt64!
+}
+
+"""
+WHERE EVERY PSI IS: every psi ever issued or promised, in three parts
+(`liquid`, `bonds`, `retired`) that make `whole`. `issued` and
+`retired` are the token's own totals, which the wallet's plugin says;
+the reserves and what the bonds will pay are psi's. The reserves are
+psi's own and are in no part: what is locked in bonds is what the
+bonds will pay, and the reserves are held to pay it.
+"""
+type Supply {
+  "How much psi was ever issued. From the wallet's plugin."
+  issued: UInt64!
+  """
+  How much of it was retired (destroyed for good). From the
+  wallet's plugin.
+  """
+  retired: UInt64!
+  "The psi that exists: `issued` less `retired`. Derived."
+  existing: UInt64!
+  """
+  Of that, psi's own reserves (as `Totals.reserves`, and no more
+  than exists).
+  """
+  reserves: UInt64!
+  """
+  The psi that exists and is not in the reserves: held by accounts,
+  free to send. It includes what was paid in as fuel: nothing
+  public says how much that is. Derived.
+  """
+  liquid: UInt64!
+  "What the bonds not yet redeemed will pay (as `Totals.owed`)."
+  bonds: UInt64!
+  """
+  `liquid`, `bonds` and `retired` together: every psi issued or
+  promised. Derived.
+  """
+  whole: UInt64!
 }

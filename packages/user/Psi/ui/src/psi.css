@@ -12,6 +12,8 @@
     --axis: #c2c2c2;
     --border: rgba(11, 11, 11, 0.1);
     --series-1: #257de0;
+    --series-2: #f47230;
+    --gone: #9a9a9a;
     --accent: #1b64be; /* the button and the link: 5.9 to 1 on the surface */
     --on-accent: #ffffff;
     --accent-wash: #e8f1fd;
@@ -35,6 +37,8 @@
         --axis: #474747;
         --border: rgba(255, 255, 255, 0.1);
         --series-1: #338ced;
+        --series-2: #e76624;
+        --gone: #707070;
         --accent: #6aabf1;
         --on-accent: #0b0b0b;
         --accent-wash: #14273d;
@@ -557,6 +561,100 @@ summary:focus-visible {
 }
 .key.bar-key {
     border-top-color: var(--series-1);
+}
+
+/* ---- where every psi is: a ring of three parts, and the same three as a
+   table. Liquid and bonds are the first two hues of the chart palette, in
+   that order; retired is a gray, because it is gone. Each part is named beside
+   the ring and in the table, so no part is told by its colour alone. */
+.slice {
+    stroke: var(--surface);
+    stroke-width: 2;
+    stroke-linejoin: round;
+}
+.slice.liquid,
+.swatch.liquid,
+.key.fill.liquid {
+    fill: var(--series-1);
+    background: var(--series-1);
+}
+.slice.bonds,
+.swatch.bonds,
+.key.fill.bonds {
+    fill: var(--series-2);
+    background: var(--series-2);
+}
+.slice.retired,
+.swatch.retired,
+.key.fill.retired {
+    fill: var(--gone);
+    background: var(--gone);
+}
+.has-lit .slice:not(.lit) {
+    opacity: 0.45;
+}
+.key.fill {
+    width: 10px;
+    height: 10px;
+    border: 0;
+    border-radius: 2px;
+}
+.leader {
+    fill: none;
+    stroke: var(--axis);
+    stroke-width: 1;
+}
+.ring-name {
+    fill: var(--ink);
+    font-size: 12px;
+    font-weight: 600;
+}
+.ring-share {
+    fill: var(--ink-2);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+.ring-figure {
+    fill: var(--ink);
+    font-size: 15px;
+    font-weight: 650;
+}
+.ring-caption {
+    fill: var(--ink-2);
+    font-size: 12px;
+}
+.swatch {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+    margin-right: 8px;
+}
+.supply {
+    display: grid;
+    grid-template-columns: minmax(0, 380px) minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+    margin: 12px 0;
+}
+.supply .card,
+.supply .rtable {
+    margin: 0;
+}
+.rtable .total > * {
+    border-top: 2px solid var(--axis);
+}
+/* (Where a table is drawn as cards, the ring stands over it, and the line over the total is the row's.) */
+@container page (max-width: 920px) {
+    .supply {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .rtable .total > * {
+        border-top: 0;
+    }
+    .rtable tr.total {
+        border-top: 2px solid var(--axis);
+    }
 }
 
 @container page (max-width: 920px) {

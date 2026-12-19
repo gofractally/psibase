@@ -11,7 +11,7 @@
 
 use crate::api::live::{
     self, Bid, Bond, BtcBid, BtcQuote, Config, Day, Held, HeldBond, Line, Mine, Open, Pool, Quote,
-    Totals,
+    Supply, Totals,
 };
 use crate::picture::{self, BidRow, BtcBidRow, Change, Part, Reads};
 use psi_core::share;
@@ -58,6 +58,8 @@ pub struct Root {
     pub reads: RefCell<Reads>,
     /// Whether this run selected what the person holds at psi.
     pub wallet: Cell<bool>,
+    /// Whether this run selected how much psi there is.
+    pub issued: Cell<bool>,
     /// Whether the answer includes what the chain has not yet said.
     pub pending: Cell<bool>,
 }
@@ -68,6 +70,7 @@ impl Root {
             user,
             reads: RefCell::default(),
             wallet: Cell::new(false),
+            issued: Cell::new(false),
             pending: Cell::new(false),
         }
     }
@@ -554,6 +557,40 @@ impl Root {
             price: all.map_or(0, |all| share(all, psi, one(config.precision))),
             psi: all.map_or(0, |all| share(amount, all, psi)),
         })
+    }
+
+    /// WHERE EVERY PSI IS: how much was ever issued and how much of it
+    /// retired (the token's own totals, which the wallet's plugin says),
+    /// psi's reserves and what its bonds will pay, and the three parts
+    /// they make. Null until the wallet's plugin has answered. It fails
+    /// in the wallet's words where the wallet could not say:
+    /// `not-signed-in` where nobody is signed in (the wallet says a
+    /// token's details to a signed-in person).
+    fn supply(&self) -> Result<Option<Supply>, String> {
+        self.note(Part::Head);
+        self.issued.set(true);
+        let (said, failed) = picture::issued();
+        // (What it said before it failed stands, and the answer says that it is not followed.)
+        let Some((issued, retired)) = said else {
+            return match failed.is_empty() {
+                true => Ok(None),
+                false => Err(failed),
+            };
+        };
+        let t = picture::totals();
+        let existing = issued.saturating_sub(retired);
+        let reserves = t.reserves.min(existing);
+        let liquid = existing - reserves;
+        let bonds = t.sold.saturating_sub(t.redeemed);
+        Ok(Some(Supply {
+            issued,
+            retired,
+            existing,
+            reserves,
+            liquid,
+            bonds,
+            whole: liquid.saturating_add(bonds).saturating_add(retired),
+        }))
     }
 }
 

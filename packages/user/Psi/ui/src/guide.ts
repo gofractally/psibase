@@ -89,6 +89,24 @@ export const guide = (config: Config | undefined): Part[] => {
             ],
         },
         {
+            id: "supply",
+            title: "Where every psi is",
+            body: [
+                "The ring counts every psi issued or promised, in three parts:",
+                {
+                    list: [
+                        "Liquid: psi that exists and is not in psi's own reserves. It is held by accounts and free to send.",
+                        "In bonds: what the bonds not yet redeemed will pay. A bond counts as the one psi it pays when it has matured.",
+                        "Retired: psi destroyed for good.",
+                    ],
+                },
+                "The reserves are psi's own and are in no part. They are held to pay the bonds, and the bonds are counted.",
+                "How much psi was ever issued, and how much of it retired, are the token's own totals. The Wallet says them, to a person who is signed in.",
+                { head: "Not counted apart yet" },
+                "psi paid in as fuel. Nothing public says how much that is, so it is counted as liquid.",
+            ],
+        },
+        {
             id: "reserves",
             title: "Reserves",
             body: [

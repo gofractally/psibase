@@ -14,6 +14,7 @@ import type { MineData } from "./generated/mine.pql";
 import type { PoolsData } from "./generated/pools.pql";
 import type { PublicData } from "./generated/public.pql";
 import type { QuoteData } from "./generated/quote.pql";
+import type { SupplyData } from "./generated/supply.pql";
 import { type Answer, WAITING } from "./live";
 
 export type Config = NonNullable<PublicData["config"]>;
@@ -28,6 +29,7 @@ export type BtcBid = Mine["btcBids"][number];
 export type HeldBond = NonNullable<Mine["bonds"]>[number];
 export type Day = NonNullable<DaysData["days"]>[number];
 export type PastPool = NonNullable<PoolsData["pools"]>[number];
+export type Supply = NonNullable<SupplyData["supply"]>;
 
 export type Model = {
     /** The page's clock, in seconds since 1970. */
@@ -47,9 +49,11 @@ export type Model = {
     quote: Answer<QuoteData>;
     /** The same of the btc pool. */
     btcQuote: Answer<BtcQuoteData>;
+    /** Where every psi is; waiting while the Supply section is not shown. */
+    supply: Answer<SupplyData>;
 };
 
-export const start = (now: number): Model => ({ now, askedAt: 0, dueAt: 0, user: "", pub: WAITING, due: WAITING, mine: WAITING, days: WAITING, pools: WAITING, quote: WAITING, btcQuote: WAITING });
+export const start = (now: number): Model => ({ now, askedAt: 0, dueAt: 0, user: "", pub: WAITING, due: WAITING, mine: WAITING, days: WAITING, pools: WAITING, quote: WAITING, btcQuote: WAITING, supply: WAITING });
 
 /** How often what the lines are due is asked about anew, in seconds, while the chain's events arrive. */
 export const DUE_EVERY = 15;
@@ -114,6 +118,16 @@ export const phase = (open: Open, config: Config, now: number): number => Math.m
 /** The reserves as a share of what is owed on bonds, in tenths of a percent; undefined: nothing is owed. */
 export const cover = (totals: Totals): number | undefined => (totals.owed > 0n ? Number((totals.reserves * 1000n) / totals.owed) : undefined);
 
+/**
+ * The parts of the ring, in the order they are drawn and listed: the plugin's
+ * three figures that make its `whole`. `key` is the part's class in psi.css.
+ */
+export const supplyParts = (s: Supply): { key: "liquid" | "bonds" | "retired"; name: string; value: bigint }[] => [
+    { key: "liquid", name: "Liquid", value: s.liquid },
+    { key: "bonds", name: "In bonds", value: s.bonds },
+    { key: "retired", name: "Retired", value: s.retired },
+];
+
 /** What a person asks of psi here: one method of the plugin each. */
 export type Ask =
     | { do: "bid"; term: number; amount: bigint }
@@ -140,3 +154,6 @@ export const DONE: Record<Ask["do"], string> = {
 export const NOT_FOLLOWED = "Not updating by itself right now. It refreshes when you open this page or do something.";
 export const NOT_STARTED = "psi has not been started on this network.";
 export const SIGN_IN = "Sign in to pay in and to see what is yours.";
+/** The plugin's word for a field that is said to a signed-in person only. */
+export const NOT_SIGNED_IN = "not-signed-in";
+export const SIGN_IN_SUPPLY = "Sign in to see where every psi is.";

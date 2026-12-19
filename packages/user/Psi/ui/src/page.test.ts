@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { btcQuoteQuery } from "./generated/btcQuote.pql";
 import { dueQuery } from "./generated/due.pql";
 import { publicQuery } from "./generated/public.pql";
-import { NOT_FOLLOWED, NOT_STARTED, SIGN_IN } from "./model";
+import { NOT_FOLLOWED, NOT_STARTED, SIGN_IN, SIGN_IN_SUPPLY } from "./model";
 import { mount } from "./page";
 import { fixture, hex, stub } from "./testing";
 
@@ -416,6 +416,76 @@ describe("History, Supply, Budget and the write-up", () => {
         ]);
     });
 
+    // THE FAULTS THIS CATCHES: a part shown under another's name or colour, or left out; a share said of
+    // another whole than the plugin's; the reserves drawn as a part; a figure the page worked out itself; the
+    // ring kept as it was when the plugin answers again.
+    it("draws where every psi is as the plugin says it, and again when the plugin says otherwise", async () => {
+        page = await open("#supply");
+        page.answered();
+        // Nothing is said of it before the plugin has.
+        expect(text("#ring")).toEqual(["…"]);
+        page.say("supply");
+        const part = () => rows("#ring table").map((row) => row.join(" | "));
+        expect(part()).toEqual(["Liquid | 986,100.0000 | 98.2%", "In bonds | 4,900.0000 | 0.4%", "Retired | 13,000.0000 | 1.2%", "Issued or promised | 1,004,000.0000 | 100.0%"]);
+        expect(text("#issued")).toEqual(["1,000,000.0000 psi ever issued · 987,000.0000 exist"]);
+        // The ring: the three parts in that order from the top, each in its own colour, named beside it with its share.
+        const ring = document.querySelector("#ring svg")!;
+        expect(ring.getAttribute("aria-label")).toBe("Every psi issued or promised, 1,004,000.0000 in all, by where it is now");
+        expect([...ring.querySelectorAll(".slice")].map((slice) => slice.getAttribute("class"))).toEqual(["slice liquid", "slice bonds", "slice retired"]);
+        expect([...document.querySelectorAll("#ring tbody .swatch")].map((swatch) => swatch.className)).toEqual(["swatch liquid", "swatch bonds", "swatch retired"]);
+        const beside = [...ring.querySelectorAll(".ring-name")].map((name) => `${name.textContent} ${name.nextElementSibling?.textContent}`);
+        expect(beside.sort()).toEqual(["In bonds 0.4%", "Liquid 98.2%", "Retired 1.2%"]);
+        // (The played window is a narrow one: the words in the ring's hole are on two lines.)
+        expect(text("#ring .ring-figure, #ring .ring-caption")).toEqual(["1.0M psi", "issued or", "promised"]);
+        // A part pointed at says its figures, with its own colour's key.
+        ring.querySelectorAll(".slice")[1].dispatchEvent(new Event("pointerenter"));
+        expect(text("#ring .tip")).toEqual(["In bonds4,900.0000psi0.4%of all issued or promised"]);
+        expect(document.querySelector("#ring .tip .key")!.className).toBe("key fill bonds");
+        // The reserves and what was paid out stand under it, as before.
+        expect(text(".tile")[0]).toBe("Reserves900.0000 psi");
+
+        // The wallet says more was issued and retired: the plugin answers again, and the page asked nothing.
+        page.say("supply", "supply.more");
+        expect(part()).toEqual(["Liquid | 986,500.0000 | 98.2%", "In bonds | 4,900.0000 | 0.4%", "Retired | 13,100.0000 | 1.3%", "Issued or promised | 1,004,500.0000 | 100.0%"]);
+        expect(text("#issued")).toEqual(["1,000,500.0000 psi ever issued · 987,400.0000 exist"]);
+        expect(page.opened.filter((o) => hex(o.query) === hex(fixture("supply.request"))).length).toBe(1);
+    });
+
+    // THE FAULTS THIS CATCHES: the wallet kept asked how much psi there is while nobody looks; what was said
+    // before shown as current when the section is opened again; the query opened on every section.
+    it("asks where every psi is only while the section is shown", async () => {
+        page = await open("#supply");
+        page.answered();
+        page.say("supply");
+        const first = page.of("supply");
+        await page.go("#budget");
+        expect(first.stopped).toBe(true);
+        expect(() => page!.of("supply")).toThrow("0 open queries are supply");
+        // A late answer of the query that was stopped changes nothing, and draws nothing.
+        first.onItem({ block: 41, pending: false, followed: true, answer: fixture("supply.more.answer") });
+        expect(document.getElementById("ring")).toBeNull();
+        await page.go("#supply");
+        expect(page.of("supply")).not.toBe(first);
+        expect(text("#ring")).toEqual(["…"]);
+        page.say("supply", "supply.more");
+        expect(rows("#ring table")[2]).toEqual(["Retired", "13,100.0000", "1.3%"]);
+    });
+
+    // THE FAULTS THIS CATCHES: figures made up where the plugin said none; the plugin's word for "nobody is
+    // signed in" shown as it is; another failure hidden behind "sign in".
+    it("says why where every psi is cannot be said, and still shows psi's own figures", async () => {
+        page = await open("#supply", "");
+        page.say("public");
+        page.say("supply", "supply.nobody");
+        expect(text("#ring")).toEqual([SIGN_IN_SUPPLY]);
+        expect(document.querySelector("#ring svg")).toBeNull();
+        expect(text(".tile")[0]).toBe("Reserves900.0000 psi");
+        page.say("supply", "supply.failed");
+        expect(text("#ring")).toEqual(["the node could not be asked"]);
+        page.end("supply", "psi stopped");
+        expect(text("#ring")).toEqual(["psi stopped"]);
+    });
+
     // THE FAULT THIS CATCHES: cover said of the wrong two figures, or what was paid from reserves and what was
     // newly issued not adding up to what was paid.
     it("shows the reserves against what is owed, and what was paid out", async () => {
@@ -451,13 +521,18 @@ describe("History, Supply, Budget and the write-up", () => {
     it("says the network's own figures in the write-up, and an i links to its part", async () => {
         page = await open("#how/auctions");
         page.answered();
-        expect(text(".guide-nav a")).toEqual(["About PSI", "The bond pools", "Bonds and redeeming them", "The daily btc pool", "Reserves", "The budget", "Held at psi"]);
+        expect(text(".guide-nav a")).toEqual(["About PSI", "The bond pools", "Bonds and redeeming them", "The daily btc pool", "Where every psi is", "Reserves", "The budget", "Held at psi"]);
         expect(tidy(document.getElementById("how-auctions")!.textContent)).toContain("On this network a moon is 16.67 minutes: a closing comes that often.");
         expect(tidy(document.getElementById("how-auctions")!.textContent)).toContain("the pool's 1,000.0000 bonds are divided");
         expect(tidy(document.getElementById("how-btc")!.textContent)).toContain("psi sells 700.0000 psi for btc every day");
         await page.go("#budget");
         expect(document.querySelector("h1 .info-tip a")!.getAttribute("href")).toBe("#how/budget");
         expect(document.title).toBe("Budget · psi");
+        await page.go("#supply");
+        expect([...document.querySelectorAll("h1 .info-tip a, h2 .info-tip a")].map((link) => link.getAttribute("href"))).toEqual(["#how/supply", "#how/reserves", "#how/reserves"]);
+        expect(document.getElementById("how-supply")).toBeNull();
+        await page.go("#how/supply");
+        expect(tidy(document.getElementById("how-supply")!.textContent)).toContain("psi paid in as fuel. Nothing public says how much that is, so it is counted as liquid.");
     });
 });
 

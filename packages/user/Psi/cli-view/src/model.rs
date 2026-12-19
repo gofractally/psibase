@@ -14,7 +14,7 @@
 //! to them, and asks again with a later time when one has passed
 //! ([`Model::ask_again`]).
 
-use crate::queries::{btc_quote, mine, public, quote};
+use crate::queries::{btc_quote, mine, public, quote, supply};
 use psibase_client_plugin::live::Live;
 
 pub const UPDATED: &str = "psi was updated: open it again.";
@@ -260,6 +260,20 @@ pub fn amount(units: u64, places: u8) -> String {
     text
 }
 
+/// A part's share of a whole, to a tenth of a percent, rounded down:
+/// `98.5%`. A part that is something and under a tenth says so; "none"
+/// where the whole is nothing. (As the page says it.)
+pub fn share(part: u64, whole: u64) -> String {
+    if whole == 0 {
+        return "none".to_string();
+    }
+    let tenths = u128::from(part) * 1000 / u128::from(whole);
+    match (part > 0, tenths) {
+        (true, 0) => "<0.1%".to_string(),
+        _ => format!("{}.{}%", tenths / 10, tenths % 10),
+    }
+}
+
 /// What a person typed as an amount of a token with `places` decimal
 /// places, in the token's smallest unit. None: not an amount of it
 /// (nothing, no digit, a second point, more places than the token has,
@@ -329,6 +343,16 @@ fn moons(term: u8) -> String {
     }
 }
 
+/// Where every psi is, as the plugin says it: the three parts and what
+/// they make.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Supply {
+    pub liquid: u64,
+    pub bonds: u64,
+    pub retired: u64,
+    pub whole: u64,
+}
+
 #[derive(Debug, Default)]
 pub struct Model {
     /// The view's clock, in seconds since 1970, as last told.
@@ -346,6 +370,11 @@ pub struct Model {
     pub unconfirmed: (bool, bool),
     /// The chain's events do not reach the plugin now, as the last answer said.
     pub not_followed: bool,
+    /// Where every psi is; none: the plugin has not said, or could not.
+    pub supply: Option<Supply>,
+    /// Why it could not, in the plugin's words; empty: nothing failed, or
+    /// nobody is signed in (the view says that once, of the person's own).
+    pub supply_failed: String,
     /// The line pointed at, and its place among those that can be.
     pub selected: Option<Target>,
     pub at: usize,
@@ -618,6 +647,43 @@ impl Model {
                 .unwrap_or_default())),
             Err(why) => self.say(Err(why)),
         }
+    }
+
+    /// An answer of the live query of where every psi is.
+    pub fn supply(&mut self, item: Result<Live, String>) {
+        let (said, why) = match read!(supply, item) {
+            // (Null twice over: a field that may fail, of a value that may not be there yet.)
+            Ok((
+                _,
+                _,
+                Some(supply::Data {
+                    supply: Some(Some(s)),
+                }),
+                _,
+            )) => (
+                Some(Supply {
+                    liquid: s.liquid,
+                    bonds: s.bonds,
+                    retired: s.retired,
+                    whole: s.whole,
+                }),
+                String::new(),
+            ),
+            // The field is null: the wallet has not said yet, or could not (its words are the first error).
+            Ok((_, _, _, errors)) => (
+                None,
+                errors
+                    .first()
+                    .map(|e| e.message.clone())
+                    .unwrap_or_default(),
+            ),
+            Err(why) => (None, why),
+        };
+        self.supply = said;
+        self.supply_failed = match why == psi_client_api::live::NOT_SIGNED_IN {
+            true => String::new(),
+            false => why,
+        };
     }
 
     /// An answer of the live query of the person's own.
@@ -1289,6 +1355,26 @@ pub fn lines(model: &Model) -> (Vec<Row>, Option<(u16, u16)>) {
             psi(public.minted)
         ),
     ));
+    // Where every psi is: the plugin's three parts of all that was issued or promised.
+    if let Some(s) = &model.supply {
+        rows.push(row(
+            Kind::Dim,
+            format!(
+                "Liquid {} {}   in bonds {} {}   retired {} {}",
+                psi(s.liquid),
+                share(s.liquid, s.whole),
+                psi(s.bonds),
+                share(s.bonds, s.whole),
+                psi(s.retired),
+                share(s.retired, s.whole)
+            ),
+        ));
+    } else if !model.supply_failed.is_empty() {
+        rows.push(row(
+            Kind::Dim,
+            format!("Where every psi is: {}", model.supply_failed),
+        ));
+    }
     rows.push(row(Kind::Plain, ""));
     let mut cursor = None;
     if let (false, Some((_, name))) = (model.typed.is_empty(), model.typing()) {
