@@ -36,8 +36,6 @@ export type DummyOptions = {
     tick?: number;
     /** The clock stands still at the start (tests). */
     frozen?: boolean;
-    /** The wallet must ask first: a token's first deposit answers NEEDS_USER with the wallet's page; sent again, it is applied. */
-    needsUser?: boolean;
 };
 export type Dummy = ExHooks & {
     /** How often a page of history older than the newest was asked for (tests and the walk). */
@@ -203,16 +201,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     let nextTx = 1;
     const live = show !== "busy"; // (whether the node follows the subscription: the node's to say)
     const asked = { history: [] as string[] };
-    // (The person sent to the wallet's page for the read is taken to have allowed it there: the page loaded again
-    // in this tab finds it allowed, once. `open_wallet` below.)
-    const ALLOWED = "ex.mock.read";
-    let reads = show !== "nowallet", readAsked = false; // prettier-ignore
-    try {
-        readAsked = sessionStorage.getItem(ALLOWED) !== null;
-        sessionStorage.removeItem(ALLOWED);
-    } catch {
-        // (no storage)
-    }
+    let reads = show !== "nowallet";
 
     const get = (map: Map<TokenId, bigint>, id: TokenId) => map.get(id) ?? 0n;
     const add = (map: Map<TokenId, bigint>, id: TokenId, v: bigint) => {
@@ -448,7 +437,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
                 changed(...parts, "STAMP", "HISTORY", ...(refused ? [] : again()));
                 // (the person's own trade moves the pool as anybody's does: a stop is checked at every change of it)
                 if (!refused) checkStops();
-                done(refused ? { state: "REFUSED", id: null, refused, ask: null } : { state: "APPLIED", id: "tx" + nextTx++, refused: null, ask: null });
+                done(refused ? { state: "REFUSED", id: null, refused } : { state: "APPLIED", id: "tx" + nextTx++, refused: null });
             }),
         );
 
@@ -722,10 +711,9 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     const publicOrder = (o: Ord): Order => ({ id: o.id, market: o.market, side: o.side, kind: o.kind, price: o.price, remaining: o.remaining, claimable: o.claimable, open: o.open, expires: o.expires, auto: o.expires === null ? "NONE" : o.due ? "DUE" : o.autoOn ? "ARMED" : "ASK" });
     /** A page of markets by id: at most 100, after the cursor (the id of the last of the page before). */
     const page = (all: M[], first: number, after: string | null): M[] => all.sort((a, b) => a.id - b.id).filter((m) => after === null || m.id > Number(after)).slice(0, Math.max(0, Math.min(first, 100)));
-    const marginNotOpen = (): Promise<Receipt> => Promise.resolve({ state: "REFUSED", id: null, refused: "margin not open", ask: null });
+    const marginNotOpen = (): Promise<Receipt> => Promise.resolve({ state: "REFUSED", id: null, refused: "margin not open" });
     const marginOf = (market: MarketId) => (stage2 && market === MARGIN_MARKET ? null : "margin not open");
 
-    const approved = new Set<TokenId>();
     const deposit = (token: TokenId, amount: Quantity, target: "SPOT" | "MARGIN", market: MarketId | null) => send(delay, () => {
         if (amount <= 0n) return "zero amount";
         if (target === "MARGIN" && marginOf(market ?? 0)) return "margin not open";
@@ -795,31 +783,9 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         }), // prettier-ignore
 
         // ---------------------------------------------- plugin.schema: intents
-        // (No wallet to go to here: what was asked is taken as allowed, and the intent sent again is applied.)
-        open_wallet: (ask) => {
-            if (!ask.endsWith("&read")) return;
-            try {
-                sessionStorage.setItem(ALLOWED, "1");
-            } catch {
-                // (no storage)
-            }
-        },
-        // (`show=nowallet`: the wallet has not let this app read yet; with `needsUser` it names its page first, once.)
-        request_read: () => {
-            if (!reads && options.needsUser && !readAsked) {
-                readAsked = true;
-                return Promise.resolve<Receipt>({ state: "NEEDS_USER", id: null, refused: null, ask: "https://wallet.mock.invalid/approve?app=ex&read" });
-            }
-            return send(0, () => void (reads = true), "SESSION", "BALANCES");
-        },
-        deposit: (token, amount, target, market) => {
-            // the wallet has not been asked about this token yet: its page is named, and the intent is sent again after
-            if (options.needsUser && user && !approved.has(token)) {
-                approved.add(token);
-                return Promise.resolve<Receipt>({ state: "NEEDS_USER", id: null, refused: null, ask: `https://wallet.mock.invalid/approve?app=ex&token=${token}` });
-            }
-            return deposit(token, amount, target, market);
-        },
+        // (`show=nowallet`: the wallet has not let this app read yet. No wallet to ask here: what is asked is taken as allowed.)
+        request_read: () => send(0, () => void (reads = true), "SESSION", "BALANCES"),
+        deposit,
         withdraw: (token, amount) => send(delay, () => {
             if (amount <= 0n) return "zero amount";
             if (get(spot, token) < amount) return "insufficient funds";

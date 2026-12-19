@@ -22,8 +22,6 @@ export const hooks = makeDummy({
     markets: query.get("markets") === "none" ? "none" : undefined,
     scheme: scheme === "dark" || scheme === "light" ? (scheme as Scheme) : "auto",
     delay: 250,
-    // ?state=needs-user: the wallet must ask before a token's first deposit
-    needsUser: query.get("state") === "needs-user",
     tick: query.get("tick") === "off" ? 0 : 3000,
 });
 // (For the walk: how often an older page of history was asked for.)

@@ -15,7 +15,7 @@ import { Book, ChartPanel, type ChartMode, Details, Strip, Trades } from "./comp
 import type { Level, MarketId, Mode, OrderId, Price, Receipt, Settings } from "./hooks";
 import { HistoryPages, first, isUnread, rowsOf } from "./lib/history";
 import { useLive, useNarrow } from "./lib/use";
-import { type Page, PageContext, type Pending, type Sheet, keepRead, takeDraft, takeRead, words } from "./view";
+import { type Page, PageContext, type Pending, type Sheet, words } from "./view";
 
 type NarrowTab = "chart" | "book" | "trades" | "order" | "account";
 const NTABS: [NarrowTab, string][] = [["chart", "Chart"], ["book", "Book"], ["trades", "Trades"], ["order", "Order"], ["account", "Account"]]; // prettier-ignore
@@ -45,8 +45,8 @@ export function App() {
     const [marked, setMarkedId] = useState<OrderId | null>(null);
     const [pending, setPending] = useState<Pending[]>([]);
     const [lendPreview, setLendPreview] = useState<number | null>(null);
-    const [sheet, setSheet] = useState<Sheet | null>(takeDraft);
-    const [toast, setToast] = useState<{ text: string; ask?: string; n: number } | null>(null);
+    const [sheet, setSheet] = useState<Sheet | null>(null);
+    const [toast, setToast] = useState<{ text: string; n: number } | null>(null);
     const [wanted, setWanted] = useState<{ base: number; quote: number; fee: number } | null>(null);
 
     const market = markets?.find((m) => m.id === marketId) ?? markets?.[0] ?? null;
@@ -98,20 +98,11 @@ export function App() {
     }, [wanted, markets]);
 
     const hide = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const say = useCallback((text: string, ask?: string) => {
-        setToast((t) => ({ text, ask, n: (t?.n ?? 0) + 1 }));
+    const say = useCallback((text: string) => {
+        setToast((t) => ({ text, n: (t?.n ?? 0) + 1 }));
         if (hide.current) clearTimeout(hide.current);
-        hide.current = setTimeout(() => setToast(null), ask ? 8000 : 2200);
+        hide.current = setTimeout(() => setToast(null), 2200);
     }, []);
-    // Back from the wallet's page, where the person went to let this app read: asked again, once, by the page (the
-    // dock's rule for an app at its own address). Nothing is said of the answer: the figures show, or "Show wallet" stays.
-    const readAsk = useRef<string | null>(null);
-    const [again, setAgain] = useState(takeRead);
-    useEffect(() => {
-        if (!again || !user) return;
-        setAgain(false);
-        void hooks.request_read().catch(() => undefined);
-    }, [again, user]);
     const pages = useMemo(() => new HistoryPages((m, before, last) => first(hooks.history(m, null, null, last, before)).then(rowsOf)), []);
 
     const page = useMemo<Page>(
@@ -122,25 +113,16 @@ export function App() {
             user,
             markets: markets ?? [],
             toast: say,
-            async send(intent: Promise<Receipt>, done: string) {
-                const r = await intent.catch((e: unknown): Receipt => ({ state: "REFUSED", id: null, refused: e instanceof Error ? e.message : String(e), ask: null }));
-                if (r.state === "APPLIED") return say(done), { refused: null, ask: null };
-                // the wallet must ask first: its own sentence and ONE button to its page; the person presses again after
-                const refused = r.state === "NEEDS_USER" ? (r.refused ?? "Approve in your wallet") : words(r.refused ?? "refused");
-                say(refused, r.state === "NEEDS_USER" ? (r.ask ?? undefined) : undefined);
-                return { refused, ask: r.state === "NEEDS_USER" ? r.ask : null };
-            },
+            // (Where the wallet must ask the person first, Home shows the wallet's page over this one and the intent waits.)
             async act(intent: Promise<Receipt>, done: string) {
-                return (await this.send(intent, done)).refused;
+                const r = await intent.catch((e: unknown): Receipt => ({ state: "REFUSED", id: null, refused: e instanceof Error ? e.message : String(e) }));
+                if (r.state === "APPLIED") return say(done), null;
+                const refused = words(r.refused ?? "refused");
+                say(refused);
+                return refused;
             },
-            async read() {
-                const answer = await this.send(hooks.request_read(), "Wallet shown");
-                readAsk.current = answer.ask;
-                return answer;
-            },
-            wallet(ask: string) {
-                if (ask === readAsk.current) keepRead();
-                hooks.open_wallet(ask);
+            read() {
+                return this.act(hooks.request_read(), "Wallet shown");
             },
             go(m: MarketId) {
                 setMarketId(m);
@@ -152,12 +134,7 @@ export function App() {
         [features, settings, user, markets, say],
     );
 
-    const toasted = toast && (
-        <div id="toast" role="status" key={toast.n}>
-            {toast.text}
-            {toast.ask && <> <button type="button" className="mini" onClick={() => page.wallet(toast.ask!)}>Open wallet</button></>}
-        </div>
-    ); // prettier-ignore
+    const toasted = toast && <div id="toast" role="status" key={toast.n}>{toast.text}</div>;
     // (No answer yet: nothing is said of the markets.)
     if (!markets) return <main id="app" data-ntab={ntab} />;
     // A NETWORK WITH NO MARKET YET: said, with the one thing to do about it.

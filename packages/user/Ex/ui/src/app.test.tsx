@@ -164,94 +164,25 @@ describe("the page", () => {
         // (the form opens on Buy)
         expect(doc.querySelector("#stop-does")?.textContent).toBe("buys when the price reaches 61,000.00 while this app is open on this device");
     });
-    it("the wallet must ask first: the sheet stays and says so, and ONE button hands what the receipt carried to the hooks", async () => {
-        const doc = await page("state=needs-user");
-        const opened: string[] = [];
-        (globalThis as unknown as { exMock: { open_wallet(ask: string): void } }).exMock.open_wallet = (ask) => void opened.push(ask);
-        await act(async () => (doc.querySelector('#atabs [data-atab="balances"]') as HTMLButtonElement).click());
-        await act(async () => (doc.querySelector('#acct tr[data-token="2"] [data-fund="deposit"]') as HTMLButtonElement).click());
-        await type(doc.querySelector("#d-amt") as HTMLInputElement, "100");
-        await act(async () => (doc.querySelector("#dlg form") as HTMLFormElement).requestSubmit());
-        await act(async () => new Promise((r) => setTimeout(r, 0)));
-        const offered = [...doc.querySelectorAll("#dmsg button")] as HTMLButtonElement[];
-        expect([doc.querySelector("#dmsg")?.firstChild?.textContent, offered.map((b) => b.textContent), doc.querySelectorAll("#dmsg a").length]).toEqual(["Approve in your wallet", ["Open wallet"], 0]);
-        expect(opened).toEqual([]);
-        await act(async () => offered[0].click());
-        // (the page builds no address: what it hands on is the receipt's own `ask`, whatever that is)
-        expect(opened).toEqual(["https://wallet.mock.invalid/approve?app=ex&token=2"]);
-        expect((doc.querySelector("#d-amt") as HTMLInputElement).value).toBe("100");
-        // the same where no sheet is open (the read grant): the word under the page carries the button
-        const under = [...doc.querySelectorAll("#toast button")] as HTMLButtonElement[];
-        expect([under.map((b) => b.textContent), doc.querySelectorAll("#toast a").length]).toEqual([["Open wallet"], 0]);
-        // (That a press REACHES this button is the style sheet's doing, which this DOM does not compute: the node walk
-        // presses it where it is drawn, e2e/ex-walk.mjs "Show wallet".)
-        await act(async () => under[0].click());
-        expect(opened.length).toBe(2);
-        expect(opened[1]).toBe(opened[0]);
-    });
-    it("in a sheet, Show's answer is said in the sheet (the word at the foot of the page is under it), and the sheet comes back as it stood after the wallet's page", async () => {
-        let doc = await page("state=needs-user&show=nowallet");
-        const mock = () => (globalThis as unknown as { exMock: { open_wallet(ask: string): void } }).exMock;
-        const opened: string[] = [];
-        mock().open_wallet = (ask) => void opened.push(ask);
+    it("in a sheet, Show asks the wallet and what it answers is said in the sheet (the word at the foot of the page is under it); allowed, the figure is there to press", async () => {
+        const doc = await page("show=nowallet");
+        const mock = (globalThis as unknown as { exMock: { request_read(): Promise<unknown> } }).exMock;
+        const allowed = mock.request_read.bind(mock);
+        let asked = 0;
+        mock.request_read = () => (asked++, Promise.resolve({ state: "REFUSED", id: null, refused: "the wallet is closed" }));
         await act(async () => (doc.querySelector('#atabs [data-atab="balances"]') as HTMLButtonElement).click());
         await act(async () => (doc.querySelector('#acct tr[data-token="2"] [data-fund="deposit"]') as HTMLButtonElement).click());
         await type(doc.querySelector("#d-amt") as HTMLInputElement, "12.5");
+        expect(doc.querySelector("#d-max")).toBeNull();
         await act(async () => (doc.querySelector("#d-read") as HTMLButtonElement).click());
         await act(async () => new Promise((r) => setTimeout(r, 0)));
-        const offered = [...doc.querySelectorAll("#dlg #dmsg button")] as HTMLButtonElement[];
-        expect([doc.querySelector("#dmsg")?.firstChild?.textContent, offered.map((b) => b.textContent)]).toEqual(["Approve in your wallet", ["Open wallet"]]);
-        // The person goes to the wallet's page: the sheet is kept for this tab ...
-        await act(async () => offered[0].click());
-        expect(opened.length).toBe(1);
-        await act(async () => root?.unmount());
-        // ... and the page, loaded anew when they are back, opens it as it stood. Once: loaded again, it does not.
-        doc = await page("state=needs-user&show=nowallet");
-        expect(doc.querySelector("#dlg h3")?.textContent).toBe("Deposit USD");
-        expect((doc.querySelector("#d-amt") as HTMLInputElement).value).toBe("12.5");
-        await act(async () => root?.unmount());
-        doc = await page("state=needs-user&show=nowallet");
-        expect(doc.querySelector("#dlg")).toBeNull();
-    });
-    it("back from the wallet's page for the read the page asks again by itself, once: the figures show with no second press; no other load asks, nor one after a visit for a payment", async () => {
-        const tick = () => act(async () => new Promise((r) => setTimeout(r, 0)));
-        const under = (doc: Document) => [...doc.querySelectorAll("#toast button")] as HTMLButtonElement[];
-        const show = async (doc: Document) => {
-            await act(async () => (doc.querySelector("#readwallet") as HTMLButtonElement).click());
-            await tick();
-        };
-        let doc = await page("state=needs-user&show=nowallet&atab=balances");
-        await tick();
-        // (Nothing was asked by the page itself: the first press is the wallet's first asking, answered with its page.)
-        await show(doc);
-        expect(under(doc).map((b) => b.textContent)).toEqual(["Open wallet"]);
-        // The person goes to the wallet's page (the mock takes the read as allowed there) ...
-        await act(async () => under(doc)[0].click());
-        await act(async () => root?.unmount());
-        // ... and back, the page loaded anew shows what is in the wallet: nothing to press, nothing said.
-        doc = await page("state=needs-user&show=nowallet&atab=balances");
-        await tick();
-        expect(doc.querySelector("#acct tr[data-token]")).not.toBeNull();
-        expect(doc.querySelector("#readwallet")).toBeNull();
-        expect(doc.querySelector("#toast")).toBeNull();
-        await act(async () => root?.unmount());
-        // ONCE: loaded again the page asks nothing, so a press is again the wallet's first asking.
-        doc = await page("state=needs-user&show=nowallet&atab=balances");
-        await tick();
-        await show(doc);
-        expect(under(doc).map((b) => b.textContent)).toEqual(["Open wallet"]);
-        // A VISIT FOR A PAYMENT is no reason to ask for the read: back from it the page asks nothing.
-        await act(async () => (doc.querySelector('#acct tr[data-token="2"] [data-fund="deposit"]') as HTMLButtonElement).click());
-        await type(doc.querySelector("#d-amt") as HTMLInputElement, "5");
-        await act(async () => (doc.querySelector("#dlg form") as HTMLFormElement).requestSubmit());
-        await tick();
-        await act(async () => (doc.querySelector("#dmsg button") as HTMLButtonElement).click());
-        await act(async () => root?.unmount());
-        doc = await page("state=needs-user&show=nowallet&atab=balances");
-        await tick();
-        expect(doc.querySelector("#dlg h3")?.textContent).toBe("Deposit USD");
-        await show(doc);
-        expect(under(doc).map((b) => b.textContent)).toEqual(["Open wallet"]);
+        expect([asked, doc.querySelector("#dlg #dmsg")?.textContent, doc.querySelectorAll("#dlg #dmsg button, #dlg #dmsg a").length]).toEqual([1, "The wallet is closed", 0]);
+        // Allowed: the sheet stands as it was, with what is in the wallet where "Show" was.
+        mock.request_read = allowed;
+        await act(async () => (doc.querySelector("#d-read") as HTMLButtonElement).click());
+        await act(async () => new Promise((r) => setTimeout(r, 0)));
+        expect([doc.querySelector("#d-read"), doc.querySelector("#dlg #dmsg")?.textContent, (doc.querySelector("#d-amt") as HTMLInputElement).value]).toEqual([null, "", "12.5"]);
+        expect(doc.querySelector("#d-max")?.textContent).toMatch(/USD$/);
     });
     it("a history that could not be read is marked Not available with the one way to ask again, and why is behind Details; an answer with no rows says none", async () => {
         const { UNREAD_WORDS } = await import("./hooks-dummy");

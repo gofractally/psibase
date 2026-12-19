@@ -8,7 +8,7 @@ import { amount as show, clean, fieldText, parseAmount, pct, stamp } from "../li
 import { sharesWorth } from "../lib/pool";
 import { baseFloor, fit, rank } from "../lib/price";
 import { useLive } from "../lib/use";
-import { type Sheet, WHILE_ANY_DEVICE, keepDraft, pairName, prices, tokenLabel, usePage, words } from "../view";
+import { type Sheet, WHILE_ANY_DEVICE, pairName, prices, tokenLabel, usePage, words } from "../view";
 import { EXPIRIES, dateTyped, expiryTime } from "./form";
 
 type Common = { close: () => void; market: Market; balances: Balance[]; marginBalances: MarginBalance[]; orders: Order[]; extras: OrderExtra[] };
@@ -16,7 +16,7 @@ type Common = { close: () => void; market: Market; balances: Balance[]; marginBa
 export function Sheets({ sheet, ...common }: { sheet: Sheet | null } & Common) {
     if (!sheet) return null;
     const key = JSON.stringify(sheet, (_k, v) => (typeof v === "bigint" ? String(v) : v));
-    if (sheet.kind === "fund") return <Fund key={key} {...common} what={sheet.what} token={sheet.token} amount={sheet.amount} />;
+    if (sheet.kind === "fund") return <Fund key={key} {...common} what={sheet.what} token={sheet.token} />;
     if (sheet.kind === "transfer") return <Transfer key={key} {...common} token={sheet.token} />;
     if (sheet.kind === "enter") return <EnterPool key={key} {...common} id={sheet.market} />;
     if (sheet.kind === "exit") return <ExitPool key={key} {...common} id={sheet.market} />;
@@ -31,18 +31,13 @@ export function Sheets({ sheet, ...common }: { sheet: Sheet | null } & Common) {
  * An intent sent from INSIDE a sheet other than by its own button (the deposit's "Show"): what it answers is said in
  * the sheet, where the person is. A sheet is modal: the word at the foot of the page is under it and takes no press.
  */
-const SheetSend = createContext<(answer: Promise<{ refused: string | null; ask: string | null }>) => void>(() => undefined);
+const SheetSend = createContext<(answer: Promise<string | null>) => void>(() => undefined);
 
-/**
- * The frame of a sheet. `send` gives the intent, or the words of why not; on an applied receipt the sheet closes.
- * `draft`: the sheet as it stands, to be opened again when the person comes back from the wallet's page (at the
- * app's own address that page is another address: this one is loaded anew).
- */
-function Frame(props: { title: string; ok: string; done: string; disabled?: boolean; close: () => void; send: () => Promise<Receipt> | string | null; children: ReactNode; after?: () => void; draft?: () => Sheet }) {
+/** The frame of a sheet. `send` gives the intent, or the words of why not; on an applied receipt the sheet closes. */
+function Frame(props: { title: string; ok: string; done: string; disabled?: boolean; close: () => void; send: () => Promise<Receipt> | string | null; children: ReactNode; after?: () => void }) {
     const page = usePage();
     const ref = useRef<HTMLDialogElement>(null);
     const [msg, setMsg] = useState("");
-    const [ask, setAsk] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
     useEffect(() => {
         const d = ref.current;
@@ -53,30 +48,20 @@ function Frame(props: { title: string; ok: string; done: string; disabled?: bool
         if (intent === null) return;
         if (typeof intent === "string") return setMsg(intent);
         setBusy(true);
-        const { refused, ask } = await page.send(intent, props.done);
+        const refused = await page.act(intent, props.done);
         setBusy(false);
-        // the wallet must ask first: its page is offered here, and the same button sends the intent again
-        setAsk(ask);
         if (refused) return setMsg(refused);
         props.after?.();
         props.close();
     };
-    const tell = (answer: Promise<{ refused: string | null; ask: string | null }>) =>
-        void answer.then(({ refused, ask }) => {
-            setAsk(ask);
-            setMsg(refused ?? "");
-        });
-    const toWallet = (ask: string) => {
-        if (props.draft) keepDraft(props.draft());
-        page.wallet(ask);
-    };
+    const tell = (answer: Promise<string | null>) => void answer.then((refused) => setMsg(refused ?? ""));
     return (
         <SheetSend.Provider value={tell}>
         <dialog id="dlg" ref={ref} onClose={props.close} onCancel={props.close}>
-            <form method="dialog" onSubmit={(e) => { e.preventDefault(); void go(); }} onChange={() => { setMsg(""); setAsk(null); }}>
+            <form method="dialog" onSubmit={(e) => { e.preventDefault(); void go(); }} onChange={() => setMsg("")}>
                 <h3>{props.title}</h3>
                 <div className="body">{props.children}</div>
-                <div id="dmsg" role="status">{msg}{ask && <button id="dask" type="button" className="mini" onClick={() => toWallet(ask)}>Open wallet</button>}</div>
+                <div id="dmsg" role="status">{msg}</div>
                 <div className="foot">
                     <button type="button" className="ghost" value="no" onClick={props.close}>Cancel</button>
                     <button type="submit" className="primary" id="ok" disabled={busy || props.disabled}>{props.ok}</button>
@@ -116,9 +101,9 @@ const Choice = <T extends string>({ id, items, value, set }: { id: string; items
 const least = (v: Quantity, tolerance: number): Quantity => (v * BigInt(1_000_000 - tolerance)) / 1_000_000n;
 
 // ---------------------------------------------------- deposit and withdraw
-function Fund({ what, token, amount, close, market, balances, marginBalances }: Common & { what: "deposit" | "withdraw"; token: number; amount?: string }) {
+function Fund({ what, token, close, market, balances, marginBalances }: Common & { what: "deposit" | "withdraw"; token: number }) {
     const page = usePage(), { hooks, features } = page; // prettier-ignore
-    const [text, setText] = useState(amount ?? "");
+    const [text, setText] = useState("");
     const [side, setSide] = useState<Target>("SPOT");
     const row = balances.find((b) => b.token.id === token);
     const t = row?.token ?? [market.base, market.quote].find((x) => x.id === token);
@@ -134,7 +119,7 @@ function Fund({ what, token, amount, close, market, balances, marginBalances }: 
         return mg ? hooks.withdraw_margin(market.id, token, v) : hooks.withdraw(token, v);
     };
     return (
-        <Frame title={(deposit ? "Deposit " : "Withdraw ") + label} ok={deposit ? "Deposit" : "Withdraw"} done={deposit ? "Deposited" : "Withdrawn"} close={close} send={send} draft={() => ({ kind: "fund", what, token, amount: text })}>
+        <Frame title={(deposit ? "Deposit " : "Withdraw ") + label} ok={deposit ? "Deposit" : "Withdraw"} done={deposit ? "Deposited" : "Withdrawn"} close={close} send={send}>
             {features.stage2 && <Choice id="d-side" items={deposit ? [["SPOT", "To Spot"], ["MARGIN", "To Margin"]] : [["SPOT", "From Spot"], ["MARGIN", "From Margin"]]} value={side} set={setSide} />}
             <AmountField id="d-amt" label="Amount" unit={label} dec={t.precision} value={text} set={setText} />
             <div className="sum">

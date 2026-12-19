@@ -464,28 +464,6 @@ async function states(context, narrow, tag) {
     await done(w, `${tag} expiring`);
 }
 
-// --------------------------------------------- the wallet must ask first
-async function needsUser(context, narrow, tag) {
-    const w = await open(context, "tick=off&state=needs-user", narrow);
-    await w.atab("balances");
-    const avail = async () => num(await w.text('#acct tr[data-token="2"] [data-available]'));
-    const usd = await avail();
-    await w.press('#acct tr[data-token="2"] [data-fund="deposit"]');
-    await w.type("#d-amt", "100");
-    await w.press("#ok");
-    // nothing is deposited yet: the sheet stays, says so, and offers the wallet's page
-    await w.until("the wallet is offered", async () => (await w.count("#dask")) === 1 && (await w.text("#dmsg")).startsWith("Approve in your wallet"));
-    // ONE button, and no address on the page: where the wallet's page is, is not the page's to build
-    ok((await w.page.evaluate(() => document.querySelector("#dask").tagName)) === "BUTTON" && (await w.text("#dask")) === "Open wallet" && (await w.count("#dmsg a")) === 0, "the wallet is not offered by one button");
-    await w.see("#dask");
-    await w.targets("the sheet while the wallet must ask");
-    ok((await w.count("dialog[open]")) === 1 && (await w.value("#d-amt")) === "100", "the sheet did not stay as it was");
-    // ... and the same button sends the intent again
-    await w.press("#ok");
-    await w.until("deposited on the second press", async () => (await w.count("dialog")) === 0 && Math.abs((await avail()) - usd - 100) < 0.01);
-    await done(w, `${tag} needs-user`);
-}
-
 // ----------------------------------------------------------------- stage 2
 async function stage2(context, narrow, tag) {
     const w = await open(context, "tick=off&stage2=on&show=position", narrow);
@@ -592,7 +570,6 @@ try {
                 await done(w, `${tag} auto`);
             });
             await run("states", "light", (c) => states(c, narrow, tag));
-            await run("the wallet must ask", "light", (c) => needsUser(c, narrow, tag));
             await run("stage 2 switch on", "light", (c) => stage2(c, narrow, tag));
         }
         await browser.close();

@@ -309,16 +309,6 @@ describe("live data, never asked for twice", () => {
         expect(await now(d.rate_history(1, USD, 3600, 10, null))).toEqual([]);
         expect((await now(dummy({ stage2: true }).rate_history(1, USD, 3600, 10, null))).length).toBe(10);
     });
-    it("the wallet must ask first: NEEDS_USER names its page, nothing moves, and the intent sent again is applied", async () => {
-        const d = dummy({ needsUser: true }), before = await spot(d, USD); // prettier-ignore
-        const first = await d.deposit(USD, 10_000n, "SPOT", null, false);
-        expect(first).toMatchObject({ state: "NEEDS_USER", id: null, refused: null });
-        expect(first.ask).toMatch(/^https:\/\/wallet\./);
-        expect(await spot(d, USD)).toEqual(before);
-        expect((await d.deposit(USD, 10_000n, "SPOT", null, false)).state).toBe("APPLIED");
-        expect((await spot(d, USD)).spot - before.spot).toBe(10_000n);
-        expect((await d.deposit(USD, 10_000n, "SPOT", null, false)).state).toBe("APPLIED");
-    });
 });
 
 describe("the contract's shape", () => {

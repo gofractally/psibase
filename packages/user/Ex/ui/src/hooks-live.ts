@@ -11,7 +11,7 @@
 import { account, preferences } from "@psibase/common-lib";
 
 import type * as H from "./hooks";
-import { type Methods, flag, intent, plugin, proceed, shape, watch } from "./plugin-live";
+import { type Methods, flag, intent, plugin, shape, watch } from "./plugin-live";
 import autoPermissionQuery from "./queries/auto-permission.graphql";
 import balancesQuery from "./queries/balances.graphql";
 import bookQuery from "./queries/book.graphql";
@@ -55,7 +55,7 @@ const orderArg = (o: H.OrderInput): Methods["place_limit"]["args"]["order"] => (
 }); // prettier-ignore
 
 const NOT_OPEN = "margin not open";
-const notOpen = (): Promise<H.Receipt> => Promise.resolve({ state: "REFUSED", id: null, refused: NOT_OPEN, ask: null });
+const notOpen = (): Promise<H.Receipt> => Promise.resolve({ state: "REFUSED", id: null, refused: NOT_OPEN });
 /** A stage 2 query on a network without stage 2: answered once, with what an account without margin has. */
 const fixed =
     <T>(value: T): H.Live<T> =>
@@ -109,7 +109,6 @@ export const hooks: H.ExHooks = {
         watch<object, { parsePrice?: unknown }, H.ParsedPrice | null>(parsePriceQuery, { market, side, text }, (data) => (data.parsePrice === undefined ? undefined : (shape(data.parsePrice) as H.ParsedPrice | null)), handler),
 
     // ---- intents
-    open_wallet: (ask) => proceed(ask),
     request_read: () => intent("request_read", {}),
     deposit: (token, amount, target, market, standing) => intent("deposit", { token, amount: u64(amount), target, market, standing }),
     withdraw: (token, amount) => intent("withdraw", { token, amount: u64(amount) }),
