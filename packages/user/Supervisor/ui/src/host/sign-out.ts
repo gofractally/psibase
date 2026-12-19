@@ -62,6 +62,15 @@
 //     session from its own side (the key store's part again, and the host's cookie: sign-in/main.ts), or notes
 //     it again for the next one where the host still kept it (../left-list.ts `endLeft`). (The note holds only
 //     so many names, `MOST` there: with more apps than that, those ended first go without one meanwhile.)
+//   - NOT CLOSED HERE: ANOTHER WINDOW OF THE DOCK, LEFT OPEN ON AN APP. It hears that the dock is nobody's as soon
+//     as the key store's part is done for the dock (step 1: the first thing done), discards its apps' frames and
+//     makes the one in front again for nobody; and a frame made under a dock that is nobody's is served as whoever
+//     ITS APP is entered as (the dock carries a page's requests only while somebody is signed in to it). Made in
+//     the moment before that app's session is ended here, it is told the account that left, draws its figures, and
+//     keeps them on the screen until it is loaded again (seen on a node, for an app that had a session of its own).
+//     Nothing can be done as the account from there: its token is retired and its key forgotten. Ending the dock's
+//     own session LAST would close it, and would leave the dock's host answering as the account wherever this
+//     frame is gone mid-way; so it is not done that way without the dock's host session being ended first.
 //   - WHERE THIS FRAME DOES NOT SEE THE RECORD (kept apart) it cannot know the apps. The account is noted as
 //     before, and the sign-in pages, taking the note up, leave every app THEIR record says is entered as it
 //     (sign-in/main.ts, sign-in/device.ts `appsEnteredAs`). Until one of them is opened those hosts' cookies
