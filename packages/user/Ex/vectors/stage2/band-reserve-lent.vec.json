@@ -2,7 +2,7 @@
   "v": 1,
   "name": "band-reserve-lent",
   "rules": ["9b", "I8", "C4", "9"],
-  "note": "BROKEN PARAMETER, set by hand (run 5; actions-2.md I16 \"no default\" and rule 21's run 5 line): the band is OFF (`speedPpm` 0). Rule 21 as written takes it; no default is not promised in this vector, and what it shows is the books' accounting, not a cost the rules let anybody carry. 9b's second bound to the atom, and what interest then does to I8. `speedPpm` is 0 in this vector's config (no price band: only `R[t] >= SD[t]` bounds a pool leg). Bob owes 40,090,010,925 quote, two fifths of the reserve. Carol sells base: 1,495,011,358 is the most the pool takes in full (the quote reserve ends at 40,090,010,991, three atoms over what is lent after a second's interest, 40,090,010,988); one base atom more is `filled too little`. Ten minutes later a poke: C4 charges 38,137 quote of interest, and what is lent, 40,090,049,125, is now 38,134 OVER the reserve. I8's `R[t] >= SD[t]` after every action does not hold as written (actions-2.md, I8, the run 4 line). While it is so the pool pays out no quote: carol's sale of 1,000,000 base is `nothing done`. (Planted: a pool leg may pay out what the pool has lent.)",
+  "note": "BROKEN PARAMETER, set by hand (run 5; actions-2.md I16 \"no default\" and rule 21's run 5 line): the band is OFF (`speedPpm` 0). Rule 21 as written takes it; no default is not promised in this vector, and what it shows is the books' accounting, not a cost the rules let anybody carry. 9b's second bound to the atom, and what interest then does to I8. `speedPpm` is 0 in this vector's config (no price band: only `R[t] >= SD[t]` bounds a pool leg). Bob owes 40,090,010,925 quote, two fifths of the reserve. Carol sells base: 1,495,011,358 is the most the pool takes in full (the quote reserve ends at 40,090,010,991, three atoms over what is lent after a second's interest, 40,090,010,988); one base atom more is `filled too little`. Ten minutes later a poke, bob's own (run 5, 22:30: K1 follows the interest in a clock step and passes over the sender's own position; a stranger's poke would cover bob, and in this by-hand state book a loss). C4's figure is 38,137 quote of interest and NONE of it is charged: with the reserve three atoms over what is lent bob cannot be covered in full (C4b). Until 22:30 it was charged, and what is lent stood 38,134 OVER the reserve (actions-2.md, I8, the run 4 line). What is lent stays 40,090,010,988; the pool has three atoms of quote it may pay out: carol's sale of 1,000,000 base is `nothing done`. (Planted: a pool leg may pay out what the pool has lent.)",
   "config": { "max_levels": 32, "open": 47, "byHand": true, "params": { "speedPpm": 0, "coverStepPpm": 1000000 } },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -277,7 +277,7 @@
     },
     {
       "time": 1606,
-      "sender": "dave",
+      "sender": "bob",
       "action": "poke",
       "args": { "market": 1 },
       "expect": {
@@ -288,14 +288,6 @@
           {
             "name": "clockChanged",
             "fields": [1, "1400594727994126", 1606]
-          },
-          {
-            "name": "poolChanged",
-            "fields": [1, "2494386944", "40090010991", "1000000000", "1495012", "40088162", 1606]
-          },
-          {
-            "name": "debtChanged",
-            "fields": [1, 2, "40090049125", "172185285819157708800", 50000, 1000, 0, "0", "0", "0", 0, 0, "1400000000", "172185285819157708800", 1606]
           }
         ]
       }
@@ -332,7 +324,7 @@
         "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "2494386944", "quote": "40090010991", "feeBase": "1495012", "feeQuote": "40088162", "shares": "1000000000" } }
+            "market": { "pool": { "base": "2494386944", "quote": "40090010991", "feeBase": "1495012", "feeQuote": "40050025", "shares": "1000000000" } }
           }
         }
       },
@@ -501,7 +493,7 @@
             "market": {
               "debt": [
                 { "token": 1, "debt": "0", "shares": "0", "ratePpm": 50000, "stepped": 1000, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": null },
-                { "token": 2, "debt": "40090049125", "shares": "172185285819157708800", "ratePpm": 50000, "stepped": 1000, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": { "collateral": "1400000000", "shares": "172185285819157708800" } }
+                { "token": 2, "debt": "40090010988", "shares": "172185285819157708800", "ratePpm": 50000, "stepped": 1000, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": { "collateral": "1400000000", "shares": "172185285819157708800" } }
               ]
             }
           }

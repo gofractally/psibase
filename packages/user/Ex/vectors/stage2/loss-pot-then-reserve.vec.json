@@ -2,7 +2,7 @@
   "v": 1,
   "name": "loss-pot-then-reserve",
   "rules": ["K6", "K3", "K4", "K5", "I1'", "14"],
-  "note": "BROKEN PARAMETER, set by hand (`config.byHand`; run 5, actions-2.md I16 and rule 21): the band is OFF (`speedPpm` 0) where borrowing is possible, which rule 21's tie refuses; no action can make this state, no default is not promised in it, and what the vector shows is the books' accounting (K6), not a cost the rules let anybody carry. (Run 5: with the band on, the rules cover bob before every trade and by the least that leaves him inside, so the six blocks of sales this vector used to make book nothing; under K1a they would not even be made.) A market with a fee of 0.1%. Bob owes 40,090,239,813 quote against 1,400,000,000 base. Carol sells 1,495,011,358 base in one take (`stopped = 3`: the quote reserve stands at what is lent); the price is a sixteenth of what it was. A day later dave covers bob: no amount under the whole debt leaves him inside, so the step sells all his base, 1,397,205,589, for 14,393,590,013, and the 25,696,649,800 still owed is the loss (event 15): taken from the fee pot first, then from the reserve; nothing goes to `LOST` (its last figure is 0: the reserve is far from its floor). Bob's shares go; a second `cover` is `nothing to cover`.",
+  "note": "BROKEN PARAMETER, set by hand (`config.byHand`; run 5, actions-2.md I16 and rule 21): the band is OFF (`speedPpm` 0) where borrowing is possible, which rule 21's tie refuses; no action can make this state, no default is not promised in it, and what the vector shows is the books' accounting (K6), not a cost the rules let anybody carry. (Run 5: with the band on, the rules cover bob before every trade and by the least that leaves him inside, so the six blocks of sales this vector used to make book nothing; under K1a they would not even be made.) A market with a fee of 0.1%. Bob owes 40,090,010,988 quote against 1,400,000,000 base. Carol sells 1,495,011,358 base in one take (`stopped = 3`: the quote reserve stands at what is lent); the price is a sixteenth of what it was. A day later dave covers bob: no amount under the whole debt leaves him inside, so the step sells all his base, 1,397,205,589, for 14,393,590,013, and the 25,696,420,976 still owed is the loss (event 15; run 5, 22:30: the day's interest, 228,824, is not charged, since he cannot be covered in full, C4b): taken from the fee pot first, then from the reserve; nothing goes to `LOST` (its last figure is 0: the reserve is far from its floor). Bob's shares go; a second `cover` is `nothing to cover`.",
   "config": { "max_levels": 32, "open": 47, "byHand": true, "params": { "speedPpm": 0, "coverStepPpm": 1000000 } },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -318,7 +318,7 @@
           },
           {
             "name": "lossBooked",
-            "fields": [1, 2, "25696649800", "0"]
+            "fields": [1, 2, "25696420976", "0"]
           },
           {
             "name": "positionChanged",

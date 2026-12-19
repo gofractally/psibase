@@ -34,9 +34,6 @@ pub struct Rules {
     /// The model's switch for run 4's candidate "a cover step has a worst price" (MEASURED,
     /// NOT ADOPTED). `Off` is the contract.
     pub worst: CoverWorst,
-    /// The model's switch for a MEASURE of run 5 (the coordinator's 21:00 decision, point 3):
-    /// K1 follows the interest in every clock step that charged. `false` is the contract.
-    pub clock_covers: bool,
 }
 /// actions-2.md as it stands after run 5's 21:00 decisions: K2, K2a, B (K1 does not pass over
 /// the sender's own position), a cover takes the least that leaves the position inside (K3),
@@ -45,7 +42,6 @@ pub const ADOPTED: Rules = Rules {
     name: "the rules      ",
     faults: Faults::NONE,
     worst: CoverWorst::Off,
-    clock_covers: false,
 };
 /// The rules BEFORE run 5's 21:00 decisions, planted: a cover step takes a tenth of the debt,
 /// an action's legs go on while somebody is outside, money leaves a margin row whoever is.
@@ -58,9 +54,13 @@ pub fn before_2100() -> Rules {
             // Points 5 and 6 of the same decisions: no least position, no cover ahead.
             .with(Fault::LeastOff)
             .with(Fault::CoverLeavesDust)
-            .with(Fault::NoCoverAhead),
+            .with(Fault::NoCoverAhead)
+            // And the 22:30 decisions (A, B, C): no K1 after a clock step's interest, the
+            // interest in full, a slice down to what is lent.
+            .with(Fault::ClockNoCover)
+            .with(Fault::InterestBoundOff)
+            .with(Fault::SliceIgnoresDebtLimit),
         worst: CoverWorst::Off,
-        clock_covers: false,
     }
 }
 /// The rules of runs 2 to 4, planted, for the reports of those runs whose subject is a choice
@@ -77,7 +77,6 @@ pub fn run4() -> Rules {
             .with(Fault::TieInterest)
             .with(Fault::LeastUnderFloor),
         worst: CoverWorst::Off,
-        clock_covers: false,
     }
 }
 /// The rules of PART ONE of run 5's 21:00 decisions (points 1 to 4), planted: no least
@@ -89,7 +88,11 @@ pub fn part_one() -> Rules {
         faults: Faults::one(Fault::LeastOff)
             .with(Fault::CoverLeavesDust)
             .with(Fault::LeastUnderFloor)
-            .with(Fault::NoCoverAhead),
+            .with(Fault::NoCoverAhead)
+            // (Part one came before the 22:30 decisions A, B, C.)
+            .with(Fault::ClockNoCover)
+            .with(Fault::InterestBoundOff)
+            .with(Fault::SliceIgnoresDebtLimit),
         ..ADOPTED
     }
 }
@@ -145,6 +148,10 @@ pub struct World {
     pub outside: (i128, i128),
     /// K6's losses booked by the actions so far, covers made, trades K2 ended.
     pub booked: u64,
+    /// C4's bound (the 22:30 decision, B): the interest clock steps did not charge, and
+    /// how many of them it bound.
+    pub forgone: u64,
+    pub bound: u32,
     pub covers: u32,
     pub ended: u32,
     /// The worst `walk_short` seen after any step: (step, what was unpaid);
@@ -213,9 +220,6 @@ impl World {
         let mut m = Model::new(ledger);
         m.faults = faults;
         m.s2.cover_worst = rules.worst;
-        // `EX_CLOCK_COVERS=1`: a measuring aid (run 5): every world of a test binary with K1
-        // following the interest in every clock step.
-        m.s2.clock_covers = rules.clock_covers || std::env::var_os("EX_CLOCK_COVERS").is_some();
         // The parts 2c, 2d and what a trade needs of 2e, for this question only.
         m.s2.built = PARTS;
         m.apply(
@@ -237,14 +241,15 @@ impl World {
             now: 1,
             outside: (y as i128, x as i128),
             booked: 0,
+            forgone: 0,
+            bound: 0,
             covers: 0,
             ended: 0,
             worst: (0, 0),
             worst_inside: 0,
             unprotected: 0,
             steps: 0,
-            // (Nor under the measure `clock_covers`: section 6's bounds give a poke no transfer.)
-            checked: faults == Faults::NONE && !rules.clock_covers,
+            checked: faults == Faults::NONE,
             quick: false,
             defaults: 0,
             first_default: None,
@@ -280,6 +285,8 @@ impl World {
         self.m = next;
         self.steps += 1;
         self.booked += out.more.losses.iter().map(|l| l.2).sum::<u64>();
+        self.forgone += out.more.forgone.iter().map(|f| f.2).sum::<u64>();
+        self.bound += !out.more.forgone.is_empty() as u32;
         if let Err(t) = ex_model::check2::no_default(&self.m) {
             assert!(
                 !self.held,

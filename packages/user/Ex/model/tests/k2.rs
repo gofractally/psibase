@@ -1690,7 +1690,6 @@ fn the_walkers_own_position_now() {
         name: "B, K1a off     ",
         faults: Faults::one(Fault::K1PassesOwn).with(Fault::LegsPastBacklog),
         worst: CoverWorst::Off,
-        clock_covers: false,
     };
     let r = walks_her_own_position(both, 10, false);
     assert!(r.defaults > 0 && r.booked > 0, "{r:?}");
@@ -1737,7 +1736,6 @@ fn the_committed_depth_now() {
         name: "K2, K2a, K1b off",
         faults: part_one().faults.with(Fault::K2Off).with(Fault::K2aOff),
         worst: CoverWorst::Off,
-        clock_covers: false,
     };
     // Run 5, point 6: the rules as they stand with K2 and K2a planted off. K1b's trial of the
     // legs sees whom they would leave outside: in these six cases it alone keeps the promise.
@@ -1745,7 +1743,6 @@ fn the_committed_depth_now() {
         name: "K2, K2a off    ",
         faults: Faults::one(Fault::K2Off).with(Fault::K2aOff),
         worst: CoverWorst::Off,
-        clock_covers: false,
     };
     let (mut got, mut ahead) = (vec![], vec![]);
     for (shorts, debt, sale, actions, gap) in [

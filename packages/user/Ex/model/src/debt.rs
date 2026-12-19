@@ -329,6 +329,29 @@ impl Model {
         self.inside_less(mk, p, 0)
     }
 
+    /// C4's bound, the test (run 5, the 22:30 decision, B): whether a position owing `t`
+    /// could be covered IN FULL once `extra` more interest of `t` is charged: M3's test with
+    /// the maintenance margin read as 1 (`FF0 = 1,000,000 + fee_ppm + penalty_ppm`, I16's),
+    /// `SD[t] + extra` for `SD[t]`, the position's debt `debt_of(ds, SD[t] + extra, DS[t])`,
+    /// its collateral as counted (`held`), the reference reserves at the clock's average as
+    /// this step left it, and W's levels at their COUNTED sizes (never more than they
+    /// commit, so the bound errs to charging less while a notice thins). `at_line`: M3 itself.
+    pub fn payable_with(&self, mk: u32, t: usize, p: &Position, extra: u64, at_line: bool) -> bool {
+        let (m, m2) = (&self.markets[&mk], &self.s2.markets[&mk]);
+        let d = &m2.debt[t];
+        let Some(sd) = d.sd.checked_add(extra) else {
+            return false;
+        };
+        let (c, owed) = (p.held[1 - t], debt_of(p.ds[t], sd, d.ds));
+        let mut line = self.line(mk, t);
+        line.sd = sd;
+        if !at_line {
+            line.ff = PPM + m.fee_ppm as u64 + m2.params.penalty_ppm as u64;
+        }
+        let (_, b) = self.reached(&line, mk, c, owed);
+        line.inside(c, owed, b)
+    }
+
     /// THE LEAST POSITION (run 5, the coordinator's 21:00 decision, point 5): a position
     /// that owes `t` is OF SIZE when it owes at least `min_position` atoms of `t` and
     /// holds at least `min_position` atoms of its collateral. One that owes nothing is.
@@ -714,13 +737,8 @@ impl Run {
         } else {
             !self.f().has(Fault::PayBackCoversOwn)
         };
-        // (The measure `clock_covers`, not the contract: the covers a clock step of this
-        // action made count toward the action's bound.)
-        let done = if self.m.s2.clock_covers {
-            self.x2.k1_covers
-        } else {
-            0
-        };
+        // The cover steps the action's clock step made (K1c) count toward the action's bound.
+        let done = self.x2.k1_covers;
         while n.saturating_add(done) < most && self.cover_one(mk, pass_own)? {
             n += 1;
         }
@@ -830,6 +848,52 @@ impl Run {
             self.x2.k1_covers += 1;
             n += 1;
         }
+    }
+
+    /// C4's bound (run 5, the coordinator's 22:30 decision, B; r4 section 4, "interest is
+    /// never charged past what the worst level can pay"): the most of the interest `i` of
+    /// token `t` that a clock step charges. `ok(j)`: with `SD[t] + j`, `weakest(t)` can be
+    /// covered in full (`Model::payable_with`). `ok(i)`: all of it. Else, not `ok(0)`:
+    /// nothing. Else `lo = 0`, `hi = i`; while `hi - lo > 1`: `mid = lo + floor((hi - lo) / 2)`,
+    /// `ok(mid)` moves `lo`, anything else moves `hi`; the step charges `lo` (rounding always
+    /// toward "can be covered"). At most 64 trials after the two, nothing sent, the rows read
+    /// are the weakest's and W's. No position owes `t`: all of it.
+    /// PLANTED (InterestBoundOff): all of it, always. (InterestBoundAtLine): `ok` is M3,
+    /// "inside its line". (InterestBoundOther): the position after the weakest in the index.
+    pub(crate) fn interest_bound(&self, mk: u32, t: usize, i: u64) -> u64 {
+        let f = self.f();
+        if i == 0 || f.has(Fault::InterestBoundOff) {
+            return i;
+        }
+        let Some((first, weakest)) = self.m.s2.weakest(mk, t, None) else {
+            return i;
+        };
+        let p = if f.has(Fault::InterestBoundOther) {
+            match self.m.s2.weakest(mk, t, Some(first.as_str())) {
+                Some((_, p)) => p,
+                None => return i,
+            }
+        } else {
+            weakest
+        };
+        let at_line = f.has(Fault::InterestBoundAtLine);
+        let ok = |j: u64| self.m.payable_with(mk, t, p, j, at_line);
+        if ok(i) {
+            return i;
+        }
+        if !ok(0) {
+            return 0;
+        }
+        let (mut lo, mut hi) = (0u64, i);
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if ok(mid) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
     }
 
     /// K1a (run 5, the coordinator's 21:00 decision, point 2): whether a
@@ -1541,7 +1605,10 @@ impl Run {
             return no("bad number");
         }
         self.clock_step(mk)?;
-        let mut n = 0;
+        // K1c (run 5, the 22:30 decision, A): the steps this action's own clock step made
+        // are steps of the action: they count toward `max`, and `nothing to cover` is said
+        // only when neither made one (a refusal would undo the clock step's covers).
+        let mut n = self.x2.k1_covers;
         while n < max && self.cover_one(mk, false)? {
             n += 1;
         }

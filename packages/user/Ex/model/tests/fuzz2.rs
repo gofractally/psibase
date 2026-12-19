@@ -107,8 +107,6 @@ fn start(faults: Faults, bits: u32) -> Model {
     }
     let mut m = Model::new(ledger);
     m.faults = faults;
-    // `EX_CLOCK_COVERS=1`: a measuring aid (run 5, point 3): K1 follows every clock step.
-    m.s2.clock_covers = std::env::var_os("EX_CLOCK_COVERS").is_some();
     for (base, quote, x, y, fee) in [
         (1u32, 2u32, 1_000_000_000u64, 100_000_000_000u64, 1000u32),
         (3, 2, 50_000, 7_000_000, 3000),
@@ -201,6 +199,21 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
         _ if held > 0 => 1 + rng.below(held),
         _ => rng.amount(usual),
     };
+    // Run 5 (the 22:30 decisions' THEN): the borrowing flavour draws amounts OF SIZE, at or
+    // over the market's least position, nine times in ten, so that what it is for (borrows,
+    // covers, repayments) is not refused `position too small`. The other flavours draw as
+    // they did.
+    let least =
+        m.s2.markets
+            .get(&market)
+            .map_or(10_000, |k| k.params.min_position as u64);
+    let sized = |rng: &mut Rng, usual: u64| {
+        if flavour == 5 && rng.below(10) != 0 {
+            least + rng.below(usual.max(least))
+        } else {
+            rng.amount(usual)
+        }
+    };
     let act = match rng.weighted(&WEIGHTS[flavour]) {
         0 => {
             // A deposit `ex` does not make: the owner's own, or a stranger's.
@@ -224,7 +237,7 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
         3 => Action::ToMargin {
             market,
             token,
-            amount: rng.amount(usual),
+            amount: sized(rng, usual),
         },
         4 => Action::ToSpot {
             market,
@@ -246,7 +259,7 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
                 market,
                 mode: 1,
                 side,
-                amount: rng.amount(usual),
+                amount: sized(rng, usual),
                 worst_price,
                 at_least: 0,
             }
@@ -476,7 +489,7 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
             let amount = if rng.below(3) == 0 {
                 0
             } else {
-                rng.amount(usual * 40)
+                sized(rng, usual * 40)
             };
             let worst_price = match rng.below(4) {
                 0 => near(rng, m, market),
@@ -565,6 +578,10 @@ fn name(a: &Action) -> &'static str {
 
 #[derive(Default, PartialEq, Debug)]
 struct Seen {
+    /// C4's bound (run 5, 22:30, B): the clock steps that charged less than was due, and the
+    /// interest not charged.
+    cut: u32,
+    forgone: u64,
     accepted: BTreeMap<&'static str, u32>,
     refused: BTreeMap<String, u32>,
     /// Takes that ended at the band; deposits by somebody else than the
@@ -752,6 +769,12 @@ impl Shadow {
                         .filter(|l| l.market == *id)
                         .map(|l| mul_div_floor([l.pool.1, l.pool.3][t], l.shares, l.pool.4) as u64)
                         .sum();
+                    // (Run 5, K1c: where K1 followed the action's clock step the debt also
+                    // moved by a repayment or a cover, and their fee, penalty and rounding
+                    // reached the pot: this sum is not asked there.)
+                    if out.more.clock.0 > 0 {
+                        continue;
+                    }
                     // A leaver's action changes `SD` only by its clock step's interest (C4), and what
                     // of that is not the lenders' (`OWED`) went to this pot before the slice.
                     let interest =
@@ -862,6 +885,8 @@ fn stream_under(
             .with(Fault::CoverLeavesDust)
             .with(Fault::LeastUnderFloor)
             .with(Fault::NoCoverAhead)
+        // (The 22:30 decisions A, B, C stay in force in these streams: the checker
+        // holds B's bound in every stream, I7, and names a stream that charges past it.)
     } else {
         faults
     };
@@ -916,6 +941,8 @@ fn stream_under(
                     seen.band_stops += 1;
                 }
                 seen.borrows += out.more.take.as_ref().is_some_and(|t| t.borrowed > 0) as u32;
+                seen.cut += !out.more.forgone.is_empty() as u32;
+                seen.forgone += out.more.forgone.iter().map(|f| f.2).sum::<u64>();
                 seen.covers += out.more.covers.len() as u32;
                 seen.losses += out.more.losses.len() as u32;
                 seen.whole += out
@@ -1053,12 +1080,16 @@ const DUST: u64 = 10_000;
 /// `covers come first` and `position too small`. And the first of the fifth.
 fn held_streams(before: bool, faults: Faults) -> ([u64; 10], Option<String>) {
     let (mut row, mut first) = ([0u64; 10], None);
+    let (mut cut, mut forgone) = (0u32, 0u64);
     for seed in 11..=22u64 {
         let seen = stream_under(seed, 5, STEPS, faults, faults != Faults::NONE, before)
             .unwrap_or_else(|t| panic!("{t}"));
         tally(&mut row, &seen);
+        cut += seen.cut;
+        forgone += seen.forgone;
         first = first.or(seen.first_real);
     }
+    println!("    C4's bound in these 12 streams: {cut} clock steps charged less than was due, {forgone} atoms not charged");
     (row, first)
 }
 
@@ -1082,6 +1113,7 @@ fn part_one() -> Faults {
         .with(Fault::CoverLeavesDust)
         .with(Fault::LeastUnderFloor)
         .with(Fault::NoCoverAhead)
+    // (With the 22:30 decisions A, B, C in force, as in every row here.)
 }
 
 /// Run 5, "no default" in the streams that borrow and cover (flavour 5, 12 seeds of 1,500
@@ -1092,12 +1124,14 @@ fn part_one() -> Faults {
 /// the dust that point 5 closes is seen to come back with the least position planted off.
 #[test]
 fn the_streams_hold_no_default() {
-    // Before 21:00: K6 books 40 times, the most 497,399; six steps leave a position of 10,000
-    // atoms of collateral or more that cannot be covered in full. The first, pinned.
+    // Before 21:00 (run 5, 22:30: the streams' amounts are of size now, and the clock's K1,
+    // the interest bound and the slice's limit are in force in every row): K6 books 21
+    // times, the most 240,303; 22 steps leave a position of 10,000 atoms of collateral or
+    // more that cannot be covered in full. The first, pinned.
     let (written, first) = held_streams(true, Faults::NONE);
     println!("streams before 21:00: {written:?}; first: {first:?}");
-    // Part one: no such step; thirty steps leave a position of under 10,000 atoms of
-    // collateral that cannot be covered in full, and K6 books 18 times, 148 atoms at most.
+    // Part one: one such step (what the cover ahead closes), and K6 books 3 times, 36 atoms
+    // at most.
     let (one, none) = held_streams(false, part_one());
     println!("streams under part one: {one:?}");
     // The rules as they stand: nothing breaks and nothing is booked (asserted in the stream).
@@ -1117,26 +1151,27 @@ fn the_streams_hold_no_default() {
     assert_eq!(written, WRITTEN);
     let first = first.expect("a first failure");
     assert!(
-        first.contains("bob owes 33484015 of token 1 of market 1 with collateral 409156")
-            && first.contains("seed 15, flavour 5, step 957"),
+        first.contains("erin owes 1195312 of token 1 of market 2 with collateral 16010")
+            && first.contains("seed 12, flavour 5, step 567"),
         "{first}"
     );
-    assert_eq!(none, None);
+    println!("part one, the first: {none:?}");
+    assert_eq!(none.is_some(), one[4] > 0);
     assert_eq!(one, PART_ONE);
     assert_eq!(held, THE_RULES);
-    // Seen red: without the least position thirty steps leave dust short and K6 books 20 times.
+    // Seen red: without the least position five steps leave dust short and K6 books 5 times.
     assert_eq!(dusty, LEAST_OFF);
     assert!(dusty[5] > 0 && dusty[2] > 0, "{dusty:?}");
     // (Part two: with the least position and the cover ahead in force, tenth steps book
-    // nothing in these streams any more; they end 34 takes before their first leg where the
-    // least cover ends 3. K3's least cover is held red by its own vectors and reports.)
+    // nothing in these streams any more; they end 24 takes before their first leg where the
+    // least cover ends 2. K3's least cover is held red by its own vectors and reports.)
     assert_eq!(tenth, TENTH);
 }
-const WRITTEN: [u64; 10] = [332, 1_013, 40, 497_399, 6, 897, 59, 0, 0, 0];
-const PART_ONE: [u64; 10] = [324, 411, 18, 148, 0, 30, 65, 12, 79, 0];
-const THE_RULES: [u64; 10] = [182, 160, 0, 0, 0, 0, 26, 3, 18, 222];
-const LEAST_OFF: [u64; 10] = [323, 438, 20, 148, 0, 30, 61, 9, 72, 0];
-const TENTH: [u64; 10] = [182, 223, 0, 0, 0, 0, 24, 34, 27, 223];
+const WRITTEN: [u64; 10] = [487, 1_058, 21, 240_303, 22, 454, 47, 0, 0, 0];
+const PART_ONE: [u64; 10] = [487, 576, 3, 36, 1, 0, 36, 22, 28, 0];
+const THE_RULES: [u64; 10] = [429, 223, 0, 0, 0, 0, 23, 2, 6, 252];
+const LEAST_OFF: [u64; 10] = [493, 602, 5, 89, 0, 5, 44, 19, 21, 0];
+const TENTH: [u64; 10] = [427, 298, 0, 0, 0, 0, 21, 24, 6, 253];
 
 /// THE LONG RUN of `the_streams_hold_no_default`, for another machine (not part of the suite):
 /// `EX_SEEDS` seeds from 11 (default 1,000; about 2 s a seed) under the rules as they stand.
@@ -1248,12 +1283,13 @@ fn the_streams_keep_every_invariant() {
                 ("toMargin", 300),
                 ("toSpot", 150),
                 ("take(margin)", 200),
-                // (Run 5, the least position: these streams draw one amount in five
-                // under 41 atoms and two of their four markets have coarse atoms; such
-                // borrows and part repayments are `position too small` now.)
-                ("payBack", 8),
-                // (Run 5: K1 before every take covers to inside and leaves rule 14 little:
-                // 6 of the 197 `cover`s sent find something. The cover steps are counted below.)
+                // (Run 5, 22:30: the flavour draws amounts of size, at or over the least
+                // position nine times in ten: 32 `payBack`s are accepted in these seeds,
+                // the floor is back at 20.)
+                ("payBack", 20),
+                // (Run 5: K1 before every take and, since 22:30, after every clock step's
+                // interest covers to inside and leaves rule 14 little: 5 of the 202 `cover`s
+                // sent find something. The cover steps are counted below.)
                 ("cover", 5),
                 ("poke", 200),
             ],
@@ -1290,7 +1326,11 @@ fn the_streams_keep_every_invariant() {
                 // nothing but dust, pinned in `the_streams_hold_no_default`, and its accounting
                 // is held by the vectors made by hand.)
                 assert!(
-                    all.borrows >= 20 && all.covers >= 15 && all.paid_back >= 4,
+                    // (Run 5, 22:30, amounts of size: 113 borrows, 61 cover steps, 32
+                    // repayments seen. The floors: 50, 40, 20. A cover step now takes
+                    // the least that leaves the position inside, one step where a tenth
+                    // of the debt took several: 80 steps are not there to be made.)
+                    all.borrows >= 50 && all.covers >= 40 && all.paid_back >= 20,
                     "2c and 2d were not worked: {} borrows, {} covers, {} losses, {} payBacks",
                     all.borrows,
                     all.covers,

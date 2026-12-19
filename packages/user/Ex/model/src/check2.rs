@@ -228,10 +228,97 @@ pub fn held_as_written(after: &Model, out: &Outcome) -> Result<(), String> {
     no_default(after)
 }
 
-/// The interest a clock step at `time` charges of token `t`: C4's figure, in full (run 5:
-/// candidate (D)'s part (c), no interest past what the weakest can pay, is dropped).
-fn charged(_before: &Model, _id: u32, _t: usize, _time: u32, as_written: u64) -> u64 {
-    as_written
+/// C4's bound, the test, as the checker reads it (run 5, the coordinator's 22:30 decision,
+/// B): the position `p` owing `t`, once `extra` more interest of `t` is charged, can be
+/// covered in full: I16's inequality (`FF0`, no margin) with `SD[t] + extra`, its debt at
+/// that `SD`, its collateral as counted, the reserves at the average and W's counted sizes.
+fn can_pay(at: &Model, id: u32, t: usize, p: &crate::stage2::Position, extra: u64) -> bool {
+    let (mk, m2) = (&at.markets[&id], &at.s2.markets[&id]);
+    let Some(sd) = m2.debt[t].sd.checked_add(extra) else {
+        return false;
+    };
+    let d = crate::debt::debt_of(p.ds[t], sd, m2.debt[t].ds);
+    if d == 0 {
+        return true;
+    }
+    let c = p.held[1 - t];
+    let rr = at.s2.reference_reserves(id, mk.x, mk.y);
+    let kr = w(rr[0]).mul(w(rr[1]));
+    let ff0 = PPM + mk.fee_ppm as u64 + m2.params.penalty_ppm as u64;
+    let b: u128 = at
+        .walk_w(id, t)
+        .into_iter()
+        .filter(|(key, _, _)| {
+            let price = crate::math::Price::from_rank(key.2).scaled();
+            if t == 1 {
+                w(c).mul(price).mul(w(PPM)) >= w(d).mul(w(ff0)).shl(64)
+            } else {
+                w(c).mul(w(PPM)).shl(64) >= w(d).mul(price).mul(w(ff0))
+            }
+        })
+        .map(|(_, _, size)| size as u128)
+        .sum();
+    let z = (rr[t] as u128 + b).saturating_sub(sd as u128);
+    z > 0 && w(c).mul(w(z)).mul(w(z)).mul(w(PPM)) >= w(d).mul(kr).mul(w(ff0))
+}
+
+/// The interest a clock step at `time` charges of token `t`, from C4's figure `as_written`
+/// (run 5, the 22:30 decision, B): no more than leaves `weakest(t)`, as the state before
+/// has it, able to be covered in full, with the average as C2 of this step leaves it and
+/// the clock at `time`. Worked apart from the engine: the largest `j <= as_written` with
+/// `can_pay(j)`, found from below.
+fn charged(before: &Model, id: u32, t: usize, time: u32, as_written: u64) -> u64 {
+    let Some(b) = before.s2.markets.get(&id) else {
+        return as_written;
+    };
+    if as_written == 0 || time <= b.time {
+        return as_written;
+    }
+    let Some((_, p)) = before.s2.weakest(id, t, None) else {
+        return as_written;
+    };
+    let p = p.clone();
+    let mut at = before.clone();
+    at.faults = crate::fault::Faults::NONE;
+    let pool = &before.markets[&id];
+    let m2 = at.s2.markets.get_mut(&id).expect("market");
+    m2.slow = clock::slow_after(b.slow, pool.x, pool.y, b.params.slow_window, time - b.time);
+    m2.time = time;
+    if can_pay(&at, id, t, &p, as_written) {
+        return as_written;
+    }
+    if !can_pay(&at, id, t, &p, 0) {
+        return 0;
+    }
+    // `can_pay` falls once and stays down as `j` grows: the last `j` that can.
+    let (mut can, mut cannot) = (0u64, as_written);
+    while cannot - can > 1 {
+        let mid = can + (cannot - can) / 2;
+        if can_pay(&at, id, t, &p, mid) {
+            can = mid;
+        } else {
+            cannot = mid;
+        }
+    }
+    can
+}
+
+/// C4 of the clock step of an action that left the market's clock at `time`, worked from
+/// the state before: the interest as the rate gives it, then the bound.
+fn clock_interest(before: &Model, after: &Model, id: u32, t: usize, time: u32) -> u64 {
+    let b = &before.s2.markets[&id];
+    if time <= b.time {
+        return 0;
+    }
+    let was = &b.debt[t];
+    let started = after.s2.is_open(bit::BORROW) && was.stepped < after.s2.borrow_since;
+    let rate = if started {
+        b.params.rate_initial_ppm
+    } else {
+        was.rate
+    };
+    let i = crate::debt::interest(was.sd, rate, time - b.time, b.params.accrue_max, was.icarry).0;
+    charged(before, id, t, time, i)
 }
 
 /// What must hold of any state.
@@ -606,14 +693,21 @@ fn most_transfers(before: &Model, action: &Action) -> Option<usize> {
                 m2.params.covers_per_action as usize * (m2.params.cover_levels_max as usize + 6) + 2
             })
     };
+    // K1c (run 5, the coordinator's 22:30 decision, A): the clock step of ANY action that
+    // names a market may be followed by K1. A margin `take` and `payBack` have K1's
+    // transfers in their row already and share the one count `covers_per_action` with the
+    // clock's: their rows stand. Every other action's row is what the action sends ITSELF,
+    // and the clock's K1 is counted apart (`clock_k1_bound`), so one transfer too many in a
+    // row is still seen.
+    let kc = 0;
     Some(match action {
         // With debt: `toMargin` is the move and ONE repayment, of what M1
         // counted and what the move brought together (run 4 (vi)); a move
         // out is a counted deposit's repayment and the move (section 6).
-        Action::ToMargin { .. } => 2,
-        Action::ToSpot { .. } | Action::WithdrawMargin { .. } => 2,
+        Action::ToMargin { .. } => 2 + kc,
+        Action::ToSpot { .. } | Action::WithdrawMargin { .. } => 2 + kc,
         Action::Take { market, mode, .. } if *mode != 0 => l + 5 + k1(*market),
-        Action::ExitPool { .. } if before.s2.is_open(bit::QUEUE) => 1,
+        Action::ExitPool { .. } if before.s2.is_open(bit::QUEUE) => 1 + kc,
         // 7L: stage 1's transfers and the interest. Run 5 (the coordinator's
         // (xi)): up to 4 (what remains, the proceeds, the dust of the
         // proceeds when the order is the last of its generation, the
@@ -633,7 +727,7 @@ fn most_transfers(before: &Model, action: &Action) -> Option<usize> {
                     .and_then(|l| l.gens.get(&o.g))
                     .is_some_and(|g| !g.open && g.n == 1 && g.final_r > 0)
             });
-            4 + kept as usize
+            4 + kept as usize + kc
         }
         Action::Two(a) => match a {
             Action2::OpenMargin { .. }
@@ -641,13 +735,13 @@ fn most_transfers(before: &Model, action: &Action) -> Option<usize> {
             | Action2::SetOpen { .. }
             | Action2::GiveNotice { .. }
             | Action2::EndNotice { .. }
-            | Action2::SetParams { .. } => 0,
-            Action2::Credit { .. } => 2,
-            Action2::ClaimExit { .. } => 3,
-            Action2::CancelExit { .. } => 4,
-            // Section 6, with a look's repayment (M2) beside each step.
+            | Action2::SetParams { .. } => kc,
+            Action2::Credit { .. } => 2 + kc,
+            Action2::ClaimExit { .. } => 3 + kc,
+            Action2::CancelExit { .. } => 4 + kc,
+            // Section 6, with a look's repayment (M2) beside each step; and K1c's before it.
             Action2::Cover { market, max } => before.s2.markets.get(market).map_or(0, |m2| {
-                *max as usize * (m2.params.cover_levels_max as usize + 6)
+                *max as usize * (m2.params.cover_levels_max as usize + 6) + kc
             }),
             Action2::PayBack { market, .. } => l + 3 + 1 + k1(*market),
         },
@@ -1140,10 +1234,29 @@ pub fn check_step(
     queue_step(before, sender, action, after, out)?;
     // I13: the transfers of an action.
     if let Some(most) = most_transfers(before, action) {
-        if out.transfers.len() > most {
+        // The clock's K1 (K1c): at most `Lc + 6` transfers a cover step it made, and the two
+        // looks' repayments.
+        let (sent, steps) = out.more.clock;
+        let a_step = named
+            .and_then(|id| before.s2.markets.get(&id))
+            .map_or(0, |m2| m2.params.cover_levels_max as usize + 6);
+        if sent > steps * a_step + 2 {
+            return fail(format!(
+                "I13: the clock's K1 sent {sent} transfers in {steps} cover steps; at most {}",
+                steps * a_step + 2
+            ));
+        }
+        let shared = matches!(action, Action::Take { mode, .. } if *mode != 0)
+            || matches!(action, Action::Two(Action2::PayBack { .. }));
+        let own = if shared {
+            out.transfers.len()
+        } else {
+            out.transfers.len() - sent
+        };
+        if own > most {
             return fail(format!(
                 "I13: {action:?} sent {} transfers ({}); at most {most}",
-                out.transfers.len(),
+                own,
                 out.transfers
                     .iter()
                     .map(|t| format!("{} {}", t.data.w, t.amount))
@@ -1203,13 +1316,7 @@ pub fn check_step(
             if r >= sd {
                 continue;
             }
-            let poke = Action::Two(Action2::Poke { market: *id });
-            let interest = match before.step(m2.time, crate::ledger::EX, &poke) {
-                Ok((poked, _)) if m2.time > b.time => {
-                    poked.s2.markets[id].debt[t].sd.saturating_sub(b.debt[t].sd)
-                }
-                _ => 0,
-            };
+            let interest = clock_interest(before, after, *id, t, m2.time);
             let covers: u64 = out
                 .more
                 .covers
@@ -1419,7 +1526,14 @@ fn queue_step(
             }
         }
         // Nothing a slice put aside reaches the fee pot but that rounding.
-        if leavers && before.s2.is_open(bit::QUEUE) {
+        // (Not where the action's clock step was followed by K1, K1c: a cover's fee and
+        // penalty reach the pot too, K5's checks hold those; and a look's repayment leaves
+        // its rounding there, M2.)
+        if leavers
+            && before.s2.is_open(bit::QUEUE)
+            && out.more.clock.0 == 0
+            && out.more.covers.iter().all(|c| c.market != *id)
+        {
             let (b, a) = (&before.markets[id], &after.markets[id]);
             for (t, (was, is)) in [(b.fx, a.fx), (b.fy, a.fy)].into_iter().enumerate() {
                 if is as u128 + pot_out[t] as u128

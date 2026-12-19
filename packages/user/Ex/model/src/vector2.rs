@@ -679,7 +679,6 @@ pub const REFUSALS2: &[(&str, &str)] = &[
     ("cancel", "covers come first"),
     ("toSpot", "covers come first"),
     ("withdrawMargin", "covers come first"),
-    ("claim", "pool is lent out"),
     ("giveNotice", "no order"),
     ("giveNotice", "not owner"),
     ("giveNotice", "not lendable"),
@@ -698,7 +697,7 @@ pub const REFUSALS2: &[(&str, &str)] = &[
 /// Texts of rules these sub-stages hold that NO action can reach until a
 /// later sub-stage is built, and why. Reported, never counted as covered.
 pub const UNREACHABLE2: &[(&str, &str)] = &[
-    ("pool is lent out", "rule 18b (`claimExit`): the pool's row runs short only when most of the pool is lent AND most of its shares have been paid out by the queue; the debt limit and the queue's rate keep a vector of ordinary length from it. (7L's, at a lender's `claim`, is reached: `lend-earn-pool-short`.)"),
+    ("pool is lent out", "rule 18b (`claimExit`): the pool's row runs short only when most of the pool is lent AND most of its shares have been paid out by the queue; the debt limit and the queue's rate keep a vector of ordinary length from it. (7L's, at a lender's `claim`, WAS reached by `lend-earn-pool-short` until run 5's 22:30 decisions: the row ran short of a lender's interest only when a slice had taken the reserve down to what is lent and interest then carried the debt past the reserve. A slice now keeps what is lent within the debt limit (C) and interest is not charged past what the weakest can pay (B, whose test asks the reference reserve to exceed the debt): no vector reaches it under the rules. The crate's test `the_pool_row_short_of_interest` reaches it with the three rules planted off.)"),
 ];
 
 /// The rule names not looked for yet: rule 17 (2e's `moveLendOrder`, not

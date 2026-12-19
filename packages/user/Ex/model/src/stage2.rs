@@ -202,11 +202,6 @@ pub struct State {
     /// left it.
     pub cover_worst: CoverWorst,
     pub opening: BTreeMap<u32, i64>,
-    /// (Model only; not the contract.) A MEASURE of run 5 (the coordinator's 21:00
-    /// decision, point 3): K1 follows the interest in EVERY clock step that charged, whatever
-    /// the action (passing over the sender's own position, as `payBack` does). Off: the
-    /// rules, where K1 comes before an action's taking legs and in `payBack` only.
-    pub clock_covers: bool,
 }
 
 /// What a level's OPEN generation gains (section 2). Kept while an order of
@@ -300,7 +295,6 @@ impl State {
             borrows: 0,
             cover_worst: CoverWorst::Off,
             opening: BTreeMap::new(),
-            clock_covers: false,
         }
     }
 
@@ -651,6 +645,13 @@ pub struct More {
     pub looked: Vec<(String, u32)>,
     /// K6: `(market, token place, L, what of L went to LOST)`.
     pub losses: Vec<(u32, usize, u64, u64)>,
+    /// C4's bound (run 5, the 22:30 decision, B): the interest a clock step did NOT charge,
+    /// `(market, token, amount)`. It is not carried; no event says it (event 8's figures are
+    /// absolute). For the tests' measure of what lenders forgo.
+    pub forgone: Vec<(u32, usize, u64)>,
+    /// K1c (run 5, the 22:30 decision, A): the transfers the clock's K1 sent in this action,
+    /// and the cover steps it made (section 6 counts them apart from the action's own row).
+    pub clock: (usize, usize),
 }
 
 /// One cover step (K3 to K6), for the checks.
@@ -702,6 +703,8 @@ pub struct Scratch {
     pub(crate) covering: Option<(String, u32)>,
     /// K1's cover steps of this action.
     pub(crate) k1_covers: u32,
+    /// K1c: the transfers the clock's K1 sent in this action and the cover steps it made.
+    pub(crate) clock_k1: (usize, usize),
     /// K3 (run 5): a cover step's amount, set for a trial of `least_cover`.
     pub(crate) cover_target: Option<u64>,
     /// K1b (run 5): this run is a TRIAL of an action's own legs: no K1, no K1a, no K1b.
@@ -719,6 +722,7 @@ pub struct Scratch {
     /// Events 13, each with its 3, in the order made.
     pub(crate) cover_events: Vec<Event2>,
     pub(crate) losses: Vec<(u32, usize, u64, u64)>,
+    pub(crate) forgone: Vec<(u32, usize, u64)>,
     /// K2: the weakest position of the side the action's legs take from, as the legs found it.
     pub(crate) k2: Option<crate::debt::K2>,
     /// 2e (L1): `(R, S, SL)` of every generation in the lend index, as the action found it.
@@ -1082,7 +1086,6 @@ impl Run {
         if now <= m2.time {
             return Ok(());
         }
-        let pool = self.m.markets.get_mut(&mk).expect("market");
         let dt = if f.has(Fault::ClockIgnoresGap) {
             1
         } else {
@@ -1096,6 +1099,8 @@ impl Run {
         }
         // For each token C4, then C3. (C6 is 2e.)
         let p = m2.params;
+        // C4, first half: the interest as the rate and the time give it.
+        let mut wanted = [0u64; 2];
         for t in 0..2 {
             let d = &mut m2.debt[t];
             // The gate (A2, run 2): the rate starts when BORROW opens. A
@@ -1124,6 +1129,29 @@ impl Run {
                 d.icarry,
             );
             d.icarry = carry;
+            wanted[t] = i;
+        }
+        // The clock is at `now` from here: W's counted sizes and the bound read it.
+        m2.time = now;
+        // C4's bound (run 5, the coordinator's 22:30 decision, B; r4 section 4): of `t` no
+        // more interest than leaves `weakest(t)` able to be covered in full. What is not
+        // charged is not carried.
+        let mut charges = [0u64; 2];
+        for t in 0..2 {
+            charges[t] = self.interest_bound(mk, t, wanted[t]);
+            if charges[t] < wanted[t] {
+                self.x2.forgone.push((mk, t, wanted[t] - charges[t]));
+            }
+        }
+        let m2 = self.m.s2.markets.get_mut(&mk).expect("market");
+        let pool = self.m.markets.get_mut(&mk).expect("market");
+        // K1c follows a clock step whose interest was DUE (C4's figure over 0), also where the
+        // bound cut what it charged to nothing: the position that stops the interest is the
+        // one the cover is for.
+        let charged_any = wanted != [0, 0];
+        for t in 0..2 {
+            let d = &mut m2.debt[t];
+            let i = charges[t];
             if i > 0 {
                 if let Some(sd) = d.sd.checked_add(i) {
                     // PLANTED (EquityCutOff): the pool takes no cut.
@@ -1154,7 +1182,6 @@ impl Run {
                     crate::debt::rate_after(d.rate, d.stepped, to, d.sd, r, d.notice_until, &p);
             }
         }
-        m2.time = now;
         let opened = m2.slow;
         if self.m.s2.cover_worst == CoverWorst::Opening {
             // (The candidate, not the contract.) The block's opening average.
@@ -1165,9 +1192,16 @@ impl Run {
         self.slice(mk, None)?;
         // C6.
         self.c6(mk);
-        // (The measure of run 5's point 3, not the contract: K1 follows the interest.)
-        if self.m.s2.clock_covers && self.m.s2.is_open(bit::COVER) {
+        // K1c (run 5, the coordinator's 22:30 decision, A): K1 follows the interest in every
+        // clock step that charged, whatever the action. It passes over the sender's own
+        // position, as `payBack`'s K1 does (an action's own taking legs cover it, K1); its
+        // steps count toward the action's `covers_per_action`.
+        // PLANTED (ClockNoCover): the rule before: a clock step sends nothing.
+        if charged_any && self.m.s2.is_open(bit::COVER) && !f.has(Fault::ClockNoCover) {
+            let (sent, steps) = (self.transfers.len(), self.x2.covers.len());
             self.k1(mk, false)?;
+            self.x2.clock_k1.0 += self.transfers.len() - sent;
+            self.x2.clock_k1.1 += self.x2.covers.len() - steps;
         }
         Ok(())
     }
@@ -1225,12 +1259,24 @@ impl Run {
                 }
             }
         };
-        // The most that leaves the reserves at their floors and above what is lent.
+        // The most that leaves the reserves at their floors and what is lent within the
+        // debt limit of each (run 5, the coordinator's 22:30 decision, C: a slice keeps to
+        // `SD[t] * 1,000,000 <= debt_limit_ppm * R[t]`, as a borrow does; what it cannot
+        // take waits in the queue).
+        // PLANTED (SliceIgnoresDebtLimit): down to what is lent, the rule before.
         let sd = [m2.debt[0].sd, m2.debt[1].sd];
+        let limit = if f.has(Fault::SliceIgnoresDebtLimit) {
+            PPM as u128
+        } else {
+            p.debt_limit_ppm as u128
+        };
         if !f.has(Fault::SliceIgnoresFloor) {
             n = largest(n, |n| {
                 let (x, y) = (m.x - part(m.x, n, m.t), m.y - part(m.y, n, m.t));
-                x as u128 >= min_x(m.bp) && y >= MIN_Y && x >= sd[0] && y >= sd[1]
+                x as u128 >= min_x(m.bp)
+                    && y >= MIN_Y
+                    && sd[0] as u128 * PPM as u128 <= limit * x as u128
+                    && sd[1] as u128 * PPM as u128 <= limit * y as u128
             });
         }
         if n == 0 {
@@ -2421,6 +2467,8 @@ impl Run {
             covers: std::mem::take(&mut self.x2.covers),
             looked: std::mem::take(&mut self.x2.looked),
             losses: std::mem::take(&mut self.x2.losses),
+            forgone: std::mem::take(&mut self.x2.forgone),
+            clock: self.x2.clock_k1,
         }
     }
 }

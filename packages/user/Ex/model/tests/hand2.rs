@@ -1905,16 +1905,30 @@ fn the_tie_that_keeps_no_default() {
 }
 
 /// Run 5, I16 in the vector runner: `ex-vec check` holds "no default" after every step of a
-/// vector whose parameters keep the tie. Seen red: with a notice that does not thin
-/// (`NoticeNotThinned`) no cover comes while `notice-thins`'s notice runs, and at its end the
-/// order's commitment is gone: bob cannot be covered in full.
+/// vector whose parameters keep the tie. Seen red: with the slice of the exit queue held only
+/// to what is lent (`SliceIgnoresDebtLimit`, the rule before the coordinator's 22:30 decision,
+/// C) the tenth step of `lend-earn-pool-short` leaves a position the clock's K1 cannot cover
+/// in full: K6 books a loss. (Until the 22:30 decision, A, the red here was a notice that
+/// does not thin, `NoticeNotThinned` in `notice-thins`; it is red again below, since bob
+/// ends the notice himself there and the clock's K1 passes over the sender's own position.)
 #[test]
 fn the_vector_runner_holds_no_default() {
+    let v = file("lend-earn-pool-short");
+    assert!(vector::write(&v, Faults::NONE).is_ok());
+    match vector::write(&v, Faults::one(Fault::SliceIgnoresDebtLimit)) {
+        Err(vector::Trouble::Invariant(10, t)) => assert!(
+            t.starts_with("I16, no default: K6 booked a loss of 27110818 of token 1 of market 1"),
+            "{t}"
+        ),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
     let v = file("notice-thins");
     assert!(vector::write(&v, Faults::NONE).is_ok());
+    // A notice that does not thin (`NoticeNotThinned`): bob ends the notice himself, no K1
+    // passes his way, and at the notice's end the order's commitment is gone.
     match vector::write(&v, Faults::one(Fault::NoticeNotThinned)) {
         Err(vector::Trouble::Invariant(26, t)) => assert!(
-            t.starts_with("I16, no default: bob owes 501133632 of token 1 of market 1 with collateral 6122245"),
+            t.starts_with("I16, no default: bob owes 501128495 of token 1 of market 1 with collateral 6122245"),
             "{t}"
         ),
         other => panic!("{:?}", other.map(|_| ())),
@@ -1925,24 +1939,214 @@ fn the_vector_runner_holds_no_default() {
     assert!(vector::write(&file("loss-pot-then-reserve"), Faults::NONE).is_ok());
 }
 
-/// WAITS FOR THE COORDINATOR. Run 5, a finding that is not in the coordinator's 21:00 list: rule
-/// 18's slice of the exit queue takes the reserve down to what is lent and no further (I8),
-/// and "no default" asks more: with the reserve at what is lent the step's interest leaves a
-/// position that cannot be covered in full, under parameters that keep rule 21's tie. The
-/// vector `lend-earn-pool-short` carries `noDefaultWaits`; without the mark the runner fails
-/// it at step 10 with these figures. (A mend, offered at actions-2.md C5 and not built: a
-/// slice retires no more than leaves the weakest position of each token inside.)
+/// Run 5, the coordinator's 22:30 decision, C. The finding it answers: rule 18's slice of the
+/// exit queue took the reserve down to what is lent and no further (I8), and "no default"
+/// asks more: with the reserve at what is lent the step's interest left a position that
+/// could not be covered in full, under parameters that keep rule 21's tie. The slice now
+/// keeps what is lent within the debt limit, and the vector `lend-earn-pool-short` holds
+/// "no default" at every step with no mark. With the rule before planted the runner fails
+/// it, at the step and with the figures of the finding's kind.
 #[test]
-fn an_exit_slice_leaves_a_position_short() {
-    let mut v = file("lend-earn-pool-short");
-    assert!(v.get("noDefaultWaits").is_some());
+fn an_exit_slice_no_longer_leaves_a_position_short() {
+    let v = file("lend-earn-pool-short");
+    assert!(v.get("noDefaultWaits").is_none());
     assert!(vector::write(&v, Faults::NONE).is_ok());
-    v.as_object_mut().unwrap().remove("noDefaultWaits");
-    match vector::write(&v, Faults::NONE) {
-        Err(vector::Trouble::Invariant(10, t)) => assert!(
-            t.starts_with("I16, no default: bob owes 1754731693 of token 1 of market 1 with collateral 312270403"),
+    // The rule before, planted: `the_vector_runner_holds_no_default` has the step and the loss.
+    assert!(vector::write(&v, Faults::one(Fault::SliceIgnoresDebtLimit)).is_err());
+}
+
+/// K1c (run 5, the coordinator's 22:30 decision, A), the vector `clock-covers` by typed
+/// figures. The hour's interest of 501,086,551 at 50,000 ppm a year with 18,572,655,000,000
+/// carried: floor((501,086,551 * 50,000 * 3,600 + 18,572,655,000,000) / (31,536,000 *
+/// 1,000,000)) = 2,860. It is bob's own poke: K1 passes over him. Six seconds later, at
+/// 47,500 ppm with 21,191,835,000,000 carried: floor((501,089,411 * 47,500 * 6 +
+/// 21,191,835,000,000) / 31,536,000,000,000) = 5, and carol's poke is followed by K1: bob
+/// sells 226,637 base (K3's least amount, the model's search) and pays carol 113; what he
+/// owes falls by 22,562,470.
+#[test]
+fn a_poke_covers_after_the_interest() {
+    let debt = |m: &Model| m.s2.markets[&1].debt[1].sd;
+    let bob = |m: &Model| m.s2.positions[&("bob".to_string(), 1)].clone();
+    let own = at("clock-covers", 9, Faults::NONE);
+    assert_eq!(debt(&own), 501_086_551 + 2_860);
+    assert_eq!(bob(&own).held[0], 5_349_956);
+    assert!(!own.inside_position(1, &bob(&own)));
+    // Carol's poke in the same block: no clock step, nothing.
+    let same = at("clock-covers", 10, Faults::NONE);
+    assert_eq!((debt(&same), bob(&same).held[0]), (501_089_411, 5_349_956));
+    let covered = at("clock-covers", 11, Faults::NONE);
+    assert_eq!(bob(&covered).held[0], 5_349_956 - 226_637 - 113);
+    assert_eq!(debt(&covered), 501_089_411 + 5 - 22_562_470);
+    assert!(covered.inside_position(1, &bob(&covered)));
+    // PLANTED (ClockNoCover): the poke charges and sends nothing; bob stays outside.
+    let old = at("clock-covers", 11, Faults::one(Fault::ClockNoCover));
+    assert_eq!((debt(&old), bob(&old).held[0]), (501_089_416, 5_349_956));
+    assert!(!old.inside_position(1, &bob(&old)));
+}
+
+/// C4's bound (run 5, the coordinator's 22:30 decision, B), the vector `interest-bound` by
+/// typed figures. Before the eighth poke: `SD` 1,742,165,197 quote, `DS`
+/// 4,304,468,244,674,022,971, of which bob's 2,152,317,899,958,554,171 with 9,367,347 base;
+/// the reference reserves 999,375,585 and 100,062,480,402; no lend level; `FF0` = 1,000,000 +
+/// 1,000 + 1,000. C4 in full: floor(1,742,165,197 * 1,000,000 * 2,592,000 / (31,536,000 *
+/// 1,000,000)) = 143,191,660. Bob can be covered in full with `j` more charged when
+/// `z = 100,062,480,402 - (SD + j) > 0` and
+/// `9,367,347 * z^2 * 1,000,000 >= ceil(ds * (SD + j) / DS) * KR * 1,002,000`:
+/// true at 62,899,019, false at 62,899,020. The step charges 62,899,019.
+#[test]
+fn interest_stops_at_what_the_weakest_can_pay() {
+    let (rr0, rr1) = (999_375_585u128, 100_062_480_402u128);
+    let (sd, total, ds, c) = (
+        1_742_165_197u128,
+        4_304_468_244_674_022_971u128,
+        2_152_317_899_958_554_171u128,
+        9_367_347u128,
+    );
+    let before = at("interest-bound", 18, Faults::NONE);
+    let (mk, m2) = (&before.markets[&1], &before.s2.markets[&1]);
+    let bob = &before.s2.positions[&("bob".to_string(), 1)];
+    assert_eq!(
+        before.s2.reference_reserves(1, mk.x, mk.y),
+        [rr0 as u64, rr1 as u64]
+    );
+    assert_eq!((m2.debt[1].sd as u128, m2.debt[1].ds), (sd, total));
+    assert_eq!((bob.ds[1], bob.held[0] as u128), (ds, c));
+    let can = |j: u128| {
+        let s = sd + j;
+        let d = (ds * s).div_ceil(total);
+        let z = rr1 - s;
+        c * z * z * 1_000_000 >= d * (rr0 * rr1) * 1_002_000
+    };
+    assert!(can(62_899_019) && !can(62_899_020) && !can(143_191_660));
+    let debt =
+        |step: usize, faults: Faults| at("interest-bound", step, faults).s2.markets[&1].debt[1].sd;
+    assert_eq!(debt(19, Faults::NONE), 1_742_165_197 + 62_899_019);
+    // The ninth poke: nothing is charged, and what was not charged is not carried.
+    assert_eq!(debt(20, Faults::NONE), 1_805_064_216);
+    // Carol's poke: interest is due, none is charged, K1 follows: bob is inside again.
+    let covered = at("interest-bound", 21, Faults::NONE);
+    let bob = &covered.s2.positions[&("bob".to_string(), 1)];
+    assert!(bob.held[0] < 9_367_347 && covered.inside_position(1, bob));
+    // PLANTED (InterestBoundOff): in full, and bob cannot be covered in full. The checker
+    // works the bound out apart from the engine (I7) and names the step.
+    match vector::write(
+        &file("interest-bound"),
+        Faults::one(Fault::InterestBoundOff),
+    ) {
+        Err(vector::Trouble::Invariant(18, t)) => assert_eq!(
+            t,
+            "I7: market 1 token 1: SD went from 1742165197 to 1885356857; interest 62899019, borrowed 0, repaid at most 0"
+        ),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    assert_eq!(
+        debt(19, Faults::one(Fault::InterestBoundOff)),
+        1_742_165_197 + 143_191_660
+    );
+    assert!(ex_model::check2::no_default(&at(
+        "interest-bound",
+        19,
+        Faults::one(Fault::InterestBoundOff)
+    ))
+    .is_err());
+    // PLANTED (InterestBoundOther): read from dave, who has five times the collateral: in full.
+    assert_eq!(
+        debt(19, Faults::one(Fault::InterestBoundOther)),
+        1_742_165_197 + 143_191_660
+    );
+    // PLANTED (InterestBoundAtLine): bob stands at his line when the first poke comes, and
+    // thirty days of interest (82,373,611 in full) are cut to what keeps him inside it.
+    assert_eq!(debt(12, Faults::NONE), 1_002_212_270 + 82_373_611);
+    assert!(debt(12, Faults::one(Fault::InterestBoundAtLine)) < 1_002_212_270 + 82_373_611);
+}
+
+/// The slice and the debt limit (run 5, the coordinator's 22:30 decision, C), the vector
+/// `exit-queue-debt-limit` by typed figures. At the first slice `SD` is 501,087,027 quote and
+/// the limit 1%: the quote reserve may fall to 100 * 501,087,027 = 50,108,702,700. A slice
+/// that retires `n` of `T` shares takes `floor(R * n / T)` of each reserve. Of T =
+/// 1,000,000,000 and Y = 100,062,480,414: n = 499,225,858 leaves 50,108,702,776; one share
+/// more would leave 50,108,702,676, under the bound. After bob's repayment `SD` is
+/// 201,087,221 at the second slice, the bound 20,108,722,100: of T = 500,774,142 and Y =
+/// 50,108,702,776, n = 299,812,482 leaves 20,108,722,168 and one more 20,108,722,068.
+#[test]
+fn a_slice_keeps_what_is_lent_within_the_debt_limit() {
+    let left = |y: u128, n: u128, t: u128| y - y * n / t;
+    assert_eq!(
+        left(100_062_480_414, 499_225_858, 1_000_000_000),
+        50_108_702_776
+    );
+    assert_eq!(
+        left(100_062_480_414, 499_225_859, 1_000_000_000),
+        50_108_702_676
+    );
+    assert_eq!(
+        left(50_108_702_776, 299_812_482, 500_774_142),
+        20_108_722_168
+    );
+    assert_eq!(
+        left(50_108_702_776, 299_812_483, 500_774_142),
+        20_108_722_068
+    );
+    let figures = |step: usize, faults: Faults| {
+        let m = at("exit-queue-debt-limit", step, faults);
+        let (mk, m2) = (&m.markets[&1], &m.s2.markets[&1]);
+        (mk.y, mk.t, m2.queue.waiting() as u64, m2.debt[1].sd)
+    };
+    assert_eq!(
+        figures(8, Faults::NONE),
+        (50_108_702_776, 500_774_142, 499_774_142, 501_087_027)
+    );
+    assert_eq!(
+        figures(11, Faults::NONE),
+        (20_108_722_168, 200_961_660, 199_961_660, 201_087_221)
+    );
+    // Bob has paid everything back: the last slice retires what waited.
+    assert_eq!(figures(13, Faults::NONE).2, 0);
+    // PLANTED (SliceIgnoresDebtLimit): the rule before, down to what is lent: 994,992,258
+    // shares go at once, the quote reserve stands at 501,087,086 beside 501,087,027 lent, and
+    // the cover that follows in the same step cannot pay it: K6 books 125,546,338.
+    match vector::write(
+        &file("exit-queue-debt-limit"),
+        Faults::one(Fault::SliceIgnoresDebtLimit),
+    ) {
+        Err(vector::Trouble::Invariant(7, t)) => assert!(
+            t.starts_with("I16, no default: K6 booked a loss of 125546338 of token 1 of market 1"),
             "{t}"
         ),
         other => panic!("{:?}", other.map(|_| ())),
     }
+}
+
+/// 7L's `pool is lent out` (a lender's interest is paid out of the POOL row, and the row
+/// can be short of it). Under the rules of run 5's 22:30 decisions no vector reaches it: a
+/// slice keeps what is lent within the debt limit (C) and interest is not charged past what
+/// the weakest can pay (B). With the three rules planted off (the slice down to what is
+/// lent, the interest in full, no cover after it) `lend-earn-pool-short` is the case it was:
+/// thirty days of interest are owed to dave's order and the row holds little more than the
+/// pot. (Planted, `InterestPoolUnchecked`: not asked, and the transfer fails in Tokens.)
+#[test]
+fn the_pool_row_short_of_interest() {
+    let before = Faults::one(Fault::SliceIgnoresDebtLimit)
+        .with(Fault::InterestBoundOff)
+        .with(Fault::ClockNoCover);
+    let v = file("lend-earn-pool-short");
+    let step = &v["steps"][11];
+    assert_eq!(
+        (step["sender"].as_str(), step["action"].as_str()),
+        (Some("dave"), Some("claim"))
+    );
+    let claim = vector::action("claim", &step["args"]).unwrap();
+    let time = step["time"].as_u64().unwrap() as u32;
+    // Under the rules the claim is paid (the vector).
+    assert!(step["expect"]["refused"].is_null());
+    let short = at("lend-earn-pool-short", 11, before);
+    assert_eq!(
+        short.step(time, "dave", &claim).unwrap_err(),
+        "pool is lent out"
+    );
+    let mut unasked = short.clone();
+    unasked.faults = before.with(Fault::InterestPoolUnchecked);
+    let told = unasked.step(time, "dave", &claim).map(|_| ());
+    println!("not asked: {told:?}");
+    assert!(told.is_err() && told != Err("pool is lent out".to_string()));
 }

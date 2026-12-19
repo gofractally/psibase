@@ -35,7 +35,6 @@ fn planted(f: Fault) -> Rules {
         name: "planted        ",
         faults: Faults::one(f),
         worst: CoverWorst::Off,
-        clock_covers: false,
     }
 }
 
@@ -87,6 +86,18 @@ fn poke(w: &mut World) {
     w.ok("kee", Action::Two(Action2::Poke { market: MK }));
 }
 
+/// The hour's clock step with its K1 held back (run 5, the 22:30 decision, A: under the rules
+/// the keeper's poke itself covers, K1c). The notice reports read the level BETWEEN the hour's
+/// thinning and the covers (a cover fills from the level), so this one step is made with the
+/// clock's K1 planted off, and the keeper's `cover` follows it in the same block: the same
+/// cover steps, made by rule 14. Every step is still held to "no default".
+fn tick(w: &mut World) {
+    let faults = w.m.faults;
+    w.m.faults = faults.with(Fault::ClockNoCover);
+    poke(w);
+    w.m.faults = faults;
+}
+
 fn cover(w: &mut World, who: &str, max: u32) -> Result<Outcome, String> {
     w.act(who, Action::Two(Action2::Cover { market: MK, max }))
 }
@@ -115,14 +126,16 @@ fn row(w: &World, a: &Address, token: u32) -> i128 {
     w.m.ledger.balance(a, token) as i128
 }
 
-/// Hours pass, a poke in each, until interest has put `who` outside the line.
+/// Hours pass, a poke in each, until interest has put `who` outside the line. (Run 5, the
+/// 22:30 decision, A: K1 follows the interest in a stranger's poke and would cover `who` at
+/// once. The pokes are `who`'s own: K1 passes over the sender's own position.)
 fn until_outside(w: &mut World, who: &str) {
     for _ in 0..500 {
         if !inside(w, who) {
             return;
         }
         w.wait(HOUR);
-        poke(w);
+        w.ok(who, Action::Two(Action2::Poke { market: MK }));
     }
     panic!("{who} never left the line");
 }
@@ -480,9 +493,21 @@ fn dust(rules: Rules) -> Dust {
     for who in GRIEFERS {
         w.withdraw_to_the_line(who, 0);
     }
-    for who in GRIEFERS {
-        until_outside(&mut w, who);
+    // (Run 5, the 22:30 decision, A: K1 follows the interest in every clock step and would
+    // cover two of them at each. The state this report is about, all seven outside at once,
+    // is set up with the clock's K1 held back, `tick`; a fall of the price outside reaches
+    // such a state under the rules, hours of interest do not.)
+    for _ in 0..500 {
+        if GRIEFERS.iter().all(|g| !inside(&w, g)) {
+            break;
+        }
+        w.wait(HOUR);
+        tick(&mut w);
     }
+    assert!(
+        GRIEFERS.iter().all(|g| !inside(&w, g)),
+        "the dust never left the line"
+    );
     let p = params(&w);
     let (k, lc) = (p.covers_per_action as usize, p.cover_levels_max as usize);
     let worth = |w: &World| {
@@ -1130,6 +1155,10 @@ struct Backlog {
     driver: i128,
     keeper: i128,
     arbitrageur: i128,
+    /// C4's bound (run 5, 22:30, B): the clock steps that charged less than was due, and the
+    /// interest not charged.
+    cut: u32,
+    forgone: u64,
     /// I16: the steps after which "no default" did not hold, and the first (step, time, text).
     defaults: u32,
     first_default: Option<(usize, u32, String)>,
@@ -1312,6 +1341,8 @@ fn backlog(
     r.booked = w.booked;
     r.lost = w.m.s2.markets[&MK].debt[1].lost;
     r.defaults = w.defaults;
+    r.cut = w.bound;
+    r.forgone = w.forgone;
     r.first_default = w.first_default.clone();
     r.borrowers_worth = all(&w, &names) - before.0;
     r.pool = w.worth("lp") - before.1;
@@ -1815,10 +1846,12 @@ fn drained_by_pokes(rules: Rules) -> Option<String> {
         },
     );
     let poke = Action::Two(Action2::Poke { market: MK });
+    // (Run 5, the 22:30 decision, A: the pokes are ann's own. A stranger's poke would be
+    // followed by K1, and her cover would hide what the slice did to the reserve.)
     for _ in 0..(30 * DAY / 600) {
         w.wait(600);
-        let (next, out) = w.m.step(w.now, "kee", &poke).expect("a poke");
-        if let Err(t) = check_invariants(&w.m, "kee", &poke, &next, &out) {
+        let (next, out) = w.m.step(w.now, "ann", &poke).expect("a poke");
+        if let Err(t) = check_invariants(&w.m, "ann", &poke, &next, &out) {
             return Some(t);
         }
         w.m = next;
@@ -1876,24 +1909,31 @@ fn lent_whole(rules: Rules) -> Lent {
         let c = &out.more.covers[0];
         steps.push((c.debt, c.raised, c.sold, c.loss, figures(&w)));
     }
-    println!("the reserve against what is lent: the cover's steps (owed, raised, sold, loss, (reserve, lent) after): {steps:?}");
+    println!("the reserve against what is lent: the cover's steps (owed, raised, sold, loss, (reserve, lent) after): {steps:?}; in all {} cover steps, K6 booked {}, interest not charged {}", w.covers, w.booked, w.forgone);
     (sold, later, more, figures(&w))
 }
 
 const LENT_WHOLE: Lent = (
     (3, (40_040_000, 40_040_000)),
-    (40_040_000, 40_040_038),
-    (0, 0, 9),
     (40_000, 0),
+    (1_000_000, 90, 0),
+    (39_910, 0),
 );
 
 #[test]
 fn the_reserve_against_what_is_lent() {
-    // The hole. One sale takes the quote reserve to exactly what is lent, and the trade says
-    // the band stopped it (`stopped = 3`). Ten minutes' interest: what is lent is 38 over the
-    // reserve. While it is so the pool pays out no quote to a trade (`nothing done`). (The
-    // world runs the per-step checks: the statement that holds, "not further under than it
-    // was but by the clock step's interest and the covers' rounding", accepts all of it.)
+    // The hole (parameters BY HAND: the band off beside a debt limit; rule 21's tie refuses
+    // them). One sale takes the quote reserve to exactly what is lent, and the trade says the
+    // band stopped it (`stopped = 3`). UNTIL RUN 5'S 22:30 DECISIONS ten minutes' interest put
+    // what is lent 38 over the reserve, and while it was so the pool paid out no quote to a
+    // trade. NOW the poke ten minutes on does not charge the 38 (B: ann cannot be covered in
+    // full) and K1 follows the interest that was due (A): one cover step, its pool legs
+    // paying the quote straight back as the repayment, and it ends in K6 (22,759,808 booked:
+    // the price is far under what ann borrowed at; no action reaches this state under
+    // parameters that hold). The reserve is 40,000 and nothing is lent; a second sale of
+    // 1,000,000 is paid 90. (The world runs the per-step checks: I8's statement, "not
+    // further under than it was but by the clock step's interest and the covers' rounding",
+    // accepts all of it.)
     let seen = lent_whole(ADOPTED);
     println!("the reserve against what is lent: {seen:?}");
     assert_eq!(seen, LENT_WHOLE);
@@ -1981,7 +2021,7 @@ fn add_for_the_day(w: &mut World) {
 fn hourly(w: &mut World, hours: u32) {
     for _ in 0..hours {
         w.wait(HOUR);
-        poke(w);
+        tick(w);
         w.cover_all("kee");
     }
 }
@@ -2094,7 +2134,7 @@ fn notice_left(rules: Rules, left: u32, ended_at_once: bool) -> Left {
         }
         if h < 24 {
             w.wait(HOUR);
-            poke(&mut w);
+            tick(&mut w);
         }
     }
     r
@@ -2226,7 +2266,7 @@ fn notice_overlap(rules: Rules, sizes: [u64; 2], end_first: bool, tail: u32) -> 
         }
         if h < 24 {
             w.wait(HOUR);
-            poke(&mut w);
+            tick(&mut w);
         }
     }
     if tail > 0 {
@@ -2401,7 +2441,7 @@ fn notice_chain(rules: Rules, end_a: bool, hold: [bool; 2]) -> Chain {
         }
         if h < 24 {
             w.wait(HOUR);
-            poke(&mut w);
+            tick(&mut w);
         }
     }
     r
@@ -2623,7 +2663,7 @@ fn notice_lump(rules: Rules, rest: u64, hold: bool) -> Lump {
             // a cover fills from the level. The count is read around his sale, the covers' own
             // fills apart, as it is around the keeper's; his sale's covers are counted with
             // the block of the end.)
-            poke(&mut w);
+            tick(&mut w);
             fell = size.saturating_sub(level_size(&w.m));
             let (covers, base) = (w.covers, held(&w));
             w.sell("tak", 1_000_000);
@@ -2633,7 +2673,7 @@ fn notice_lump(rules: Rules, rest: u64, hold: bool) -> Lump {
         } else {
             w.wait(HOUR);
         }
-        poke(&mut w);
+        tick(&mut w);
         let now = level_size(&w.m);
         let fell = fell + size.saturating_sub(now);
         if fell > r.fall.0 {
@@ -2967,6 +3007,33 @@ fn each_promise_fails_with_its_fault() {
     red("cover-worst, the switch off", || {
         cover_legs_keep_the_opening_edge(run4())
     });
+    // Run 5, the 22:30 decisions A and B.
+    red(
+        "adv-interest-in-full, no K1 after the clock's interest",
+        || {
+            drop(pokes_hold(
+                held_less("A off          ", Fault::ClockNoCover),
+                20_000_000,
+                48,
+            ))
+        },
+    );
+    red("adv-interest-in-full, the bound off", || {
+        drop(the_bound_alone_holds(&[Fault::InterestBoundOff], 200))
+    });
+    red("adv-interest-in-full, the bound at the line", || {
+        drop(the_bound_alone_holds(&[Fault::InterestBoundAtLine], 200))
+    });
+    red("adv-interest-in-full, the bound read from another", || {
+        drop(the_bound_alone_holds(&[Fault::InterestBoundOther], 200))
+    });
+    red("adv-crowd, the bound at the line", || {
+        drop(crowd_holds(
+            held_less("B at the line  ", Fault::InterestBoundAtLine),
+            1,
+            48,
+        ))
+    });
     red("cover-worst, the edge of the carried average", || {
         cover_legs_keep_the_opening_edge(shaped(CoverWorst::Edge))
     });
@@ -3104,6 +3171,13 @@ fn adv_no_default_walk() {
                 wide.defaults, wide.unpaid_worst, wide.booked, wide.borrowers_worth
             );
             twice.push((wide.defaults, wide.unpaid_worst, wide.booked));
+            // C4's bound (run 5, 22:30, B) never binds in the nine walks: every cover comes
+            // in time, nothing is forgone.
+            println!(
+                "    C4's bound under the rules: {} clock steps charged less than was due, {} not charged",
+                held.cut, held.forgone
+            );
+            assert_eq!((held.cut, held.forgone), (0, 0));
         }
     }
     println!("{got:?}\n{twice:?}");
@@ -3113,8 +3187,9 @@ fn adv_no_default_walk() {
 }
 
 // ---------------------------------------------------------------------------
-// Run 5, the coordinator's 21:00 decision, point 3: interest charged in full, and where the
-// cover after it comes from. MEASURED.
+// Run 5, the coordinator's 22:30 decisions A and B (the 21:00 decision's point 3 before them):
+// K1 follows the interest in every clock step; interest is not charged past what the weakest
+// can pay. MEASURED: the pokes at the line, and the crowd.
 
 /// What hours of pokes came to for a long at its line.
 #[derive(Debug, PartialEq)]
@@ -3128,26 +3203,32 @@ struct Pokes {
     booked: u64,
     unpaid: u64,
     owed: [u64; 2],
+    /// C4's bound: the first hour whose poke charged less than the interest due, the hours
+    /// that did, and the interest not charged (it is not carried).
+    bound: Option<u32>,
+    bound_hours: u32,
+    forgone: u64,
 }
 
-/// Ann is long `buy` quote at her line. Nobody trades: one poke an hour for `hours` hours,
-/// the interest charged in full (C4). Then a taker buys 1,000 base.
+/// Ann is long `buy` quote at her line. Nobody trades: one poke an hour for `hours` hours.
+/// Then a taker buys 1,000 base.
 fn pokes_at_the_line(rules: Rules, buy: u64, hours: u32) -> Pokes {
     let mut w = market(rules, 30_000_000);
-    // WAITS FOR THE COORDINATOR: the reading of the 21:00 decision's point 3 (where the cover
-    // after a clock step's interest comes from). Not held by `World`: what breaks under the
-    // rules as they stand is counted and pinned in `POKES`.
-    w.held = false;
     w.long("ann", 2 * buy, buy);
     w.withdraw_to_the_line("ann", 0);
     let first = owes(&w, "ann");
-    let (mut broke, mut outside) = (None, 0);
+    let (mut broke, mut outside, mut bound, mut bound_hours) = (None, 0, None, 0);
     for h in 1..=hours {
         w.wait(HOUR);
+        let cut = w.bound;
         poke(&mut w);
         outside += !inside(&w, "ann") as u32;
         if broke.is_none() && w.defaults > 0 {
             broke = Some(h);
+        }
+        if w.bound > cut {
+            bound.get_or_insert(h);
+            bound_hours += 1;
         }
     }
     w.wait(6);
@@ -3159,62 +3240,327 @@ fn pokes_at_the_line(rules: Rules, buy: u64, hours: u32) -> Pokes {
         booked: w.booked,
         unpaid: w.worst.1,
         owed: [first, owes(&w, "ann")],
+        bound,
+        bound_hours,
+        forgone: w.forgone,
     }
+}
+
+/// The rules, then A planted off (no K1 after a clock step's interest), then B planted off
+/// (the interest in full), then both (the rules before the 22:30 decisions).
+fn clock_rules() -> [Rules; 4] {
+    [
+        ADOPTED,
+        less("A off          ", Fault::ClockNoCover),
+        less("B off          ", Fault::InterestBoundOff),
+        Rules {
+            name: "A and B off    ",
+            faults: Faults::one(Fault::ClockNoCover).with(Fault::InterestBoundOff),
+            ..ADOPTED
+        },
+    ]
+}
+
+/// THE PROMISE of the pokes under the rules: nobody is ever left short, nothing is booked,
+/// and she is never outside her line at an hour's end (K1 followed the interest).
+fn pokes_hold(rules: Rules, buy: u64, hours: u32) -> Pokes {
+    let r = pokes_at_the_line(rules, buy, hours);
+    assert_eq!(
+        (r.broke, r.booked, r.unpaid, r.outside),
+        (None, 0, 0, 0),
+        "{}: {r:?}",
+        rules.name
+    );
+    r
+}
+
+/// THE PROMISE of B alone (A planted off, with `more` planted beside it): with pokes and no
+/// cover after them the bound alone keeps "no default", and it does not bind before it must
+/// (she can be covered in full for more than a hundred hours at the ceiling).
+fn the_bound_alone_holds(more: &[Fault], hours: u32) -> Pokes {
+    let rules = Rules {
+        name: "A off          ",
+        faults: more
+            .iter()
+            .fold(Faults::one(Fault::ClockNoCover), |s, f| s.with(*f)),
+        ..ADOPTED
+    };
+    let r = pokes_at_the_line(rules, 20_000_000, hours);
+    assert_eq!((r.broke, r.booked), (None, 0), "{more:?}: {r:?}");
+    assert!(r.bound.is_some_and(|h| h > 100), "{more:?}: {r:?}");
+    r
 }
 
 /// `adv_interest_in_full`, pinned: 5,000,000 owed (under the target: the rate falls to its
 /// floor) and 20,000,000 (over it: the rate climbs to its ceiling in four days), thirty days
-/// of one poke an hour; the rules as they stand, then the measure "K1 follows the interest in
-/// every clock step" (`clock_covers`).
-type PokesRow = (Option<u32>, u32, u32, u64, u64, [u64; 2]);
-const POKES: [[PokesRow; 2]; 2] = [
+/// of one poke an hour; a row for each of `clock_rules`: (I16 first broken after hour, hours
+/// ended outside, cover steps, K6 booked, worst unpaid, owed first and last, the bound's first
+/// hour, its hours, interest not charged).
+type PokesRow = (
+    Option<u32>,
+    u32,
+    u32,
+    u64,
+    u64,
+    [u64; 2],
+    Option<u32>,
+    u32,
+    u64,
+);
+const POKES: [[PokesRow; 4]; 2] = [
     [
-        (None, 720, 1, 0, 0, [5_005_000, 4_988_740]),
-        (None, 0, 2, 0, 0, [5_005_000, 4_987_439]),
+        (None, 0, 2, 0, 0, [5_005_000, 4_987_439], None, 0, 0),
+        (None, 720, 1, 0, 0, [5_005_000, 4_988_740], None, 0, 0),
+        (None, 0, 2, 0, 0, [5_005_000, 4_987_439], None, 0, 0),
+        (None, 720, 1, 0, 0, [5_005_000, 4_988_740], None, 0, 0),
     ],
     [
-        (Some(137), 720, 1, 4_113_408, 4_094_744, [20_020_000, 0]),
-        (None, 0, 593, 0, 0, [20_020_000, 7_238_581]),
+        (None, 0, 593, 0, 0, [20_020_000, 7_238_581], None, 0, 0),
+        (
+            None,
+            720,
+            1,
+            0,
+            0,
+            [20_020_000, 17_954_589],
+            Some(137),
+            584,
+            6_907_108,
+        ),
+        (None, 0, 593, 0, 0, [20_020_000, 7_238_581], None, 0, 0),
+        (
+            Some(137),
+            720,
+            1,
+            4_113_408,
+            4_094_744,
+            [20_020_000, 0],
+            None,
+            0,
+            0,
+        ),
     ],
 ];
 
-/// Point 3 of the 21:00 decision, measured. Interest is charged in full. Under the rules as
-/// they stand the cover that follows a clock step's interest is K1 of an action that TAKES
-/// (rule 9, 9m, 4n) or of `payBack`, or rule 14's `cover`: in the nine walks, the walker's own
-/// position and the streams one of these always comes (`adv_no_default_walk`,
-/// `the_walkers_own_position_now`, `the_streams_hold_no_default`). Where NO such action comes
-/// (pokes alone, hour after hour) nothing covers. Owing 5,005,000 (the rate at its floor) ann
-/// stands outside her line for all 720 hours and can still be covered in full. Owing
-/// 20,020,000 (the rate climbs to its ceiling) she cannot from hour 137, and the cover that
-/// a taker's buy brings after the month books 4,113,408 (K6): THE SMALLEST CASE in which
-/// interest charged in full breaks "no default" under the rules as they stand. Under the
-/// measure (K1 in every clock step, the poke's too) she is never outside at an hour's end,
-/// 593 cover steps are made in the month, and nothing is unpaid or booked.
+/// The 22:30 decisions A and B, measured on the smallest case that broke "no default" before
+/// them: a long at her line and one poke an hour, nobody trading. UNDER THE RULES K1 follows
+/// each hour's interest: she is never outside at an hour's end, nothing is left short, the
+/// bound never binds (nothing is forgone). WITH A PLANTED OFF the bound alone holds it: she
+/// stands outside her line every hour, and from the hour she could no longer be covered in
+/// full the interest is cut (lenders forgo it; pinned). WITH B PLANTED OFF K1 alone holds
+/// it here (one position: the two cover steps an action may make are enough). WITH BOTH OFF
+/// it is the case as it was: she cannot be covered in full from hour 137 and K6 books
+/// 4,113,408 at the taker's buy.
 #[test]
 fn adv_interest_in_full() {
-    let follows = Rules {
-        name: "K1 every step  ",
-        clock_covers: true,
-        ..ADOPTED
-    };
     let mut got = vec![];
     for buy in [5_000_000u64, 20_000_000] {
-        let now = pokes_at_the_line(ADOPTED, buy, 30 * 24);
-        let with = pokes_at_the_line(follows, buy, 30 * 24);
-        for (name, r) in [("the rules      ", &now), (follows.name, &with)] {
+        let mut rows = vec![];
+        for rules in clock_rules() {
+            let r = if rules == ADOPTED {
+                pokes_hold(rules, buy, 30 * 24)
+            } else {
+                pokes_at_the_line(rules, buy, 30 * 24)
+            };
             println!(
-                "adv-interest-in-full, {name}: ann owes {} at her line; 720 hours of one poke an hour: I16 first broken after hour {:?}; {} hours ended with her outside; {} cover steps; K6 booked {}; worst unpaid {}; she owes {} in the end.",
-                r.owed[0], r.broke, r.outside, r.covers, r.booked, r.unpaid, r.owed[1]
+                "adv-interest-in-full, {}: ann owes {} at her line; 720 hours of one poke an hour: I16 first broken after hour {:?}; {} hours ended with her outside; {} cover steps; K6 booked {}; worst unpaid {}; she owes {} in the end; the bound first cut the interest in hour {:?}, in {} hours, {} not charged.",
+                rules.name, r.owed[0], r.broke, r.outside, r.covers, r.booked, r.unpaid, r.owed[1], r.bound, r.bound_hours, r.forgone
             );
+            rows.push((
+                r.broke,
+                r.outside,
+                r.covers,
+                r.booked,
+                r.unpaid,
+                r.owed,
+                r.bound,
+                r.bound_hours,
+                r.forgone,
+            ));
         }
-        // The measure keeps it, whatever the rate.
-        assert_eq!(
-            (with.broke, with.booked, with.unpaid),
-            (None, 0, 0),
-            "{with:?}"
-        );
-        got.push([now, with].map(|r| (r.broke, r.outside, r.covers, r.booked, r.unpaid, r.owed)));
+        // Either rule alone keeps this case; the rules forgo nothing in it.
+        assert_eq!((rows[0].6, rows[0].8), (None, 0), "{rows:?}");
+        for row in &rows[..3] {
+            assert_eq!((row.0, row.3), (None, 0), "{rows:?}");
+        }
+        got.push(rows);
     }
     println!("{got:?}");
+    assert_eq!(the_bound_alone_holds(&[], 200).bound, POKES[1][1].6);
     assert_eq!(got, POKES);
+}
+
+/// What a crowd at the line came to.
+#[derive(Debug, PartialEq)]
+struct Crowd {
+    /// The hour after whose poke somebody could not be covered in full (None: never), and
+    /// the hours that ended so; K6's books; cover steps; the most positions outside their
+    /// line at an hour's end.
+    broke: Option<u32>,
+    short_hours: u32,
+    booked: u64,
+    covers: u32,
+    outside_most: u32,
+    /// C4's bound: the first hour it cut the charge, the hours it did, the interest not
+    /// charged; and what the crowd owed at first.
+    bound: Option<u32>,
+    bound_hours: u32,
+    forgone: u64,
+    owed: u64,
+    /// The first step that left somebody short, as I16 says it.
+    first: Option<String>,
+}
+
+/// `n` longs of 100,000 quote each, all at their line in one block, the rate at its ceiling
+/// (floor, initial and ceiling 5,000,000 ppm a year); nobody trades; one poke an hour, whose
+/// clock step makes at most `covers_per_action` (2) cover steps.
+fn crowd(rules: Rules, n: u32, hours: u32, held: bool) -> Crowd {
+    const EACH: u64 = 100_000;
+    let mut w = market(rules, n as u64 * EACH + 1_000_000);
+    w.quick = true;
+    // (A world that is only measured: what breaks is counted, not asserted.)
+    w.held = w.held && held;
+    set(&mut w, &|p| {
+        p.rate_floor_ppm = p.rate_ceiling_ppm;
+        p.rate_initial_ppm = p.rate_ceiling_ppm;
+    });
+    let names: Vec<String> = (0..n).map(|i| format!("crowd{i}")).collect();
+    for who in &names {
+        for token in [BASE, QUOTE] {
+            w.m.ledger
+                .fund(&Address::spot(who), token, RICH, terms::SPOT);
+            w.ok(who, Action::Two(Action2::OpenMargin { market: MK, token }));
+        }
+        w.long(who, 2 * EACH, EACH);
+    }
+    for who in &names {
+        w.withdraw_to_the_line(who, 0);
+    }
+    let owed = w.m.s2.markets[&MK].debt[1].sd;
+    let mut r = Crowd {
+        broke: None,
+        short_hours: 0,
+        booked: 0,
+        covers: 0,
+        outside_most: 0,
+        bound: None,
+        bound_hours: 0,
+        forgone: 0,
+        owed,
+        first: None,
+    };
+    for h in 1..=hours {
+        w.wait(HOUR);
+        let (cut, short) = (w.bound, w.defaults);
+        poke(&mut w);
+        if w.defaults > short {
+            r.broke.get_or_insert(h);
+            r.short_hours += 1;
+        }
+        if w.bound > cut {
+            r.bound.get_or_insert(h);
+            r.bound_hours += 1;
+        }
+        let out = names.iter().filter(|who| !inside(&w, who)).count() as u32;
+        r.outside_most = r.outside_most.max(out);
+    }
+    r.booked = w.booked;
+    r.covers = w.covers;
+    r.forgone = w.forgone;
+    r.first = w.first_default.as_ref().map(|f| f.2.clone());
+    if n == 1 {
+        println!(
+            "adv-crowd: the rate is {} ppm a year at the end",
+            w.m.s2.markets[&MK].debt[1].rate
+        );
+    }
+    r
+}
+
+/// THE PROMISE of the crowd under the rules, at the sizes of the suite (1 to 40, twenty times
+/// `covers_per_action`): nobody is ever left short and K6 books nothing; and one position
+/// alone is covered every hour, so nothing is forgone. (Beyond 100 at the line it does NOT
+/// hold to the atom: `adv_crowd_long`.)
+fn crowd_holds(rules: Rules, n: u32, hours: u32) -> Crowd {
+    let r = crowd(rules, n, hours, true);
+    assert_eq!((r.broke, r.booked), (None, 0), "{n} at the line: {r:?}");
+    assert!(n > 1 || r.forgone == 0, "one at the line: {r:?}");
+    r
+}
+
+fn crowd_report(sizes: &[u32], held: bool) -> Vec<(u32, Crowd, Crowd)> {
+    let alone = less("A alone (B off)", Fault::InterestBoundOff);
+    let mut got = vec![];
+    for n in sizes {
+        let hours = 240.max(3 * n);
+        let started = std::time::Instant::now();
+        let a = crowd(alone, *n, hours, false);
+        let both = if held {
+            crowd_holds(ADOPTED, *n, hours)
+        } else {
+            crowd(ADOPTED, *n, hours, false)
+        };
+        println!(
+            "adv-crowd: {n:>3} at the line owing {}, {hours} hours of one poke an hour at the ceiling. A ALONE: short first after hour {:?}, {} hours short, K6 booked {}, {} cover steps, at most {} outside at an hour's end. A AND B: short {:?}, booked {}, {} cover steps, at most {} outside; the bound first cut the interest in hour {:?}, in {} hours, {} not charged. ({} s)",
+            a.owed, a.broke, a.short_hours, a.booked, a.covers, a.outside_most,
+            both.broke, both.booked, both.covers, both.outside_most, both.bound, both.bound_hours, both.forgone,
+            started.elapsed().as_secs()
+        );
+        println!(
+            "    A and B, {} hours short; the first: {:?}\n    A alone, the first: {:?}",
+            both.short_hours, both.first, a.first
+        );
+        got.push((*n, a, both));
+    }
+    got
+}
+
+/// The 22:30 decisions A and B, THE CROWD: N positions all at their line, one poke an hour
+/// at the rate's ceiling, N from 1 to 20 times `covers_per_action`. Does anybody go short
+/// with A alone (K1 after the interest, two cover steps an action, B planted off)? At these
+/// sizes nobody does, with A alone or with A and B (asserted for A and B), and the bound
+/// never binds. Pinned. The sizes beyond: `adv_crowd_long`, measured, with its finding.
+#[test]
+fn adv_crowd() {
+    let got = crowd_report(&[1, 2, 10, 40], true);
+    println!("{got:?}");
+    assert_eq!(
+        got.iter()
+            .map(|(n, a, b)| (
+                *n,
+                (a.broke, a.short_hours, a.booked, a.covers, a.outside_most),
+                (b.covers, b.outside_most, b.bound, b.bound_hours, b.forgone)
+            ))
+            .collect::<Vec<_>>(),
+        CROWD
+    );
+}
+
+type CrowdRow = (
+    u32,
+    (Option<u32>, u32, u64, u32, u32),
+    (u32, u32, Option<u32>, u32, u64),
+);
+const CROWD: [CrowdRow; 4] = [
+    (1, (None, 0, 0, 10, 0), (10, 0, None, 0, 0)),
+    (2, (None, 0, 0, 20, 0), (20, 0, None, 0, 0)),
+    (10, (None, 0, 0, 100, 8), (100, 8, None, 0, 0)),
+    (40, (None, 0, 0, 346, 38), (346, 38, None, 0, 0)),
+];
+
+/// The crowd at sizes too long for the suite (`EX_CROWD`, a list; default 100, 200, 400).
+/// MEASURED, printed, nothing asserted: A FINDING is in it (CONTRACT-NOTES.md, "The 22:30
+/// decisions"; actions-2.md C4b). Up to 100 at the line nobody is ever short, with A alone
+/// or with A and B. At 200 the bound binds, and under A AND B a position is left short BY
+/// ONE ATOM OF ITS OWN DEBT: C4b asks I16's test of `weakest(t)`, the first of the index by
+/// shares; I16 rounds every position's debt up by its own atom, and a position within an
+/// atom of the weakest can fail it where the weakest passes.
+#[test]
+#[ignore]
+fn adv_crowd_long() {
+    let sizes: Vec<u32> = std::env::var("EX_CROWD")
+        .ok()
+        .map(|t| t.split(',').filter_map(|n| n.trim().parse().ok()).collect())
+        .unwrap_or_else(|| vec![100, 200, 400]);
+    println!("{:?}", crowd_report(&sizes, false));
 }

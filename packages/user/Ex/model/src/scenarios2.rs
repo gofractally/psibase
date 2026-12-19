@@ -29,12 +29,6 @@ fn s2(name: &str, rules: &[&str], note: &str, open: u32) -> V {
 }
 
 impl V {
-    /// Run 5: the vector's parameters keep rule 21's tie and a step of it still breaks "no
-    /// default" (I16). The runner does not hold it to I16; the mark says why.
-    fn waits_no_default(mut self, why: &str) -> V {
-        self.v["noDefaultWaits"] = json!(why);
-        self
-    }
     /// The next step is `secs` after the last one.
     fn wait(mut self, secs: u32) -> V {
         self.clock = self.clock - 1 + secs;
@@ -1518,9 +1512,15 @@ fn least_cover(name: &str, note: &str, least: u64) -> (String, Value) {
         let n = v.most("bob", 1, 39_100, |n| to_spot(1, 1, n));
         vec![("bob", to_spot(1, 1, n))]
     })
+    .same()
+    // (Run 5, K1c: the parameter is set while bob is inside his line. Set after the day, its
+    // own clock step would cover him under the least position as it was.)
+    .step(
+        "ex",
+        set_params(1, &[("minDebtPpm", 0), ("minPosition", least)]),
+    )
     .step("carol", take(1, SELL, 10_000_000, ANY_SELL, 0))
     .wait(86_400)
-    .step("ex", set_params(1, &[("minDebtPpm", 0), ("minPosition", least)]))
     .step("dave", cover(1, 1))
     .step("dave", cover(1, 1))
     .done()
@@ -1609,6 +1609,7 @@ fn across() -> Vec<(String, Value)> {
     out.extend(rounding2());
     out.extend(lenders());
     out.extend(run5_small());
+    out.extend(run5_clock());
     out.extend(run5_least());
     out.push(shares2("shares-2-on-share-token", 3, "shares-2: stage 2 on a market whose base is another market's share token (token 3, market 1's): the same rules, no test of what a token is. Bob buys shares of market 1 in market 2, puts them in his margin account there, borrows quote against them and buys more; he takes collateral back to his line; alice sells into the pool and a day later dave's `cover` makes one step; alice asks to leave market 2 and is paid by the queue; bob pays back by selling shares. `shares-2-on-plain-token` is the same steps on a market whose base is a plain token of the same precision: tests/hand2.rs compares the two step by step (results, refusals, transfers, events). (Planted: a market on a share token refuses borrowing.)"));
     out.push(shares2("shares-2-on-plain-token", 5, "shares-2, the twin of `shares-2-on-share-token`: the same steps on a market whose base is a plain token (5) of the same precision. Every result, refusal, transfer amount and event is the same in both (tests/hand2.rs)."));
@@ -2042,6 +2043,15 @@ fn outside(v: V, buy: u64, push: u64, gap: u32) -> V {
     .wait(gap)
 }
 
+/// Dave's bid of 100,000 base `k` grid steps of an eighth under the pool's price as it stands.
+fn bid_under(v: &V, k: u64) -> Vec<(&'static str, Step)> {
+    let m = v.model();
+    let mk = &m.markets[&1];
+    // The pool's price in eighths of a quote atom a base atom, rounded down.
+    let top = (mk.y as u128 * 8 / mk.x as u128) as u64;
+    vec![("dave", post(1, BUY, 100_000, p(top - k)))]
+}
+
 /// Bob owes two fifths of the quote reserve, with the collateral the pool
 /// alone asks for that (M4 (b)), on a market whose band is off (`speedPpm`
 /// 0: only 9b's `R[t] >= SD[t]` bounds a pool leg) and whose cover step is
@@ -2088,14 +2098,13 @@ fn covers() -> Vec<(String, Value)> {
             .done(),
     );
     out.push(
-        outside(s2("cover-step-levels", &["K4", "K3", "14", "21"], "K4's bound `Lc`: a cover step takes from at most `cover_levels_max` levels (1 in this vector's config; the default is 8), and ends there even if `T` is not raised. Bob owes about 2,000,000,000 quote and is outside his line. Dave rests three bids of 100,000 base on the three grid prices just under the pool's. Erin's `cover` makes one step: `T` is a tenth of the debt, about 200,000,000; the sale runs the pool down to the first bid, takes it, and STOPS: one level (`levels` 1 in the cover's event 3), far less than `T` raised (event 13). The next step starts where it ended and stops at the second bid. (Planted: the step goes on through the pool and the next bid until `T` is raised.) RUN 5 (K3 is the least that leaves the position inside): `T` is that least amount, no longer a tenth; `Lc` ends each step before it is raised, so bob is still outside after the first step and the second goes on, one level a step.", DEBT).defaults(&[("coverLevelsMax", 1)]), 20_000_000, 20_000_000, 86_400)
-            .then(|v| {
-                let m = v.model();
-                let mk = &m.markets[&1];
-                // The pool's price in eighths of a quote atom a base atom, rounded down.
-                let top = (mk.y as u128 * 8 / mk.x as u128) as u64;
-                vec![("dave", post(1, BUY, 100_000, p(top))), ("dave", post(1, BUY, 100_000, p(top - 1))), ("dave", post(1, BUY, 100_000, p(top - 2)))]
-            })
+        outside(s2("cover-step-levels", &["K4", "K3", "14", "21"], "K4's bound `Lc`: a cover step takes from at most `cover_levels_max` levels (1 in this vector's config; the default is 8), and ends there even if `T` is not raised. Bob owes about 2,000,000,000 quote and is outside his line. Dave rests three bids of 100,000 base on the three grid prices just under the pool's. Erin's `cover` makes one step: `T` is a tenth of the debt, about 200,000,000; the sale runs the pool down to the first bid, takes it, and STOPS: one level (`levels` 1 in the cover's event 3), far less than `T` raised (event 13). The next step starts where it ended and stops at the second bid. (Planted: the step goes on through the pool and the next bid until `T` is raised.) RUN 5 (K3 is the least that leaves the position inside): `T` is that least amount, no longer a tenth; `Lc` ends each step before it is raised, so bob is still outside after the first step and the second goes on, one level a step. RUN 5, 22:30 (K1c): dave's bids rest in the block of carol's sale, before the day passes: the first action after it is erin's `cover`, whose own clock step charges the day's interest and is followed by K1 (two steps, `covers_per_action`), each ending at `Lc`; they are the action's steps, and its second `cover` in the block makes the third.", DEBT).defaults(&[("coverLevelsMax", 1)]), 20_000_000, 20_000_000, 0)
+            .then(|v| bid_under(v, 0))
+            .same()
+            .then(|v| bid_under(v, 1))
+            .same()
+            .then(|v| bid_under(v, 2))
+            .wait(86_400)
             .step("erin", cover(1, 1))
             .step("erin", cover(1, 1))
             .done(),
@@ -2241,7 +2250,7 @@ fn covers() -> Vec<(String, Value)> {
             by_hand(s2(
                 "band-reserve-lent",
                 &["9b", "I8", "C4", "9"],
-                "BROKEN PARAMETER, set by hand (run 5; actions-2.md I16 \"no default\" and rule 21's run 5 line): the band is OFF (`speedPpm` 0). Rule 21 as written takes it; no default is not promised in this vector, and what it shows is the books' accounting, not a cost the rules let anybody carry. 9b's second bound to the atom, and what interest then does to I8. `speedPpm` is 0 in this vector's config (no price band: only `R[t] >= SD[t]` bounds a pool leg). Bob owes 40,090,010,925 quote, two fifths of the reserve. Carol sells base: 1,495,011,358 is the most the pool takes in full (the quote reserve ends at 40,090,010,991, three atoms over what is lent after a second's interest, 40,090,010,988); one base atom more is `filled too little`. Ten minutes later a poke: C4 charges 38,137 quote of interest, and what is lent, 40,090,049,125, is now 38,134 OVER the reserve. I8's `R[t] >= SD[t]` after every action does not hold as written (actions-2.md, I8, the run 4 line). While it is so the pool pays out no quote: carol's sale of 1,000,000 base is `nothing done`. (Planted: a pool leg may pay out what the pool has lent.)",
+                "BROKEN PARAMETER, set by hand (run 5; actions-2.md I16 \"no default\" and rule 21's run 5 line): the band is OFF (`speedPpm` 0). Rule 21 as written takes it; no default is not promised in this vector, and what it shows is the books' accounting, not a cost the rules let anybody carry. 9b's second bound to the atom, and what interest then does to I8. `speedPpm` is 0 in this vector's config (no price band: only `R[t] >= SD[t]` bounds a pool leg). Bob owes 40,090,010,925 quote, two fifths of the reserve. Carol sells base: 1,495,011,358 is the most the pool takes in full (the quote reserve ends at 40,090,010,991, three atoms over what is lent after a second's interest, 40,090,010,988); one base atom more is `filled too little`. Ten minutes later a poke, bob's own (run 5, 22:30: K1 follows the interest in a clock step and passes over the sender's own position; a stranger's poke would cover bob, and in this by-hand state book a loss). C4's figure is 38,137 quote of interest and NONE of it is charged: with the reserve three atoms over what is lent bob cannot be covered in full (C4b). Until 22:30 it was charged, and what is lent stood 38,134 OVER the reserve (actions-2.md, I8, the run 4 line). What is lent stays 40,090,010,988; the pool has three atoms of quote it may pay out: carol's sale of 1,000,000 base is `nothing done`. (Planted: a pool leg may pay out what the pool has lent.)",
                 DEBT,
             )),
             1000,
@@ -2254,7 +2263,7 @@ fn covers() -> Vec<(String, Value)> {
             ]
         })
         .wait(600)
-        .step("dave", poke(1))
+        .step("bob", poke(1))
         .same()
         .step("carol", take(1, SELL, 1_000_000, ANY_SELL, 0))
         .done(),
@@ -2279,7 +2288,7 @@ fn covers() -> Vec<(String, Value)> {
             by_hand(s2(
                 "loss-pot-then-reserve",
                 &["K6", "K3", "K4", "K5", "I1'", "14"],
-                "BROKEN PARAMETER, set by hand (`config.byHand`; run 5, actions-2.md I16 and rule 21): the band is OFF (`speedPpm` 0) where borrowing is possible, which rule 21's tie refuses; no action can make this state, no default is not promised in it, and what the vector shows is the books' accounting (K6), not a cost the rules let anybody carry. (Run 5: with the band on, the rules cover bob before every trade and by the least that leaves him inside, so the six blocks of sales this vector used to make book nothing; under K1a they would not even be made.) A market with a fee of 0.1%. Bob owes 40,090,239,813 quote against 1,400,000,000 base. Carol sells 1,495,011,358 base in one take (`stopped = 3`: the quote reserve stands at what is lent); the price is a sixteenth of what it was. A day later dave covers bob: no amount under the whole debt leaves him inside, so the step sells all his base, 1,397,205,589, for 14,393,590,013, and the 25,696,649,800 still owed is the loss (event 15): taken from the fee pot first, then from the reserve; nothing goes to `LOST` (its last figure is 0: the reserve is far from its floor). Bob's shares go; a second `cover` is `nothing to cover`.",
+                "BROKEN PARAMETER, set by hand (`config.byHand`; run 5, actions-2.md I16 and rule 21): the band is OFF (`speedPpm` 0) where borrowing is possible, which rule 21's tie refuses; no action can make this state, no default is not promised in it, and what the vector shows is the books' accounting (K6), not a cost the rules let anybody carry. (Run 5: with the band on, the rules cover bob before every trade and by the least that leaves him inside, so the six blocks of sales this vector used to make book nothing; under K1a they would not even be made.) A market with a fee of 0.1%. Bob owes 40,090,010,988 quote against 1,400,000,000 base. Carol sells 1,495,011,358 base in one take (`stopped = 3`: the quote reserve stands at what is lent); the price is a sixteenth of what it was. A day later dave covers bob: no amount under the whole debt leaves him inside, so the step sells all his base, 1,397,205,589, for 14,393,590,013, and the 25,696,420,976 still owed is the loss (event 15; run 5, 22:30: the day's interest, 228,824, is not charged, since he cannot be covered in full, C4b): taken from the fee pot first, then from the reserve; nothing goes to `LOST` (its last figure is 0: the reserve is far from its floor). Bob's shares go; a second `cover` is `nothing to cover`.",
                 DEBT,
             )),
             1000,
@@ -2468,7 +2477,7 @@ fn lenders() -> Vec<(String, Value)> {
     );
     out.push(
         long(
-            lend_build(s2("lend-earn-pool-short", &["7L", "8", "18s", "C4", "I1'", "I8"], "BROKEN PARAMETER, set by hand (run 5; actions-2.md I16 \"no default\" and rule 21's run 5 line): `accrueMax` of thirty days at a rate of 500% a year: one clock step charges 41% of what is owed. Rule 21 as written takes it; no default is not promised in this vector, and what it shows is the books' accounting, not a cost the rules let anybody carry. 7L's `pool is lent out`: a lender's interest is a figure (`OWED`) until somebody repays; it is paid out of the POOL row, and the row can be short of it. A market whose queue may pay a whole pool in ten minutes and whose rate is 500% a year, charged for up to 30 days at once (`exitRatePpm` 1,000,000, `exitDay` 600, the three rate figures 5,000,000, `accrueMax` 2,592,000 in this vector's config), so that a few steps show it. Dave lends a bid at 99; bob borrows 1.2% of the pool's quote. Alice, the only member, asks to leave with 999 of every 1,000 of her shares: ten minutes later the slice has paid the pool out down to what is lent and no further (18b's floor), and she claims it. The POOL row now holds little more than the pot. Thirty days of interest are charged: the lenders' part is in `OWED`, far more than the row holds. Dave's `claim` is `pool is lent out` (planted: not asked, and the transfer fails in Tokens). Bob repays a part with a deposit: the row holds it, and dave's claim is paid.", LENDS))
+            lend_build(s2("lend-earn-pool-short", &["7L", "8", "18s", "C4", "I1'", "I8"], "What run 5's 22:30 decisions made of the case that showed 7L's `pool is lent out` (the refusal is kept; no vector reaches it now, see the coverage tool's list of texts not reached). A market whose queue may pay a whole pool in ten minutes and whose rate is 500% a year, charged for up to 30 days at once (`exitRatePpm` 1,000,000, `exitDay` 600, the three rate figures 5,000,000, `accrueMax` 2,592,000, both margins 5,110,000 so that rule 21's tie holds). Dave lends a bid at 99; bob borrows 1.2% of the pool's quote. Alice, the only member, asks to leave with 999 of every 1,000 of her shares. UNTIL 22:30 the slice paid the pool out down to what is lent (18b's floor), thirty days of interest then carried the debt past the reserve, bob could not be covered in full and the POOL row could not pay dave's interest. NOW (C) the slice takes the reserve no further than leaves what is lent within the debt limit (half the reserve): alice is paid 975,127,108 of her 999,000,000 shares and the rest waits, earning. Thirty days on carol's `poke` charges the interest (B: in full, bob can still be covered in full after it) and K1 follows it in the same step (A): bob's deposit repays, two cover steps sell collateral into dave's bid and the pool, carol is paid the reward. Dave's `claim` is paid out of a row that holds it. \"No default\" holds after every step (the runner asks it).", LENDS))
             .defaults(&[
                 ("exitRatePpm", 1_000_000),
                 ("exitDay", 600),
@@ -2495,9 +2504,6 @@ fn lenders() -> Vec<(String, Value)> {
         .wait(2_592_000)
         .step("carol", poke(1))
         .step("dave", claim(1))
-        .step("bob", to_margin(1, 2, 200_000_000))
-        .step("dave", claim(1))
-        .waits_no_default("WAITS FOR THE COORDINATOR. Run 5: the parameters keep rule 21's tie (a margin of 5,110,000 beside thirty days of interest at 500% in one clock step), and step 10 still breaks no default (I16): the pool's holders left through the exit queue (18s lets a slice take the reserve down to what is lent, I8's `R >= SD`), and the step's interest then puts the debt over the whole reserve at the average. Not decided: what bounds an exit's slice (actions-2.md K1a, the run 5 line on `exitPool`).")
         .done(),
     );
     // A position that stands on a lend level: carol owes 9% of the pool's
@@ -2534,7 +2540,7 @@ fn lenders() -> Vec<(String, Value)> {
         .done(),
     );
     out.push(
-        needed(lend_build(s2("notice-thins", &["16", "16b", "W", "L2", "C3", "7L", "M3", "K1", "14", "I11"], "Rules 16 and 16b. Bob's position stands on dave's bid at 99 (as in `lend-leave-free`). `giveNotice`: `not owner` (carol), `no order`, `not lendable` (alice's ordinary order), `not needed` (dave's bid at 80, which is free), then accepted for the bid at 99: `noticeEnds` is a day on, the level's `SN` and `E` and the market's `noticeUntil` follow (events 11, 9, 7); again: `notice given`. `endNotice` before the end is `no notice` (planted: accepted), of an order that is not: `no order`. THE COMMITMENT THINS: twelve hours on half the order's shares count. The most collateral bob may take back then is found by asking the model: one atom more is `over the margin limit` (planted: the whole commitment kept until the end: accepted). Under the notice the rate has climbed 5% a period (event 7's `ratePpm`; planted: `noticeUntil` not kept, and the rate follows the use). Six hours later a quarter counts: bob is outside his line and carol's `cover` makes a step, into the pool and the order that is still on the book. After the day anybody ends the notice (alice): the order stops being lendable, its interest is fixed (event 11: `sl` 0, `ifix`), dave's `lendOrders` falls, and it rests on as an ordinary order. Dave cancels it: paid as stage 1 and the interest. RUN 5 (K1a): at the notice's end the level counts nothing of the order and bob is outside again; dave's `cancel` is `covers come first` (a lend order does not leave while the weakest position owing the token it offers is outside). Carol's `cover` brings bob inside, and in THAT block (before another clock step's interest) dave's `cancel` is taken.", LENDS)), 0)
+        needed(lend_build(s2("notice-thins", &["16", "16b", "W", "L2", "C3", "7L", "M3", "K1", "14", "I11"], "Rules 16 and 16b. Bob's position stands on dave's bid at 99 (as in `lend-leave-free`). `giveNotice`: `not owner` (carol), `no order`, `not lendable` (alice's ordinary order), `not needed` (dave's bid at 80, which is free), then accepted for the bid at 99: `noticeEnds` is a day on, the level's `SN` and `E` and the market's `noticeUntil` follow (events 11, 9, 7); again: `notice given`. `endNotice` before the end is `no notice` (planted: accepted), of an order that is not: `no order`. THE COMMITMENT THINS: twelve hours on half the order's shares count. The most collateral bob may take back then is found by asking the model: one atom more is `over the margin limit` (planted: the whole commitment kept until the end: accepted). Under the notice the rate has climbed 5% a period (event 7's `ratePpm`; planted: `noticeUntil` not kept, and the rate follows the use). Six hours later a quarter counts: bob is outside his line and carol's `cover` makes a step, into the pool and the order that is still on the book. After the day anybody ends the notice (bob himself here: run 5's 22:30 line below): the order stops being lendable, its interest is fixed (event 11: `sl` 0, `ifix`), dave's `lendOrders` falls, and it rests on as an ordinary order. Dave cancels it: paid as stage 1 and the interest. RUN 5 (K1a): at the notice's end the level counts nothing of the order and bob is outside again; dave's `cancel` is `covers come first` (a lend order does not leave while the weakest position owing the token it offers is outside). Carol's `cover` brings bob inside, and in THAT block (before another clock step's interest) dave's `cancel` is taken. RUN 5, 22:30 (K1c): K1 now follows the interest in every clock step, and it passes over the sender's own position: had a stranger ended the notice, that action's clock step would have covered bob first. Bob ends it himself, so he is still outside when dave's `cancel` comes in the same block (no clock step, no K1): `covers come first`.", LENDS)), 0)
         .step("carol", give_notice(2))
         .step("dave", give_notice(9))
         .step("alice", give_notice(1))
@@ -2553,7 +2559,8 @@ fn lenders() -> Vec<(String, Value)> {
         .wait(21_600)
         .step("carol", cover(1, 1))
         .wait(21_600)
-        .step("alice", end_notice(2))
+        .step("bob", end_notice(2))
+        .same()
         .step("dave", cancel(2))
         .step("carol", cover(1, 1))
         .same()
@@ -2711,6 +2718,87 @@ fn run5_small() -> Vec<(String, Value)> {
         .step("dave", claim(3))
         .step("dave", claim(1))
         .step("dave", cancel(4))
+        .done(),
+    );
+    out
+}
+
+// ----- Run 5: the coordinator's 22:30 decisions A, B, C ------------------------------------
+
+fn run5_clock() -> Vec<(String, Value)> {
+    let mut out = vec![];
+    // A: K1 follows the interest of a clock step.
+    out.push(
+        outside(
+            s2("clock-covers", &["C1", "C4", "K1", "19", "14"], "K1c (run 5, the coordinator's 22:30 decision, A): K1 follows the interest in every clock step in which interest was due, whatever the action. Bob is long on borrowed quote, his collateral taken back to his line; carol sells 2,000,000 base into the pool. An hour later the average has followed the pool down and bob is outside his line. The first action of that block is bob's own `poke`: its clock step charges the hour's interest, and K1 passes over the sender's own position: nothing is sent. Carol's `poke` in the same block has no clock step: nothing. Six seconds later carol's `poke` has one: six seconds of interest, then K1: one cover step of bob, the least that takes him back inside (K3), carol paid its reward. Her `cover` in that block finds nobody outside and its clock step made no step either: `nothing to cover`. (Planted: the clock step is not followed by K1, the rule before: carol's poke sends nothing and bob waits for an action that takes, or for her `cover`.)", DEBT),
+            5_000_000,
+            2_000_000,
+            3_600,
+        )
+        .step("bob", poke(1))
+        .same()
+        .step("carol", poke(1))
+        .wait(6)
+        .step("carol", poke(1))
+        .same()
+        .step("carol", cover(1, 1))
+        .done(),
+    );
+    // B: no interest past what the weakest can pay.
+    let mut v = long(
+        long(
+            s2("interest-bound", &["C4", "C1", "I16", "K1", "19"], "C4's bound (run 5, the coordinator's 22:30 decision, B; r4 section 4: interest is never charged past what the worst level can pay): a clock step charges of a token no more interest than leaves the weakest position owing it able to be covered in full. A market whose rate is 100% a year and may charge thirty days in one clock step, with the cushion of 83% rule 21's tie asks beside that (the three rate figures 1,000,000, `accrueMax` 2,592,000, both margins 1,830,000 in this vector's config). Dave is long on borrowed quote with 25,000,000 base of collateral beside the 5,000,000 he bought; bob is long the same 5,000,000 with his collateral taken back to his line. Bob alone acts: one `poke` every thirty days. K1 passes over the sender's own position, so nobody covers him, and each poke charges 8.2% of what is owed, in full, until the eighth: there the interest in full would leave bob short of what covers him in full, and the step charges only what does not; the ninth charges nothing (what was not charged is not carried; both debts stand still). Then carol pokes: interest is due again, the bound lets none through, and K1 follows all the same: bob is covered, the least that takes him back inside his line, and from the next clock step interest is charged in full again. (Planted: the bound off: the eighth poke charges in full and bob cannot be covered in full. The bound read at bob's line, not at what covers him: the first poke charges nothing. The bound read from the position after the weakest, dave's: in full.)", DEBT)
+                .defaults(&[("rateFloorPpm", 1_000_000), ("rateInitialPpm", 1_000_000), ("rateCeilingPpm", 1_000_000), ("accrueMax", 2_592_000), ("maintenanceMarginPpm", 1_830_000), ("creationMarginPpm", 1_830_000)])
+                .usual()
+                .step("alice", post(1, SELL, 100_000_000, p(801))),
+            "dave",
+            25_000_000,
+            5_000_000,
+        ),
+        "bob",
+        10_000_000,
+        5_000_000,
+    )
+    .then(|v| {
+        let n = v.most("bob", 1, 15_000_000, |n| to_spot(1, 1, n));
+        vec![("bob", to_spot(1, 1, n))]
+    });
+    for _ in 0..9 {
+        v = v.wait(2_592_000).step("bob", poke(1));
+    }
+    out.push(
+        v.wait(6)
+            .step("carol", poke(1))
+            .wait(3_600)
+            .step("carol", poke(1))
+            .done(),
+    );
+    // C: a slice of the exit queue keeps what is lent within the debt limit.
+    out.push(
+        long(
+            s2("exit-queue-debt-limit", &["18s", "C5", "I8", "12", "M2"], "The slice and the debt limit (run 5, the coordinator's 22:30 decision, C): a slice of the exit queue takes the reserves down no further than leaves what is lent of each token within the debt limit of its reserve, `SD * 1,000,000 <= debt_limit_ppm * R`, the bound a borrow keeps to; what it cannot take waits in the queue. A market whose debt limit is 1% and whose queue would pay every waiting share in ten minutes (`debtLimitPpm` 10,000, `exitRatePpm` 1,000,000, `exitDay` 600 in this vector's config). Bob owes about 500,000,000 quote, half a percent of the reserve. Alice asks to leave with 999,000,000 of the 1,000,000,000 shares. Ten minutes later the slice may retire all of them by its rate; it retires what leaves the quote reserve at a hundred times what bob owes, and the rest waits. Alice claims what the slice put aside. Bob pays 300,000,000 quote back into his margin row (M2); the next slice goes on to the new bound. Bob pays the rest back; the last slice retires what is left. (Planted: the slice takes the reserves down to what is lent, the rule before.)", DEBT)
+                .defaults(&[("debtLimitPpm", 10_000), ("exitRatePpm", 1_000_000), ("exitDay", 600)])
+                .usual()
+                .step("alice", post(1, SELL, 100_000_000, p(801))),
+            "bob",
+            10_000_000,
+            5_000_000,
+        )
+        .step("alice", exit(1, 999_000_000, (0, 0)))
+        .wait(600)
+        .step("carol", poke(1))
+        .step("alice", claim_exit(1))
+        .step("bob", to_margin(1, 2, 300_000_000))
+        .wait(600)
+        .step("carol", poke(1))
+        .then(|v| {
+            let m = v.model();
+            let owes = m.debt(1, 1, m.s2.positions[&("bob".to_string(), 1)].ds[1]);
+            vec![("bob", to_margin(1, 2, owes))]
+        })
+        .wait(600)
+        .step("carol", poke(1))
+        .step("alice", claim_exit(1))
         .done(),
     );
     out

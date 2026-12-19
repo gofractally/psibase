@@ -212,7 +212,7 @@ faults! {
     EquityCutOff = "lend-earn", "the pool's cut of the interest not taken: the lenders get all of it";
     InterestNotTaken = "lend-earn", "a claim does not record the interest it paid (it is paid again)";
     OwedKept = "lend-earn", "OWED not lowered by the interest paid";
-    InterestPoolUnchecked = "lend-earn", "the interest paid without asking whether the POOL row holds it";
+    InterestPoolUnchecked = "", "the interest paid without asking whether the POOL row holds it";
     LinKeepsClosed = "lend-earn", "a generation that closed keeps its size in LIN";
     LeaveNotFree = "lend-leave", "a cancel accepted when not free";
     CancelKeepsInterest = "lend-leave", "a cancel does not pay the order's interest";
@@ -238,6 +238,12 @@ faults! {
     NoticeNotClamped = "notice", "the noticed part of a level is not clamped at 0: a notice that has run out takes from the orders of its level that gave no notice";
     EndNoticeKeepsWeight = "notice", "endNotice does not take the order out of its level's SN and E: ending a run-out notice does not mend the level's count";
     FilledLenderNotTold = "role", "a lender whose lend orders were all filled is refused `lender cannot borrow`, not told to claim";
+    // Run 5, the coordinator's 22:30 decisions A, B, C.
+    ClockNoCover = "clock", "a clock step that charged interest is not followed by K1 (the rule before run 5's 22:30 decision): a position the interest put outside waits for an action that takes";
+    InterestBoundOff = "interest", "a clock step charges its interest in full, also past what the weakest position can pay (the rule between 21:00 and 22:30)";
+    InterestBoundAtLine = "interest", "the interest's bound is read at the weakest position's line (M3), not at what covers it in full: a position at its line stops the interest of everybody";
+    InterestBoundOther = "interest", "the interest's bound is read from the position after the weakest in the index";
+    SliceIgnoresDebtLimit = "exit-queue", "a slice of the exit queue takes the reserves down to what is lent, past the debt limit (the rule before run 5's 22:30 decision)";
     InterestInTwo = "bounds", "a lend order's interest paid in two transfers (one more than section 6 allows a cancel, a claim or a move)";
 }
 
