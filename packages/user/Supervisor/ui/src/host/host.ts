@@ -554,8 +554,8 @@ export class ClientHost {
     private socket: EventSocket | undefined;
     private socketState: SocketState | undefined;
     private head = 0;
-    /** The time of `head`, seconds since 1970; 0 while there is no head. */
-    private headTime = 0;
+    /** The time of `head`, seconds since 1970; none while there is no head. */
+    private headTime: number | null = null;
     /** The event socket's connection was lost since it last spoke (see `events`, the state handler). */
     private wasLost = false;
     private timer: unknown;
@@ -2343,8 +2343,8 @@ export class ClientHost {
     // On a cache miss the first answer waits for Accounts. Events and later
     // answers on this subscription stay ordered. Never stall another app or
     // deliver to a replacement subscription if this one has ended.
-    // `time`: the block's, seconds since 1970; 0 where the host does not know it (never 1970).
-    private next(number: number, sub: Sub, block: number, time: number, answer: Uint8Array | Promise<Uint8Array> | null, events: string[]) {
+    // `time`: the block's, seconds since 1970; none where the host does not know it.
+    private next(number: number, sub: Sub, block: number, time: number | null, answer: Uint8Array | Promise<Uint8Array> | null, events: string[]) {
         const send = (bytes: Uint8Array | null) => {
             if (this.subs.get(number) === sub)
                 this.reply(sub.call, "next", { block, answer: bytes && toHex(bytes), events, time });
@@ -2389,7 +2389,10 @@ export class ClientHost {
                         );
                     }
                     this.socketState = state;
-                    if (state.status !== "live") this.head = this.headTime = 0;
+                    if (state.status !== "live") {
+                        this.head = 0;
+                        this.headTime = null;
+                    }
                     for (const channel of this.channels)
                         if (this.plugins.has(channel.app))
                             channel.send({ kind: "state", state: this.stateFor(channel.app, true) });
@@ -2442,7 +2445,7 @@ export class ClientHost {
                     // (That it was answered does not yet say it was of use to the plugin: `letGo`.)
                     sub.at = this.deps.now();
                     // An answer says its block and not when that was: the time is known only if it is the head's block.
-                    this.next(number, sub, block, block === this.head ? this.headTime : 0, answer, []);
+                    this.next(number, sub, block, block === this.head ? this.headTime : null, answer, []);
                 },
                 events: (number, block, time, bodies) => {
                     const sub = this.subs.get(number);

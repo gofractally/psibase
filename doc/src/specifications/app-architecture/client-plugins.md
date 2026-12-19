@@ -842,7 +842,8 @@ transpiling in a browser. The typed interface is the psio schema.
   shows. An update with events has the time the node sent with them; one with none (the
   block moved on) has the time of the block's own event. An answer says its block and not
   when that was: its update has the time only if the host knows that block as the head.
-  `0` says the host does not know the time. It is never the year 1970.
+  Where the host does not know the time the update has none (`time` is an `Option`); the
+  first answer after a connect usually has none.
 - **A write's block is not a read's.** A read's block is `Psibase-Block` with its id: the
   head the answer was read at. A write's block is the block the transaction is IN: `block`
   (number and id) in the body of the push's reply, which the node answers at the level

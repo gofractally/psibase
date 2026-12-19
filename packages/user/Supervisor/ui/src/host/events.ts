@@ -123,8 +123,21 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         let message;
         try {
             message = deps.codec.unpack(data);
-        } catch {
-            return; // none of the known messages
+        } catch (error) {
+            // A message that cannot be read is NOT dropped in silence: with it dropped the state stayed
+            // "live" and every view kept its first answer for good, with nothing to say why. The node and
+            // the Supervisor are of one release, so this is a node that is not this Supervisor's: the
+            // connection is closed, every subscription ends with the reason, and the state says "not live".
+            const mine = socket;
+            lost(
+                failure(
+                    "host",
+                    `the node sent a message the Supervisor cannot read (${error instanceof Error ? error.message : String(error)}): the node and the Supervisor are not of one release; what is shown is not live`,
+                ),
+                true,
+            );
+            mine?.close();
+            return;
         }
         if (!live) {
             live = true;

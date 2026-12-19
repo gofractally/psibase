@@ -476,13 +476,13 @@ describe("a plugin's subscription in GraphQL text (host.ts)", () => {
         const h = made("root");
         expect(await h.subscribe(query)).toEqual([{ sub: 1, service: 1n, target: "/pql", body: fromHex(mine.request), contentType: "application/octet-stream" }]);
         h.arrives({ type: "result", sub: 1, block: 44, status: 200, body: fromHex(mine.answer) });
-        // (An answer says its block and not when that was: with no head known, its time is 0, "not known".)
-        expect(h.replies.map((r) => [r.method, JSON.parse(r.json)])).toEqual([["next", { block: 44, answer: toHex(bytes('{"data":{"mine":"alice"}}')), events: [], time: 0 }]]);
+        // (An answer says its block and not when that was: with no head known, it has no time.)
+        expect(h.replies.map((r) => [r.method, JSON.parse(r.json)])).toEqual([["next", { block: 44, answer: toHex(bytes('{"data":{"mine":"alice"}}')), events: [], time: null }]]);
         // Events after it are the service's own bytes, as ever, with their block's time as the node said it.
         h.arrives({ type: "events", sub: 1, block: 45, time: 1766102445, bodies: [new Uint8Array([1, 2])] });
         expect(JSON.parse(h.replies[1].json)).toEqual({ block: 45, answer: null, events: ["0102"], time: 1766102445 });
     });
-    it("an update says its block's time where the host knows it: of the head from the block's own event, and 0 for a block it was told nothing else of", async () => {
+    it("an update says its block's time where the host knows it: of the head from the block's own event, and none for a block it was told nothing else of", async () => {
         const h = made(undefined);
         await h.subscribe(query);
         const head = (block: number) => h.arrives({ type: "events", sub: 0, block, time: HEAD_TIME + block, bodies: [new Uint8Array([0xb1, block])] });
@@ -494,9 +494,9 @@ describe("a plugin's subscription in GraphQL text (host.ts)", () => {
         head(45);
         expect(JSON.parse(h.replies[1].json)).toEqual({ block: 45, answer: null, events: [], time: HEAD_TIME + 45 });
         // An answer again, of a block that is not the head (the node answered at 46 before the host heard of
-        // it): the host does not know when that was, and says 0, not the head's time.
+        // it): the host does not know when that was, and gives no time, not the head's.
         h.arrives({ type: "result", sub: 1, block: 46, status: 200, body: bytes("{}") });
-        expect(JSON.parse(h.replies[2].json)).toEqual({ block: 46, answer: toHex(bytes("{}")), events: [], time: 0 });
+        expect(JSON.parse(h.replies[2].json)).toEqual({ block: 46, answer: toHex(bytes("{}")), events: [], time: null });
     });
     it("keeps events behind an answer waiting for a tagged account name", async () => {
         const owner = fixture.cases.find((c) => c.text.includes("owner(account:"))!;
@@ -509,7 +509,7 @@ describe("a plugin's subscription in GraphQL text (host.ts)", () => {
         expect(h.replies).toHaveLength(0);
         await vi.waitFor(() => expect(h.replies).toHaveLength(2));
         expect(h.replies.map((r) => JSON.parse(r.json))).toEqual([
-            { block: 44, answer: toHex(bytes('{"data":{"owner":"abcdefghijklmnopqrstuvwx"}}')), events: [], time: 0 },
+            { block: 44, answer: toHex(bytes('{"data":{"owner":"abcdefghijklmnopqrstuvwx"}}')), events: [], time: null },
             { block: 45, answer: null, events: ["0102"], time: 1766102445 },
         ]);
     });

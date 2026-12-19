@@ -157,7 +157,7 @@ fn answer(subscription: u64, block: u32, mine: &[String], held: &[String]) -> Ve
         block,
         answer: Some(snapshot.into_bytes()),
         events: vec![],
-        time: 0,
+        time: None,
     };
     broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
     let mut out = sent();
@@ -417,7 +417,7 @@ fn a_keeper_whose_name_is_hashed_is_called_by_its_spelling() {
         block: 42,
         answer: None,
         events: vec![body],
-        time: 0,
+        time: None,
     };
     broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
     let out = sent();

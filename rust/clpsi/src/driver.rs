@@ -1047,18 +1047,18 @@ impl Sub {
     }
 }
 
-/// A head's time as an update says it: whole seconds since 1970, and 0
-/// ("not known") for a time that is no u32 of seconds.
-fn block_seconds(head: &Head) -> u32 {
-    u32::try_from(head.time).unwrap_or(0)
+/// A head's time as an update says it: whole seconds since 1970; none
+/// for a time that is no u32 of seconds.
+fn block_seconds(head: &Head) -> Option<u32> {
+    u32::try_from(head.time).ok()
 }
 
 /// The time of `block` for an update, where only the head's is known: the
-/// head's if `block` is the head, and 0 ("not known") otherwise.
-fn time_if_head(head: &Option<Head>, block: u32) -> u32 {
+/// head's if `block` is the head, and none otherwise.
+fn time_if_head(head: &Option<Head>, block: u32) -> Option<u32> {
     match head {
         Some(head) if head.block == block => block_seconds(head),
-        _ => 0,
+        _ => None,
     }
 }
 
@@ -2659,7 +2659,7 @@ impl Driver {
                         answer: None,
                         events: bodies,
                         // As the node said it with the events.
-                        time,
+                        time: Some(time),
                     };
                     self.broker
                         .host_reply(entry.call, NEXT, psio::to_pssz(&update));
@@ -2932,7 +2932,7 @@ impl Driver {
                         block,
                         answer: Some(Vec::new()),
                         events: vec![],
-                        time: self.head.as_ref().map_or(0, block_seconds),
+                        time: self.head.as_ref().and_then(block_seconds),
                     };
                     self.broker.host_reply(id, NEXT, psio::to_pssz(&update));
                     return Ok(());
@@ -9002,7 +9002,7 @@ pub(crate) mod tests {
     }
 
     /// gofractally/psibase#2659: what the host knows of a block's time
-    /// goes into every update, and 0 says it does not know.
+    /// goes into every update, and where it knows none the update has none.
     #[test]
     fn an_update_says_its_blocks_time_where_the_host_knows_it() {
         let runtime = never_run();
@@ -9028,14 +9028,14 @@ pub(crate) mod tests {
                 .collect()
         };
         let update =
-            |block: u32, answer: Option<&[u8]>, events: &[&[u8]], time: u32| host::Update {
+            |block: u32, answer: Option<&[u8]>, events: &[&[u8]], time: Option<u32>| host::Update {
                 block,
                 answer: answer.map(<[u8]>::to_vec),
                 events: events.iter().map(|e| e.to_vec()).collect(),
                 time,
             };
         // The chain's head, asked for before the socket said anything:
-        // block 0 at time 0, which is "not known" both times.
+        // block 0 (none yet), and no time.
         asks_host(
             &mut driver,
             &plugin,
@@ -9049,13 +9049,13 @@ pub(crate) mod tests {
             },),
         );
         let sub = driver.next_sub;
-        let mut expected = vec![update(0, Some(b""), &[], 0)];
+        let mut expected = vec![update(0, Some(b""), &[], None)];
         assert_eq!(updates(&plugin), expected);
         // The block moved on, with nothing in it for this subscription:
         // the time of the block's own event.
         driver.socket_event(head(44));
         driver.settle();
-        expected.push(update(44, None, &[], DAY as u32 + 44));
+        expected.push(update(44, None, &[], Some(DAY as u32 + 44)));
         assert_eq!(updates(&plugin), expected);
         // Events of a block the host has heard nothing else of (the node
         // sends a transaction's while the block is being built): the time
@@ -9067,7 +9067,7 @@ pub(crate) mod tests {
             bodies: vec![vec![1, 2]],
         });
         driver.settle();
-        expected.push(update(45, None, &[&[1, 2]], 1_800_000_045));
+        expected.push(update(45, None, &[&[1, 2]], Some(1_800_000_045)));
         assert_eq!(updates(&plugin), expected);
         // An answer says its block and not when that was. Of a block that
         // is not the head the host knows no time...
@@ -9078,12 +9078,12 @@ pub(crate) mod tests {
             body: b"{}".to_vec(),
         });
         driver.settle();
-        expected.push(update(46, Some(b"{}"), &[], 0));
+        expected.push(update(46, Some(b"{}"), &[], None));
         assert_eq!(updates(&plugin), expected);
         // ...and of the head's block it has the head's.
         driver.socket_event(head(47));
         driver.settle();
-        expected.push(update(47, None, &[], DAY as u32 + 47));
+        expected.push(update(47, None, &[], Some(DAY as u32 + 47)));
         driver.socket_event(events::Event::Answer {
             sub,
             block: 47,
@@ -9091,7 +9091,7 @@ pub(crate) mod tests {
             body: b"{}".to_vec(),
         });
         driver.settle();
-        expected.push(update(47, Some(b"{}"), &[], DAY as u32 + 47));
+        expected.push(update(47, Some(b"{}"), &[], Some(DAY as u32 + 47)));
         assert_eq!(updates(&plugin), expected);
         // A plugin that subscribes to the head now is told it with its time.
         asks_host(
@@ -9110,7 +9110,7 @@ pub(crate) mod tests {
         assert_eq!(method, NEXT);
         assert_eq!(
             psio::from_pssz::<host::Update>(&body).unwrap(),
-            update(47, Some(b""), &[], DAY as u32 + 47)
+            update(47, Some(b""), &[], Some(DAY as u32 + 47))
         );
     }
 

@@ -416,7 +416,7 @@ impl<'a> Host<'a> {
                                     block,
                                     answer: Some(answer),
                                     events: vec![],
-                                    time: 0,
+                                    time: None,
                                 };
                                 let plugin = self.plugin;
                                 self.enter(|_| {
@@ -499,7 +499,7 @@ impl<'a> Host<'a> {
                 block,
                 answer: None,
                 events,
-                time: 0,
+                time: None,
             };
             let plugin = self.plugin;
             self.enter(|_| broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update)));
