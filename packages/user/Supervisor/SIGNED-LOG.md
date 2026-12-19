@@ -140,6 +140,14 @@ there:
 own code names no app, so the frame names it. It says nothing of leave (that app asks as any
 other does) nor of whether the app is installed on this network.
 
+**AWAITING THE OWNER'S WORD; HOME DOES NOT RELY ON IT YET.** A trusted host naming one app as
+the place every notice leads is the owner's to decide, and so is how that app is chosen: a
+constant here, a setting of the network's (written when the reader's package is installed), or
+a setting of the person's in Home with the network's as its default. Until it is decided Home
+opens the newest app the person gave leave to, and with none shows its line with nothing to
+press. One thing a constant alone does not settle: on a network where the package is not
+installed, the name says nothing of who holds that account there.
+
 **Carry** (`Home/ui/src/carry.ts`): `signed` in `CARRIED` and in `BACK`, and `"signed"` in
 `CARRIES`. Until Home says it carries `signed`, a page in Home is told the supervisor has no
 such call and asks nothing.
@@ -207,8 +215,9 @@ sent it), and not "final".
 
 **The row's place** is `at` and `name`: the row is `signedLog`'s, at `path` "elsewhere" with
 that `id`, and one row is read by `signedLog(account, { at, name })`. The app for the record
-shows it at `#/tx/<at>/<name>`, so a press on Home's line opens `<signedReader>` there. If
-that app has no leave yet, its first reading puts Home's question.
+shows it at `#/tx/<at>/<name>`, so a press on Home's line can open the reader app there (which
+app that is: above, awaiting the owner's word). If that app has no leave yet, its first
+reading puts Home's question.
 
 **Posted once, and asked for after.** The notice is posted once for a browser, when the
 transaction is found, and only where Home's top page is open then: a page loaded again is not

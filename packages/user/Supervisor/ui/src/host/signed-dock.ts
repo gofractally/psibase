@@ -69,6 +69,8 @@ const ACTIONS: ReadonlySet<unknown> = new Set(["signed-leave", "signed-allow", "
  * name in its ready message (`signedReader`, host-entry.ts), beside what it answers, so that the dock can open it at
  * a row without the dock's own code naming an app. It says nothing of leave (that app asks as any other does) nor of
  * whether the app is installed on this network.
+ * AWAITING THE OWNER'S WORD (SIGNED-LOG.md, "For Home"): whether a trusted host names the reader at all, and whether as
+ * a constant, a setting of the network's or one of the person's. Home does not rely on it until then.
  */
 export const SIGNED_READER_APP = "activity";
 
