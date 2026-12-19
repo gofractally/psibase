@@ -401,6 +401,80 @@ describe("the page", () => {
         await act(async () => new Promise((r) => setTimeout(r, 0)));
         expect([read.mock.calls.length, doc.querySelector("#d-read"), doc.querySelector("#m-bmax")?.textContent, doc.querySelector("#dlg h3")?.textContent]).toEqual([1, null, "107,000 USD", "New market"]);
     });
+    it("two tokens that differ in places and in worth (4 and 8; 0.0000075 of the second pays for one of the first): a price has the places that say it, an amount its own token's, to the last", async () => {
+        const doc = await page("");
+        const mock = (globalThis as unknown as { exMock: Dummy }).exMock;
+        const until = async (done: () => boolean) => {
+            for (let i = 0; i < 300 && !done(); i++) await act(async () => new Promise((r) => setTimeout(r, 10)));
+        };
+        const press = (selector: string) => act(async () => (doc.querySelector(selector) as HTMLButtonElement).click());
+        const choose = (id: string, value: string) => act(async () => {
+            const select = doc.querySelector("#" + id) as HTMLSelectElement;
+            select.value = value;
+            select.dispatchEvent(new Event("change", { bubbles: true }));
+        }); // prettier-ignore
+        const said = (selector: string) => doc.querySelector(selector)?.textContent ?? "";
+        // PSI has 4 places and BTC 8. A pool of 40,000 PSI and 0.3 BTC: one PSI is 0.0000075 BTC.
+        const make = async (quote: string, amount: string, fee: string, pair: string) => {
+            await press("#pick");
+            await press("#newmk");
+            await choose("m-base", "1");
+            await choose("m-quote", quote);
+            await type(doc.querySelector("#m-b") as HTMLInputElement, "20000");
+            await type(doc.querySelector("#m-q") as HTMLInputElement, amount);
+            await type(doc.querySelector("#m-fee") as HTMLInputElement, fee);
+            await press("#dlg #ok");
+            await until(() => !doc.querySelector("#dlg") && said("#pair") === pair && said("#feestat") === fee + "%");
+            expect([said("#pair"), said("#feestat")]).toEqual([pair, fee + "%"]);
+        };
+        await make("3", "0.15", "0.30", "PSI/BTC");
+        // THE PRICE: four digits that say something (five places would make 0.00001 of it), and the pool's size in BTC is not "0".
+        expect([said("#last"), said("#poolstat")]).toEqual(["0.000007500", "0.3 BTC"]);
+        // A PRICE IS TYPED WHOLE, and the form answers with where it rests.
+        await type(doc.querySelector("#price") as HTMLInputElement, "0.000007123");
+        expect((doc.querySelector("#price") as HTMLInputElement).value).toBe("0.000007123");
+        await until(() => !!doc.querySelector("#rests"));
+        expect(said("#rests")).toMatch(/^0\.0000071\d+$/);
+        // A BUY OF 3 PSI AT THE MARKET costs 0.0000225 BTC and a fee: what is left is read to the last place.
+        const before = (await first(mock.balances([3])))[0].spot;
+        await press(".types button:nth-child(2)");
+        await type(doc.querySelector("#amount") as HTMLInputElement, "3");
+        await until(() => /\d/.test(said("#est")));
+        expect(said("#est")).toMatch(/^≈ 0\.0000225\d* BTC$/);
+        await press("#go");
+        await until(() => said("#toast").startsWith("Bought"));
+        const after = (await first(mock.balances([3])))[0].spot;
+        expect([said("#toast"), before - after > 2250n && before - after < 2300n]).toEqual(["Bought 3 PSI", true]);
+        await press('#atabs [data-atab="balances"]');
+        const written = (atoms: bigint) => `0.${String(atoms).padStart(8, "0").replace(/0+$/, "")}`;
+        await until(() => said('#acct tr[data-token="3"] [data-available]') === written(after));
+        expect(said('#acct tr[data-token="3"] [data-available]')).toBe(written(after));
+        expect(written(after).length).toBeGreaterThan(8);
+        // The person's shares are worth 0.3 BTC, which is not "0"; nor is the pool's size.
+        const made = (await first(mock.markets(100, null))).find((m) => m.base.id === 1 && m.quote.id === 3)!, pool = made.pool; // prettier-ignore
+        expect(said(`#acct tr[data-token="${made.share_token}"] [data-share-worth]`)).toBe("≈ 0.3 BTC");
+        // LEAVING THE POOL with every share: what comes back, each amount in its own token's places.
+        await press('#atabs [data-atab="pool"]');
+        expect(said("#poolsize")).toBe("0.3 BTC");
+        await press('[data-pool="leave"]');
+        await press("#x-max");
+        await until(() => /\d/.test(said("#x-out")));
+        const back = /^([\d,.]+) PSI \+ (0\.\d+) BTC$/.exec(said("#x-out"));
+        expect(back?.[2]).toBe(written(pool.quote + pool.fee_quote));
+        expect(written(pool.quote + pool.fee_quote)).toMatch(/^0\.1500\d*[1-9]$/);
+        await press("#dlg button.ghost");
+
+        // THE OTHER WAY ROUND IN PLACES: priced in USD (4 places) at 0.000015. The price still has its digits, and is typed with them.
+        await make("2", "0.3", "0.40", "PSI/USD");
+        expect(said("#last")).toBe("0.00001500");
+        await press(".types button:nth-child(1)");
+        // (The form's own price, where the person has typed none for this market: the market's, with its digits.)
+        expect((doc.querySelector("#price") as HTMLInputElement).value).toBe("0.000015");
+        await type(doc.querySelector("#price") as HTMLInputElement, "0.00001432");
+        expect((doc.querySelector("#price") as HTMLInputElement).value).toBe("0.00001432");
+        await until(() => !!doc.querySelector("#rests"));
+        expect(said("#rests")).toMatch(/^0\.0000143\d*$/);
+    });
     it("nobody signed in: the form offers Sign in and the account shows nothing of anybody", async () => {
         const doc = await page("show=signedout");
         expect(doc.querySelector("#go")?.textContent).toBe("Sign in");

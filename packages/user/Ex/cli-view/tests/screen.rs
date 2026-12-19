@@ -542,6 +542,62 @@ fn the_pool_is_entered_with_the_shares_the_preview_says_and_left_by_shares() {
     assert_eq!(left, held - (held + 1) / 100);
 }
 
+/// TWO TOKENS FAR APART IN PLACES AND IN WORTH: token 1 has 4 places, token 2 has 8 and one of it pays for about
+/// 81,000 of token 1 (alice's pool: 1,000,000 against 12.34). alice has 12.78345678 of token 2 left.
+fn far_apart() -> Open {
+    let mut ledger = Ledger::default();
+    for (id, precision, each) in [(1u32, 4u8, 20_000_000_000u64), (2, 8, 2_512_345_678)] {
+        ledger.create(id, Token { precision, flags: flags::LISTABLE, may_proxy: 0, issuer: "issuer".into(), supply: 0, denies_ex: false }).unwrap();
+        ledger.accepted.insert(id);
+        for person in ["alice", "bob"] {
+            ledger.issue(&Address::spot(person), id, each, terms::SPOT).unwrap();
+        }
+    }
+    let mut host = Host::on(ledger);
+    host.chain.act("alice", &Action::CreateMarket { base: 1, quote: 2, base_amount: 10_000_000_000, quote_amount: 1_234_000_000, fee_ppm: 3000 }).unwrap();
+    host.block();
+    Open::over(host, "alice")
+}
+
+#[test]
+fn two_tokens_far_apart_in_places_and_in_worth_are_read_to_their_last_digit() {
+    let mut open = far_apart();
+    // THE PRICE, 12.34 / 1,000,000: four digits that say something. (Five places say 0.00001 of every price near it.)
+    assert_eq!(cells(&open.line("issuer.#1/issuer.#2"))[..3], ["›", "issuer.#1/issuer.#2", "0.00001234"]);
+    // A bid of 30 at a price typed with all its places: where it rests, and what it holds, to the last place of token 2.
+    open.keys("Enter b");
+    open.typed("30").press("Tab").typed("0.00000987");
+    assert_eq!(open.model.order.price, "0.00000987", "the price is typed whole");
+    let grid = cells(&open.line("Rests at"))[2].parse::<f64>().unwrap();
+    assert!(grid <= 0.00000987 && grid > 0.00000985, "{}", open.line("Rests at"));
+    open.press("Enter");
+    assert_eq!(open.model.message, "Order placed");
+    open.block();
+    let held = open.host.chain.model.levels.values().next().unwrap().gens.values().next().unwrap().r;
+    assert!(held > 29_000 && held < 30_000 && held % 10_000 != 0, "{held}: 30 at about 0.0000098 is some 0.000295 of token 2");
+    open.press("Esc");
+    assert_eq!(open.model.screen, Screen::Market);
+    let bid = open.text().lines().find(|l| l.contains("issuer.#2") && l.contains("0.0000098")).map(str::to_string).unwrap_or_else(|| open.text());
+    assert_eq!(cells(&bid)[1..], [&model::amount(held, 8, 8)[..], "issuer.#2"], "{}", open.text());
+    // bob sells 50 to the pool: the tape says the price with its digits.
+    open.host.act("bob", take(1, 1, 500_000, 1, 1_000_000_000)).unwrap();
+    open.block();
+    let trade = open.line("Sell ");
+    assert!(cells(&trade).iter().any(|c| c.starts_with("0.0000123") && c.len() == 10) && trade.trim_end().ends_with(" 50"), "{trade}\n{}", open.text());
+    // BALANCES: what is left of token 2 and what the bid holds, each to its last place.
+    open.press("Esc").press("3");
+    let spot = 2_512_345_678 - 1_234_000_000 - held;
+    assert_eq!(cells(&open.line("issuer.#2 "))[..3], ["issuer.#2", &model::amount(spot, 8, 8)[..], &model::amount(held, 8, 8)[..]]);
+    assert!(model::amount(spot, 8, 8).len() > 9, "{}", model::amount(spot, 8, 8));
+    // THE POOL: its size, in both tokens' own places.
+    open.keys("1");
+    open.keys("Enter p");
+    let pool = open.host.chain.model.markets.values().next().unwrap().clone();
+    let size = open.line("Pool size");
+    assert!(size.contains(&format!("+ {} issuer.#2", model::amount(pool.y + pool.fy, 8, 8))), "{size}");
+    assert!(model::amount(pool.y + pool.fy, 8, 8).len() > 8, "{size}");
+}
+
 #[test]
 fn nobody_signed_in_sees_the_markets_and_nothing_of_a_person() {
     let mut open = Open::over(Host::with_market(), "");

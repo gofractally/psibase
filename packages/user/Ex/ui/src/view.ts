@@ -49,20 +49,24 @@ export function tokenLabel(token: TokenInfo, markets: Market[], depth = 0): stri
 }
 export const pairName = (m: Market, markets: Market[]): string => `${tokenLabel(m.base, markets)}/${tokenLabel(m.quote, markets)}`;
 
-/** A market's prices, for reading. */
+/**
+ * A market's prices and amounts, for reading. AN AMOUNT IS WRITTEN WITH ITS OWN TOKEN'S PLACES (the two tokens of a
+ * market need not have the same, nor be worth alike: 0.0003 of the one may pay for 30 of the other), and a price
+ * with as many as say something at its size (`priceDecimals`). A price is typed with as many as either gives.
+ */
 export function prices(m: Market) {
     const bp = m.base.precision, qp = m.quote.precision; // prettier-ignore
     const pool = ratioNumber(m.pool, bp, qp);
     const last = m.last ? ratioNumber(m.last, bp, qp) : pool;
     const d = priceDecimals(last || pool);
     return {
-        bp, qp, pool, last, decimals: d,
+        bp, qp, pool, last, decimals: d, typed: Math.max(qp, d),
         num: (p: Price) => gridNumber(p, bp, qp),
         ratio: (r: Ratio) => ratioNumber(r, bp, qp),
         text: (v: number) => fixed(v, d),
         grid: (p: Price) => fixed(gridNumber(p, bp, qp), d),
-        base: (q: Quantity, places = 4) => amount(q, bp, places),
-        quote: (q: Quantity, places = 4) => amount(q, qp, places),
+        base: (q: Quantity, places = bp) => amount(q, bp, places),
+        quote: (q: Quantity, places = qp) => amount(q, qp, places),
     }; // prettier-ignore
 }
 

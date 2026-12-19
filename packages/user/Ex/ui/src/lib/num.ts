@@ -41,11 +41,20 @@ export const trim = (v: number, d = 4): string => {
     return s.includes(".") ? s.replace(/0+$/, "").replace(/\.$/, "") : s;
 };
 /**
+ * A figure that is WORKED OUT (a pool's size, what shares are worth, fees over a day), for reading: at least `least`
+ * places and as many more as leave four digits that say something, never more than `most` (the places of the token
+ * it is counted in). A fixed two places would make 0 of 0.0003 of a token that is worth much.
+ */
+export const about = (v: number, most: number, least = 0): string => {
+    const size = Math.abs(v);
+    return trim(v, Math.max(0, Math.min(most, Math.max(least, size > 0 && isFinite(size) ? 3 - Math.floor(Math.log10(size)) : 0))));
+};
+/**
  * An amount for reading: grouped, at most `d` places (rounded half up), trailing zeros dropped. EXACT, whatever its
  * size: whole-number arithmetic. (An amount is 64 bits; a number holds 53, and a balance read through one loses its
  * smallest units past 9,007,199,254,740,992 of them.)
  */
-export const amount = (atoms: Quantity, precision: number, d = 4): string => {
+export const amount = (atoms: Quantity, precision: number, d = precision): string => {
     const places = Math.max(0, Math.min(d, precision)), cut = pow10(precision - places), unit = pow10(places); // prettier-ignore
     const size = atoms < 0n ? -atoms : atoms, v = (size + cut / 2n) / cut; // prettier-ignore
     const whole = (v / unit).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
@@ -59,8 +68,12 @@ export const gridNumber = (p: Price, basePrecision: number, quotePrecision: numb
 export const ratioNumber = (r: Ratio | Pair, basePrecision: number, quotePrecision: number): number =>
     r.base > 0n ? Number(r.quote) / Number(r.base) / priceScale(basePrecision, quotePrecision) : 0;
 
-/** Places a price is read with: fewer for a dear token. */
-export const priceDecimals = (price: number): number => (price >= 100 ? 2 : price >= 1 ? 3 : 5);
+/**
+ * Places a price is read with: fewer for a dear token, and for a price far under 1 (a token of many places priced
+ * in one that is worth much: 0.00001) as many as leave FOUR DIGITS THAT SAY SOMETHING: a grid price is told from the
+ * next one by its fourth. Five places for every such price would make 0.00001 of them all.
+ */
+export const priceDecimals = (price: number): number => (price >= 100 ? 2 : price >= 1 ? 3 : price > 0 ? Math.min(18, Math.max(5, 3 - Math.floor(Math.log10(price)))) : 5);
 export const pct = (ppm: number): string => (ppm / 1e4).toFixed(2) + "%";
 
 // TIMES ARE THE PERSON'S OWN: every time shown is in the device's time zone and written the device's way (a day as

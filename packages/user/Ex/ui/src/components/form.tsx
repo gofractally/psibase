@@ -63,7 +63,9 @@ export function OrderForm(props: {
 
     const bestOf = (s: "BUY" | "SELL") => book.find((l) => l.side === s)?.price ?? null;
     const bestNumber = (s: "BUY" | "SELL") => { const p = bestOf(s); return p ? px.num(p) : 0; }; // prettier-ignore
-    const priceField = (v: number) => (v ? String(+v.toFixed(Math.min(px.qp, Math.max(px.decimals, 2)))) : "");
+    // (A price has the places that say something at its size, whatever the quote token's own; a total is an amount of the quote token.)
+    const priceField = (v: number) => (v ? String(+v.toFixed(Math.max(px.decimals, 2))) : "");
+    const totalField = (v: number) => (v ? String(+v.toFixed(Math.min(px.qp, Math.max(px.decimals, 2)))) : "");
     /** The person has typed a price: it is theirs, and is not replaced. */
     const typed = useRef(false);
 
@@ -86,7 +88,7 @@ export function OrderForm(props: {
         typed.current = true;
         setPrice(priceField(v));
         const a = Number(amountText) || 0;
-        if (a) setTotal(priceField(a * v));
+        if (a) setTotal(totalField(a * v));
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [props.picked?.n]);
     // Margin is not for a market on pool shares; a stop is the Spot account's.
@@ -136,16 +138,16 @@ export function OrderForm(props: {
     // ---- the fields
     const refPrice = () => (type === "market" ? bestNumber(buy ? "SELL" : "BUY") || px.last : Number(price) || 0);
     const typePrice = (text: string) => {
-        const v = clean(text, px.qp);
+        const v = clean(text, px.typed);
         typed.current = true;
         setPrice(v); setMsg(""); // prettier-ignore
         const a = Number(amountText) || 0;
-        if (a) setTotal(priceField(a * (Number(v) || 0)));
+        if (a) setTotal(totalField(a * (Number(v) || 0)));
     };
     const typeAmount = (text: string) => {
         const v = clean(text, px.bp);
         setAmount(v); setMsg(""); // prettier-ignore
-        setTotal(priceField((Number(v) || 0) * refPrice()));
+        setTotal(totalField((Number(v) || 0) * refPrice()));
     };
     const typeTotal = (text: string) => {
         const v = clean(text, px.qp), p = refPrice(); // prettier-ignore
@@ -163,7 +165,7 @@ export function OrderForm(props: {
         const a = buy ? (p ? Number(have) / 10 ** px.qp / p / fee : 0) : Number(have) / 10 ** px.bp / fee;
         const v = Math.floor(a * (part / 100) * 1e6) / 1e6;
         setAmount(v ? String(v) : "");
-        setTotal(priceField(v * p));
+        setTotal(totalField(v * p));
         setMsg("");
     };
 
@@ -172,7 +174,7 @@ export function OrderForm(props: {
     const restsQuote = q?.rests_at && q.rests > 0n ? (buy ? quoteCeil(q.rests, q.rests_at) : quoteFloor(q.rests, q.rests_at)) : 0n;
     const sum = q ? (buy ? q.quote + q.fee + restsQuote : q.quote + restsQuote) : 0n;
     const under = !!q && amount > 0n && q.minimum > 0n && amount < q.minimum;
-    const minimumText = under && q ? `Minimum ${px.base(q.minimum, 6)} ${base} at this price` : "";
+    const minimumText = under && q ? `Minimum ${px.base(q.minimum)} ${base} at this price` : "";
 
     const full = type === "limit" && props.orderCount >= MAX_ORDERS;
     let goText = (buy ? "Buy " : "Sell ") + base, goClass = buy ? "" : "s", action: "trade" | "signin" | "deposit" | "transfer" = "trade"; // prettier-ignore
@@ -202,12 +204,12 @@ export function OrderForm(props: {
         // (the order shown is this same one whenever its price had been read: then what it would do is on the form already)
         const sent: OrderInput = order ?? { market: market.id, mode, side, amount, limit, kind: type === "market" ? "STANDARD" : kind, expires: null, auto: true };
         const does = (order && q) || (await first(hooks.quote(sent, atLeast)));
-        if (does.minimum > 0n && amount < does.minimum) return `Minimum ${px.base(does.minimum, 6)} ${base} at this price`;
-        if (does.refused) return does.refused === "insufficient funds" ? `Not enough ${buy ? quote : base}` : does.refused === "filled too little" ? `Not filled: ${px.base(does.base, 6)} ${base} available at that price` : words(does.refused);
+        if (does.minimum > 0n && amount < does.minimum) return `Minimum ${px.base(does.minimum)} ${base} at this price`;
+        if (does.refused) return does.refused === "insufficient funds" ? `Not enough ${buy ? quote : base}` : does.refused === "filled too little" ? `Not filled: ${px.base(does.base)} ${base} available at that price` : words(does.refused);
         const rests = does.rests > 0n && does.rests_at ? { price: does.rests_at, base: does.rests } : null;
         const pendingKey = nextKey.current++;
         if (rests) props.onPending({ key: pendingKey, market: market.id, side, ...rests }, pendingKey);
-        const done = does.base > 0n ? `${buy ? "Bought" : "Sold"} ${px.base(does.base, 6)} ${base}` : "Order placed";
+        const done = does.base > 0n ? `${buy ? "Bought" : "Sold"} ${px.base(does.base)} ${base}` : "Order placed";
         // (plugin.schema's `take` has no mode: on the Margin account a market order goes as a limit order at its worst price.)
         const refused = await page.act(type === "market" && !mg ? hooks.take(market.id, side, amount, limit, atLeast ?? 0n) : hooks.place_limit({ ...sent, expires: type === "limit" ? expiry() : null }), done);
         if (rests) props.onPending(null, pendingKey);
@@ -294,7 +296,7 @@ export function OrderForm(props: {
                 <>
                     <label className="fld" id="f-worst">
                         <span>Worst price</span>
-                        <div className="inp"><input id="worst" inputMode="decimal" autoComplete="off" placeholder="0" value={worstShown} onChange={(e) => { setWorst(clean(e.target.value, px.qp)); setWorstTyped(true); setMsg(""); }} /><em>{quote}</em></div>
+                        <div className="inp"><input id="worst" inputMode="decimal" autoComplete="off" placeholder="0" value={worstShown} onChange={(e) => { setWorst(clean(e.target.value, px.typed)); setWorstTyped(true); setMsg(""); }} /><em>{quote}</em></div>
                     </label>
                     <label className="check" id="f-whole">
                         <input id="whole" type="checkbox" checked={whole} onChange={(e) => { setWhole(e.target.checked); setMsg(""); }} />
@@ -332,7 +334,7 @@ export function OrderForm(props: {
                     <div id="r-est"><span id="l-est">{buy ? "You pay" : "You get"}</span><b id="est">{amount && q && sum > 0n ? (type === "market" ? "≈ " : "") + px.quote(sum, px.qp) + " " + quote : "—"}</b></div>
                 )}
                 {type !== "stop" && feeText && <div id="r-fee"><span id="l-fee">Fee {pct(market.fee_ppm)}</span><b id="fee">{feeText}</b></div>}
-                {type !== "stop" && q && q.returned > 0n && amount > 0n && !under && <div id="r-returned"><span>Returned</span><b id="returned">{px.base(q.returned, 6)} {base}</b></div>}
+                {type !== "stop" && q && q.returned > 0n && amount > 0n && !under && <div id="r-returned"><span>Returned</span><b id="returned">{px.base(q.returned)} {base}</b></div>}
                 {mg && type !== "stop" && mq && (
                     <>
                         <div id="r-borrow"><span>Borrow</span><b id="borrow">{mq.borrowed !== null ? (buy ? px.quote(mq.borrowed, px.qp) + " " + quote : px.base(mq.borrowed, px.bp) + " " + base) : "—"}</b></div>

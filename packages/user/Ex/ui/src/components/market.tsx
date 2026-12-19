@@ -4,7 +4,7 @@
 import { useMemo, useState } from "react";
 
 import type { Level, MarginMarket, Market, Order, OrderExtra, Stamp } from "../hooks";
-import { clock, fixed, pct, shortStamp, trim, units } from "../lib/num";
+import { about, clock, fixed, pct, shortStamp, trim, units } from "../lib/num";
 import { levelBase } from "../lib/pool";
 import { useLive, useNarrow } from "../lib/use";
 import { pairName, prices, tokenLabel, usePage } from "../view";
@@ -34,8 +34,8 @@ export function Strip({ market, stamp, punit, margin, marginMode }: { market: Ma
             <div className="stat" id="today" title={"Since " + shortStamp(since)}><small>Today</small><b id="chg" className={up ? "up" : "down"}>{(up ? "▲ +" : "▼ ") + (change / 1e4).toFixed(2) + "%"}</b></div>
             <div className="stat wideonly"><small>High</small><b id="hi">{high === null ? "—" : px.text(high)}</b></div>
             <div className="stat wideonly"><small>Low</small><b id="lo">{low === null ? "—" : px.text(low)}</b></div>
-            <div className="stat wideonly"><small>Volume</small><b id="vol">{trim(volume, 2)} {base}</b></div>
-            <div className="stat wideonly"><small>Pool</small><b id="poolstat">{trim(size, punit ? 2 : 0)} {punit ? base : quote}</b></div>
+            <div className="stat wideonly"><small>Volume</small><b id="vol">{about(volume, px.bp, 2)} {base}</b></div>
+            <div className="stat wideonly"><small>Pool</small><b id="poolstat">{about(size, punit ? px.bp : px.qp, punit ? 2 : 0)} {punit ? base : quote}</b></div>
             <div className="stat"><small>Fee</small><b id="feestat">{pct(market.fee_ppm)}</b></div>
             {margin && marginMode && (
                 <>

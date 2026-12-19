@@ -171,7 +171,7 @@ function EnterPool({ id, close, balances }: Common & { id: number }) {
     if (!m || !px) return null;
     const b = tokenLabel(m.base, page.markets), q = tokenLabel(m.quote, page.markets); // prettier-ignore
     const spot = (tid: number) => balances.find((x) => x.token.id === tid)?.spot ?? 0n;
-    const converts = e ? (e.sold.base > 0n ? `about ${px.base(e.sold.base, 6)} ${b}` : e.sold.quote > 0n ? `about ${px.quote(e.sold.quote, 2)} ${q}` : null) : null;
+    const converts = e ? (e.sold.base > 0n ? `about ${px.base(e.sold.base)} ${b}` : e.sold.quote > 0n ? `about ${px.quote(e.sold.quote)} ${q}` : null) : null;
     const back = e ? [e.returned.base > 0n ? `${px.base(e.returned.base, px.bp)} ${b}` : "", e.returned.quote > 0n ? `${px.quote(e.returned.quote, px.qp)} ${q}` : ""].filter(Boolean).join(" + ") : "";
     const send = () => {
         if (!base && !quote) return "Enter an amount";
@@ -190,7 +190,7 @@ function EnterPool({ id, close, balances }: Common & { id: number }) {
                 <div><span>You receive</span><b id="p-shares">{e && e.shares > 0n ? `${show(e.shares, m.base.precision, 6)} shares` : "—"}</b></div>
                 {e && e.shares > 0n && <div><span>At least</span><b id="p-least">{show(least(e.shares, settings.tolerance), m.base.precision, 6)} shares</b></div>}
                 {back && <div><span>Returned</span><b id="p-back">{back}</b></div>}
-                {e && e.fee > 0n && <div><span>Fee {pct(m.fee_ppm)}</span><b id="p-fee">{e.sold.base > 0n ? `${px.base(e.fee, 6)} ${b}` : `${px.quote(e.fee, 6)} ${q}`}</b></div>}
+                {e && e.fee > 0n && <div><span>Fee {pct(m.fee_ppm)}</span><b id="p-fee">{e.sold.base > 0n ? `${px.base(e.fee)} ${b}` : `${px.quote(e.fee)} ${q}`}</b></div>}
             </div>
         </Frame>
     ); // prettier-ignore
@@ -216,7 +216,7 @@ function ExitPool({ id, close, balances }: Common & { id: number }) {
             <AmountField id="x-amt" label="Shares" unit="shares" dec={m.base.precision} value={text} set={setText} />
             <div className="sum">
                 <Max id="x-max" label="Your shares" atoms={mine} token={{ ...m.base, id: m.share_token }} unit="shares" set={setText} />
-                <div><span>You receive</span><b id="x-out">{shares > 0n ? `${px.base(out.base, 6)} ${b} + ${px.quote(out.quote, 2)} ${q}` : "—"}</b></div>
+                <div><span>You receive</span><b id="x-out">{shares > 0n ? `${px.base(out.base)} ${b} + ${px.quote(out.quote)} ${q}` : "—"}</b></div>
                 {features.stage2 && <div><span>Paid out</span><b>over 24 h</b></div>}
             </div>
         </Frame>
@@ -247,8 +247,8 @@ function SellShares({ id, close, balances }: Common & { id: number }) {
             <div className="sum">
                 <Max id="s-max" label="Your shares" atoms={mine} token={m.base} unit="shares" set={setText} />
                 <div><span>You get</span><b id="s-get">{q && q.quote > 0n ? `≈ ${px.quote(q.quote, px.qp)} ${qn}` : "—"}</b></div>
-                {q && q.fee > 0n && <div><span>Fee {pct(m.fee_ppm)}</span><b>{px.base(q.fee, 6)} shares</b></div>}
-                {q && q.returned > 0n && <div><span>Returned</span><b id="s-back">{px.base(q.returned, 6)} shares</b></div>}
+                {q && q.fee > 0n && <div><span>Fee {pct(m.fee_ppm)}</span><b>{px.base(q.fee)} shares</b></div>}
+                {q && q.returned > 0n && <div><span>Returned</span><b id="s-back">{px.base(q.returned)} shares</b></div>}
             </div>
         </Frame>
     ); // prettier-ignore

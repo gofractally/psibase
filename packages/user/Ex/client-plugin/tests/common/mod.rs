@@ -579,7 +579,12 @@ impl Host {
     /// A chain with three tokens, three funded people and no market;
     /// alice is signed in.
     pub fn start() -> Host {
-        let mut chain = MockEx::new(ledger());
+        Host::on(ledger())
+    }
+
+    /// The same over tokens and balances of a test's own (tokens of other places than `ledger`'s).
+    pub fn on(ledger: Ledger) -> Host {
+        let mut chain = MockEx::new(ledger);
         chain.tokens.counterparty_index.insert("ex".into());
         chain.next_block(T0);
         let mut host = Host {
