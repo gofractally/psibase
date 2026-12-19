@@ -10,6 +10,18 @@ describe("what the worker answers, and from where", () => {
     it("every address of the dock is the kept page", () => {
         for (const path of ["/", "/@forum/", "/@forum/c/bitcoin-discussion", "/@vserver/#get", "/?welcome=alice&invite=1z", "/index.html"]) expect(get(path, "navigate"), path).toBe("shell");
     });
+    it("an app's place in the dock that ENDS LIKE A FILE too: the site lists `/@` as its routes, and the node answers the same (#2740)", () => {
+        for (const path of ["/@auth-multi/new.html", "/@profiles/welcome.html", "/@ipfs/@alice/docs/hello.cpp", "/@forum/a.b/c.d?x=1#f", "/@x.js"]) expect(get(path, "navigate"), path).toBe("shell");
+        // (However the path is spelled: the names once, decoded as the node decodes.)
+        for (const path of ["//@forum//new.html", "/%40forum/new.html", "/%40forum/%ff.html"]) expect(get(path, "navigate"), path).toBe("shell");
+        // What `/@` does not begin is not the dock's page for it: a file's name that names nothing is the node's to answer.
+        for (const path of ["/assets/nothing.js", "/nothing.html", "/x/@forum/new.html", "/a@.js"]) expect(get(path, "navigate"), path).toBe("pass");
+        // A FILE OF THE SHELL IS STILL THE FILE, under a listed path too.
+        const under = new Set([...kept, "/@x/y.js"]);
+        expect(routeOf({ method: "GET", url: `${origin}/@x/y.js`, mode: "navigate" }, origin, under)).toBe("file");
+        // Only a visit is answered with the page: what a page fetches there is the network's, as before.
+        expect(get("/@auth-multi/new.html")).toBe("pass");
+    });
     it("the shell's own files are the kept ones, by their plain names", () => {
         expect(get("/assets/index-AbC12345.js")).toBe("file");
         expect(get("/icons/icon-192.png")).toBe("file");
@@ -31,7 +43,6 @@ describe("what the worker answers, and from where", () => {
         for (const path of ["/common/whoami", "/common/rootdomain", "/common/tapos/head", "/proxy/www/graphql", "/proxy/invite/graphql?query=x", "/proxy/profiles/avatar/alice", "/common/account.js?as=alice", "/sw.js", "/graphql"]) expect(get(path), path).toBe("pass");
         expect(get("/common/whoami", "navigate")).toBe("pass");
         expect(get("/proxy/x/y", "navigate")).toBe("pass");
-        expect(get("/@profiles/welcome.html", "navigate")).toBe("pass");
         expect(get("/", "navigate", "POST")).toBe("pass");
         expect(get("/proxy/transact/push_transaction", undefined, "POST")).toBe("pass");
         expect(get("/assets/index-AbC12345.js", undefined, "HEAD")).toBe("pass");

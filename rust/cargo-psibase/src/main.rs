@@ -772,6 +772,25 @@ fn refuse_csp_paths_naming_nothing(dir: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+/// A `_routes` the node would not use (it is used whole or not at all:
+/// packages/user/Ipfs/SITES.md): the site is not packed. This is the step
+/// every CMake `SITE` package passes through, as for `_csp-paths` above.
+/// The verdict is the node's own reader's (`psibase::routes_not_used`).
+fn refuse_routes_not_used(dir: &Path) -> Result<(), Error> {
+    let routes = dir.join("_routes");
+    if !routes.is_file() {
+        return Ok(());
+    }
+    if let Some(why) = psibase::routes_not_used(&std::fs::read(&routes)?) {
+        return Err(anyhow!(
+            "{} would give the site in {} no routes at all (the node uses the file whole or not at all): {why}.",
+            routes.display(),
+            dir.display()
+        ));
+    }
+    Ok(())
+}
+
 fn pretty(label: &str, message: &str) {
     println!("{:>12} {}", style(label).bold().green(), message);
 }
@@ -2036,6 +2055,7 @@ async fn main2(jclient: jobserver::FromEnv) -> Result<(), Error> {
 
     if let Command::CompressSite { dir } = &args.command {
         refuse_csp_paths_naming_nothing(dir)?;
+        refuse_routes_not_used(dir)?;
         let (before, after, files) = compress_site(dir, dir)
             .with_context(|| format!("compressing the site in {}", dir.display()))?;
         pretty(
@@ -2401,6 +2421,51 @@ checksum = "abcdef01"
         fs::write(&module, "").unwrap();
         fs::remove_file(&index).unwrap();
         assert!(read_built_tests(&out, "tokens").is_err());
+    }
+
+    // `compress-site` (the step every CMake `SITE` package passes) refuses a
+    // site whose `_routes` the node would not use, and says the file, the
+    // line and why; a good file, and a site without one, are packed.
+    #[test]
+    fn compress_site_refuses_a_routes_file_the_node_would_not_use() {
+        let top = tempfile::tempdir().unwrap();
+        let dir = top.path();
+        fs::write(dir.join("index.html"), "<p>the page</p>").unwrap();
+        refuse_routes_not_used(dir).unwrap();
+        let routes = dir.join("_routes");
+        for good in ["/@\n", "/@\r\n\n/docs/v1.2/\n", ""] {
+            fs::write(&routes, good).unwrap();
+            refuse_routes_not_used(dir).unwrap();
+        }
+        for (bad, why) in [
+            (
+                "/@\nassets\n".to_string(),
+                "line 2 is no prefix: it does not begin with /",
+            ),
+            (
+                format!("/@\n{}", "/f\n".repeat(32)),
+                "line 33 is one prefix more than the 32 it may list",
+            ),
+            (
+                "/@\n".repeat(1366),
+                "it is 4098 bytes, and at most 4096 are read",
+            ),
+        ] {
+            fs::write(&routes, &bad).unwrap();
+            assert_eq!(
+                refuse_routes_not_used(dir).unwrap_err().to_string(),
+                format!(
+                    "{} would give the site in {} no routes at all (the node uses the file whole or not at all): {why}.",
+                    routes.display(),
+                    dir.display()
+                )
+            );
+        }
+        // (And the file is one of those never carried compressed: the node reads it as it is stored.)
+        fs::write(&routes, "/@\n/docs/\n".repeat(16)).unwrap();
+        refuse_routes_not_used(dir).unwrap();
+        compress_site(dir, dir).unwrap();
+        assert!(routes.is_file() && !dir.join("_routes.br").exists());
     }
 
     #[test]

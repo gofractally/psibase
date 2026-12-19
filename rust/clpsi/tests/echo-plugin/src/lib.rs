@@ -2,9 +2,10 @@
 //! `wasm32-unknown-unknown` it imports only `psi.send`, `psi.log` and
 //! `psi.now_ms`: the four-function interface with nothing else.
 
-use pcp::{host, interface, table, Notify, Remote, Result, Table};
+use pcp::{host, interface, table, Notify, Remote, Result, Signal, Table};
 use psibase_client_plugin as pcp;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+use std::cell::RefCell;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Who {
@@ -120,6 +121,28 @@ interface! {
         /// another account) make the request: a plugin of one app asking
         /// on a chain of requests another app's page started.
         fn outside_through(to: String, host: String, path: String) -> (bool, String);
+
+        // ---- as an app that SENDS IN THE BACKGROUND
+        // (packages/user/Supervisor/BACKGROUND-SEND.md) ----
+        /// Whether the host says the person's switch is on for this app
+        /// (`host::background`): nobody is asked.
+        fn bg_on() -> bool;
+        /// Has the person asked (`host::background_ask`), with this app's
+        /// own words for why. Whether they allowed it, and the host's words
+        /// if it would not ask.
+        fn bg_ask(reason: String) -> (bool, String);
+        /// ONE SEND OF THE PLUGIN'S OWN ACCORD. Answers at once, with the
+        /// number of this send (1 for the first since the plugin started),
+        /// having started a task of its own that asks for one wake, for
+        /// now (`host::wake_at`). WHEN THE WAKE COMES that task, serving
+        /// nobody, sends this app's service's action `method` under `words`
+        /// (`submit_under`), and keeps what became of it for `bg_sent`.
+        fn bg_arm(method: String, data: Vec<u8>, words: String) -> u32;
+        /// What became of send `number`: whether it was applied, and then
+        /// the transaction's id; otherwise the refusal, in the host's
+        /// words. Answered when it is known (it waits for the thing
+        /// itself, on no clock).
+        fn bg_sent(number: u32) -> (bool, String);
     }
 }
 
@@ -133,6 +156,13 @@ pub mod events {
 }
 
 struct Echo;
+
+thread_local! {
+    /// What became of each transaction this plugin sent of its own accord
+    /// (`bg_arm`), by its number less one: none while it is not known.
+    static BG_SENT: RefCell<Vec<Option<(bool, String)>>> = const { RefCell::new(Vec::new()) };
+    static BG_SENT_MORE: Signal = Signal::new();
+}
 
 fn wallet() -> tokens_client_api::api::Proxy<Remote> {
     tokens_client_api::api::Proxy(Remote::new(tokens_client_api::SERVICE))
@@ -473,6 +503,59 @@ impl ApiHandler for Echo {
         })
         .await?;
         Ok(choices.get(index as usize).cloned().unwrap_or_default())
+    }
+    async fn bg_on(&self) -> Result<bool> {
+        host::background().await
+    }
+    async fn bg_ask(&self, reason: String) -> Result<(bool, String)> {
+        match host::background_ask(reason).await {
+            Ok(allowed) => Ok((allowed, String::new())),
+            Err(error) => Ok((false, error.to_string())),
+        }
+    }
+    async fn bg_arm(&self, method: String, data: Vec<u8>, words: String) -> Result<u32> {
+        let number = BG_SENT.with(|sent| {
+            let mut sent = sent.borrow_mut();
+            sent.push(None);
+            sent.len()
+        });
+        // A task of the plugin's own: it serves no request when the wake
+        // comes, so what it sends then is sent of the plugin's own accord.
+        pcp::spawn(async move {
+            let became = match host::wake_at(pcp::now_ms() / 1000).await {
+                Err(error) => (false, error.to_string()),
+                Ok(()) => {
+                    let mut tx = host::transaction();
+                    tx.add(method, data);
+                    match tx.submit_under(words).await {
+                        Ok(applied) => (true, applied.id),
+                        Err(error) => (false, error.to_string()),
+                    }
+                }
+            };
+            BG_SENT.with(|sent| sent.borrow_mut()[number - 1] = Some(became));
+            BG_SENT_MORE.with(|more| more.notify_all());
+            Ok(())
+        });
+        Ok(number as u32)
+    }
+    async fn bg_sent(&self, number: u32) -> Result<(bool, String)> {
+        let more = BG_SENT_MORE.with(|more| more.clone());
+        loop {
+            // (Taken before the look: what comes between the look and the
+            // wait is not missed.)
+            let next = more.wait();
+            let known = BG_SENT.with(|sent| {
+                sent.borrow()
+                    .get((number as usize).wrapping_sub(1))
+                    .cloned()
+            });
+            match known {
+                None => return Err(pcp::Error::new(format!("there is no send {number}"))),
+                Some(Some(became)) => return Ok(became),
+                Some(None) => next.await,
+            }
+        }
     }
 }
 
