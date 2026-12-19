@@ -451,6 +451,19 @@ if(NPROC)
     set_tests_properties(rs-tests rs-reproducible-wasm plugin-web-crypto-tests ${exchange_tests} ${ipfs_tests} ${www_tests} PROPERTIES PROCESSORS ${NPROC})
 endif()
 
+# The key roots' client plugin with a played host (packages/user/KeyRoots/client-plugin), run natively. It had
+# no entry: the gate ran the service's chain tests (rs-test-KeyRoots) and never the plugin's own.
+if(RUST_HOST_TRIPLE)
+    add_test(
+        NAME KeyRoots-client-tests
+        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/key-roots-tests --target ${RUST_HOST_TRIPLE} -p key-roots-client-plugin
+    )
+    set_tests_properties(KeyRoots-client-tests PROPERTIES TIMEOUT 1800)
+    if(NPROC)
+        set_tests_properties(KeyRoots-client-tests PROPERTIES PROCESSORS ${NPROC})
+    endif()
+endif()
+
 # ---------------------------------------------------------------------------
 # The Rust node (the workspace rust/node) against the C++ build of this
 # commit: `ctest -L rust-node`. rust/node/psinode/NOTES.md, section "CI", says
