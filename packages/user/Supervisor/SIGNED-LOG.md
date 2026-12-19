@@ -37,6 +37,11 @@ app's: its row names that app, and `shell: "home"` says where it was shown (the 
 page: `"cli"`). The signer says which (`supervisor.ts` `sendingFor`, from the check it made
 for the transaction); a row never says Home for what the App Store's page sent.
 
+A transaction no page asked for (an app's plugin sent it of its own accord, by the person's
+switch "Background transactions") is noted with `background: true` and `words`, the words its
+host gave for it. The signer says that too, from the transaction it was handed
+(`HostTransaction.background`). Activity shows both.
+
 Neither throws and neither delays a push. `host/signed-sites.test.ts` holds the list of
 files that name `/push_transaction` and that each sender has its pair of calls: a new place
 that pushes and does not note fails that test.

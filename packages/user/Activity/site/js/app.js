@@ -126,6 +126,7 @@
                 el("dl", { class: "card" }, [
                     pair("Sent", new Date(row.at).toLocaleString()),
                     pair("From the page of", ways.pageOf(row)),
+                    ways.backgroundOf(row) ? pair("In the background", ways.backgroundOf(row)) : null,
                     row.as ? pair("Acting as", row.as) : null,
                     pair("To", row.to),
                     pair("Id", row.id || "could not be read", true),

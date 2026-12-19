@@ -24,6 +24,9 @@ supervisor hands it only to an app the person gave leave
   installed by name.
 - The rows are of **this browser only**. Another browser or a phone keeps
   its own, and the command-line client keeps none.
+- A transaction an app sent **in the background** (no page asked for it;
+  the person's switch "Background transactions" let it) says so in the
+  list and on its own screen, with the words the app gave for it.
 - The four figures count **the rows that are loaded** (50 at a time), not
   the whole log.
 - Not run on a chain yet. What was run is below.

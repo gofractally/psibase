@@ -81,8 +81,15 @@
         const first = row.actions && row.actions[0];
         const via = row.app && (!first || row.app !== first.service) ? ` · from ${row.app}` : "";
         const role = row.as ? ` · as ${row.as}` : "";
-        return `${block}${via}${role}`;
+        const unasked = row.background ? " · in the background" : "";
+        return `${block}${via}${role}${unasked}`;
     };
+
+    /**
+     * A TRANSACTION NO PAGE ASKED FOR (an app's plugin sent it of its own accord, by the person's switch "Background
+     * transactions"): what the page says of it, with the app's own words for it where it gave any. "": a page asked.
+     */
+    const backgroundOf = (row) => (!row.background ? "" : row.words ? `no page asked for it · the app says: ${row.words}` : "no page asked for it");
 
     /** Whose page sent it, in words: the app, and where that app was shown when it was not at its own address. */
     const pageOf = (row) => {
@@ -148,7 +155,7 @@
     /** What the page says while Home has its question up. */
     const ASKING = { sentence: "Home is asking you.", more: "Activity reads nothing until you answer." };
 
-    const ways = { where, refusal, count, stateOf, titleOf, underOf, pageOf, timeOf, tally, earlier, signedWith, clip, TIPS, ASKING, WAITED_MS };
+    const ways = { where, refusal, count, stateOf, titleOf, underOf, backgroundOf, pageOf, timeOf, tally, earlier, signedWith, clip, TIPS, ASKING, WAITED_MS };
     if (typeof module === "object" && module.exports) module.exports = ways;
     else root.ActivityWays = ways;
 })(typeof window === "undefined" ? globalThis : window);
