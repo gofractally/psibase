@@ -1,4 +1,4 @@
-// THE PERSON'S SWITCH "MAY SEND IN THE BACKGROUND", for each app that asked
+// THE PERSON'S SWITCH "BACKGROUND TRANSACTIONS", for each app that asked
 // (../../../BACKGROUND-SEND.md): for each network and user, whether an app
 // may have its OWN transactions sent with no press at that moment.
 //

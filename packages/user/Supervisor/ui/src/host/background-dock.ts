@@ -1,9 +1,11 @@
-// THE DOCK AND THE PERSON'S SWITCHES "MAY SEND IN THE BACKGROUND"
-// (../../../BACKGROUND-SEND.md, "The dock's actions"). The switches
+// THE DOCK AND THE PERSON'S SWITCHES "BACKGROUND TRANSACTIONS"
+// (../../../BACKGROUND-SEND.md, "For Home"). The switches
 // (background-store.ts) say which app may have its own transactions sent with
 // no press at that moment. The dock's top page is where the person answers the
-// app's one question and where the switches are shown and turned: four actions
-// the `/host.html` frame answers ONLY to the dock's top page.
+// app's one question, where the switches are shown and turned, and where the
+// person is told of each transaction an app sent so: four actions the
+// `/host.html` frame answers ONLY to the dock's top page, and one message it
+// posts ONLY to it (`dock-background-acted`: `hearsActed`, at the end).
 //
 //   background-answer   { id, ask, answer, shown_ms }   on the channel of the page that asked
 //                       → { id, ok: true }: handed to that page's host. `ask` is the number of the
@@ -107,6 +109,10 @@ export type DockBackgroundDeps = {
     answered(origin: string, source: unknown, channel: string, ask: number, answer: BackgroundAnswer): boolean;
 };
 
+/** THE DOCK'S TOP PAGE, by the browser's word: the origin is the dock's (in this frame's own scheme and port) AND the window is this frame's parent AND that parent is the top window. */
+export const isDockTop = (deps: Pick<DockBackgroundDeps, "mine" | "frame">, origin: string, source: unknown): boolean =>
+    !!source && source === deps.frame.parent && deps.frame.parent === deps.frame.top && serviceFromOrigin(origin, deps.mine) === DOCK_APP;
+
 /**
  * The dock's four actions for one frame. `answer` answers a message, in this order: who sent it, then what it is.
  * A LIVE LIST is one at a time: `tell` is given every later list, each read after the one before it was told (the
@@ -131,9 +137,7 @@ export const dockBackgrounds = (deps: DockBackgroundDeps) => {
     const answer = async (event: { origin: string; source: unknown; data: DockBackgroundRequest }, tell: (later: DockBackgroundAnswer) => void): Promise<DockBackgroundAnswer> => {
         const m = event.data;
         const no = (why: DockBackgroundWhy): DockBackgroundAnswer => ({ id: m.id, ok: false, why });
-        // THE DOCK'S TOP PAGE: the origin is the dock's AND the window is this frame's parent AND that parent is the top window.
-        const top = !!event.source && event.source === deps.frame.parent && deps.frame.parent === deps.frame.top;
-        if (!top || serviceFromOrigin(event.origin, deps.mine) !== DOCK_APP) return no("not-the-dock");
+        if (!isDockTop(deps, event.origin, event.source)) return no("not-the-dock");
         if (m.action === "background-answer") {
             if (typeof m.ask !== "number" || !Number.isSafeInteger(m.ask) || !(ANSWERS as readonly unknown[]).includes(m.answer)) return no("not-an-answer");
             if (typeof m.shown_ms !== "number" || Number.isNaN(m.shown_ms)) return no("not-an-answer");
@@ -176,4 +180,23 @@ export const dockBackgrounds = (deps: DockBackgroundDeps) => {
         }
     };
     return { answer, /** The live list, if there is one, is over (the frame is going). */ stop: () => unwatch() };
+};
+
+/**
+ * WHO MAY HEAR THAT AN APP SENT A TRANSACTION IN THE BACKGROUND (`dock-background-acted`; host.ts `acted`): the window
+ * `to.window` at `to.origin`, which opened the channel the host said it on, is told only if
+ *   - it is THE DOCK'S TOP PAGE (`isDockTop`: the test the four actions above are taken by). Not an app's page,
+ *     in a frame of the dock or at its own address; not a page of the dock that is not this frame's parent at the top;
+ *   - THE DOCK IS ENTERED, NOW, AS THE ACCOUNT IT WAS SENT AS (`as`: whom the host that says it runs as), read here
+ *     from this origin's records and never from a message. A dock switched to another account since is not told
+ *     what the account before did.
+ * What cannot be read is not told.
+ */
+export const hearsActed = async (deps: Pick<DockBackgroundDeps, "mine" | "frame" | "user">, to: { origin: string; window: unknown }, as: string | undefined): Promise<boolean> => {
+    if (!as || !isDockTop(deps, to.origin, to.window)) return false;
+    try {
+        return (await deps.user(to.origin)) === as;
+    } catch {
+        return false;
+    }
 };

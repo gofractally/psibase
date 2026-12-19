@@ -25,7 +25,7 @@
 // as it lives and tells the host its name; the host is granted that lock
 // exactly when the frame is gone, and forgets its pages then.
 import { type Beside, transferOfBeside } from "./beside";
-import { failure } from "./failure";
+import { failure, markSent, wasSent } from "./failure";
 import { statedBlock } from "./floor-record";
 import { isShell } from "./shell";
 import type { OutsideRequest, OutsideResponse } from "./outside";
@@ -81,7 +81,8 @@ export type ToHost =
     /** The dock's answer to the question `ask` that was put to it on the page `ch` (host.ts `backgroundAnswered`). */
     | { t: "background-answer"; ch: string; ask: number; answer: string }
     | { t: "submitted"; n: number; ok: true; id: string; block?: number; floor?: number }
-    | { t: "submitted"; n: number; ok: false; error: string }
+    /** `sent`: the signed transaction left for the node before it failed (./failure.ts `wasSent`); absent: it did not, or it is not known. */
+    | { t: "submitted"; n: number; ok: false; error: string; sent?: true }
     /** What became of `outside` number `n`: the outside host's answer, or why there is none. */
     | { t: "outside-answer"; n: number; ok: true; answer: OutsideResponse }
     | { t: "outside-answer"; n: number; ok: false; error: string }
@@ -515,7 +516,7 @@ export const serveHost = (
                 if (!asked || asked.frame !== frame) return;
                 waiting.delete(message.n);
                 if (message.ok) asked.resolve({ id: message.id, block: message.block, floor: message.floor });
-                else asked.reject(new Error(message.error));
+                else asked.reject(message.sent === true ? markSent(new Error(message.error)) : new Error(message.error));
                 return;
             }
             if (message.t === "outside-answer") {
@@ -710,7 +711,7 @@ export const remoteHost = (
             const answer = (work: Promise<Submitted>) =>
                 work.then(
                     ({ id, block, floor }) => port.post({ t: "submitted", n: message.n, ok: true, id, block, floor }),
-                    (e) => port.post({ t: "submitted", n: message.n, ok: false, error: String((e as Error)?.message ?? e) }),
+                    (e) => port.post({ t: "submitted", n: message.n, ok: false, error: String((e as Error)?.message ?? e), ...(wasSent(e) ? { sent: true as const } : {}) }),
                 );
             // Signed only for a page this frame still has.
             const channel = channels.get(message.ch);
