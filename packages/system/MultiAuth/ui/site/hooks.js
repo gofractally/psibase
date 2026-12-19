@@ -85,18 +85,69 @@ const closed = (c) => ({
     methods: c.methods,
 });
 
+// WHAT ACCOUNTS ARE CALLED (long names, gofractally/psibase#2608). An account is a number. The service, the reads
+// above and `describe` say one as the text of its number: its name where the name fits the number, and `#` and 13
+// characters where it does not, which is no name. The client plugin gives the NAMES (`names`: each account's name,
+// the same whichever of its texts it came as; an account the host cannot name, as the text of its number). So here:
+//   - what an action would do is shown with names (`named`); what somebody wrote is left as they wrote it;
+//   - whether two texts are one account is decided by their answers (`which`), never by their letters.
+// (One-shot, as every read of this file is: it goes with them when this page reads live, #2712.)
+const NUMBERED = /#[a-z2-7]{13}(?![a-z0-9])/g;
+/** The names the page was given so far, by the text of the account's number: what `nameOf` answers from. */
+const known = new Map();
+/** What each of `texts` is called, in ONE asking; the texts as they came where the plugin gives no such answer. */
+const names = async (texts) => {
+    let said;
+    try {
+        said = await read("names", { accounts: texts });
+    } catch {
+        return texts;
+    }
+    if (!Array.isArray(said) || said.length !== texts.length || said.some((name) => typeof name !== "string")) return texts;
+    said.forEach((name, i) => name !== texts[i] && !name.startsWith("#") && known.set(texts[i], name));
+    return said;
+};
+/** Which of `texts` are the account `account`: one asking, and nothing asked where there is nothing to tell apart. */
+const which = async (account, texts) => {
+    if (!texts.length) return [];
+    const [one, ...others] = await names([account, ...texts]);
+    return others.map((other) => other === one);
+};
+/**
+ * What the plugin said an action would do (`told`), with every account it says by a number said by its name: in
+ * the title, the lines and the cautions, and `sender` (the account the action is of) learned with them, in one
+ * asking for all. A label and a reason are their writer's words: not touched.
+ */
+const named = async (told, sender) => {
+    const said = [told.title, ...told.cautions, ...told.sections.flatMap((s) => s.lines.flatMap((l) => [l.name, l.value, l.now]))];
+    const numbered = [...new Set([sender, ...said].flatMap((text) => String(text ?? "").match(NUMBERED) ?? []))];
+    if (!numbered.length) return told;
+    const answers = await names(numbered);
+    const name = new Map(numbered.map((text, i) => [text, answers[i]]));
+    const say = (text) => text?.replace(NUMBERED, (account) => name.get(account) ?? account);
+    return { ...told, title: say(told.title), cautions: told.cautions.map(say), sections: told.sections.map((s) => ({ ...s, lines: s.lines.map((l) => ({ ...l, name: say(l.name), value: say(l.value), now: say(l.now) })) })) };
+};
+
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 /** Reads until `seen` says the chain has what was just sent (a command resolves when it was pushed), at most ~12 s. */
 const until = async (get, seen) => {
     let last;
     for (let i = 0; i < 24; i++) {
         last = await get();
-        if (seen(last)) return last;
+        if (await seen(last)) return last;
         await pause(500);
     }
     return last;
 };
 let person = null; // who the page last asked about: the person signed in
+/** Whether one of `answers` (approvals, rejections) is the person's own. */
+const own = async (answers) => (await which(person, answers.map((a) => a.member))).some(Boolean);
+/** The proposals of `list` that were not there `before` and are of the account `account`: their ids. */
+const newOf = async (list, before, account) => {
+    const fresh = list.filter((p) => !before.has(p.id));
+    const same = await which(account, fresh.map((p) => p.account));
+    return fresh.filter((_, i) => same[i]).map((p) => p.id);
+};
 
 /** @type {import("/hooks.js").Hooks} */
 export const hooks = {
@@ -128,22 +179,22 @@ export const hooks = {
         const before = new Set((await hooks.proposedBy(person)).map((p) => p.id));
         const members = next.members.map((m) => ({ account: m.account, keyService: m.key?.service, "key-service": m.key?.service, key: m.key?.rawData, level: m.level, label: m.label }));
         await command("api", "proposeSetRecord", [account, members, next.needed, next.control, next.public, next.lifetime, reason]);
-        const mine = await until(() => hooks.proposedBy(person), (list) => list.some((p) => !before.has(p.id) && p.account === account));
-        const made = mine.filter((p) => !before.has(p.id) && p.account === account).map((p) => p.id);
+        let made = [];
+        await until(() => hooks.proposedBy(person), async (list) => (made = await newOf(list, before, account)).length > 0);
         if (!made.length) throw new Error("The change was sent, but its proposal is not listed yet.");
         return Math.max(...made);
     },
     proposeInviteMembers: async (account, invites, reason) => {
         const before = new Set((await hooks.proposedBy(person)).map((p) => p.id));
         await command("api", "proposeInviteMembers", [account, invites.map((i) => ({ account: i.account, level: i.level })), reason]);
-        const mine = await until(() => hooks.proposedBy(person), (list) => list.some((p) => !before.has(p.id) && p.account === account));
-        const made = mine.filter((p) => !before.has(p.id) && p.account === account).map((p) => p.id);
+        let made = [];
+        await until(() => hooks.proposedBy(person), async (list) => (made = await newOf(list, before, account)).length > 0);
         if (!made.length) throw new Error("The change was sent, but its proposal is not listed yet.");
         return Math.max(...made);
     },
     approve: async (id) => {
         await command("api", "approve", [BigInt(id)]);
-        const p = await until(() => hooks.proposal(id), (p) => !p || p.approved.some((a) => a.member === person));
+        const p = await until(() => hooks.proposal(id), async (p) => !p || (await own(p.approved)));
         return Boolean(p?.complete);
     },
     sendPreApproved: async (id) => {
@@ -154,7 +205,7 @@ export const hooks = {
     },
     reject: async (id, reason) => {
         await command("api", "reject", [BigInt(id), reason]);
-        await until(() => hooks.proposal(id), (p) => !p || p.rejected.some((a) => a.member === person));
+        await until(() => hooks.proposal(id), async (p) => !p || (await own(p.rejected)));
     },
     withdraw: async (id) => {
         await command("api", "withdraw", [BigInt(id)]);
@@ -174,7 +225,7 @@ export const hooks = {
             // (The host asks only a plugin that is loaded: it loads nothing in the middle of a call.)
             await getSupervisor().preLoadPlugins([{ service: action.service, plugin: "plugin" }]);
             const d = await command("api", "describe", [{ sender: action.sender, service: action.service, method: action.method, rawData: action.rawData }]);
-            return {
+            const told = {
                 title: d.title,
                 unknown: !d.known,
                 says: or(d.says),
@@ -183,11 +234,14 @@ export const hooks = {
                 cautions: [...d.cautions],
                 compared: d.compared,
             };
+            // (The plugin says an account as the text of its number: the page shows its name.)
+            return await named(told, action.sender);
         } catch {
             // (A method is a number, and the text of one whose name does not fit the number is `#` and the digits
             // of a hash: no name. The plain line then says the service alone, as the plugin's own does.)
             return { title: String(action.method).startsWith("#") ? action.service : `${action.service}: ${action.method}`, unknown: true, sections: [], cautions: [], compared: true };
         }
     },
-    nameOf: (account) => account,
+    // An account's name where a description asked for it (`named`); else the text the page has of it.
+    nameOf: (account) => known.get(account) ?? account,
 };
