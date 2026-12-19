@@ -2118,7 +2118,12 @@ impl Database {
                 config: *config,
                 on_full: Mutex::new(None),
             });
-            let (top, local);
+            // `_top` is taken and never read: since a43a57aa4e a view that
+            // publishes reads the fork database from the engine. It stays,
+            // so that open does what it did: an open for writing of a store
+            // whose root 0 is at its reference limit fails here, at open,
+            // and the reference is held for the length of open.
+            let (_top, local);
             if readonly {
                 let reader = state.reader()?;
                 if reader
@@ -2129,7 +2134,7 @@ impl Database {
                 {
                     return Err(Error::runtime("psibase manifest identity mismatch"));
                 }
-                top = retain(&state, reader.get_root(TOP_ROOT_INDEX)?.share());
+                _top = retain(&state, reader.get_root(TOP_ROOT_INDEX)?.share());
                 local = retain(&state, reader.get_root(LOCAL_ROOT_INDEX)?.share());
             } else {
                 let writer = state.writer()?;
@@ -2138,7 +2143,7 @@ impl Database {
                     tx.upsert(IDENTITY_KEY, IDENTITY)?;
                     tx.commit()?;
                 }
-                top = publishable(&state, writer.get_root(TOP_ROOT_INDEX)?)?;
+                _top = publishable(&state, writer.get_root(TOP_ROOT_INDEX)?)?;
                 local = publishable(&state, writer.get_root(LOCAL_ROOT_INDEX)?)?;
             }
             if fresh {
