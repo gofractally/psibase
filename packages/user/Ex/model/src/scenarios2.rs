@@ -2884,6 +2884,168 @@ fn end_notice(id: u64) -> Step {
     ("endNotice", json!({ "order": n(id) }))
 }
 
+/// Rule 24.
+fn claim_due(market: u32) -> Step {
+    ("claimDue", json!({ "market": market }))
+}
+
+/// The parameters of the lent-out market: the queue may pay a whole pool in ten minutes;
+/// 500% a year, thirty days a clock step; a cushion of 4.11.
+const LENT_PARAMS: [(&str, u64); 8] = [
+    ("exitRatePpm", 1_000_000),
+    ("exitDay", 600),
+    ("rateFloorPpm", 5_000_000),
+    ("rateInitialPpm", 5_000_000),
+    ("rateCeilingPpm", 5_000_000),
+    ("accrueMax", 2_592_000),
+    ("maintenanceMarginPpm", 5_110_000),
+    ("creationMarginPpm", 5_110_000),
+];
+
+/// The first eight steps of the lent-out market: the usual pool, dave's two lend bids
+/// (`first` is order 1, `second` order 2: base and price), bob's long, carol's sale that
+/// brings the price back.
+fn lent_start(v: V, first: (u64, (u64, u64)), second: (u64, (u64, u64))) -> V {
+    long(
+        v.defaults(&LENT_PARAMS)
+            .usual()
+            .step("dave", lend(1, BUY, first.0, first.1))
+            .step("dave", lend(1, BUY, second.0, second.1)),
+        "bob",
+        300_000_000,
+        20_000_000,
+    )
+    .step("carol", take(1, SELL, 12_270_403, ANY_SELL, 0))
+}
+
+/// THE LENT-OUT STATE, by play (the vector `lend-earn-pool-lent-out`): alice leaves with
+/// 999 of every 1,000 shares and the queue pays her to the debt limit (`alice_claims`: she
+/// claims hers); three clock steps thirty days apart carry `SD` past `R + F`, and the POOL
+/// row is short of what it owes.
+fn lent_market(v: V, alice_claims: bool, first: (u64, (u64, u64)), second: (u64, (u64, u64))) -> V {
+    let mut v = lent_start(v, first, second)
+        .step("alice", exit(1, 999_000_000, (0, 0)))
+        .wait(600)
+        .step("carol", poke(1));
+    if alice_claims {
+        v = v.step("alice", claim_exit(1));
+    }
+    for _ in 0..3 {
+        v = v.wait(2_592_000).step("carol", poke(1));
+    }
+    v
+}
+
+/// THE DUE FIGURE (run 5, 19 Dec; rule 24, I19): the vectors of the family `due`.
+fn dues() -> Vec<(String, Value)> {
+    let mut out = Vec::new();
+    let bid = (150_000_000, p(792));
+    out.push(
+        lent_market(
+            s2("due-lender-leaves", &["24", "I19", "7L", "7", "I1'", "I11"], "THE DUE FIGURE, A LENDER WHO LEAVES (19 Dec, the coordinator's decision: no action fails because the POOL row cannot make a payment that is not the action's purpose; what the row cannot pay now stays owed to the account on its position row and is claimed later; rule 24, I19). The lent-out market of `lend-earn-pool-lent-out` (its note has the figures: after three thirty-day clock steps OWED is 1,687,351,929 quote and the row is 443,586,813 short of it). Dave's `claim` for order 2 is paid 843,675,964: the row pays whoever asks first. HIS `cancel` OF ORDER 1 IS ACCEPTED (until today `pool is lent out`): the order's 14,850,000,000 quote go back to him, and its interest, 843,675,964, which the row cannot pay, leaves OWED and is owed to him: `DUE[quote]` and his position's `due` are 843,675,964 (events 7 and 10 say it; the order's `interestTaken` counts it; no transfer). `claimDue(1)` is `pool is lent out` while the row holds less than the figure: whole or wait. Bob repays 400,000,000 with a deposit: still refused. 50,000,000 more: `claimDue` pays 843,675,964 POOL to SPOT (data word `due`) and both figures are 0. Again: `nothing to claim`. `claimDue(9)`: `no market`. I1' counts DUE in the row and I19 holds DUE to the sum of the positions' figures after every step (the runner asks both).", LENDS),
+            true,
+            bid,
+            bid,
+        )
+        .same()
+        .step("dave", claim(2))
+        .same()
+        .step("dave", cancel(1))
+        .same()
+        .step("dave", claim_due(1))
+        .same()
+        .step("bob", to_margin(1, 2, 400_000_000))
+        .same()
+        .step("dave", claim_due(1))
+        .same()
+        .step("bob", to_margin(1, 2, 50_000_000))
+        .same()
+        .step("dave", claim_due(1))
+        .same()
+        .step("dave", claim_due(1))
+        .same()
+        .step("dave", claim_due(9))
+        .done(),
+    );
+    out.push(
+        lent_market(
+            s2("due-lender-leaves-all", &["24", "I19", "7L", "7"], "THE DUE FIGURE UNDER `cancelAll` (19 Dec; the reasoning is in `due-lender-leaves`). The same lent-out market; dave's `claim` for order 2 is paid 843,675,964 and the row is short of order 1's interest. HIS `cancelAll` IS ACCEPTED (until today `pool is lent out`): {cancelled 1, more false}. Order 1 leaves: 14,850,000,000 quote back to him, its interest 843,675,964 owed to him (`DUE[quote]`, his position's `due`). Order 2 is not free once order 1 is out (what stays of the level is lent: rule 16's notice is its way) and stays on the book. His `claimDue(1)` is `pool is lent out`: the figure waits for repayments.", LENDS),
+            true,
+            bid,
+            bid,
+        )
+        .same()
+        .step("dave", claim(2))
+        .same()
+        .step("dave", cancel_all(1))
+        .same()
+        .step("dave", claim_due(1))
+        .done(),
+    );
+    out.push(
+        lent_market(
+            s2("due-claim-filled", &["24", "I19", "7L", "8"], "THE DUE FIGURE AT A `claim` THAT HAS STAGE 1'S PART TO DO (19 Dec, the coordinator's (3a), place 2: the claim makes stage 1's part; the interest goes to the account's figure when the order is removed and stays on the order when the order stays; `pool is lent out` only for a claim that would do nothing else). The lent-out market of `lend-earn-pool-lent-out` with dave's lending in two bids: order 1, 90,000,000 base at 99.5 (8,955,000,000 quote), and order 2, 210,000,000 at 99, which lies beyond the earning edge and earns nothing: all the interest, 1,687,351,928, is order 1's, and the row cannot pay it. Carol sells 1,000,000 base into order 1 (99,500,000 quote). DAVE'S `claim` 1 IS ACCEPTED: the proceeds, 999,999 base, are paid; the order stays on the book and its interest stays on the order (no figure moves). Carol sells 89,000,000 more (8,855,500,000 quote): the order is filled. HIS `claim` 1 IS ACCEPTED AGAIN: 89,000,000 base and the order's atom of dust; the order is removed and its interest, 1,687,351,928, is owed to him (`DUE[quote]`, his position's `due`; `interestTaken` counts it). `claimDue(1)`: `pool is lent out`. Bob repays 600,000,000 with a deposit: `claimDue` pays 1,687,351,928.", LENDS),
+            true,
+            (90_000_000, p(796)),
+            (210_000_000, p(792)),
+        )
+        .same()
+        .step("carol", take(1, SELL, 1_000_000, ANY_SELL, 0))
+        .same()
+        .step("dave", claim(1))
+        .same()
+        .step("carol", take(1, SELL, 89_000_000, ANY_SELL, 0))
+        .same()
+        .step("dave", claim(1))
+        .same()
+        .step("dave", claim_due(1))
+        .same()
+        .step("bob", to_margin(1, 2, 600_000_000))
+        .same()
+        .step("dave", claim_due(1))
+        .done(),
+    );
+    let emptied = 7_777_621;
+    out.push(
+        margins(lent_start(s2("due-cover-excess", &["24", "I19", "K4", "K1", "I1'", "I9"], "THE COVER THAT FAILED NOW SUCCEEDS, ITS EXCESS OWED (19 Dec; the finding `an emptied pool row stops the market`, ended by the due figure: K4, rule 24, I19). The lent-out market of `lend-earn-pool-lent-out` with a small position beside bob's: carol puts in 2,000,000 base, buys 100,000 base on borrowed quote, repays most of it with a deposit of 9,911,004 quote and takes 2,083,000 base out. Alice leaves and claims; three thirty-day clock steps carry the debt past the row. DAVE EMPTIES THE ROW: `claim` 2 is paid 843,746,303; his `enterInProportion` of 443,623,112 quote (3,617,395 base and 443,623,085 quote go in) puts in what `claim` 1 then takes, 843,746,303: the POOL row holds 12 atoms of quote. 1,084,473 s later alice's `poke` charges the interest and K1 covers carol, who is outside her line by then: 3,293 of her base are sold to the pool for 329,327 quote (3,299 base leave her margin row with the fee and the penalty; the reward, 1, goes to alice); 329,228 repay her whole debt without leaving the row, and THE EXCESS, 99, IS MORE THAN THE ROW HOLDS: IT IS OWED TO HER (`DUE[quote]` 99 and her position's `due` 99; `held` is not raised: 13,700 base, 0 quote; no transfer). Until today that transfer failed in the ledger, and with it every action that makes the market's clock step, for good. THE MARKET GOES ON. Bob's margin `take` in the same block is refused in its own rule's words, `pool is lent out` (rule 9m: the borrow is the take's means and the row does not hold it). Carol takes all her collateral out, `toSpot` 13,700 base: a due figure is neither collateral nor set against debt, and her position row stays for it. Her `claimDue(1)` is `pool is lent out` (12 beside 99). Bob's deposit of 1,000 quote repays into the row; her `claimDue` is paid 99 (data word `due`); again: `nothing to claim`. (An excess the row holds is paid as before: the typed test `an_emptied_pool_row_does_not_stop_the_market` has both, second by second.)", LENDS), bid, bid), "carol")
+            .step("carol", to_margin(1, 1, 2_000_000))
+            .step("carol", take_m(1, BUY, 100_000, ANY_BUY, 0))
+            .step("carol", to_margin(1, 2, 9_911_004))
+            .step("carol", to_spot(1, 1, 2_083_000))
+            .at(1020)
+            .step("alice", exit(1, 999_000_000, (0, 0)))
+            .at(1620)
+            .step("carol", poke(1))
+            .step("alice", claim_exit(1))
+            .at(2_593_621)
+            .step("alice", poke(1))
+            .at(5_185_621)
+            .step("alice", poke(1))
+            .at(emptied)
+            .step("alice", poke(1))
+            .same()
+            .step("dave", claim(2))
+            .same()
+            .step("dave", enter_in(1, 2, 443_623_112, u64::MAX))
+            .same()
+            .step("dave", claim(1))
+            .at(emptied + 1_084_473)
+            .step("alice", poke(1))
+            .same()
+            .step("bob", take_m(1, BUY, 1_000, ANY_BUY, 0))
+            .then(|v| {
+                let n = v.most("carol", 1, 17_000, |n| to_spot(1, 1, n));
+                vec![("carol", to_spot(1, 1, n))]
+            })
+            .step("carol", claim_due(1))
+            .step("bob", to_margin(1, 2, 1_000))
+            .step("carol", claim_due(1))
+            .step("carol", claim_due(1))
+            .done(),
+    );
+    out
+}
+
 fn lenders() -> Vec<(String, Value)> {
     let mut out = vec![];
     out.push(
@@ -3023,48 +3185,19 @@ fn lenders() -> Vec<(String, Value)> {
     // refusals `pool is lent out` are reached by play, where a lend level many times the
     // pool takes most of the interest.
     for (name, rules, note, first) in [
-        ("lend-earn-pool-lent-out", ["7L", "C4", "I1'", "18b"], "7L's `pool is lent out`, REACHED BY PLAY (19 Dec, a finding on the coordinator's decision on the three from the service, 3). A lender's interest is paid in tokens out of the POOL row; what the borrowers were charged is not in the row before they repay. I1': the row holds R + F + OWED + EXITDUE - SD of a token, so it holds all it owes its lenders and its leavers exactly while SD <= R + F. A borrow and a slice keep SD within the debt limit of R; interest does not: C4's bound asks that the weakest can be covered in full, and W's levels count in that. The market of `lend-earn-pool-short` (the queue may pay a whole pool in ten minutes; 500% a year, thirty days a clock step; a cushion of 4.11) with dave's lending a hundred times larger, in two lend bids at 99 (orders 1 and 2, 150,000,000 base each: 29,700,000,000 quote). Bob borrows 1,243,525,905 quote; alice exits 999,000,000 of the 1,000,000,000 shares, the queue pays her down to the debt limit (rule C: the pool keeps 2,487,289,201 quote) and she claims hers. Dave's level is twelve times the pool and C4's split gives it most of the interest: three thirty-day clock steps carry SD to 3,493,328,679 beside R + F = 2,487,289,201 + 562,452,665; OWED is 1,687,351,929 and the row is 443,586,813 short of it. Nobody is outside a line (bob's collateral is ample and he counts dave's level): no cover is made. THE ROW PAYS WHOEVER ASKS FIRST: dave's `claim` for order 2 is paid 843,675,964. His `cancel` of order 1 (free: order 2 alone carries bob) and his `cancelAll` pay the order's interest first and are `pool is lent out`, as is his `claim` for it (planted, not asked: the transfer fails in Tokens): a lender cannot take his order out while the row is short of its interest. Bob repays 400,000,000 with a deposit: the claim is still refused. 50,000,000 more: it is paid 843,675,964. Nothing is lost; the interest waits for repayments.", true),
+        ("lend-earn-pool-lent-out", ["7L", "C4", "I1'", "18b"], "7L's `pool is lent out`, REACHED BY PLAY (19 Dec, a finding on the coordinator's decision on the three from the service, 3). A lender's interest is paid in tokens out of the POOL row; what the borrowers were charged is not in the row before they repay. I1': the row holds R + F + OWED + EXITDUE - SD of a token, so it holds all it owes its lenders and its leavers exactly while SD <= R + F. A borrow and a slice keep SD within the debt limit of R; interest does not: C4's bound asks that the weakest can be covered in full, and W's levels count in that. The market of `lend-earn-pool-short` (the queue may pay a whole pool in ten minutes; 500% a year, thirty days a clock step; a cushion of 4.11) with dave's lending a hundred times larger, in two lend bids at 99 (orders 1 and 2, 150,000,000 base each: 29,700,000,000 quote). Bob borrows 1,243,525,905 quote; alice exits 999,000,000 of the 1,000,000,000 shares, the queue pays her down to the debt limit (rule C: the pool keeps 2,487,289,201 quote) and she claims hers. Dave's level is twelve times the pool and C4's split gives it most of the interest: three thirty-day clock steps carry SD to 3,493,328,679 beside R + F = 2,487,289,201 + 562,452,665; OWED is 1,687,351,929 and the row is 443,586,813 short of it. Nobody is outside a line (bob's collateral is ample and he counts dave's level): no cover is made. THE ROW PAYS WHOEVER ASKS FIRST: dave's `claim` for order 2 is paid 843,675,964. His `claim` for order 1 is `pool is lent out` (planted, not asked: the transfer fails in the ledger): the order stays on the book and the claim would do nothing else. (Until 19 Dec his `cancel` and `cancelAll` were refused alike, steps 15 and 16 of this vector as it stood; since the due figure a lender free to leave leaves and the interest the row cannot pay is owed to him: the vectors `due-lender-leaves` and `due-lender-leaves-all`.) Bob repays 400,000,000 with a deposit: the claim is still refused. 50,000,000 more: it is paid 843,675,964. Nothing is lost; the interest waits for repayments.", true),
         ("exit-claim-pool-lent-out", ["18b", "C4", "I1'", "7L"], "18b's `pool is lent out`, REACHED BY PLAY (19 Dec, the same finding as `lend-earn-pool-lent-out`, whose note has the reasoning): the same market, but alice does NOT claim what the queue paid her: 975,139,072 base and 97,513,951,263 quote stay in the POOL row as EXITDUE. After the three thirty-day clock steps the row holds 443,586,400 less than OWED + EXITDUE, and it pays whoever asks first: dave's two claims are paid 843,675,757 each, and alice's `claimExit` is then `pool is lent out` (planted, not asked: the transfer fails in Tokens): a lender's interest was paid out of what the slices put aside for a leaver. Bob repays 400,000,000 with a deposit: still refused. 50,000,000 more: she is paid.", false),
     ] {
-        let mut v = long(
-            s2(name, &rules, note, LENDS)
-                .defaults(&[
-                    ("exitRatePpm", 1_000_000),
-                    ("exitDay", 600),
-                    ("rateFloorPpm", 5_000_000),
-                    ("rateInitialPpm", 5_000_000),
-                    ("rateCeilingPpm", 5_000_000),
-                    ("accrueMax", 2_592_000),
-                    ("maintenanceMarginPpm", 5_110_000),
-                    ("creationMarginPpm", 5_110_000),
-                ])
-                .usual()
-                .step("dave", lend(1, BUY, 150_000_000, p(792)))
-                .step("dave", lend(1, BUY, 150_000_000, p(792))),
-            "bob",
-            300_000_000,
-            20_000_000,
-        )
-        .step("carol", take(1, SELL, 12_270_403, ANY_SELL, 0))
-        .step("alice", exit(1, 999_000_000, (0, 0)))
-        .wait(600)
-        .step("carol", poke(1));
-        if first {
-            v = v.step("alice", claim_exit(1));
-        }
-        for _ in 0..3 {
-            v = v.wait(2_592_000).step("carol", poke(1));
-        }
+        let mut v = lent_market(
+            s2(name, &rules, note, LENDS),
+            first,
+            (150_000_000, p(792)),
+            (150_000_000, p(792)),
+        );
         let asks = if first {
-            // (The row pays the first claim. An order's `cancel` and `cancelAll` pay its
-            // interest first: refused as its claim.)
-            v = v
-                .same()
-                .step("dave", claim(2))
-                .same()
-                .step("dave", cancel(1))
-                .same()
-                .step("dave", cancel_all(1));
+            // (The row pays the first claim. Since the due figure, 19 Dec, the order's
+            // `cancel` and `cancelAll` are no longer refused: the vectors `due-...`.)
+            v = v.same().step("dave", claim(2));
             ("dave", claim(1))
         } else {
             v = v
@@ -3088,6 +3221,7 @@ fn lenders() -> Vec<(String, Value)> {
                 .done(),
         );
     }
+    out.extend(dues());
     // A position that stands on a lend level: carol owes 9% of the pool's
     // quote, so the pool alone holds little; bob takes his collateral back
     // to `slack` atoms inside his line, which counts dave's bid at 99.

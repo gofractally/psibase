@@ -112,7 +112,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "5000000", "0", "0", "0", 0]
+            "fields": ["bob", 1, "5000000", "0", "0", "0", 0, "0", "0"]
           }
         ]
       }
@@ -135,7 +135,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "5000000", "500000000", "0", "0", 0]
+            "fields": ["bob", 1, "5000000", "500000000", "0", "0", 0, "0", "0"]
           }
         ]
       }
@@ -158,7 +158,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["carol", 1, "3000000", "0", "0", "0", 0]
+            "fields": ["carol", 1, "3000000", "0", "0", "0", 0, "0", "0"]
           }
         ]
       }
@@ -275,7 +275,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "4899900", "510011498", "0", "0", 0]
+            "fields": ["bob", 1, "4899900", "510011498", "0", "0", 0, "0", "0"]
           }
         ]
       }
@@ -337,7 +337,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["carol", 1, "3000000", "0", "0", "0", 0]
+            "fields": ["carol", 1, "3000000", "0", "0", "0", 0, "0", "0"]
           }
         ]
       }
@@ -368,7 +368,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["carol", 1, "0", "0", "0", "0", 0]
+            "fields": ["carol", 1, "0", "0", "0", "0", 0, "0", "0"]
           }
         ]
       }
@@ -468,13 +468,14 @@
         }
       },
       {
-        "query": "me(user: \"bob\") { position(market: 1) { held { base quote } debtShares lendOrders } }",
+        "query": "me(user: \"bob\") { position(market: 1) { held { base quote } debtShares lendOrders due { base quote } } }",
         "answer": {
           "me": {
             "position": {
               "held": { "base": "4899900", "quote": "510011498" },
               "debtShares": ["0", "0"],
-              "lendOrders": 0
+              "lendOrders": 0,
+              "due": { "base": "0", "quote": "0" }
             }
           }
         }

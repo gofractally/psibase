@@ -4804,6 +4804,14 @@ purpose":
 | a leaver's payment (`"exit"`, POOL -> SPOT) | `claimExit` | yes | 18b's test of the row against each token's payment: `pool is lent out` | no; refused |
 | stage 1's exit (`"exit"`, POOL -> SPOT) | `exitPool` while the bit QUEUE is closed (rule 5) | yes | nothing; but rule 20: BORROW needs QUEUE and QUEUE is never cleared once set, so rule 5 never runs in a market that has debt, lenders or a queue: its row is `R + F` whole | no |
 
+CORRECTED 19 Dec (the due figure's piece, the section after this one): THE ROW OF THE BORROW IS WRONG. The borrow's
+transfer is made before M4 is read, and M4 (d) counts what the take's own pool legs paid in:
+a borrow CAN fail in the ledger, and did (`insufficient funds`) wherever the row held less than
+it. Since that piece the take asks the row first and is `pool is lent out` (9m, step 3). The
+row of the cover step's excess is ended by the due figure; the rows of a lend order's interest
+read as that section says (`cancel` and `cancelAll` never refused; `claim` only with nothing
+else to do).
+
 Not payments of the rules: three planted faults send from the row (`SlicePaysLeavers`,
 `RewardFromPool`, `AheadFromPot`). K5's reward is paid from the MARGIN row. The leaver's-wait
 trial sends nothing from the row itself (its leaving is paid by 18b's claim). Everything else
@@ -4826,6 +4834,287 @@ NOT DECIDED BY THE WORDS, for the piece that builds the rule (smallest reading n
    stays until `claimDue`; (b) anybody may send `claimDue` for an account (it pays that
    account's SPOT row), so a row can be cleared by whoever minds it; (c) an unpaid excess under
    a least goes to the fee pot (against "what the row cannot pay stays owed"). Nothing built.
+
+### 19 Dec: the due figure (rule 24, I19): what the POOL row cannot pay stays owed; an emptied row no longer stops the market
+
+The coordinator's decision, built: "NO ACTION FAILS BECAUSE THE POOL ROW CANNOT MAKE A PAYMENT
+THAT IS NOT THE ACTION'S PURPOSE. What the row cannot pay now stays owed to the account on its
+position row and is claimed later." It ends the stop of the section "the POOL row emptied on
+purpose" above. The contract's lines are at section 2 (the rows, I1', I19), 7L, K4, 9m, rule 15,
+rule 24 and events 7 and 10 (actions-2.md, 19 Dec).
+
+**The shape.** The POSITION row gains `due[2]: u64` (base, quote); the market's row of a token
+gains `DUE[t]: u64`. I1' counts it: `balance(POOL(M), t) = R + F - SD + OWED + EXITDUE - LOST +
+DUE`. I19, after every action: `DUE[t]` = the sum of the positions' `due[t]` (an equality; no
+floor). No index and no table: two u64 more on a position row, one more on each of the market's
+two token rows; a position row that holds a figure stays although it holds and owes nothing
+else. A figure is neither collateral nor set against debt: no line, no margin test and no
+repayment reads it.
+
+**Where a figure rises** (never by a transfer):
+1. A LEND ORDER LEAVES and the row cannot pay its interest `i` whole (`cancel`, `cancelAll`, a
+   `claim` that removes the order): `OWED -= i`, `DUE += i`, the owner's `due[t] += i`; the
+   order's `itaken` counts it. A row that holds `i` pays it as before. `cancel` and `cancelAll`
+   of a lend order are never `pool is lent out`.
+2. `claim` makes stage 1's part whatever the row holds (proceeds to pay, an order of a closed
+   generation to remove). Where the order is removed its interest goes as in 1; where the order
+   stays its interest stays on the order. `pool is lent out` only for a `claim` that would do
+   nothing else (interest due, the row short, nothing of stage 1's to do).
+3. A COVER STEP'S EXCESS (K4, a cover of the whole debt that raised more than is owed) that the
+   row does not hold after the step's own level payments came in: `DUE += excess`, the covered
+   account's `due[t] += excess`, `held[t]` is not raised. An excess the row holds is paid as
+   before (the coordinator's reading 1). Never in part.
+
+**Where it falls:** `claimDue(market)` alone (rule 24). `no market`; the clock step (C1, with
+its covers, as `claimExit`); then per token, the figures as the clock step left them: the row
+pays `due[t]` POOL -> SPOT whole (data word `due`) or that token waits. Both 0: `nothing to
+claim`. Something due and neither paid: `pool is lent out`. At most 2 transfers beside the
+clock's. Nobody else sends it for the account, nothing of it goes to a fee pot, and it has no
+bit in `open` (readings 2 and 3).
+
+**`payBack`'s excess is as it was** (reading 4): its sale is bounded by 9b, its pool leg pays at
+most `R - SD`, which the row holds beside the rest; no branch was added that no play reaches.
+
+**The least-cover search** (`least_cover`, `cover_amount`) no longer counts a trial that FAILS
+as "not inside": a trial's refusal is the action's (`R<u64>`). No trial fails for the excess
+any more; nothing else was seen to fail in one (no plant can show the difference today).
+
+**Events and answers.** Event 7 `debtChanged` gains `due: u64` (last field); event 10
+`positionChanged` gains `dueBase: u64`, `dueQuote: u64` (last two). The answers `DebtPool` and
+`Position` gain `due` (`position(market) { ... due { base quote } }`). The page's fold
+(`tests/common/picture2.rs`, live-2.md) carries them from the events alone.
+
+**The step check** (`check2::due_moves`, apart from the engine): a figure falls only in its
+owner's `claimDue`, to nothing, by a payment `due` of exactly that; no other payment `due`; a
+figure rises only by the excess of the action's cover steps of that account that was not paid
+(each step's excess paid whole or owed whole) and, for the sender of a `cancel`, `cancelAll` or
+`claim` whose lend order left the book, by that order's interest. `check_state` holds I1' with
+`DUE` and I19.
+
+**The vectors** (family `due`, four, stage 2; the lent-out market of
+`lend-earn-pool-lent-out`: `OWED` 1,687,351,929 quote, the row 443,586,813 short):
+
+| vector | the steps that matter |
+|---|---|
+| `due-lender-leaves` | 14 dave `claim` 2: paid 843,675,964. 15 `cancel` 1: ACCEPTED, 14,850,000,000 back, the interest 843,675,964 owed (`DUE[quote]` and his `due`). 16 `claimDue`: `pool is lent out`. 17 bob repays 400,000,000. 18 `claimDue`: `pool is lent out`. 19 bob repays 50,000,000. 20 `claimDue`: paid 843,675,964 (`due`). 21 `nothing to claim`. 22 `claimDue(9)`: `no market`. |
+| `due-lender-leaves-all` | 15 dave `cancelAll`: `{ cancelled 1, more false }`, order 1 leaves, 14,850,000,000 back, 843,675,964 owed; order 2 is not free once order 1 is out and stays. 16 `claimDue`: `pool is lent out`. |
+| `due-claim-filled` | order 1: 90,000,000 base at 99.5; order 2: 210,000,000 at 99, beyond the earning edge: all the interest, 1,687,351,928, is order 1's. 14 carol sells 1,000,000 base (99,500,000 quote). 15 dave `claim` 1: ACCEPTED, 999,999 base, the order and its interest stay. 16 carol sells 89,000,000 (8,855,500,000 quote). 17 `claim` 1: 89,000,000 and the atom of dust, the order removed, 1,687,351,928 owed. 18 `claimDue`: `pool is lent out`. 19 bob repays 600,000,000. 20 `claimDue`: paid 1,687,351,928. |
+| `due-cover-excess` | the emptied row (12 atoms of quote; the play of the section above). 23 alice `poke`: K1 covers carol: 3,293 base sold for 329,327 quote (3,299 leave her row with fee and penalty; reward 1), 329,228 repay her whole debt, THE EXCESS 99 IS OWED (`DUE[quote]` 99, her `due` 99, `held` 13,700 base and 0 quote). 24 bob's margin `take`: `pool is lent out` (9m, below). 25 carol `toSpot` 13,700 base: all her collateral, her row stays for the figure. 26 `claimDue`: `pool is lent out`. 27 bob repays 1,000. 28 `claimDue`: paid 99. 29 `nothing to claim`. |
+
+`lend-earn-pool-lent-out` lost its steps 15 and 16 (`cancel` and `cancelAll` refused `pool is
+lent out`: they are accepted now and are the two vectors above); its refused `claim` is step 15,
+the repayments 16 and 18, the claims 17 and 19. The other 100 stage 2 files that were reprinted
+differ only by the new fields of events 7 and 10 and of the two answers (compared file by file:
+no step, refusal, result or transfer of theirs changed).
+
+**The typed test turned over** (`tests/hand2.rs`, `an_emptied_pool_row_does_not_stop_the_market`;
+it was `..._stops_the_market`). The same state by actions. A second before carol is outside a
+poke covers nobody (+1,084,427) and a second later one step; of the 2,000 seconds sampled 242
+pay the excess out of a row that holds it and 1,758 leave it owed, and with the test of the row
+taken out (`ExcessUntested`) exactly those 1,758 are refused, `fault: row`. At +1,084,472 the
+sale of 3,298 base raises the debt to the atom (no excess); at +1,084,473 the sale of 3,299
+leaves 99 owed, `held[quote]` 0, `DUE` 99, and the invariants and "no default" hold; at
++1,104,484 the excess of 8 is paid and the row is left with 4. From the thirty days on (0 s,
+1 s, a day, a year, five years after) the poke is accepted alike: 3,970 base sold, 51 owed.
+EVERY ACTION THE SECTION ABOVE LISTED AS REFUSED IS PLAYED AGAIN at the thirty days, 27 of them
+and the owner's `setParams`: 22 are accepted; five are refused in their own rule's words:
+
+| action | answer | why |
+|---|---|---|
+| bob's `take` in margin mode (buy 1,000 base) | `pool is lent out` | 9m: its borrow of 100,096 quote is its means and the row holds 12 |
+| carol's `payBack` | `nothing owed` | its clock step's cover repaid her whole debt (refused, so the cover does not stand either) |
+| dave's `claim` 1 | `pool is lent out` | the order stays on the book: the claim would do nothing else |
+| dave's `giveNotice` 1 | `not needed` | rule 16 |
+| alice's `claimExit` | `nothing to claim` | 18b |
+
+Under `ExcessUntested` every one of the 27 and the `setParams` is `fault: row`: the stop
+returns. Then carol's `claimDue` is `pool is lent out`, bob's deposit of 1,000 quote repays into
+the row and she is paid 51. On the state before dave's entry and second claim the same poke
+pays the excess of 43 out of a row that holds it. The deposit of 100 atoms into carol's margin
+row and her `payBack` of the section above are played as before (61 left in the row; 37 paid).
+
+**A finding on the way: a margin take's borrow was sent without asking the row** (rule 9m,
+step 3). The table of the row's payments above said of the borrow "M4's debt limit ... so the
+borrow is under `R - SD`": NOT SO. The borrow's transfer is made before M4 is read, and M4 (d)
+is read after the legs, where the reserve counts what the take's own pool legs paid in. Where
+the row holds less than the borrow the take was refused in the ledger's words (`insufficient
+funds`). At the default limit only the words differed (M4 refuses a few lines later); a take
+that M4 would ACCEPT is refused by the row only when its pool legs pay in `q > R * (1 - lim) /
+lim`: more than the whole reserve at `debtLimitPpm` 500,000 (the band forbids it), more than a
+ninth at 900,000, which a band of about 10.5% allows (valid by rule 21 with a maintenance
+margin over about 216%). THE COORDINATOR'S DECISION (at 9m): shape (a), built: the take asks
+the row before the borrow's transfer and is `pool is lent out`. (b) `over the debt limit` is
+out (false in the wide-band case). (c), netting the borrow against the take's own pool legs, is
+NOT ordered: a known narrowing, written at 9m with these figures. Reached by a vector
+(`due-cover-excess`, step 24), by the typed test, and by a stream (below).
+
+**Planted, each seen red** (`ex-vec faults`, family `due`; the typed test for the two that no
+vector can see):
+
+| plant | what it does | `ex-vec faults` |
+|---|---|---|
+| `DueCancelRefused` | a lend order's `cancel` or `cancelAll` is refused `pool is lent out` while the POOL row is short of the order's interest (the rule before the due figure) | 2 vectors red, 2 of family `due`; the first: `due-lender-leaves-all` |
+| `ClaimRefusedWhole` | a `claim` that has proceeds to pay or an order to remove is refused whole, `pool is lent out`, while the POOL row is short of the order's interest (the rule before) | 1 vectors red, 1 of family `due`; the first: `due-claim-filled` |
+| `DueInterestDropped` | a leaving lend order's interest that the POOL row cannot pay leaves `OWED` and is written nowhere | 3 vectors red, 3 of family `due`; the first: `due-claim-filled` |
+| `DueOwedKept` | a leaving lend order's unpaid interest goes to the account's due figure and `OWED` still counts it | 3 vectors red, 3 of family `due`; the first: `due-claim-filled` |
+| `DuePaidInPart` | `claimDue` pays what the POOL row holds of a figure, not the whole of it or none | 4 vectors red, 4 of family `due`; the first: `due-claim-filled` |
+| `DueClaimUnasked` | `claimDue` does not ask whether the POOL row holds the figure (the transfer fails in the ledger) | 4 vectors red, 4 of family `due`; the first: `due-claim-filled` |
+| `DueRowRemoved` | a position row that holds nothing but a due figure is removed | 1 vectors red, 1 of family `due`; the first: `due-cover-excess` |
+| `ExcessUntested` | a cover step sends its excess out of the POOL row without asking whether the row holds it (the rule before: one emptied row stops the market) | 1 vectors red, 1 of family `due`; the first: `due-cover-excess` |
+| `ExcessDropped` | a cover step's excess that the POOL row cannot pay is written nowhere | 1 vectors red, 1 of family `due`; the first: `due-cover-excess` |
+| `ExcessOwedHeld` | a cover step's excess that is left owed is counted in the position's holding too | 1 vectors red, 1 of family `due`; the first: `due-cover-excess` |
+| `BorrowRowUnasked` | a margin take's borrow is sent without asking whether the POOL row holds it: where it does not the take is refused in the ledger's words (the alarm `fault: row`), not `pool is lent out` | 1 vectors red, 1 of family `due`; the first: `due-cover-excess` |
+| `RowAlarmOff` | the alarm `fault: row` taken out: the ledger's words come back | no vector (no honest step reaches the alarm): `tests/fuzz2.rs` `the_streams_alarm_at_a_row_that_cannot_pay`: the stream that is red under `BorrowRowUnasked` runs green under both |
+
+Typed beside the table (`tests/hand2.rs`, the test above): `ExcessUntested` (`fault: row` in the 1,758 sampled seconds whose excess the row does not hold, at +1,084,473, and for each of the 27 actions and the `setParams`) and `BorrowRowUnasked` (bob's take: `fault: row`).
+
+**Not decided by the words, built as said.** (1) `claimDue` reads the figures after its clock
+step (a cover of the sender in that step can add to what is claimed). (2) A `claim` that pays
+proceeds while the order stays leaves the interest on the order: the lender is paid it by a
+later `claim`, or owed it when the order goes. (3) "One token paid while the other waits" is
+built and no play reaches it (a market short in both tokens with one account owed both). (4)
+`itaken` counts interest that went to the due figure (it left the order; the figure says where
+it is). (5) The new fields stand LAST in events 7 and 10 and in the answers. (6) A trial of the
+least-cover search that fails now refuses the action; before, it counted as "not inside". No
+state is known in which a trial fails.
+
+### 19 Dec: the audit of what can make a cover step fail (the clock step and K1); the streams' alarm
+
+The coordinator, after the emptied row: "because K1 is what 'everything is covered first'
+stands on and this showed one failing transfer stops a market: AN AUDIT OF WHAT CAN MAKE A
+COVER STEP FAIL ... every transfer and every refusal inside the clock step and K1 (K1, K1b, K2,
+K1a, K4, K6), and for each: why, after the due figure, neither the ledger nor `ex` can refuse
+it whatever any account has done before." Read in `src/stage2.rs` (`clock_step`, `slice`,
+`count_of`), `src/debt.rs` (`k1_steps`, `cover_one`, `k1b`, `leaving_covers`, `least_cover`,
+`cover_step`, `sale`, `repay`, `m2`, `lose`), `src/model.rs` (`send`, `close`, `sweep`) and
+`src/ledger.rs` (`transfer`).
+
+**What the ledger can refuse, and why it does not for a transfer `ex` makes.**
+
+| the ledger's word | why not |
+|---|---|
+| `NoToken`, `NotAccepted` | a market's tokens were accepted at `createMarket` (stage 1: a listable token gave up freeze and take for good) |
+| `MayNotWithdraw`, `TermsDiffer`, `NotOpen`, `NoDeposits` | a row under `ex` is opened by `ex` alone, by its first transfer, with the terms of its kind; no account can open, close or re-term one (a beneficiary may only deposit into its own row, which M1 counts) |
+| `Frozen`, `Rejected`, `HolderRejected` | not for an accepted token; `Rejected` reads only rows a holder owns outright, and `ex` sends to none in a cover step or a clock step |
+| `overflow` of the destination | two rows of one token hold at most its supply, a u64 (the model's ledger reaches it only in a state made by hand) |
+| `insufficient funds` of the source | row by row, below |
+| a transfer of 0 | not sent (`send`) |
+
+**Every transfer of the clock step and K1.**
+
+| transfer | where | why the source holds it |
+|---|---|---|
+| none | C1 to C6, the slice (18s), K1c's turn, K2, K1a, the least-cover search and K1b's trial | the slice moves figures only (`EXITDUE`); a trial runs on a copy |
+| MARGIN(covered) -> POOL, `repay` | M1 before the step (a found deposit) | the amount is what the row holds over `held` (I9) |
+| LEVEL -> POOL, `repay`, per level | K4, a level leg | the generation's remaining, which its LEVEL row holds (stage 1's I2) |
+| MARGIN(covered) -> PAID, `cover` | K4, what the level legs were paid | within `held[c]`: each leg is the largest whose payment and fee the collateral left pays |
+| MARGIN(covered) -> POOL, `cover` | K4 and K5: the pool leg's payment, the fees, the penalty less the reward, a last atom of dust | within `held[c]`: the legs as above; the penalty is capped at what is held after them |
+| POOL -> MARGIN(covered), `cover` | K4's excess | THE DUE FIGURE: sent only where the row holds it after the level payments of the step |
+| MARGIN(covered) -> SPOT(sender), `reward` | K5 | a part of the penalty, which the row held; the sender's SPOT row is opened by the transfer |
+
+What a step raised repays without leaving the POOL row. K6 moves figures only.
+
+**Every refusal of `ex` inside them.**
+
+| refusal | where | why it is not reached |
+|---|---|---|
+| `too little to repay` | M2 | only for the owner's own repayment; a cover's and M1's are never refused it |
+| `fault: repay` | M2 | an alarm: the shares burnt are worth at most what was repaid (floor both ways) |
+| `fault: spot`, `fault: margin` | `send` | alarms of the wall (I10): a cover step debits only the covered account's MARGIN row |
+| `fault: row` | `send` | the alarm of this audit (below) |
+| the trial's refusal | K3 | a trial makes the same step on a copy; nothing a step can refuse is left but the lines below |
+| `overflow` | see below | |
+
+**THE ONE CLASS WITH NO RULE BEHIND IT: `overflow` OF A FIGURE THAT COUNTS TOKENS THE ROW DOES
+NOT HOLD.** `SD`, the fee pots, `OWED`, `DUE` and `LOST` count what is owed, not what is held.
+C4 treats `SD` (interest that does not fit it is not charged) and adds the pool's part of the
+interest to the pot with a checked add: an `overflow` there refuses the clock step, and with it
+every action of the market, for good. `OWED`'s add beside it is not checked in the model.
+`DUE`'s and `LOST`'s are checked (K4, K6: the cover step would be refused). Each of them is at
+most the POOL row plus the debt of that token, so it fits a u64 unless the row and `SD` of one
+token pass 2^64 atoms together: by play that needs a token whose supply is over 2^63 atoms
+mostly in one pool, or a debt that interest has carried to several times the supply with
+nobody covered. NO RULE STATES EITHER BOUND. Smallest case, by reading and not played: a state
+by hand with `F[quote]` = 2^64 - 1; a clock step that charges one atom to the pot is
+`overflow`. THE COORDINATOR'S DECISION (at C4 in actions-2.md): THE CLOCK STEP NEVER REFUSES
+FOR A FIGURE THAT DOES NOT FIT: for one token in one clock step the interest is charged whole
+or not at all, and C4's event says what was forgone. Refusing a token's listing for its supply
+is out (2^62 atoms is a real supply at 8 decimals). NOT IN THIS COMMIT: it is the commit that
+follows, with its typed tests on states set by hand.
+
+The other `overflow`s of a cover step count tokens that are held and so fit: the reserves and
+pots that rise by a payment into the row, `held`, the sums of one sale, `RETIRED`. The pool
+leg's cost is narrowed only after the search bounded it by the collateral left.
+
+**OPEN, TO BE PLAYED (not in this piece): stage 1's `overflow` at a level, inside a cover
+step.** A cover step's LEVEL legs are stage 1's fill. The state of knowledge, from the stage 1
+builder:
+- "`placeLimit` checks the quote of a BID only (`quote_ceil(o.amount, g)` -> `overflow`,
+  model/src/model.rs:1539). An ASK offers base; the quote of its amount is never looked at when
+  it is placed."
+- "Vector `rounding-grid-top` (model/src/scenarios.rs:885) holds the opposite of the bound: an
+  ask of 5 atoms at (1023, 54) is ACCEPTED and rests; a take that reaches it for two atoms is
+  refused `overflow` (the amount paid, `quote_ceil(d, p)` with d = min(what is left of the
+  take, the level's r), model.rs:1289 and 1957). So a fill's `overflow` is reachable whenever
+  (base one step takes from a level) x (the level's price) passes a u64: at the top of the grid
+  with 2 atoms, and by the same line at a lower price with a large resting ask and a large
+  step."
+- "The generation's accumulator (`gen.acc.checked_add(acc_step(gives, s))`, model.rs:1967;
+  SHARE_LIMIT at resting, :1087): no test reaches its `overflow` and none holds it
+  unreachable."
+
+THE QUESTION (the coordinator's words): "can anybody, by resting orders of their own (an ask
+whose r x p passes a u64 at a price a cover step may walk; a bid side likewise if a mirrored
+line exists; a generation brought near its accumulator's limit), make a cover step, K1/K1b's
+walk, or anything else inside the clock step answer `overflow`, so that the clock step is
+refused?"
+
+What the cover's sale does with it today (`src/debt.rs`, `sale`; read, not played):
+- The level walked is the best of the book each round, after a pool leg that runs to that
+  level's price; a cover's pool leg is not bounded by the band, so a far level is reached only
+  when the pool cannot raise the need before its price. At most `cover_levels_max` a step.
+- Buying (the position owes base, asks are walked): the amount is the largest whose quote FITS
+  and that the collateral left pays with its fee: a quote that does not fit a u64 counts as
+  "the collateral cannot pay it". With nothing that fits, the sale ends as OUT OF COLLATERAL,
+  which in the cover step is the branch that takes the rest of the collateral and books the
+  rest of the debt (K6) unless rule H held the step back. No `overflow` is passed up there;
+  whether a resting ask at the top of the grid can bring a cover to that branch is the first
+  thing to play.
+- Selling (the position owes quote, bids are walked): a quote that does not fit raises 0 and
+  ends the sale the same way.
+- PASSED UP, so that the step is refused `overflow`: the generation's accumulator, the
+  generation's `due`, the market's `unclaimed`, the pots and the sums of the sale.
+- The least-cover search passes a failing trial's refusal up (since this piece; before, a
+  failed trial counted as "not inside" and the step that was then made failed alike). Rule H's
+  look (`left_outside`) counts a failing search as not left outside, so the step is made and
+  refuses. K1b's trial counts an action that fails on its copy as pushing nobody.
+
+**The streams' alarm.** "The step check asserts that no action of a stream is ever refused in
+the ledger's words for a transfer `ex` itself makes that is not the sender's own payment": it
+was cheap, and it is in the model's `send`: such a refusal is answered `fault: row`, and every
+stream fails on a refusal that begins `fault:` (`tests/fuzz2.rs`). The sender's own payment is
+a debit of its SPOT row, or of its MARGIN row outside a cover step; its refusal keeps the
+ledger's words (`insufficient funds`). So does a credit the sender's own SPOT row cannot take
+(`overflow`: the state made by hand at rule 4c, a row filled to the top of its type; it refuses
+that sender's action alone). No vector changed by it. Two tests of the suite met it on the
+first whole run and were red: stage 1's stream under the planted `CancelKeepsR` now stops at
+the alarm (the second order a `cancelAll` takes off a level is sent out of a row the first
+left short; before, that was a refusal in the ledger's words and I2 named a later step): its
+table takes either; and rule 4c's hand state, which is why the sender's own row keeps
+`overflow`. IT FOUND A REAL THING at once:
+the borrow of 9m above, which a stream reaches (seed 17 of flavour 5, step 348: carol's margin
+sale of 20,000,000,000 in market 3; seed 21 of flavour 6, step 1,091). Test
+`the_streams_alarm_at_a_row_that_cannot_pay`: the honest stream counts one `pool is lent out`;
+with the row's test taken out (`BorrowRowUnasked`) it is red, `fault: row` at step 348; THE
+ALARM'S OWN PLANT (`RowAlarmOff`, the ledger's words let through) makes that same faulty
+stream run green to its end, the take one more `insufficient funds` among its refusals.
+
+WHAT THE STREAMS DO NOT REACH: a due figure. Their accounts send `claimDue` one time in four
+while a figure stands (drawn only then, so a stream in which none stands is the stream it was);
+in 24 streams looked at (flavours 5 and 6, seeds 11 to 22, 1,500 steps each) none ever stood,
+so none sent it. The lent-out state the figures need (interest past `R + F`, then a lender
+leaving or a small position covered whole) is reached by the vectors and the typed test, by
+hand-made play, not by a stream.
 
 ### For the service builder and the page builder: the list (declared shapes as run 5 leaves them)
 
@@ -4975,6 +5264,50 @@ place. Each line names where the contract states it; the contract's dated line d
     coming piece adds the account's `due[2]`, the market's `DUE[t]` and `claimDue(market)`, and
     with them changes event 7, event 10, I1' and what `cancel`, `cancelAll` and `claim` of a
     lend order do when the row is short.
+
+19. **THE DUE FIGURE (19 Dec; actions-2.md at section 2, I1' and I19, 7L, K4, 9m, rule 24,
+    sections 5 and 6; service-2.schema's lines of that date; above, "the due figure"). It ends
+    the stop of item 18: build it as written here, with no test of your own.** DECLARED SHAPES,
+    every one an addition at the end:
+    - Rows: the POSITION row gains `due: [u64; 2]` (base, quote); the market's stage 2 row gains
+      per token `due: u64` (`DUE[t]`). A position row that holds a figure is kept although it
+      holds and owes nothing else.
+    - Action: `claimDue(market: u32)`, no result, no bit of `open`. `no market`; the clock step
+      (with its covers); then per token the row pays `due[t]` whole POOL -> SPOT (data word
+      `due`) or that token waits; `nothing to claim`; `pool is lent out`.
+    - Events: 7 `debtChanged` gains `due: u64` last; 10 `positionChanged` gains `dueBase: u64`,
+      `dueQuote: u64` last. Answers: `DebtPool.due`, `Position.due { base quote }`. No index,
+      no table.
+    - Service, the three places a figure rises: (1) `cancel`, `cancelAll` of a lend order: never
+      `pool is lent out`; the interest is paid where the POOL row holds it whole, else
+      `OWED -= i`, `DUE += i`, the owner's `due[t] += i`, `itaken += i`, no transfer. (2) `claim`
+      of a lend order: stage 1's part always; the interest paid where the row holds it; else owed
+      as in (1) when the claim removed the order, left on the order when the order stays;
+      `pool is lent out` only when the claim would do nothing else. (3) A cover step's excess:
+      after the step's level payments came in, sent POOL -> MARGIN where the row holds it
+      (`held[t]` rises), else `DUE += excess`, the covered account's `due[t] += excess`, nothing
+      sent, `held[t]` NOT raised. I1' counts `DUE`. `payBack`'s excess is not changed.
+    - Service: A MARGIN TAKE'S BORROW ASKS THE ROW FIRST (9m step 3, the COORDINATOR line there):
+      `balance(POOL, p) < b` is `pool is lent out`, tested BEFORE the borrow's transfer. A build
+      that follows 9m's transfers without it meets the ledger's refusal there.
+    - Page: `me.position.due` and `market.debt[t].due` come from events 10 and 7 alone
+      (live-2.md, the line of that date). A figure is not part of the margin account's worth.
+      Offer `claimDue` where a figure stands; `pool is lent out` means "the pool cannot pay this
+      yet; it can when borrowers have repaid". A lender's `cancel` is no longer refused by it; a
+      margin take can be.
+    - Vectors to play: `due-lender-leaves` (15 accepted with 843,675,964 owed; 16, 18 refused;
+      20 paid; 21, 22), `due-lender-leaves-all` (15), `due-claim-filled` (15, 17, 18, 20),
+      `due-cover-excess` (23 the cover with 99 owed; 24 the take refused; 26; 28 paid 99).
+      `lend-earn-pool-lent-out` changed (item 15's steps: the refused `claim` is 15, the
+      repayments 16 and 18, the claims 17 and 19; its `cancel` and `cancelAll` steps are gone).
+      100 other stage 2 files were reprinted for the new fields alone.
+20. **The model answers `fault: row` where the ledger refuses a transfer that is not the
+    sender's own payment** (19 Dec; above, "the audit"). It is the model's alarm, not a text of
+    the contract: no vector prints it and no honest action reaches it. A service aborts in the
+    token service's words in the same place; a test of the service that meets such an abort has
+    found a row that ran short, never a refusal to pin.
+21. **The model's planted faults are at 266 of 512** (the set holds 512 since 9564868f2d; new:
+    the eleven of family `due` and `RowAlarmOff`).
 
 #### For the caller of enterInProportion (PSI-dev)
 

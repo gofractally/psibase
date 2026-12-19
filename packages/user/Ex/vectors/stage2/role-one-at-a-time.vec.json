@@ -130,7 +130,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["dave", 1, "0", "0", "0", "0", 1]
+            "fields": ["dave", 1, "0", "0", "0", "0", 1, "0", "0"]
           }
         ]
       }
@@ -177,7 +177,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["dave", 1, "50000000", "0", "0", "0", 1]
+            "fields": ["dave", 1, "50000000", "0", "0", "0", 1, "0", "0"]
           }
         ]
       }
@@ -207,7 +207,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["dave", 1, "50000000", "200000000", "0", "0", 1]
+            "fields": ["dave", 1, "50000000", "200000000", "0", "0", 1, "0", "0"]
           }
         ]
       }
@@ -250,7 +250,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["dave", 1, "51000000", "99799798", "0", "0", 1]
+            "fields": ["dave", 1, "51000000", "99799798", "0", "0", 1, "0", "0"]
           }
         ]
       }
@@ -289,7 +289,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["dave", 1, "51000000", "99799798", "0", "0", 0]
+            "fields": ["dave", 1, "51000000", "99799798", "0", "0", 0, "0", "0"]
           }
         ]
       }
@@ -318,7 +318,7 @@
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "404225355", "1736134679938990080", 50000, 1000, 0, "0", "0", "0", 0, 0, "56000000", "1736134679938990080", 1009]
+            "fields": [1, 2, "404225355", "1736134679938990080", 50000, 1000, 0, "0", "0", "0", 0, 0, "56000000", "1736134679938990080", 1009, "0"]
           },
           {
             "name": "traded",
@@ -337,7 +337,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["dave", 1, "56000000", "0", "0", "1736134679938990080", 0]
+            "fields": ["dave", 1, "56000000", "0", "0", "1736134679938990080", 0, "0", "0"]
           }
         ]
       }
@@ -374,7 +374,7 @@
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "0", "0", 50000, 1000, 0, "0", "0", "0", 0, 0, "0", "0", 1011]
+            "fields": [1, 2, "0", "0", 50000, 1000, 0, "0", "0", "0", 0, 0, "0", "0", 1011, "0"]
           },
           {
             "name": "traded",
@@ -393,7 +393,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["dave", 1, "51985984", "76", "0", "0", 0]
+            "fields": ["dave", 1, "51985984", "76", "0", "0", 0, "0", "0"]
           }
         ]
       }
@@ -434,7 +434,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["dave", 1, "51985984", "76", "0", "0", 1]
+            "fields": ["dave", 1, "51985984", "76", "0", "0", 1, "0", "0"]
           }
         ]
       }
@@ -532,8 +532,8 @@
           "public": {
             "market": {
               "debt": [
-                { "token": 1, "debt": "0", "shares": "0", "ratePpm": 50000, "stepped": 1000, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": null },
-                { "token": 2, "debt": "0", "shares": "0", "ratePpm": 50000, "stepped": 1000, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": null }
+                { "token": 1, "debt": "0", "shares": "0", "ratePpm": 50000, "stepped": 1000, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": null, "due": "0" },
+                { "token": 2, "debt": "0", "shares": "0", "ratePpm": 50000, "stepped": 1000, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": null, "due": "0" }
               ]
             }
           }
@@ -582,13 +582,14 @@
         }
       },
       {
-        "query": "me(user: \"dave\") { position(market: 1) { held { base quote } debtShares lendOrders } }",
+        "query": "me(user: \"dave\") { position(market: 1) { held { base quote } debtShares lendOrders due { base quote } } }",
         "answer": {
           "me": {
             "position": {
               "held": { "base": "51985984", "quote": "76" },
               "debtShares": ["0", "0"],
-              "lendOrders": 1
+              "lendOrders": 1,
+              "due": { "base": "0", "quote": "0" }
             }
           }
         }

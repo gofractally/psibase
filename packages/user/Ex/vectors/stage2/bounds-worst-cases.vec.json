@@ -124,7 +124,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "0", "9000000000", "0", "0", 0]
+            "fields": ["bob", 1, "0", "9000000000", "0", "0", 0, "0", "0"]
           }
         ]
       }
@@ -304,7 +304,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "500280", "8949671693", "0", "0", 0]
+            "fields": ["bob", 1, "500280", "8949671693", "0", "0", 0, "0", "0"]
           }
         ]
       }
@@ -327,7 +327,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "499280", "8949671693", "0", "0", 0]
+            "fields": ["bob", 1, "499280", "8949671693", "0", "0", 0, "0", "0"]
           }
         ]
       }
@@ -350,7 +350,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "498280", "8949671693", "0", "0", 0]
+            "fields": ["bob", 1, "498280", "8949671693", "0", "0", 0, "0", "0"]
           }
         ]
       }
@@ -371,7 +371,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "498280", "8949671693", "0", "0", 0]
+            "fields": ["bob", 1, "498280", "8949671693", "0", "0", 0, "0", "0"]
           }
         ]
       }
@@ -596,13 +596,14 @@
         }
       },
       {
-        "query": "me(user: \"bob\") { position(market: 1) { held { base quote } debtShares lendOrders } }",
+        "query": "me(user: \"bob\") { position(market: 1) { held { base quote } debtShares lendOrders due { base quote } } }",
         "answer": {
           "me": {
             "position": {
               "held": { "base": "498280", "quote": "8949671693" },
               "debtShares": ["0", "0"],
-              "lendOrders": 0
+              "lendOrders": 0,
+              "due": { "base": "0", "quote": "0" }
             }
           }
         }

@@ -233,6 +233,18 @@ const WEIGHTS: [[u64; 23]; 7] = [
 ];
 
 fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
+    // 19 Dec (the due figure, rule 24): an account the pool owes sends `claimDue` one time
+    // in four. Drawn ONLY WHILE A FIGURE STANDS, so a stream in which none ever does is the
+    // stream it was, action for action.
+    let owed = m.s2.positions.iter().find_map(|((who, market), p)| {
+        let who = PEOPLE.iter().find(|name| **name == who.as_str())?;
+        (p.due != [0, 0]).then_some((*who, *market))
+    });
+    if let Some((who, market)) = owed {
+        if rng.below(4) == 0 {
+            return (who, Action::Two(Action2::ClaimDue { market }));
+        }
+    }
     let market = if rng.below(40) == 0 {
         9
     } else if flavour == 6 {
@@ -726,6 +738,7 @@ fn market_of(a: &Action) -> usize {
         | Action::ExitPool { market, .. } => *market,
         Action::Two(Action2::PayBack { market, .. })
         | Action::Two(Action2::Cover { market, .. })
+        | Action::Two(Action2::ClaimDue { market })
         | Action::Two(Action2::Poke { market }) => *market,
         _ => 0,
     };
@@ -2418,6 +2431,8 @@ fn the_streams_keep_every_invariant() {
             "fault: paid",
             "fault: due",
             "fault: spot",
+            "fault: row",
+            "fault: pool due",
         ] {
             assert!(
                 !all.refused.contains_key(alarm),
@@ -2758,4 +2773,45 @@ fn the_leavers_wait_trial_in_the_streams() {
             );
         }
     }
+}
+
+/// THE STREAMS' ALARM AT A ROW THAT CANNOT PAY (19 Dec, the coordinator's audit of what can
+/// make a cover step fail: "no action of a stream is ever refused in the ledger's words for a
+/// transfer `ex` itself makes that is not the sender's own payment"). The model answers such
+/// a refusal `fault: row` (model.rs `send`), and every stream fails on a refusal that begins
+/// `fault:`. IT FOUND A REAL THING: a margin take's borrow was sent without asking the row
+/// (rule 9m; `pool is lent out` since). Seed 17 of flavour 5 reaches it at step 348 (carol's
+/// margin sale of 20,000,000,000 in market 3, whose row of base cannot lend it).
+/// PLANTED (BorrowRowUnasked, the test of the row taken out): the stream is red, `fault: row`.
+/// THE ALARM'S OWN PLANT (RowAlarmOff, the ledger's words let through): the same stream with
+/// the same fault runs to its end, the take one more `insufficient funds` among its refusals:
+/// the run that goes green and should be red.
+#[test]
+fn the_streams_alarm_at_a_row_that_cannot_pay() {
+    let honest = fuzz(17, 5, STEPS, Faults::NONE).unwrap_or_else(|t| panic!("{t}"));
+    assert_eq!(honest.refused.get("pool is lent out"), Some(&1));
+    let unasked = Faults::one(Fault::BorrowRowUnasked);
+    let red = fuzz(17, 5, STEPS, unasked).err().expect("the alarm");
+    assert!(
+        red.starts_with("fault: row (seed 17, flavour 5, step 348 "),
+        "{red}"
+    );
+    let blind =
+        fuzz(17, 5, STEPS, unasked.with(Fault::RowAlarmOff)).unwrap_or_else(|t| panic!("{t}"));
+    assert_eq!(blind.refused.get("pool is lent out"), None);
+    assert_eq!(
+        blind
+            .refused
+            .get("insufficient funds")
+            .copied()
+            .unwrap_or(0),
+        honest
+            .refused
+            .get("insufficient funds")
+            .copied()
+            .unwrap_or(0)
+            + 1
+    );
+    // (The due figure itself: no stream of these seeds holds one, so none sends `claimDue`.)
+    assert_eq!(honest.accepted.get("claimDue"), None);
 }

@@ -112,7 +112,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "0", "200000000", "0", "0", 0]
+            "fields": ["bob", 1, "0", "200000000", "0", "0", 0, "0", "0"]
           }
         ]
       }
@@ -155,7 +155,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "624414", "137457105", "0", "0", 0]
+            "fields": ["bob", 1, "624414", "137457105", "0", "0", 0, "0", "0"]
           }
         ]
       }
@@ -233,7 +233,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "1248661", "74852765", "0", "0", 0]
+            "fields": ["bob", 1, "1248661", "74852765", "0", "0", 0, "0", "0"]
           }
         ]
       }
@@ -276,7 +276,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "948361", "104918733", "0", "0", 0]
+            "fields": ["bob", 1, "948361", "104918733", "0", "0", 0, "0", "0"]
           }
         ]
       }
@@ -385,13 +385,14 @@
         }
       },
       {
-        "query": "me(user: \"bob\") { position(market: 1) { held { base quote } debtShares lendOrders } }",
+        "query": "me(user: \"bob\") { position(market: 1) { held { base quote } debtShares lendOrders due { base quote } } }",
         "answer": {
           "me": {
             "position": {
               "held": { "base": "948361", "quote": "104918733" },
               "debtShares": ["0", "0"],
-              "lendOrders": 0
+              "lendOrders": 0,
+              "due": { "base": "0", "quote": "0" }
             }
           }
         }

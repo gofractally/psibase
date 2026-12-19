@@ -1078,6 +1078,7 @@ fn the_pinned_creation_margin() {
         held: [c, 0],
         ds: [0, 1_000u128 << 32],
         lend_orders: 0,
+        due: [0, 0],
     };
     assert_eq!(m.debt(mk, 1, 1_000u128 << 32), 1_000);
     assert_eq!(m.creation(mk, 1, &position(1_250), None), Ok(()));
@@ -2090,14 +2091,16 @@ fn a_slice_keeps_what_is_lent_within_the_debt_limit() {
 /// in that. Dave's two lend bids are twelve times the pool that alice's exit left, C4's
 /// split gives them most of each thirty days' interest, and after the third clock step `SD`
 /// is 3,493,328,679 beside `R + F` of 3,049,741,866: the row is 443,586,813 short of what
-/// it owes. It pays the first claim (order 2: 843,675,964); the `claim` for order 1, its
-/// `cancel` and `cancelAll` are refused, and so the claim is after bob repaid 400,000,000;
-/// after 50,000,000 more it is paid. (Planted, `InterestPoolUnchecked`: not asked, and the
-/// transfer fails in Tokens.)
+/// it owes. It pays the first claim (order 2: 843,675,964); the `claim` for order 1 is
+/// refused, and so it is after bob repaid 400,000,000; after 50,000,000 more it is paid.
+/// (Planted, `InterestPoolUnchecked`: not asked, and the transfer fails in the ledger.)
+/// (Until the due figure of 19 Dec the order's `cancel` and `cancelAll` were refused alike;
+/// they leave now, the interest owed: the vectors `due-lender-leaves` and
+/// `due-lender-leaves-all`.)
 #[test]
 fn the_pool_row_short_of_interest() {
     let v = file("lend-earn-pool-lent-out");
-    let step = &v["steps"][17];
+    let step = &v["steps"][15];
     assert_eq!(
         (step["sender"].as_str(), step["action"].as_str()),
         (Some("dave"), Some("claim"))
@@ -2106,7 +2109,7 @@ fn the_pool_row_short_of_interest() {
     let claim = vector::action("claim", &step["args"]).unwrap();
     let time = step["time"].as_u64().unwrap() as u32;
     let row = |m: &Model| m.ledger.balance(&ex_model::Address::pool(1), 2);
-    let short = at("lend-earn-pool-lent-out", 17, Faults::NONE);
+    let short = at("lend-earn-pool-lent-out", 15, Faults::NONE);
     let (mk, d) = (&short.markets[&1], &short.s2.markets[&1].debt[1]);
     assert_eq!(
         (mk.y, mk.fy, d.sd),
@@ -2123,10 +2126,10 @@ fn the_pool_row_short_of_interest() {
     // The market keeps rule 21's tie, so "no default" (I16) is asserted after every step of
     // the vector: every position can be covered in full at this state too.
     assert!(ex_model::check2::tied(&short));
-    // What step 21 pays him: the order's interest, an atom of rounding under `OWED`.
+    // What step 19 pays him: the order's interest, an atom of rounding under `OWED`.
     let due = 843_675_964;
     assert_eq!(
-        v["steps"][21]["expect"]["transfers"][0]["amount"].as_str(),
+        v["steps"][19]["expect"]["transfers"][0]["amount"].as_str(),
         Some("843675964")
     );
     assert!(row(&short) < due && row(&short) + 400_000_000 < due);
@@ -2136,17 +2139,9 @@ fn the_pool_row_short_of_interest() {
         "pool is lent out"
     );
     // The two repayments of the vector, either side of what the row lacks.
-    for (n, paid) in [(19, false), (21, true)] {
+    for (n, paid) in [(17, false), (19, true)] {
         let m = at("lend-earn-pool-lent-out", n, Faults::NONE);
         assert_eq!(m.step(time, "dave", &claim).is_ok(), paid, "step {n}");
-    }
-    // His `cancel` and `cancelAll` pay the order's interest first: refused alike.
-    for n in [15, 16] {
-        assert_eq!(
-            v["steps"][n]["expect"]["refused"].as_str(),
-            Some("pool is lent out"),
-            "step {n}"
-        );
     }
     let mut unasked = short.clone();
     unasked.faults = Faults::one(Fault::InterestPoolUnchecked);
@@ -4082,7 +4077,8 @@ fn would(
 /// The time dave's claims are made at: the third thirty-day clock step of the scenario.
 const EMPTIED_AT: u32 = 7_777_621;
 
-/// THE SCENARIO OF `an_emptied_pool_row_stops_the_market`, BY ACTIONS ONLY, up to dave's
+/// THE SCENARIO OF `an_emptied_pool_row_does_not_stop_the_market` (and of the vector
+/// `due-cover-excess`), BY ACTIONS ONLY, up to dave's
 /// claim for order 2 (`emptied` false: the POOL row then holds 400,123,230 quote) or to the
 /// row brought to 12 atoms (`emptied` true). The market of `lend-earn-pool-lent-out`, its
 /// first eight steps as they are (alice's pool of 1,000,000,000 base at 100; dave's two lend
@@ -4179,39 +4175,32 @@ fn pool_row_scenario(emptied: bool) -> Model {
     m
 }
 
-/// THE POOL ROW EMPTIED ON PURPOSE: A COVER STEP CANNOT SEND ITS EXCESS, AND THE MARKET
-/// STOPS. THIS TEST PINS A FAULT OF THE RULES AS BUILT (19 Dec, the coordinator's (iii));
-/// the piece after it (his "no action fails because the POOL row cannot make a payment that
-/// is not the action's purpose") TURNS it: the pokes refused below are then accepted with
-/// the excess left owed to the covered account, and `pool_row_scenario` becomes that
-/// piece's vector.
+/// THE POOL ROW EMPTIED ON PURPOSE NO LONGER STOPS THE MARKET (19 Dec; the coordinator's
+/// (iii), which this test first pinned as a fault of the rules as built, and (iv), which
+/// turned it: "no action fails because the POOL row cannot make a payment that is not the
+/// action's purpose").
 ///
-/// K4 sends what a cover step raised over the debt, the EXCESS, POOL -> MARGIN with no
-/// test. What was raised repays without leaving the row, so only the excess moves: under
-/// one base atom's price, here 0 to about 100 quote atoms. `pool_row_scenario` reaches, by
-/// actions only, a row of 12 atoms beside a position (carol's: 280,925 owed on 17,000 base)
-/// that interest alone takes outside its line 1,084,428 s later, and whose cover is its
-/// whole debt (under twice the least debt of the market). From then on:
-/// - a poke is accepted only in a second at which the excess happens to be 12 atoms or less
-///   (about one second in eight: the debt grows an atom every 22 s and the excess falls
-///   with it from about 100 to 0); otherwise it is refused with the LEDGER's words,
-///   `insufficient funds`, which no rule of `ex` owns for this;
-/// - past the market's `accrueMax` (thirty days here) every clock step charges the same
-///   thirty days, so the debt and the excess are the same every time, and NO action of the
-///   market that makes its clock step is accepted again: every one below is `insufficient
-///   funds`, the repayments, the added collateral, the entries and the owner's `setParams`
-///   among them;
-/// - it is ended from outside `ex`: a Tokens deposit of quote into CAROL's margin row (100
-///   atoms do; a deposit into bob's does not: the weakest is looked at first);
-/// - nothing is lost by it in the model: after five years of it the first accepted action
-///   charges thirty days, covers carol whole, books nothing (K6), sends no event 19 and
-///   leaves "no default" true. What it costs is that for as long as it lasts nobody is
-///   covered, repaid or paid, and nobody trades.
-/// `payBack`'s excess is sent the same way but cannot fail: its sale's pool leg is bounded
-/// by 9b (`R >= SD`), so in this state it is filled at dave's level, whose tokens enter the
+/// K4's EXCESS (what a cover step raised over the debt; under one base atom's price, here 0
+/// to about 100 quote atoms) is paid POOL -> MARGIN when the row holds it and is otherwise
+/// OWED to the covered account, its "due from the pool" (`due[t]`, claimed by `claimDue`).
+/// `pool_row_scenario` reaches, by actions only, a row of 12 atoms beside a position
+/// (carol's: 280,925 owed on 17,000 base) that interest alone takes outside its line
+/// 1,084,428 s later and whose cover is its whole debt. From then on:
+/// - every poke covers her: of every tenth second of the next 20,000 s the excess is 12
+///   atoms or less and is paid in 242, and is left owed in 1,758;
+/// - past the market's `accrueMax` (thirty days) the excess is 51 every time: owed, and
+///   every action of the market that makes its clock step is accepted or refused by its
+///   OWN rule's words;
+/// - she claims the 51 once the row holds them (a repayment of bob's).
+/// PLANTED (`ExcessUntested`: the excess sent without asking, the rule before): THE STOP
+/// RETURNS. The same pokes and the same actions are refused `fault: row`, the model's alarm
+/// for a transfer of `ex` the ledger refuses that is not the sender's own payment (in a
+/// service: Tokens' `insufficient funds`), and nothing `ex` offers ends it.
+/// `payBack`'s excess is sent as before and cannot fail: its sale's pool leg is bounded by
+/// 9b (`R >= SD`), so in this state it is filled at dave's level, whose tokens enter the
 /// row first.
 #[test]
-fn an_emptied_pool_row_stops_the_market() {
+fn an_emptied_pool_row_does_not_stop_the_market() {
     use serde_json::json;
     let row = |m: &Model| m.ledger.balance(&ex_model::Address::pool(1), 2);
     let poke = || json!({ "market": 1 });
@@ -4220,8 +4209,14 @@ fn an_emptied_pool_row_stops_the_market() {
             .get(&(who.to_string(), 1))
             .map_or(0, |p| m.debt(1, 1, p.ds[1]))
     };
+    let due = |m: &Model, who: &str| {
+        m.s2.positions
+            .get(&(who.to_string(), 1))
+            .map_or(0, |p| p.due[1])
+    };
     let amounts =
         |out: &ex_model::model::Outcome| out.transfers.iter().map(|x| x.amount).collect::<Vec<_>>();
+    const ALARM: &str = "fault: row";
 
     // Before dave's entry and second claim: the row holds 400,123,230, 443,623,073 short of
     // his claim for order 1.
@@ -4250,41 +4245,82 @@ fn an_emptied_pool_row_stops_the_market() {
         .unwrap_err(),
         "nothing to cover"
     );
+    // The rule before, planted: the excess is sent without asking.
+    let mut planted = m.clone();
+    planted.faults = Faults::one(Fault::ExcessUntested);
 
     // INTEREST ALONE TAKES CAROL OUTSIDE 1,084,428 s on: the second before, a poke covers
-    // nobody. From then on the clock's cover is of her whole debt, and a poke is accepted
-    // only where the excess is 12 atoms or less: of every tenth second of the 20,000 s that
-    // follow, in 242; in the other 1,758 it is refused.
+    // nobody. From then on the clock's cover is of her whole debt. Of every tenth second of
+    // the 20,000 s that follow: the excess is 12 atoms or less and is PAID in 242; in the
+    // other 1,758 it is OWED and the poke is accepted all the same. Planted: those 1,758
+    // are refused.
     let poked = vector::action("poke", &poke()).unwrap();
-    let covers = |after: u32| {
+    let covers = |m: &Model, after: u32| {
         m.step(EMPTIED_AT + after, "alice", &poked)
-            .map(|(_, out)| out.more.covers.len())
+            .map(|(next, out)| (out.more.covers.len(), due(&next, "carol")))
     };
-    assert_eq!((covers(1_084_427), covers(1_084_428)), (Ok(0), Ok(1)));
-    let (mut accepted, mut refused) = (0, 0);
+    assert_eq!(covers(&m, 1_084_427), Ok((0, 0)));
+    assert_eq!(covers(&m, 1_084_428).map(|c| c.0), Ok(1));
+    let (mut paid, mut owed, mut stopped_before) = (0, 0, 0);
     for after in (1_084_428..1_104_428).step_by(10) {
-        match covers(after) {
-            Ok(1) => accepted += 1,
-            Err(text) if text == "insufficient funds" => refused += 1,
+        match covers(&m, after) {
+            Ok((1, 0)) => {
+                paid += 1;
+                assert_eq!(covers(&planted, after), Ok((1, 0)), "{after} s on");
+            }
+            Ok((1, _)) => {
+                owed += 1;
+                assert_eq!(
+                    covers(&planted, after),
+                    Err(ALARM.to_string()),
+                    "{after} s on"
+                );
+                stopped_before += 1;
+            }
             other => panic!("{after} s on: {other:?}"),
         }
     }
-    assert_eq!((accepted, refused), (242, 1_758));
-    // 1,084,472 s on the sale of 3,298 base raises her debt to the atom: no excess, accepted.
+    assert_eq!((paid, owed, stopped_before), (242, 1_758, 1_758));
+    // 1,084,472 s on the sale of 3,298 base raises her debt to the atom: no excess.
     let (after, out) = would(&m, EMPTIED_AT + 1_084_472, "alice", "poke", poke()).unwrap();
     assert_eq!(
-        (amounts(&out), row(&after), owes(&after, "carol")),
-        (vec![3_298, 1], 12, 0)
+        (
+            amounts(&out),
+            row(&after),
+            owes(&after, "carol"),
+            due(&after, "carol")
+        ),
+        (vec![3_298, 1], 12, 0, 0)
     );
     // One second later the debt is an atom more, the sale one base atom more, and the
-    // excess is over what the row holds: refused, in the ledger's words.
+    // excess of 99 is over what the row holds: NOTHING of it is sent, she is covered whole
+    // and is due 99; her holding of the token is not raised; the row is as it was. The
+    // step check passes and "no default" holds. Planted: refused.
+    let at_99 = EMPTIED_AT + 1_084_473;
+    let (after, out) = would(&m, at_99, "alice", "poke", poke()).unwrap();
     assert_eq!(
-        would(&m, EMPTIED_AT + 1_084_473, "alice", "poke", poke()).unwrap_err(),
-        "insufficient funds"
+        (
+            amounts(&out),
+            row(&after),
+            owes(&after, "carol"),
+            due(&after, "carol")
+        ),
+        (vec![3_299, 1], 12, 0, 99)
     );
-    // 20,011 s after that the excess is 8 atoms: accepted, the row is left with 4.
+    let hers = &after.s2.positions[&("carol".to_string(), 1)];
+    assert_eq!((hers.held[1], after.s2.markets[&1].debt[1].due), (0, 99));
+    check_invariants(&m, "alice", &poked, &after, &out).unwrap();
+    ex_model::check2::no_default(&after).unwrap();
+    assert_eq!(
+        would(&planted, at_99, "alice", "poke", poke()).unwrap_err(),
+        ALARM
+    );
+    // 20,011 s after that the excess is 8 atoms: paid as ever, the row is left with 4.
     let (after, out) = would(&m, EMPTIED_AT + 1_104_484, "alice", "poke", poke()).unwrap();
-    assert_eq!((amounts(&out), row(&after)), (vec![3_307, 8, 1], 4));
+    assert_eq!(
+        (amounts(&out), row(&after), due(&after, "carol")),
+        (vec![3_307, 8, 1], 4, 0)
+    );
     assert_eq!(
         (
             out.transfers[1].token,
@@ -4298,28 +4334,42 @@ fn an_emptied_pool_row_stops_the_market() {
         )
     );
 
-    // THIRTY DAYS ON (the market's `accrueMax`), and at any time after it: refused.
+    // THIRTY DAYS ON (the market's `accrueMax`), and at any time after it: the excess is 51
+    // every time; she is covered and due 51. Planted: refused for good.
     let stopped = EMPTIED_AT + 2_592_000;
     for later in [0, 1, 86_400, 31_536_000, 5 * 31_536_000] {
+        let (after, out) = would(&m, stopped + later, "alice", "poke", poke()).unwrap();
         assert_eq!(
-            would(&m, stopped + later, "alice", "poke", poke()).unwrap_err(),
-            "insufficient funds",
+            (
+                amounts(&out),
+                row(&after),
+                owes(&after, "carol"),
+                due(&after, "carol")
+            ),
+            (vec![3_970, 1], 12, 0, 51),
+            "{later} s later"
+        );
+        assert_eq!(
+            would(&planted, stopped + later, "alice", "poke", poke()).unwrap_err(),
+            ALARM,
             "{later} s later"
         );
     }
-    // THE CAUSE: on the state before dave's entry and claim the same poke is accepted: it
-    // covers carol whole and sends the excess of 43 out of a row that holds it.
+    // (On the state before dave's entry and claim the excess is 43 and the same poke sends
+    // it out of a row that holds it.)
     let (after, out) = would(&full, stopped, "alice", "poke", poke()).unwrap();
     assert_eq!(
         (
             amounts(&out),
             row(&full) - row(&after),
-            owes(&after, "carol")
+            owes(&after, "carol"),
+            due(&after, "carol")
         ),
-        (vec![3_970, 43, 1], 43, 0)
+        (vec![3_970, 43, 1], 43, 0, 0)
     );
 
-    // EVERY ACTION OF THE MARKET THAT MAKES ITS CLOCK STEP IS REFUSED ALIKE.
+    // EVERY ACTION OF THE MARKET THAT MAKES ITS CLOCK STEP GOES ON: accepted, or refused by
+    // its own rule's words (the text beside it). Planted: every one is refused alike.
     let any_buy = json!({ "quote": "18446744073709551615", "base": "1" });
     let any_sell = json!({ "quote": "1", "base": "18446744073709551615" });
     let take = |mode: u8, side: u8, price: &serde_json::Value| {
@@ -4331,7 +4381,7 @@ fn an_emptied_pool_row_stops_the_market() {
             "limit": { "quote": quote, "base": "8" }, "kind": kind } })
     };
     let margin = |token: u8, amount: &str| json!({ "market": 1, "token": token, "amount": amount });
-    let refused = [
+    let listed = [
         ("alice", "poke", poke()),
         ("alice", "take", take(0, 0, &any_buy)),
         ("alice", "take", take(0, 1, &any_sell)),
@@ -4384,45 +4434,98 @@ fn an_emptied_pool_row_stops_the_market() {
         ("bob", "withdrawMargin", margin(1, "1000")),
         ("bob", "credit", json!({ "market": 1 })),
     ];
-    for (who, name, args) in refused {
+    // The words of the action's own rule, beside each (None: accepted). Bob's margin take
+    // would borrow 100,096 quote of a row that holds 12 (rule 9m: the borrow is its means);
+    // carol's `payBack` finds nothing owed once its clock step's cover repaid her whole
+    // debt (refused, so the cover does not stand either); dave's `claim` has nothing else
+    // to do (order 1 stays on the book); his notice and alice's exit claim have no object.
+    let own_words = [
+        None,
+        None,
+        None,
+        Some("pool is lent out"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some("nothing owed"),
+        None,
+        None,
+        None,
+        Some("pool is lent out"),
+        Some("not needed"),
+        Some("nothing to claim"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    ];
+    // PLANTED (BorrowRowUnasked): bob's take sends the borrow unasked and the ledger
+    // refuses it: the alarm, where the rule says `pool is lent out`.
+    let mut unasked = m.clone();
+    unasked.faults = Faults::one(Fault::BorrowRowUnasked);
+    assert_eq!(
+        would(&unasked, stopped, "bob", "take", take(1, 0, &any_buy)).map(|_| ()),
+        Err(ALARM.to_string())
+    );
+    assert_eq!(listed.len(), own_words.len());
+    for ((who, name, args), words) in listed.into_iter().zip(own_words) {
+        let got = would(&m, stopped, who, name, args.clone()).map(|_| ());
+        println!("{who} {name}: {got:?}");
+        assert_eq!(got.err().as_deref(), words, "{who} {name}");
         assert_eq!(
-            would(&m, stopped, who, name, args).map(|_| ()),
-            Err("insufficient funds".to_string()),
-            "{who} {name}"
+            would(&planted, stopped, who, name, args).map(|_| ()),
+            Err(ALARM.to_string()),
+            "{who} {name}, planted"
         );
     }
     // The owner's `setParams` of the market makes its clock step too.
     let mut params = m.s2.markets[&1].params;
     params.min_debt_ppm = 1;
     let set = Action::Two(ex_model::stage2::Action2::SetParams { market: 1, params });
-    assert_eq!(
-        m.step(stopped, "ex", &set).unwrap_err(),
-        "insufficient funds"
-    );
-    // WHAT IS NOT STOPPED: what makes no clock step of the market, or refuses before it.
-    assert!(would(&m, stopped, "alice", "openMargin", margin(1, "0")).is_ok());
-    assert!(would(
-        &m,
-        stopped,
-        "alice",
-        "inProportion",
-        json!({ "market": 1, "token": 2, "amount": "1000000" })
-    )
-    .is_ok());
-    assert_eq!(
-        would(&m, stopped, "dave", "endNotice", json!({ "order": "1" })).unwrap_err(),
-        "no notice"
-    );
-    // (The owner's `setOpen`, and his `setParams` of the defaults, touch no market.)
-    let open = Action::Two(ex_model::stage2::Action2::SetOpen { bits: 63 });
-    assert!(m.step(stopped, "ex", &open).is_ok());
-    let defaults = Action::Two(ex_model::stage2::Action2::SetParams {
-        market: 0,
-        params: m.s2.defaults,
-    });
-    assert!(m.step(stopped, "ex", &defaults).is_ok());
+    assert!(m.step(stopped, "ex", &set).is_ok());
+    assert_eq!(planted.step(stopped, "ex", &set).unwrap_err(), ALARM);
 
-    // WHAT ENDS IT, from outside `ex`. Nobody may deposit into the POOL row itself.
+    // SHE CLAIMS WHAT SHE IS DUE once the row holds it: `pool is lent out` while it holds
+    // 12; after a repayment of bob's she is paid the 51, POOL -> SPOT, and nothing is due.
+    let mut later = m.clone();
+    sent(&mut later, stopped, "alice", "poke", poke()).unwrap();
+    assert_eq!(
+        would(&later, stopped, "carol", "claimDue", poke()).unwrap_err(),
+        "pool is lent out"
+    );
+    sent(&mut later, stopped, "bob", "toMargin", margin(2, "1000")).unwrap();
+    let claimed = sent(&mut later, stopped, "carol", "claimDue", poke()).unwrap();
+    assert_eq!(amounts(&claimed), vec![51]);
+    assert_eq!(
+        (&claimed.transfers[0].from, &claimed.transfers[0].to),
+        (
+            &ex_model::Address::pool(1),
+            &ex_model::Address::spot("carol")
+        )
+    );
+    assert_eq!(
+        (due(&later, "carol"), later.s2.markets[&1].debt[1].due),
+        (0, 0)
+    );
+    assert_eq!(
+        would(&later, stopped, "carol", "claimDue", poke()).unwrap_err(),
+        "nothing to claim"
+    );
+
+    // AN EXCESS THE ROW HOLDS IS PAID AS EVER. Nobody may deposit into the POOL row itself;
+    // a Tokens deposit of 100 quote atoms into carol's margin row, at once or five years
+    // later: the next poke counts them as her repayment (the row holds 112), covers what
+    // she still owes by a sale of 3,969 base and SENDS the excess of 51: the row is left
+    // with 61 and nothing is due. The clock step charged thirty days in both.
     let deposit = |to: &str, amount: &str| json!({ "token": 2, "from": "ex.alice.16.0", "to": to, "amount": amount });
     assert_eq!(
         would(
@@ -4435,24 +4538,6 @@ fn an_emptied_pool_row_stops_the_market() {
         .unwrap_err(),
         "NoDeposits"
     );
-    // Into bob's margin row: accepted by Tokens, and the poke is refused as before (K1
-    // looks at the weakest, carol, first).
-    let (bobs, _) = would(
-        &m,
-        stopped,
-        "alice",
-        "tokens.transfer",
-        deposit("ex.bob.17.1", "1000000"),
-    )
-    .unwrap();
-    assert_eq!(
-        would(&bobs, stopped, "alice", "poke", poke()).unwrap_err(),
-        "insufficient funds"
-    );
-    // Into carol's margin row, 100 atoms, at once or five years later: the next poke
-    // counts them as her repayment (the row holds 112), covers what she still owes by a sale
-    // of 3,969 base and sends the excess of 51: the row is left with 61. The clock step
-    // charged thirty days in both: the same debt stands after either.
     let mut debts = Vec::new();
     for later in [0, 5 * 31_536_000] {
         let time = stopped + later;
@@ -4467,7 +4552,10 @@ fn an_emptied_pool_row_stops_the_market() {
         let action = vector::action("poke", &poke()).unwrap();
         let (after, out) = carols.step(time, "alice", &action).unwrap();
         assert_eq!(amounts(&out), vec![100, 3_969, 51, 1], "{later} s later");
-        assert_eq!((row(&after), owes(&after, "carol")), (61, 0));
+        assert_eq!(
+            (row(&after), owes(&after, "carol"), due(&after, "carol")),
+            (61, 0, 0)
+        );
         // Nothing is booked, no event 19, "no default" holds, the step check passes.
         assert!(out.more.losses.is_empty());
         assert!(!out

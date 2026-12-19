@@ -367,7 +367,7 @@ fn six_thousand_random_actions_keep_every_invariant() {
         derived >= 40_000 && closed >= 500,
         "derived {derived}, closed {closed}"
     );
-    for alarm in ["fault: paid", "fault: due", "fault: spot"] {
+    for alarm in ["fault: paid", "fault: due", "fault: spot", "fault: row"] {
         assert!(!texts.contains_key(alarm), "`{alarm}` on honest input");
     }
 }
@@ -389,7 +389,11 @@ fn the_stream_is_deterministic() {
 fn the_stream_finds_each_planted_fault() {
     let cases: [(&[Fault], &[&str]); 16] = [
         (&[Fault::FeeNotInPot], &["I1"]),
-        (&[Fault::CancelKeepsR], &["I2"]),
+        // (19 Dec: the first sign is the alarm `fault: row` since the model answers it where
+        // the ledger refuses a transfer that is not the sender's own payment: the second order
+        // a `cancelAll` takes off the level is sent out of a row the first left short. Before,
+        // that was one more refusal in the ledger's words and I2 named a later step.)
+        (&[Fault::CancelKeepsR], &["I2", "fault: row"]),
         (&[Fault::DustKept], &["E5"]),
         (&[Fault::DueNotGrown], &["I3"]),
         (&[Fault::DueNotReduced], &["I3"]),

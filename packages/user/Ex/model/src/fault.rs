@@ -299,6 +299,21 @@ faults! {
     EvenGuardOff = "payback", "rule 15's exact test is not asked: a leg whose rounding (the fee's atom) leaves the position weaker is made";
     ToSpotNoLine = "m-move", "`toSpot` and `withdrawMargin` do not test the line (M3): collateral leaves a position that is then outside it";
     InterestInTwo = "bounds", "a lend order's interest paid in two transfers (one more than section 6 allows a cancel, a claim or a move)";
+    // THE DUE FIGURE (run 5, 19 Dec): no action fails because the POOL row cannot make a
+    // payment that is not the action's purpose; what the row cannot pay is owed to the
+    // account on its position row and claimed by `claimDue`.
+    DueCancelRefused = "due", "a lend order's `cancel` or `cancelAll` is refused `pool is lent out` while the POOL row is short of the order's interest (the rule before the due figure)";
+    DueInterestDropped = "due", "a leaving lend order's interest that the POOL row cannot pay leaves `OWED` and is written nowhere";
+    DueOwedKept = "due", "a leaving lend order's unpaid interest goes to the account's due figure and `OWED` still counts it";
+    DuePaidInPart = "due", "`claimDue` pays what the POOL row holds of a figure, not the whole of it or none";
+    DueClaimUnasked = "due", "`claimDue` does not ask whether the POOL row holds the figure (the transfer fails in the ledger)";
+    DueRowRemoved = "due", "a position row that holds nothing but a due figure is removed";
+    ExcessUntested = "due", "a cover step sends its excess out of the POOL row without asking whether the row holds it (the rule before: one emptied row stops the market)";
+    ExcessDropped = "due", "a cover step's excess that the POOL row cannot pay is written nowhere";
+    ExcessOwedHeld = "due", "a cover step's excess that is left owed is counted in the position's holding too";
+    ClaimRefusedWhole = "due", "a `claim` that has proceeds to pay or an order to remove is refused whole, `pool is lent out`, while the POOL row is short of the order's interest (the rule before)";
+    BorrowRowUnasked = "due", "a margin take's borrow is sent without asking whether the POOL row holds it: where it does not the take is refused in the ledger's words (the alarm `fault: row`), not `pool is lent out`";
+    RowAlarmOff = "", "the alarm `fault: row` is taken out: the ledger's refusal of a transfer that is not the sender's own payment comes back in the ledger's words, as before 19 Dec (the streams let it pass as a refusal)";
 }
 
 /// A set of planted faults. Run 5, 19 Dec (the coordinator's "widening the planted-fault

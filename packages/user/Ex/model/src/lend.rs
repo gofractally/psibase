@@ -17,8 +17,10 @@
 //! out and share losses) these change, and nothing else of this file:
 //!   - `lent2`: the order's funds would leave its LEVEL row (now: stage 1's
 //!     one transfer SPOT -> LEVEL and no other);
-//!   - `interest_due2` / `pay_interest2`: what a leaving order is paid (now:
-//!     its interest out of `OWED`, from the POOL row, and never less);
+//!   - `interest_now2` / `leave_interest2` / `pay_interest2`: what a leaving
+//!     order is paid (now: its interest out of `OWED`, from the POOL row, and
+//!     never less; since 19 Dec what the row cannot pay is owed to the owner,
+//!     `owe_interest2`: the due figure, rule 24);
 //!   - `debt.rs` `lose` (K6): a loss would be taken from `OWED` or from the
 //!     orders (now: pot, reserve, `LOST`; never a lender).
 //!
@@ -574,23 +576,68 @@ impl Run {
         Ok(lends)
     }
 
-    /// 7L: L1 on the order's generation, then what interest it may take;
-    /// `pool is lent out` if the POOL row cannot pay it.
-    pub(crate) fn interest_due2(&mut self, id: u64) -> R<u64> {
+    /// 7L: L1 on the order's generation, then what interest it may take now.
+    pub(crate) fn interest_now2(&mut self, id: u64) -> u64 {
         let Some(lo) = self.m.s2.lend_orders.get(&id).cloned() else {
-            return Ok(0);
+            return 0;
         };
         self.l1(lo.key, lo.g);
-        let i = self.m.interest_of(id);
+        self.m.interest_of(id)
+    }
+
+    /// 7L: whether the POOL row holds `i` of the token the order offers, as the row stands.
+    /// PLANTED (InterestPoolUnchecked): not asked (the transfer then fails in the ledger).
+    pub(crate) fn row_pays2(&self, id: u64, i: u64) -> bool {
+        let Some(lo) = self.m.s2.lend_orders.get(&id) else {
+            return true;
+        };
         let m = &self.m.markets[&lo.key.0];
         let token = [m.base, m.quote][lent_token(lo.key.1)];
-        if i > 0
-            && self.m.ledger.balance(&Address::pool(lo.key.0), token) < i
-            && !self.f().has(Fault::InterestPoolUnchecked)
-        {
-            return no("pool is lent out");
+        i == 0
+            || self.m.ledger.balance(&Address::pool(lo.key.0), token) >= i
+            || self.f().has(Fault::InterestPoolUnchecked)
+    }
+
+    /// THE DUE FIGURE (19 Dec), 7L for an order that LEAVES (`cancel`, `cancelAll`): its
+    /// interest is paid whole when the POOL row holds it; else none of it is paid and all
+    /// of it is owed to the owner (`owe_interest2`). Never `pool is lent out`.
+    pub(crate) fn leave_interest2(&mut self, id: u64, i: u64) -> R<()> {
+        if i == 0 {
+            return Ok(());
         }
-        Ok(i)
+        if self.row_pays2(id, i) {
+            return self.pay_interest2(id, i);
+        }
+        self.owe_interest2(id, i)
+    }
+
+    /// THE DUE FIGURE: `i` of an order's interest moves from `OWED` to the owner's "due
+    /// from the pool": `OWED -= i`, `DUE += i`, the owner's `due[t] += i`; no transfer. The
+    /// order has taken it (`itaken`): nothing more of it comes from the order.
+    /// PLANTED (DueOwedKept): `OWED` still counts it.
+    /// PLANTED (DueInterestDropped): it leaves `OWED` and is written nowhere.
+    pub(crate) fn owe_interest2(&mut self, id: u64, i: u64) -> R<()> {
+        let f = self.f();
+        let lo = self.m.s2.lend_orders[&id].clone();
+        let (mk, t) = (lo.key.0, lent_token(lo.key.1));
+        self.m
+            .s2
+            .lend_orders
+            .get_mut(&id)
+            .expect("lend order")
+            .itaken += i;
+        let d = &mut self.m.s2.markets.get_mut(&mk).expect("market").debt[t];
+        if !f.has(Fault::DueOwedKept) {
+            d.owed = d.owed.checked_sub(i).ok_or("fault: owed")?;
+        }
+        if f.has(Fault::DueInterestDropped) {
+            return Ok(());
+        }
+        d.due = d.due.checked_add(i).ok_or("overflow")?;
+        let mut p = self.position_of(&lo.owner, mk);
+        p.due[t] = p.due[t].checked_add(i).ok_or("overflow")?;
+        self.put_position_of(&lo.owner, mk, p);
+        Ok(())
     }
 
     /// 7L: the interest POOL -> SPOT(owner) (`"interest"`); `itaken` and `OWED` follow.
