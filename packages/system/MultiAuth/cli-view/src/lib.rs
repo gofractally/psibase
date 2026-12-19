@@ -89,15 +89,15 @@ pub fn shown(m: &Model) -> Vec<&Proposal> {
     out
 }
 
-/// What a proposal would send, in a line.
+/// What a proposal would send, in a line. (A method whose number gives no
+/// name is not said here: `api::plain_line`. Details says the number.)
 pub fn what(p: &Proposal) -> String {
     match p.actions.as_slice() {
         [] => "nothing".to_string(),
-        [one] => format!("{} · {}", one.service, one.method),
+        [one] => api::plain_line(&one.service, &one.method),
         [first, rest @ ..] => format!(
-            "{} · {} and {} more",
-            first.service,
-            first.method,
+            "{} and {} more",
+            api::plain_line(&first.service, &first.method),
             rest.len()
         ),
     }

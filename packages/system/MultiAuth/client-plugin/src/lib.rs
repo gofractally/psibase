@@ -543,6 +543,20 @@ pub fn method_name(method: &str) -> String {
         .find(|known| MethodNumber::from(**known) == number)
         .map_or_else(|| method.to_string(), |known| known.to_string())
 }
+/// The line of an action a proposal holds: its service and its method
+/// (`api::plain_line`). The method is said by this service's own spelling
+/// where it is this service's ([`method_name`]), and by the text of its
+/// number otherwise; where that text is no name, the service alone.
+pub fn sends_line(action: &Action) -> String {
+    let service = action.service.to_string();
+    let method = action.method.to_string();
+    if service == api::SERVICE {
+        api::plain_line(&service, &method_name(&method))
+    } else {
+        api::plain_line(&service, &method)
+    }
+}
+
 /// What one of this service's own actions says, in at most 60 characters.
 pub fn headline(act: &Act) -> String {
     let short = |text: String| -> String {
@@ -557,10 +571,9 @@ pub fn headline(act: &Act) -> String {
     short(match method_name(&act.method).as_str() {
         "propose" => {
             match psio::from_pssz::<(AccountNumber, Vec<Action>, String, Option<u32>)>(&act.data) {
-                Ok((role, actions, _, _)) if actions.len() == 1 => format!(
-                    "Propose to {role}: {} · {}",
-                    actions[0].service, actions[0].method
-                ),
+                Ok((role, actions, _, _)) if actions.len() == 1 => {
+                    format!("Propose to {role}: {}", sends_line(&actions[0]))
+                }
                 Ok((role, actions, _, _)) => {
                     format!("Propose to {role}: {} actions", actions.len())
                 }

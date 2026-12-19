@@ -36,7 +36,8 @@ const count = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
 const rendered = (action) =>
     new Promise((done) => {
         const id = nextId++;
-        const plain = { headline: `${action.service}: ${action.method}`, detail: null };
+        // (The text of a method's number that is no name, `#...`, is not said: the service alone.)
+        const plain = { headline: action.method.startsWith("#") ? action.service : `${action.service}: ${action.method}`, detail: null };
         waiting.set(id, (answer) => done(answer?.headline ? answer : plain));
         tell({ type: "render-action", id, action });
         setTimeout(() => waiting.delete(id) && done(plain), 5000);

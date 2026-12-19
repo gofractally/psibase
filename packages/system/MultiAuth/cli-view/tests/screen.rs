@@ -196,6 +196,22 @@ fn a_role_through_another_says_so_and_what_was_done_is_said() {
     assert!(all.contains("! You approved proposal 9. It still needs others."));
 }
 
+/// A method is a number, and the plugin answers the text of it: `#` and 16
+/// digits for a method with a long name (gofractally/psibase#2718 item 8).
+/// That is no name: the line says the service alone, and the number is
+/// said where the action is shown whole, behind Details.
+#[test]
+fn an_action_whose_methods_number_gives_no_name_is_said_by_its_service_alone() {
+    let mut p = proposal(9, "alice", &["alice"], &["bob"], false);
+    p.actions[0].method = "#jnt2tw77jegaz".to_string();
+    assert_eq!(what(&p), "union-vote");
+    p.actions.push(p.actions[0].clone());
+    assert_eq!(what(&p), "union-vote and 1 more");
+    let mut m = model(vec![p]);
+    m.details = true;
+    assert!(text(&m).contains("action union-vote::#jnt2tw77jegaz sent by larimerllc"));
+}
+
 #[test]
 fn several_actions_are_counted_and_none_is_said() {
     let mut p = proposal(1, "alice", &["alice"], &["bob"], false);

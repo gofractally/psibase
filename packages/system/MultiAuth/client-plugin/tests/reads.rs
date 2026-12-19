@@ -667,3 +667,37 @@ fn a_new_shared_accounts_name_is_held_to_what_the_services_take() {
         );
     }
 }
+
+/// A METHOD IS A NUMBER (gofractally/psibase#2718 item 8). What a proposal
+/// holds of an action, and what the service answers of it, is the method's
+/// number; the text of the number of a method with a long name is `#` and
+/// 16 digits, which is no name and tells a person nothing. No call of the
+/// host gives a plugin another service's own spelling of its method (the
+/// node's tools read it from the service's installed schema), so the line
+/// of such an action says its service alone: the number is said where the
+/// action is shown whole.
+fn proposing(service: &str, method: &str) -> String {
+    let one = [act("larimerllc", service, method, &[])];
+    headline(&act(
+        "alice",
+        "auth-multi",
+        "propose",
+        &propose_args("larimerllc", &one, "", None).unwrap(),
+    ))
+}
+
+#[test]
+fn an_action_whose_methods_number_gives_no_name_is_said_by_its_service_alone() {
+    assert_eq!(
+        proposing("tokens", "transfer_from_account_to_account_with_memo_v2"),
+        "Propose to larimerllc: tokens"
+    );
+}
+
+#[test]
+fn this_services_own_method_is_said_by_its_own_spelling() {
+    assert_eq!(
+        proposing("auth-multi", "sendPreApproved"),
+        "Propose to larimerllc: auth-multi · sendPreApproved"
+    );
+}

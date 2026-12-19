@@ -401,16 +401,36 @@ fn short(text: String) -> String {
     }
 }
 
+/// The line of an action a proposal holds: its service and its method
+/// (gofractally/psibase#2718 item 8). A METHOD IS A NUMBER: the text of the
+/// number is the name in small letters where the name fits the number, and
+/// `#` and the digits of a hash where it does not, which is no name. This
+/// service's own method is said by its own spelling ([`method_name`]);
+/// another's by the text of its number, and where that is no name the
+/// line says the service alone (nothing gives a plugin another service's
+/// spelling of its method).
+pub fn sends_line(action: &Action) -> String {
+    let service = action.service.to_string();
+    let mut method = action.method.to_string();
+    if service == SERVICE_NAME {
+        method = method_name(&method);
+    }
+    if method.starts_with('#') {
+        service
+    } else {
+        format!("{service} · {method}")
+    }
+}
+
 /// What one of this service's own actions says, in at most 60 characters.
 pub fn headline(act: &Act) -> String {
     let id = || psio::from_pssz::<(u64,)>(&act.data).ok().map(|(id,)| id);
     short(match method_name(&act.method).as_str() {
         "propose" => {
             match psio::from_pssz::<(AccountNumber, Vec<Action>, String, Option<u32>)>(&act.data) {
-                Ok((role, actions, _, _)) if actions.len() == 1 => format!(
-                    "Propose to {role}: {} · {}",
-                    actions[0].service, actions[0].method
-                ),
+                Ok((role, actions, _, _)) if actions.len() == 1 => {
+                    format!("Propose to {role}: {}", sends_line(&actions[0]))
+                }
                 Ok((role, actions, _, _)) => {
                     format!("Propose to {role}: {} actions", actions.len())
                 }

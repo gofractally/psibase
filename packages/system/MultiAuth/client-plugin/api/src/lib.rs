@@ -167,6 +167,26 @@ pub struct Proposal {
 /// read only are always billed to the user doing the viewing not the role." THERE IS NO LESSER PUBLIC: no word
 /// and no code here may suggest a part of the account can be opened. Said wherever the account is made public,
 /// before it is proposed, and to every approver. (The page's plugin keeps the same words, `logic::PUBLIC_MEANS`.)
+/// THE PLAIN LINE OF AN ACTION that no plugin says more of: its service and
+/// its method (gofractally/psibase#2718 item 8).
+///
+/// A METHOD IS A NUMBER, and what the service answers of an action is the
+/// text of that number: the name in small letters where the name fits the
+/// number, and `#` and the digits of a hash where it does not. That second
+/// text is no name and tells a person nothing. No call of the host gives a
+/// plugin or a page another service's own spelling of its method (the
+/// node's tools read it from the service's installed schema:
+/// rust/psibase/src/schema.rs, `method_name`), so the line of such an
+/// action says its service alone. The number itself is said where the
+/// action is shown whole (Details), and is what is packed and hashed.
+pub fn plain_line(service: &str, method: &str) -> String {
+    if method.starts_with('#') {
+        service.to_string()
+    } else {
+        format!("{service} · {method}")
+    }
+}
+
 pub const PUBLIC_MEANS: &str = "Anyone signed in can see everything a member with View sees, in every app: balances, files, messages. It is meant for an audit. Whoever looks pays for their own reading.";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]

@@ -525,3 +525,34 @@ fn people_to_invite_become_one_proposal_of_invite_members_that_needs_the_control
     )
     .is_err());
 }
+
+/// A METHOD IS A NUMBER (gofractally/psibase#2718 item 8): the text of the
+/// number of a method with a long name is `#` and 16 digits, which is no
+/// name. Nothing gives a plugin another service's own spelling of its
+/// method, so the line of such an action says its service alone; this
+/// service's own methods are said by its own spelling.
+fn proposing(service: &str, method: &str) -> String {
+    let one = [act("larimerllc", service, method, &[])];
+    headline(&act(
+        "alice",
+        "auth-multi",
+        "propose",
+        &propose_args("larimerllc", &one, "", None).unwrap(),
+    ))
+}
+
+#[test]
+fn an_action_whose_methods_number_gives_no_name_is_said_by_its_service_alone() {
+    assert_eq!(
+        proposing("tokens", "transfer_from_account_to_account_with_memo_v2"),
+        "Propose to larimerllc: tokens"
+    );
+}
+
+#[test]
+fn this_services_own_method_is_said_by_its_own_spelling() {
+    assert_eq!(
+        proposing("auth-multi", "sendPreApproved"),
+        "Propose to larimerllc: auth-multi · sendPreApproved"
+    );
+}

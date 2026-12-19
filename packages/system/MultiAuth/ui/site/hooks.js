@@ -168,7 +168,9 @@ export const hooks = {
     // contract) for this service's plugin (`describe`), and answers the plain "service: method" for a service
     // that has no such word. The page asks no other service's plugin itself.
     describe: async (action) => {
-        const plain = { app: action.service, title: `${action.service}: ${action.method}`, lines: [] };
+        // (A method is a number, and its text for a name that does not fit the number is `#` and the digits of a
+        // hash: no name. The plain line then says the service alone; Details says the number.)
+        const plain = { app: action.service, title: String(action.method).startsWith("#") ? action.service : `${action.service}: ${action.method}`, lines: [] };
         try {
             // (The host asks only a plugin that is loaded: it loads nothing in the middle of a call.)
             await getSupervisor().preLoadPlugins([{ service: action.service, plugin: "plugin" }]);
