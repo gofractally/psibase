@@ -40,6 +40,8 @@
 //   - (`unavailable`) the browser refused the storage.
 import { CLIENT_PLUGIN_MESSAGE, CLIENT_PLUGIN_REQUEST } from "@psibase/common-lib/messaging";
 
+import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
+
 import { DOCK_APP, serviceFromOrigin } from "./origin";
 import type { Reader, SignedStore } from "./signed-rows";
 
@@ -96,8 +98,8 @@ export type DockSignedDeps = {
     pageApp(origin: string, source: unknown, channel: string): string | undefined;
 };
 
-const APP = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
-const isApp = (name: unknown): name is string => typeof name === "string" && name.length <= 18 && APP.test(name);
+const APP = appNamePattern;
+const isApp = (name: unknown): name is string => typeof name === "string" && APP.test(name);
 /** The app of a channel named `dock/<app>`; undefined for any other name. */
 const channelApp = (channel: string): string | undefined => {
     const app = channel.startsWith("dock/") ? channel.slice(5) : undefined;

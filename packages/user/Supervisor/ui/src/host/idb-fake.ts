@@ -2,7 +2,8 @@
 // much of it as the host's own stores and removers use (background-store.ts,
 // outside-store.ts, storage-keys.ts). Databases of object stores with
 // out-of-line keys; `get`, `count`, `put`, `delete`, `clear`, a cursor over
-// the keys in order; a transaction, on one store or on several, that
+// the keys in order, all of them or those in a range (`fakeKeyRange`), either
+// way round; a transaction, on one store or on several, that
 // completes when what was asked of it is done; `deleteDatabase`. Everything
 // answers a turn later, as the real one does, and a value is copied when it
 // is put. It has no versions past the first, no indexes and no errors of its
@@ -12,11 +13,25 @@ type Row = { key: unknown; value: unknown };
 type Stores = Map<string, Map<string, Row>>;
 
 const name = (key: unknown) => JSON.stringify(key);
-/** IndexedDB's order for what these stores use as keys: arrays of strings, member by member. */
+/** IndexedDB's order for what these stores use as keys: a number before a string before an array, an array member by member. */
+const rank = (value: unknown) => (typeof value === "number" ? 0 : typeof value === "string" ? 1 : 2);
 const order = (a: unknown, b: unknown): number => {
-    const [x, y] = [a as unknown[], b as unknown[]];
-    for (let i = 0; i < Math.min(x.length, y.length); ++i) if (x[i] !== y[i]) return String(x[i]) < String(y[i]) ? -1 : 1;
-    return x.length - y.length;
+    if (rank(a) !== rank(b)) return rank(a) - rank(b);
+    if (!Array.isArray(a) || !Array.isArray(b)) return a === b ? 0 : (a as number | string) < (b as number | string) ? -1 : 1;
+    for (let i = 0; i < Math.min(a.length, b.length); ++i) {
+        const member = order(a[i], b[i]);
+        if (member) return member;
+    }
+    return a.length - b.length;
+};
+type Range = { lower: unknown; upper: unknown; lowerOpen: boolean; upperOpen: boolean };
+/** What stands for `IDBKeyRange` where there is none (`vi.stubGlobal("IDBKeyRange", fakeKeyRange)`): `bound`, and no more. */
+export const fakeKeyRange = { bound: (lower: unknown, upper: unknown, lowerOpen = false, upperOpen = false): Range => ({ lower, upper, lowerOpen, upperOpen }) };
+const isRange = (query: unknown): query is Range => typeof query === "object" && query !== null && !Array.isArray(query) && "lower" in query && "upper" in query;
+const within = (key: unknown, range: Range | undefined) => {
+    if (!range) return true;
+    const [low, high] = [order(key, range.lower), order(key, range.upper)];
+    return (range.lowerOpen ? low > 0 : low >= 0) && (range.upperOpen ? high < 0 : high <= 0);
 };
 
 export const fakeIndexedDb = () => {
@@ -49,8 +64,13 @@ export const fakeIndexedDb = () => {
         const writes = () => {
             if (mode !== "readwrite") throw new Error("the transaction is read-only");
         };
-        const cursor = (rows: Map<string, Row>, withValue: boolean) => {
-            const keys = [...rows.values()].map((row) => row.key).sort(order);
+        const cursor = (rows: Map<string, Row>, withValue: boolean, query?: unknown, direction?: string) => {
+            const range = isRange(query) ? query : undefined;
+            const keys = [...rows.values()]
+                .map((row) => row.key)
+                .filter((key) => within(key, range))
+                .sort(order);
+            if (direction === "prev") keys.reverse();
             let next = 0;
             const request: any = { result: undefined, onsuccess: null, onerror: null };
             const step = () => {
@@ -60,7 +80,7 @@ export const fakeIndexedDb = () => {
                     if (next >= keys.length) request.result = null;
                     else {
                         const key = keys[next++];
-                        request.result = { key, ...(withValue ? { value: rows.get(name(key))!.value } : {}), continue: step };
+                        request.result = { key, primaryKey: key, ...(withValue ? { value: rows.get(name(key))!.value } : {}), continue: step };
                     }
                     request.onsuccess?.();
                     pending--;
@@ -75,12 +95,12 @@ export const fakeIndexedDb = () => {
             const rows = stores.get(asked_)!;
             return {
                 get: (key: unknown) => asked(() => rows.get(name(key))?.value),
-                count: (key: unknown) => asked(() => (rows.has(name(key)) ? 1 : 0)),
+                count: (key: unknown) => asked(() => (isRange(key) ? [...rows.values()].filter((row) => within(row.key, key)).length : rows.has(name(key)) ? 1 : 0)),
                 put: (value: unknown, key: unknown) => (writes(), asked(() => (rows.set(name(key), { key, value: structuredClone(value) }), key))),
                 delete: (key: unknown) => (writes(), asked(() => void rows.delete(name(key)))),
                 clear: () => (writes(), asked(() => rows.clear())),
-                openCursor: () => cursor(rows, true),
-                openKeyCursor: () => cursor(rows, false),
+                openCursor: (query?: unknown, direction?: string) => cursor(rows, true, query, direction),
+                openKeyCursor: (query?: unknown, direction?: string) => cursor(rows, false, query, direction),
             };
         };
         // (A transaction nothing was asked of completes too.)

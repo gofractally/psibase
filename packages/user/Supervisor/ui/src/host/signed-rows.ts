@@ -31,7 +31,8 @@ import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex } from "@noble/hashes/utils";
 
 import * as psio from "../../../../../../external/psio/js/src/index";
-import { accountName } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
+import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
+import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { type Note, type NotedAnswer, type SignedPath, dropHeld, fromBase64, heldBytes, heldNotes, notedNames, readNote, removeNote } from "./signed-log";
 import { HOST_SIGNED_DB, HOST_SIGNED_READERS, HOST_SIGNED_STORE } from "./storage-keys";
 
@@ -132,6 +133,21 @@ export const readSent = (sent: Uint8Array): Read => {
         proofs: (signed.proofs as unknown[]).length,
     };
 };
+
+/**
+ * THE KEY AN ACCOUNT'S ROWS ARE UNDER: the one text of its number. A row is filed for whom a page said, by name
+ * (`person`), or else for the sender its bytes name, which is a NUMBER; and it is read for who is signed in, by
+ * name. A name too long to be spelled in its number is a hash of it there, and the text of such a number is "#" and
+ * 13 characters (the account codec): that text and the name are one account, and both give this key. A short name
+ * is its own key. (A text that is no account's is its own key too, and nobody is signed in as it.)
+ */
+export const filedAs = (account: string): string => {
+    const number = accountNumberFromString(account);
+    return (number !== 0n && accountName(number)) || account;
+};
+
+/** A row as it is handed to whoever read it for `account`: under the name they asked by (it may have been filed under the text of the number). */
+const asked = (row: SignedRow, account: string): SignedRow => (row.account === account ? row : { ...row, account });
 
 /** The row of a note and the bytes it was written for (`sent`: absent where neither the note nor a page holds them). */
 export const rowOf = (name: string, note: Note, sent: Uint8Array | undefined): SignedRow => {
@@ -243,9 +259,9 @@ const readerOf = (app: string, value: unknown): Reader => {
     return { app, allowed: kept.allowed === true, at: Number(kept.at) || 0 };
 };
 
-const APP = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+const APP = appNamePattern;
 /** Whether `name` can be an app's (an account's). */
-export const isApp = (name: unknown): name is string => typeof name === "string" && name.length <= 18 && APP.test(name);
+export const isApp = (name: unknown): name is string => typeof name === "string" && APP.test(name);
 const checkApp = (app: string) => {
     if (!isApp(app)) throw new Error(`${String(app)} is not an app`);
 };
@@ -286,12 +302,15 @@ export const idbSigned = (idb: IDBFactory, told: () => Told | undefined = broadc
         }
     };
     // (An array sorts after every number and string: the account's rows are between these two.)
-    const ofAccount = (chain: string, account: string, before?: number) =>
-        typeof before === "number" ? IDBKeyRange.bound([chain, account], [chain, account, before], false, true) : IDBKeyRange.bound([chain, account], [chain, account, []]);
+    // (Under the account's key, `filedAs`: a row filed by its sender's number is found by the person's name.)
+    const ofAccount = (chain: string, account: string, before?: number) => {
+        const key = filedAs(account);
+        return typeof before === "number" ? IDBKeyRange.bound([chain, key], [chain, key, before], false, true) : IDBKeyRange.bound([chain, key], [chain, key, []]);
+    };
     return {
         put: (chain, row) =>
             inStore<void>(HOST_SIGNED_STORE, "readwrite", (store) => {
-                const key = [chain, row.account, row.at, row.name];
+                const key = [chain, filedAs(row.account), row.at, row.name];
                 const there = store.get(key);
                 there.onsuccess = () => void store.put(merged(there.result as SignedRow | undefined, row), key);
             }),
@@ -304,14 +323,14 @@ export const idbSigned = (idb: IDBFactory, told: () => Told | undefined = broadc
                 cursor.onsuccess = () => {
                     const at = cursor.result;
                     if (!at || rows.length >= most) return;
-                    rows.push(at.value as SignedRow);
+                    rows.push(asked(at.value as SignedRow, account));
                     at.continue();
                 };
             }),
         get: (chain, account, at, name) =>
             inStore<SignedRow | undefined>(HOST_SIGNED_STORE, "readonly", (store, done) => {
-                const got = store.get([chain, account, at, name]);
-                got.onsuccess = () => done(got.result as SignedRow | undefined);
+                const got = store.get([chain, filedAs(account), at, name]);
+                got.onsuccess = () => done(got.result ? asked(got.result as SignedRow, account) : undefined);
             }),
         trim: (chain, account, most) =>
             inStore<number>(HOST_SIGNED_STORE, "readwrite", (store, done) => {
@@ -336,7 +355,7 @@ export const idbSigned = (idb: IDBFactory, told: () => Told | undefined = broadc
             inStore<Reader[]>(HOST_SIGNED_READERS, "readonly", (store, done) => {
                 const found: Reader[] = [];
                 done(found);
-                const cursor = store.openCursor(IDBKeyRange.bound([chain, account], [chain, account, []]));
+                const cursor = store.openCursor(ofAccount(chain, account));
                 cursor.onsuccess = () => {
                     const at = cursor.result;
                     if (!at) return;
@@ -346,13 +365,13 @@ export const idbSigned = (idb: IDBFactory, told: () => Told | undefined = broadc
             }),
         reader: (chain, account, app) =>
             inStore<Reader | undefined>(HOST_SIGNED_READERS, "readonly", (store, done) => {
-                const there = store.get([chain, account, app]);
+                const there = store.get([chain, filedAs(account), app]);
                 there.onsuccess = () => done(there.result === undefined ? undefined : readerOf(app, there.result));
             }),
         setReader: async (chain, account, app, allowed) => {
             checkApp(app);
             await inStore<void>(HOST_SIGNED_READERS, "readwrite", (store) => {
-                const key = [chain, account, app];
+                const key = [chain, filedAs(account), app];
                 const there = store.get(key);
                 there.onsuccess = () => {
                     // (Leave that is there keeps the time it was given.)
@@ -364,13 +383,13 @@ export const idbSigned = (idb: IDBFactory, told: () => Told | undefined = broadc
         },
         forgetReader: async (chain, account, app) => {
             checkApp(app);
-            await inStore<void>(HOST_SIGNED_READERS, "readwrite", (store) => void store.delete([chain, account, app]));
+            await inStore<void>(HOST_SIGNED_READERS, "readwrite", (store) => void store.delete([chain, filedAs(account), app]));
             wrote();
         },
         mayRead: (chain, account, app) =>
             inStore<boolean>(HOST_SIGNED_READERS, "readonly", (store, done) => {
                 done(false);
-                const there = store.get([chain, account, app]);
+                const there = store.get([chain, filedAs(account), app]);
                 there.onsuccess = () => done(there.result !== undefined && readerOf(app, there.result).allowed);
             }),
         watch,
@@ -384,10 +403,10 @@ export const memorySigned = (): SignedStore => {
     const { wrote, watch } = watchers(() => undefined);
     const key = (...parts: (string | number)[]) => JSON.stringify(parts);
     const newest = (a: SignedRow, b: SignedRow) => (a.at !== b.at ? b.at - a.at : a.name < b.name ? 1 : a.name > b.name ? -1 : 0);
-    const of = (chain: string, account: string) => [...rows.values()].filter((r) => r.chain === chain && r.row.account === account).map((r) => r.row);
+    const of = (chain: string, account: string) => [...rows.values()].filter((r) => r.chain === chain && filedAs(r.row.account) === filedAs(account)).map((r) => asked(r.row, account));
     return {
         put: async (chain, row) => {
-            const k = key(chain, row.account, row.at, row.name);
+            const k = key(chain, filedAs(row.account), row.at, row.name);
             rows.set(k, { chain, row: merged(rows.get(k)?.row, row) });
         },
         list: async (chain, account, options = {}) =>
@@ -395,33 +414,36 @@ export const memorySigned = (): SignedStore => {
                 .filter((r) => options.before === undefined || r.at < options.before)
                 .sort(newest)
                 .slice(0, limitOf(options.limit)),
-        get: async (chain, account, at, name) => rows.get(key(chain, account, at, name))?.row,
+        get: async (chain, account, at, name) => {
+            const row = rows.get(key(chain, filedAs(account), at, name))?.row;
+            return row ? asked(row, account) : undefined;
+        },
         trim: async (chain, account, most) => {
             const old = of(chain, account).sort(newest).slice(Math.max(0, most));
-            for (const r of old) rows.delete(key(chain, account, r.at, r.name));
+            for (const r of old) rows.delete(key(chain, filedAs(account), r.at, r.name));
             return old.length;
         },
         readers: async (chain, account) =>
             [...leave.values()]
-                .filter((l) => l.chain === chain && l.account === account)
+                .filter((l) => l.chain === chain && l.account === filedAs(account))
                 .map(({ app, allowed, at }) => ({ app, allowed, at }))
                 .sort((a, b) => (a.app < b.app ? -1 : a.app > b.app ? 1 : 0)),
         reader: async (chain, account, app) => {
-            const there = leave.get(key(chain, account, app));
+            const there = leave.get(key(chain, filedAs(account), app));
             return there && { app, allowed: there.allowed, at: there.at };
         },
         setReader: async (chain, account, app, allowed) => {
             checkApp(app);
-            const k = key(chain, account, app);
-            if (!(allowed && leave.get(k)?.allowed)) leave.set(k, { chain, account, app, allowed, at: Date.now() });
+            const k = key(chain, filedAs(account), app);
+            if (!(allowed && leave.get(k)?.allowed)) leave.set(k, { chain, account: filedAs(account), app, allowed, at: Date.now() });
             wrote();
         },
         forgetReader: async (chain, account, app) => {
             checkApp(app);
-            leave.delete(key(chain, account, app));
+            leave.delete(key(chain, filedAs(account), app));
             wrote();
         },
-        mayRead: async (chain, account, app) => leave.get(key(chain, account, app))?.allowed === true,
+        mayRead: async (chain, account, app) => leave.get(key(chain, filedAs(account), app))?.allowed === true,
         watch,
     };
 };
