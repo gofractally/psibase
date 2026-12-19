@@ -58,6 +58,15 @@ add_test(
 )
 set_tests_properties(rs-test-client-plugin-imports PROPERTIES TIMEOUT 300)
 
+# Every account a package runs a service on, exports, or names `x-...` has a
+# coded number, not a hashed one: a hashed number has a second spelling that
+# is cheap to find, and the first spelling registered holds the number.
+add_test(
+    NAME privileged-accounts-coded
+    COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tools/check-privileged-accounts-coded.py ${CMAKE_BINARY_DIR}/share/psibase/packages
+)
+set_tests_properties(privileged-accounts-coded PROPERTIES TIMEOUT 60)
+
 # The client-state compliance audit (tools/client-state/README.md): every
 # client plugin of the build's packages, held to the checks of the pattern.
 # It reads built artefacts only (the .psi files of the packages directory,
@@ -308,8 +317,16 @@ add_test(
     NAME Contacts-client-tests
     COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p contacts-client-plugin -p contacts-client-api -p contacts-cli-view
 )
-# The five build into one cargo target directory: one at a time there.
-set_tests_properties(auth-delg-client-plugin-tests auth-multi-client-plugin-tests Accounts-client-tests Profiles-client-tests Contacts-client-tests PROPERTIES
+# tokens' client plugin with a played host (packages/user/Tokens/client-plugin: its tables kept current by
+# the service's events, the wallet's words and forms, what it packs and sends, who may call each method, and
+# accounts whose names are hashed: tests/long_names.rs) and its terminal view with a played plugin
+# (packages/user/Tokens/cli-view).
+add_test(
+    NAME Tokens-client-tests
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p tokens-client-plugin -p tokens-client-api -p tokens-cli-view
+)
+# The six build into one cargo target directory: one at a time there.
+set_tests_properties(auth-delg-client-plugin-tests auth-multi-client-plugin-tests Accounts-client-tests Profiles-client-tests Contacts-client-tests Tokens-client-tests PROPERTIES
     RESOURCE_LOCK auth-delg-client-tests-target TIMEOUT 1800)
 
 # The account's page (packages/system/Accounts/ui): its unit tests, with the project's installed packages

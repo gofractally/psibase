@@ -22,11 +22,7 @@ pub const COORDINATOR: &str = "home";
 
 /// Only `a-z`, `0-9`, `-`: what an account's name is made of.
 pub fn is_account(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 18
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    psibase_names::is_account_name(name)
 }
 
 /// WHO MAY CALL: the page of `COORDINATOR` or of this app itself (a

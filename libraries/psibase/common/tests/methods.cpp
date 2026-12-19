@@ -138,8 +138,8 @@ TEST_CASE("methods: an action is found by its method number", "[methods]")
             std::optional<std::size_t>{expected});
       ++expected;
    }
-   // A hashed name is the hash of the whole name.
-   CHECK(MethodNumber{"get_staged_tx"}.str().starts_with("#"));
+   // Underscores survive compression and remain distinct from letters.
+   CHECK(MethodNumber{"get_staged_tx"}.str() == "get_staged_tx");
    CHECK(!findAction<Ledger>(MethodNumber{"get_staged"}));
    CHECK(!findAction<Ledger>(MethodNumber{}));
    CHECK(!findAction<Ledger>(MethodNumber{"noted"}));

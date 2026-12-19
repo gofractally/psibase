@@ -710,7 +710,14 @@ fn review1_item9_a_finished_lending_or_liquidity_position_leaves_no_row(
         }
         let (_, body) = event_wire::unpack(&e.event).expect("a packed event");
         let (_, _, data) = event_wire::unpack_body(body).expect("an event's body");
-        let name = MethodNumber::new(u64::from_le_bytes(data[..8].try_into().unwrap())).to_string();
+        // A long event name does not read back from its number: the
+        // shared crate's own table of numbers gives the name.
+        let number = u64::from_le_bytes(data[..8].try_into().unwrap());
+        let name = exchange_core::events::NUMBERS
+            .iter()
+            .find(|(_, n)| *n == number)
+            .map(|(name, _)| name.to_string())
+            .unwrap_or_else(|| MethodNumber::new(number).to_string());
         if let Some(exchange_core::events::Event::PositionChanged(p)) =
             exchange_core::events::Event::unpack(&name, &data[8..])
         {

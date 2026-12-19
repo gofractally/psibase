@@ -4,7 +4,7 @@
 // carries P (grant.ts, version 2).
 export const DOCK_APP = "home";
 
-const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+const ACCOUNT = /^[a-z][a-z0-9-]{0,23}$/;
 
 /**
  * Whether a request says THE PERSON SIGNED OUT OF THE DOCK as an account (keystore.ts `ks/left` with `account`):
