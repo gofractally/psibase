@@ -9,6 +9,12 @@
 // answers as the supervisor does; the strip's "Ask" is an app's page asking, "Ends" is that page giving up, and "Acts"
 // is an app that may submitting a transaction in the background (Home's notice of it hangs under the bar).
 //
+// THE RECORD OF WHAT THIS BROWSER SENT is here as Home will have it too: the question's sheet (signed.tsx) when an
+// app's page reads the record, taking turns with the other sheet; the switch "Can see your activity" in the same
+// section of Settings (signed-settings.ts); and Home's notice of a transaction that this browser did not send. The
+// strip's "Ends" ends the question that is up, whichever sheet it is on. What the supervisor would say is the
+// address's own state: the strip has no press for it.
+//
 // THE STATES A FRAGMENT OF THE ADDRESS OPENS (each is the same however the page was left before):
 //   #plain                 the launcher as a new person meets it: nothing kept
 //   #ask                   an app asks
@@ -19,25 +25,45 @@
 //   #acts                  an app that may submitted a transaction in the background
 //   #acts-many             one app submitted three (one was refused), another one
 //   #ask-refused           an app asks, and the answer cannot be kept (this browser keeps nothing): the sheet says so
-//   #settings/apps         Settings: three apps that asked (on, off, on)
+//   #settings/apps         Settings: three apps that asked to act in the background (on, off, on); one of them may
+//                          also see your activity (its second switch), and one more app has only that switch
 //   #settings/apps/none    Settings: nobody asked
 //   #settings/apps/refused Settings: a switch that is pressed cannot be kept: said under its row
 //   #settings/apps/failed  Settings: the apps that asked cannot be listed; "Try again" lists them
+//   #settings/apps/activity-refused  Settings: a switch "Can see your activity" that is pressed cannot be kept
+//   #settings/apps/activity-soon     Settings: such a switch pressed too soon after it appeared
+//   #settings/apps/activity-failed   Settings: the apps that asked to see your activity cannot be listed
+//   #settings/apps/activity-other    Settings: the OTHER switch of an app that has both cannot be kept
+//   #signed-ask            an app's page reads the record of what this browser sent: Home asks
+//   #signed-ask-long       an app with the longest account there is, and a long name, does
+//   #signed-ask-after      an app asks to act in the background, then another's page reads the record: one sheet
+//                          at a time, the first that came first
+//   #signed-ask-refused    the answer cannot be kept (this browser keeps nothing): the sheet says so
+//   #signed-ask-settings   an app's page reads the record while the person is in Settings: the sheet over that page
+//   #signed-elsewhere      a transaction was applied as the account that this browser did not send; two apps may
+//                          read the record
+//   #signed-elsewhere-many three were (one of them told twice, and one more applied as another account)
+//   #signed-elsewhere-none one was, and no app may read the record
 //   #host-ask, #role-approve, #role-layer, #role-refused (each also with -long): what the dock itself asks a person
 //                          to approve, as pictures (approvals-mock.ts)
 import { approvalsState } from "./approvals-mock";
-import { mountBackground, mountBackgroundNotices } from "./background";
-import { type BackgroundSwitches, backgroundSwitches } from "./background-core";
+import { namedApp } from "./arrive";
+import { mountBackground } from "./background";
+import { BACKGROUND_SECTION, type BackgroundSwitches, backgroundSwitches } from "./background-core";
 import { BACKGROUND_AGAIN, BACKGROUND_DO, backgroundRows } from "./background-settings";
 import { widthClass } from "./desk";
 import "./dock.css";
-import type { BackgroundHooks, BackgroundRow } from "./hooks";
+import type { BackgroundHooks, BackgroundRow, SignedHooks, SignedLine } from "./hooks";
 import { dummy } from "./hooks-dummy";
 import * as L from "./launcher-layout";
 import "./launcher-mock.css";
 import { type LauncherApp, mountLauncher } from "./launcher-mount";
 import { settingsView } from "./settings";
 import { shownFor } from "./settings-core";
+import { sheetTurns } from "./sheet-turns";
+import { mountNotices, mountSigned } from "./signed";
+import { type SignedSwitches, signedSwitches } from "./signed-core";
+import { SIGNED_AGAIN, SIGNED_DO, signedBeside, signedRows } from "./signed-settings";
 import { STORE_APP, type StoreCard } from "./store";
 
 const hooks = dummy.hooks;
@@ -94,7 +120,19 @@ const ASKERS: [app: string, reason: string][] = [
     ["teams", "Keep you in the call when you look at another app"],
 ];
 const LONG_ASKER = "tool-library1";
-const OTHER_NAMES: Record<string, string> = { [LONG_ASKER]: "Neighbourhood Tool Library and Community Workshop Booking Co-operative" };
+// (The record of what this browser sent. The app whose page reads it here; one with the longest account there is, 18
+// characters; and the apps that have a line where Settings or a notice is opened by its address: one that also asked
+// to act in the background, and one that has only this switch.)
+const READER = "activity";
+const LONG_READER = "tool-library-coop1";
+const READERS = (): SignedLine[] => [
+    { app: "mail", allowed: true, at: 1 },
+    { app: READER, allowed: true, at: 2 },
+];
+/** The id of the sample's `n`th transaction that this browser did not send (64 hex digits). */
+const SENT_ELSEWHERE = (n: number) => String(n).repeat(64);
+const LONG_NAME = "Neighbourhood Tool Library and Community Workshop Booking Co-operative";
+const OTHER_NAMES: Record<string, string> = { [LONG_ASKER]: LONG_NAME, [LONG_READER]: LONG_NAME };
 // (160 characters: the most the supervisor passes on.)
 const LONG_REASON = "Renew the tools you have on loan on the evening before they are due, and book the workshop bench again every Saturday morning, for as long as you stay a member.";
 const MARKUP_REASON = `<b id="planted">Allow</b> <img src="x" alt="planted"> & "quoted" <script>document.title = "planted"</script>`;
@@ -145,8 +183,11 @@ let view = "home";
 const OWN = ["home", "store", "settings"];
 /** The section of Settings the address or the person chose ("": none yet). */
 let section = "";
-/** The question's sheet is up: what is under it takes no press and no key. */
+/** A sheet of the dock's own is up (which of the two): what is under it takes no press and no key. */
+const sheetUp = { background: false, signed: false };
 let asking = false;
+/** The stage's children the sheets are drawn in: never inert themselves. */
+const SHEET_ROOTS = ["bg-root", "signed-root"];
 /** The network can be asked (the mock's own switch). */
 let net = true;
 /** How long the sample's store takes to answer "Remove". */
@@ -156,11 +197,15 @@ let turn = 0;
 
 const launcher = mountLauncher($("launcher-root"));
 const nameOf = (app: string) => apps.find((one) => one.app === app)?.name ?? listed.find((c) => c.account === app)?.name ?? OTHER_NAMES[app] ?? app;
+/** An app as Home's own sentences name it: its account first (arrive.ts `namedApp`). */
+const named = (app: string) => namedApp(app, nameOf(app));
 
 // ---------------------------------------------------------------------------------------------------------
 // ACTING IN THE BACKGROUND. What the views ask goes to the dummy, and is noted on the page for whoever reads it.
 const noteSent = () => {
     document.documentElement.dataset.sent = JSON.stringify(dummy.done.filter((one) => one.did === "backgroundAnswer" || one.did === "backgroundSet").map((one) => one.with));
+    // (And what was asked about the record of what this browser sent: the answers to its question, and its switches.)
+    document.documentElement.dataset.reads = JSON.stringify(dummy.done.filter((one) => one.did === "signedAnswer" || one.did === "signedSet").map((one) => one.with));
 };
 const background: BackgroundHooks = {
     backgroundAsks: hooks.backgroundAsks,
@@ -178,8 +223,27 @@ const background: BackgroundHooks = {
         return said;
     },
 };
-const sheet = mountBackground($("bg-root"));
-const notice = mountBackgroundNotices($("bg-notice-root"));
+// THE RECORD OF WHAT THIS BROWSER SENT, the same way.
+const reading: SignedHooks = {
+    signedAsks: hooks.signedAsks,
+    signedElsewhere: hooks.signedElsewhere,
+    signedList: (onItem) => hooks.signedList((now) => onItem(now.error ? { ...now, error: { reason: now.error.reason, retry: () => dummy.put("signedList", "answered") } } : now)),
+    signedAnswer: (of, answer, shown_ms) => {
+        const said = hooks.signedAnswer(of, answer, shown_ms);
+        noteSent();
+        return said;
+    },
+    signedSet: (app, allowed, shown_ms) => {
+        const said = hooks.signedSet(app, allowed, shown_ms);
+        noteSent();
+        return said;
+    },
+};
+// (The dock's two sheets take turns: one question at a time, the first that came first.)
+const sheets = sheetTurns();
+const sheet = mountBackground($("bg-root"), sheets);
+const readSheet = mountSigned($("signed-root"), sheets);
+const notice = mountNotices($("bg-notice-root"));
 /** The list of notices starts empty whenever this is another. */
 let noticesFrom = 0;
 /** What the apps submitted in the background, in order (noted on the page for whoever reads it), and whose turn it is at the strip's "Acts". */
@@ -194,7 +258,14 @@ const actors = () => dummy.data.background.filter((row) => row.on).map((row) => 
 const settingsUi = settingsView(el, {
     shown: () => shownFor({ word: section }, document.body.dataset.width === "narrow", false),
     // (Of Home's settings only these rows are here: the other sections are empty in the mock.)
-    rows: (of) => (of === "apps" ? backgroundRows(el, switches.rows(), switches.said(), (app) => ({ name: nameOf(app), mark: mark(app, nameOf(app)) })) : []),
+    rows: (of) =>
+        of === "apps"
+            ? [
+                  // (An app's switch "Can see your activity" stands under its switch here where it has both; the apps that have only that one have rows of their own after these.)
+                  ...backgroundRows(el, switches.rows(), switches.said(), (app) => ({ name: nameOf(app), mark: mark(app, nameOf(app)) }), signedBeside(el, reads.lines(), reads.said(), readRow)),
+                  ...signedRows(el, reads.lines(), reads.said(), readRow, new Set(switches.rows().map((row) => row.app))),
+              ]
+            : [],
     role: () => ({ name: "", about: "" }),
     go: (to) => {
         section = to ?? "";
@@ -203,6 +274,12 @@ const settingsUi = settingsView(el, {
 });
 // (The frame draws nothing until it is put in the page, at the foot of this file: the list's first answer comes before.)
 const switches: BackgroundSwitches = backgroundSwitches(background, () => settingsUi.draw());
+/** An app in a row of the switches "Can see your activity": as Home names it, with its mark. */
+const readRow = (app: string) => ({ name: named(app), mark: mark(app, nameOf(app)) });
+const reads: SignedSwitches = signedSwitches(reading, () => settingsUi.draw(), () => performance.now());
+/** Those rows are in view while Settings shows their section, in the document the person is looking at. */
+const readsSeen = () => reads.seen(view === "settings" && document.visibilityState === "visible" && shownFor({ word: section }, document.body.dataset.width === "narrow", false).section === BACKGROUND_SECTION);
+document.addEventListener("visibilitychange", readsSeen);
 /** An app's page asks (the strip's "Ask": the next of the sample's apps that has not asked). */
 const ask = (app: string, reason: string) => dummy.backgroundAsk(app, reason);
 const nextAsker = () => ASKERS.find(([app]) => !dummy.data.background.some((row) => row.app === app) && !dummy.backgroundAsking.some((one) => one.app === app));
@@ -251,6 +328,13 @@ const drawStore = () => {
 };
 
 const HERE_SETTINGS = () => [el("span", { class: "mark plain", "aria-hidden": "true" }, "⚙"), el("b", {}, "Settings")];
+/** A sheet is up, or is no more: what is under the sheets takes no press and no key while either is. */
+const under = (which: keyof typeof sheetUp) => (up: boolean) => {
+    sheetUp[which] = up;
+    asking = sheetUp.background || sheetUp.signed;
+    for (const kid of $("stage").children) if (!SHEET_ROOTS.includes(kid.id)) kid.toggleAttribute("inert", asking);
+    draw();
+};
 const draw = () => {
     document.body.dataset.width = widthClass(window.innerWidth);
     document.body.dataset.view = OWN.includes(view) ? "desktop" : "app";
@@ -264,25 +348,31 @@ const draw = () => {
     $("mock-net").setAttribute("aria-pressed", String(net));
     $("mock-settings").setAttribute("aria-pressed", String(view === "settings"));
     $<HTMLButtonElement>("mock-ask").disabled = !nextAsker();
-    $<HTMLButtonElement>("mock-over").disabled = !dummy.backgroundAsking.length;
+    $<HTMLButtonElement>("mock-over").disabled = !dummy.backgroundAsking.length && !dummy.signedAsking.length;
     $<HTMLButtonElement>("mock-acts").disabled = !actors().length;
     document.documentElement.dataset.acted = JSON.stringify(acted);
     document.documentElement.dataset.keeps = String(keeps);
     noteSent();
     drawStore();
+    readsSeen();
     settingsUi.draw();
-    sheet.draw(`${dummy.data.account} ${turn}`, background, {
-        app: (app) => ({ name: nameOf(app) }),
-        under: (up) => {
-            asking = up;
-            for (const kid of $("stage").children) if (kid.id !== "bg-root") kid.toggleAttribute("inert", up);
-            draw();
+    sheet.draw(`${dummy.data.account} ${turn}`, background, { app: (app) => ({ name: nameOf(app) }), under: under("background") });
+    readSheet.draw(`${dummy.data.account} ${turn}`, reading, { app: (app) => ({ name: named(app), label: nameOf(app) }), under: under("signed") });
+    notice.draw(
+        `${dummy.data.account} ${turn} ${noticesFrom}`,
+        dummy.data.account,
+        { backgroundActs: background.backgroundActs, signedElsewhere: reading.signedElsewhere, signedList: reading.signedList },
+        {
+            app: (app) => ({ name: nameOf(app) }),
+            named,
+            capacity: () => (dummy.data.fuel.enabled ? dummy.data.fuel.capacity : undefined),
+            // (A press on the notice of a transaction this browser did not send opens the app that may read the record.)
+            open: (app) => {
+                view = app === STORE_APP ? "store" : app;
+                draw();
+            },
         },
-    });
-    notice.draw(`${dummy.data.account} ${turn} ${noticesFrom}`, background, {
-        app: (app) => ({ name: nameOf(app) }),
-        capacity: () => (dummy.data.fuel.enabled ? dummy.data.fuel.capacity : undefined),
-    });
+    );
     launcher.draw(`${dummy.data.account} ${turn}`, {
         apps,
         kept,
@@ -339,15 +429,21 @@ document.addEventListener("click", (event) => {
     if (turned?.dataset.app) return void switches.press(turned.dataset.app);
     // ("Try again", where the list could not be read: it is read again.)
     if (target.closest(`#settings [data-do="${BACKGROUND_AGAIN}"]`)) return switches.again();
+    // (And a switch "Can see your activity", and its "Try again".)
+    const sees = target.closest<HTMLElement>(`#settings [data-do="${SIGNED_DO}"]`);
+    if (sees?.dataset.app) return void reads.press(sees.dataset.app);
+    if (target.closest(`#settings [data-do="${SIGNED_AGAIN}"]`)) return reads.again();
     if (target.closest("#mock-ask")) {
         const next = nextAsker();
         if (next) ask(...next);
         return draw();
     }
     if (target.closest("#mock-over")) {
-        // (The page whose question is up gives up: the call it asked in has ended.)
+        // (The page whose question is up gives up: the call it asked in has ended. Of the two sheets, the one that is drawn.)
+        const reader = document.getElementById("signed-ask") ? dummy.signedAsking[0] : undefined;
         const up = dummy.backgroundAsking[0];
-        if (up) dummy.backgroundOver(up.ask);
+        if (reader) dummy.signedOver(reader.ask);
+        else if (up) dummy.backgroundOver(up.ask);
         return draw();
     }
     if (target.closest("#mock-acts")) {
@@ -390,14 +486,23 @@ window.addEventListener("resize", () => {
 const toState = () => {
     // (The dock's own approvals, as pictures: approvals-mock.ts says the states.)
     approvalsState(location.hash, el, mark);
-    const [, word, rest] = /^#(ask|settings|acts)(.*)$/.exec(location.hash) ?? [];
+    const [, word, rest] = /^#(ask|settings|acts|signed-ask|signed-elsewhere)(.*)$/.exec(location.hash) ?? [];
     if (!word) return;
     // (The same state however the page was left: the questions that were up are over, and the sample's three apps have asked.)
     for (const one of dummy.backgroundAsking) dummy.backgroundOver(one.ask);
+    for (const one of dummy.signedAsking) dummy.signedOver(one.ask);
     dummy.data.background = rest === "/apps/none" ? [] : ASKED();
+    // (Who has a line about the record of what was sent: nobody, but where Settings is opened to show those switches, and
+    // where a notice is to have an app to open. No app may read it: the one line there is says no.)
+    const lined = (word === "settings" && (rest === "/apps" || rest.startsWith("/apps/activity"))) || word === "signed-elsewhere";
+    dummy.data.signed = !lined ? [] : rest === "-none" ? [{ app: READER, allowed: false, at: 2 }] : READERS();
+    dummy.refuse("signedAnswer", word === "signed-ask" && rest === "-refused" ? "unavailable" : undefined);
+    dummy.refuse("signedSet", rest === "/apps/activity-refused" ? "unavailable" : rest === "/apps/activity-soon" ? "too-soon" : undefined);
+    dummy.put("signedList", rest === "/apps/activity-failed" ? { error: "unavailable" } : "answered");
+    dummy.said("signedList");
     // (What the sample's supervisor refuses, and whether its list can be read, are the state's own: the browser that keeps nothing.)
     dummy.refuse("backgroundAnswer", rest === "-refused" ? "unavailable" : undefined);
-    dummy.refuse("backgroundSet", rest === "/apps/refused" ? "unavailable" : undefined);
+    dummy.refuse("backgroundSet", rest === "/apps/refused" || rest === "/apps/activity-other" ? "unavailable" : undefined);
     dummy.put("backgroundList", rest === "/apps/failed" ? { error: "unavailable" } : "answered");
     dummy.said("backgroundList");
     // (No notice of before, and nothing submitted.)
@@ -410,6 +515,13 @@ const toState = () => {
     } else {
         view = "home";
         const asks = word === "ask" ? rest : undefined;
+        // (An app's page reads the record of what this browser sent, and the app has no line: Home's other question.)
+        if (word === "signed-ask") {
+            // (Whatever of Home's the person is looking at: here Settings, where the other switches are.)
+            if (rest === "-settings") [view, section] = ["settings", BACKGROUND_SECTION];
+            if (rest === "-after") ask(...ASKERS[0]);
+            dummy.signedAsk(rest === "-long" ? LONG_READER : READER);
+        }
         if (asks === "-long") ask(LONG_ASKER, LONG_REASON);
         else if (asks === "-markup") ask(ASKERS[0][0], MARKUP_REASON);
         else if (asks === "-imitates") ask(ASKERS[0][0], IMITATES_REASON);
@@ -423,6 +535,16 @@ const toState = () => {
             act("mail", { applied: false });
             act("mail");
             act("tokens");
+        }
+        draw();
+    }
+    // (The supervisor tells of what this browser did not send once the notice listens: it does from the draw above. An
+    // id told twice, and one applied as another account, are told as they came: what is made of them is Home's.)
+    if (word === "signed-elsewhere") {
+        dummy.signedSeen(SENT_ELSEWHERE(1));
+        if (rest === "-many") {
+            for (const n of [2, 2, 3]) dummy.signedSeen(SENT_ELSEWHERE(n));
+            dummy.signedSeen(SENT_ELSEWHERE(4), { account: "somebody-else" });
         }
         draw();
     }

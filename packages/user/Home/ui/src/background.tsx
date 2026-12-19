@@ -17,7 +17,9 @@
 //
 // ONE SHEET AT A TIME: a second app that asks waits until the first is done with. A question that is over before it
 // is answered goes. What is under the sheet takes no press and no key while it is up (`under`, the page's own to
-// do), and the keyboard is on the sheet's title bar when it comes and back where it was when it goes.
+// do), and the keyboard is on the sheet's title bar when it comes and back where it was when it goes. AND ONE SHEET
+// OF THE DOCK'S AT A TIME (`turns`, sheet-turns.ts): while the question of another sheet of the dock's own came
+// first (signed.tsx), this one waits as it does under anything else of the page's.
 //
 // IN VIEW. The sheet is not drawn while something else of the page's stands over the stage (`covered`), and it is
 // not in view while the document is not the one the person is looking at (a tab behind another, a window put away).
@@ -28,15 +30,22 @@
 // hangs under the bar at the stage's top (never over the bar), takes no keyboard when it comes, and whose lines are
 // closed by their × (a button: the keyboard reaches it). One line for an app: Home's sentence with the count, Home's
 // facts (when, the fuel, whether any was refused), and the app's own words for the last, set apart as in the sheet.
+// A line of Home's own that is no app's stands first in the same list (`first`: signed.tsx).
 //
-// A page that is not React's puts them up with `mountBackground` and `mountBackgroundNotices`.
-import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
+// A page that is not React's puts the sheet up with `mountBackground`, and the list with signed.tsx `mountNotices`.
+import { type ReactNode, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 
 import "./background.css";
-import { BACKGROUND_NAME, BACKGROUND_WORDS, type BackgroundNotices, type BackgroundQuestions, backgroundNotices, backgroundQuestions, backgroundWay, noticeFacts } from "./background-core";
+import { BACKGROUND_NAME, BACKGROUND_WORDS, type BackgroundNotices, type BackgroundQuestions, backgroundQuestions, backgroundWay, noticeFacts } from "./background-core";
 import type { BackgroundHooks } from "./hooks";
 import { Mark } from "./launcher";
+import { type SheetTurns, whichOf } from "./sheet-turns";
+
+/** This sheet's name among the dock's own (sheet-turns.ts). */
+export const BACKGROUND_SHEET = "background";
+/** No other sheet to take turns with. */
+const ALONE = { subscribe: () => () => undefined, snapshot: () => 0 };
 
 export type BackgroundPage = {
     /**
@@ -48,6 +57,8 @@ export type BackgroundPage = {
     under: (up: boolean) => void;
     /** Something else of the page's stands over the stage, or asks the person something: the sheet waits, not drawn, and its moment has not started. */
     covered?: boolean;
+    /** The dock's sheets take turns: this one is drawn only while no other's question came before its own. */
+    turns?: SheetTurns;
 };
 /** `questions`: the person's questions (background-core.ts), heard since before this was first drawn. */
 export type BackgroundProps = BackgroundPage & { questions: BackgroundQuestions };
@@ -55,7 +66,10 @@ export type BackgroundProps = BackgroundPage & { questions: BackgroundQuestions 
 export function BackgroundSheet(props: BackgroundProps) {
     const { questions } = props;
     const { up, refused, moment } = useSyncExternalStore(questions.subscribe, questions.snapshot, questions.snapshot);
-    const covered = props.covered === true;
+    const turns = props.turns ?? ALONE;
+    useSyncExternalStore(turns.subscribe, turns.snapshot, turns.snapshot);
+    // (Not this sheet's turn: another sheet's question came first, and is asked first.)
+    const covered = props.covered === true || (up !== undefined && props.turns !== undefined && !props.turns.mine(BACKGROUND_SHEET, whichOf(up)));
     const head = useRef<HTMLElement>(null);
     const under = useRef(props.under);
     useLayoutEffect(() => {
@@ -151,8 +165,9 @@ export function BackgroundSheet(props: BackgroundProps) {
  * The sheet in a page that is not React's: one root in the element given, which is THE FIRST CHILD OF THE STAGE. The
  * element takes no room and stays at the stage's top edge however far the stage is scrolled (background.css
  * `.bg-ask-root`), and the sheet under it is as tall as the stage is: told here whenever the stage's size changes.
+ * `turns`: the dock's sheets take turns by it (the same one the other sheet was mounted with).
  */
-export const mountBackground = (into: HTMLElement) => {
+export const mountBackground = (into: HTMLElement, turns?: SheetTurns) => {
     const root = createRoot(into);
     into.classList.add("bg-ask-root");
     const stage = into.parentElement;
@@ -167,13 +182,23 @@ export const mountBackground = (into: HTMLElement) => {
          * `account`: whose questions these are; they are heard from this call on, whenever the sheet is drawn.
          * Another account's are another sheet's: nothing asked of one person is shown to the next.
          */
-        draw(account: string, hooks: Pick<BackgroundHooks, "backgroundAsks" | "backgroundAnswer">, page: BackgroundPage) {
+        draw(account: string, hooks: Pick<BackgroundHooks, "backgroundAsks" | "backgroundAnswer">, page: Omit<BackgroundPage, "turns">) {
             if (of?.account !== account) {
                 of?.stop();
-                const questions = backgroundQuestions(hooks, () => performance.now());
-                of = { account, questions, stop: questions.start() };
+                // (Each question is given its place among the dock's sheets as it comes, before it is kept: sheet-turns.ts.)
+                const questions = backgroundQuestions(turns ? { backgroundAnswer: hooks.backgroundAnswer, backgroundAsks: turns.hearing(BACKGROUND_SHEET, hooks.backgroundAsks) } : hooks, () => performance.now());
+                const unfollow = turns?.follow(BACKGROUND_SHEET, questions);
+                const unheard = questions.start();
+                of = {
+                    account,
+                    questions,
+                    stop: () => {
+                        unheard();
+                        unfollow?.();
+                    },
+                };
             }
-            root.render(<BackgroundSheet key={account} questions={of.questions} {...page} />);
+            root.render(<BackgroundSheet key={account} questions={of.questions} turns={turns} {...page} />);
         },
         /** Nobody is signed in: no sheet, and nothing is heard. */
         clear() {
@@ -185,20 +210,24 @@ export const mountBackground = (into: HTMLElement) => {
 };
 
 /** How a moment is said in a notice: the hour and the minute, as the device says them. */
-const timeOf = (at: number) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+export const timeOf = (at: number) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
 export type NoticePage = {
     app: BackgroundPage["app"];
     /** The person's fuel when full, in digits (hooks.ts `Fuel`); none: not known, or the network does not bill. */
     capacity: () => string | undefined;
 };
-/** `notices`: the person's notices (background-core.ts), heard since before this was first drawn. */
-export function BackgroundNoticeList(props: NoticePage & { notices: BackgroundNotices }) {
+/**
+ * `notices`: the person's notices (background-core.ts), heard since before this was first drawn. `first`: a line of
+ * Home's own that is no app's, where there is one now (signed.tsx `SignedNotice`); it stands before the apps' lines.
+ */
+export function BackgroundNoticeList(props: NoticePage & { notices: BackgroundNotices; first?: ReactNode }) {
     const { notices } = props;
     const lines = useSyncExternalStore(notices.subscribe, notices.snapshot, notices.snapshot);
-    if (!lines.length) return null;
+    if (!lines.length && !props.first) return null;
     return (
         <section id="bg-notices" aria-label={BACKGROUND_WORDS.notices} aria-live="polite">
+            {props.first}
             {lines.map((line) => {
                 const app = props.app(line.app);
                 return (
@@ -218,30 +247,3 @@ export function BackgroundNoticeList(props: NoticePage & { notices: BackgroundNo
         </section>
     );
 }
-
-/**
- * The notices in a page that is not React's: one root in the element given, a child of the stage that takes no room
- * and stays at the stage's top edge (background.css `.bg-notice-root`).
- */
-export const mountBackgroundNotices = (into: HTMLElement) => {
-    const root = createRoot(into);
-    into.classList.add("bg-notice-root");
-    let of: { account: string; notices: BackgroundNotices; stop: () => void } | undefined;
-    return {
-        /** `account`: whose notices these are; they are heard from this call on. Another account's are another list's. */
-        draw(account: string, hooks: Pick<BackgroundHooks, "backgroundActs">, page: NoticePage) {
-            if (of?.account !== account) {
-                of?.stop();
-                const notices = backgroundNotices(hooks);
-                of = { account, notices, stop: notices.start() };
-            }
-            root.render(<BackgroundNoticeList key={account} notices={of.notices} {...page} />);
-        },
-        /** Nobody is signed in, or the list is to start empty: no notice, and nothing is heard. */
-        clear() {
-            of?.stop();
-            of = undefined;
-            root.render(null);
-        },
-    };
-};

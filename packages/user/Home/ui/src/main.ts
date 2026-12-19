@@ -64,14 +64,18 @@ import { schemaCheck } from "./peer-schema";
 // (The one list of what each app is called: read as text, as it is written.)
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import { mountLauncher } from "./launcher-mount";
-import { mountBackground, mountBackgroundNotices } from "./background";
-import { switchesWhileShown } from "./background-core";
+import { mountBackground } from "./background";
+import { BACKGROUND_SECTION, switchesWhileShown } from "./background-core";
 import { BACKGROUND_AGAIN, BACKGROUND_DO, backgroundRows } from "./background-settings";
 import { ownPage } from "./own-page";
 import { hostLink, placeShows } from "./host-link";
 import { type PressHold, pressHold } from "./press-hold";
 import { settingsView } from "./settings";
 import { type SectionId, settingsAddress, settingsAt, settingsStoreFor, shownFor } from "./settings-core";
+import { sheetTurns } from "./sheet-turns";
+import { mountNotices, mountSigned } from "./signed";
+import { signedSwitchesWhileShown } from "./signed-core";
+import { SIGNED_AGAIN, SIGNED_DO, signedBeside, signedRows } from "./signed-settings";
 
 import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
 import { forgetFragment, keptPlaceOf, placeForRound as roundPlace, takeFragment } from "./kept-fragment";
@@ -286,8 +290,10 @@ const greeted = new Map<string, number>();
 const slots = new Map<string, Slot>();
 /** A window of the dock's is over the stage (`underAsking`): everything under it is inert meanwhile. */
 let underAsk = false;
-/** The dock's question about background transactions is over the stage (`underBackgroundSheet`): everything under it is inert meanwhile. */
+/** A sheet of the dock's own is over the stage, its question about background transactions or about the record of what was sent (`underSheet`): everything under it is inert meanwhile. */
 let underBackground = false;
+/** The stage's children the dock's own sheets are drawn in: never inert themselves. */
+const SHEET_ROOTS = ["bg-root", "signed-root"];
 const left = new Set<string>();
 /** A word for one load: random, from the browser. */
 const freshWord = () => wordOf(crypto.getRandomValues(new Uint8Array(WORD_BYTES)));
@@ -947,10 +953,27 @@ const settingsRows = (section: SectionId | "role"): (Node | string)[] => {
         if (hostLinesFor !== who || hostLinesOf !== apps.length) readLines();
         // (Which apps may submit transactions in the background is the supervisor's list too, watched while Settings is up: `drawBackground`.)
         const switches = backgroundSwitches.now();
-        const rows = [...reachRows(), ...mediaRows(), ...askRows(), ...hostRows(), ...(switches ? backgroundRows(el, switches.rows(), switches.said(), (app) => ({ name: backgroundApp(app).name, mark: mark(app, appOf(app)?.name ?? app) })) : [])];
+        // (And which apps may read the record of what this browser sent: its list as well. An app's switch for that
+        // stands under its switch above where it has both, and in rows of its own where it has only this one.)
+        const lines = signedSwitches.now();
+        const named = (app: string) => ({ name: backgroundApp(app).name, mark: mark(app, appOf(app)?.name ?? app) });
+        const rows = [
+            ...reachRows(),
+            ...mediaRows(),
+            ...askRows(),
+            ...hostRows(),
+            ...(switches ? backgroundRows(el, switches.rows(), switches.said(), named, lines ? signedBeside(el, lines.lines(), lines.said(), named) : undefined) : []),
+            ...(lines ? signedRows(el, lines.lines(), lines.said(), named, new Set(switches?.rows().map((row) => row.app))) : []),
+        ];
         return rows.length
             ? rows
-            : [el("p", { class: "said", id: "settings-apps-none" }, "Nothing to set yet. An app is listed here once it can reach you while closed, asks for the camera or microphone, contacts a host outside this network, or asks to submit transactions in the background.")];
+            : [
+                  el(
+                      "p",
+                      { class: "said", id: "settings-apps-none" },
+                      "Nothing to set yet. An app is listed here once it can reach you while closed, asks for the camera or microphone, contacts a host outside this network, asks to submit transactions in the background, or asks to see your activity.",
+                  ),
+              ];
     }
     const rows = keyRowsList();
     if (rows.length) return rows;
@@ -1008,7 +1031,11 @@ const draw = () => {
     } else if (!settingsWanted()) settingsPage.take();
     settingsPage.show();
     // (The switches "Background transactions" are the supervisor's live list: watched while Settings is up for the person as themselves, let go of when it closes.)
-    backgroundSwitches.show(settingsPage.up && who && apart === undefined && !rolePath.length ? who : undefined);
+    const switchesFor = settingsPage.up && who && apart === undefined && !rolePath.length ? who : undefined;
+    backgroundSwitches.show(switchesFor);
+    // (And the switches "Can see your activity", the supervisor's live list too. How long each row has been in view is counted from here: `signedRowsSeen`.)
+    signedSwitches.show(switchesFor);
+    signedRowsSeen();
     drawTop();
     drawPanels();
 
@@ -3344,6 +3371,16 @@ document.addEventListener("click", (event) => {
         case BACKGROUND_AGAIN:
             // ("Try again", where the supervisor's list of those switches could not be read: the person's press reads it again.)
             return void backgroundSwitches.now()?.again();
+        case SIGNED_DO: {
+            // THE PERSON TURNS AN APP'S SWITCH "CAN SEE YOUR ACTIVITY": the supervisor's line to write, on the dock's
+            // word that they pressed and for how long that row had been in view. What is shown is its list, when that
+            // changes; a refusal is said under the row.
+            const app = t.dataset.app;
+            if (!who || !app || !isApp(app)) return;
+            return void signedSwitches.now()?.press(app);
+        }
+        case SIGNED_AGAIN:
+            return void signedSwitches.now()?.again();
         case "media": {
             // THE ACCOUNT SAYS WHETHER AN APP'S FRAME MAY ASK FOR THE CAMERA AND MICROPHONE: one of its settings.
             const app = t.dataset.app;
@@ -4293,7 +4330,7 @@ let keysWere: HTMLElement | null = null;
 const underAsking = (on: boolean) => {
     underAsk = on;
     // (A frame the dock covers stays inert when the window goes: `slotIs`.)
-    for (const child of $("stage").children) if (child.id !== "ask" && child.id !== "bg-root") child.toggleAttribute("inert", on || underBackground || (child instanceof HTMLIFrameElement && !!child.dataset.waiting));
+    for (const child of $("stage").children) if (child.id !== "ask" && !SHEET_ROOTS.includes(child.id)) child.toggleAttribute("inert", on || underBackground || (child instanceof HTMLIFrameElement && !!child.dataset.waiting));
     if (on) {
         // (The dock's question about background transactions may be up: it waits from here on (`drawBackground`), and this window is not under it.)
         $("ask").removeAttribute("inert");
@@ -4345,8 +4382,18 @@ const endAsking = (undecided: boolean) => {
 //   THE NOTICE of each transaction an app submitted so, in a list under the bar (background.tsx).
 // AN APP IS NAMED AS EVERY SENTENCE OF THE DOCK'S NAMES ONE (arrive.ts `namedApp`: the account first, what its
 // listing calls it in the dock's own quotation marks). NOTHING HERE SIGNS ANYTHING, and nothing runs on a clock.
-const backgroundSheet = mountBackground($("bg-root"));
-const backgroundNotice = mountBackgroundNotices($("bg-notice-root"));
+//
+// THE RECORD OF WHAT THIS BROWSER SENT (the rules: signed-core.ts; the supervisor's part: Supervisor SIGNED-LOG.md,
+// "For Home") is drawn beside it, in the same three places and through the same hooks:
+//   THE QUESTION whether an app may read the record, on a sheet of the dock's own (signed.tsx), in the dock's fixed
+//   words alone. THE TWO SHEETS TAKE TURNS (`sheets`, sheet-turns.ts): one question at a time, in the order they came.
+//   THE SWITCH "Can see your activity", in Settings › Apps (signed-settings.ts), for each app that has a line.
+//   THE NOTICE that a transaction was applied as the account which this browser did not send, first in the list of
+//   notices; a press on it opens the app that may read the record (`show`: the one rule for framing an app).
+const sheets = sheetTurns();
+const backgroundSheet = mountBackground($("bg-root"), sheets);
+const signedSheet = mountSigned($("signed-root"), sheets);
+const backgroundNotice = mountNotices($("bg-notice-root"));
 const backgroundApp = (app: string) => {
     const known = appOf(app) as App | undefined;
     const icon = known?.icon ?? icons[app];
@@ -4354,20 +4401,35 @@ const backgroundApp = (app: string) => {
 };
 /** The switches, watched while Settings shows them; each change of what they show draws Settings again. */
 const backgroundSwitches = switchesWhileShown(hooks, () => drawPanels());
-/** What is under the sheet takes no press and no key while it is up; when it goes, what is under the dock's approval window, and a frame the dock covers, stay as they are (`underAsking`, `slotIs`). */
-const underBackgroundSheet = (up: boolean) => {
-    underBackground = up;
-    for (const child of $("stage").children) if (child.id !== "bg-root") child.toggleAttribute("inert", up || (child.id !== "ask" && (underAsk || (child instanceof HTMLIFrameElement && !!child.dataset.waiting))));
+const signedSwitches = signedSwitchesWhileShown(hooks, () => drawPanels(), () => performance.now());
+/**
+ * The rows of the switches "Can see your activity" are in view while Settings shows the section they are in, in the
+ * document the person is looking at: said whenever that may have changed (`draw`, and the document's own word).
+ */
+const signedRowsSeen = () => void signedSwitches.now()?.seen(settingsPage.up && document.visibilityState === "visible" && shownFor(settingsWanted() ?? { word: "" }, document.body.dataset.width === "narrow", rolePath.length > 0).section === BACKGROUND_SECTION);
+document.addEventListener("visibilitychange", signedRowsSeen);
+/** Which of the dock's own sheets is up. */
+const sheetUp = { background: false, signed: false };
+/** What is under a sheet takes no press and no key while it is up; when it goes, what is under the dock's approval window, and a frame the dock covers, stay as they are (`underAsking`, `slotIs`). */
+const underSheet = (sheet: keyof typeof sheetUp) => (up: boolean) => {
+    sheetUp[sheet] = up;
+    underBackground = sheetUp.background || sheetUp.signed;
+    for (const child of $("stage").children) if (!SHEET_ROOTS.includes(child.id)) child.toggleAttribute("inert", underBackground || (child.id !== "ask" && (underAsk || (child instanceof HTMLIFrameElement && !!child.dataset.waiting))));
 };
-/** The sheet and the notices, for who is signed in on this device as themselves; for nobody: neither, and nothing is heard. */
+const [underBackgroundSheet, underSignedSheet] = [underSheet("background"), underSheet("signed")];
+/** The sheets and the notices, for who is signed in on this device as themselves; for nobody: none, and nothing is heard. */
 const drawBackground = () => {
     if (!who || apart !== undefined) {
         backgroundSheet.clear();
+        signedSheet.clear();
         return backgroundNotice.clear();
     }
-    // (ONE THING IS ASKED AT A TIME: while the dock's approval window or its bar is up, the sheet waits.)
-    backgroundSheet.draw(who, hooks, { app: backgroundApp, under: underBackgroundSheet, covered: !$("ask").hidden || !$("bar").hidden });
-    backgroundNotice.draw(who, hooks, { app: backgroundApp, capacity: () => (fuel && fuel !== "none" && fuelFull ? fuelFull : undefined) });
+    // (ONE THING IS ASKED AT A TIME: while the dock's approval window or its bar is up, a sheet waits.)
+    const covered = !$("ask").hidden || !$("bar").hidden;
+    backgroundSheet.draw(who, hooks, { app: backgroundApp, under: underBackgroundSheet, covered });
+    signedSheet.draw(who, hooks, { app: backgroundApp, under: underSignedSheet, covered });
+    // (A press on the notice of a transaction this browser did not send opens the app that may read the record, as any app is opened.)
+    backgroundNotice.draw(who, who, hooks, { app: backgroundApp, named: (app) => backgroundApp(app).name, capacity: () => (fuel && fuel !== "none" && fuelFull ? fuelFull : undefined), open: (app) => show(app, undefined, true) });
 };
 
 // ---------------------------------------------------------------------

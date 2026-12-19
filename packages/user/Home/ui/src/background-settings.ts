@@ -3,7 +3,8 @@
 // the group's name, one line of Home's own under it (what these switches allow), and for each app that asked a row
 // that is its switch, with the app's mark and name as Home says them and under the name what the app wrote when it
 // asked, set apart as the app's own words (`.app-said`, background.css). An app that never asked has no row; where
-// none asked there is nothing, not even the name or the line.
+// none asked there is nothing, not even the name or the line. What else Home has to set for an app that has a row
+// here stands directly under that row (`beside`: signed-settings.ts, the switch "Can see your activity").
 //
 // WHERE NOTHING CHANGED, HOME SAYS SO IN ITS OWN WORDS (`BACKGROUND_WORDS.notKept`, `.notRead`, `.why`): under the
 // row of a switch the supervisor did not turn; and, where its list could not be read, in the rows' place, with the
@@ -19,9 +20,11 @@ export const BACKGROUND_AGAIN = "background-again";
 
 /**
  * The rows, for the supervisor's list as it is now, in its order. `said`: what could not be read or was not turned
- * (background-core.ts `SwitchesSaid`). `app`: an app as Home names it, and its mark.
+ * (background-core.ts `SwitchesSaid`). `app`: an app as Home names it, and its mark. `beside`: the rows that stand
+ * directly under an app's row, where another switch of Home's is that app's too (none: nothing); `apart`: Home's
+ * sentence that the row was not turned stands between, so that they begin a frame of their own.
  */
-export const backgroundRows = (el: El, rows: readonly BackgroundRow[], said: SwitchesSaid, app: (account: string) => { name: string; mark: Node }): Node[] => {
+export const backgroundRows = (el: El, rows: readonly BackgroundRow[], said: SwitchesSaid, app: (account: string) => { name: string; mark: Node }, beside?: (account: string, apart: boolean) => Node[]): Node[] => {
     const head = () => [el("div", { class: "rule" }), el("div", { class: "head" }, el("span", {}, BACKGROUND_NAME))];
     if (said.failed)
         return [
@@ -37,7 +40,7 @@ export const backgroundRows = (el: El, rows: readonly BackgroundRow[], said: Swi
             const { name, mark } = app(row.app);
             const made = el("button", { class: "item switch-row", type: "button", role: "switch", "aria-checked": String(row.on), "data-do": BACKGROUND_DO, "data-app": row.app }, mark, el("div", {}, name, ...(row.reason ? [el("small", { class: "app-said" }, row.reason)] : [])), el("span", { class: `switch${row.on ? " on" : ""}`, "aria-hidden": "true" }));
             const refused = said.refused?.app === row.app ? said.refused : undefined;
-            return refused ? [made, el("p", { class: "said", id: "bg-refused", role: "alert" }, `${BACKGROUND_WORDS.notKept(name)} ${BACKGROUND_WORDS.why[refused.why]}`)] : [made];
+            return [made, ...(refused ? [el("p", { class: "said", id: "bg-refused", role: "alert" }, `${BACKGROUND_WORDS.notKept(name)} ${BACKGROUND_WORDS.why[refused.why]}`)] : []), ...(beside?.(row.app, refused !== undefined) ?? [])];
         }),
     ];
 };
