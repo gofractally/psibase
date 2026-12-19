@@ -564,10 +564,22 @@ try {
             return { own, waits, looking, stay, offers, pays };
         };
         const APPROVED = "Approved. 2 of 2 have approved.";
+        /**
+         * ONLY AFTER A STEP THAT FAILED, in a run that goes on past it (GO_ON=1, for a planted fault): a person whom
+         * that step left on another page is brought back to "New shared account" by the account menu, so that the
+         * next step starts where it would have and is red or green for what it checks itself. In a walk whose steps
+         * pass, nobody is anywhere else and this presses nothing.
+         */
+        const onNew = (p, frame) => !frame.isDetached() && frameOf(p.page, APP) === frame && new URL(frame.url()).pathname === "/new.html";
+        const fromNew = async () => {
+            if (!onNew(one, page1)) page1 = await backToNew(one);
+            if (!onNew(two, page2)) page2 = await backToNew(two);
+        };
 
         await step(two, `5d. THE LAST APPROVAL MEETS THE OFFER: ${A} was made on the page and nobody gave it fuel; ${ONE} proposes; ${TWO}'s notice, "Review", ONE press of "Approve and send": ${TWO}'s approval is applied, ${A}'s own send is refused by the node; the sheet "@${A} is out of fuel", "Not now" and "Pay from ${TWO}"; ONE press of "Pay from ${TWO}": one transaction of ${TWO}'s; "Sent. Paid from @${TWO}."; closed as executed by ${TWO}`, async () => {
             // THE CHAIN BILLS, AND A HAS NOTHING TO PAY WITH: it was made on the page in step 3 and no step so far
             // bought fuel for it. (An account's fuel is told to that account alone: A's cannot be read here.)
+            await fromNew();
             const bills = await reads("vserver", "is_billing_enabled", {});
             check(bills === true, `this chain does not bill (is_billing_enabled: ${JSON.stringify(bills)}): the step would show nothing about who pays`);
             const WHY = "Three days are enough to decide";
@@ -607,6 +619,7 @@ try {
         });
 
         await step(two, `5e. "NOT NOW", THEN "SEND NOW" BY THE OTHER PERSON: ${ONE} proposes; ${TWO} presses "Approve and send" (approval applied, ${A}'s send refused), then "Not now": no transaction, the page says it is approved and not sent because ${A} is out of fuel, "Send now" alone; ${ONE}, from the notice on a page nobody loaded again: "Review", "Send now": ${A}'s send again (refused), the same sheet for ${ONE}; "Pay from ${ONE}": one transaction of ${ONE}'s; "Sent. Paid from @${ONE}."; closed as executed by ${ONE}`, async () => {
+            await fromNew();
             const WHY = "Two days are enough to decide";
             const { id, was, next, cost: proposal } = await proposeDays(one, page1, ONE, WHY);
             const { own } = await toTheLastApproval(two, page2, TWO, ONE, id, was, next, WHY);
@@ -676,6 +689,7 @@ try {
         });
 
         await step(two, `5f. THE ACCOUNT HAS FUEL (set-up: ${producer}, from the command line, buys fuel for ${A}): ${ONE} proposes; ${TWO}'s notice, "Review", ONE press of "Approve and send": ${TWO}'s approval and ${A}'s own send, both applied, no prompt; "Approved and sent."; no sheet, nothing offered; closed as executed by ${A} itself`, async () => {
+            await fromNew();
             const fuelled = await fuel(A);
             const WHY = "Five days, so that nobody is hurried";
             const { id, was, next, cost: proposal } = await proposeDays(one, page1, ONE, WHY);
@@ -703,6 +717,7 @@ try {
         });
 
         await step(two, `5g. "NOT SENT", AND WHY (the account has fuel): ${ONE} proposes that ${A} invite ${GHOST}, a name no account has; ${TWO}'s notice, "Review", ONE press of "Approve and send": the approval is applied, ${A}'s own send is refused by the chain; no sheet; the page says the approval counted, why it was not sent, and offers "Send now"; ONE press of "Send now": refused again, said, and it stays; ${ONE} withdraws it`, async () => {
+            await fromNew();
             check((await reads("accounts", "exists", { name: GHOST })) === false, `${GHOST} is an account on this chain: the send would not be refused`);
             const before = await recordOf(page1, A);
             check(same(before, { members: sorted([`${ONE}:approve`, `${TWO}:approve`]), invited: [], needed: 2, approvers: 2, control: 2, public: false }), `the record of ${A} before the proposal: ${JSON.stringify(before)}`);
