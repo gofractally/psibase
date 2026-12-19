@@ -295,7 +295,8 @@ run boot "$LOGS/boot.out" bash "$BOOT" "$BUILD" "$PORT" "$CHAIN"
 RC=$?
 NODE=$(node_pid)
 if [ "$RC" -ne 0 ] || [ -z "$NODE" ] || ! kill -0 "$NODE" 2> /dev/null || [ ! -S "$CHAIN/socket" ]; then
-    fail "the chain booted (boot-chain.sh): read exit $RC, node ${NODE:-not started}; expected exit 0 and a running node"
+    if [ -z "$NODE" ]; then NODE="no node started"; elif kill -0 "$NODE" 2> /dev/null; then NODE="node $NODE running"; else NODE="node $NODE not running"; fi
+    fail "the chain booted (boot-chain.sh): read exit $RC, $NODE; expected exit 0 and a running node with its socket"
     tail -n 12 "$LOGS/boot.out" | show
     [ ! -s "$CHAIN/node.log" ] || tail -n 6 "$CHAIN/node.log" | show
     exit 1
