@@ -387,6 +387,50 @@ fn a_payment_to_a_hashed_account_keeps_its_name_in_the_request_and_permission() 
     );
 }
 
+/// A DESTINATION IS KEPT AS THE SPELLING THE USER IS SHOWN AND APPROVES:
+/// the text of an account's number (`#...`) is no spelling, and a payment
+/// written with it is refused before anything is recorded. So no approval
+/// and no permission is ever keyed by the `#` text of a destination, and
+/// the spelling an app gives the next time cannot miss the row.
+#[test]
+fn a_destination_written_as_the_text_of_a_number_is_refused_and_nothing_is_kept() {
+    let mut store = wallet_of_alice();
+    let app = "abcdefghijklmnopqrstuvwx";
+    let numbered = account(app).to_string();
+    assert!(numbered.starts_with('#'), "{numbered}");
+    for to in [
+        Address::own(numbered.clone()),
+        Address {
+            trustee: numbered.clone(),
+            beneficiary: app.to_string(),
+            kind: 16,
+            ..Address::default()
+        },
+        Address {
+            trustee: app.to_string(),
+            beneficiary: numbered.clone(),
+            kind: 16,
+            ..Address::default()
+        },
+    ] {
+        let order = Buy {
+            to,
+            ..buy("1", app)
+        };
+        let (reply, out) = pays(&mut store, app, &order);
+        assert_eq!(reply, Err("Use the account's full name.".to_string()));
+        assert!(out.iter().all(|e| e.method != "present"));
+        assert_eq!(
+            (
+                rows(&store, "Asked"),
+                rows(&store, "Approved"),
+                rows(&store, "StandingTo")
+            ),
+            (0, 0, 0)
+        );
+    }
+}
+
 #[test]
 fn a_payment_request_is_recorded_as_asked_under_an_id_that_cannot_be_guessed() {
     let mut store = wallet_of_alice();

@@ -8,7 +8,12 @@
 //! - a keeper whose name is hashed is called by its spelling in every
 //!   sentence and every list of names the wallet words;
 //! - a name a person TYPES goes to the account stored under exactly that
-//!   spelling, and a spelling nothing is stored under is refused.
+//!   spelling, and a spelling nothing is stored under is refused;
+//! - a token is CALLED by its issuer's spelling, and a label a person
+//!   types (or picks from a form's list) is the token of the account
+//!   stored under that spelling;
+//! - a row of the device's tables is found by its accounts' NUMBERS,
+//!   whichever text of an account a view hands back.
 //!
 //! The host is played (tests/played: the runtime's own played host, by
 //! every host's rule): its node has the accounts a test registers, and the
@@ -545,4 +550,345 @@ fn a_typed_name_is_sent_to_the_account_stored_under_it_and_refused_where_none_is
             format!("No account is registered as @{typed}.")
         );
     }
+}
+
+// ---------------------------------------------------------------------
+// (d) A token whose issuer's name is hashed
+
+/// A token as the node answers it: its issuer as the text of the issuer's
+/// NUMBER (`#...` for a hashed one); `name` is its text in quotes, or `null`.
+fn token_of(id: u32, issuer: &str, name: &str) -> String {
+    format!(
+        r#"{{"id":{id},"precision":2,"flags":0,"issuer":"{}","issued":"100000","retired":"0","maxIssued":"1000000","icon":null,"name":{name}}}"#,
+        id_text(issuer)
+    )
+}
+
+/// `owner`'s own balance of the token `token` (`token_of`), as a row of
+/// the wallet query.
+fn own_row(id: u32, owner: &str, amount: u64, token: &str) -> String {
+    format!(
+        r#"{{"node":{{"tokenId":{id},"trustee":"{0}","beneficiary":"{0}","kind":0,"tag":"0","amount":"{amount}","terms":3,"orders":0,"token":{token}}}}}"#,
+        id_text(owner),
+    )
+}
+
+/// Asks the plugin `method` and answers what it asks of the node about a
+/// token with `token` (`{"data":{...}}`), every time it asks; anything
+/// else asked of the node is not to be had. Returns the reply and the
+/// token queries that were asked.
+fn with_node<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>>(
+    request: u64,
+    method: &str,
+    args: Vec<u8>,
+    token: &str,
+) -> (Result<T, String>, Vec<String>) {
+    broker::request(plugin, VIEW, request, method, args);
+    let mut asked_of_node = Vec::new();
+    let reply = loop {
+        let out = sent();
+        if let Some(reply) = out.iter().find(|e| e.in_reply_to == Some(request)) {
+            break reply.clone();
+        }
+        let asked = one(out, "query");
+        let query = query_of(&asked);
+        if query.contains("tokenByName(") || query.contains("token(tokenId:") {
+            asked_of_node.push(query);
+            broker::reply(
+                plugin,
+                asked.request,
+                OK,
+                psio::to_pssz(&token.to_string().into_bytes()),
+            );
+        } else {
+            broker::reply(
+                plugin,
+                asked.request,
+                ERROR,
+                psio::to_pssz(&"refused: not now".to_string()),
+            );
+        }
+    };
+    let reply = if reply.method == OK {
+        Ok(psio::from_pssz::<T>(&reply.body).unwrap())
+    } else {
+        Err(psio::from_pssz::<String>(&reply.body).unwrap())
+    };
+    (reply, asked_of_node)
+}
+
+fn send_form(token_text: &str) -> Vec<u8> {
+    psio::to_pssz(&(api::Draft {
+        account: "bob".into(),
+        amount: "1".into(),
+        token_text: token_text.into(),
+        ..api::Draft::of(api::draft::SEND)
+    },))
+}
+
+fn token_field(form: &api::Form) -> &api::Field {
+    form.fields.iter().find(|f| f.name == "token").unwrap()
+}
+
+#[test]
+fn a_hashed_issuers_token_is_listed_and_picked_by_its_issuers_spelling() {
+    let subscription = start_as("alice");
+    played::register("alice");
+    played::register("bob");
+    let issuer = played::register(HASHED);
+    // Alice holds psi and 25.00 of token 7, which the hashed account
+    // issues and calls "ta". The node answers the token's issuer as the
+    // text of its NUMBER.
+    let ta = token_of(7, HASHED, r#""ta""#);
+    answer(
+        subscription,
+        40,
+        &[
+            row("alice", "alice", 0, 1_000_000, 3, true),
+            own_row(7, "alice", 2_500, &ta),
+        ],
+        &[],
+    );
+
+    // LISTED: the Send form's tokens, each by what it is called. What a
+    // page puts into the field when one is picked (`value`) is the same.
+    let form: api::Form = call("form", send_form("")).unwrap();
+    let called = format!("{HASHED}.ta");
+    assert_eq!(
+        token_field(&form)
+            .choices
+            .iter()
+            .map(|c| (c.value.as_str(), c.label.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("psi", "psi · 100.0000"),
+            (called.as_str(), format!("{called} · 25.00").as_str())
+        ]
+    );
+    // The issuer's spelling was asked of the node once, with nothing else.
+    assert_eq!(played::node_requests(), [vec![issuer.value]]);
+
+    // PICKED: the label comes back as the token's text. Its issuer is the
+    // account the host has stored under that spelling, and the node is
+    // asked for the token of that account's NUMBER.
+    let by_name = format!(r#"tokenByName(issuer: "{}", name: "ta")"#, id_text(HASHED));
+    let found = format!(r#"{{"data":{{"tokenByName":{ta}}}}}"#);
+    let (form, asked) = with_node::<api::Form>(910, "form", send_form(&called), &found);
+    let form = form.unwrap();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(asked[0].contains(&by_name), "{}", asked[0]);
+    assert_eq!(
+        (form.draft.token, token_field(&form).problem.as_str()),
+        (7, "")
+    );
+
+    // The same of `find_token`, and the token it gives is called by the
+    // spelling. Its issuer stays the account itself: the number's text.
+    let (token, asked) = with_node::<Option<api::TokenInfo>>(
+        911,
+        "find_token",
+        psio::to_pssz(&(called.clone(),)),
+        &found,
+    );
+    let token = token.unwrap().expect("the token");
+    assert!(asked[0].contains(&by_name), "{}", asked[0]);
+    assert_eq!(
+        (token.id, token.label.as_str(), token.issuer.as_str()),
+        (7, called.as_str(), id_text(HASHED).as_str())
+    );
+
+    // A token its issuer named as its own account is called by that name
+    // alone, and one word names it.
+    let own_name = token_of(8, HASHED, &format!(r#""{HASHED}""#));
+    let (token, asked) = with_node::<Option<api::TokenInfo>>(
+        912,
+        "find_token",
+        psio::to_pssz(&(HASHED.to_string(),)),
+        &format!(r#"{{"data":{{"tokenByName":{own_name}}}}}"#),
+    );
+    assert!(
+        asked[0].contains(&format!(
+            r#"tokenByName(issuer: "{}", name: "{HASHED}")"#,
+            id_text(HASHED)
+        )),
+        "{}",
+        asked[0]
+    );
+    assert_eq!(token.unwrap().expect("the token").label, HASHED);
+}
+
+#[test]
+fn a_typed_label_whose_issuer_is_no_stored_account_is_refused() {
+    let subscription = start_as("alice");
+    played::register("alice");
+    played::register("bob");
+    answer(
+        subscription,
+        40,
+        &[row("alice", "alice", 0, 1_000_000, 3, true)],
+        &[],
+    );
+    // An issuer whose number would be a hash, and one whose number would
+    // be readable: neither is stored. With a name and with a number.
+    for (request, issuer, token) in [
+        (920, "tkbznonkuu", "ta"),
+        (930, "nobody", "gold"),
+        (940, "tkbznonkuu", "#7"),
+    ] {
+        let typed = format!("{issuer}.{token}");
+        let said = format!("No account is registered as @{issuer}.");
+        for (request, method, args) in [
+            (request, "find_token", psio::to_pssz(&(typed.clone(),))),
+            (request + 1, "form", send_form(&typed)),
+        ] {
+            broker::request(plugin, VIEW, request, method, args);
+            let out = sent();
+            assert!(
+                out.iter().all(|e| e.method != "query"),
+                "the node is not asked for a token of an account nobody registered: {typed}: {:?}",
+                out.iter()
+                    .filter(|e| e.method == "query")
+                    .map(query_of)
+                    .collect::<Vec<_>>()
+            );
+            let reply = out
+                .iter()
+                .find(|e| e.in_reply_to == Some(request))
+                .unwrap_or_else(|| panic!("an answer for {typed}"));
+            if method == "find_token" {
+                assert_eq!(reply.method, ERROR, "{typed}");
+                assert_eq!(psio::from_pssz::<String>(&reply.body).unwrap(), said);
+            } else {
+                assert_eq!(reply.method, OK, "{typed}");
+                let form: api::Form = psio::from_pssz(&reply.body).unwrap();
+                assert_eq!(
+                    (form.draft.token, token_field(&form).problem.as_str()),
+                    (0, said.as_str())
+                );
+                assert!(!form.ready);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_number_written_with_a_hashed_issuers_spelling_is_that_issuers_token() {
+    let subscription = start_as("alice");
+    played::register("alice");
+    played::register("bob");
+    played::register(HASHED);
+    answer(
+        subscription,
+        40,
+        &[row("alice", "alice", 0, 1_000_000, 3, true)],
+        &[],
+    );
+    // Token 7 is the hashed account's, and not named.
+    let unnamed = token_of(7, HASHED, "null");
+    let found = format!(r#"{{"data":{{"token":{unnamed}}}}}"#);
+    let called = format!("{HASHED}.#7");
+    let find = |request: u64, typed: &str| {
+        let (token, asked) = with_node::<Option<api::TokenInfo>>(
+            request,
+            "find_token",
+            psio::to_pssz(&(typed.to_string(),)),
+            &found,
+        );
+        assert!(asked[0].contains("token(tokenId: 7)"), "{}", asked[0]);
+        token
+    };
+    // Written with its issuer's spelling: the token, called by it.
+    let token = find(950, &called).unwrap().expect("token 7");
+    assert_eq!((token.id, token.label.as_str()), (7, called.as_str()));
+    // In a form's token field too.
+    let (form, _) = with_node::<api::Form>(951, "form", send_form(&called), &found);
+    let form = form.unwrap();
+    assert_eq!(
+        (form.draft.token, token_field(&form).problem.as_str()),
+        (7, "")
+    );
+    // Written with another account: refused, and the token is called by
+    // its issuer's spelling in the refusal.
+    assert_eq!(
+        find(952, "alice.#7").unwrap_err(),
+        format!("alice.#7 is not a token: token 7 is {called}.")
+    );
+}
+
+// ---------------------------------------------------------------------
+// (e) The device's tables: a row is found by its accounts' numbers
+
+/// The key the tables hold a row under, as bytes.
+fn key_of<R: psibase_client_plugin::Row>(row: &R) -> Vec<u8> {
+    psio::to_key(&row.key())
+}
+
+/// A row of each table that holds an account is keyed by the account's
+/// NUMBER: written with the spelling and with the `#` text of the number
+/// it is one row, and another account's is another.
+#[test]
+fn a_row_is_keyed_by_its_accounts_numbers_whichever_text_holds_them() {
+    use tokens_client_plugin::state::{Approved, HeldRow, Reader, Waiting};
+    let texts = [HASHED.to_string(), id_text(HASHED)];
+    assert_ne!(texts[0], texts[1]);
+    let waiting = |creditor: &str, debitor: &str| {
+        key_of(&Waiting {
+            token_id: 1,
+            creditor: creditor.to_string(),
+            debitor: debitor.to_string(),
+            tag: 0xa1,
+            ..Waiting::default()
+        })
+    };
+    let held = |custodian: &str| {
+        key_of(&HeldRow {
+            token_id: 1,
+            custodian: custodian.to_string(),
+            kind: 16,
+            tag: 0,
+            ..HeldRow::default()
+        })
+    };
+    let reader = |user: &str, app: &str| {
+        key_of(&Reader {
+            user: user.to_string(),
+            app: app.to_string(),
+            allowed: true,
+        })
+    };
+    let approved = |user: &str, asker: &str, sender: &str| {
+        key_of(&Approved {
+            user: user.to_string(),
+            asker: asker.to_string(),
+            sender: sender.to_string(),
+            to: "bob.bob.0.0".to_string(),
+            first: 0,
+        })
+    };
+    let (spelled, numbered) = (texts[0].as_str(), texts[1].as_str());
+    assert_eq!(waiting(spelled, "alice"), waiting(numbered, "alice"));
+    assert_eq!(waiting("alice", spelled), waiting("alice", numbered));
+    assert_eq!(held(spelled), held(numbered));
+    assert_eq!(reader(spelled, "shop"), reader(numbered, "shop"));
+    assert_eq!(reader("alice", spelled), reader("alice", numbered));
+    assert_eq!(
+        approved(spelled, "shop", "shop"),
+        approved(numbered, "shop", "shop")
+    );
+    assert_eq!(
+        approved("alice", spelled, "shop"),
+        approved("alice", numbered, "shop")
+    );
+    assert_eq!(
+        approved("alice", "shop", spelled),
+        approved("alice", "shop", numbered)
+    );
+    // Another account is another row.
+    assert_ne!(waiting(spelled, "alice"), waiting(READABLE, "alice"));
+    assert_ne!(held(spelled), held(READABLE));
+    assert_ne!(reader("alice", spelled), reader("alice", READABLE));
+    assert_ne!(
+        approved("alice", "shop", spelled),
+        approved("alice", "shop", READABLE)
+    );
 }

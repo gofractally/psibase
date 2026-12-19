@@ -2064,6 +2064,41 @@ fn an_app_reads_the_users_balances_and_accepted_tokens_only_under_the_users_gran
     );
 }
 
+/// THE GRANT IS THE APP'S, WHICHEVER TEXT NAMES IT: an app whose name is
+/// hashed is stamped by its spelling when it asks, and its row is found
+/// (and forgotten) by the account's NUMBER, so the `#` text of that
+/// number names the same row.
+#[test]
+fn a_grant_is_forgotten_by_either_text_of_the_apps_account() {
+    let app = "tkbznonku";
+    let number = psibase::AccountNumber::from_exact(app).unwrap();
+    assert!(number.is_hashed());
+    let numbered = number.to_string();
+    assert_ne!(numbered, app);
+    for forgotten_as in [numbered.as_str(), app] {
+        let mut store = wallet_of_alice();
+        let id = asks_to_read(&mut store, app).unwrap_err();
+        asks(&mut store, VIEW, "decide", psio::to_pssz(&(id, true)))
+            .0
+            .unwrap();
+        assert_eq!(readers(&mut store), [(app.to_string(), true)]);
+        asks(
+            &mut store,
+            VIEW,
+            "forget_reader",
+            psio::to_pssz(&(forgotten_as.to_string(),)),
+        )
+        .0
+        .unwrap();
+        assert_eq!(
+            readers(&mut store),
+            [],
+            "forgotten as {forgotten_as}: the app reads nothing more"
+        );
+        reads_are_not_granted(&mut store, app);
+    }
+}
+
 #[test]
 fn one_users_grant_says_nothing_for_another_user_of_the_same_device() {
     let mut store = wallet_of_alice();
