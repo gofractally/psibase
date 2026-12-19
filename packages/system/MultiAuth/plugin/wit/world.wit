@@ -16,16 +16,8 @@ interface api {
         label: string,
     }
 
-    /// The current user approves proposal `id`: their own transaction, `approve(id)`. Nothing is sent
-    /// by it, whether or not it completes the proposal.
+    /// The current user approves proposal `id`.
     approve: func(id: u64) -> result<_, error>;
-
-    /// The current user approves proposal `id` AND SENDS IT, in ONE transaction of their own:
-    /// `approve(id)`, then `sendPreApproved(id)`. For the approval that completes a proposal. The chain
-    /// applies both or neither: where the send is refused (the approvals are not there after all, an
-    /// action of the proposal fails), so is the approval, and the page sends the approval alone
-    /// (`approve`).
-    approve-and-send: func(id: u64) -> result<_, error>;
 
     /// The current user rejects proposal `id`, with a reason.
     reject: func(id: u64, reason: string) -> result<_, error>;
@@ -119,10 +111,21 @@ interface api {
         lifetime: u32,
     }
 
-    /// The current user sends proposal `id`, which has the approvals it needs: their own
-    /// transaction, `sendPreApproved(id)`, signed and paid for like any other of theirs. Its actions
-    /// run as the proposal's account; the sender brings no authority (the approvals are the
-    /// authority), and the account needs no fuel. The service takes it from a member of that
-    /// account who may propose or approve, whether or not they approved it, and from nobody else.
-    send-pre-approved: func(id: u64) -> result<_, error>;
+    /// The send of proposal `id` of `account`, which has the approvals it needs: one
+    /// transaction with no signature whose one action is `account -> sendPreApproved(id)`,
+    /// charged to `account`. Nothing of the current user's is signed. THIS IS THE SEND THAT IS
+    /// TRIED FIRST.
+    /// Where the node refuses it because `account` has no fuel, the error is this plugin's own and
+    /// its message begins with the kind `out-of-fuel: ` (then "<account> is out of fuel"): a page
+    /// goes by that kind, and may then offer the current user to pay (`pay-and-send`). Any other
+    /// refusal is the host's error as it came ("node-refused: ..." and the others).
+    send-pre-approved: func(account: string, id: u64) -> result<_, error>;
+
+    /// The current user sends proposal `id` THEMSELVES AND PAYS FOR IT: their own transaction,
+    /// `sendPreApproved(id)`, signed and billed like any other of theirs. For an account that is out
+    /// of fuel; a page calls it only after the person pressed its offer to pay. Its actions run as
+    /// the proposal's account; the sender brings no authority (the approvals are the authority).
+    /// The service takes it from a member of that account who may propose or approve, whether or
+    /// not they approved it, and from nobody else.
+    pay-and-send: func(id: u64) -> result<_, error>;
 }

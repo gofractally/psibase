@@ -10,12 +10,14 @@
 //!   `render`, `working-on`, `page` and `level` are the service's own word
 //!   about its actions and accounts.
 //! - `api`: what the service's own pages do as the current user (approve,
-//!   reject, withdraw, propose a new record, send an approved proposal).
-//!   EVERY ONE IS THE PERSON'S OWN TRANSACTION, the send too: the member
-//!   who presses sends it as themselves and pays for it (the service takes
-//!   a send from a member who may propose or approve), and the approval
-//!   that completes a proposal carries the send in the same transaction
-//!   (`approve-and-send`). Nothing here is sent as the account.
+//!   reject, withdraw, propose a new record), each the person's own
+//!   transaction, and THE SEND OF AN APPROVED PROPOSAL, which has two
+//!   roads: the ACCOUNT'S OWN unsigned send, billed to the account, which
+//!   is tried first (`send-pre-approved`: the host's `push-pre-approved`);
+//!   and, where that was refused because the account has no fuel (this
+//!   plugin's error of the kind `out-of-fuel`), the PERSON'S OWN signed
+//!   send, which they pay for (`pay-and-send`: a page calls it only after
+//!   the person pressed its offer).
 #[allow(warnings)]
 mod bindings;
 mod errors;
@@ -219,15 +221,6 @@ impl Api for AuthMulti {
         Transact::add_action_to_transaction("approve", &psio::to_pssz(&(id,)))
     }
 
-    fn approve_and_send(id: u64) -> Result<(), Error> {
-        own_page_only("approve-and-send")?;
-        // ONE CALL, ONE TRANSACTION: both actions are the current user's.
-        for (method, data) in approval_with_send(id) {
-            Transact::add_action_to_transaction(method, &data)?;
-        }
-        Ok(())
-    }
-
     fn reject(id: u64, reason: String) -> Result<(), Error> {
         own_page_only("reject")?;
         Transact::add_action_to_transaction("reject", &psio::to_pssz(&(id, reason)))
@@ -361,8 +354,26 @@ impl Api for AuthMulti {
         )
     }
 
-    fn send_pre_approved(id: u64) -> Result<(), Error> {
+    fn send_pre_approved(account: String, id: u64) -> Result<(), Error> {
         own_page_only("send-pre-approved")?;
+        let billed = name(&account)?;
+        let (method, data) = send_of(id);
+        // The account's own send: no claim, no signature, billed to the account. Where the node
+        // refuses it because the account cannot pay, the refusal is given this plugin's mark
+        // (`refused_for_fuel` is the one place that reads the node's words); any other refusal is
+        // passed on as it came.
+        RolesHost::push_pre_approved(&account, method, &data).map_err(|refused| {
+            if refused_for_fuel(billed, refused.code, &refused.message) {
+                ErrorType::OutOfFuel(account.clone()).into()
+            } else {
+                refused
+            }
+        })
+    }
+
+    fn pay_and_send(id: u64) -> Result<(), Error> {
+        own_page_only("pay-and-send")?;
+        // The current user's own transaction: signed and paid for like any other of theirs.
         let (method, data) = send_of(id);
         Transact::add_action_to_transaction(method, &data)
     }

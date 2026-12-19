@@ -34,16 +34,52 @@ pub struct NewMember {
 
 pub const SERVICE_NAME: &str = "auth-multi";
 
-/// The send of proposal `id`: the action a person sends as themselves, with its packed arguments.
+/// The send of proposal `id`, with its packed arguments: the one action of the account's own unsigned
+/// transaction, and the action a member sends as themselves where the account cannot pay.
 pub fn send_of(id: u64) -> (&'static str, Vec<u8>) {
     ("sendPreApproved", psio::to_pssz(&(id,)))
 }
 
-/// What the approval that completes proposal `id` sends, IN THIS ORDER, as one transaction of the
-/// person's: the approval, then the send. (The other way round the send would be refused: the approval
-/// it needs is not there yet.)
-pub fn approval_with_send(id: u64) -> [(&'static str, Vec<u8>); 2] {
-    [("approve", psio::to_pssz(&(id,))), send_of(id)]
+/// The code of the host's error for a `push-pre-approved` THE NODE refused, and the kind its message
+/// begins with (packages/user/Supervisor/ui/src/plugin/roles-host.ts, `REFUSED.node`): after the kind come
+/// the node's own words, cut at 300 characters.
+pub const NODE_REFUSED_CODE: u32 = 8;
+pub const NODE_REFUSED: &str = "node-refused: ";
+/// What the network's resource service says, after an account, of an account that cannot pay for a
+/// transaction it is billed for
+/// (packages/system/VirtualServer/service/src/tx_cache/balance_cache.rs). It says the account as the
+/// text of its number: the name, or `#` and 13 characters for a name that does not fit its number.
+pub const NO_FUEL_WORDS: &str = " has insufficient resource balance";
+/// The kind this plugin's own error begins with where the account's send was refused because the
+/// account has no fuel (`ErrorType::OutOfFuel`): THE MARK the service's pages go by.
+pub const OUT_OF_FUEL: &str = "out-of-fuel: ";
+
+/// WHETHER THE ACCOUNT'S OWN SEND WAS REFUSED BECAUSE `account`, WHICH IS BILLED FOR IT, HAS NO FUEL:
+/// `code` and `message` are the host's error for the `push-pre-approved` of `account`'s send.
+///
+/// THIS IS THE ONE PLACE THAT READS THE WORDS. Neither the node's refusal nor the host's error has a
+/// mark of its own for "the account that pays has no fuel" (the node says who refused, a service or
+/// itself, and which action; the host says that the node refused, code 8). So it is told by the
+/// resource service's sentence, and only when the refusal is EXACTLY that sentence about EXACTLY the
+/// account whose send was pushed (as the resource service says an account: the text of its number):
+/// the same words about another account, the words inside a longer text, a text that was cut off,
+/// and every other refusal are not it. Everything after this goes by the mark this plugin then gives
+/// (`OUT_OF_FUEL`), never by text.
+pub fn refused_for_fuel(account: AccountNumber, code: u32, message: &str) -> bool {
+    let billed = account.to_string();
+    code == NODE_REFUSED_CODE
+        && account.value != 0
+        && message
+            .strip_prefix(NODE_REFUSED)
+            .and_then(|words| words.strip_prefix(billed.as_str()))
+            == Some(NO_FUEL_WORDS)
+}
+
+/// The message of this plugin's own error for that (`ErrorType::OutOfFuel`): the kind, which is the
+/// mark, then words that can be read as they are (the pages say it in their own). `account`: its
+/// name, as the page gave it.
+pub fn out_of_fuel(account: &str) -> String {
+    format!("{OUT_OF_FUEL}{account} is out of fuel")
 }
 
 pub fn account_number(name: &str) -> Option<AccountNumber> {
