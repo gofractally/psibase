@@ -269,6 +269,16 @@ fn actions_of(run: &Run, sender: AccountNumber, action: &str, args: &Value) -> (
             ex.inProportion(market(), tk("token"), arg(args, "amount")),
             Out::Amount,
         ),
+        // Rule 4c, the entry: its clock step and its covers first (it IS among STEPS_CLOCK).
+        "enterInProportion" => one(
+            ex.enterInProportion(
+                market(),
+                tk("token"),
+                arg(args, "amount"),
+                arg(args, "atMost"),
+            ),
+            Out::Enter,
+        ),
         "setOpen" => one(ex.setOpen(arg(args, "bits") as u32), Out::Nothing),
         "setParams" => {
             let params = params_over(&args["params"], MarginParams::DEFAULTS)
@@ -334,6 +344,7 @@ fn actions_of(run: &Run, sender: AccountNumber, action: &str, args: &Value) -> (
 /// the market.
 const STEPS_CLOCK: &[&str] = &[
     "enterPool",
+    "enterInProportion",
     "exitPool",
     "placeLimit",
     "take",
@@ -1880,16 +1891,6 @@ pub fn play(name: &str, vector: &Value) {
         .filter(|_| !by_hand)
     {
         println!("vector {name}: NOT PLAYED, model only: {why}");
-        return;
-    }
-    // NOT BUILT YET (the next piece of work): rule 4c under stage 2. The merge of the model at
-    // 4e1d285ec9 brought `enterInProportion` as stage 1 has it; its clock step and covers before the
-    // figure are not built, so the five vectors that hold it are not played.
-    let enters = vector["steps"]
-        .as_array()
-        .is_some_and(|s| s.iter().any(|s| s["action"] == "enterInProportion"));
-    if enters {
-        println!("vector {name}: NOT PLAYED, rule 4c under stage 2 is not built yet");
         return;
     }
     let lacks = needs(vector, part::BUILT);

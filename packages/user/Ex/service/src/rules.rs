@@ -888,6 +888,12 @@ pub struct Act<'a, W: World> {
     /// A TRIAL'S COVER STEP: the lend rows stay as the step left them (a
     /// step is no action: the action that follows it ends them).
     keep_lend: bool,
+    /// RULE 4c's ENTRY ([`Act::enter_with_no_leg`]): rule 4's entry of two
+    /// amounts in proportion makes NOTHING of the covers of its own. The
+    /// action's K1 was made before its figure was read; the entry has no
+    /// leg, so K1b has nothing to cover ahead of, K2 nothing to read, and
+    /// K1a nothing to end.
+    alone: bool,
 }
 
 impl<'a, W: World> Act<'a, W> {
@@ -951,6 +957,7 @@ impl<'a, W: World> Act<'a, W> {
             lend: lend::Held::default(),
             debt_read: false,
             keep_lend: false,
+            alone: false,
         })
     }
 
@@ -2213,7 +2220,8 @@ impl<'a, W: World> Act<'a, W> {
             }
         };
         let mut selling = direction(&self.p);
-        if let Some(sells) = selling {
+        // (Rule 4c's entry makes no cover of its own: [`Act::alone`].)
+        if let Some(sells) = selling.filter(|_| !self.alone) {
             if self.before_legs()? > 0 {
                 // K1 and K1b before a conversion's legs: the covers moved
                 // the pool, and the conversion is of the pool as they left it.
@@ -2576,8 +2584,17 @@ impl<'a, W: World> Act<'a, W> {
     /// all the same (anything sold or bought, a fee, a level traded with, a
     /// trade for the tape) the action fails `fault: leg`: it never sells
     /// silently. `returned` is nothing: no more was taken than was paid in.
+    ///
+    /// Stage 2: the entry makes no K1, K1b, K2 or K1a of its own
+    /// ([`Act::alone`]), and THE GUARD READS THE ENTRY ALONE: a cover step
+    /// the action made before it traded, and that trade is the cover's
+    /// (event 13 with its own event 3; it is never the action's tape and
+    /// never in `out`).
     pub fn enter_with_no_leg(&mut self, base: u64, quote: u64) -> R<EnterOut> {
-        let mut out = self.enter(base, quote, 0)?;
+        self.alone = true;
+        let out = self.enter(base, quote, 0);
+        self.alone = false;
+        let mut out = out?;
         if out.sold != (0, 0)
             || out.bought != (0, 0)
             || out.fee != 0
@@ -2720,6 +2737,17 @@ pub fn in_proportion<W: World>(w: &mut W, market: u32, token: u32, amount: u64) 
 /// [`Act::enter`]'s (rule 4's). The refusals in their order: `no market`,
 /// `not this market's token`, `zero amount`, `overflow`, `too much`; then
 /// rule 4's with the two amounts. Nothing is sold: [`Act::enter_with_no_leg`].
+///
+/// STAGE 2 (`actions-2.md` at rule 4, "RULE 4c UNDER STAGE 2"), in order:
+/// (i) the three refusals that read no figure, before anything of stage 2
+/// is read; (ii) WHAT THE ACTION DOES FIRST OF ITS OWN: the market's clock
+/// step (C1, with K1c when interest was due) and then K1, the sender's own
+/// position covered like any other, the two together at most
+/// `coversPerAction` steps; (iii) the figure, OF THE ROWS (ii) LEAVES: the
+/// state the entry is made in (`overflow`, `too much`); (iv) rule 4's entry
+/// of exactly the two amounts, with no cover of its own; (v) 4n. The figure
+/// is of the market's own row (reserve and fee pot), never of the pool's
+/// balance at the token service, which is less what is lent.
 pub fn enter_in_proportion<W: World>(
     w: &mut W,
     market: u32,
@@ -2727,9 +2755,16 @@ pub fn enter_in_proportion<W: World>(
     amount: u64,
     at_most: u64,
 ) -> R<EnterOut> {
-    let mut act = Act::new(w, market)?;
-    // (Stage 2, not built: what the action does first of its own, its clock
-    // step and its covers, comes HERE, so that the figure is taken after it.)
+    let mut act = Act::quiet(w, market)?;
+    // (i) Rule 4b's refusals that read no figure.
+    match proportion(&act.m, &act.p, token, amount) {
+        Err(text) if text != OVERFLOW => return Err(text),
+        _ => {}
+    }
+    // (ii) The clock step, then K1.
+    act.clock_step()?;
+    act.k1_steps(false)?;
+    // (iii) The figure, from the rows they left.
     let other = proportion(&act.m, &act.p, token, amount)?;
     if other > at_most {
         return Err(TOO_MUCH);

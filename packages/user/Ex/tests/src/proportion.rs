@@ -58,6 +58,9 @@ fn part(v: u64, n: u64, d: u64) -> u64 {
 struct Asked {
     markets: Vec<MarketRow>,
     pools: Vec<PoolRow>,
+    /// Both tokens of every market are owed (so that K1 looks for the
+    /// weakest position; there is none).
+    owes: bool,
     log: RefCell<Vec<String>>,
 }
 
@@ -112,7 +115,7 @@ impl World for Asked {
     fn put_position(&mut self, _: &PositionRow) { self.say("WRITES position") }
     fn del_position(&mut self, _: AccountNumber, _: u32) { self.say("WRITES position") }
     fn weak(&mut self, _: u32, _: u8, _: u32) -> Option<PositionRow> { self.say("weak"); None }
-    fn debt(&mut self, market: u32, _: u8) -> Option<DebtRow> { self.say(&format!("debt {market}")); None }
+    fn debt(&mut self, market: u32, t: u8) -> Option<DebtRow> { self.say(&format!("debt {market}")); self.owes.then(|| DebtRow { sd: 1_000, ds: 1_000, ..rules::debt::no_debt(market, t) }) }
     fn put_debt(&mut self, _: &DebtRow) { self.say("WRITES debt") }
     fn lend_gen(&mut self, _: u32, _: u8, _: u32, _: u32) -> Option<LendGenRow> { self.say("lend_gen"); None }
     fn put_lend_gen(&mut self, _: &LendGenRow) { self.say("WRITES lend_gen") }
@@ -190,6 +193,7 @@ fn two_markets() -> Asked {
             pool_of(1, 5_000_000_000, 70_000_000, 11, 13, 5_000_000_000),
             pool_of(7, 999_375_586, 100_062_480_414, 0, 62_481, 1_000_000_000),
         ],
+        owes: false,
         log: RefCell::new(Vec::new()),
     }
 }
@@ -258,6 +262,77 @@ fn the_read_asks_for_the_market_and_its_pool_and_nothing_else() {
             Err("no market")
         );
         assert_eq!(world.asked(), vec![format!("market {market}")]);
+    }
+}
+
+/// RULE 4c UNDER STAGE 2, WHAT THE ENTRY ASKS FOR AND WHEN (`actions-2.md`
+/// at rule 4, the action's order (i) to (iii)). (i) The refusals that read
+/// no figure ask for NOTHING OF STAGE 2: the market's row, its pool's row,
+/// and what every action reads of stage 1; `no market` for the market's row
+/// alone. (ii) and (iii): where the FIGURE refuses (`overflow`, `too much`)
+/// the action has made its clock step and looked for its covers first: the
+/// clock was asked for, and after it the weakest position of each token
+/// (K1; both tokens are owed in this world and nobody is in the index).
+#[test]
+fn the_entry_asks_for_its_clock_and_covers_before_its_figure() {
+    let mut world = two_markets();
+    world.owes = true;
+    let stage_1 = |market: u32| {
+        vec![
+            format!("market {market}"),
+            format!("pool {market}"),
+            "config".to_string(),
+            "ex".to_string(),
+            "sender".to_string(),
+            "now".to_string(),
+        ]
+    };
+    for (market, token, amount, said) in [
+        (7, 23, 5, NOT_ITS_TOKEN),
+        (7, 9, 0, NOT_ITS_TOKEN),
+        (7, 21, 0, "zero amount"),
+        (1, 22, 0, "zero amount"),
+    ] {
+        let done = rules::enter_in_proportion(&mut world, market, token, amount, u64::MAX);
+        assert_eq!(
+            done.map(|_| ()),
+            Err(said),
+            "enterInProportion({market}, {token}, {amount})"
+        );
+        assert_eq!(
+            world.asked(),
+            stage_1(market),
+            "what enterInProportion({market}, {token}, {amount}) asked for before `{said}`"
+        );
+    }
+    for (market, token, amount) in [(9, 21, 5), (0, 22, 0)] {
+        let done = rules::enter_in_proportion(&mut world, market, token, amount, u64::MAX);
+        assert_eq!(done.map(|_| ()), Err("no market"));
+        assert_eq!(world.asked(), vec![format!("market {market}")]);
+    }
+    for (market, token, amount, at_most, said) in [
+        // The figure is 100,125,063 (the read's test above): one atom under it.
+        (7, 21, 1_000_000, 100_125_062, TOO_MUCH),
+        (7, 21, 1_000_000, 0, TOO_MUCH),
+        (7, 21, 184_237_029_512_635_897, u64::MAX, "overflow"),
+        (7, 21, u64::MAX, u64::MAX, "overflow"),
+    ] {
+        let done = rules::enter_in_proportion(&mut world, market, token, amount, at_most);
+        let at = format!("enterInProportion({market}, {token}, {amount}, {at_most})");
+        assert_eq!(done.map(|_| ()), Err(said), "{at}");
+        let asked = world.asked();
+        assert_eq!(asked[..6], stage_1(market)[..], "{at}");
+        let clock = asked
+            .iter()
+            .position(|a| *a == format!("clock {market}"))
+            .unwrap_or_else(|| panic!("{at} is `{said}` before its clock step: {asked:?}"));
+        // (The weakest of each token is read once before the clock step too:
+        // event 7's figures as the action found them. K1's look is after it.)
+        assert_eq!(
+            asked[clock..].iter().filter(|a| *a == "weak").count(),
+            2,
+            "{at}: after its clock step K1 looks at the weakest of each token: {asked:?}"
+        );
     }
 }
 

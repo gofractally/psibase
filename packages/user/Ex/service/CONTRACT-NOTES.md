@@ -500,8 +500,9 @@ under the two amounts, and why its two texts (`too much`, `fault: leg`) are this
   (`insufficient funds`, `too few shares`), then the test that it made no leg (`fault: leg`),
   then `returned` set to nothing; and `Act::done`, as every action ends.
 - THE FIGURE IS TAKEN ON THE ROWS THE ACTION HAS IN HAND, the ones its entry then changes: the
-  pool is not read a second time between the figure and the entry. **Stage 2 (NOT BUILT):**
-  the action's own clock step and its covers go before that line, on the same rows.
+  pool is not read a second time between the figure and the entry. **Stage 2:** the action's
+  own clock step and its covers go before that line, on the same rows ("Rule 4c under stage 2"
+  below).
 - `fault: leg` is tested after rule 4's entry has sent its transfers. A refusal aborts the
   action and nothing of them stays, so rule 4's code is left as it is. The test names five
   things: something sold, something bought, a fee, a level traded with, a trade for the tape.
@@ -1050,7 +1051,8 @@ commit the driver still held the figure to this build's constant.
   no shared vector reaches. THEIR EXPECTATIONS ARE THE MODEL'S, never written by hand: a shared
   vector is copied, its steps changed, and `ex-vec write <file>` (the model's tool, built from this
   tree's `model/`) writes every `expect` and the final queries; `ex-vec check` holds them. An amount
-  that must sit at a line (the most a position can move out) is found by asking the model. Eight:
+  that must sit at a line (the most a position can move out) is found by asking the model. Eight
+  of 2e (a ninth, `proportion-enter-outside-left`, is rule 4c's: its section below):
   - `cancel-all-lend-stays`: 7b with 7L where a lend order stays (K1a's hold and rule C's, event 18
     with `action` 4, accepted with 0 where nothing left, then the leaving as by `cancel`).
   - `cancel-all-lend-one-by-one`: `cancelAll`'s orders one by one, each judged with those before it
@@ -1093,3 +1095,56 @@ commit the driver still held the figure to this build's constant.
   again the same way (`ex-vec write` keeps the steps and writes what the model answers; a step that
   is then refused where the note says it is taken means the scenario has to be made again).
 - NOT MEASURED: any action in a market with lend levels (W, C6, L1, a leaving with its covers).
+
+## Rule 4c under stage 2: `enterInProportion` makes its clock step and its covers first (2026-12-19)
+
+The text: `actions-2.md` at rule 4, the line "RULE 4c UNDER STAGE 2"; the model's list for the
+service, item 6 (`model/CONTRACT-NOTES.md`). No declared shape changes: the action, its result and
+its events are stage 1's.
+
+- THE ORDER (`rules::enter_in_proportion`). (i) `Act::quiet` (`no market`: the market's row, its
+  pool's row and what every action reads of stage 1) and rule 4b's refusals that read no figure
+  (`not this market's token`, `zero amount`): NOTHING OF STAGE 2 IS READ before them. (ii) The
+  market's clock step (C1, with K1c when interest was due), then K1 (`k1_steps(false)`: the sender's
+  own position covered like any other; the clock's steps and these together at most
+  `coversPerAction`), as before a taking out of a margin row. (iii) The figure, by rule 4b's own
+  function on the rows (ii) left: `overflow`, `too much`. (iv) Rule 4's entry of exactly the two
+  amounts. (v) 4n, which is rule 4's own last line: nothing of it is rule 4c's.
+- THE ENTRY MAKES NO COVER OF ITS OWN (`Act::alone`, set by `Act::enter_with_no_leg` around rule
+  4's `Act::enter`). The figure is a ceiling, so the two amounts are in general NOT exactly in
+  proportion (the other token is over by less than an atom), and rule 4's entry would take them for
+  a conversion and make K1, K1b, K2's reading and K1a's hold before legs it then does not make.
+  With the flag it makes none of the four: the action's K1 was made before the figure was read (a
+  second K1 would cover again and move the rows the figure was read from); it has no leg for K1b to
+  cover ahead of, for K2 to read the weakest for, or for K1a to end. So an entry in proportion is
+  made while somebody is still outside, where `coversPerAction` did not reach him.
+- THE GUARD `fault: leg` READS THE ENTRY ALONE, and did before: `out` holds rule 4's legs and the
+  action's tape is the action's own trade. A cover step's trade goes to the cover's events (13 with
+  its own 3) and never to the tape, so the guard needed no change; the fault that makes it read
+  the covers is planted (EP3).
+- THE FIGURE IS OF THE MARKET'S OWN ROW (`X + FX`, `Y + FY`, the pool row `ex` keeps), as the
+  read's is: under stage 2 the pool's balance at the token service is that less what is lent, plus
+  what the lenders are owed and the exit queue's dues.
+- THE RESULT is rule 4's for the two amounts: `sold`, `bought`, `fee`, `levels` 0 whatever the
+  covers traded, `returned` `{0, 0}`. THE TRANSFERS: the covers' first (and a looked-at position's
+  repayment, M2), then the entry's three. An entry whose shares all net sends event 12 and no
+  `poolChanged`, by `Act::done` as for `enterPool`.
+- `enterPool` IS AS IT WAS at this commit: with two amounts exactly in proportion it makes no K1.
+  The model's c1e73b6d7c changes that (the clock step and K1 first, always, and a conversion with
+  no second K1); it is not merged here yet and comes with the model's next commit.
+- THE DRIVER (`tests/src/driver2.rs`) plays `enterInProportion` and counts it among the actions
+  that run C1. The five shared vectors `proportion-enter-{crowd,clock-long,clock-short,netted,
+  band-edge}` play whole. ONE OWN VECTOR, `proportion-enter-outside-left` (its expectations the
+  model's): the state of `proportion-enter-crowd` after its poke with `coversPerAction` 1, two
+  positions outside; a deposit nobody has counted is paid into the weakest's margin row; the
+  entry's K1 looks at him (M1 counts the deposit, M2 repays, he is inside: no cover step) and ends,
+  with the other still outside. THE ENTRY IS MADE ALL THE SAME, with no cover; a `cover` after it
+  covers the other. No shared vector has somebody outside when the entry itself is made (in
+  `proportion-enter-crowd` the entry's K1 covers the last one).
+- A UNIT TEST with the world that writes down what it is asked
+  (`the_entry_asks_for_its_clock_and_covers_before_its_figure`): the three first refusals ask for
+  the market's row, the pool's row and stage 1's configuration and for nothing else; where the
+  figure refuses, the clock was asked for and after it the weakest of each token.
+- Stage 1's property test in memory (`the_service_enters_in_proportion_what_the_model_enters`) runs
+  as before: its world has every part closed and a clock at the block's time, and the model's twin
+  has the market's stage 2 figures since the merge at 4e1d285ec9.

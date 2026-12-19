@@ -1,4 +1,5 @@
-"""THE PLANTED FAULTS of the Ex service, stage 2 (sub-stages 2a to 2f): the data of faults.py.
+"""THE PLANTED FAULTS of the Ex service, stage 2 (sub-stages 2a to 2f, and rule 4c under stage 2): the data of
+faults.py.
 
 A fault is (id, what it is, [(file under packages/user/Ex, the text that is there, the text planted)], the
 filter of tests/run.sh that must go red).
@@ -406,7 +407,24 @@ FAULTS_2E = [
  ('LE54', 'the query service says POST_ONLY for an order of kind LEND', [(Q, '            _ => OrderKind::Lend,\n', '            _ => OrderKind::PostOnly,\n')], 'stage2_lend_leave_after_covers'),
 ]
 
-FAULTS = FAULTS_2F + FAULTS_2AB + FAULTS_2CD + FAULTS_2E
+# ---- RULE 4c UNDER STAGE 2 (`enterInProportion`: its clock step and its covers first, the figure from the rows
+# ---- they leave, the entry with no cover of its own, the guard on the entry alone, 4n). Stage 1's faults of the
+# ---- rule (the figure, the order of its refusals, the guard) are stage 1's and are not here.
+FAULTS_4C = [
+ ('EP1', "rule 4c: the figure is read BEFORE the action's clock step and covers (the hour's interest is in the pot when the entry is made, and not in the figure)", [(R, '    // (ii) The clock step, then K1.\n    act.clock_step()?;\n    act.k1_steps(false)?;\n    // (iii) The figure, from the rows they left.\n    let other = proportion(&act.m, &act.p, token, amount)?;\n', '    // (iii) The figure, from the rows they left.\n    let other = proportion(&act.m, &act.p, token, amount)?;\n    // (ii) The clock step, then K1.\n    act.clock_step()?;\n    act.k1_steps(false)?;\n')], 'stage2_proportion_enter_clock_long'),
+ ('EP1u', 'the same, against the world that writes down what it is asked (`overflow` comes before the clock is asked for)', [(R, '    // (ii) The clock step, then K1.\n    act.clock_step()?;\n    act.k1_steps(false)?;\n    // (iii) The figure, from the rows they left.\n    let other = proportion(&act.m, &act.p, token, amount)?;\n', '    // (iii) The figure, from the rows they left.\n    let other = proportion(&act.m, &act.p, token, amount)?;\n    // (ii) The clock step, then K1.\n    act.clock_step()?;\n    act.k1_steps(false)?;\n')], 'the_entry_asks_for_its_clock_and_covers_before_its_figure'),
+ ('EP2', "rule 4c: the clock step alone, no K1 before the figure (the model's EnterNoCovers)", [(R, '    act.clock_step()?;\n    act.k1_steps(false)?;\n', '    act.clock_step()?;\n')], 'stage2_proportion_enter_crowd'),
+ ('EP2u', 'the same, against the world that writes down what it is asked (nobody looks for the weakest after the clock step)', [(R, '    act.clock_step()?;\n    act.k1_steps(false)?;\n', '    act.clock_step()?;\n')], 'the_entry_asks_for_its_clock_and_covers_before_its_figure'),
+ ('EP3', "rule 4c: the guard `fault: leg` reads the whole action, so a cover step's trade trips it", [(R, '            || out.levels != 0\n            || self.tape.is_some()\n        {\n            return Err(LEG);\n', '            || out.levels != 0\n            || self.tape.is_some()\n            || !self.cover_events.is_empty()\n        {\n            return Err(LEG);\n')], 'stage2_proportion_enter_crowd'),
+ ('EP4', "rule 4c: the result counts the action's cover steps as the entry's levels", [(R, '            return Err(LEG);\n        }\n        out.returned = (0, 0);\n', '            return Err(LEG);\n        }\n        out.levels = self.k1_covers;\n        out.returned = (0, 0);\n')], 'stage2_proportion_enter_crowd'),
+ ('EP5', 'rule 4c: an entry in proportion does not net against the exit queue (4n)', [(R, '        // as the entry left them. No transfer.\n        self.slice(Some(sh))?;\n', '        // as the entry left them. No transfer.\n        if !self.alone {\n            self.slice(Some(sh))?;\n        }\n')], 'stage2_proportion_enter_netted'),
+ ('EP6', "rule 4c: the refusals that read no figure come after the clock step and the covers (stage 2 is read before `not this market's token` and `zero amount`)", [(R, '    match proportion(&act.m, &act.p, token, amount) {\n        Err(text) if text != OVERFLOW => return Err(text),\n        _ => {}\n    }\n', '')], 'the_entry_asks_for_its_clock_and_covers_before_its_figure'),
+ ('EP7', "rule 4c: the entry makes the covers of a conversion's legs too (a second K1, K1b, K2 and K1a's hold of its own)", [(R, '        if let Some(sells) = selling.filter(|_| !self.alone) {\n', '        if let Some(sells) = selling {\n')], 'stage2_b_proportion_enter_outside_left'),
+ ('EP8', "rule 4c: the figure is of the pool's row at the token service (under stage 2 less what is lent, plus what the lenders are owed)", [(R, '    // (iii) The figure, from the rows they left.\n    let other = proportion(&act.m, &act.p, token, amount)?;\n', '    // (iii) The figure, from the rows they left.\n    let mut seen = act.p.clone();\n    let row = pool_row(act.ex, market);\n    seen.x = act.w.look(act.m.base, &row).amount - seen.fx;\n    seen.y = act.w.look(act.m.quote, &row).amount - seen.fy;\n    let other = proportion(&act.m, &seen, token, amount)?;\n')], 'stage2_proportion_enter_clock_long'),
+ ('EP9', 'rule 4c: `too much` is never said (`atMost` is not read)', [(R, '    if other > at_most {\n        return Err(TOO_MUCH);\n    }\n', '    if other > at_most && other == 0 {\n        return Err(TOO_MUCH);\n    }\n')], 'stage2_proportion_enter_band_edge'),
+]
+
+FAULTS = FAULTS_2F + FAULTS_2AB + FAULTS_2CD + FAULTS_2E + FAULTS_4C
 
 # NOT FAULTS: changes of the code that no input can tell from the code as it is. They are kept with the reason,
 # so that nobody plants them again and reads a green run as a missing test. faults.py does not run them.

@@ -1491,6 +1491,18 @@ pub mod service {
     /// `bought` are `{0, 0}`, `fee` and `levels` 0. `paidIn` is what left
     /// the sender's rows, at most the two amounts (shares are whole);
     /// `returned` is `{0, 0}`: nothing beyond `paidIn` was taken.
+    ///
+    /// Stage 2: after `no market`, `not this market's token` and `zero
+    /// amount`, the action first makes the market's clock step and its
+    /// covers (K1: at most `coversPerAction` steps with the clock's, the
+    /// sender's own position like any other), and takes the figure from
+    /// the rows they leave. A cover step says itself (event 13 and its own
+    /// event 3), its transfers come first and its reward is the sender's;
+    /// `sold`, `bought`, `fee` and `levels` are 0 whatever the covers
+    /// traded. The figure can therefore be over what `inProportion`
+    /// answered before: `atMost` is a budget, and on `too much` nothing
+    /// happened. After the minting the new shares net against the exit
+    /// queue as `enterPool`'s do (4n).
     #[action]
     fn enterInProportion(market: u32, token: u32, amount: u64, atMost: u64) -> EnterResult {
         entered(done(rules::enter_in_proportion(
