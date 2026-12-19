@@ -1370,24 +1370,17 @@ TEST_CASE("Producers: a producer's account that is another account's is asked th
       CHECK(acts(root, {gary_keys, elena_keys, frank_keys}));
    }
 
-   SECTION("a chain of owners that does not end is cut by the limit of nested calls")
+   // (A chain of owners that does not end was cut by the limit of nested
+   // calls. auth-delg refuses the ring where it would close,
+   // gofractally/psibase#2666.)
+   SECTION("a chain of owners that would not end cannot be made")
    {
       auto x = t.from(t.addAccount("x"_a));
       auto y = t.from(t.addAccount("y"_a));
       auto z = t.from(t.addAccount("z"_a));
       REQUIRE(x.to<AuthDelegate>().setOwner(y.id).succeeded());
       REQUIRE(y.to<AuthDelegate>().setOwner(z.id).succeeded());
-      REQUIRE(z.to<AuthDelegate>().setOwner(x.id).succeeded());
-      for (auto* account : {&x, &y, &z})
-         REQUIRE(account->to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
-      REQUIRE(frank.to<AuthDelegate>().setOwner(x.id).succeeded());
-      REQUIRE(frank.to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
-      REQUIRE(producers.to<Producers>().setProducers(three).succeeded());
-      settle(t);
-      // Two that agree are enough before frank is asked
-      CHECK(acts(root, {gary_keys, elena_keys}));
-      // One is not: frank is asked, and the question has no end
-      CHECK(root.with({elena_keys}).to<Nft>().mint(std::nullopt).failed("call depth exceeded"));
+      CHECK(z.to<AuthDelegate>().setOwner(x.id).failed("circular ownership"));
    }
 }
 
