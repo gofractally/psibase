@@ -230,6 +230,22 @@ fn a_read_is_for_the_apps_own_view() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+// FAULT: another app's plugin, another app's view or the host learns from this
+// plugin what an account is called (and has the host asked for it).
+#[test]
+fn the_names_of_accounts_are_for_the_apps_own_view() {
+    signed_in();
+    let wrong = held_to(
+        vec![("names", psio::to_pssz(&(vec!["larimerllc".to_string()],)))],
+        &NOT_THE_OWN_VIEW,
+        OWN_PAGE,
+        &[("auth-multi/view", APP)],
+        // (No query: a name is the host's to say, and this one is read from its number.)
+        0,
+    );
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn the_contracts_reads_are_for_the_host() {
     signed_in();

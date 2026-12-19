@@ -215,8 +215,8 @@ fn a_role_through_another_says_so_and_what_was_done_is_said() {
     assert!(all.contains("! You approved proposal 9. It still needs others."));
 }
 
-/// A method is a number, and the plugin answers the text of it: `#` and 16
-/// digits for a method with a long name (gofractally/psibase#2718 item 8).
+/// A method is a number, and the plugin answers the text of it: `#` and 13
+/// characters for a method with a long name (gofractally/psibase#2718 item 8).
 /// That is no name: the line says the service alone, and the number is
 /// said where the action is shown whole, behind Details.
 #[test]

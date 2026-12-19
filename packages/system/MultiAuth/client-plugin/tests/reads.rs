@@ -671,7 +671,7 @@ fn a_new_shared_accounts_name_is_held_to_what_the_services_take() {
 /// A METHOD IS A NUMBER (gofractally/psibase#2718 item 8). What a proposal
 /// holds of an action, and what the service answers of it, is the method's
 /// number; the text of the number of a method with a long name is `#` and
-/// 16 digits, which is no name and tells a person nothing. No call of the
+/// 13 characters, which is no name and tells a person nothing. No call of the
 /// host gives a plugin another service's own spelling of its method (the
 /// node's tools read it from the service's installed schema), so the line
 /// of such an action says its service alone: the number is said where the
