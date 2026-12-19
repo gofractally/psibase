@@ -580,8 +580,8 @@ All **chosen, to confirm**.
 - **Genesis, Invite, Credentials' test:** the same mechanical changes. Every typed caller
   of `transfer` passes `terms`: billing passes 0; the wallet's deposit into somebody
   else's escrow passes the terms it showed the user.
-- **Exchange:** it calls the old `tokens` service, not this one; nothing changes for it
-  here. Its balances are the model for the long-lived escrow in the table.
+- **Exchange:** removed since, with its package. Its balances were the model for the
+  long-lived escrow in the table.
 
 ## Accepting a token (owner, 5 December; built; C is the `ACCEPT` proxy of "Issuer overrides")
 

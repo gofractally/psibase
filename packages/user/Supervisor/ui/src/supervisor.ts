@@ -1501,8 +1501,19 @@ export class Supervisor implements AppInterface {
               block: number;
               floor: number;
               left: boolean;
+              /**
+               * The app it is for and, where that is not the page's own, the page that shows it (Home, the terminal); and,
+               * for a transaction no page asked for (`HostTransaction.background`), that it is one, with the words its
+               * host gave for it: for the log of what is sent.
+               */
+              sentFor: { app: string; shell?: string; background?: true; words?: string };
           }
         | undefined;
+
+    /** The app the client plugin's transaction being signed is for, if one is being signed: what the log of what is sent files a push under (host/signed-log.ts). */
+    sendingFor(): { app: string; shell?: string; background?: true; words?: string } | undefined {
+        return this.hostTx?.sentFor;
+    }
 
     // The node's answer to a request a plugin made (plugin/plugin-host.ts),
     // for one thing only: while a client plugin's transaction is being
@@ -1802,6 +1813,10 @@ export class Supervisor implements AppInterface {
                     block: 0,
                     floor: 0,
                     left: false,
+                    sentFor: {
+                        ...(shell !== undefined && shell !== app ? { app, shell } : { app }),
+                        ...(transaction.background ? { background: true as const, words: transaction.background.words } : {}),
+                    },
                     made: [],
                     why: (signed, made) => {
                         const NOT_CHECKED = "the transaction about to be sent is not the one that was checked";

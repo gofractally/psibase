@@ -172,24 +172,6 @@ const PAGES = [
         what: "the account's balances (a row per token, or the empty state)",
     },
     {
-        // The exchange's page. Its first content from the chain is the open
-        // market's price: written by the page that is a view from its client
-        // plugin's `open(market)` (Exchange ui/src/app.js), and by the legacy
-        // page before it from its query service's REST after the legacy
-        // plugin answered who is signed in.
-        id: "exchange",
-        title: "Exchange (the open market)",
-        signedIn: true,
-        app: "exchange",
-        path: () => "/",
-        marker: { selector: "#ticker-price", text: "\\d" },
-        // Who is signed in: the account list of the account dialog has an
-        // account. (The legacy page draws the price from a public read
-        // before its plugin has loaded; this is when it knows the user.)
-        marks: { account: '#account option:not([value=""])' },
-        what: "the open market's price",
-    },
-    {
         id: "tokens-history",
         title: "Tokens history (first page of 25)",
         signedIn: true,
@@ -292,7 +274,6 @@ const PAGES = [
 // Listed in #2315 but not measured here, with the reason; printed with the table.
 const NOT_MEASURED = [
     ["Wallet transfer confirmation prompt", "needs a token balance to reach; a new account on a freshly booted chain has none, and this script sends no transactions"],
-    ["Exchange", "not in the DevDefault package set"],
     ["Bitcoin bridge", "not in the DevDefault package set"],
 ];
 
