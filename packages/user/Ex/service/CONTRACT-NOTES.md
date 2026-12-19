@@ -502,7 +502,8 @@ was MARGIN | BAND = 3; with 2f (below) it is 35 (`service/src/params.rs`).
   fault a build, each with the test that must go red from it and no change of the interface.
   `faults.py --check` names the faults whose text a change of the code removed. A table moved to an
   index no table has cannot be planted: the table macro refuses a gap, so the upgrade's fault of that
-  kind is two tables changing places, which the chain's check refuses.
+  kind is two tables changing places, which the chain's check refuses. A change that no input can tell
+  from the code as it is is no fault: the list keeps it, with the reason, under EQUIVALENT.
 
 ## Stage 2, sub-stage 2f: the exit queue (rules 18, 18s, 18b, 18c, 4n; events 12, 14)
 
@@ -541,6 +542,24 @@ three bounds. `BUILT` = MARGIN | BAND | QUEUE = 35. The code is `service/src/rul
   shares and claimable amounts from the two rows, for the queries when they are built.
 - GUARDS THAT NO ACTION OF THIS BUILD REACHES, and so no test shows: `pool is lent out` (needs LEND),
   `fault: exit`, `overflow`. 18s's cut of a slice to `R[t] >= SD[t]` is 2c's: nothing is lent here.
+- WHAT NO VECTOR THIS BUILD PLAYS REACHES, and the direct tests that do (`tests/src/direct2f.rs`; each
+  goes red from the planted fault named, and the vectors passed with it):
+  the market's last exit row burning ALL of RETIRED when the leavers before it left it a share (18b (2);
+  Q27: two cancels round down, the third leaver's generation holds a share more than he put in, and
+  after his claim QUEUE(M) is empty and the share token's supply is T);
+  a further request staying in the generation that takes joiners (18 (e); Q32: events 12 and 14 name
+  generation 1 again);
+  a slice over two live generations paid at the figures before the slice (18s; Q33: it differs from
+  paying the second at what the first left only by an atom, and only when the slice is a large part of
+  the pool, so the test trades until the two differ and says so);
+  `exit_figures` counting what a row was owed when it asked again (Q46: the figure against what
+  `claimExit` pays);
+  the carry kept when an entry nets (4n; Q21b: with under half a share a second and an entry every
+  second the rate still pays its part).
+- 4n's "THE ENTRY'S SLICE DOES NOT CHANGE `paid_at`" cannot be seen from outside, so no test holds it:
+  wherever that slice runs with a generation live, `paid_at` is the block's time already (the entry's
+  own clock step wrote it, or an earlier action of the block did; `fault_list.py`, EQUIVALENT, has the
+  cases). The half that can be seen is `qcarry`.
 - I12 IS CHECKED EXACTLY, and it walks a market's exit rows. The service never does (every action
   reads the sender's own row by key); the test bench reads the whole table. If a query ever needs a
   market's leavers it needs an index `(market, account)`, which the chain's upgrade check may refuse to
