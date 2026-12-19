@@ -501,6 +501,19 @@ was MARGIN | BAND = 3; with 2f (below) it is 35 (`service/src/params.rs`).
 - `MarginParams` is ONE STRUCT, read once per action by the clock step (`Act::params`); no constant of
   stage 2 is in the rules. The P table's defaults are `MarginParams::DEFAULTS`, which the service's
   `Config2Row.defaults` starts as and `setParams(0, ..)` replaces.
+- `MarginParams` HAS 38 FIELDS (2026-12-19, with the model at 6b68675be9): `minPosition` (atoms,
+  default 10,000) stands after `protectWeakest`, in the middle of the struct, as `service-2.schema`
+  has it. It is a field of the two stored rows (`Config2Row.defaults`, `ParamsRow`), of
+  `setParams`' argument and of event 16, so a row or an event of the 37 fields does not read as
+  one of the 38: said here because the 37 were pushed. NO CHAIN RUNS STAGE 2; an upgrade from a
+  stage 1 package finds no such row (`tests/src/upgrade.rs`). In this build the field is stored,
+  said and bounded and no rule reads it: what it bounds is a position that owes (M4 (h)).
+- RULE 21's TIE (`MarginParams::tied`, asked with the bounds by `valid`; `actions-2.md` rule 21,
+  the lines (1) to (4)) is whole in this build although nothing can be borrowed in it: the
+  parameters a market keeps are the ones the later parts will find. `setParams` is the only
+  way in, so `createMarket` refuses nothing of it. Vectors `tie-band-off`, `tie-cushion`,
+  `tie-interest`, `least-floor`, `params-bad-each`. The four vectors whose parameters are past
+  the tie (`config.byHand`) are the model's alone: no chain can be put in their state.
 - THE KERNEL (`log2_q32`, `exp2_int`, `decay`, `pow_q64`, `ema`) is the model crate's
   (`ex_model::clock`), one copy for the model, the service and the plugin, like `px_of_pool`. What C2
   and 9b make of it (`math::slow_after`, `math::ref_reserves`, `math::Band`) is written in the service

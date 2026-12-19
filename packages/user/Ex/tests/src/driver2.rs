@@ -142,7 +142,7 @@ fn actions_of(run: &Run, sender: AccountNumber, action: &str, args: &Value) -> (
         "setOpen" => one(ex.setOpen(arg(args, "bits") as u32), Out::Nothing),
         "setParams" => {
             let params = params_over(&args["params"], MarginParams::DEFAULTS).unwrap_or_else(|e| panic!("a setParams step: {e}"));
-            assert_eq!(args["params"].as_object().map(|o| o.len()), Some(37), "a setParams step carries every field");
+            assert_eq!(args["params"].as_object().map(|o| o.len()), Some(38), "a setParams step carries every field");
             one(ex.setParams(market(), params), Out::Nothing)
         }
         "payBack" => one(ex.payBack(market(), arg(args, "amount"), ratio_of(&args["worstPrice"])), Out::Take),

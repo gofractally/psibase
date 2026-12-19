@@ -27,6 +27,8 @@ pub mod part {
 }
 
 pub const PPM: u32 = 1_000_000;
+/// Seconds: what a rate of a year is charged over (C4), and rule 21's tie.
+pub const YEAR: u64 = 31_536_000;
 
 /// P: one per market, copied from the service's defaults at
 /// `createMarket`, changed only by rule 21. The fields are
@@ -55,6 +57,10 @@ pub struct MarginParams {
     pub minLendPpm: u32,
     pub positionCapPpm: u32,
     pub protectWeakest: bool,
+    /// THE LEAST POSITION, in ATOMS of either token of the market (not ppm):
+    /// a position that owes holds and owes at least this much (M4 (h)). Its
+    /// floor is the tie's fourth line ([`MarginParams::least_position_floor`]).
+    pub minPosition: u32,
     pub penaltyPpm: u32,
     pub coverRewardPpm: u32,
     pub coverStepPpm: u32,
@@ -99,6 +105,8 @@ impl MarginParams {
         minLendPpm: 1_000,
         positionCapPpm: 0,
         protectWeakest: false,
+        // Its floor at these defaults is 8,355.
+        minPosition: 10_000,
         penaltyPpm: 1_000,
         coverRewardPpm: 500_000,
         coverStepPpm: 100_000,
@@ -118,9 +126,57 @@ impl MarginParams {
         supportSharePpm: 500_000,
     };
 
-    /// Rule 21: `bad params` unless every condition of section 1 holds.
+    /// Rule 21: `bad params` unless every condition of section 1 holds: the
+    /// bounds, and the tie ([`MarginParams::tied`]).
     /// `max_levels` is the service's level limit as it stands (N7).
     pub fn valid(&self, max_levels: u32) -> bool {
+        self.bounded(max_levels) && self.tied()
+    }
+
+    /// THE TIE of rule 21 (what keeps "no default"), asked where anything
+    /// can be borrowed (`debt_limit_ppm > 0`). Equality is allowed.
+    /// (1) The band is on.
+    /// (2) The cushion times the part of the reserve that is NOT lent at
+    ///     the debt limit is at least 1.1 times the speed limit.
+    /// (3) What one clock step can charge at the rate's ceiling is at most
+    ///     a tenth of the cushion.
+    /// (4) The least position is at least its floor.
+    pub fn tied(&self) -> bool {
+        let p = self;
+        let cushion = (p.maintenanceMarginPpm as u128).saturating_sub(PPM as u128);
+        p.debtLimitPpm == 0
+            || (p.speedPpm >= 1
+                && cushion * (PPM as u128).saturating_sub(p.debtLimitPpm as u128) * 10 >= p.speedPpm as u128 * 11 * PPM as u128
+                && p.rateCeilingPpm as u128 * p.accrueMax as u128 * 10 <= cushion * YEAR as u128
+                && p.least_position_floor().is_some_and(|floor| p.minPosition as u64 >= floor))
+    }
+
+    /// What of the cushion the tie's lines (2) and (3) leave for rounding,
+    /// in ppm: the cushion, less the furthest the price after every cover
+    /// can move in a block, less the most one clock step charges; 0 when
+    /// nothing is left.
+    pub fn rounding_slack_ppm(&self) -> u64 {
+        let p = self;
+        let cushion = (p.maintenanceMarginPpm as u64).saturating_sub(PPM as u64);
+        let free = (PPM as u64).saturating_sub(p.debtLimitPpm as u64).max(1);
+        let band = (p.speedPpm as u64 * PPM as u64).div_ceil(free);
+        let step = (p.rateCeilingPpm as u64 * p.accrueMax as u64).div_ceil(YEAR);
+        cushion.saturating_sub(band).saturating_sub(step)
+    }
+
+    /// The floor of `min_position`: the atoms one cover step can lose to
+    /// rounding, `4 * cover_levels_max + 5`, against the slack. None: no
+    /// slack, so no least is enough.
+    pub fn least_position_floor(&self) -> Option<u64> {
+        if self.debtLimitPpm == 0 {
+            return Some(0);
+        }
+        let slack = self.rounding_slack_ppm();
+        (slack > 0).then(|| ((4 * self.coverLevelsMax as u64 + 5) * PPM as u64).div_ceil(slack))
+    }
+
+    /// Rule 21's bounds: every condition of section 1 but the tie.
+    fn bounded(&self, max_levels: u32) -> bool {
         let p = self;
         p.creationMarginPpm >= p.maintenanceMarginPpm
             && p.maintenanceMarginPpm >= PPM
@@ -171,19 +227,53 @@ mod tests {
     use super::*;
 
     /// The defaults are a market's parameters as they are: rule 21 accepts
-    /// them, and the tie of the margin to the speed limit has room
-    /// (550,000 against 275,000).
+    /// them. The line before the tie (the cushion at least 1.1 times the
+    /// speed limit, whatever the debt limit) is at its edge where the text
+    /// says, shown where nothing can be borrowed so that the tie is silent.
     #[test]
     fn the_defaults_are_accepted_and_the_tie_is_at_its_edge_where_the_text_says() {
         let d = MarginParams::DEFAULTS;
         assert!(d.valid(32));
-        // With the default margin a speed of 50,000 stands on the tie; one more is refused.
-        assert!(MarginParams { speedPpm: 50_000, ..d }.valid(32));
-        assert!(!MarginParams { speedPpm: 50_001, ..d }.valid(32));
+        let unlent = MarginParams { debtLimitPpm: 0, ..d };
+        // With the default margin a speed of 50,000 stands on the line; one more is refused.
+        assert!(MarginParams { speedPpm: 50_000, ..unlent }.valid(32));
+        assert!(!MarginParams { speedPpm: 50_001, ..unlent }.valid(32));
         // With the default speed the least maintenance margin is 1,027,500.
-        assert!(MarginParams { maintenanceMarginPpm: 1_027_500, ..d }.valid(32));
-        assert!(!MarginParams { maintenanceMarginPpm: 1_027_499, ..d }.valid(32));
+        assert!(MarginParams { maintenanceMarginPpm: 1_027_500, ..unlent }.valid(32));
+        assert!(!MarginParams { maintenanceMarginPpm: 1_027_499, ..unlent }.valid(32));
         // `cover_levels_max` is tested against the level limit as it stands.
         assert!(!MarginParams { coverLevelsMax: 8, ..d }.valid(7));
+    }
+
+    /// The tie, line by line, at the figures of `actions-2.md` rule 21.
+    #[test]
+    fn the_tie_holds_where_anything_can_be_borrowed_and_each_line_has_its_edge() {
+        let d = MarginParams::DEFAULTS;
+        // (1) The band is on where anything can be borrowed.
+        assert!(!MarginParams { speedPpm: 0, ..d }.valid(32));
+        assert!(MarginParams { speedPpm: 1, ..d }.valid(32));
+        assert!(MarginParams { speedPpm: 0, debtLimitPpm: 0, ..d }.valid(32));
+        assert!(!MarginParams { speedPpm: 0, debtLimitPpm: 1, ..d }.valid(32));
+        // (2) The defaults stand ON it: 55,000 * 500,000 * 10 = 25,000 * 11 * 1,000,000.
+        assert!(!MarginParams { speedPpm: 25_001, ..d }.valid(32));
+        assert!(!MarginParams { maintenanceMarginPpm: 1_054_999, ..d }.valid(32));
+        assert!(!MarginParams { debtLimitPpm: 500_001, ..d }.valid(32));
+        // (3) With a speed of 20,000 (so that (4) has slack): `accrue_max` up to 34,689.
+        let slower = MarginParams { speedPpm: 20_000, ..d };
+        assert!(MarginParams { accrueMax: 34_689, ..slower }.valid(32));
+        assert!(!MarginParams { accrueMax: 34_690, ..slower }.valid(32));
+        // (4) The slack of the defaults is 55,000 - 50,000 - 571; 37 atoms a step.
+        assert_eq!(d.rounding_slack_ppm(), 4_429);
+        assert_eq!(d.least_position_floor(), Some(8_355));
+        assert!(MarginParams { minPosition: 8_355, ..d }.valid(32));
+        assert!(!MarginParams { minPosition: 8_354, ..d }.valid(32));
+        // With 32 levels a step: 133 atoms.
+        assert!(MarginParams { coverLevelsMax: 32, minPosition: 30_030, ..d }.valid(32));
+        assert!(!MarginParams { coverLevelsMax: 32, minPosition: 30_029, ..d }.valid(32));
+        // Nothing can be borrowed: no least is asked.
+        assert!(MarginParams { debtLimitPpm: 0, minPosition: 0, ..d }.valid(32));
+        // (2) and (3) at equality together leave no slack: no least is enough.
+        assert_eq!(MarginParams { accrueMax: 34_689, ..d }.least_position_floor(), None);
+        assert!(!MarginParams { accrueMax: 34_689, minPosition: u32::MAX, ..d }.valid(32));
     }
 }
