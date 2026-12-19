@@ -2,7 +2,8 @@
 
 `btcrelay`: Bitcoin's block headers on this chain, for apps that need to
 prove something happened on Bitcoin (the Bitcoin bridge). A service other
-apps depend on; it has no page.
+apps depend on; it has no page. What a page of another app shows of it
+(its newest block) is asked of the relay's client plugin, live.
 
 Owner: unassigned. State: live. Not installed by default. Brought from
 `claude/btc-bridge-retire` (e2f282e042: `packages/user/BtcRelay/service`, and
@@ -12,7 +13,12 @@ Owner: unassigned. State: live. Not installed by default. Brought from
 apps/btc-relay/
   psibase.json  profile.json  terms-of-service.md  appstore/
   service/            btcrelay: headers, the selected chain, confirmations  -> server/service.wasm
+    src/lib.rs          `ui`: what it says as it changes (one UI event, to everybody)
     src/tests.rs        tests on a simulated chain, with regtest headers mined in them
+  query/              btcrelay+1: the relay's state, served as pql           -> server/query.wasm
+  client-plugin/      the relay's state, kept and answered live              -> client/client-plugin.wasm.br
+    api/                its interface, and the schema of its live query (schema.bin, schema.graphql)
+    tests/              the node played: live.rs, schema.rs
   core/               Bitcoin rules that need no chain (see below)
     tests/              42 native tests, with saved mainnet and signet blocks
   tests/walk.sh       the first-time walk on a real chain, from the command line
@@ -21,7 +27,7 @@ apps/btc-relay/
 
 ```sh
 ./build.sh                       # the relay, then btc-relay.app/
-./build.sh test                  # core natively (43), and 4 tests on a simulated chain
+./build.sh test                  # core natively (43), the plugin's (8), and 5 tests on a simulated chain
 ../../tools/check-app btc-relay  # the four checks, on a fresh chain
 ```
 
@@ -38,6 +44,27 @@ apps/btc-relay/
 | `assertLive()` | another service | fails if the relay is paused or its tip is more than six hours old |
 | `getState() -> Relay` | anyone | the state; fails before `init` |
 | `findState() -> Option<Relay>`, `findHeader(block) -> Option<HeaderRow>`, `findAt(height) -> Option<HeaderRow>` | anyone | the same rows (by hash, or by height on the selected chain), or none. For another app's query service, which cannot open this service's tables |
+| `shown() -> Option<Shown>` | anyone | the relay as a page shows it (network, newest block's height and time, confirmations, stopped and why), or none before `init`: what the UI event says. For the relay's own query service |
+
+## What a page shows of it: one way, and live
+
+```
+service `btcrelay`  --UI event-->  the relay's client plugin  --live answers-->  another app's plugin  -->  its page
+```
+
+- The service SAYS its state, whole and to everybody, each time what a
+  page shows of it changes (`ui::RelayUi::State`: set up, another newest
+  block, another number of confirmations, stopped). One event for all the
+  headers of a transaction; none for headers that change nothing shown.
+- The relay's client plugin keeps that state: read once from `btcrelay+1`
+  (`relay { network height time required paused reason }`), then replaced
+  by each event with no read. It answers ONE live query, `relay`, against
+  the schema it publishes (`client-plugin/api/schema.bin`), to anybody: a
+  view or another app's plugin.
+- The Bitcoin app's plugin keeps that query open
+  (`psibase_client_plugin::live::watch("btcrelay", ...)`) and shows the
+  relay's newest block beside the bridge. It follows no events but its
+  own service's, and reads the relay never.
 
 ## Rules
 
@@ -68,7 +95,7 @@ bridge's half out is not done.
 
 - **`protect` names one account in code**: only `btc` may call it. A
   second app that relies on the relay cannot protect what it relied on.
-- **No query service**: state is read by other services through actions.
+- **The plugin has no terminal view**, and the relay still has no page.
 - **Nobody is paid to bring headers.** The legacy page's header sync (and
   its plugin, not brought: legacy pages are going) did it from a browser; a
   keeper is not built. The walk brings headers it mines itself.

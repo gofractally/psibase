@@ -1,0 +1,243 @@
+//! The host of the live-query tests: the broker's messages delivered by
+//! hand (`rt::testing`), the live queries somebody has open, the node's
+//! answers given by the test (each read with the block it is as of), the
+//! relay's UI events as a subscriber is sent them, and queries prepared
+//! against the schema the plugin publishes.
+#![allow(dead_code)]
+
+use btcrelay_client_plugin::__dispatcher as plugin;
+use psibase_client_plugin::envelope::{Envelope, CANCEL, ERROR, HOST, NEXT, OK};
+use psibase_client_plugin::host::{self, api::args};
+use psibase_client_plugin::live::Live;
+use psibase_client_plugin::rt::{self, testing as broker};
+use psibase_client_plugin::stamp::{Stamp, Stamped};
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+
+pub const APP: &str = "btcrelay";
+/// Who asks in these tests: another app's plugin (the Bitcoin app's).
+pub const ASKER: &str = "btc";
+
+thread_local! {
+    static OUT: RefCell<Vec<Envelope>> = RefCell::default();
+    static ITEMS: RefCell<BTreeMap<u64, Vec<Live>>> = RefCell::default();
+    static ENDED: RefCell<BTreeMap<u64, String>> = RefCell::default();
+    /// The block the node's reads are as of.
+    static HEAD: Cell<u32> = const { Cell::new(30) };
+}
+
+/// Runs the plugin until it waits, filing what it sent.
+pub fn settle() {
+    broker::tick();
+    loop {
+        let sent = broker::sent();
+        if sent.is_empty() {
+            return;
+        }
+        for e in sent {
+            match (e.in_reply_to, e.method.as_str()) {
+                (Some(request), NEXT) => {
+                    let item = psio::from_pssz::<Live>(&e.body).expect("a live query's item");
+                    ITEMS.with(|i| i.borrow_mut().entry(request).or_default().push(item));
+                }
+                (Some(request), ERROR) if e.to != HOST => {
+                    let why = psio::from_pssz::<String>(&e.body).unwrap_or_default();
+                    ENDED.with(|x| x.borrow_mut().insert(request, why));
+                }
+                _ => OUT.with(|o| o.borrow_mut().push(e)),
+            }
+        }
+    }
+}
+
+/// What the plugin sent by `method` and nobody took yet.
+pub fn take(method: &str) -> Vec<Envelope> {
+    settle();
+    OUT.with(|o| {
+        let mut out = o.borrow_mut();
+        let (taken, rest) = out.drain(..).partition(|e| e.method == method);
+        *out = rest;
+        taken
+    })
+}
+
+/// A new client with `user` signed in ("": a visitor), with nothing asked yet.
+pub fn start(user: &str) {
+    broker::reset();
+    btcrelay_client_plugin::reset();
+    OUT.with(|o| o.borrow_mut().clear());
+    ITEMS.with(|i| i.borrow_mut().clear());
+    ENDED.with(|x| x.borrow_mut().clear());
+    HEAD.with(|h| h.set(30));
+    broker::login(plugin, user, APP, "c0ffee");
+    settle();
+}
+
+/// The block the node's reads are as of from here on.
+pub fn head(block: u32) {
+    HEAD.with(|h| h.set(block));
+}
+
+/// The requests of the subscriptions to the service the plugin asked for
+/// and nobody took yet.
+pub fn subscriptions() -> Vec<u64> {
+    take("subscribe").into_iter().map(|e| e.request).collect()
+}
+
+/// The plugin's one subscription to its service.
+pub fn subscription() -> u64 {
+    let found = subscriptions();
+    assert_eq!(found.len(), 1, "one subscription");
+    found[0]
+}
+
+/// The node's next word on the subscription: `block`, with these events
+/// (each the body a subscriber is sent).
+pub fn block(subscription: u64, block: u32, events: Vec<Vec<u8>>) {
+    let update = host::Update {
+        block,
+        answer: None,
+        events,
+    };
+    reply(subscription, NEXT, psio::to_pssz(&update));
+}
+
+pub fn reply(request: u64, method: &str, body: Vec<u8>) {
+    broker::reply(plugin, request, method, body);
+    settle();
+}
+
+/// The reads the plugin asked of the node and nobody answered yet: each
+/// with its request and its query's text.
+pub fn queries() -> Vec<(u64, String)> {
+    take("read")
+        .into_iter()
+        .map(|e| {
+            let asked = psio::from_pssz::<args::read>(&e.body).unwrap().request.body;
+            (e.request, String::from_utf8(asked).unwrap())
+        })
+        .collect()
+}
+
+/// The node's answer to a read: these members of `data`, as of the head.
+pub fn data(members: &str) -> Vec<u8> {
+    psio::to_pssz(&Stamped {
+        body: format!(r#"{{"data":{{{members}}}}}"#).into_bytes(),
+        block: Some(Stamp {
+            number: HEAD.with(Cell::get),
+            id: String::new(),
+        }),
+    })
+}
+
+/// The relay's state as the node answers a read of it.
+pub fn relay(height: u32, time: u32, required: u32) -> String {
+    format!(r#""relay":{{"network":"regtest","height":{height},"time":{time},"required":{required},"paused":false,"reason":""}}"#)
+}
+
+/// The relay's state as its service says it: the body a subscriber is sent.
+pub fn said(height: u32, time: u32, required: u32, paused: &str) -> Vec<u8> {
+    use psibase::UiEvents;
+    let event = btcrelay::ui::RelayUi::State {
+        network: psio::pssz::BoundedString::try_from_string("regtest".to_string()).unwrap(),
+        height,
+        time,
+        required,
+        paused: !paused.is_empty(),
+        reason: psio::pssz::BoundedString::try_from_string(paused.to_string()).unwrap(),
+    };
+    let bit = 1u64 << event.ui_event_bit();
+    let data = event.into_data();
+    let mut body = Vec::new();
+    body.extend_from_slice(&18u16.to_le_bytes());
+    body.extend_from_slice(&psibase::AccountNumber::from_exact(APP).unwrap().value.to_le_bytes());
+    body.extend_from_slice(&((1u64 << 56) | bit).to_le_bytes());
+    body.extend_from_slice(&18u16.to_le_bytes());
+    body.extend_from_slice(&data);
+    body
+}
+
+/// Another app's plugin opens a live query, as request `request`.
+pub fn open(request: u64, query: Vec<u8>) -> u64 {
+    ITEMS.with(|i| i.borrow_mut().remove(&request));
+    ENDED.with(|x| x.borrow_mut().remove(&request));
+    rt::deliver(
+        Envelope {
+            instance: rt::instance(),
+            request,
+            from: ASKER.to_string(),
+            origin: Some(ASKER.to_string()),
+            method: "live".to_string(),
+            body: psio::to_pssz(&(query,)),
+            ..Envelope::default()
+        },
+        plugin,
+    );
+    settle();
+    request
+}
+
+/// The answers the query was given since they were last taken.
+pub fn items(request: u64) -> Vec<Live> {
+    settle();
+    ITEMS.with(|i| i.borrow_mut().remove(&request).unwrap_or_default())
+}
+
+/// Why the live query ended, if it has.
+pub fn ended(request: u64) -> Option<String> {
+    settle();
+    ENDED.with(|x| x.borrow().get(&request).cloned())
+}
+
+/// Whoever opened a live query lets go of it.
+pub fn withdraw(request: u64) {
+    rt::deliver(
+        Envelope {
+            instance: rt::instance(),
+            from: HOST.to_string(),
+            method: CANCEL.to_string(),
+            body: psio::to_pssz(&request),
+            ..Envelope::default()
+        },
+        plugin,
+    );
+    settle();
+}
+
+/// A query prepared against the schema the plugin publishes, as whoever
+/// asks has it when it is built; here, with the compiler at hand.
+pub struct Prepared {
+    schema: psio::graphql::GqlSchema,
+    query: psio::graphql::Query,
+}
+
+impl Prepared {
+    pub fn new(text: &str) -> Prepared {
+        let schema = psio::graphql::GqlSchema::from_bytes(include_bytes!("../../api/schema.bin"))
+            .expect("the published schema");
+        let query = psio::graphql::Query::prepare(&schema, text, None, &psio::graphql::Variables::new(), None)
+            .unwrap_or_else(|e| panic!("{text}: {e:?}"));
+        Prepared { schema, query }
+    }
+
+    /// The request's bytes (the query has no parameters).
+    pub fn request(&self) -> Vec<u8> {
+        let values = psio::graphql::variables_from_json("{}").unwrap();
+        self.query.request(&self.schema, &values, None).unwrap()
+    }
+
+    /// What an answer says, as the GraphQL response it is.
+    pub fn read(&self, answer: &[u8]) -> serde_json::Value {
+        serde_json::from_str(&self.query.response_json(&self.schema, None, answer).unwrap()).unwrap()
+    }
+}
+
+/// Answers every read the plugin has asked with `members`; returns how
+/// many reads that was.
+pub fn node_answers(members: &str) -> usize {
+    let found = queries();
+    for (request, _) in &found {
+        reply(*request, OK, data(members));
+    }
+    found.len()
+}

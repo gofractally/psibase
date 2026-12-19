@@ -67,11 +67,7 @@ fn state(chain: &Chain) -> Relay {
 /// (blocks 0 to 11 are given as its context), needing `required`
 /// confirmations. Answers the twelve headers.
 fn relay(chain: &Chain, required: u32) -> Result<Vec<Header>, psibase::Error> {
-    chain.start_block_at(
-        TimePointSec::from_ticks(NOW)
-            .to_unit::<psibase::psio::time::Micros>()
-            .unwrap(),
-    );
+    chain.start_block_at(psibase::BlockTime::from_ticks(NOW as u32));
     let context = chain_of(BlockHash::all_zeros(), FIRST, 12, 0);
     Wrapper::push_from(chain, APP)
         .init(
@@ -93,11 +89,7 @@ fn after(headers: &[Header]) -> (BlockHash, u32) {
 fn only_the_relays_own_account_sets_the_checkpoint_and_only_once(
     chain: Chain,
 ) -> Result<(), Error> {
-    chain.start_block_at(
-        TimePointSec::from_ticks(NOW)
-            .to_unit::<psibase::psio::time::Micros>()
-            .unwrap(),
-    );
+    chain.start_block_at(psibase::BlockTime::from_ticks(NOW as u32));
     chain.new_account(account!("alice"))?;
     let context: Vec<String> = chain_of(BlockHash::all_zeros(), FIRST, 12, 0)
         .iter()
@@ -269,5 +261,114 @@ fn the_chain_with_the_most_work_is_the_one_that_counts(chain: Chain) -> Result<(
         refused(alice().check(first[0].block_hash().to_string()).get())
             .contains("Proof is not on selected chain")
     );
+    Ok(())
+}
+
+use crate::ui::RelayUi;
+
+/// What the relay's client plugin asks the query service, in the plugin's
+/// own words. The plugin's tests play the node; HERE a real query service
+/// is asked that text, so a field it no longer answers fails here.
+#[path = "../../client-plugin/src/queries.rs"]
+mod plugin;
+
+/// The relay's UI events of the blocks finished since last asked (the
+/// block being built is finished first): each with who it was sent to
+/// (`None`: everybody).
+fn ui_events(chain: &Chain) -> Vec<(Option<Vec<AccountNumber>>, RelayUi)> {
+    chain.finish_block();
+    chain.start_block();
+    chain
+        .take_events()
+        .iter()
+        .filter(|e| e.service == APP && e.kind == 0)
+        .map(|e| {
+            let event = psibase::unpack_event(&e.event).expect("a UI event");
+            (
+                event.readers,
+                RelayUi::decode(event.r#type, &event.data).expect("a declared event"),
+            )
+        })
+        .collect()
+}
+
+/// What the client plugin reads of the relay (its own words), as the
+/// query service answers it now: asked at the relay's own host, as the
+/// plugin asks.
+fn read(chain: &Chain) -> serde_json::Value {
+    let reply: serde_json::Value = chain
+        .graphql(APP, plugin::RELAY_QUERY)
+        .unwrap_or_else(|error| panic!("{}: {error}", plugin::RELAY_QUERY));
+    assert!(reply["errors"].is_null(), "{reply}");
+    reply["data"]["relay"].clone()
+}
+
+/// THE RELAY SAYS ITS STATE, WHOLE AND TO EVERYBODY, EACH TIME WHAT A PAGE
+/// SHOWS OF IT CHANGES (gofractally/psibase#2583), AND WHAT A CLIENT READS
+/// OF IT IS WHAT WAS SAID: a page that shows the relay's newest block
+/// follows it with no read, and one that starts now shows the same.
+///
+/// The faults this catches: an emit left out (the page's newest block
+/// stands still while Bitcoin goes on); one event for each header of a
+/// transaction, or one for headers that changed nothing shown (a fork
+/// with less work); a refused action saying something; the query service
+/// answering another figure than the event (the page jumps when it is
+/// opened again).
+#[psibase::test_case(packages("BtcRelay"))]
+fn the_relay_says_its_state_as_it_changes_and_a_read_says_the_same(
+    chain: Chain,
+) -> Result<(), Error> {
+    ui_events(&chain);
+    // Before it is set up: no state.
+    assert!(read(&chain).is_null());
+
+    let context = relay(&chain, 2)?;
+    let said = |height: u32, time: u32, required: u32| RelayUi::State {
+        network: psio::pssz::BoundedString::try_from_string("regtest".to_string()).unwrap(),
+        height,
+        time,
+        required,
+        paused: false,
+        reason: psio::pssz::BoundedString::new(),
+    };
+    let reads = |chain: &Chain, height: u32, time: u32, required: u32| {
+        assert_eq!(
+            read(chain),
+            serde_json::json!({"network": "regtest", "height": height, "time": time, "required": required, "paused": false, "reason": ""})
+        );
+    };
+    // Set up: block 11, the last of the context.
+    let tip_time = context.last().unwrap().time;
+    assert_eq!(ui_events(&chain), [(None, said(11, tip_time, 2))]);
+    reads(&chain, 11, tip_time, 2);
+
+    chain.new_account(account!("alice"))?;
+    let alice = || Wrapper::push_from(&chain, account!("alice"));
+    let (tip, time) = after(&context);
+    // Two headers in one transaction: one event, of the newest.
+    let first = chain_of(tip, time, 2, 0);
+    alice().headers(first.iter().map(raw).collect()).get()?;
+    assert_eq!(ui_events(&chain), [(None, said(13, first[1].time, 2))]);
+    reads(&chain, 13, first[1].time, 2);
+
+    // A fork with no more work changes nothing shown: nothing is said.
+    let fork = chain_of(tip, time, 3, 1);
+    alice().headers(fork[..2].iter().map(raw).collect()).get()?;
+    assert_eq!(ui_events(&chain), [], "a fork with no more work says nothing");
+    // With more work it is the chain: its newest block is said.
+    alice().headers(vec![raw(&fork[2])]).get()?;
+    assert_eq!(ui_events(&chain), [(None, said(14, fork[2].time, 2))]);
+    reads(&chain, 14, fork[2].time, 2);
+
+    // A header the relay already has changes nothing, whether it is
+    // taken again or refused: nothing is said. Nor by a refused change.
+    let _ = alice().headers(vec![raw(&fork[2])]).get();
+    assert_eq!(ui_events(&chain), [], "a header it already has says nothing");
+    assert!(alice().setRequired(3).get().is_err());
+    assert_eq!(ui_events(&chain), [], "a refused change says nothing");
+    // The confirmations, changed by the relay's own account.
+    Wrapper::push_from(&chain, APP).setRequired(3).get()?;
+    assert_eq!(ui_events(&chain), [(None, said(14, fork[2].time, 3))]);
+    reads(&chain, 14, fork[2].time, 3);
     Ok(())
 }
