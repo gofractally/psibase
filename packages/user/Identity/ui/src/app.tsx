@@ -153,6 +153,7 @@ function App() {
             kickOffSimulation(graphCopy);
         }
         deployNewGraph();
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the page is first drawn: the two functions are made anew at every render
     }, []);
 
     const handleLinkColorChange =

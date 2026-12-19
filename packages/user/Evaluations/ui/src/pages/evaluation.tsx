@@ -92,6 +92,7 @@ export const EvaluationPage = () => {
         if (userIsAwaitingStart && refreshInterval > 1000) {
             setRefreshInterval(1000);
         }
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- left as written: this page still polls and acts from effects; it is owed a rewrite onto live queries, not a new dependency list
     }, [status]);
 
     useEffect(() => {
@@ -108,6 +109,7 @@ export const EvaluationPage = () => {
                 evaluationId: evaluation!.id,
             });
         }
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- left as written: this page still polls and acts from effects; it is owed a rewrite onto live queries, not a new dependency list
     }, [
         autoStart,
         status,
@@ -126,6 +128,7 @@ export const EvaluationPage = () => {
         ) {
             navigate(`/${owner}/${id}/${status.groupNumber}`);
         }
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- left as written: this page still polls and acts from effects; it is owed a rewrite onto live queries, not a new dependency list
     }, [status]);
 
     if (isNoUser) {

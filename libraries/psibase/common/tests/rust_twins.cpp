@@ -571,7 +571,10 @@ namespace
       f.add<SystemService::Response>(
           "Response",
           {SystemService::Response{},
-           SystemService::Response{7, AccountNumber{"alice"}, 0x0102030405060708, true}});
+           SystemService::Response{
+               7, AccountNumber{"alice"}, 0x0102030405060708, true,
+               {SystemService::Backer{AccountNumber{"bob"}, 3},
+                SystemService::Backer{AccountNumber{"carol"}, 0x0807060504030201}}}});
 
       // Enums that are their name in JSON, and the types that are one string
       // there (a PEM key, an address, an endpoint).
@@ -649,7 +652,9 @@ namespace
           ServiceMethod{AccountNumber{"tokens"}, MethodNumber{"credit"}}, std::vector{claim, Claim{}});
       CALL(AuthDelegate, "auth-delg", canAuthUserSys, alice);
       CALL(AuthDelegate, "auth-delg", getDlgsSys, alice);
-      CALL(AuthDelegate, "auth-delg", isAuthSys, alice, std::vector{alice, bob});
+      CALL(AuthDelegate, "auth-delg", isAuthSys, alice, std::vector{alice, bob},
+                                       std::optional{ServiceMethod{
+                                           AccountNumber{"accounts"}, MethodNumber{"setAuthServ"}}});
       CALL(AuthDelegate, "auth-delg", isRejectSys, alice,
                                          std::vector<AccountNumber>{});
       CALL(AuthDelegate, "auth-delg", setOwner, bob);

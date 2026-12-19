@@ -24,6 +24,14 @@ use tokens_core::view::View;
 // ---------------------------------------------------------------------
 // Tables
 
+/// THE NUMBER A KEY HOLDS AN ACCOUNT AS. A row's members hold an account
+/// as text (a spelling, or the `#` text of a hashed account's number: two
+/// texts of one account); its KEY holds the account's number, so that a
+/// row is found whichever text names the account. 0: no account.
+pub fn key_account(account: &str) -> u64 {
+    crate::names::number_of(account).unwrap_or(0)
+}
+
 /// A token something of the user's mentions, or that is watched.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Token {
@@ -58,10 +66,11 @@ pub struct Waiting {
     pub memo: String,
     pub frozen: bool,
 }
-table!(Waiting, transient, (u32, String, String, u64), |row| (
+// (Keyed by the two accounts' numbers: `key_account`.)
+table!(Waiting, transient, (u32, u64, u64, u64), |row| (
     row.token_id,
-    row.creditor.clone(),
-    row.debitor.clone(),
+    key_account(&row.creditor),
+    key_account(&row.debitor),
     row.tag
 ));
 
@@ -77,9 +86,10 @@ pub struct HeldRow {
     pub whole_only: bool,
     pub frozen: bool,
 }
-table!(HeldRow as "Held", transient, (u32, String, u8, u64), |row| (
+// (Keyed by the keeper's number: `key_account`.)
+table!(HeldRow as "Held", transient, (u32, u64, u8, u64), |row| (
     row.token_id,
-    row.custodian.clone(),
+    key_account(&row.custodian),
     row.kind,
     row.tag
 ));
@@ -152,9 +162,10 @@ pub struct Reader {
     pub app: String,
     pub allowed: bool,
 }
-table!(Reader, persistent, (String, String), |row| (
-    row.user.clone(),
-    row.app.clone()
+// (Keyed by the numbers of the user and of the app: `key_account`.)
+table!(Reader, persistent, (u64, u64), |row| (
+    key_account(&row.user),
+    key_account(&row.app)
 ));
 
 /// What this device recorded of a sub-account when it was made here, by
@@ -205,7 +216,7 @@ pub struct Asked {
 table!(Asked, persistent, String, |row| row.id.clone());
 
 /// An address as a row keeps it: the chain's text for each part.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[derive(Debug, Clone, Default, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Place {
     pub trustee: String,
     pub beneficiary: String,
@@ -213,9 +224,22 @@ pub struct Place {
     pub tag: u64,
 }
 
+/// The same place: by the NUMBERS of its accounts.
+impl PartialEq for Place {
+    fn eq(&self, other: &Place) -> bool {
+        api::same_account(&self.trustee, &other.trustee)
+            && api::same_account(&self.beneficiary, &other.beneficiary)
+            && (self.kind, self.tag) == (other.kind, other.tag)
+    }
+}
+impl Eq for Place {}
+
 impl Place {
     /// One text for a key: "trustee.beneficiary.kind.tag" (the tag in
-    /// decimal digits, 0 for none).
+    /// decimal digits, 0 for none). The accounts are SPELLINGS: a place
+    /// is made only of names an app gave as spellings
+    /// (`plugin::place_name` refuses the `#` text of a number), and a
+    /// spelling is the one text a person approves.
     pub fn key(&self) -> String {
         format!(
             "{}.{}.{}.{}",
@@ -273,17 +297,17 @@ pub struct Approved {
     /// Seconds since 1970.
     pub first: u64,
 }
-table!(
-    Approved,
-    persistent,
-    (String, String, String, String),
-    |row| (
-        row.user.clone(),
-        row.asker.clone(),
-        row.sender.clone(),
-        row.to.clone()
-    )
-);
+// (Keyed by the numbers of the user, the asker and the sender:
+// `key_account`. The destination is `Place::key`, a text: a place holds
+// spellings only, never the `#` text of a number, which is refused where
+// an app gives it (`plugin::place_name`); so it is one text for one
+// place.)
+table!(Approved, persistent, (u64, u64, u64, String), |row| (
+    key_account(&row.user),
+    key_account(&row.asker),
+    key_account(&row.sender),
+    row.to.clone()
+));
 
 pub fn decisions_changed() {
     emit().decisions_changed();
@@ -362,6 +386,7 @@ thread_local! {
 #[doc(hidden)]
 pub fn as_new() {
     client_picture::as_new();
+    crate::names::as_new();
     STATE.with(|s| {
         *s.borrow_mut() = State {
             status: sync::STARTING,
@@ -556,6 +581,23 @@ pub fn rows_by_token() -> BTreeMap<u32, Vec<(api::Address, String)>> {
     })
 }
 
+/// The decimal places and the label of every token the view holds, for a
+/// notice's words (`logic::precisions`, the labels by their issuers'
+/// spellings: `names::called`).
+fn called_precisions(view: &View) -> BTreeMap<u32, (u8, String)> {
+    view.tokens
+        .iter()
+        .map(|(id, info)| {
+            let called = crate::names::called(token_info(&logic::token_details(*id, info)));
+            (*id, (info.precision, called.label))
+        })
+        .collect()
+}
+
+/// A token as the tables and the events hold it. ITS LABEL IS MADE OF THE
+/// TEXT OF ITS ISSUER'S NUMBER (`logic::token_label`), never of a
+/// spelling: what a person reads is worded from it where it is read
+/// (`names::called`).
 pub fn token_info(details: &logic::TokenDetails) -> api::TokenInfo {
     api::TokenInfo {
         id: details.id,
@@ -639,7 +681,7 @@ pub fn balance_line(balance: &Balance, token: api::TokenInfo) -> api::BalanceLin
 
 /// The signed-in account as the chain numbers it; 0 for nobody.
 pub fn me() -> Result<u64> {
-    Ok(logic::account_value(&host::user())?)
+    Ok(crate::names::me())
 }
 
 /// Rows of one kind by their key, to compare two states of the view.
@@ -695,6 +737,16 @@ async fn publish(block: u32) -> Result<()> {
         }))
     };
     let (batch, tokens_changed, _) = changes(Batch::new(), &tokens(&old), &tokens(&new));
+    // The spellings of the issuers of the tokens that are new or changed,
+    // asked of the host together and before any view is told of them: a
+    // view calls a token by its issuer's spelling (`names::called`), and
+    // so do the events below. (The rows keep the label as it is.)
+    crate::names::learn_of(
+        tokens_changed
+            .iter()
+            .filter_map(|token| crate::names::number_of(&token.info.issuer)),
+    )
+    .await?;
     let balances = |data: &WalletData| keyed(data.balances.iter().map(balance_row));
     let (batch, balances_changed, balances_gone) = changes(batch, &balances(&old), &balances(&new));
     let waiting = |data: &WalletData| keyed(data.pending.iter().map(waiting_row));
@@ -717,7 +769,7 @@ async fn publish(block: u32) -> Result<()> {
             .iter()
             .chain(old.tokens.iter())
             .find(|t| t.id == id)
-            .map(token_info)
+            .map(|t| crate::names::called(token_info(t)))
             .unwrap_or_else(|| api::TokenInfo {
                 id,
                 ..api::TokenInfo::default()
@@ -745,7 +797,7 @@ async fn publish(block: u32) -> Result<()> {
         tell().history_changed(new.since, new.moves);
     }
     for token in tokens_changed {
-        emit().token_changed(token.info);
+        emit().token_changed(crate::names::called(token.info));
     }
     for balance in &balances_changed {
         emit().balance_changed(balance_line(balance, info(balance.token_id)));
@@ -895,12 +947,24 @@ async fn follow(answered: &mut bool) -> Result<String> {
                 // What somebody else did that concerns the user, in words,
                 // from the events as they are (before they are folded in:
                 // a view forgets a token nothing mentions any more).
-                let told = STATE.with(|s| match s.borrow().view.as_ref() {
-                    Some(view) => logic::block_events(view, update.block, &update.events)
-                        .map(|events| logic::notices(me, &logic::precisions(view), &events))
-                        .unwrap_or_default(),
-                    None => Vec::new(),
-                });
+                // (The accounts it names, by their spellings: asked of
+                // the host together, once.)
+                let told = crate::names::worded_now(|| {
+                    STATE.with(|s| match s.borrow().view.as_ref() {
+                        Some(view) => logic::block_events(view, update.block, &update.events)
+                            .map(|events| {
+                                logic::notices(
+                                    me,
+                                    &called_precisions(view),
+                                    &events,
+                                    &crate::names::written_number,
+                                )
+                            })
+                            .unwrap_or_default(),
+                        None => Vec::new(),
+                    })
+                })
+                .await?;
                 for notice in told {
                     emit().notice(if notice.text.is_empty() {
                         notice.title
@@ -1208,7 +1272,11 @@ pub fn summary() -> api::Summary {
         let (mut balances, mut for_me, mut from_me, mut held) = (0, 0, 0, 0);
         if let Some(shown) = &s.shown {
             balances = shown.balances.len() as u32;
-            for_me = shown.pending.iter().filter(|p| p.debitor == user).count() as u32;
+            for_me = shown
+                .pending
+                .iter()
+                .filter(|p| api::same_account(&p.debitor, &user))
+                .count() as u32;
             from_me = shown.pending.len() as u32 - for_me;
             held = shown.held_for_me.len() as u32;
         }

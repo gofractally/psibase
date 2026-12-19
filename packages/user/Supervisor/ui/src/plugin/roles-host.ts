@@ -51,7 +51,7 @@ export interface Working {
     link: string | undefined;
 }
 
-const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+const ACCOUNT = /^[a-z][a-z0-9-]{0,23}$/;
 const METHOD = /^[A-Za-z][A-Za-z0-9_]{0,31}$/;
 export const MAX_HEADLINE = 60;
 /** A headline as the host passes it on: plain text, one line, bounded. */

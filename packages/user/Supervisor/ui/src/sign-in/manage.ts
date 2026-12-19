@@ -429,7 +429,7 @@ export const runManageStep = async (ctx: PageContext) => {
             const form = el("form", { class: "si-inline" });
             // (Somebody else's name, and nobody's sign-in: what the field says to a browser is `PARTNER_WORDS`.)
             const input = quietField(el("input", { class: "si-input" }), PARTNER_WORDS);
-            input.maxLength = 10;
+            input.maxLength = 24;
             const submit = el("button", {
                 class: "si-btn si-ghost",
                 text: "Change recovery partner",

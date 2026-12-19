@@ -1,5 +1,6 @@
 #include <psibase/FileStore.hpp>
 #include <psibase/NativeFunctions.hpp>
+#include <psibase/TestVault.hpp>
 
 #include <psibase/EventIndexer.hpp>
 
@@ -1476,6 +1477,11 @@ namespace psibase
       // block, and are refused.
       check(!dbMode.isSubjective && dbMode.isSync, Cause::refused,
             "getSequence can only be called by a transaction");
+      // An execution has a share of its block's numbers (sequenceShare).
+      // Looked at before the block's count: the one that took its share
+      // fails by its own doing, whatever the block has left.
+      check(transactionContext.sequenceTaken < sequenceShare, Cause::refused,
+            "getSequence: this transaction has no more sequence numbers");
       // The block context is the caller's own: the block's for a
       // transaction, the index thread's for an index request, so each
       // database root counts apart and neither moves the other's count.
@@ -1484,6 +1490,7 @@ namespace psibase
       check(block.sequenceCount <= maxSequenceCount, Cause::refused,
             "getSequence: the block has no more sequence numbers");
       const std::uint64_t count = block.sequenceCount++;
+      ++transactionContext.sequenceTaken;
       // The root: 0 for the main state, which is all a transaction writes;
       // for an index request the number of the events database its thread
       // writes.
@@ -2541,6 +2548,23 @@ namespace psibase
       check(code.flags & ExecutionContext::isLocal, Cause::refused,
             "Service is not allowed to ask the node's vault");
       const std::span<const char> request = bytesAt(requestPtr, len);
+      // A test node (--insecure-test-mode) has the test vault, and only a
+      // test node has: SharedState::setTestVault. The caller's account
+      // goes before every name a service gives; x-admin alone has the
+      // admin methods (the Rust node: native_functions.rs, `vault`). A
+      // tester's chain has one that is not made until the test asks
+      // (`testerVault`); until then it answers as a node without a vault.
+      if (auto& testVault = transactionContext.blockContext.systemContext.testVault;
+          testVault && testVault->made())
+      {
+         VaultReply reply;
+         if (!psio::validate_pssz<VaultRequest>(request).ok())
+            reply.error = std::string(vaultNotARequest);
+         else
+            reply = testVault->handle(code.codeNum.str(), code.codeNum == AccountNumber{"x-admin"},
+                                      psio::from_pssz<VaultRequest>(psio::trusted{request}));
+         return setResult(*this, psio::to_pssz(reply));
+      }
       // This node has no vault yet. It answers as the Rust node's vault
       // answers a service before one is made (psinode-vault: `handle_packed`,
       // and `NodeVault::handle` in the state "none"). Nothing is written and

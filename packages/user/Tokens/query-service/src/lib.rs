@@ -1268,6 +1268,16 @@ mod service {
             head_block()
         }
 
+        /// The name `account` was registered with, or nothing for an
+        /// account nobody registered. An account whose number is a hash
+        /// of its name is told apart from any other name with the same
+        /// hash only by this: the wallet asks before it sends to one.
+        fn registeredName(&self, account: AccountNumber) -> Option<String> {
+            psibase::services::accounts::Wrapper::call()
+                .getAccount(account)
+                .map(|row| row.display_name())
+        }
+
         /// ONE TRANSFER BY ITS NUMBER, with its memo and data: for a party
         /// of it (an account of one of its two addresses) and for the
         /// issuer of a token created to let its issuer see all.

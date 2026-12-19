@@ -43,6 +43,14 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:packages/system/Accounts/ui"\
     },\
     {\
+      "name": "@psibase/auth-delegate-ui",\
+      "reference": "workspace:packages/system/AuthDelegate/ui"\
+    },\
+    {\
+      "name": "@psibase/auth-multi-ui",\
+      "reference": "workspace:packages/system/MultiAuth/ui/new"\
+    },\
+    {\
       "name": "@psibase/vserver-ui",\
       "reference": "workspace:packages/system/VirtualServer/ui"\
     },\
@@ -165,6 +173,8 @@ const RAW_RUNTIME_STATE =
   "fallbackExclusionList": [\
     ["@psibase/accounts-ui", ["workspace:packages/system/Accounts/ui"]],\
     ["@psibase/appstore-ui", ["workspace:packages/user/AppStore/ui"]],\
+    ["@psibase/auth-delegate-ui", ["workspace:packages/system/AuthDelegate/ui"]],\
+    ["@psibase/auth-multi-ui", ["workspace:packages/system/MultiAuth/ui/new"]],\
     ["@psibase/bitcoin-ui", ["workspace:apps/bitcoin/site"]],\
     ["@psibase/bridge-ui", ["workspace:packages/user/Bridge/ui"]],\
     ["@psibase/chat-ui", ["workspace:packages/user/Chat/ui"]],\
@@ -3084,6 +3094,36 @@ const RAW_RUNTIME_STATE =
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
           ["vitest", "virtual:62427770904ad38b9164e84bdfda007b8af0f7bccc7665d7a5b7adf4b9013077254fdb03a1370cd24300fd9638a99f508f1c10cd72986e11dd56b0bc7427ed98#npm:2.1.9"],\
           ["zod", "npm:3.25.76"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
+    ["@psibase/auth-delegate-ui", [\
+      ["workspace:packages/system/AuthDelegate/ui", {\
+        "packageLocation": "./packages/system/AuthDelegate/ui/",\
+        "packageDependencies": [\
+          ["@psibase/auth-delegate-ui", "workspace:packages/system/AuthDelegate/ui"],\
+          ["@types/node", "npm:22.19.21"],\
+          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
+          ["happy-dom", "npm:21.0.4"],\
+          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
+          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
+          ["vitest", "virtual:62427770904ad38b9164e84bdfda007b8af0f7bccc7665d7a5b7adf4b9013077254fdb03a1370cd24300fd9638a99f508f1c10cd72986e11dd56b0bc7427ed98#npm:2.1.9"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
+    ["@psibase/auth-multi-ui", [\
+      ["workspace:packages/system/MultiAuth/ui/new", {\
+        "packageLocation": "./packages/system/MultiAuth/ui/new/",\
+        "packageDependencies": [\
+          ["@psibase/auth-multi-ui", "workspace:packages/system/MultiAuth/ui/new"],\
+          ["@types/node", "npm:22.19.21"],\
+          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
+          ["happy-dom", "npm:21.0.4"],\
+          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
+          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
+          ["vitest", "virtual:62427770904ad38b9164e84bdfda007b8af0f7bccc7665d7a5b7adf4b9013077254fdb03a1370cd24300fd9638a99f508f1c10cd72986e11dd56b0bc7427ed98#npm:2.1.9"]\
         ],\
         "linkType": "SOFT"\
       }]\

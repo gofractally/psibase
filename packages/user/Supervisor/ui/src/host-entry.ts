@@ -36,9 +36,10 @@ import { CLIENT_HOST_ANSWERS, CLIENT_HOST_PROTOCOL, CLIENT_HOST_READY, isClientP
 import { answerEntered, enteredMessage, handToVault } from "./entered-message";
 import { createClientPluginHost } from "./host/frame";
 import { isDockOutsideRequest } from "./host/outside-dock";
-import { browserDoors, endSession, notes, signOutOf, vaultLeft } from "./host/sign-out";
+import { isDockBackgroundRequest } from "./host/background-dock";
+import { browserDoors, endSession, endSessionAs, notes, signOutOf, vaultLeft } from "./host/sign-out";
 import { forgetArrival } from "./arrived-list";
-import { noteLeft, noteSignedOut } from "./left-list";
+import { forgetLeft, noteLeft, noteSignedOut } from "./left-list";
 import { DOCK_APP, ofThisNetwork, serviceFromOrigin, underDock } from "./host/origin";
 import { browserEnv, readIdentity } from "./host/token-reader";
 import { signedButApart, takesUp } from "./signed-mark";
@@ -218,7 +219,8 @@ const host = createClientPluginHost(
         learn,
         keyRows,
         // The app's own "Log out" (host/sign-out.ts): the key store's part by the legacy path, loaded for it.
-        signOut: (origin) => signOutOf(origin, browserDoors(async (of) => endSession(of, await legacySupervisor()), (app, account) => vaultLeft(app, async (request) => (await import("./vault-client")).vaultRequest("host", "host", request), account), notes(noteLeft, noteSignedOut), forgetArrival)),
+        // (From the dock's page it is the person's: the same part for every other app entered as that account, `endSessionAs`.)
+        signOut: (origin) => signOutOf(origin, browserDoors(async (of) => endSession(of, await legacySupervisor()), async (app, account) => endSessionAs(app, account, await legacySupervisor()), forgetLeft, (app, account) => vaultLeft(app, async (request) => (await import("./vault-client")).vaultRequest("host", "host", request), account), notes(noteLeft, noteSignedOut), forgetArrival)),
     },
     chainId,
 );
@@ -234,6 +236,19 @@ const host = createClientPluginHost(
     list: async (user: string) => (await import("./host/outside-store")).idbOutside(indexedDB).list(await chainId, user),
     set: async (user: string, app: string, via: string, host: string, allowed: boolean) =>
         (await import("./host/outside-store")).idbOutside(indexedDB).set(await chainId, user, app, via, host, allowed),
+};
+
+// THE PERSON'S BACKGROUND SWITCHES, FOR A DEVELOPER AND A TEST (../BACKGROUND-SEND.md): read and turned from
+// HERE, the context of this frame, as the list of outside hosts is above: `backgroundSends.list(user)` and
+// `backgroundSends.set(user, app, on, reason?)` (an app that never asked gets a row, with the reason given or
+// none). A page of an app is of another origin and cannot reach this object; a plugin is a wasm module with no
+// objects; no host call sets a switch. The messages that reach the switches are the dock's top page's
+// (host/background-dock.ts).
+let backgroundSends: Promise<import("./host/background-store").BackgroundStore> | undefined;
+const switches = () => (backgroundSends ??= import("./host/background-store").then((m) => m.idbBackground(indexedDB)));
+(globalThis as { backgroundSends?: unknown }).backgroundSends = {
+    list: async (user: string) => (await switches()).list(await chainId, user),
+    set: async (user: string, app: string, on: boolean, reason?: string) => (await switches()).set(await chainId, user, app, on, reason),
 };
 
 // As the legacy frame's `shouldHandleMessage` (main.ts): only the window
@@ -256,8 +271,9 @@ const accepted = (event: MessageEvent) => {
 };
 
 window.addEventListener("message", (event) => {
-    // (The page library's requests, and the dock's three on the list of outside hosts: host/outside-dock.ts.)
-    if (!isClientPluginRequest(event.data) && !isDockOutsideRequest(event.data)) return;
+    // (The page library's requests, the dock's three on the list of outside hosts, host/outside-dock.ts, and its
+    // four on the background switches, host/background-dock.ts.)
+    if (!isClientPluginRequest(event.data) && !isDockOutsideRequest(event.data) && !isDockBackgroundRequest(event.data)) return;
     if (!accepted(event)) {
         console.error("client host: a message from a window that is not this frame's page was refused");
         return;

@@ -69,6 +69,7 @@ import path from "node:path";
 import { carryOn } from "../../../Supervisor/ui/e2e/signup-steps.mjs";
 import { findCli } from "./chain-cli.mjs";
 import { giftIsOwn } from "./welcome.mjs";
+import { kindOf, readableName } from "./names.mjs";
 import { act, group as groupOf, hasMark as rowHasMark, heldBy, heldFor, marksOf, noMark as rowNoMark, openRow, rowButton, rowFigureIs } from "./groups.mjs";
 
 const pwHome =
@@ -90,8 +91,10 @@ if (!/^\d+$/.test(port ?? "")) {
     console.error("usage: the first argument is the port of the chain under test (there is no default)");
     process.exit(2);
 }
-const A = process.argv[3] ?? `ada${rand()}`;
-const B = process.argv[4] ?? `adb${rand()}`;
+// (Names made here are of the readable kind: names.mjs. A name given on the command line is taken as it is.)
+const A = process.argv[3] ?? readableName("ada");
+const B = process.argv[4] ?? readableName("adb");
+console.log(`names: ${kindOf(A)}; ${kindOf(B)}`);
 const VIEW = process.env.VIEW === "phone" ? { width: 390, height: 844 } : { width: 1280, height: 1000 };
 const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
 // The command line, for what no page does (fuel for the script's own

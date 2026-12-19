@@ -1,0 +1,717 @@
+// HOME'S "SIGN OUT" ENDS THE ACCOUNT'S SESSION AT EVERY APP (host/sign-out.ts), walked on a node as a person does
+// it: one browser, two people one after the other. Headless, one window size (1280x800).
+//
+//   1. ONE signs up by passkey from Home ("Sign up / Sign in").
+//   2. ONE opens the wallet and Profile AT THEIR OWN ADDRESSES, in a tab, as a bookmark or a link from outside Home
+//      opens them (an app shown inside Home takes no session of its own; one opened at its own address does). WHICH
+//      HOSTS THEN HOLD A SESSION AS ONE is read from the browser's own cookies and written down: Home's, the
+//      wallet's and Profile's. Each is asked who it takes the browser for, and says ONE.
+//   3. ONE presses Home's "Sign out", in the account's menu. Home is nobody's, and the sign-in page asked nothing.
+//   4. THE DECIDING STEP, for every host written down in 2, before any other page is opened:
+//        - the browser holds no session cookie for the host any more;
+//        - `GET /common/whoami` with the browser's cookies answers {"account":null};
+//        - the same request with THE TOKEN THE COOKIE HELD put back answers {"account":null}: the token itself is
+//          retired at the node, so a copy of it is worth nothing;
+//      and the sign-in pages' record says of no app that it is entered as ONE, and lists ONE as signed out.
+//      Then each app's own address is opened in a tab: it does not come up as ONE, and nothing offers
+//      "Continue as ONE" (the way back is "Log in as ONE", which takes the passkey).
+//   5. TWO signs up at Home in the same browser. Each of those apps, opened by TWO from Home, names TWO; its host,
+//      asked from that page each time it is looked at, never answers as ONE; no cookie of that host names ONE; and
+//      Home asks nothing. Opened by TWO at its own address it is TWO's.
+//   6. ONE comes back: "Log in to another account" in Home's menu, the row "Log in as ONE", ONE touch of the
+//      passkey. Home is ONE's again, and the wallet opened from Home then shows ONE's.
+//
+// Every press is made where the thing is drawn, once it is at rest; one that is not inside the window without
+// scrolling, or has something else drawn over it, is a RED (said, and the walk fails). Each step says how many
+// presses it took (a click on a field to type in it is one), what was asked of the passkey, and how many
+// transactions the browser pushed. A step of 4 or 5 that fails does not stop the walk: every host is said.
+//
+// THE OTHER WALK, REFUSE=<app>: A HOST THAT WILL NOT END ITS SESSION. Steps 1 and 2 as above, then, instead of 3 to 6:
+//   R1. The refusal is PLANTED BY THIS PROGRAM, in the browser: the one request that tells that app's host to drop
+//       its session cookie is answered 500 and never reaches the node. ONE presses "Sign out". Home does NOT take it
+//       as done: the window is taken to the sign-in page, which asks.
+//   R2. Every other host is ended all the same (the three things of step 4), and the app that refused stays NOTED
+//       for the sign-in pages.
+//   R3. The refusal is lifted. ONE answers "Log out" and opens the next sign-in page from Home: the app's session is
+//       ended there (the three things of step 4), and it is noted no longer.
+//
+// NOT COVERED HERE (host/sign-out.ts says what becomes of each; unit tests hold them):
+//   - a second window of Home left open on an app while the first signs out;
+//   - the tab closed while the sign-out is under way;
+//   - a host that goes on refusing (here the refusal is lifted before the next sign-in page);
+//   - an app whose session the sign-in pages' key store never heard of;
+//   - a browser that keeps a framed page's storage apart from the sign-in pages' own.
+// AND NOT THIS CHANGE'S: an app that TWO entered at its own address stays TWO's there after ONE logs in at Home
+// over TWO, who never signed out. Each app's own address has a session of its own.
+//
+// THE PASSKEY. Chromium: its own virtual passkey device, which is ONE WINDOW'S, and a passkey copied to another
+// window no longer gives its secret. So ONE's return (6) is made in the window ONE's passkey was made in: TWO's
+// window is closed first, and Home is opened in ONE's. A person's device has no such limit. WebKit
+// (WALK_BROWSER=webkit) is Playwright's WebKit, which is not Safari, with a software passkey
+// (Vault e2e/soft-passkey.mjs), because it has no passkey device to drive.
+//
+// THE CHAIN is any whose sign-up is open with a way that asks nothing of a person (the development sign-in). The one
+// this was written on: packages/local/XAdmin/ui/e2e/production-walk.mjs with OPEN_SIGNUP=1 HAND_OVER=1
+// KEEP_RUNNING=1, which leaves a node running that was started with no test flag. One invitation of its sign-up
+// service is used for each account made: two by the walk, one by the other walk.
+//
+//   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> [WALK_BROWSER=webkit] [APPS=tokens,profiles] [SHOTS=<dir>]
+//   [REFUSE=profiles] [PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core>]
+//   [CHROME=<Chromium's executable>]
+//       node sign-out-every-app.mjs <https-port>
+//   APPS: the apps ONE opens at their own addresses, the wallet among them (default: tokens,profiles; each one an
+//   app a new account has). At least two of them must then hold a session as ONE, or step 2 fails.
+//   REFUSE: one of APPS; the other walk. Both are run: once without it, once with it.
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import https from "node:https";
+import { createRequire } from "node:module";
+import path from "node:path";
+import tls from "node:tls";
+import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
+import { firstContact } from "./first-contact.mjs";
+
+const port = process.argv[2];
+const host = process.env.PSIBASE_HOST;
+const caDir = process.env.PSIBASE_CA;
+if (!/^\d+$/.test(port ?? "") || !host || !caDir || !fs.existsSync(path.join(caDir, "ca.pem"))) {
+    console.error("usage: PSIBASE_HOST=<host> PSIBASE_CA=<the directory that holds the CA's ca.pem> node sign-out-every-app.mjs <https-port>   (there are no defaults)");
+    process.exit(2);
+}
+const pw = createRequire(process.env.PLAYWRIGHT_CORE ? path.join(process.env.PLAYWRIGHT_CORE, "/") : path.join(process.cwd(), "/"))("playwright-core");
+const ENGINE = process.env.WALK_BROWSER === "webkit" ? "webkit" : "chromium";
+const W = 1280, H = 800;
+const root = `${host}:${port}`;
+const caPem = fs.readFileSync(path.join(caDir, "ca.pem"));
+const T = 60000;
+const shots = process.env.SHOTS;
+if (shots) fs.mkdirSync(shots, { recursive: true });
+const origin = (app) => `https://${app}.${root}`;
+const HOME = origin("home");
+const WALLET = "tokens";
+const APPS = (process.env.APPS ?? `${WALLET},profiles`).split(",").map((name) => name.trim()).filter(Boolean);
+/** REFUSE=<one of APPS>: the other walk, of a host that will not end its session (the header says what it holds). */
+const REFUSE = process.env.REFUSE?.trim() || undefined;
+if (REFUSE && !APPS.includes(REFUSE)) {
+    console.error(`REFUSE=${REFUSE}: not one of the apps opened (${APPS.join(", ")})`);
+    process.exit(2);
+}
+const words = (text) => (text ?? "").replace(/\s+/g, " ").trim();
+// (A free name: nine characters with a digit. Of common letters only: a name of rare ones may not fit an account's.)
+const freeName = (first) => `${first}${Array.from({ length: 5 }, () => "aeinorst"[Math.floor(Math.random() * 8)]).join("")}${Math.floor(Math.random() * 10)}`;
+const ONE = freeName("one");
+const TWO = freeName("two");
+const tag = `[${ENGINE} ${W}x${H}]`;
+
+// ------------------------------------------------------------------ the count
+let passed = 0, failed = 0, presses = 0;
+const reds = [];
+/** Every request made of the passkey, in order: { op, at, immediate, ok }. */
+const asked = [];
+/** Every transaction the browser pushed: the node's answer. */
+const pushes = [];
+/** What the pages said (warnings, errors) and what was asked and not answered, for a failure's report. */
+const said = [];
+const check = (ok, what) => {
+    if (!ok) throw new Error(what);
+};
+const red = (what) => {
+    reds.push(what);
+    console.log(`     RED  ${what}`);
+};
+let context, browser, page;
+const promptsSince = (from) => asked.slice(from).filter((a) => a.ok || !a.immediate).map((a) => `${a.op}@${a.at.split(".")[0]}${a.ok ? "" : "(refused)"}`);
+/** A step. `fatal`: the walk cannot go on without it. Otherwise the walk goes on, and fails at its end. */
+const step = async (label, fn, { fatal = true } = {}) => {
+    const from = { presses, asked: asked.length, pushes: pushes.length, said: said.length, at: Date.now() };
+    const took = () => `${presses - from.presses} presses, passkey [${promptsSince(from.asked).join(", ")}], ${pushes.length - from.pushes} transactions, ${((Date.now() - from.at) / 1000).toFixed(1)} s`;
+    try {
+        const out = await fn();
+        passed += 1;
+        console.log(`ok   ${tag} ${label}${out ? ` — ${out}` : ""} (${took()})`);
+        return true;
+    } catch (e) {
+        failed += 1;
+        console.log(`FAIL ${tag} ${label} — ${String(e?.message ?? e).slice(0, 3000)} (${took()})`);
+        let n = 0;
+        for (const p of context?.pages() ?? []) {
+            if (shots) await p.screenshot({ path: `${shots}/fail-${ENGINE}-${failed}-${n++}.png` }).catch(() => {});
+            console.log(`     at ${p.url().replace(/#.*/, "#<fragment>").slice(0, 200)}: "${words(await p.locator("body").innerText().catch(() => "")).slice(0, 400)}"`);
+        }
+        for (const line of said.slice(from.said).slice(-30)) console.log(`     ${line}`);
+        if (fatal) await finish();
+        return false;
+    }
+};
+const finish = async () => {
+    console.log(`${tag} ${passed} ok, ${failed} FAIL, ${reds.length} RED; ${presses} presses, ${pushes.length} transactions, the passkey asked: ${promptsSince(0).join(", ") || "never"}`);
+    await browser?.close().catch(() => {});
+    process.exit(failed || reds.length ? 1 : 0);
+};
+
+// ------------------------------------------------------------------ the browser
+// Chromium is told the public key of the node's own certificate, which is first CHECKED AGAINST THE CA here, and
+// that the network's names are this machine and no other name is anywhere. WebKit cannot be told a key: its pages
+// accept the node's certificate (checked against the CA all the same), and the names are looked up as the machine
+// does.
+const nodeKey = await new Promise((resolve, reject) => {
+    const socket = tls.connect({ host: "127.0.0.1", port: Number(port), servername: `home.${host}`, ca: caPem }, () => {
+        const key = socket.getPeerX509Certificate().publicKey.export({ type: "spki", format: "der" });
+        socket.end();
+        resolve(key);
+    });
+    socket.on("error", (e) => reject(new Error(`the node's certificate is not of the CA in ${caDir} for home.${host}: ${e.message}`)));
+});
+if (ENGINE === "webkit") {
+    browser = await pw.webkit.launch({ headless: true });
+    context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: W, height: H } });
+    await firstContact(context, "webkit");
+} else {
+    const exe = process.env.CHROME ?? path.join(process.env.HOME, "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
+    browser = await pw.chromium.launch({
+        executablePath: exe,
+        headless: true,
+        args: [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(nodeKey).digest("base64")}`, `--host-resolver-rules=MAP ${host} 127.0.0.1, MAP *.${host} 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`, "--disable-features=LocalNetworkAccessChecks"],
+    });
+    context = await browser.newContext({ viewport: { width: W, height: H } });
+}
+
+// ------------------------------------------------------------------ the passkey
+// WebKit: one software device for the browser. Chromium: a virtual device for each window, given the passkeys the
+// windows before it hold (without their secrets: see the head).
+const soft = ENGINE === "webkit" ? await softPasskeys(context, { prf: true }) : undefined;
+const devices = new Map();
+const equip = async (p) => {
+    if (soft) return;
+    const cdp = await context.newCDPSession(p);
+    await cdp.send("WebAuthn.enable");
+    const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
+        options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, hasLargeBlob: true, automaticPresenceSimulation: true },
+    });
+    const has = new Set();
+    for (const [other, device] of devices) {
+        if (other.isClosed()) continue;
+        const held = await device.cdp.send("WebAuthn.getCredentials", { authenticatorId: device.authenticatorId }).catch(() => ({ credentials: [] }));
+        for (const credential of held.credentials) {
+            if (has.has(credential.credentialId)) continue;
+            has.add(credential.credentialId);
+            await cdp.send("WebAuthn.addCredential", { authenticatorId, credential }).catch(() => {});
+        }
+    }
+    devices.set(p, { cdp, authenticatorId });
+};
+// Every request a page makes of the passkey is counted where the page makes it, in both engines.
+await context.exposeBinding("__walkPasskey", (_source, text) => void asked.push(JSON.parse(text)));
+await context.addInitScript(() => {
+    if (!navigator.credentials) return;
+    const where = Object.getPrototypeOf(navigator.credentials);
+    if (where.__walkEars) return;
+    where.__walkEars = true;
+    for (const op of ["create", "get"]) {
+        const real = where[op];
+        where[op] = function (options) {
+            if (!options?.publicKey) return real.call(this, options);
+            const note = (ok) => {
+                try {
+                    window.__walkPasskey(JSON.stringify({ op, at: location.host, immediate: options.uiMode === "immediate", ok }));
+                } catch {
+                    // The walk is gone.
+                }
+            };
+            return real.call(this, options).then(
+                (made) => (note(true), made),
+                (e) => {
+                    note(false);
+                    throw e;
+                },
+            );
+        };
+    }
+});
+
+// ------------------------------------------------------------------ ears
+const short = (url) => {
+    try {
+        const u = new URL(url);
+        return `${u.host.split(".")[0]}${u.pathname}`;
+    } catch {
+        return String(url).slice(0, 60);
+    }
+};
+const at = () => new Date().toISOString().slice(11, 23);
+const waiting = new Map();
+context.on("request", (r) => waiting.set(r, { since: Date.now(), what: `${r.method()} ${r.url().slice(0, 160)}` }));
+context.on("requestfinished", (r) => waiting.delete(r));
+context.on("requestfailed", (r) => {
+    waiting.delete(r);
+    said.push(`${at()} [request failed] ${r.method()} ${r.url().slice(0, 160)} (${r.failure()?.errorText ?? "no reason"})`);
+});
+context.on("response", async (response) => {
+    const request = response.request();
+    // (And every hand-over between the vault's documents, whatever was answered: where a sign-up does not end in Home, these say why.)
+    if (response.status() >= 400 || response.url().includes("/common/transit/")) said.push(`${at()} [http ${response.status()}] ${request.method()} ${response.url().slice(0, 160)}`);
+    if (request.method() !== "POST" || !new URL(response.url()).pathname.endsWith("/push_transaction")) return;
+    pushes.push({ status: response.status(), at: new URL(response.url()).host });
+});
+/** What has been asked and not answered for longer than `ms`: what a page that does not go on is waiting for. */
+const unanswered = (ms = 5000) => [...waiting.values()].filter((w) => Date.now() - w.since > ms).map((w) => `${Math.round((Date.now() - w.since) / 1000)} s: ${w.what}`);
+let opened;
+const navs = [];
+const listen = (p) => {
+    p.on("console", (m) => (m.type() === "error" || m.type() === "warning") && said.push(`${at()} [console.${m.type()} at ${short(p.url())}] ${m.text().slice(0, 300)}`));
+    p.on("pageerror", (e) => said.push(`${at()} [page error at ${short(p.url())}] ${String(e?.message ?? e).slice(0, 300)}`));
+    p.on("framenavigated", (f) => f === p.mainFrame() && navs.push(short(f.url())));
+};
+context.on("page", (p) => {
+    listen(p);
+    if (page && p !== page) opened = p;
+});
+page = await context.newPage();
+await equip(page);
+// (A window a page opens: it has the device before its first script runs.)
+context.on("page", (p) => void equip(p).catch((e) => said.push(`${at()} [walk] a new window was given no passkey device: ${e.message}`)));
+
+// ------------------------------------------------------------------ looking, then pressing where it is drawn
+/** Where a thing is drawn once it has stopped moving (a menu that opens slides into place). */
+const atRest = async (p, loc) => {
+    let box = await loc.boundingBox();
+    for (const end = Date.now() + 3000; Date.now() < end; ) {
+        await p.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)))).catch(() => {});
+        const next = await loc.boundingBox();
+        const still = !!box && !!next && box.x === next.x && box.y === next.y && box.width === next.width && box.height === next.height;
+        box = next;
+        if (still) break;
+    }
+    return box;
+};
+/** A press, where the thing is drawn: shown, at rest, inside the window without scrolling, on top at its own centre. */
+const press = async (p, selector, what) => {
+    const loc = typeof selector === "string" ? p.locator(selector).first() : selector;
+    await loc.waitFor({ state: "visible", timeout: T });
+    const label = words(await loc.innerText().catch(() => "")) || words(await loc.getAttribute("aria-label").catch(() => "")) || "(no words)";
+    let box = await atRest(p, loc);
+    const vp = p.viewportSize();
+    if (!box || box.y < 0 || box.y + box.height > vp.height || box.x < 0 || box.x + box.width > vp.width) {
+        red(`NOT IN THE WINDOW without scrolling: ${what}: "${label}": at y ${Math.round(box?.y ?? -1)} to ${Math.round((box?.y ?? 0) + (box?.height ?? 0))} of ${vp.height}`);
+        await loc.scrollIntoViewIfNeeded().catch(() => {});
+        box = await atRest(p, loc);
+    }
+    check(box, `${what}: "${label}" is not drawn`);
+    // (What is on top at its centre, where that is not the thing itself: said by its tag, id and class.)
+    const over = await loc
+        .evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+            if (top && (el === top || el.contains(top) || top.contains(el))) return "";
+            return top ? `${top.tagName.toLowerCase()}${top.id ? `#${top.id}` : ""}${typeof top.className === "string" && top.className ? `.${top.className.trim().split(/\s+/).join(".")}` : ""}` : "nothing of the page";
+        })
+        .catch(() => "");
+    if (over) red(`SOMETHING ELSE IS DRAWN OVER IT: ${what}: "${label}" (on top: ${over})`);
+    await p.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    presses += 1;
+    return label;
+};
+const hostOf = (p) => {
+    try {
+        return new URL(p.url()).host;
+    } catch {
+        return "";
+    }
+};
+const until = async (what, fn, ms = T) => {
+    const end = Date.now() + ms;
+    let last;
+    for (;;) {
+        const got = await fn().catch((e) => void (last = e?.message));
+        if (got) return got;
+        if (Date.now() > end) throw new Error(`${what}: not in ${ms / 1000} s${last ? ` (${String(last).slice(0, 200)})` : ""}${unanswered().length ? `; asked and not answered: ${unanswered().slice(0, 6).join(" | ")}` : ""}`);
+        await new Promise((next) => setTimeout(next, 150));
+    }
+};
+const homeState = (p) => p.evaluate(() => ({ account: window.__home?.account ?? null, apart: window.__home?.apart ?? null, active: window.__home?.active ?? null })).catch(() => ({}));
+const atHomeAs = async (p, who) => !p.isClosed() && hostOf(p) === `home.${root}` && (await homeState(p)).account === who;
+/** The frame of `app` in Home, or undefined. */
+const frameOf = (p, app) => p.frames().find((f) => f.parentFrame() === p.mainFrame() && hostOf(f) === `${app}.${root}`);
+
+// ------------------------------------------------------------------ the node, asked by this program
+/** `GET <app's host><target>` with the cookies given, as a program on this machine asks: checked against the CA. */
+const askNode = (app, target, cookie) =>
+    new Promise((resolve, reject) => {
+        const request = https.request({ host: "127.0.0.1", port: Number(port), servername: `${app}.${host}`, path: target, method: "GET", ca: caPem, headers: { Host: `${app}.${root}`, Accept: "application/json", ...(cookie ? { Cookie: cookie } : {}) } }, (reply) => {
+            const chunks = [];
+            reply.on("data", (c) => chunks.push(c));
+            reply.on("end", () => resolve({ status: reply.statusCode, text: Buffer.concat(chunks).toString() }));
+        });
+        request.on("error", reject);
+        request.setTimeout(15000, () => request.destroy(new Error("no answer in 15 s")));
+        request.end();
+    });
+const SESSION = "__Host-SESSION";
+/** The cookies the browser would send `app`'s host; `put`: one of them given another value (or added). */
+const cookiesFor = async (app, put) => {
+    const held = (await context.cookies(`${origin(app)}/`)).filter((c) => !put || c.name !== put.name).map((c) => `${c.name}=${c.value}`);
+    return [...held, ...(put ? [`${put.name}=${put.value}`] : [])].join("; ");
+};
+/** Whose a session token says it is. */
+const subOf = (token) => {
+    try {
+        return JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString()).sub ?? null;
+    } catch {
+        return null;
+    }
+};
+/** Every host of the network the browser holds a session cookie for, with whose it is: { app, sub, token }. */
+const sessions = async () =>
+    (await context.cookies())
+        .filter((c) => c.name === SESSION && c.value && (c.domain === host || c.domain.endsWith(`.${host}`)))
+        .map((c) => ({ app: c.domain.slice(0, -host.length - 1), sub: subOf(c.value), token: c.value }));
+const whoami = async (app, cookie) => {
+    const reply = await askNode(app, "/common/whoami", cookie);
+    return `${reply.status} ${reply.text.trim().slice(0, 120)}`;
+};
+const NOBODY = '200 {"account":null}';
+/** The sign-in pages' record (the supervisor's own storage), read from a document of that host that is no page. */
+const record = async () => {
+    const tab = await context.newPage();
+    try {
+        await tab.goto(`${origin("supervisor")}/common/rootdomain`);
+        return JSON.parse((await tab.evaluate(() => window.localStorage.getItem("psibase.accounts.v1"))) ?? "null");
+    } finally {
+        await tab.close().catch(() => {});
+    }
+};
+
+// ------------------------------------------------------------------ the sign-up, as a person takes it
+/** The vault's window, from the press that opens it to `done()`. */
+const throughVault = async (done, what, ms = 150000) => {
+    const end = Date.now() + ms;
+    let acted = "";
+    for (;;) {
+        if (await done()) return;
+        check(Date.now() < end, `${what}: not in ${ms / 1000} s; windows: ${context.pages().map((p) => short(p.url())).join(" | ")}${unanswered().length ? `; asked and not answered: ${unanswered().slice(0, 8).join(" | ")}` : ""}`);
+        for (const v of context.pages()) {
+            if (v.isClosed() || hostOf(v) !== `vault.${root}`) continue;
+            const title = words(await v.locator("#title").innerText().catch(() => ""));
+            if (title !== "The account was not created" && (await v.locator("#act:not([hidden])").isVisible().catch(() => false))) {
+                const label = words(await v.locator("#act").innerText().catch(() => ""));
+                if (`${title}/${label}` !== acted) {
+                    acted = `${title}/${label}`;
+                    await press(v, "#act", `the vault's page, "${title}"`);
+                }
+            } else if (await v.locator("#fb-keep:not([hidden]) #fb-kept").isVisible().catch(() => false)) await press(v, "#fb-kept", "the vault's page: the passkey is kept");
+        }
+        await new Promise((next) => setTimeout(next, 300));
+    }
+};
+/** From the sign-up service's page to Home as `name`, in the window the vault opens. Returns that window. */
+const signUp = async (p, name) => {
+    await p.waitForURL((u) => u.host === `x-signup.${root}`, { timeout: T });
+    await press(p, "#providers button >> nth=0", "the sign-up service's page");
+    await p.waitForURL((u) => u.host === `invite.${root}` && u.pathname.startsWith("/i/"), { timeout: T });
+    await press(p, "form #handle:not([disabled])", "the invite's page, the name's field");
+    await p.keyboard.type(name, { delay: 15 });
+    await p.waitForFunction((want) => document.getElementById("handle-says")?.textContent?.includes(`${want} is free`), name, { timeout: T });
+    opened = undefined;
+    await press(p, 'form button[type="submit"]', "the invite's page");
+    let home;
+    await throughVault(async () => {
+        for (const each of context.pages()) if (await atHomeAs(each, name)) return (home = each), true;
+        return false;
+    }, `the sign-up did not end in Home as ${name}`);
+    return home;
+};
+
+// ====================================================================== the walk
+let first;
+await step(`1. ${ONE} signs up by passkey from Home's "Sign up / Sign in": in Home as ${ONE}`, async () => {
+    await page.goto(`${HOME}/`);
+    await press(page, page.getByText("Sign up / Sign in", { exact: true }).first(), "Home, signed out");
+    await page.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T });
+    await press(page, "#view-welcome:not([hidden]) #start-providers button >> nth=0", "the sign-in page, New here?");
+    const home = await signUp(page, ONE);
+    // (The invite's page, which says the account is made, is closed: the person goes on in the window that is Home.)
+    if (home !== page) await page.close().catch(() => {});
+    page = first = home;
+    return `Home: ${JSON.stringify(await homeState(page))}`;
+});
+
+// (`>> visible=true` after an attribute's brackets, never a colon and "visible": the page's stylesheet is made from
+// every word in this folder that looks like a style's name, and brackets followed by that do. Written that way,
+// in a selector or in a comment, this file would change the bytes of the page.)
+/** `app` opened from Home as a person opens it: its row on Home's first page, or in the network's menu. Its frame. */
+const openInHome = async (p, app) => {
+    const tile = p.locator(`#desktop:not([hidden]) #tiles a.app-row[data-open="${app}"]`).first();
+    const vp = p.viewportSize();
+    const box = (await tile.isVisible().catch(() => false)) ? await tile.boundingBox() : null;
+    if (box && box.y >= 0 && box.y + box.height <= vp.height) await press(p, tile, `Home's first page, the row of ${app}`);
+    else {
+        await press(p, "#net", "Home's bar, the network's menu");
+        await press(p, `#panel-net.open [data-open="${app}"] >> visible=true`, `the network's menu, the row of ${app}`);
+    }
+    return until(`the frame of ${app} in Home`, async () => frameOf(p, app));
+};
+/** Who `app`'s own host takes the page in `frame` (or the tab `frame`) for, asked by that page. */
+const pageWhoami = (frame) => frame.evaluate(async () => (await (await fetch("/common/whoami", { cache: "no-store" })).json()).account);
+/**
+ * `app`'s OWN ADDRESS, opened in the tab `tab` by somebody signed in as `who`: what the sign-in page asks on the way
+ * ("Continue as <who>", for an app that is not the network's own) is answered, once. Returns what was asked.
+ */
+const openOwn = async (tab, app, who) => {
+    const questions = [];
+    await tab.goto(`${origin(app)}/`).catch(() => {});
+    await until(`${app}'s own page, with a session as ${who}`, async () => {
+        const u = new URL(tab.url());
+        if (u.host === `${app}.${root}` && !u.pathname.startsWith("/common/enter")) return (await sessions()).some((s) => s.app === app && s.sub === who);
+        const go = tab.locator("button.si-btn", { hasText: new RegExp(`^\\s*Continue as ${who}\\s*$`) }).first();
+        if (u.host === `supervisor.${root}` && !questions.length && (await go.isVisible().catch(() => false))) questions.push(await press(tab, go, `the sign-in page's question for ${app}`));
+        return false;
+    });
+    return questions;
+};
+
+/** The hosts that held a session as ONE: { app, token }. */
+let held = [];
+await step(`2. ${ONE} opens ${APPS.join(" and ")} at their own addresses: which hosts hold a session as ${ONE}`, async () => {
+    // (A tab of its own, as a bookmark opens one; closed when the person is done with the apps.)
+    const tab = await context.newPage();
+    const answers = [];
+    for (const app of APPS) {
+        const questions = await openOwn(tab, app, ONE);
+        const who = await pageWhoami(tab).catch(() => undefined);
+        check(who === ONE, `${app}'s own page is up as ${who}`);
+        answers.push(`${app}: ${questions.length ? `asked ${JSON.stringify(questions)}` : "no question"}`);
+    }
+    await tab.close();
+    const all = await sessions();
+    held = all.filter((s) => s.sub === ONE).map(({ app, token }) => ({ app, token }));
+    const others = held.filter((s) => s.app !== "home");
+    check(held.some((s) => s.app === "home"), `Home's own host holds no session as ${ONE}: ${JSON.stringify(all.map((s) => `${s.app}=${s.sub}`))}`);
+    check(held.some((s) => s.app === WALLET), `the wallet's host holds no session as ${ONE}: ${JSON.stringify(all.map((s) => `${s.app}=${s.sub}`))}`);
+    check(others.length >= 2, `fewer than two apps beside Home hold a session as ${ONE}: ${JSON.stringify(all.map((s) => `${s.app}=${s.sub}`))}`);
+    // (What the deciding step is held against: each of them answers as ONE now, with the browser's cookies.)
+    for (const { app } of held) {
+        const now = await whoami(app, await cookiesFor(app));
+        check(now === `200 {"account":"${ONE}"}`, `${app}'s host, asked with the browser's cookies before the sign-out, says ${now}`);
+    }
+    return `SESSIONS AS ${ONE}: ${held.map((s) => s.app).join(", ")}; ${answers.join("; ")}; every session cookie the browser holds: ${all.map((s) => `${s.app}=${s.sub}`).join(", ")}`;
+});
+
+/** What is held of a host whose session as ONE was ended: three lines, each said, any one of which fails the walk. */
+const ended = async (n, app, token) => {
+    await step(`${n}. ${app}: the browser holds no session cookie for its host`, async () => {
+        const now = (await sessions()).find((s) => s.app === app);
+        if (now) throw new Error(`the browser still holds a session cookie for ${app}'s host (${now.token === token ? "the one it had" : "another"}), and it is ${now.sub}'s`);
+    }, { fatal: false });
+    await step(`${n}. ${app}: GET /common/whoami with the browser's cookies answers {"account":null}`, async () => {
+        const now = await whoami(app, await cookiesFor(app));
+        check(now === NOBODY, `it answers ${now}`);
+        return now;
+    }, { fatal: false });
+    await step(`${n}. ${app}: GET /common/whoami with the token the cookie held answers {"account":null}`, async () => {
+        const now = await whoami(app, await cookiesFor(app, { name: SESSION, value: token }));
+        check(now === NOBODY, `the token ${ONE}'s cookie held is still taken: it answers ${now}`);
+        return now;
+    }, { fatal: false });
+};
+const signedOutHome = async (p) => (await atHomeAs(p, null)) && ((await p.locator("#welcome:not([hidden])").isVisible().catch(() => false)) || (await p.getByText("Sign up / Sign in", { exact: true }).first().isVisible().catch(() => false)));
+
+// ====================================================================== the other walk: a host that will not
+if (REFUSE) {
+    // THE REFUSAL IS PLANTED HERE, in the browser: the request that tells REFUSE's host to drop its session cookie
+    // is answered 500 and never reaches the node. Nothing else is touched, and it is lifted before R3.
+    const theirs = (u) => u.hostname === `${REFUSE}.${host}` && u.pathname === "/common/set-host-cookie";
+    let refused = 0;
+    const refuse = async (route) => {
+        if (route.request().method() !== "POST") return route.continue();
+        refused += 1;
+        await route.fulfill({ status: 500, contentType: "text/plain", headers: { "access-control-allow-origin": origin("supervisor"), "access-control-allow-credentials": "true" }, body: "refused (planted by the walk)" });
+    };
+    /** The apps noted for the sign-in pages (left-list.ts: a cookie of the supervisor's host). */
+    const noted = async () => ((await context.cookies(`${origin("supervisor")}/`)).find((c) => c.name === "__Host-LEFT")?.value ?? "").split(".").filter(Boolean);
+    const theirToken = held.find((s) => s.app === REFUSE)?.token;
+    await context.route(theirs, refuse);
+    await step(`R1. with ${REFUSE}'s host refusing to end its session, ${ONE} presses Home's "Sign out": Home does not say it is done, the sign-in page asks`, async () => {
+        const from = navs.length;
+        await press(page, "#me", "Home's bar, the account's menu");
+        await press(page, '#panel-me.open [data-do="sign-out"] >> visible=true', "the account's menu");
+        const where = await until(`where "Sign out" leaves the window`, async () => {
+            if (hostOf(page) === `supervisor.${root}` && (await page.locator("#leave-go").isVisible().catch(() => false))) return "asked";
+            return (await signedOutHome(page)) ? "home" : false;
+        });
+        check(refused > 0, `the refusal planted here was never met: nothing told ${REFUSE}'s host to drop its session (the window went ${navs.slice(from).join(" > ")})`);
+        check(where === "asked", `Home took the sign-out as done and is nobody's, with nothing asked, while ${REFUSE}'s host had refused ${refused} time(s) to end its session (the window went ${navs.slice(from).join(" > ") || "nowhere"})`);
+        return `the sign-in page: "${words(await page.locator("#view-leave").innerText().catch(() => "")).slice(0, 160)}"; ${REFUSE}'s host refused ${refused} time(s)`;
+    });
+    // (The others are ended all the same.)
+    for (const { app, token } of held.filter((s) => s.app !== REFUSE)) await ended("R2", app, token);
+    await step(`R2. ${REFUSE}, whose host refused, stays noted for the sign-in pages`, async () => {
+        const names = await until(`the note of ${REFUSE}`, async () => {
+            const now = await noted();
+            return now.includes(REFUSE) ? now : undefined;
+        }, 20000);
+        const cookie = (await sessions()).find((s) => s.app === REFUSE);
+        return `noted: ${names.join(", ")}; its cookie is ${cookie ? `still held, and names ${cookie.sub}` : "gone"}; asked with it, its host says ${await whoami(REFUSE, await cookiesFor(REFUSE))}`;
+    }, { fatal: false });
+    await context.unroute(theirs, refuse);
+    await step(`R3. the refusal over, ${ONE} answers "Log out" and opens the next sign-in page from Home: ${REFUSE}'s session is ended there`, async () => {
+        await press(page, "#leave-go", "the sign-in page's question, Log out?");
+        await until(`Home as nobody after "Log out"`, () => signedOutHome(page));
+        const before = (await sessions()).some((s) => s.app === REFUSE);
+        await press(page, page.getByText("Sign up / Sign in", { exact: true }).first(), "Home, signed out");
+        await until(`${REFUSE}'s session cookie gone, with a sign-in page open`, async () => hostOf(page) === `supervisor.${root}` && !(await sessions()).some((s) => s.app === REFUSE), 30000);
+        const left = await noted();
+        check(!left.includes(REFUSE), `${REFUSE} is still noted: ${left.join(", ")}`);
+        return `back in Home after "Log out" its cookie was ${before ? "still held" : "gone already"}; with the sign-in page open it is gone; noted now: ${left.join(", ") || "none"}`;
+    }, { fatal: false });
+    await ended("R3", REFUSE, theirToken);
+    await finish();
+}
+
+await step(`3. ${ONE} presses Home's "Sign out": Home is nobody's`, async () => {
+    await press(page, "#me", "Home's bar, the account's menu");
+    await press(page, '#panel-me.open [data-do="sign-out"] >> visible=true', "the account's menu");
+    // (Where the sign-out could not be done by Home's own frame the page goes to the sign-in page, which asks.)
+    let asks = 0;
+    await until(`Home as nobody after "Sign out"`, async () => {
+        if (await signedOutHome(page)) return true;
+        if (hostOf(page) === `supervisor.${root}` && (await page.locator("#leave-go").isVisible().catch(() => false))) {
+            asks += 1;
+            await press(page, "#leave-go", "the sign-in page's question, Log out?");
+        }
+        return false;
+    });
+    check(asks === 0, `the sign-out was not done in Home: the sign-in page asked ${asks} time(s)`);
+    return `Home: ${JSON.stringify(await homeState(page))}`;
+});
+
+// THE DECIDING STEP. Each line is one host and one thing held of it; all are said, and any one fails the walk.
+// (Nothing is opened meanwhile: a sign-in page, as it starts, ends what the sign-out left noted.)
+for (const { app, token } of held) await ended("4", app, token);
+await step(`4. the sign-in pages' record says of no app that it is entered as ${ONE}, and lists ${ONE} as signed out`, async () => {
+    const device = await record();
+    const theirs = Object.entries(device?.apps ?? {}).filter(([, account]) => account === ONE).map(([app]) => app);
+    check(theirs.length === 0, `the record says these are entered as ${ONE}: ${theirs.join(", ")}`);
+    const entry = (device?.accounts ?? []).find((a) => a.name === ONE);
+    check(entry?.signedOut === true, `the record's entry for ${ONE}: ${JSON.stringify(entry)}`);
+    return `apps: ${JSON.stringify(device?.apps ?? {})}`;
+}, { fatal: false });
+/**
+ * `app`'s own address in a new tab, to where the tab rests. `as`: the sign-in page's "Continue as <as>", if it asks,
+ * is answered once. Says where the tab rests, who the app's host takes it for there, what the sign-in page offered
+ * on the way and what was answered.
+ */
+const ownAddress = async (app, { as } = {}) => {
+    const tab = await context.newPage();
+    const offers = new Set(), questions = [];
+    try {
+        await tab.goto(`${origin(app)}/`).catch(() => {});
+        let rest = "", since = Date.now();
+        await until(`${app}'s own address comes to rest`, async () => {
+            const now = tab.url();
+            if (now !== rest) (rest = now), (since = Date.now());
+            if (hostOf(tab) === `supervisor.${root}`) {
+                for (const label of await tab.locator("button.si-btn:visible").allInnerTexts().catch(() => [])) offers.add(words(label));
+                const go = tab.locator("button.si-btn:visible", { hasText: new RegExp(`^\\s*Continue as ${as}\\s*$`) }).first();
+                if (as && !questions.length && (await go.isVisible().catch(() => false))) {
+                    questions.push(await press(tab, go, `the sign-in page's question for ${app}`));
+                    since = Date.now();
+                }
+            }
+            return Date.now() - since > 2500;
+        });
+        const there = hostOf(tab) === `${app}.${root}` && !new URL(tab.url()).pathname.startsWith("/common/enter");
+        const who = there ? await pageWhoami(tab).catch(() => undefined) : undefined;
+        return { there, who, at: short(tab.url()), text: words(await tab.locator("body").innerText().catch(() => "")).slice(0, 200), offers: [...offers], questions };
+    } finally {
+        await tab.close().catch(() => {});
+    }
+};
+for (const { app } of held.filter((s) => s.app !== "home")) {
+    await step(`4. ${app}'s own address, opened in a tab, does not come up as ${ONE}`, async () => {
+        const seen = await ownAddress(app);
+        check(!(seen.there && seen.who === ONE), `${app}'s own page is up as ${ONE}: "${seen.text}"`);
+        check(!seen.offers.includes(`Continue as ${ONE}`), `the sign-in page offers "Continue as ${ONE}", with no passkey: ${JSON.stringify(seen.offers)}`);
+        return `rests at ${seen.at}${seen.there ? `, as ${seen.who ?? "nobody"}` : ""}; offered: ${JSON.stringify(seen.offers)}`;
+    }, { fatal: false });
+}
+
+let second;
+await step(`5. ${TWO} signs up at Home in the same browser: in Home as ${TWO}, and nothing on the way offers to go on as ${ONE} without the passkey`, async () => {
+    await page.goto(`${HOME}/`);
+    await press(page, page.getByText("Sign up / Sign in", { exact: true }).first(), "Home, signed out");
+    await page.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T });
+    // (The sign-in page of a browser that lists an account: the way to a new one is a row under the accounts.)
+    const fresh = page.locator('#view-welcome:not([hidden]) #start-providers button, #acct-list:not([hidden]) [data-signup="provider"]').first();
+    await fresh.waitFor({ state: "visible", timeout: T });
+    const offered = (await page.locator("button.si-btn:visible").allInnerTexts()).map(words);
+    check(!offered.includes(`Continue as ${ONE}`), `the sign-in page offers "Continue as ${ONE}": ${JSON.stringify(offered)}`);
+    await press(page, fresh, "the sign-in page, a new account");
+    second = await signUp(page, TWO);
+    const state = await homeState(second);
+    check(state.apart === null, `Home asks which account this device is to be: ${JSON.stringify(state)}`);
+    return `Home: ${JSON.stringify(state)}; the sign-in page had offered ${JSON.stringify(offered)}`;
+});
+for (const { app } of held.filter((s) => s.app !== "home")) {
+    await step(`5. ${TWO} opens ${app} from Home: its page there is ${TWO}'s and never ${ONE}'s, and Home asks nothing`, async () => {
+        const frame = await openInHome(second, app);
+        // (Asked each time it is looked at, from the moment the page is there until it names whose it is: an app
+        // that came up as ONE for a moment is caught.)
+        const answered = new Set();
+        const kept = new Set();
+        const text = await until(`${app}'s page in ${TWO}'s Home names whose it is`, async () => {
+            const at = frameOf(second, app) ?? frame;
+            const who = await pageWhoami(at).catch(() => undefined);
+            if (who !== undefined) answered.add(who);
+            const cookie = (await sessions()).find((s) => s.app === app);
+            if (cookie) kept.add(cookie.sub);
+            const now = words(await at.locator("body").innerText().catch(() => ""));
+            return now.includes(TWO) || now.includes(ONE) ? now : undefined;
+        }, 45000);
+        check(!text.includes(ONE), `${app}'s page in ${TWO}'s Home shows ${ONE}: "${text.slice(0, 200)}"`);
+        check(!answered.has(ONE), `${app}'s host, asked from its page in ${TWO}'s Home, answered as ${ONE}: ${JSON.stringify([...answered])}`);
+        check(!kept.has(ONE), `the browser holds a session cookie for ${app}'s host that names ${ONE}, with ${TWO} in Home`);
+        const question = await second.locator("#note:not([hidden]) [data-continue] >> visible=true").allInnerTexts().catch(() => []);
+        check(question.length === 0, `Home asks: ${JSON.stringify(question)}`);
+        return `its page names ${TWO}; its host, asked from that page, answers ${JSON.stringify([...answered])}`;
+    }, { fatal: false });
+    await step(`5. ${app}'s own address, opened in a tab by ${TWO}: ${TWO}'s, never ${ONE}'s`, async () => {
+        const seen = await ownAddress(app, { as: TWO });
+        check(!(seen.there && seen.who === ONE), `${app}'s own page is up as ${ONE}, for ${TWO}: "${seen.text}"`);
+        check(!seen.offers.includes(`Continue as ${ONE}`), `the sign-in page offers "Continue as ${ONE}", with no passkey: ${JSON.stringify(seen.offers)}`);
+        check(seen.there && seen.who === TWO, `${app}'s own page is not up as ${TWO}: it rests at ${seen.at} as ${seen.who ?? "nobody"}`);
+        return `as ${seen.who}; ${seen.questions.length ? `asked ${JSON.stringify(seen.questions)}` : "no question"}`;
+    }, { fatal: false });
+}
+
+await step(`6. ${ONE} comes back: "Log in to another account", the row "Log in as ${ONE}", ONE touch of the passkey: Home is ${ONE}'s`, async () => {
+    // (The passkey is used in the window it was made in: see the head. The person closes TWO's window and goes on in the other.)
+    const from = asked.length;
+    if (first.isClosed()) throw new Error(`${ONE}'s window is closed`);
+    if (second !== first) await second.close().catch(() => {});
+    page = first;
+    await page.bringToFront().catch(() => {});
+    await page.goto(`${HOME}/`);
+    await until(`Home as ${TWO} in the first window`, () => atHomeAs(page, TWO));
+    await press(page, "#me", "Home's bar, the account's menu");
+    await press(page, '#panel-me.open [data-do="switch"] >> visible=true', "the account's menu, Log in to another account");
+    await page.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T });
+    const row = page.locator("button.si-btn:visible", { hasText: new RegExp(`^\\s*Log in as ${ONE}\\s*$`) }).first();
+    await row.waitFor({ state: "visible", timeout: T });
+    const offered = (await page.locator("button.si-btn:visible").allInnerTexts()).map(words);
+    check(!offered.includes(`Continue as ${ONE}`), `the sign-in page offers "Continue as ${ONE}": ${JSON.stringify(offered)}`);
+    await press(page, row, "the sign-in page's accounts");
+    await throughVault(() => atHomeAs(page, ONE), `the log-in did not end in Home as ${ONE}`, 90000);
+    const touches = asked.slice(from).filter((a) => a.ok);
+    check(touches.length === 1 && touches[0].op === "get" && touches[0].at === `vault.${root}`, `the passkey was touched ${touches.length} time(s): ${promptsSince(from).join(", ")}`);
+    return `Home: ${JSON.stringify(await homeState(page))}; the passkey: ${promptsSince(from).join(", ")}`;
+});
+await step(`6. the wallet ${ONE} then opens from Home shows ${ONE}'s, not ${TWO}'s`, async () => {
+    const frame = await openInHome(page, WALLET);
+    const text = await until(`the wallet's page in Home names ${ONE}`, async () => {
+        const now = words(await (frameOf(page, WALLET) ?? frame).locator("body").innerText().catch(() => ""));
+        return now.includes(ONE) ? now : undefined;
+    }, 45000);
+    check(!text.includes(TWO), `the wallet's page in ${ONE}'s Home shows ${TWO}: "${text.slice(0, 200)}"`);
+    return `"${text.slice(0, 120)}"`;
+});
+await finish();

@@ -1,4 +1,5 @@
 // The check window's words and rules (pure, tested); ./main.ts draws.
+import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import type { ChainSeen } from "@/lib/plugin";
 import { type Ask, type Post, askerOfSite, readMessage } from "@/lib/talk";
 import { chainNameWords, providerWords } from "@/lib/words";
@@ -169,7 +170,7 @@ export const readHeld = (kept: string | null): Held => {
             ask: ask?.type === "ask" ? ask : null,
             post: post?.type === "post" ? post : null,
             answered: typeof held.answered === "boolean" ? held.answered : null,
-            app: typeof held.app === "string" && /^[a-z][a-z0-9-]{0,17}$/.test(held.app) ? held.app : "",
+            app: typeof held.app === "string" && appNamePattern.test(held.app) ? held.app : "",
         };
     } catch {
         return nothing;

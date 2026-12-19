@@ -189,6 +189,10 @@ pub mod service {
         check(!producers.is_empty(), "no producers");
 
         for prod in producers {
+            // The boot builder registers hashed producers from their spellings.
+            if prod.name.is_hashed() {
+                continue;
+            }
             accounts::Wrapper::call_from(ACCOUNTS).newAccount(
                 prod.name,
                 AUTH_DELEGATE,

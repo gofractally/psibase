@@ -325,6 +325,15 @@ export const accountFor = (app: string): string | undefined => {
     return signedInAs();
 };
 
+/**
+ * The apps this browser's record says are entered as `account`: for the dock's sign-out, which is the person's and
+ * leaves each of them (host/sign-out.ts; ../left-list.ts `takeUpLeft`). None for no account.
+ */
+export const appsEnteredAs = (account: string): string[] => {
+    const apps = loadDevice().apps ?? {};
+    return account ? Object.keys(apps).filter((app) => apps[app] === account) : [];
+};
+
 export const rememberChoice = (app: string, account: string | undefined) => {
     const device = loadDevice();
     saveDevice({ ...device, apps: { ...device.apps, [app]: account ?? "" } });

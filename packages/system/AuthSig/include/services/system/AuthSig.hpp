@@ -343,6 +343,14 @@ namespace SystemService
                          KeySpec                               active,
                          std::optional<psibase::AccountNumber> partner);
 
+         /// Create a primary account whose number is a hash. Takes its canonical
+         /// spelling so Accounts can store and verify it. The keys and recovery
+         /// partner follow the same rules as newAccount.
+         void newNamed(std::string                           name,
+                       KeySpec                               owner,
+                       KeySpec                               active,
+                       std::optional<psibase::AccountNumber> partner);
+
          /// Store the sender's keys, for an account that does not use this auth service.
          ///
          /// This is how an existing account comes to use this service: `setKeys`, then
@@ -450,11 +458,19 @@ namespace SystemService
          bool isRejectSys(psibase::AccountNumber              sender,
                           std::vector<psibase::AccountNumber> rejecters,
                           std::optional<ServiceMethod>        method);
+
+        private:
+         void createAccount(psibase::AccountNumber                name,
+                            std::optional<std::string>             spelling,
+                            KeySpec                               owner,
+                            KeySpec                               active,
+                            std::optional<psibase::AccountNumber> partner);
       };
       PSIO_REFLECT(AuthSig,  //
                    method(checkAuthSys, flags, sender, action, claims),
                    method(canAuthUserSys, user),
                    method(newAccount, name, owner, active, partner),
+                   method(newNamed, attr(name, utf8), owner, active, partner),
                    method(setKeys, owner, active),
                    method(setActive, active),
                    method(requestOwnerChange, owner, active),

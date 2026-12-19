@@ -13,6 +13,11 @@ use std::collections::BTreeMap;
 use tokens_client_plugin::__dispatcher as plugin;
 use tokens_core::events::{self, Audience, Event};
 
+/// The played host's accounts (`account_names`, `account_of`): these
+/// suites are not about names, so every name typed is a registered one.
+#[path = "../played/mod.rs"]
+mod played;
+
 pub const VIEW: &str = "tokens/view";
 
 pub fn account(name: &str) -> u64 {
@@ -252,7 +257,7 @@ fn query_text(e: &Envelope) -> String {
 pub fn settle() {
     broker::tick();
     loop {
-        let sent = broker::sent();
+        let sent = played::sent_where_every_name_is_registered(plugin);
         if sent.is_empty() {
             return;
         }
@@ -378,6 +383,7 @@ fn one(method: &str) -> Envelope {
 /// subscription asked. The subscription's number.
 pub fn start() -> u64 {
     broker::reset();
+    played::reset();
     broker::login(plugin, "alice", "tokens", "c0ffee");
     resubscribed()
 }

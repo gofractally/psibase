@@ -219,6 +219,45 @@ namespace
 // nothing.
 //
 // The faults these are there to catch are named at each.
+// A ring of owners of any length is refused where it would close: an
+// account in a ring answers to nobody, and whoever asks who stands behind
+// it would ask without end (gofractally/psibase#2666).
+TEST_CASE("auth-delg: an ownership ring of any length is refused")
+{
+   DefaultTestChain t;
+   auto             a = t.from(t.addAccount("ringa"_a));
+   auto             b = t.from(t.addAccount("ringb"_a));
+   auto             c = t.from(t.addAccount("ringc"_a));
+   auto             d = t.from(t.addAccount("ringd"_a));
+
+   CHECK(a.to<AuthDelegate>().setOwner("ringa"_a).failed("circular ownership"));
+   REQUIRE(a.to<AuthDelegate>().setOwner("ringb"_a).succeeded());
+   CHECK(b.to<AuthDelegate>().setOwner("ringa"_a).failed("circular ownership"));
+   REQUIRE(b.to<AuthDelegate>().setOwner("ringc"_a).succeeded());
+   CHECK(c.to<AuthDelegate>().setOwner("ringa"_a).failed("circular ownership"));
+   REQUIRE(c.to<AuthDelegate>().setOwner("ringd"_a).succeeded());
+   CHECK(d.to<AuthDelegate>().setOwner("ringa"_a).failed("circular ownership"));
+   CHECK(d.to<AuthDelegate>().setOwner("ringb"_a).failed("circular ownership"));
+   CHECK(!t.from("ringa"_a).to<AuthDelegate>().getOwner("ringd"_a).returnVal());
+   // A chain that does not close is as before.
+   t.addAccount("ringe"_a);
+   CHECK(d.to<AuthDelegate>().setOwner("ringe"_a).succeeded());
+}
+
+// setOwner does not ask that the owner exists: an account may name an
+// owner that is created afterwards. Creating that name as an account the
+// first one owns would close a ring.
+TEST_CASE("auth-delg: a new account does not close an ownership ring")
+{
+   DefaultTestChain t;
+   auto             a = t.from(t.addAccount("ringa"_a));
+   REQUIRE(a.to<AuthDelegate>().setOwner("ringlater"_a).succeeded());
+   CHECK(a.to<AuthDelegate>()
+             .newAccount("ringlater"_a, "ringa"_a, NewAccountMode::requireNew)
+             .failed("circular ownership"));
+   CHECK(!t.from("ringa"_a).to<Accounts>().exists("ringlater"_a).returnVal());
+}
+
 SCENARIO("An owner acts as an account it owns")
 {
    DefaultTestChain t;

@@ -17,7 +17,7 @@ mod bindings;
 mod errors;
 mod logic;
 
-use bindings::exports::auth_multi::plugin::api::{Guest as Api, Member, Rule};
+use bindings::exports::auth_multi::plugin::api::{Guest as Api, Invite, Member, Rule};
 use bindings::exports::supervisor::roles::roles_hook_auth::Guest as HookAuth;
 use bindings::host::client::api as Client;
 use bindings::host::http::api as Server;
@@ -246,6 +246,21 @@ impl Api for AuthMulti {
             &account, &members, needed, control, public, lifetime, &reason,
         )
         .map_err(|text| Error::from(ErrorType::Refused(text)))?;
+        Transact::add_action_to_transaction("propose", &args)
+    }
+
+    fn propose_invite_members(
+        account: String,
+        invites: Vec<Invite>,
+        reason: String,
+    ) -> Result<(), Error> {
+        own_page_only("propose-invite-members")?;
+        let invites: Vec<(String, String)> = invites
+            .into_iter()
+            .map(|invite| (invite.account, invite.level))
+            .collect();
+        let args = invite_members_proposal(&account, &invites, &reason)
+            .map_err(|text| Error::from(ErrorType::Refused(text)))?;
         Transact::add_action_to_transaction("propose", &args)
     }
 

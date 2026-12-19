@@ -45,12 +45,13 @@
 // list says of it. And THE WELCOME of a new account ("the welcome", below)
 // is an itinerary of the dock's: three apps' own welcome pages, one after
 // the other, and then that landing page.
+import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
 import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askRuling, askedFrom, askedOnce, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, mayGoOn, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
 import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
-import { type Action, type Role, type Standing, REGISTRY_APP, connectRoles, connectRolesSend, roles, tellRole } from "./roles-hooks";
+import { type Action, type Role, type Standing, REGISTRY_APP, connectRoles, connectRolesSend, makeAccountWays, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { mayAskApps, throughHome } from "./asks";
 import { introLink } from "./intro-link";
@@ -75,6 +76,7 @@ import "./roles.css";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
+import { ENTER_ACCOUNT, enterAsked, enterHeard, makeLoadNotes } from "./enter-ask";
 import { MAX_CLAIMANTS, type OutsideLine, allowStep, claimantsOf, domainOf, hasLine, hostOf, linesOf, ownHosts, pressedNow, questionStep, isHostDomain, underRoot, withApproval, withoutApproval } from "./hosts-core";
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
 import { brand } from "./brand";
@@ -252,8 +254,11 @@ const forget = (frame: HTMLIFrameElement | undefined) => {
     if (id === undefined) return;
     carry?.gone(id);
     peer.gone(id);
+    loadNotes.gone(id);
     pages.delete(id);
 };
+/** What the registry listed for the account in use when each frame was made (enter-ask.ts, condition iv). */
+const loadNotes = makeLoadNotes<PageId>();
 /** app → what the app last said of itself. */
 const titles = new Map<string, string>();
 /** app → how tall the app's page last said it is (see "height", below). */
@@ -394,6 +399,7 @@ const frameFor = (app: string, path: string): HTMLIFrameElement => {
     frame.dataset.waiting = "1";
     frame.toggleAttribute("inert", true);
     frame.title = appOf(app)?.name ?? app;
+    if (who) loadNotes.made(nextPage, inUse(who, rolePath), listedNow());
     pages.set(nextPage++, { app, frame });
     // THE DOCK STARTS THIS LOAD (slot.ts): a fresh word for it, and the path it starts, as the document there will
     // read its own. ("ACCOUNT & KEYS": a second word, for the dock's `keys-open`, to the slot the dock opened as
@@ -562,7 +568,13 @@ const peer = peerRouter({
             ticket: () => (carry && peerReady() && who === as ? carry.ticket(as, provider) : Promise.reject(new Error("the supervisor is not this account's yet"))),
             open: (url) => new WebSocket(url) as unknown as import("./intro-link").SocketLike,
             // (psio, which packs the records, is most of what the introducer weighs: loaded when the dock first connects.)
-            codec: () => import("./intro-codec").then((m) => m.introCodec),
+            codec: () => import("./intro-codec").then((m) => m.resolvedIntroCodec(async (query) => {
+                const address = throughHome(who, "accounts", "/graphql");
+                if (!address || who !== as) throw new Error("the account has changed");
+                const reply = await fetch(address, { method: "POST", headers: { "Content-Type": "application/graphql" }, body: query, signal: AbortSignal.timeout(10_000) });
+                if (!reply.ok) throw new Error("account names unavailable");
+                return (await reply.json()).data?.accountNames;
+            })),
             delivery,
             opened,
             later: (run, ms) => {
@@ -1756,13 +1768,13 @@ const MORE_CHANGED = "And more: the rest are listed once some of these are settl
 const fullSentence = (app: string) => `${app} has more contacts than this device remembers keys for; a changed key among them would not be shown.`;
 const fullOf = (answer: unknown): string[] => {
     const full = (answer as { full?: unknown } | undefined)?.full;
-    return Array.isArray(full) ? full.filter((app): app is string => typeof app === "string" && /^[a-z][a-z0-9-]{0,17}$/.test(app)).slice(0, 16) : [];
+    return Array.isArray(full) ? full.filter((app): app is string => typeof app === "string" && appNamePattern.test(app)).slice(0, 16) : [];
 };
 const changedOf = (said: unknown): ChangedKey[] => {
     const answer = (said as { keys?: unknown } | undefined)?.keys;
     return Array.isArray(answer)
         ? (answer as ChangedKey[])
-              .filter((k) => typeof k?.account === "string" && /^[a-z][a-z0-9-]{0,17}$/.test(k.account) && typeof k.app === "string" && (k.app === "" || /^[a-z][a-z0-9-]{0,17}$/.test(k.app)) && FINGERPRINT.test(String(k.was)) && FINGERPRINT.test(String(k.now)))
+              .filter((k) => typeof k?.account === "string" && accountNamePattern.test(k.account) && typeof k.app === "string" && (k.app === "" || appNamePattern.test(k.app)) && FINGERPRINT.test(String(k.was)) && FINGERPRINT.test(String(k.now)))
               .slice(0, 128)
               .map((k) => ({ account: k.account, app: k.app, was: k.was, now: k.now, answer: k.answer === true && k.app !== "" }))
         : [];
@@ -2397,8 +2409,19 @@ const roleRows = rolesAsked<Role>(
             () => roles.rolesOf(of),
             () => !!who && inUse(who, rolePath) === of,
         ),
-    () => drawPanels(),
+    () => {
+        // (A frame made before the list was known takes the first one that is: enter-ask.ts.)
+        const listed = listedNow();
+        if (who && listed) loadNotes.known(inUse(who, rolePath), listed);
+        drawPanels();
+    },
 );
+/** The accounts the registry lists for the account in use, as last read; undefined: not known (not read, or it failed). */
+function listedNow(): string[] | undefined {
+    if (!who) return undefined;
+    const drawn = rolesDrawn(roleRows.known(inUse(who, rolePath)));
+    return drawn.draw === "rows" ? drawn.rows.map((r) => r.account) : drawn.draw === "none" ? [] : undefined;
+}
 /**
  * THE ACCOUNT IN USE CHANGED (a role entered or left): nothing of the account before stays loaded, the settings are
  * the new account's (kept per person, per role), and the app in front is loaded anew as it.
@@ -2655,7 +2678,9 @@ const roleChanged = () => {
         }
         // (A role that was left unasked: the app comes up when the notice is acknowledged, `leftRoleSeen`.)
         if (roleLeft) return void (roleLeft = front && !roleLeft.front ? { ...roleLeft, front, at } : roleLeft);
-        if (front && !active) show(front, at, false);
+        // (Its page went with the frames, and it is still the app noted as in front: loaded afresh, as the account
+        // now in use. Not where the person opened something else meanwhile, which then is the app in front.)
+        if (front && (!active || (active === front && !frames.has(front)))) show(front, at, false);
     });
 };
 /** One role deeper: only one the registry lists for the account in use, at the level it gives NOW. */
@@ -2669,15 +2694,47 @@ const enterRole = (account: string) => {
     // does not enter a role the person has since lost.)
     void roles.rolesOf(of).then((now) => {
         if (who !== as || inUse(as, rolePath) !== of) return;
-        const fresh = now.find((r) => r.account === account);
-        if (!fresh) return readRoles();
-        // (An owned account is marked owned from the row's own word, `via` or none: roles-core.ts `enteredFrom`.)
-        const next = entered(as, rolePath, enteredFrom(fresh, of, roles.nameOf(account)));
-        if (next.length === rolePath.length) return;
-        rolePath = [...next];
-        roleSaid = "";
-        roleChanged();
+        enterListed(as, of, account, now);
     });
+};
+/** THE STEP INTO A ROLE, from the registry's answer of NOW for the account in use: the menu's row, and a page's ask. */
+const enterListed = (as: string, of: string, account: string, now: readonly Role[]) => {
+    const fresh = now.find((r) => r.account === account);
+    if (!fresh) return readRoles();
+    // (An owned account is marked owned from the row's own word, `via` or none: roles-core.ts `enteredFrom`.)
+    const next = entered(as, rolePath, enteredFrom(fresh, of, roles.nameOf(account)));
+    if (next.length === rolePath.length) return;
+    rolePath = [...next];
+    roleSaid = "";
+    roleChanged();
+};
+/**
+ * A PAGE ASKS THE DOCK TO GO ON AS AN ACCOUNT IT JUST MADE (enter-ask.ts has the rule and its four conditions). What
+ * is not honoured is ignored: a line on the console, and nothing said to the page.
+ */
+const enterAskedBy = (page: Shown & { id: PageId }, said: { account?: unknown }) => {
+    const ignored = (why: string) => console.warn(`home: ${page.app} asked to go on as an account and was not heard: ${why}`);
+    const heard = enterHeard({
+        frame: { inFront: page.app === active, approval: !!page.asked, left: left.has(page.app) },
+        // (Read the moment the message arrives: the browser's word of a press lasts a moment.)
+        pressed: pressedNow(navigator),
+        account: said.account,
+    });
+    if (typeof heard === "string") return ignored(heard);
+    const as = who;
+    if (!as) return ignored("nobody-signed-in");
+    const of = inUse(as, rolePath);
+    const listedAtLoad = loadNotes.of(page.id, of);
+    void Promise.all([roles.rolesOf(of), roles.authServiceOf(heard.account)]).then(
+        ([now, authService]) => {
+            // (The account in use changed meanwhile, or the frame is gone: it was asked of what is no longer there.)
+            if (who !== as || inUse(as, rolePath) !== of || pages.get(page.id)?.frame !== page.frame) return ignored("it-changed-meanwhile");
+            const step = enterAsked({ app: page.app, account: heard.account, authService, listed: now.map((r) => r.account), listedAtLoad });
+            if (step !== "enter") return ignored(step);
+            enterListed(as, of, heard.account, now);
+        },
+        () => ignored("it-could-not-be-read"),
+    );
 };
 /** Back to a point on the path: the person (every role is left), or a role entered. */
 const returnRole = (account: string) => {
@@ -2799,9 +2856,12 @@ const mePanel = (): (Node | string)[] => {
         ...rest.map((name) => el("button", { class: "item", type: "button", "data-switch": name }, mark(name, name, "avatar"), acct(name))),
         // LOGGING IN to an account that exists, and under a rule of its own MAKING a new one: by an invite, which the
         // Invite app makes at its first page. The words and the order are desk.ts `accountWays`.
-        ...accountWays(isListed(INVITE_APP)).map((row) =>
+        ...accountWays(isListed(INVITE_APP), makeAccountWays()).map((row) =>
             row.way === "rule"
                 ? el("div", { class: "rule" })
+                : row.way === "make"
+                  ? // (An auth service's own page that makes an account, in the stage: `make-account`, below.)
+                    el("button", { class: "item make", type: "button", id: row.id, "data-do": "make-account", "data-make": row.id }, row.label)
                 : row.way === "log-in"
                   ? el("button", { class: "item dim", type: "button", "data-do": "switch" }, row.label)
                   : el("button", { class: "item dim", type: "button", id: "me-new-account", "data-open": INVITE_APP, "data-path": "/" }, row.label),
@@ -3147,6 +3207,14 @@ document.addEventListener("click", (event) => {
             // that is in nobody's list).
             return showRolePage();
         }
+        case "make-account": {
+            // "＋ New account", "＋ New shared account": the auth service's own page that makes one, IN THE STAGE, asked
+            // for as any app's page is: `show` decides whether it may be framed (roles-hooks.ts `makeAccountWays`).
+            const make = makeAccountWays().find((row) => row.id === t.dataset.make);
+            if (!who || !make) return;
+            closePanel();
+            return show(make.app, make.path, true, undefined, "pressed");
+        }
         case "account-settings":
             // "Account settings": the accounts service's page of the account in use, IN THE STAGE (a full frame,
             // never in this drop-down), asked for as any app is: `show` decides whether it may be framed.
@@ -3347,6 +3415,9 @@ window.addEventListener("message", (event: MessageEvent) => {
     // to go on is answered, with the refusal.
     if (left.has(app) && m.type !== "go") return;
     switch (m.type) {
+        case ENTER_ACCOUNT:
+            // "Switch to it", from the page of the account's own auth service: enter-ask.ts.
+            return enterAskedBy(page, m);
         case "keys-ready":
             // ("Account & keys" answers the dock's `keys-open` with its word: with the load's word in its hello,
             // what shows that slot. From any other slot it is nothing: none was sent a `keys-open`.)

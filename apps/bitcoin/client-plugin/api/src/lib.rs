@@ -115,7 +115,7 @@ pub struct Outpoint {
 }
 
 interface! {
-    pub trait Api = "bitcoin" {
+    pub trait Api = "btc" {
         /// Sent once by the host when the plugin starts.
         fn login(user: String, service: String, chain: String);
 
@@ -169,7 +169,7 @@ interface! {
 pub mod events {
     use super::*;
     interface! {
-        pub trait Api = "bitcoin.events" {
+        pub trait Api = "btc.events" {
             /// Something of the account's at the bridge changed: a view
             /// reads the overview again.
             fn changed();

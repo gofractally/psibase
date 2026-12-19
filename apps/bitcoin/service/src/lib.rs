@@ -2,7 +2,7 @@
 //!
 //! The token is a `tokens` token the bridge issues. Where funds are:
 //!
-//! - `bitcoin.<account>.16`: what the bridge HOLDS FOR an account. The
+//! - `btc.<account>.16`: what the bridge HOLDS FOR an account. The
 //!   bridge offers this escrow (its beneficiary may withdraw from it, the
 //!   bridge takes a withdrawal's allowance out of it, any part may leave),
 //!   so a user puts an allowance into it with one `tokens.transfer`, and
@@ -11,7 +11,7 @@
 //!   INTO it: a trustee's deposit into its own escrow lands whatever the
 //!   account has said about the token, so no payment waits to be accepted
 //!   and none can make a proof fail.
-//! - `bitcoin.bitcoin` (the bridge's own balance): exactly the
+//! - `btc.btc` (the bridge's own balance): exactly the
 //!   allowances LOCKED for withdrawals that were asked for
 //!   (`Config::escrow`). The bridge rejects the token for its own balance,
 //!   so nobody else can put anything there; what it mints leaves in the
@@ -21,13 +21,18 @@ use psibase::services::tokens::{self, Address, Wrapper as Tokens};
 use psibase::*;
 
 /// The type of the escrow the bridge holds for an account
-/// (`bitcoin.<account>.16`): the first a trustee may give a meaning.
-pub const HELD: u8 = tokens::KIND_FIRST_FREE;
+/// (`btc.<account>.16`): the first a trustee may give a meaning.
+pub const HELD: tokens::Kind = tokens::Kind::FIRST_FREE;
 /// The terms of the bridge's offer for it: the account (its beneficiary)
 /// may withdraw what is not locked, the bridge (its trustee) takes a
 /// withdrawal's allowance out of it, and any part may leave. Its trustee
 /// and its beneficiary deposit into it; nobody else does.
-pub const HELD_TERMS: u8 = tokens::TRUSTEE_WITHDRAWS | tokens::BENEFICIARY_WITHDRAWS;
+pub const HELD_TERMS: tokens::Terms =
+    tokens::Terms::TRUSTEE_WITHDRAWS.with(tokens::Terms::BENEFICIARY_WITHDRAWS);
+/// The token's name: with the bridge's account `btc` as its issuer the
+/// token is called `btc` (a name that is its issuer's account name is
+/// shown alone).
+pub const TOKEN_NAME: &str = "btc";
 /// What the bridge holds for `account`.
 pub fn held_for(account: AccountNumber) -> Address {
     Address::held(SERVICE, account, HELD)
@@ -105,8 +110,8 @@ fn credit(token: u32, owner: AccountNumber, amount: u64, memo: &str) {
             amount.into(),
             memo.into(),
             vec![],
-            0,
-            0,
+            tokens::TransferFlags::NONE,
+            tokens::Terms::NONE,
         );
     }
 }
@@ -254,7 +259,7 @@ fn index_events() {
         );
     }
 }
-#[psibase::service(name = "bitcoin", tables = "tables::tables")]
+#[psibase::service(name = "btc", tables = "tables::tables")]
 #[allow(non_snake_case)]
 pub mod service {
     use super::*;
@@ -336,11 +341,20 @@ pub mod service {
         let relay = btcrelay::Wrapper::call().getState();
         assert_eq!(p.network, relay.network, "Relay network mismatch");
         let t = Tokens::call();
-        let token = t.create(8.try_into().unwrap(), u64::MAX.into());
-        // The bridge is the token's issuer, for good: it created it.
-        // Unrecallable; nobody but the bridge puts the token into the
-        // bridge's own balance; and the escrow it holds for each account.
-        t.setTokenConf(token, 0, true);
+        // The bridge is the token's issuer, for good: it creates it, with
+        // its name, and gives up taking funds back by its right as
+        // issuer (unrecallable). It routes nothing of the token to
+        // itself: the token is an ordinary one that any account may
+        // accept, hold and send. Nobody but the bridge puts the token
+        // into the bridge's own balance; and the escrow it holds for each
+        // account.
+        let token = t.createNamed(
+            8.try_into().unwrap(),
+            u64::MAX.into(),
+            tokens::TokenSettings::UNRECALLABLE,
+            tokens::Proxies::NONE,
+            psibase::services::token_types::TokenName::from_exact(TOKEN_NAME).unwrap(),
+        );
         t.setState(token, tokens::STATE_REJECT);
         t.setOffer(token, HELD, Some(HELD_TERMS));
         index_events();
@@ -609,8 +623,8 @@ pub mod service {
             locked.into(),
             "Bitcoin withdrawal authorization".into(),
             vec![],
-            0,
-            0,
+            tokens::TransferFlags::NONE,
+            tokens::Terms::NONE,
         );
         c.escrow = plus(c.escrow, locked);
         let id = c.next_request;
@@ -1089,7 +1103,7 @@ pub mod service {
     fn heldFor(account: AccountNumber) -> u64 {
         assert_eq!(
             Some(get_sender()),
-            AccountNumber::from_exact("bitcoin+1").ok(),
+            AccountNumber::from_exact("btc+1").ok(),
             "For the bridge's query service"
         );
         let Some(c) = ConfigTable::read().get_index_pk().get(&()) else {
