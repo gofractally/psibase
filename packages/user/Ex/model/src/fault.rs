@@ -237,6 +237,7 @@ faults! {
     LeaveNotFree = "lend-leave", "a cancel accepted when not free";
     CancelKeepsInterest = "lend-leave", "a cancel does not pay the order's interest";
     CancelAllTakesLocked = "lend-leave", "cancelAll cancels lendable orders that are not free";
+    LeaveReadsFirst = "lend-leave", "a `cancel` reads L2 (free to leave) before the action's K1, as it did until 19 Dec: a lend order nobody needs once the action's covers are made is refused `notice needed`";
     // Run 5, the coordinator's 21:50 decision, C and D: NO THINNING. RETIRED with the two
     // batches of notices (commit 4954408f82, the measured alternative): NoticeNotThinned
     // (it is the rule now), NoRebase, RebaseWhenAllOut, RebaseEarly, RebaseWrongSide,

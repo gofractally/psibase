@@ -500,15 +500,23 @@ impl Run {
     /// C of 21:50 (NO THINNING): an order whose notice has ENDED leaves only after THE
     /// COVERS ITS LEAVING CAUSES (`covers_before_leaving`); where they do not fit the
     /// action's cover steps it is accepted with nothing moved, as above, and the next press
-    /// goes on. (L2 for any other order is read once, before the clock step, as it was.)
+    /// goes on.
+    /// L2 (19 Dec, the coordinator's answer on rule C's shapes, (a)): `notice needed` is
+    /// read AFTER the action's clock step and K1, from the state the action is made in, as
+    /// `cancelAll` reads it for each order and as every other figure an action decides on.
+    /// (Until then it was read after the clock step, which 7L makes first, and BEFORE this
+    /// K1.) PLANTED (LeaveReadsFirst): read before K1, as it was.
     pub(crate) fn leave2(&mut self, id: u64) -> R<bool> {
-        if !self.free2(id) && !self.f().has(Fault::LeaveNotFree) {
-            return no("notice needed");
-        }
+        let f = self.f();
         let Some(mk) = self.m.s2.lend_orders.get(&id).map(|lo| lo.key.0) else {
             return Ok(true);
         };
-        if self.f().has(Fault::TakeOutRefused) {
+        // The rule before E of 22:30 (planted) read L2 first too.
+        let first = f.has(Fault::LeaveReadsFirst) || f.has(Fault::TakeOutRefused);
+        if first && !self.free2(id) && !f.has(Fault::LeaveNotFree) {
+            return no("notice needed");
+        }
+        if f.has(Fault::TakeOutRefused) {
             if self.held2(id) {
                 return no("covers come first");
             }
@@ -516,6 +524,9 @@ impl Run {
         }
         self.clock_step(mk)?;
         self.k1_out(mk)?;
+        if !first && !self.free2(id) && !f.has(Fault::LeaveNotFree) {
+            return no("notice needed");
+        }
         if self.held2(id) {
             self.x2.waits.push((3, mk, 0, 0, id));
             return Ok(false);

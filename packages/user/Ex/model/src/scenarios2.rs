@@ -2810,6 +2810,34 @@ fn lenders() -> Vec<(String, Value)> {
         .step("dave", cancel(2))
         .done(),
     );
+    // 19 Dec, the coordinator's answer on rule C's shapes, (a): L2 for `cancel` is read after
+    // the action's clock step and K1.
+    out.push({
+        let mut v = needed(lend_build(s2("lend-leave-after-covers", &["L2", "7L", "7", "K1", "K3", "M3"], "L2 IS READ AFTER THE ACTION'S CLOCK STEP AND K1 (19 Dec, the coordinator's answer on rule C's shapes, (a)): `notice needed` is decided from the state the `cancel` is made in, as `cancelAll` decides it for each order. Dave lends a bid at 99 (order 2) and one at 80 (order 3); bob, erin and frank each stand at their line on the bid at 99; none reaches the one at 80; no notice is given. An hour passes: its interest puts all three outside. Carol's `poke` charges it and the clock's K1 covers two (an action has two cover steps); the third is still outside. In the same block (no clock step, so the action's two steps are its own): dave's `cancel` of the bid at 99 makes K1's cover of the third, and with nobody outside the bid is still NEEDED: `notice needed`, and as a refused action changes nothing the cover does not stand. His `cancel` of the bid at 80 makes the same cover, and with nobody outside the bid at 80 is free: it leaves and is paid, and the cover stands. The bid at 99 is `notice needed` again. Planted (`LeaveReadsFirst`: L2 read before K1, as until 19 Dec): the `cancel` of the bid at 80 is `notice needed` while the third is outside, though the action's own cover would have freed it.", LENDS)), 0);
+        for who in ["erin", "frank"] {
+            v = long(v.fund(who, 1, 1_000_000_000_000), who, 10_000_000, 5_000_000).then(|v| {
+                let n = v.most(who, 1, 15_000_000, |n| to_spot(1, 1, n));
+                vec![(who, to_spot(1, 1, n))]
+            });
+        }
+        // A day: the average has come to the pool's price; each takes back to its line again.
+        v = v.wait(86_400).step("carol", poke(1));
+        for who in ["bob", "erin", "frank"] {
+            v = v.same().then(|v| {
+                let n = v.most(who, 1, 15_000_000, |n| to_spot(1, 1, n));
+                vec![(who, to_spot(1, 1, n))]
+            });
+        }
+        v.wait(3_600)
+            .step("carol", poke(1))
+            .same()
+            .step("dave", cancel(2))
+            .same()
+            .step("dave", cancel(3))
+            .same()
+            .step("dave", cancel(2))
+            .done()
+    });
     // Run 5, the coordinator's 21:50 decision, C: NO THINNING. (`notice-thins`, the vector of
     // the thinning commitment, is retired with the rule; commit 4954408f82 has it.)
     out.push(

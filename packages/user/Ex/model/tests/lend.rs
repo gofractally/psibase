@@ -69,6 +69,37 @@ struct Tally {
     kept_most: u32,
     presses_most: u32,
     pending: u32,
+    /// The owner's sheet for rule C (19 Dec): printed, not asserted. Of the notices given
+    /// (`noticed`): `end_needed` reached their end with the order still in the count and
+    /// SOMEBODY STILL NEEDING IT (at the first block at or after the end, on a copy that has
+    /// made the clock step and K1 as any action there would: the weakest owing its token is
+    /// not inside its line without the order); `end_free` reached it with nobody needing
+    /// it; `left_before` LEFT FREE BEFORE THE END by their owner's `cancel` (L2: nobody
+    /// needed them any more); `filled_before` went out of the count before the end by a fill
+    /// (no leaving); `running` were still running at their stream's end.
+    end_needed: u32,
+    end_free: u32,
+    left_before: u32,
+    filled_before: u32,
+    running: u32,
+    /// L2's read (19 Dec, after the action's clock step and K1): the accepted or refused
+    /// `cancel`s of lendable orders that the read BEFORE K1 answers otherwise (the same
+    /// step under the planted `LeaveReadsFirst`). `l2_taken`: taken now, `notice needed`
+    /// before. `l2_refused`: `notice needed` now, taken before (the suspected path out).
+    l2_cancels: u32,
+    l2_taken: u32,
+    l2_refused: u32,
+}
+
+/// Whether somebody still needs the lendable order `id`: the weakest position owing the
+/// token it offers is not inside its line with the order's counted size out of `B`.
+fn needed(m: &ex_model::Model, id: u64) -> bool {
+    let Some(lo) = m.s2.lend_orders.get(&id).filter(|lo| lo.sl > 0) else {
+        return false;
+    };
+    let (mk, t) = (lo.key.0, ex_model::lend::lent_token(lo.key.1));
+    m.s2.weakest(mk, t, None)
+        .is_some_and(|(_, p)| !m.inside_without(mk, p, id))
 }
 
 /// One stream. `Err`: the first step the invariants or the picture refuse.
@@ -85,6 +116,8 @@ fn stream(seed: u64, faults: Faults) -> Result<Tally, String> {
     let mut t = Tally::default();
     // The orders kept past their notice's end: the time of the first press, the presses.
     let mut kept: std::collections::BTreeMap<u64, (u32, u32)> = Default::default();
+    // The notices running: the order, its end, whether it was seen to reach it.
+    let mut notices: std::collections::BTreeMap<u64, (u32, bool)> = Default::default();
     // Mostly lenders, mostly borrowers: a few are asked to be both (I15).
     let lenders = ["len1", "len2", "len3"];
     let borrowers = ["ann", "bea", "cyd"];
@@ -285,7 +318,45 @@ fn stream(seed: u64, faults: Faults) -> Result<Tally, String> {
             (d[0].earn_edge, d[1].earn_edge)
         };
         let (edge0, lend0) = (edge(&w), w.m.s2.lend.len());
-        match w.m.step(w.now, who, &a) {
+        // The owner's sheet: a notice whose end this block is at or past, the order still
+        // in the count: does somebody still need it, as an action made now would find it?
+        for (id, (ends, reached)) in notices.iter_mut() {
+            if *reached || w.now < *ends {
+                continue;
+            }
+            let copy = w.m.clone();
+            let at = match copy.step(w.now, "len1", &Action::Two(Action2::Poke { market: MK })) {
+                Ok((next, _)) => next,
+                Err(_) => copy,
+            };
+            if at.s2.lend_orders.get(id).is_some_and(|lo| lo.sl > 0) {
+                *reached = true;
+                if needed(&at, *id) {
+                    t.end_needed += 1;
+                } else {
+                    t.end_free += 1;
+                }
+            }
+        }
+        let stepped = w.m.step(w.now, who, &a);
+        if let (Action::Cancel { order }, true) = (&a, faults == Faults::NONE) {
+            if w.m.s2.lend_orders.get(order).is_some_and(|lo| lo.sl > 0) {
+                let mut twin = w.m.clone();
+                twin.faults = Faults::one(Fault::LeaveReadsFirst);
+                let before = twin.step(w.now, who, &a);
+                // Taken: the order is out of the book (not: accepted with nothing moved).
+                let took = |r: &Result<(ex_model::Model, ex_model::Outcome), String>| {
+                    r.as_ref().is_ok_and(|(n, _)| !n.orders.contains_key(order))
+                };
+                t.l2_cancels += 1;
+                let needs = |r: &Result<(ex_model::Model, ex_model::Outcome), String>| {
+                    r.as_ref().is_err_and(|e| e == "notice needed")
+                };
+                t.l2_taken += (took(&stepped) && needs(&before)) as u32;
+                t.l2_refused += (needs(&stepped) && took(&before)) as u32;
+            }
+        }
+        match stepped {
             Err(text) => {
                 t.locked += (text == "notice needed") as u32;
             }
@@ -346,6 +417,24 @@ fn stream(seed: u64, faults: Faults) -> Result<Tally, String> {
                     false
                 });
                 w.m = next;
+                if let Action::Two(Action2::GiveNotice { order }) = &a {
+                    notices.insert(*order, (w.m.s2.lend_orders[order].notice_ends, false));
+                }
+                notices.retain(|id, (_, reached)| {
+                    if w.m.s2.lend_orders.get(id).is_some_and(|lo| lo.sl > 0) {
+                        return true;
+                    }
+                    // Out of the count. Before it was seen at its end: by its owner's
+                    // `cancel` (free by L2), or by a fill.
+                    if !*reached {
+                        if matches!(&a, Action::Cancel { order } if order == id) {
+                            t.left_before += 1;
+                        } else {
+                            t.filled_before += 1;
+                        }
+                    }
+                    false
+                });
                 t.closed += (w.m.s2.lend.len() < lend0) as u32;
                 t.edge_moves += (edge(&w) != edge0) as u32;
             }
@@ -353,6 +442,7 @@ fn stream(seed: u64, faults: Faults) -> Result<Tally, String> {
         w.wait(1);
     }
     t.pending = kept.len() as u32;
+    t.running = notices.values().filter(|(_, reached)| !reached).count() as u32;
     Ok(t)
 }
 
@@ -393,8 +483,24 @@ fn streams_of_lenders() {
         all.kept_most = all.kept_most.max(t.kept_most);
         all.presses_most = all.presses_most.max(t.presses_most);
         all.pending += t.pending;
+        all.end_needed += t.end_needed;
+        all.end_free += t.end_free;
+        all.left_before += t.left_before;
+        all.filled_before += t.filled_before;
+        all.running += t.running;
+        all.l2_cancels += t.l2_cancels;
+        all.l2_taken += t.l2_taken;
+        all.l2_refused += t.l2_refused;
     }
     println!("{} streams of lenders: {all:?}", seeds());
+    println!(
+        "RULE C, the notices of these streams: {} given; reached their end with somebody still needing the order {}, with nobody needing it {}; left free before their end (the owner's cancel) {}; filled before their end {}; still running at their stream's end {}",
+        all.noticed, all.end_needed, all.end_free, all.left_before, all.filled_before, all.running
+    );
+    println!(
+        "L2 READ AFTER K1: of {} cancels of lendable orders, taken now and `notice needed` by the read before K1: {}; `notice needed` now and taken by the read before K1: {}",
+        all.l2_cancels, all.l2_taken, all.l2_refused
+    );
     // The streams reached what they are for: a walk through nothing is not a pass.
     assert!(all.placed > 0 && all.borrowed > 0, "{all:?}");
     assert!(

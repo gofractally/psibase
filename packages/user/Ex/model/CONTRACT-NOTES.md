@@ -3827,6 +3827,68 @@ out again.
 under 20 s here: about 12 minutes; it prints the tally with `waited`, `left_late`,
 `kept_most`, `presses_most`, `pending`).
 
+### 19 Dec: rule C's five shapes answered; L2 for `cancel` is read after the clock step and K1
+
+The coordinator's answer is at rule 16 in actions-2.md (one `COORDINATOR 2026-12-19, RULE C's
+SHAPES:` line, verbatim): the five shapes of "no thinning" stand AS BUILT (who may make a
+noticed order leave; the next press goes on with nothing stored, the mark NOT built; `SN` kept;
+a new borrow may lean on a noticed order; a noticed order nobody needs may leave at once), and
+one change, (a): L2 for `cancel` is read after the action's clock step and K1.
+
+**What was there.** The note of the section above ("7L reads L2 before the action's clock
+step") was not right: 7L makes C1 first (`Run::before2`), so `leave2` read L2 after the clock
+step's interest and the clock's K1, and BEFORE the K1 a taking out makes (E of 22:30).
+`cancelAll` already read it per order after both; `endNotice` reads no L2 (the notice's end is
+the order's own time); `giveNotice` reads `not needed` after C1.
+
+**What is built** (`Run::leave2`, src/lend.rs): C1; K1; `notice needed` (L2); K1a's test
+(accepted with nothing moved, event 18); for an order whose notice has ended the covers its
+leaving causes; then it leaves. A refused `cancel` changes nothing, so the covers its K1 made
+do not stand.
+
+**The difference is real in one direction; the fault is not an equivalent.** Vector
+`lend-leave-after-covers` (typed: `a_cancel_reads_l2_after_its_clock_step_and_covers`,
+tests/hand2.rs). Bob, erin and frank stand at their line on dave's bid at 99 (order 2); nobody
+reaches his bid at 80 (order 3); no notice. A day (the average comes to the pool's price; each
+takes back to its line), then an hour: its interest puts all three outside.
+
+| step | what | with the read after K1 | read before K1 (`LeaveReadsFirst`) |
+|---|---|---|---|
+| 27 | carol's `poke` | the clock's K1 covers frank (99,612 base for 10,040,096 quote) and bob (99,622 for 10,039,096); erin is still outside | the same |
+| 28 | dave's `cancel` of the bid at 99, same block | K1 covers erin; the bid is still needed: `notice needed`, nothing stands | `notice needed` (erin outside) |
+| 29 | dave's `cancel` of the bid at 80 | K1 covers erin (99,632 for 10,038,096, penalty 99, 49 of it dave's reward); nobody needs the bid: it leaves with 4,000,000,000 quote | `notice needed`: RED, `steps[29]` |
+| 30 | `cancel` of the bid at 99 again | `notice needed` | |
+
+Step 28's refusal is L2's own: planted `LeaveNotFree`, the bid at 99 leaves and I18 names who
+is outside without it. In the 24 lender streams (tests/lend.rs, printed): of 218 `cancel`s of
+lendable orders 4 are taken now that the read before K1 refused, none the other way.
+
+**The other direction (the suspected path out) was looked for again and not found.** Free at
+the read and needed once K1 has covered would need a cover that weakens the order's own
+debtors. An order free by M3 means the weakest owing its token is inside, so K1 covers only
+positions owing the OTHER token; such a cover takes the other side's levels and moves the pool
+and the average in favour of the order's debtors. No vector, and none of the 218 stream
+cancels, shows it. It is closed by where the read stands.
+
+**Not decided by the text** (written at L2): somebody owing the order's token still outside
+after the action's K1, the order under no notice: built `notice needed`, the covers do not
+stand (as before, and as `cancelAll` passes it over); the other shape is K1a's test first
+(accepted, the covers stand, event 18).
+
+**For the owner's sheet, rule C in three figures.**
+1. `notice-whole`, the cover at the notice's end (step 27): bob's row gave 2,188,349 base:
+   2,183,982 sold for 218,194,367 quote (99.907 a base), the pool's trading fee 2,184, the
+   penalty 2,183. Against being covered at that price with no penalty he lost the penalty:
+   2,183 base, 218,096 quote at the cover's own price (a thousandth of what was sold).
+2. The penalty, 2,183 base, went whole to the pool's fee pot (the pot's base 4,367 after the
+   step: the fee and the penalty); nobody was rewarded (a cover a leaving causes pays the pool).
+3. The 24 lender streams gave 17 notices: 6 reached their end with somebody still needing the
+   order, 10 reached it with nobody needing it, 1 left free before its end by its owner's
+   `cancel`; none was filled before its end, none was still running at its stream's end.
+   ("Needing" at the end: at the first block at or past it, on a copy that has made the clock
+   step and K1 as any action there would, the weakest owing its token is not inside its line
+   without the order.)
+
 ### For the service builder and the page builder: the list (declared shapes as run 5 leaves them)
 
 No list under this name stood before 19 Dec (the notes said "for the service builder" rule by

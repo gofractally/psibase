@@ -1500,6 +1500,59 @@ fn a_notices_end_is_fixed_when_it_is_given() {
     assert!(outside_of(&m).is_empty());
 }
 
+/// 19 Dec, the coordinator's answer on rule C's shapes, (a): L2 FOR `cancel` IS READ AFTER
+/// THE ACTION'S CLOCK STEP AND K1. The vector `lend-leave-after-covers` by typed figures.
+/// Bob, erin and frank stand at their line on dave's bid at 99 (order 2); nobody reaches
+/// his bid at 80 (order 3); no notice. An hour's interest puts all three outside. Step 27,
+/// carol's `poke`: the clock's K1 covers frank and bob (two steps an action); erin is still
+/// outside. Step 28, same block, dave's `cancel` of the bid at 99: after K1's cover of erin
+/// it is still needed: `notice needed`, and nothing stands. Step 29, his `cancel` of the
+/// bid at 80: K1 covers erin (99,632 base for 10,038,096 quote), and the bid, which nobody
+/// needs then, leaves with its 4,000,000,000 quote.
+#[test]
+fn a_cancel_reads_l2_after_its_clock_step_and_covers() {
+    let name = "lend-leave-after-covers";
+    let v = file(name);
+    let (m, o) = played(name, 27, Faults::NONE).expect("accepted");
+    assert_eq!(
+        steps_of(&o),
+        [
+            ("frank".to_string(), 99_612, 10_040_096, 99, 49),
+            ("bob".to_string(), 99_622, 10_039_096, 99, 49)
+        ]
+    );
+    assert_eq!(outside_of(&m), ["erin"]);
+    assert_eq!(played(name, 28, Faults::NONE).unwrap_err(), "notice needed");
+    // A refused action changes nothing: erin is as the poke left her.
+    assert_eq!(outside_of(&at(name, 29, Faults::NONE)), ["erin"]);
+    let (m, o) = played(name, 29, Faults::NONE).expect("accepted");
+    assert_eq!(
+        steps_of(&o),
+        [("erin".to_string(), 99_632, 10_038_096, 99, 49)]
+    );
+    assert!(waits_of(&o).is_empty() && outside_of(&m).is_empty());
+    assert!(!m.orders.contains_key(&3) && m.orders.contains_key(&2));
+    assert_eq!(played(name, 30, Faults::NONE).unwrap_err(), "notice needed");
+    // PLANTED (LeaveReadsFirst): L2 read before K1, as until 19 Dec: the bid at 80 is
+    // `notice needed` while erin is outside, though the action's own cover frees it.
+    assert_eq!(
+        played(name, 29, Faults::one(Fault::LeaveReadsFirst)).unwrap_err(),
+        "notice needed"
+    );
+    match vector::check(&v, Faults::one(Fault::LeaveReadsFirst)) {
+        Err(vector::Trouble::Differs(t)) => assert!(t.contains("steps[29]"), "{t}"),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    // Step 28's `notice needed` is L2's own (planted LeaveNotFree: the bid at 99 leaves
+    // and the checker names who is left outside without it).
+    match vector::write(&v, Faults::one(Fault::LeaveNotFree)) {
+        Err(vector::Trouble::Invariant(28, t)) => {
+            assert!(t.starts_with("I18: lend order 2 left the count"), "{t}")
+        }
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}
+
 /// Run 5, the tie that keeps "no default" (I16; actions-2.md rule 21, the run 5 line), by typed
 /// figures, and rule 21 under candidate (D).
 #[test]
