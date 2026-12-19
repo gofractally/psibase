@@ -435,8 +435,14 @@ fn side_word(side: u8) -> &'static str {
     }
 }
 
+/// An account as the query service writes one: the text of its NUMBER (the
+/// name where the number gives it back, `#...` where the name is hashed).
+fn written(name: &str) -> String {
+    account(name).to_string()
+}
+
 fn address(a: &Address) -> Value {
-    json!({ "trustee": a.trustee, "beneficiary": a.beneficiary, "kind": a.kind, "tag": a.tag.to_string() })
+    json!({ "trustee": written(&a.trustee), "beneficiary": written(&a.beneficiary), "kind": a.kind, "tag": a.tag.to_string() })
 }
 
 fn page_size(field: &Field, name: &str, most: usize) -> usize {
@@ -919,7 +925,7 @@ impl MockEx {
                 let rows: Vec<Value> = page
                     .transfers
                     .iter()
-                    .map(|r| json!({ "seq": r.seq, "time": r.time(), "tokenId": r.token, "from": address(&r.from), "to": address(&r.to), "amount": r.amount, "flags": r.flags, "by": r.by, "memo": r.memo, "data": r.data }))
+                    .map(|r| json!({ "seq": r.seq, "time": r.time(), "tokenId": r.token, "from": address(&r.from), "to": address(&r.to), "amount": r.amount, "flags": r.flags, "by": written(&r.by), "memo": r.memo, "data": r.data }))
                     .collect();
                 json!({ "rows": rows, "upTo": page.last, "more": page.more })
             }
@@ -940,20 +946,24 @@ impl MockEx {
                     }
                 }
                 "me" => {
-                    let user = root
+                    // `user` is an ACCOUNT, read from a spelling or from the `#` text of a number alike.
+                    let asked = root
                         .args
                         .get("user")
                         .and_then(Arg::word)
-                        .ok_or("me: user is missing")?
-                        .to_string();
-                    // A personal answer is given only when the request's user is `user`.
-                    if reader != Some(user.as_str()) {
+                        .ok_or("me: user is missing")?;
+                    let user = AccountNumber::from_exact(asked)
+                        .map_err(|_| format!("me: {asked} is no account"))?;
+                    // A personal answer is given only when the request's user is `user`: the reader's
+                    // NUMBER is the account's. (The model knows the person by the name the reader is
+                    // signed in under.)
+                    let Some(reader) = reader.filter(|reader| account(reader) == user) else {
                         return Err(format!(
                             "permission denied: this is answered to '{user}' only, signed in to ex"
                         ));
-                    }
+                    };
                     for field in &root.fields {
-                        let whole = self.me(&user, field)?;
+                        let whole = self.me(reader, field)?;
                         out.insert(field.key.clone(), gql::select(&whole, &field.fields)?);
                     }
                 }
