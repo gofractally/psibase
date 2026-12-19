@@ -14,22 +14,40 @@
  *     one that starts after the load never heard the post): answered, to the slot's own window at the app's
  *     origin, only while the frame has loaded no more than once, the word is alive and NO HELLO HAS COME WITH IT
  *     (once the page has greeted, a document that asks is not one that needs it).
- *   - AT ANY LATER `load` (the frame moved itself, loaded itself again, or the browser moved it) nothing is posted,
- *     THE WORD IS DEAD, and the slot is covered AT ONCE (`left`). Nothing lifts it but the dock starting a load
- *     itself: the person's press on the cover, which makes a new frame.
- *   - THE COVER LIFTS ONLY FOR `{ type: "hello", word, path }` from the frame's own window, at the app's origin,
- *     with the living word AND THE PATH THE DOCK STARTED: path, query and fragment, each side read as the browser
- *     reads an address at the app's origin (`new URL(path, origin)`), so a path the browser wrote its own way
- *     (a space as `%20`) is the same path, and one that names another origin is none. The right word with
- *     another path, or with none, is refused: the word is dead and the slot covered. A hello with no word or
- *     another word is nothing (a page built against a library from before the word stays covered).
+ *   - THE COVER OF A FRAME THE DOCK MADE LIFTS ONLY FOR `{ type: "hello", word, path }` from the frame's own window,
+ *     at the app's origin, with the living word AND THE PATH THE DOCK STARTED: path, query and fragment, each side
+ *     read as the browser reads an address at the app's origin (`new URL(path, origin)`), so a path the browser
+ *     wrote its own way (a space as `%20`) is the same path, and one that names another origin is none. The right
+ *     word with another path, or with none, is refused: the word is dead and the slot covered. A hello with no
+ *     word or another word is nothing (a page built against a library from before the word stays covered).
+ *   - AT ANY LATER `load` THE SLOT IS COVERED AT ONCE; what follows depends on whether it was shown. A later load
+ *     is not always another document: an engine gives a frame's owner a `load` for some moves INSIDE one document
+ *     as well, and nothing the browser tells the dock sets the two apart (gofractally/psibase#2723; measured
+ *     2026-12-19: WebKit for a fragment link, `location.hash`, and Back or Forward between places the page made;
+ *     WebKit and Chromium for Back to the place the frame started at).
+ *       · THE SLOT WAS NOT SHOWN (no hello taken; "Account & keys": not both words back): nothing is posted, THE
+ *         WORD IS DEAD and the cover is `left`. Nothing lifts it but the dock starting a load itself: the
+ *         person's press on the cover, which makes a new frame.
+ *       · THE SLOT WAS SHOWN: the cover is the stage's own ground and nothing is said (`wait`), and THE WORD
+ *         LIVES ON WHILE ONE QUESTION IS OPEN. The dock posts `{ type: "still", ask }`, `ask` fresh and random, to
+ *         the frame's window for the app's origin only. THE COVER LIFTS ONLY FOR `{ type: "still", ask, word,
+ *         path }` from the frame's own window, at the app's origin, with THAT `ask`, the living word, and THE
+ *         PATHNAME AND QUERY THE DOCK STARTED (each side read as for a hello, above; the fragment is the page's
+ *         own and may differ). That `ask` and word with another pathname or query, or with none: refused, the
+ *         word is dead, `left`. An answer with another `ask`, or another word, is nothing. NO SUCH ANSWER WITHIN
+ *         THE WAIT (main.ts `STILL_WAIT_MS`): the word is dead and the cover is `left`. ANOTHER `load` WHILE THE
+ *         QUESTION IS OPEN: that `ask` is dead and a new one is posted. A hello does not answer the question.
  *   - "ACCOUNT & KEYS" HAS A SECOND WORD. To the frame it opened as its keys view, and to no other, the dock
  *     posts `keys-open` with a word of its own WHEN THAT FRAME'S HELLO IS TAKEN (not at its load: a document that
  *     has not shown it is the page the dock started is told nothing), and the page answers `keys-ready` with it.
  *     The load's word says a document of that origin at that path is there; the `keys-open` word says the dock
- *     chose to open it as its keys view. That slot is shown when BOTH have come back.
- *   - Until then nothing of the frame is drawn and no press or key reaches it: the stage's own ground and nothing
- *     said (`wait`), and the dock's note when the wait, counted from the load, runs out (`silent`).
+ *     chose to open it as its keys view. That slot is shown when BOTH have come back. AT A LATER LOAD it is asked
+ *     `still` as any slot is, and only once it was shown (a load between its hello and its `keys-ready` kills
+ *     both words); `keys-open` is NOT posted again: which frame the dock opened as its keys view is not what a
+ *     later load puts in doubt.
+ *   - While a slot is covered nothing of the frame is drawn and no press or key reaches it. Before the hello: the
+ *     stage's own ground and nothing said (`wait`), and the dock's note when the wait, counted from the load, runs
+ *     out (`silent`).
  *
  * WHAT THE WORD PROVES, AND WHAT IT DOES NOT. Until the page the dock started has greeted, the document that asks
  * for the word may not be that page: it can have moved its frame to another page of its origin before saying
@@ -38,6 +56,23 @@
  * every load it starts, so no old page is in the window). It is given the word. THE PATH CHECK stops an honest page, and any page on the stock library, there: its hello
  * says its own path. A page that LIES about its own path is stopped only by the node's check of each load's
  * hash. THE WORD ALONE PROVES THE ORIGIN, NEVER THE PAGE.
+ *
+ * WHAT THE ANSWER TO `still` PROVES, AND WHAT IT DOES NOT. It proves again THE APP'S ORIGIN (the browser's word for
+ * the document that answers, in the frame's own window) and, of a page that says its own address truly (any page
+ * on the stock library), ITS PATH. IT DOES NOT PROVE THE DOCUMENT. The document that greeted holds the word in its
+ * memory, and it can hand the word to another document of its own origin (storage, the address, a window or a
+ * worker that outlives it); that document, loaded in the frame, answers as the first would, and the slot is
+ * uncovered. So the owner's rule holds to the letter for every page on the stock library (it keeps the word in
+ * memory only, and a document that did not greet answers nothing), and for a page that sets out to walk around
+ * it only as "NOT TO ANOTHER ORIGIN": after a later load the slot stands for "a document of this app's origin,
+ * which says it is at this path". What such a second document gains: nothing the first could not draw itself.
+ * A document of another origin is not posted the question and cannot answer as the app's; a slot that never
+ * greeted is never asked; a window or worker that holds the word but is not the frame's own window is not heard.
+ *
+ * AND WHAT THE PATH IN THE ANSWER COSTS. The answer says where the document is NOW, so a page that moved its own
+ * pathname or query with `pushState` or `replaceState` (no load in any engine) and is then given a load inside
+ * its document (a fragment link there, Back to a place it pushed) answers another path than the dock started,
+ * and is covered `left`.
  *
  * ONE MORE LIMIT. A frame that leaves before its first load completes makes the NEXT document the "first load":
  * the browser reports one load, of the document the frame ended at, and the dock posts the word to it (if it is
@@ -60,21 +95,55 @@ export type Slot = {
     loads: number;
     /** The hello came, with the word and the path. */
     greeted: boolean;
+    /** The `ask` of the one question (`still`) the dock has open to the frame, while it is open. */
+    still: string | undefined;
     /** Why nothing of the frame is shown; undefined: the frame is shown. */
     cover: Cover | undefined;
 };
 
 /** A frame as the dock makes it: its load is the dock's own, with this word, at this path. Covered, nothing said. */
-export const slotMade = (word: string, path: string, keys?: string): Slot => ({ word, keys, path, loads: 0, greeted: false, cover: "wait" });
+export const slotMade = (word: string, path: string, keys?: string): Slot => ({ word, keys, path, loads: 0, greeted: false, still: undefined, cover: "wait" });
 
 /** The word is dead and the slot covered. */
-const dead = (slot: Slot): Slot => ({ ...slot, word: undefined, keys: undefined, greeted: false, cover: "left" });
+const dead = (slot: Slot): Slot => ({ ...slot, word: undefined, keys: undefined, greeted: false, still: undefined, cover: "left" });
 
-/** The frame's `load`. The first is the dock's own (`posts`, below); any later one kills the word and covers the slot. */
-export const slotLoaded = (slot: Slot): Slot => (slot.loads === 0 ? { ...slot, loads: 1 } : { ...dead(slot), loads: slot.loads + 1 });
+/** The slot was shown, or was until a question was put to it: its page greeted ("Account & keys": and `keys-ready` came). */
+const wasShown = (slot: Slot): boolean => slot.greeted && slot.keys === undefined;
+
+/**
+ * The frame's `load`; `ask` is fresh and random, made by the dock for this load. The first is the dock's own
+ * (`posts`, below). A later one of a slot that was shown covers it with nothing said and opens the question with
+ * `ask` (`asks`, below), in place of any question open before; of any other slot it kills the word (`left`).
+ */
+export const slotLoaded = (slot: Slot, ask: string): Slot =>
+    slot.loads === 0 ? { ...slot, loads: 1 } : wasShown(slot) ? { ...slot, loads: slot.loads + 1, still: ask, cover: "wait" } : { ...dead(slot), loads: slot.loads + 1 };
 
 /** What the dock posts at a load, to the app's origin: the word, at the first load only. */
 export const posts = (slot: Slot): string | undefined => (slot.loads === 1 ? slot.word : undefined);
+
+/** What the dock asks at a load, to the app's origin (`{ type: "still", ask }`): the `ask` of the question that load opened. */
+export const asks = (slot: Slot): string | undefined => slot.still;
+
+/** The path less its fragment: pathname and query. (Both sides are as the browser wrote them: the first `#` starts the fragment.) */
+const lessFragment = (path: string): string => (path.includes("#") ? path.slice(0, path.indexOf("#")) : path);
+
+/**
+ * An answer to the dock's question (`still`), from the slot's own frame window, said by a document of `origin`.
+ * Uncovered only with the `ask` of the question that is open, the living word, and the pathname and query the dock
+ * started. That `ask` and word with another pathname or query, or with none: refused, dead, covered. Anything else
+ * (no question open, another `ask`, another word, another origin) is nothing.
+ */
+export const slotStill = (slot: Slot, origin: string, own: string, ask: unknown, word: unknown, path: unknown): Slot => {
+    if (origin !== own || slot.still === undefined || ask !== slot.still) return slot;
+    // (The word lives while a question is open.)
+    if (word !== slot.word) return slot;
+    const said = pathSaid(own, path);
+    if (said === undefined || lessFragment(said) !== lessFragment(slot.path)) return dead(slot);
+    return { ...slot, still: undefined, cover: undefined };
+};
+
+/** The wait for an answer to the question asked with `ask` ran out. Only a slot whose open question is that one is changed: dead, covered. */
+export const slotUnanswered = (slot: Slot, ask: string): Slot => (slot.still === ask ? dead(slot) : slot);
 
 /**
  * A page asks for the word (`ask-word`), from the slot's own frame window, a document of `origin`. The word, or
@@ -86,13 +155,14 @@ export const slotAsked = (slot: Slot, origin: string, own: string): string | und
 /**
  * A hello from the slot's own frame window, said by a document of `origin`; `own` is the app's origin. Greeted only
  * with the living word and the path the dock started. The living word with another path: refused, dead, covered.
- * (So too for a page that was shown and then says the word with another path.)
+ * (So too for a page that was shown and then says the word with another path.) WHILE A QUESTION IS OPEN a hello
+ * lifts nothing: only the answer to the question does.
  */
 export const slotHello = (slot: Slot, origin: string, own: string, word: unknown, path: unknown): Slot => {
     if (origin !== own || typeof word !== "string" || slot.word === undefined || word !== slot.word) return slot;
     if (pathSaid(own, path) !== slot.path) return dead(slot);
     // ("Account & keys": shown when its `keys-ready` has come too.)
-    return { ...slot, greeted: true, cover: slot.keys === undefined ? undefined : slot.cover };
+    return { ...slot, greeted: true, cover: slot.keys === undefined && slot.still === undefined ? undefined : slot.cover };
 };
 
 /**
@@ -114,9 +184,10 @@ export const slotKeysReady = (slot: Slot, origin: string, own: string, word: unk
  * THE APPROVAL WINDOW'S FRAME is a slot too (made with a word, at the owning app's `approve.html`): what the window
  * does with its page. `shown`: its hello was taken (the word of its load, the path the dock started), and only
  * then is the page drawn, given presses and told who is signed in. `gone`: it left or was refused; nothing of it
- * is shown again. `wait`: nothing yet; a hello with no word or another word leaves it here.
+ * is shown again. `wait`: nothing yet; a hello with no word or another word leaves it here, and so does a question
+ * (`still`) that is open after a later load of its frame.
  */
-export const askPage = (slot: Slot): "shown" | "wait" | "gone" => (slot.cover === "left" ? "gone" : slot.greeted ? "shown" : "wait");
+export const askPage = (slot: Slot): "shown" | "wait" | "gone" => (slot.cover === "left" ? "gone" : slot.greeted && slot.still === undefined ? "shown" : "wait");
 
 /** The wait after the frame's first load ran out. Only a frame still waiting is changed by it. */
 export const slotWaited = (slot: Slot): Slot => (slot.cover === "wait" && slot.loads === 1 ? { ...slot, cover: "silent" } : slot);
@@ -154,8 +225,9 @@ export const goRuling = (asked: GoAsked): { go: string } | { why: GoRefused } =>
     if (asked.named !== undefined && asked.named !== asked.app) return { why: "not-your-slot" };
     if (!asked.isRoute(asked.path)) return { why: "bad-path" };
     // The page that asks is not the one shown for this app: it is dead (it left or was refused, at any time: not
-    // this slot's page any more), its frame's own load is still on its way (`busy`), or it never brought its word back.
-    if (asked.slot.cover) return { why: asked.slot.cover !== "left" && asked.slot.loads === 0 ? "busy" : "not-your-slot" };
+    // this slot's page any more), its frame's own load is still on its way or the dock's question to it is open
+    // (`busy`: in a moment it is shown, or dead), or it never brought its word back.
+    if (asked.slot.cover) return { why: asked.slot.cover !== "left" && (asked.slot.loads === 0 || asked.slot.still !== undefined) ? "busy" : "not-your-slot" };
     if (asked.asking) return { why: "approval-open" };
     return { go: asked.path };
 };
