@@ -14,37 +14,48 @@
 //! - by proposal. A Propose or Approve member stores actions with a
 //!   reason (`propose`, the member's own transaction, which the member
 //!   pays for); Approve members approve as themselves (`approve`, theirs
-//!   too). THE SEND IS AN ACTION OF WHOEVER PAYS FOR IT,
-//!   `sender -> auth-multi::sendPreApproved(id)`, in a transaction of the
-//!   sender's own, signed and billed like any other of theirs (the member
-//!   whose approval completes a proposal sends `approve` and it together).
-//!   It aborts unless that proposal has the approvals it needs, otherwise
-//!   erases it and runs its actions as the account. THE AUTHORITY IS THE
-//!   APPROVALS: the sender brings none and gets none, and the account
-//!   needs no fuel of its own for it. WHO MAY SEND IS WHO MAY PROPOSE: a
-//!   Propose or Approve member of the account, whether or not it approved
-//!   (a member that is itself an account sends by a proposal of its own).
-//!   Nobody else picks the moment an account acts, or puts actions of
-//!   their own around the account's in one transaction. A send that
-//!   aborts leaves the proposal and its approvals as they were (and
-//!   nothing else of its transaction is applied); they expire with the
-//!   proposal.
+//!   too). THE SEND IS THE ACTION `sendPreApproved(id)`: it aborts unless
+//!   that proposal has the approvals it needs, otherwise erases it and
+//!   runs its actions as the account. THE AUTHORITY IS THE APPROVALS,
+//!   whoever sends it. TWO MAY SEND IT, and nobody else:
+//!   - THE ACCOUNT ITSELF, FIRST: a separate transaction with no
+//!     signature whose one action is
+//!     `account -> auth-multi::sendPreApproved(id)`. The account is the
+//!     first sender, so the account is billed. Anybody may push it.
+//!   - A MEMBER WHO MAY PROPOSE OR APPROVE, where the account cannot pay
+//!     (it has no fuel): `member -> auth-multi::sendPreApproved(id)`, in a
+//!     transaction of the member's own, signed and billed like any other
+//!     of theirs. Whether or not it approved (a member that is itself an
+//!     account sends by a proposal of its own). The member brings no
+//!     authority and gets none. A View member and somebody who is no
+//!     member are refused: they do not pick the moment an account acts,
+//!     or put actions of their own around the account's in one
+//!     transaction.
+//!
+//!   A send that aborts leaves the proposal and its approvals as they
+//!   were (and nothing else of its transaction is applied); they expire
+//!   with the proposal.
 //! - directly: a transaction sent as the account, carrying claims (keys)
 //!   that satisfy enough Approve members. A key member is satisfied by
 //!   its own claim. An account member is satisfied by one claim its own
 //!   auth service accepts for it. EACH CLAIM COUNTS FOR ONE MEMBER: a key
 //!   two members share does not count twice.
 //!
-//! `checkAuthSys` says yes to the account's own transaction in the second
-//! case and in no other: a View or Propose member gets no, and A
-//! TRANSACTION OF THE ACCOUNT WITH NO SUFFICIENT CLAIMS IS REFUSED
-//! WHATEVER IT CARRIES (the send too: it is not the account's to push).
+//! `checkAuthSys` says yes in exactly those two cases. A View or Propose
+//! member gets no. A transaction with no sufficient claims is accepted
+//! for the account only when it is exactly the one action
+//! `sendPreApproved` of a proposal that is approved.
+//! (Before a node runs a transaction it asks about the first action
+//! alone, with no transaction to read: there the send is let in when the
+//! account has any proposal that could be sent, and checked exactly when
+//! it runs.)
 //!
-//! WHILE A SEND RUNS A PROPOSAL'S ACTIONS, THE KEYS OF ITS TRANSACTION
-//! ARE THE SENDER'S AND NOBODY ELSE'S: nothing the account then does in
-//! this service is counted by them (an approval or a proposal it makes
-//! at another account carries no key; they are not read for the control
-//! rule). What a proposal does never depends on who paid for its send.
+//! WHILE A MEMBER'S SEND RUNS A PROPOSAL'S ACTIONS, THE KEYS OF ITS
+//! TRANSACTION ARE THE MEMBER'S AND NOBODY ELSE'S: nothing the account
+//! then does in this service is counted by them (an approval or a
+//! proposal it makes at another account carries no key; they are not
+//! read for the control rule). What a proposal does never depends on who
+//! paid for its send.
 //!
 //! Approvals of a proposal are counted the same way: over distinct
 //! Approve members that are accounts, and two approvals brought by
@@ -661,8 +672,8 @@ pub mod tables {
         /// 1 executed, 2 rejected, 3 expired, 4 withdrawn.
         pub outcome: u8,
         /// Who ended it: the last to reject, the proposer who withdrew,
-        /// whoever sent it (and paid for the send); for an expiry,
-        /// nobody (0).
+        /// whoever sent it and was billed for the send (the account
+        /// itself, or a member); for an expiry, nobody (0).
         pub by: AccountNumber,
         /// Block time, seconds.
         pub when: u32,
@@ -987,9 +998,9 @@ pub mod read {
     }
 
     /// The proposals of `account` that have the approvals they need and
-    /// only wait to be sent, as a member of any level is told them (a
-    /// Propose or Approve member may send one, and pays for it; who is no
-    /// member is told nothing).
+    /// only wait to be sent, as a member of any level is told them (the
+    /// account sends one, or a Propose or Approve member who pays for it;
+    /// who is no member is told nothing).
     pub fn ready(person: AccountNumber, account: AccountNumber, now: u32) -> Vec<Proposal> {
         let Some(record) = controlling(account) else {
             return Vec::new();
@@ -1011,7 +1022,7 @@ pub mod read {
 // across a call it makes: a proposal is erased before its actions run.
 // What such an action finds here is what anybody's action finds: the
 // proposal that is being sent is gone, another needs its own approvals,
-// and the keys of the sender's transaction count for nothing: `SENDING`.)
+// and the keys of a member who sent it count for nothing: `SENDING`.)
 #[psibase::service(
     name = "auth-multi",
     recursive = true,
@@ -1023,7 +1034,7 @@ pub mod service {
     use crate::events::{self, Event};
     use crate::tables::*;
     use crate::*;
-    use psibase::services::transact::auth_interface::AuthWrapper;
+    use psibase::services::transact::auth_interface::{AuthWrapper, READ_ONLY_FLAG};
     use psibase::services::transact::ServiceMethod;
     use psibase::services::{accounts, transact};
     use psibase::*;
@@ -1050,10 +1061,12 @@ pub mod service {
     static mut CONTROL_PASS: u64 = 0;
     // Who proposed it (0: none): who an invite made by it is by.
     static mut CONTROL_BY: u64 = 0;
-    // How many sends are running their proposal's actions now (an action
-    // of a send may be a send). While one is, the claims of the
-    // transaction are its sender's, who only pays for it: this service
-    // reads none of them (`transaction_claims`).
+    // How many sends BY A MEMBER are running their proposal's actions now
+    // (an action of a send may be a send). While one is, the claims of
+    // the transaction are that member's, who only pays for it: this
+    // service reads none of them (`transaction_claims`). (The account's
+    // own send is not counted: its transaction has no claim, or the
+    // claims of its own members, by which it acts as it always does.)
     static mut SENDING: u32 = 0;
 
     #[allow(static_mut_refs)]
@@ -1090,10 +1103,11 @@ pub mod service {
     }
 
     /// The claims of the transaction that runs, the first `MAX_CLAIMS`:
-    /// what an action sent in it was signed with. NONE WHILE A SEND RUNS
-    /// A PROPOSAL'S ACTIONS: those are the account's by its approvals,
-    /// and the transaction's keys are the keys of whoever sent it, which
-    /// stand for no member of anything the account then does.
+    /// what an action sent in it was signed with. NONE WHILE A MEMBER'S
+    /// SEND RUNS A PROPOSAL'S ACTIONS: those are the account's by its
+    /// approvals, and the transaction's keys are the keys of the member
+    /// who sent it, which stand for no member of anything the account
+    /// then does.
     fn transaction_claims() -> Vec<Claim> {
         if unsafe { SENDING } > 0 || !transact::Wrapper::call().isTransaction() {
             return Vec::new();
@@ -1173,6 +1187,48 @@ pub mod service {
         );
         asking().pop();
         met >= needed
+    }
+
+    /// Whether the transaction that runs is exactly the send of an
+    /// approved proposal of `account`: one action,
+    /// `account -> auth-multi::sendPreApproved(id)`.
+    fn is_pre_approved_send(account: AccountNumber, record: &Record, flags: u32) -> bool {
+        if !transact::Wrapper::call().isTransaction() {
+            // THE NODE'S CHECK BEFORE IT RUNS A TRANSACTION
+            // (`transact::checkFirstAuth`): no transaction runs yet, so
+            // which proposal is meant cannot be read. It is let in when
+            // the account has a proposal that could be sent now; what is
+            // let in is checked exactly, here again, when it runs.
+            if flags & READ_ONLY_FLAG == 0 {
+                return false;
+            }
+            let (set, now) = (read::set_of(record), now());
+            return read::proposals_of(account).iter().any(|proposal| {
+                now < proposal.expires && set.approvals_of(proposal) >= set.needed_for(proposal)
+            });
+        }
+        let transaction = transact::Wrapper::call().getTransaction();
+        let [action] = &transaction.actions[..] else {
+            return false;
+        };
+        if action.sender != account
+            || action.service != SERVICE
+            || action.method != MethodNumber::from("sendPreApproved")
+        {
+            return false;
+        }
+        let Ok(args) = psio::from_pssz::<crate::action_structs::sendPreApproved>(&action.rawData)
+        else {
+            return false;
+        };
+        let Some(proposal) = read::proposal(args.id) else {
+            return false;
+        };
+        if proposal.account != account || now() >= proposal.expires {
+            return false;
+        }
+        let set = read::set_of(record);
+        set.approvals_of(&proposal) >= set.needed_for(&proposal)
     }
 
     // ---- the record ------------------------------------------------------
@@ -1804,12 +1860,10 @@ pub mod service {
 
     // ---- what transact and accounts require of an auth service -----------
 
-    /// Yes when `claims` satisfy enough Approve members, each by a claim
-    /// of its own: the control rule's number for an action that changes
-    /// control. Nothing else is a yes: a transaction of the account with
-    /// no such claims is refused whatever its actions are (what its
-    /// members approved is sent by one of them, as themselves:
-    /// `sendPreApproved`).
+    /// Yes when the transaction is exactly the send of an approved
+    /// proposal of `sender` (it needs no signature), or when `claims`
+    /// satisfy enough Approve members, each by a claim of its own: the
+    /// control rule's number for an action that changes control.
     #[action]
     fn checkAuthSys(
         flags: u32,
@@ -1820,6 +1874,13 @@ pub mod service {
         let Some(record) = read::record(sender) else {
             abort_message("sender has no record in auth-multi")
         };
+        if action.service == SERVICE
+            && action.method == MethodNumber::from("sendPreApproved")
+            && asking().is_empty()
+            && is_pre_approved_send(sender, &record, flags)
+        {
+            return true;
+        }
         let set = read::set_of(&record);
         let needed = if is_control(action.service, action.method) {
             set.control
@@ -2070,8 +2131,8 @@ pub mod service {
 
     /// The sender, an Approve member of the proposal's account, approves
     /// it, as itself. Returns whether the approvals it needs are now
-    /// there: then it can be sent, `sendPreApproved` (by this sender in
-    /// the same transaction, or later by a member who may send).
+    /// there: then it can be sent, `sendPreApproved` (by the account,
+    /// which anybody may push; or by a member who may send).
     #[action]
     fn approve(id: u64) -> bool {
         let sender = get_sender();
@@ -2102,21 +2163,24 @@ pub mod service {
         set.approvals_of(&proposal) >= set.needed_for(&proposal)
     }
 
-    /// The send of an approved proposal, BY WHOEVER PAYS FOR IT: an
-    /// action of the sender's own transaction, which the sender signs and
-    /// is billed for like any other. The sender brings no authority and
-    /// gets none: THE AUTHORITY IS THE PROPOSAL'S APPROVALS, and the
-    /// account needs no fuel.
+    /// The send of an approved proposal. THE AUTHORITY IS THE PROPOSAL'S
+    /// APPROVALS; whoever sends it brings none and gets none, and is the
+    /// one billed. Two may send it:
     ///
-    /// WHO MAY SEND IS WHO MAY PROPOSE, the same test of the sender in the
-    /// members of the proposal's account as they are now: a Propose or
-    /// Approve member, whether or not it approved (the member whose
-    /// approval completes it, in the same transaction; another later; an
-    /// account that is a member, by a proposal of its own). A View member
-    /// and somebody who is no member are refused, before anything is said
-    /// of the proposal but that it exists: they do not pick the moment
-    /// the account acts, and nothing of theirs runs in one transaction
-    /// with what it does. (The account is no member of itself.)
+    /// - THE PROPOSAL'S ACCOUNT, as the one action of a transaction that
+    ///   needs no signature (`checkAuthSys` accepts exactly that), so the
+    ///   account is billed. This is the send that is tried first.
+    /// - A MEMBER WHO MAY PROPOSE OR APPROVE, as an action of the
+    ///   member's own transaction, which the member signs and is billed
+    ///   for like any other: for an account that cannot pay. The same
+    ///   test of the sender in the members of the proposal's account as
+    ///   they are now that `propose` makes, whether or not it approved
+    ///   (an account that is a member sends by a proposal of its own).
+    ///
+    /// Anybody else is refused, before anything is said of the proposal
+    /// but that it exists: a View member and somebody who is no member do
+    /// not pick the moment the account acts, and nothing of theirs runs
+    /// in one transaction with what it does.
     ///
     /// Aborts unless the proposal has the approvals it needs now;
     /// otherwise erases it and runs its actions as the account, in
@@ -2127,9 +2191,12 @@ pub mod service {
         let sender = get_sender();
         let proposal = proposal(id);
         let set = read::set_of(&controlling(proposal.account));
-        let level = set.level_of(sender);
-        check(level != VIEW, ONLY_VIEW);
-        check(level >= PROPOSE, NOT_SENDER);
+        let by_the_account = sender == proposal.account;
+        if !by_the_account {
+            let level = set.level_of(sender);
+            check(level != VIEW, ONLY_VIEW);
+            check(level >= PROPOSE, NOT_SENDER);
+        }
         check(now() < proposal.expires, EXPIRED_TEXT);
         let (have, needed) = (set.approvals_of(&proposal), set.needed_for(&proposal));
         if have < needed {
@@ -2157,14 +2224,16 @@ pub mod service {
                 CONTROL_BY = proposal.proposer.value;
             }
         }
-        // From here the account acts, not the sender: the keys of the
-        // sender's transaction are read for nothing (`SENDING`).
-        unsafe { SENDING += 1 };
+        // From here the account acts. Sent by a member, the keys of the
+        // transaction are that member's and are read for nothing
+        // (`SENDING`); sent by the account, they are its own.
+        let members = u32::from(!by_the_account);
+        unsafe { SENDING += members };
         for action in proposal.actions {
             transact::Wrapper::call().runAs(action, Vec::new());
         }
         unsafe {
-            SENDING -= 1;
+            SENDING -= members;
             CONTROL_PASS = pass;
             CONTROL_BY = by;
         }

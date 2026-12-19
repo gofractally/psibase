@@ -392,8 +392,8 @@ fn the_queries_say_what_the_service_would_do(chain: psibase::Chain) -> Result<()
     assert_eq!(view["complete"], false);
     Wrapper::push_from(&chain, ERIN).approve(id).get()?;
     assert_eq!(proposal(&chain, ALICE, id)["complete"], true);
-    // (Erin sends it, as herself: the history says who.)
-    ok(send(&chain, ERIN, id));
+    // (The board's own send: the history says that the board sent it.)
+    ok(send(&chain, BOARD, id));
     assert_eq!(proposals_of(&chain, ALICE, BOARD), json!([]));
 
     // A rejected one and an expired one, then the history, newest first.
@@ -438,7 +438,7 @@ fn the_queries_say_what_the_service_would_do(chain: psibase::Chain) -> Result<()
         {"id": rejected, "outcome": "rejected", "by": "erin", "proposer": "alice",
          "reason": "because", "closeReason": "not this month", "approved": [{"member": "alice"}],
          "methods": [{"service": "nft", "method": "mint"}]},
-        {"id": id, "outcome": "executed", "by": "erin", "proposer": "bob",
+        {"id": id, "outcome": "executed", "by": "board", "proposer": "bob",
          "reason": "pay the printer", "closeReason": "",
          "approved": [{"member": "alice"}, {"member": "erin"}],
          "methods": [{"service": "nft", "method": "mint"}]},
@@ -617,7 +617,7 @@ fn the_registry_answers_roles_of_roles_with_the_lowest_level(
     );
     assert!(stored(&chain, leave).unwrap().control);
     assert!(Wrapper::push_from(&chain, ERIN).approve(leave).get()?);
-    ok(send(&chain, ERIN, leave));
+    ok(send(&chain, BOARD, leave));
     assert_eq!(
         roles(ERIN, ERIN),
         json!([row(
@@ -721,7 +721,7 @@ fn working_says_what_the_account_is_doing_about_one_exact_action(
     );
     // Sent.
     assert!(Wrapper::push_from(&chain, BOB).approve(first).get()?);
-    ok(send(&chain, BOB, first));
+    ok(send(&chain, BOARD, first));
     assert_eq!(
         state(&pay),
         json!({"state": "sent", "line": "board sent this.",

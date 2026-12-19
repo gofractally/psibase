@@ -99,7 +99,7 @@ fn a_new_account_has_its_maker_alone_until_the_others_accept(
     );
     // The maker, alone, acts for it meanwhile: one approval is all there is.
     let id = propose(&chain, ALICE, TEAM, vec![mint(TEAM, 811)]);
-    ok(send(&chain, ALICE, id));
+    ok(send(&chain, TEAM, id));
     assert_eq!(issuer_of(&chain, 811), Some(TEAM));
 
     // Bob accepts: a member, told to the registry; two approvers, so 2.
@@ -114,7 +114,7 @@ fn a_new_account_has_its_maker_alone_until_the_others_accept(
     assert!(invite_of(&chain, TEAM, BOB).is_none());
     // Now the maker alone is not enough.
     let id = propose(&chain, ALICE, TEAM, vec![mint(TEAM, 812)]);
-    refused(send(&chain, ALICE, id), &not_approved(1, 2));
+    refused(send(&chain, TEAM, id), &no_authority(TEAM));
     // A viewer accepts: nothing more is needed for it.
     ok(push(
         &chain,
@@ -239,11 +239,10 @@ fn an_account_invites_by_its_control_rule(chain: psibase::Chain) -> Result<(), p
     refused(push(&chain, vec![invite_dave()], &[]), &no_authority(BOARD));
     let id = propose(&chain, ALICE, BOARD, vec![invite_dave()]);
     assert!(stored(&chain, id).unwrap().control);
-    refused(send(&chain, ALICE, id), &not_approved(1, 2));
+    refused(send(&chain, BOARD, id), &no_authority(BOARD));
     ok(push(&chain, vec![Wrapper::pack_from(BOB).approve(id)], &[]));
-    ok(send(&chain, BOB, id));
-    // Invited by the proposer (not by bob, who sent it and only paid);
-    // no member yet, and the record as it was.
+    ok(send(&chain, BOARD, id));
+    // Invited by the proposer; no member yet, and the record as it was.
     assert_eq!(invite_of(&chain, BOARD, DAVE).unwrap().by, ALICE);
     assert_eq!(members_of(&chain, BOARD).len(), 3);
     assert!(!in_roles(&chain, DAVE, BOARD));
@@ -306,7 +305,7 @@ fn an_account_invites_several_people_at_once_and_each_is_told(
     let by_the_board = |action: Action| {
         let id = propose(&chain, ALICE, BOARD, vec![action]);
         ok(push(&chain, vec![Wrapper::pack_from(BOB).approve(id)], &[]));
-        send(&chain, BOB, id)
+        send(&chain, BOARD, id)
     };
     // One of them is a member already: neither is invited.
     assert!(
@@ -406,7 +405,7 @@ fn the_record_adds_no_account_but_removes_relevels_and_takes_keys(
             vec![set_record(BOARD, members, needed, control, false)],
         );
         ok(push(&chain, vec![Wrapper::pack_from(BOB).approve(id)], &[]));
-        send(&chain, BOB, id)
+        send(&chain, BOARD, id)
     };
     let before = record_of(&chain, BOARD).unwrap();
     // A stranger.
@@ -430,7 +429,7 @@ fn the_record_adds_no_account_but_removes_relevels_and_takes_keys(
         )],
     );
     ok(push(&chain, vec![Wrapper::pack_from(BOB).approve(id)], &[]));
-    ok(send(&chain, BOB, id));
+    ok(send(&chain, BOARD, id));
     refused(
         by_the_board(approvers(&[ALICE, BOB, CAROL, DAVE]), 4, 4),
         "dave is not a member: invite them",
