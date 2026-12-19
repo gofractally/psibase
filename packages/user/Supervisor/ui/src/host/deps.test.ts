@@ -75,6 +75,86 @@ describe("an app's client plugin is asked for (`loadPlugin`)", () => {
     });
 });
 
+describe("an app's client plugin is asked for AGAIN (`pluginAgain`, gofractally/psibase#2705)", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    /** A node that answers `status`, with these headers; what it was asked is kept. */
+    const node = async (status: number, headers: Record<string, string> = {}, token: string | null = "a-token") => {
+        const asked: { url: string; headers: Record<string, string> }[] = [];
+        const refused = vi.fn();
+        const cancelled = vi.fn(async () => undefined);
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async (url: string, init?: { headers?: Record<string, string> }) => {
+                asked.push({ url, headers: { ...init?.headers } });
+                return { ok: status >= 200 && status < 300, status, headers: new Headers(headers), body: { cancel: cancelled }, text: async () => "" };
+            }),
+        );
+        const deps = await makeDeps({
+            user: "alice",
+            token: () => token ?? undefined,
+            chain: "c0ffee",
+            session: 1,
+            sibling: (app, path) => `https://${app}.example${path}`,
+            submit: async () => ({ id: "", block: 0, floor: 0 }),
+            refused,
+            outside: () => Promise.reject(new Error("no outside request in this test")),
+            log: () => undefined,
+        } as Environment);
+        return { deps, asked, refused, cancelled };
+    };
+
+    it("conditionally: the same file, with the user's token, `If-None-Match` the content id and the block to wait for; `304` is `the same`, and says no block (the node stamps none)", async () => {
+        const { deps, asked, refused } = await node(304);
+        expect(await deps.pluginAgain("shop", '"abc"', 12)).toEqual({ file: "same", block: 0 });
+        expect(asked).toEqual([
+            { url: "https://shop.example/client/client-plugin.wasm", headers: { Authorization: "Bearer a-token", "If-None-Match": '"abc"', "Psibase-At-Least-Block": "12" } },
+        ]);
+        expect(refused).not.toHaveBeenCalled();
+    });
+    it("no block to wait for (the host could not hear): no such header; nobody signed in: no token", async () => {
+        const { deps, asked } = await node(304, {}, null);
+        await deps.pluginAgain("shop", '"abc"', 0);
+        expect(asked[0].headers).toEqual({ "If-None-Match": '"abc"' });
+    });
+    it("another file: it is handed on, with the block the node says the answer is of", async () => {
+        const { deps, cancelled } = await node(200, { ETag: '"def"', "Psibase-Block": "14" });
+        const answer = await deps.pluginAgain("shop", '"abc"', 12);
+        expect(answer.block).toBe(14);
+        expect((answer.file as unknown as { status: number }).status).toBe(200);
+        expect(cancelled).not.toHaveBeenCalled();
+    });
+    it("the whole file again with the SAME content id (a server that ignores the condition): `the same`, and the file is not read", async () => {
+        const { deps, cancelled } = await node(200, { ETag: '"abc"', "Psibase-Block": "14" });
+        expect(await deps.pluginAgain("shop", '"abc"', 12)).toEqual({ file: "same", block: 14 });
+        expect(cancelled).toHaveBeenCalledTimes(1);
+    });
+    it("for an app the node said has none: asked plainly (no condition), and what is there now is handed on", async () => {
+        const { deps, asked, cancelled } = await node(200, { ETag: '"abc"', "Psibase-Block": "14" });
+        const answer = await deps.pluginAgain("shop", undefined, 12);
+        expect(asked[0].headers).toEqual({ Authorization: "Bearer a-token", "Psibase-At-Least-Block": "12" });
+        expect((answer.file as unknown as { status: number }).status).toBe(200);
+        expect(cancelled).not.toHaveBeenCalled();
+    });
+    it("ONLY `404` says the app has none now, with the block", async () => {
+        const { deps, refused } = await node(404, { "Psibase-Block": "14" });
+        expect(await deps.pluginAgain("shop", '"abc"', 12)).toEqual({ file: "none", block: 14 });
+        expect(refused).not.toHaveBeenCalled();
+    });
+    it("a token the node no longer takes, and any other answer, say NOTHING about the file: the asking fails (and the token is asked for again)", async () => {
+        for (const status of [401, 403]) {
+            const { deps, refused } = await node(status);
+            await expect(deps.pluginAgain("shop", '"abc"', 12)).rejects.toThrow(/^not-signed-in: /);
+            expect(refused).toHaveBeenCalledTimes(1);
+        }
+        for (const status of [429, 500, 503]) {
+            const { deps, refused } = await node(status);
+            await expect(deps.pluginAgain("shop", '"abc"', 12)).rejects.toThrow(new RegExp(`^refused: the node did not give shop's client plugin \\(${status}\\)`));
+            expect(refused).not.toHaveBeenCalled();
+        }
+    });
+});
+
 describe("a query says the block it wants to be answered at or after (gofractally/psibase#2425)", () => {
     afterEach(() => vi.unstubAllGlobals());
 

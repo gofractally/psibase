@@ -205,6 +205,8 @@ const made = (user = "alice") => {
             /** How often the page was told that its app was updated, and in which blocks. */
             updated: () => said.flatMap((p) => (p.kind === "app-updated" ? [p.block] : [])),
             events: () => said.flatMap((p) => (p.kind === "event" ? [p.name] : [])),
+            /** The requests the app's plugin asked this page to show. */
+            presents: () => said.flatMap((p) => (p.kind === "present" ? [p.request] : [])),
             /** What the page's live queries were told: each answer (the version that gave it) and each end. */
             lives: () => said.flatMap((p) => (p.kind === "live" ? [`${p.id} v${p.answer[0]}`] : p.kind === "live-end" ? [`${p.id} ended: ${p.message ?? ""}`] : [])),
             live: (id: number) => host.live(channel, id, Uint8Array.of(1)),
@@ -466,6 +468,22 @@ describe("a page of a marked app connects: the file is asked for again, conditio
         expect(two.states()).toEqual(["starting", "live"]);
     });
 
+    it("TWO PAGES THAT CONNECT AT ONCE share ONE asking even where its answer settles nothing (a `same` asked for before the node was seen at the event's block): the node is asked once for the two, not once each", async () => {
+        const { h } = await running();
+        // The site changed in block 12, which the node has not published yet: the host has seen it at 10.
+        h.socket.events(12, [filesSite("shop")]);
+        const one = h.page("shop");
+        const two = h.page("shop");
+        h.host.attach(one.channel);
+        h.host.attach(two.channel);
+        await until(() => [one, two].every((p) => p.states().at(-1) === "live"), "both pages are live");
+        expect(h.node.asked).toEqual(['shop if not "file-1" at 12']);
+        expect(await two.call()).toBe('1 ok "v1"');
+        // (Not settled: the page that connects next asks, as after one page's connect.)
+        await h.page("shop").connect();
+        expect(h.node.asked.length).toBe(2);
+    });
+
     it("THE PAGE THAT CONNECTS is answered by NOTHING until the node has said: its call waits for the answer, and is answered by the new plugin", async () => {
         const { h } = await running();
         upgraded(h, "shop", 12);
@@ -494,6 +512,10 @@ describe("a page of a marked app connects: the file is asked for again, conditio
         h.broker.emits("shop", "changed");
         expect(open.events()).toEqual([]);
         expect(next.events()).toEqual(["changed"]);
+        // Nor is it asked to show a request of the plugin that runs now.
+        h.hostCall("shop", 60, "present", { app: "shop", route: "/approve", request: "r1", asker: "shop", origin: "shop" });
+        expect(open.presents()).toEqual([]);
+        expect(next.presents()).toEqual(["r1"]);
         // The socket's state is not told to it as if it were served (it would read as live again).
         h.socket.drops();
         expect(open.states().at(-1)).toBe(`stale: ${words}`);
@@ -552,6 +574,30 @@ describe("a page of a marked app connects: the file is asked for again, conditio
         await until(() => terminal.said.some((p) => p.kind === "view-module"), "the terminal is given the view");
         const view = terminal.said.find((p) => p.kind === "view-module")!;
         expect(view.kind === "view-module" && view.ok && view.schema.length).toBe(2);
+    });
+
+    it("THE APP'S VIEW IN THE NETWORK'S TERMINAL is the app's code too: it is told to load again, and is given no view file for a plugin it was not built for; the view file is asked for again once the app's file was", async () => {
+        const { h } = await running();
+        const terminal = h.page("shop", { shell: SHELL_APP });
+        await terminal.connect();
+        const views = () => terminal.said.flatMap((p) => (p.kind === "view-module" ? [p.ok ? `${p.id} schema of v${p.schema.length}` : `${p.id} ${p.message}`] : []));
+        h.host.viewModule(terminal.channel, 1);
+        await until(() => views().length === 1, "the terminal is given the view");
+        expect(h.node.views).toEqual(["shop"]);
+        upgraded(h, "shop", 12);
+        await h.page("shop").connect();
+        expect(terminal.states().at(-1)).toBe("stale: shop was updated on the network: reload this page");
+        h.host.viewModule(terminal.channel, 2);
+        await until(() => views().length === 2, "the terminal is answered");
+        // The terminal loads the view again (a new channel): the file is asked for again, and comes with the new plugin's schema.
+        const again = h.page("shop", { shell: SHELL_APP });
+        await again.connect();
+        h.host.viewModule(again.channel, 3);
+        await until(() => again.said.some((p) => p.kind === "view-module"), "the terminal is given the view again");
+        const given = again.said.find((p) => p.kind === "view-module")!;
+        expect(views()).toEqual(["1 schema of v1", "2 shop was updated on the network: reload this page"]);
+        expect(given.kind === "view-module" && given.ok && given.schema.length).toBe(2);
+        expect(h.node.views).toEqual(["shop", "shop"]);
     });
 
     it("THE NEW FILE DOES NOT START (it is no module; or the broker cannot read its schema): the page that connected is told why and is answered by neither plugin; the one that ran keeps running for the pages it has; the next page asks again", async () => {
@@ -801,11 +847,15 @@ describe("a plugin that runs with no page of its own (another app's plugin addre
         expect(await wallet.call()).toBe('1 ok "v1"');
     });
 
-    it("NOTHING MARKED, and the host hears the node: a page's connect asks for no plugin at all", async () => {
+    it("NOTHING MARKED, and the host hears the node: a page's connect asks for no plugin at all, and is made to wait for nothing", async () => {
         const { h } = await addressed();
         await h.page("exchange").connect();
         h.socket.events(12, [filesSite("mallory")]);
-        await h.page("exchange").connect();
+        const next = h.page("exchange");
+        h.host.attach(next.channel);
+        // (Read in the turn of the connect: what a page's connect waits for is kept until it is over.)
+        expect((h.host as unknown as { waits: Map<unknown, unknown> }).waits.size).toBe(0);
+        await until(() => next.states().at(-1) === "live", "the page is live");
         expect(h.node.asked).toEqual([]);
     });
 

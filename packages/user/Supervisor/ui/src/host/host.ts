@@ -641,7 +641,6 @@ export class ClientHost {
     /** A page of `channel.app` is there: its plugin is started if it is not, and its file asked for again first if it may be another by now (`fresh`). */
     attach(channel: Channel) {
         this.channels.add(channel);
-        this.apart.delete(channel);
         // A new page view has no floor: it takes the node's head from its first answer (floor.ts).
         if (!this.floors.has(channel)) this.floors.set(channel, 0);
         this.fresh(channel);
