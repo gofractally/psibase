@@ -1214,18 +1214,6 @@ fn the_first_payment_of_a_token_is_claimed_with_the_tokens_acceptance_in_one_tra
     );
 }
 
-/// The transfer an app's addition to a shared transaction is: its packed arguments.
-fn added_transfer(out: Vec<Envelope>, handle: u64) -> Vec<u8> {
-    let add = one(out, "tx_add");
-    assert_eq!(add.to, HOST);
-    broker::reply(plugin, add.request, OK, Vec::new());
-    let add = psio::from_pssz::<args::tx_add>(&add.body).unwrap();
-    assert_eq!(add.handle, handle, "into the transaction the caller opened");
-    assert_eq!(add.actions.len(), 1);
-    assert_eq!(add.actions[0].method, "transfer");
-    add.actions[0].data.clone()
-}
-
 /// The service's transfer of token 1, packed as the service's own wrapper packs it.
 fn transfer(from: tokens::Address, to: tokens::Address, units: u64, memo: &str) -> Vec<u8> {
     use psibase::ServiceWrapper;
@@ -1241,16 +1229,6 @@ fn transfer(from: tokens::Address, to: tokens::Address, units: u64, memo: &str) 
         tokens::Terms::NONE,
     );
     action.rawData.to_vec()
-}
-
-fn held_by(app: &str, kind: u8) -> tokens::Address {
-    let user = psibase::AccountNumber::new(account("alice"));
-    tokens::Address {
-        trustee: psibase::AccountNumber::new(account(app)),
-        beneficiary: user,
-        kind: tokens::Kind(kind),
-        tag: tokens::Tag::NONE,
-    }
 }
 
 fn own() -> tokens::Address {
