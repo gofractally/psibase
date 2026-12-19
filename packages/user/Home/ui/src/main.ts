@@ -2651,9 +2651,6 @@ const roleChanged = () => {
     const before = rolePath;
     keepRole();
     unloadAll();
-    // (No app is in front while the frame is asked: its page went with the frames. `front` comes up again below,
-    // loaded afresh as the account now in use, unless the person opened something else meanwhile.)
-    active = undefined;
     roleRows.forget();
     // (The auth service that may be framed was the account before's.)
     sessionAuth.forget();
@@ -2674,7 +2671,9 @@ const roleChanged = () => {
         }
         // (A role that was left unasked: the app comes up when the notice is acknowledged, `leftRoleSeen`.)
         if (roleLeft) return void (roleLeft = front && !roleLeft.front ? { ...roleLeft, front, at } : roleLeft);
-        if (front && !active) show(front, at, false);
+        // (Its page went with the frames, and it is still the app noted as in front: loaded afresh, as the account
+        // now in use. Not where the person opened something else meanwhile, which then is the app in front.)
+        if (front && (!active || (active === front && !frames.has(front)))) show(front, at, false);
     });
 };
 /** One role deeper: only one the registry lists for the account in use, at the level it gives NOW. */

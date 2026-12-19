@@ -108,16 +108,15 @@ describe("the dock's wiring of the ask (main.ts, by its text)", () => {
         expect(body).toContain("enterAsked({ app: page.app, account: heard.account, authService, listed: now.map((r) => r.account), listedAtLoad })");
     });
     // FOUND ON A NODE: the page that asked is in front when the dock goes on as the account. Its frame goes with
-    // every frame, and it comes up again only if no app is in front by then: with the app still noted as in front,
-    // the stage stayed empty under the app's title (after "Switch to it", and after the menu's row with any app up).
-    it("has no app in front while the frame is asked, so that the page that was in front is loaded afresh as the account", () => {
+    // every frame, and it came up again only if NO app was noted as in front: it still was, so the stage stayed
+    // empty under the app's title (after "Switch to it", and after the menu's row with any app up).
+    it("loads the page that was in front afresh as the account, though it is still the app noted as in front", () => {
         const changed = main.slice(main.indexOf("const roleChanged = "), main.indexOf("/** One role deeper"));
-        const cleared = changed.indexOf("    active = undefined;\n");
-        expect(cleared).toBeGreaterThan(changed.indexOf("    unloadAll();\n"));
-        expect(cleared).toBeLessThan(changed.indexOf("void sayRole().then("));
-        // (Noted before it is cleared, and shown where nothing else was opened meanwhile.)
-        expect(changed.indexOf("const front = active;")).toBeLessThan(cleared);
-        expect(changed).toContain("if (front && !active) show(front, at, false);");
+        expect(changed.indexOf("const front = active;")).toBeLessThan(changed.indexOf("    unloadAll();\n"));
+        const after = changed.slice(changed.indexOf("void sayRole().then("));
+        expect(after).toContain("if (front && (!active || (active === front && !frames.has(front)))) show(front, at, false);");
+        // (Nothing else shows it: the one line above is the only `show` of the step.)
+        expect(changed.split("show(").length).toBe(2);
     });
     it("goes on by the menu's own step, and by nothing else", () => {
         expect(body).toContain('if (step !== "enter") return ignored(step);');
