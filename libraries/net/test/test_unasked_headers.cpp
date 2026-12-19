@@ -332,7 +332,7 @@ TEST_CASE("an unasked header of a block the node holds does not become that bloc
    // What the peer sends as the block's data: it reads as a BlockConfirm
    // of block 4, and is of one producer where three are wanted
    const auto planted =
-       psio::to_pssz(BlockConfirm{4, {ProducerConfirm{AccountNumber{"b"}, {}}}, std::nullopt});
+       psio::to_pssz(BlockConfirm{4, {ProducerConfirm{scriptProducer("b"), {}}}, std::nullopt});
    {
       const auto light = chain.light_validate();
       REQUIRE(light.stateHash == block4.info().header.consensusState);
@@ -774,7 +774,7 @@ TEST_CASE("the consensus data of a header of a snapshot is kept only if it is ve
    {
       std::vector<ProducerConfirm> result;
       for (auto p : producers)
-         result.push_back(ProducerConfirm{AccountNumber{p}, {}});
+         result.push_back(ProducerConfirm{scriptProducer(p), {}});
       return result;
    };
    auto confirmOf = [&](BlockNum num)

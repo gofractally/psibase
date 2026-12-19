@@ -1,3 +1,4 @@
+import { accountNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 // A HOST, for an app in the dock (main.ts, "a host"). ONE RULE: an app's
 // plugin reaches a host, under the network's root or outside it, only where
 // the person's list at the supervisor has a line for (the app, the host)
@@ -108,7 +109,7 @@ export const MAX_CLAIMANTS = 4;
  * a domain nobody is asked about.
  */
 export const claimantsOf = (answer: unknown): string[] => {
-    if (!Array.isArray(answer) || !answer.every((name) => typeof name === "string" && /^[a-z0-9-]{1,18}$/.test(name))) return [];
+    if (!Array.isArray(answer) || !answer.every((name) => typeof name === "string" && accountNamePattern.test(name))) return [];
     return [...new Set(answer as string[])];
 };
 
@@ -118,7 +119,7 @@ export type OutsideLine = { app: string; via: string; host: string; at: number }
 export const hostOf = (domain: string): string => `x-files.${domain}`;
 /** The domain of a line's host where it is a host of files; else undefined. */
 export const domainOf = (host: string): string | undefined => (host.startsWith("x-files.") && isHostDomain(host.slice(8)) ? host.slice(8) : undefined);
-const ACCOUNT = /^[a-z0-9-]{1,18}$/;
+const ACCOUNT = accountNamePattern;
 /**
  * What is taken of the supervisor's answer to `outside-list` for `app`: lines of that app and nothing else, each
  * of the form of one. An answer that is not a list is no lines.

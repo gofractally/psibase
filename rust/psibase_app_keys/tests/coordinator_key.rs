@@ -63,18 +63,18 @@ fn no_step_of_an_apps_child_can_be_the_coordinators_first() {
 #[test]
 fn the_coordinators_keys_of_the_vector_account() {
     // alice's first-contact key on the chain 08..08 (vectors/app-keys.json).
-    let first = Xpub::decode(&unhex("03ef766a964d4744e1311fc4230eeb3cd36f4634b5a2ad36a3e830239fbbb619b55a3eb9ea4645ff56fe738b84aeadea0a83471b33a88dba4b8156a73e3eeac139")).unwrap();
+    let first = Xpub::decode(&unhex("026840be9b982cde3dceda17aca9cc4b263bb9ae71c3b5094cc0e3df583bcaf352fded1792427e1bcffd313f4851a4f5013a8f94f967d9f233b505f7b2dbba0881")).unwrap();
     assert_eq!(
         hex(&public_at(&first, SEAL_PATH)),
-        "03cc941e9fb1922afed626700f709f7cfbac9c90f8567d3bf0d74ba9ebb47fd0a1"
+        "030072c74cff5192391400a90e85c125459ca3c8a123b4d28ce12d8f2624f91541"
     );
     assert_eq!(
         hex(&public_at(&first, PAIR_PATH)),
-        "038d047121a5b020db8ccd3a171828fb3e71c535775375b41609b1b1111690c300"
+        "0213fda2984a36d0feac9d5ddaee419fc8418a30b52425f3bed3bcb34002948466"
     );
     assert_eq!(
         hex(&public_at(&first, HOST_PATH)),
-        "02ba81369d4ad2df0787d30ca1f4bc1b457abf9da9a71d73991b6d06a8dd88f111"
+        "031525f58dc241410a76666283da068ceb94019049f5be9a79612d4ea659d05602"
     );
 }
 
@@ -134,7 +134,7 @@ fn an_offer_between_two_coordinators() {
         from, a_pair,
         "what travels is the box alone: the receiver computes the sender's key from her row"
     );
-    assert_eq!(hex(tag), "6353affced5aa30dcc2e8d972d412317959cbbc3a75f919ea8ae664f9f3566d1a336abcbc08562d4da3cf0798d81dae3f355e4208c2b2883568eb5ff42818b61");
+    assert_eq!(hex(tag), "b53c818848e37c3a4e75e5e73b1aea82572a2374161dbed6b3f806981a652f05491a6e7b91b363cd169426e9abff2cde950f7849caae91e5d9797429a65d1039");
 
     // Bob's vault, with alice's key as HE computed it.
     let secret = decapsulate(&private_at(&b, PAIR_PATH), &scope, &about, &a_pair).unwrap();

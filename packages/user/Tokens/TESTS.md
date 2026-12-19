@@ -465,6 +465,10 @@ cargo test -p tokens-cli-view --target "$(rustc -vV | sed -n 's/host: //p')"
 # query service's unit tests: NOT verified from any file; by analogy, -p r-tokens.
 ```
 
+The client plugin's tests, its interface's and the terminal view's are the ctest entry
+`Tokens-client-tests` (`rust/CMakeLists.txt`, in the form of `Profiles-client-tests`; added on
+`claude/long-names-walk-fixes` and not run through ctest there: no full build).
+
 Chain tests through the tester. The test names and commands are verified from
 `packages/CMakeLists.txt` (`add_usr_cargo_psibase_test`, `add_sys_cargo_psibase_test`)
 and from `wasm/packages/CTestTestfile.cmake` in the build tree:

@@ -45,6 +45,7 @@
 // list says of it. And THE WELCOME of a new account ("the welcome", below)
 // is an itinerary of the dock's: three apps' own welcome pages, one after
 // the other, and then that landing page.
+import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
@@ -608,7 +609,13 @@ const peer = peerRouter({
             ticket: () => (carry && peerReady() && who === as ? carry.ticket(as, provider) : Promise.reject(new Error("the supervisor is not this account's yet"))),
             open: (url) => new WebSocket(url) as unknown as import("./intro-link").SocketLike,
             // (psio, which packs the records, is most of what the introducer weighs: loaded when the dock first connects.)
-            codec: () => import("./intro-codec").then((m) => m.introCodec),
+            codec: () => import("./intro-codec").then((m) => m.resolvedIntroCodec(async (query) => {
+                const address = throughHome(who, "accounts", "/graphql");
+                if (!address || who !== as) throw new Error("the account has changed");
+                const reply = await fetch(address, { method: "POST", headers: { "Content-Type": "application/graphql" }, body: query, signal: AbortSignal.timeout(10_000) });
+                if (!reply.ok) throw new Error("account names unavailable");
+                return (await reply.json()).data?.accountNames;
+            })),
             delivery,
             opened,
             later: (run, ms) => {
@@ -1802,13 +1809,13 @@ const MORE_CHANGED = "And more: the rest are listed once some of these are settl
 const fullSentence = (app: string) => `${app} has more contacts than this device remembers keys for; a changed key among them would not be shown.`;
 const fullOf = (answer: unknown): string[] => {
     const full = (answer as { full?: unknown } | undefined)?.full;
-    return Array.isArray(full) ? full.filter((app): app is string => typeof app === "string" && /^[a-z][a-z0-9-]{0,17}$/.test(app)).slice(0, 16) : [];
+    return Array.isArray(full) ? full.filter((app): app is string => typeof app === "string" && appNamePattern.test(app)).slice(0, 16) : [];
 };
 const changedOf = (said: unknown): ChangedKey[] => {
     const answer = (said as { keys?: unknown } | undefined)?.keys;
     return Array.isArray(answer)
         ? (answer as ChangedKey[])
-              .filter((k) => typeof k?.account === "string" && /^[a-z][a-z0-9-]{0,17}$/.test(k.account) && typeof k.app === "string" && (k.app === "" || /^[a-z][a-z0-9-]{0,17}$/.test(k.app)) && FINGERPRINT.test(String(k.was)) && FINGERPRINT.test(String(k.now)))
+              .filter((k) => typeof k?.account === "string" && accountNamePattern.test(k.account) && typeof k.app === "string" && (k.app === "" || appNamePattern.test(k.app)) && FINGERPRINT.test(String(k.was)) && FINGERPRINT.test(String(k.now)))
               .slice(0, 128)
               .map((k) => ({ account: k.account, app: k.app, was: k.was, now: k.now, answer: k.answer === true && k.app !== "" }))
         : [];

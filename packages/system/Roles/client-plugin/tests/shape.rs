@@ -27,9 +27,9 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// `Set { alice, larimerllc, auth-multi, level 2, owned }`.
-const SET: &str = "1a00b82a1b83aedf04004f49376936cb0900bb52027b44fd040201";
+const SET: &str = "1a00000000008f170900003af1f356a22f009868cb4d843c0b0201";
 /// `Removed { alice, larimerllc, auth-delg }`.
-const REMOVED: &str = "1800b82a1b83aedf04004f49376936cb090066f2f47944fd04";
+const REMOVED: &str = "1800000000008f170900003af1f356a22f000028db30843c0b";
 
 #[test]
 fn the_services_events_are_these_bytes_and_the_plugin_reads_the_same_fields() {

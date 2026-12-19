@@ -8,7 +8,7 @@
   "`why` is the Rust node's text and is not consensus."
  ],
  "claim": "0c00000000000000000000000c000000",
- "stateSignature": "10000000007185b64f77d70b10000000200000000c00000000000000000000000c000000",
+ "stateSignature": "100000000000000000e0cd6110000000200000000c00000000000000000000000c000000",
  "cases": [
   {"where": "a block's signature", "proof": "", "outcome": "accepted"},
   {"where": "a block's signature", "proof": "07", "outcome": "refused"},

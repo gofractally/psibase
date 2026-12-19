@@ -387,6 +387,8 @@ pub trait ToServiceSchema {
     type Database: ToDatabaseSchema;
     type UiEvents: crate::ToUiEventsSchema;
     const SERVICE: AccountNumber;
+    /// The spelling declared by the service, for the package builder.
+    const SERVICE_NAME: &'static str = "";
     fn schema() -> ServiceSchema {
         let mut builder = SchemaBuilder::new();
         let actions = Self::Actions::to_schema(&mut builder);
@@ -776,7 +778,23 @@ pub fn create_schema<T: ToServiceSchema>() -> ServiceSchema {
 }
 
 pub fn print_schema_impl<T: ToServiceSchema>() {
-    print!("{}", psio::to_ijson(&T::schema()))
+    print!("{}", schema_with_name::<T>(psio::to_ijson(&T::schema())))
+}
+
+// Keep ServiceSchema and the on-chain PSSZ unchanged. A builder installing
+// a new service needs the original spelling, which a hash cannot supply.
+fn schema_with_name<T: ToServiceSchema>(json: String) -> String {
+    if T::SERVICE.is_hashed() {
+        let name = T::SERVICE_NAME
+            .parse::<crate::AccountName>()
+            .expect("a hash-backed service must declare its full name");
+        assert_eq!(name.number(), T::SERVICE);
+        let mut document: serde_json::Value = serde_json::from_str(&json).unwrap();
+        document["service"] = T::SERVICE_NAME.into();
+        document.to_string()
+    } else {
+        json
+    }
 }
 
 /// Prints the schema of the service's GraphQL queries
@@ -795,6 +813,33 @@ pub fn print_query_schema_impl<T: ToServiceSchema>() {
 /// `service/<account>.ui-events.json`.
 pub fn print_ui_events_schema_impl<T: ToServiceSchema>() {
     if let Some(schema) = T::ui_events_schema() {
-        print!("{}", psio::to_ijson(&schema))
+        print!("{}", schema_with_name::<T>(psio::to_ijson(&schema)))
+    }
+}
+
+#[cfg(test)]
+mod named_service {
+    use super::{schema_with_name, ServiceSchema, ToServiceSchema};
+
+    #[crate::service(
+        name = "abcdefghijklmnopqrstuvwx",
+        dispatch = false,
+        psibase_mod = "crate"
+    )]
+    mod service {
+        #[action]
+        fn hello() {}
+    }
+
+    #[test]
+    fn package_schema_preserves_the_service_name() {
+        let schema = Wrapper::schema();
+        assert!(schema.service.is_hashed());
+        let json = schema_with_name::<Wrapper>(psio::to_ijson(&schema));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&json).unwrap()["service"],
+            "abcdefghijklmnopqrstuvwx"
+        );
+        assert_eq!(psio::from_ijson::<ServiceSchema>(&json).unwrap(), schema);
     }
 }

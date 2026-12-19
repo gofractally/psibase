@@ -70,7 +70,7 @@ fn place(address: &api::Address) -> Vec<Span<'static>> {
     let tag = tag_words(address);
     if address.is_own() {
         vec![name(&address.trustee)]
-    } else if address.trustee == address.beneficiary {
+    } else if api::same_account(&address.trustee, &address.beneficiary) {
         vec![
             name(&address.trustee),
             Span::raw(format!("'s own holding of type {}{tag}", address.kind)),
@@ -694,7 +694,7 @@ fn asking(frame: &mut Frame, area: Rect, approval: &crate::Approval, w: &Wallet)
             lines.push(Line::from(""));
             lines.push(says!["  Pay     ", key(format!("{} {token}", ask.amount))]);
             let mut from = vec![Span::raw("  From    ")];
-            if ask.from.is_own() && ask.from.trustee == me {
+            if ask.from.is_own() && api::same_account(&ask.from.trustee, &me) {
                 from.extend([Span::raw("your balance ("), name(me), Span::raw(")")]);
             } else {
                 from.extend(place(&ask.from));
