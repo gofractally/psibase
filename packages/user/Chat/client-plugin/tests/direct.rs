@@ -302,7 +302,7 @@ impl<'a> Net<'a> {
     }
 
     /// Everything: the pages, the chain's events, each page's `sync`.
-    fn settle(&mut self, world: &World) {
+    fn settle(&mut self, _world: &World) {
         for _ in 0..200 {
             let mut any = self.step();
             for node in self.nodes.iter().filter(|node| node.open) {
