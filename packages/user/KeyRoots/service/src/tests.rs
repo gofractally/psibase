@@ -32,7 +32,12 @@ fn pair(p: u8, account: AccountNumber) -> (Vec<u8>, Vec<u8>) {
     (root(KIND_ENC), root(KIND_SIG))
 }
 
-fn set(chain: &Chain, account: AccountNumber, expect: u32, p: u8) -> Result<(), anyhow::Error> {
+pub(crate) fn set(
+    chain: &Chain,
+    account: AccountNumber,
+    expect: u32,
+    p: u8,
+) -> Result<(), anyhow::Error> {
     let (enc, sig) = pair(p, account);
     Wrapper::push_from(chain, account)
         .set(expect, SUITE, enc, sig)

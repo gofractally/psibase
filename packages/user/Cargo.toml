@@ -32,6 +32,7 @@ members = [
     "Identity/plugin",
     "Invite/query-service",
     "KeyRoots",
+    "KeyRoots/core",
     "KeyRoots/service",
     "KeyRoots/query-service",
     "KeyRoots/client-plugin",

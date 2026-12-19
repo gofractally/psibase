@@ -19,7 +19,7 @@ fn master(p: u8, account: AccountNumber) -> Master {
 }
 
 /// The first-contact key `account`'s vault makes from `p`.
-fn first(p: u8, account: AccountNumber) -> Vec<u8> {
+pub(crate) fn first(p: u8, account: AccountNumber) -> Vec<u8> {
     master(p, account)
         .first_contact()
         .unwrap()
@@ -30,7 +30,7 @@ fn first(p: u8, account: AccountNumber) -> Vec<u8> {
 }
 
 /// `account`'s plain key in `app`, as its vault makes it from `p`.
-fn plain(p: u8, account: AccountNumber, app: AccountNumber) -> Vec<u8> {
+pub(crate) fn plain(p: u8, account: AccountNumber, app: AccountNumber) -> Vec<u8> {
     let secret = master(p, account)
         .extension(app.value)
         .unwrap()
@@ -40,7 +40,7 @@ fn plain(p: u8, account: AccountNumber, app: AccountNumber) -> Vec<u8> {
 }
 
 /// `account`'s extended key in `app`.
-fn extended(p: u8, account: AccountNumber, app: AccountNumber) -> Vec<u8> {
+pub(crate) fn extended(p: u8, account: AccountNumber, app: AccountNumber) -> Vec<u8> {
     let key = master(p, account)
         .extension(app.value)
         .unwrap()
@@ -79,7 +79,7 @@ fn key_rows(chain: &Chain) -> Vec<AppKey> {
         .collect()
 }
 
-fn init(first_contact: Vec<u8>) -> InitKeys {
+pub(crate) fn init(first_contact: Vec<u8>) -> InitKeys {
     InitKeys {
         suite: APP_KEYS_SUITE,
         first_contact,
@@ -179,7 +179,7 @@ fn a_first_contact_key_is_65_bytes_with_a_point_first_and_the_suite_is_2(
 /// The record and the action's arguments, byte for byte, as `auth-sig` packs them: the first case of
 /// `rust/psibase_app_keys/vectors/app-keys.json` (chain `08..08`, `alice`).
 /// A statement key: 33 bytes, a point. (Nothing makes one from a passkey yet; any point serves the service's rule.)
-fn statement(p: u8, account: AccountNumber) -> Vec<u8> {
+pub(crate) fn statement(p: u8, account: AccountNumber) -> Vec<u8> {
     plain(p, account, account!("statement"))
 }
 
