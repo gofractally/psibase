@@ -83,7 +83,11 @@ Every method is for psi's own view.
   same view selects (`bonds(maturities)`).
 - In no default set of packages: a chain has psi when somebody installs
   `Psi`.
-- A scenario for the client-state audit.
+- A scenario for the client-state audit's dynamic checks (D1 to D10). The
+  harness asks a plugin through a method that takes a compiled query and
+  returns the answer's bytes; this plugin answers by `live` only, as the
+  other live-query plugins do, and none of them has a scenario. The static
+  checks pass (S1, S3, S4, S5; the largest UI event is 72 bytes).
 
 ## Known
 
