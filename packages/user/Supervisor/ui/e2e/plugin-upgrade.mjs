@@ -1,0 +1,727 @@
+// AN APP'S CLIENT PLUGIN IS UPGRADED ON THE NETWORK WHILE A BROWSER HAS THE NETWORK OPEN (gofractally/psibase#2705),
+// walked on a node of its own, started as an operator starts one (no test flag), headless, one window size.
+//
+// THE DEFECT: the host of client plugins (src/host/host.ts) is one for all the tabs a person has open on a network.
+// It asked the node for an app's `/client/client-plugin.wasm` once, and went on answering every page of the app with
+// that module until the last tab of the network was closed, whatever the network had installed since.
+//
+// THE WALK
+//   1. A person signs up by passkey from the network's front page, and is in Home.
+//   2. They open the wallet at its own address in a tab, WHICH STAYS OPEN TO THE END: the browser never has the
+//      network closed, so the host is never a new one. (The wallet's plugin follows the chain: the host has an event
+//      connection, and hears of changed sites.)
+//   3. They open `nft` at its own address in two tabs. Each is answered by the plugin the chain was booted with.
+//   4. THE OPERATOR UPGRADES nft's client plugin on the chain (`psibase install --reinstall`, signed with the key
+//      the producer's account was handed over to): a package that differs in that one file. The node serves it.
+//   5. The two tabs, not loaded again, are answered by the plugin they were built for: nothing is replaced under a
+//      page.
+//   6. THE DECIDING STEP. One nft tab is loaded again. It is answered by THE NEW PLUGIN. (Before the change: by
+//      the old one, and the walk stops here.)
+//   7. The nft tab that was left open was told once that the app was updated, when the node told of the change; and
+//      now it is told to load again, and its calls are refused in those words (not answered by a plugin it was not
+//      built for).
+//   8. It is loaded again: the new plugin; and the node was not asked for the file a second time.
+//   9. The operator installs the package the chain was booted with again (a second upgrade), a tab is loaded again:
+//      the plugin the chain serves now answers A REAL CALL.
+//
+// WHICH PLUGIN ANSWERS is asked of the broker through the page's own `clientPlugin()` (common-lib): a call of a
+// method with no arguments is refused `no-method` where the module that runs for the app has no such method, and
+// `bad-arguments` where it has. The plugin the chain is booted with has `offers`; THE NEW ONE IS A STAND-IN this
+// walk makes: nft's own client plugin with that method's name changed to `offerz`, in the file's bytes (the name is
+// there twice; same length, nothing else touched), put in a copy of the Nft package. A real new version is a new
+// build of the plugin; nothing in this branch may touch that package, and to the host a new version is a file with
+// another content id, which this is.
+//
+// THE PAGES of nft and of the wallet here are HARNESS PAGES, as in client-host.mjs: a small document the node serves
+// at every app's origin (`/common/chainid`), in which this script starts the page's `clientPlugin()`. nft has no
+// page of its own. Nothing is routed, and no request is changed. What the host asks the node for the plugin file is
+// read, in Chromium, from the browser's own protocol (the host is a shared worker); WebKit does not show it.
+//
+// EVERY PRESS is made where the thing is drawn: shown, at rest, inside the window without scrolling, on top at its
+// own centre; one that is not is a RED, and the walk fails. Counted: the presses, what was asked of the passkey,
+// and the transactions the browser pushed.
+//
+// THE CHAIN is made by this script: packages/local/XAdmin/ui/e2e/production-walk.mjs, part 1 (the operator's
+// passkey, the boot through the admin page, sign-up opened, the producer's account handed over), on the https port
+// 8651 as `plugfresh.localhost`, with a CA made for the run. The operator's browser is always Chromium; the
+// person's is WALK_BROWSER. EVERYTHING THE RUN MAKES IS IN ONE FOLDER, /tmp/plugin-fresh-walk, which this script
+// removes when it ends: passed, failed, stopped by a signal or by its time limit (KEEP=1 leaves the folder, never
+// the node, which is stopped by the pid it was started with).
+//
+//   WALK_TOOLS=<a build-shaped directory: rust/rust-node-target/release/psinode-rs, rust/release/psibase,
+//               share/psibase/packages>
+//   PLAYWRIGHT=<a directory that holds node_modules/playwright-core>
+//   [IPFS_PSI=<Ipfs.psi>]             installed over the booted one before the walk (the file store that tells
+//                                     everybody of a changed site: packages/user/Ipfs)
+//   [SUPERVISOR_PSI=<Supervisor.psi>] installed over the booted one before the walk: the Supervisor under test.
+//                                     Without it the booted set's own Supervisor is walked
+//   [WALK_BROWSER=webkit]             Playwright's WebKit with a software passkey (Vault e2e/soft-passkey.mjs). It
+//                                     is not Safari
+//   [LIMIT_MINUTES=30] [KEEP=1] [CHROME=<Chromium's executable>]
+//       node plugin-upgrade.mjs
+//
+// NOT WALKED HERE (unit tests hold them: src/host/host-plugin-updated.test.ts): an app whose plugin is still served
+// from `sites`; a site that was removed; a guest's host and a host with no event connection (every page connect
+// asks); a new file that does not start; a plugin with no page of its own; two pages that connect at once.
+import { execFile, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+import tls from "node:tls";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
+import { firstContact } from "./first-contact.mjs";
+
+const RUN = "/tmp/plugin-fresh-walk";
+const HOST = "plugfresh.localhost";
+const PORT = 8651;
+const ROOT = `${HOST}:${PORT}`;
+const CA = path.join(RUN, "ca");
+const CHAIN = path.join(RUN, "chain");
+const APP = "nft";
+const WALLET = "tokens";
+const PLUGIN_PATH = "/client/client-plugin.wasm";
+const HARNESS_PATH = "/common/chainid";
+/** The method the booted plugin has, and what the stand-in for its new version calls it. */
+const OLD_METHOD = "offers";
+const NEW_METHOD = "offerz";
+
+const TOOLS = process.env.WALK_TOOLS;
+const PLAYWRIGHT = process.env.PLAYWRIGHT;
+const ENGINE = process.env.WALK_BROWSER === "webkit" ? "webkit" : "chromium";
+// (Part 1 reads WALK_BROWSER for the OPERATOR's browser: that one is always Chromium here.)
+delete process.env.WALK_BROWSER;
+const here = path.dirname(fileURLToPath(import.meta.url));
+const tree = path.resolve(here, "../../../../..");
+if (!TOOLS || !fs.existsSync(path.join(TOOLS, "rust/rust-node-target/release/psinode-rs")) || !PLAYWRIGHT || !fs.existsSync(path.join(PLAYWRIGHT, "node_modules/playwright-core"))) {
+    console.error("not started: WALK_TOOLS names a build-shaped directory with psinode-rs, PLAYWRIGHT a directory that holds node_modules/playwright-core (see the top of this file)");
+    process.exit(2);
+}
+for (const [name, file] of [["IPFS_PSI", process.env.IPFS_PSI], ["SUPERVISOR_PSI", process.env.SUPERVISOR_PSI]])
+    if (file && !fs.existsSync(file)) {
+        console.error(`not started: ${name}=${file} is not there`);
+        process.exit(2);
+    }
+if (fs.existsSync(RUN)) {
+    console.error(`not started: ${RUN} is there. A walk is running, or one was killed and left it: look, and remove that folder by hand.`);
+    process.exit(2);
+}
+const PSIBASE = path.join(TOOLS, "rust/release/psibase");
+const PACKAGES = path.join(TOOLS, "share/psibase/packages");
+const W = 1280, H = 800; // prettier-ignore
+const T = 60000;
+const tag = `[${ENGINE} ${W}x${H}]`;
+const origin = (app) => `https://${app}.${ROOT}`;
+const words = (text) => (text ?? "").replace(/\s+/g, " ").trim();
+// (A free name: eight characters with a digit.)
+const NAME = `plug${Array.from({ length: 2 }, () => "aeinorst"[Math.floor(Math.random() * 8)]).join("")}${Math.floor(Math.random() * 90) + 10}`;
+
+// ------------------------------------------------------------------ the end: the node by its pid, the folder by its constant
+let one, browser, ending = false; // prettier-ignore
+const nodePid = () => one?.walk()?.pid;
+const removeRun = () => {
+    // (The one folder this script made, by the constant it was made by.)
+    if (process.env.KEEP === "1") console.log(`${RUN} is left (KEEP=1); the node is stopped`);
+    else if (RUN === "/tmp/plugin-fresh-walk" && path.resolve(RUN) === RUN) fs.rmSync(RUN, { recursive: true, force: true });
+};
+const end = async (status, why) => {
+    if (ending) return;
+    ending = true;
+    if (why) console.log(`the walk ends: ${why}`);
+    await browser?.close().catch(() => {});
+    await one?.walk()?.browser?.close().catch(() => {});
+    const pid = nodePid();
+    if (pid) {
+        try {
+            process.kill(pid, "SIGTERM");
+        } catch {
+            /* gone */
+        }
+        for (let i = 0; i < 100; i += 1) {
+            try {
+                process.kill(pid, 0);
+            } catch {
+                break;
+            }
+            await new Promise((next) => setTimeout(next, 200));
+        }
+    }
+    removeRun();
+    process.exit(status);
+};
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => void end(1, signal));
+// (A process that is ended some other way, a fault nothing caught among them: the same two things, at its exit.)
+process.on("exit", () => {
+    if (ending) return;
+    const pid = nodePid();
+    try {
+        if (pid) process.kill(pid, "SIGTERM");
+    } catch {
+        /* gone */
+    }
+    removeRun();
+});
+const MINUTES = Number(process.env.LIMIT_MINUTES ?? 30);
+setTimeout(() => {
+    console.log(`FAIL ${tag} the walk did not end in ${MINUTES} minutes: it is stopped`);
+    void end(1, "its time limit");
+}, MINUTES * 60000).unref();
+
+// ------------------------------------------------------------------ the count
+let passed = 0, failed = 0, presses = 0; // prettier-ignore
+const reds = [];
+/** Every request a page made of the passkey: { op, at }. */
+const asked = [];
+/** Every transaction the person's browser pushed: the node's status. */
+const pushes = [];
+/** What the pages said (warnings, errors), for a failure's report. */
+const said = [];
+/** Every request the person's browser made for nft's plugin file: { at, ifNoneMatch, atLeast, status, etag }. */
+const fileAsked = [];
+const check = (ok, what) => {
+    if (!ok) throw new Error(what);
+};
+const red = (what) => {
+    reds.push(what);
+    console.log(`     RED  ${what}`);
+};
+let context;
+const until = async (what, fn, ms = T) => {
+    const stop = Date.now() + ms;
+    let last;
+    for (;;) {
+        const got = await fn().catch((e) => void (last = e?.message));
+        if (got) return got;
+        check(Date.now() < stop, `${what}: not in ${ms / 1000} s${last ? ` (${String(last).slice(0, 300)})` : ""}`);
+        await new Promise((next) => setTimeout(next, 150));
+    }
+};
+const finish = async () => {
+    console.log(`${tag} ${passed} ok, ${failed} FAIL, ${reds.length} RED; the person: ${presses} presses, ${pushes.length} transactions pushed, the passkey asked: ${asked.map((a) => `${a.op}@${a.at}`).join(", ") || "never"}`);
+    await end(failed || reds.length ? 1 : 0);
+};
+/** A step. `fatal`: the walk cannot go on without it. Otherwise the walk goes on, and fails at its end. */
+const step = async (label, fn, { fatal = true } = {}) => {
+    const from = { presses, asked: asked.length, pushes: pushes.length, said: said.length, at: Date.now() };
+    const took = () => `${presses - from.presses} presses, passkey [${asked.slice(from.asked).map((a) => `${a.op}@${a.at}`).join(", ")}], ${pushes.length - from.pushes} transactions, ${((Date.now() - from.at) / 1000).toFixed(1)} s`;
+    try {
+        const out = await fn();
+        passed += 1;
+        console.log(`ok   ${tag} ${label}${out ? ` — ${out}` : ""} (${took()})`);
+        return true;
+    } catch (e) {
+        failed += 1;
+        console.log(`FAIL ${tag} ${label} — ${String(e?.message ?? e).slice(0, 3000)} (${took()})`);
+        for (const p of context?.pages() ?? []) console.log(`     at ${p.url().replace(/#.*/, "#<fragment>").slice(0, 200)}: "${words(await p.locator("body").innerText().catch(() => "")).slice(0, 300)}"`);
+        for (const line of said.slice(from.said).slice(-30)) console.log(`     ${line}`);
+        if (fatal) await finish();
+        return false;
+    }
+};
+
+// ------------------------------------------------------------------ the run folder, and part 1: the node, the chain, sign-up, the hand-over
+fs.mkdirSync(path.join(RUN, "walk"), { recursive: true });
+fs.mkdirSync(CA);
+// A CA of this run's own, which no keychain knows.
+execFileSync("openssl", ["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", path.join(CA, "ca.key")], { stdio: "ignore" });
+execFileSync("openssl", ["req", "-x509", "-new", "-key", path.join(CA, "ca.key"), "-days", "7", "-subj", "/CN=plugin upgrade walk scratch CA", "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-out", path.join(CA, "ca.pem")], { stdio: "ignore" });
+const caPem = fs.readFileSync(path.join(CA, "ca.pem"));
+/** Chromium: the chain's names are this machine, and no other name is any address (nothing is looked up). */
+const ONLY_THIS_MACHINE = `--host-resolver-rules=MAP ${HOST} 127.0.0.1, MAP *.${HOST} 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`;
+// Part 1 takes its browser from a module: this one, which adds that rule to its Chromium and nothing more.
+fs.symlinkSync(path.join(PLAYWRIGHT, "node_modules"), path.join(RUN, "walk", "node_modules"));
+fs.writeFileSync(
+    path.join(RUN, "walk", "playwright-local.mjs"),
+    `import { createRequire } from "node:module";\nconst pw = createRequire(${JSON.stringify(path.join(RUN, "walk", "/"))})("playwright-core");\nexport const chromium = { launch: (options = {}) => pw.chromium.launch({ ...options, args: [...(options.args ?? []), ${JSON.stringify(ONLY_THIS_MACHINE)}, "--disable-features=LocalNetworkAccessChecks"] }) };\nexport const webkit = pw.webkit;\n`,
+);
+process.env.PLAYWRIGHT_CORE = pathToFileURL(path.join(RUN, "walk", "playwright-local.mjs")).href;
+const started = Date.now();
+one = await import(pathToFileURL(path.join(tree, "packages/local/XAdmin/ui/e2e/production-walk.mjs")).href);
+let hand;
+try {
+    hand = await one.partOne({ build: TOOLS, port: PORT, chainDir: CHAIN, host: HOST, ca: CA, packageSet: "prod", openSignup: true, handOver: true });
+} catch (e) {
+    console.log(`FAIL part 1 stopped: ${e?.stack ?? e}`);
+    await end(1, "part 1 stopped");
+}
+console.log(`part 1: ${hand.walk.passed} passed, ${hand.walk.failed.length} failed${hand.walk.failed.length ? `: ${hand.walk.failed.join("; ")}` : ""} in ${Math.round((Date.now() - started) / 1000)} s; touches of the operator's passkey: ${JSON.stringify(hand.walk.touches)}`);
+if (!hand.signup.open || hand.chain.producerStanding !== "handed-over") await end(1, `part 1 left no chain to walk on (sign-up open: ${hand.signup.open}; the producer's account: ${hand.chain.producerStanding})`);
+const KEY = path.join(CHAIN, "walk-person-active.pem");
+
+// ------------------------------------------------------------------ the operator: the command line, as the admin
+/** The chain's command line, asked as the admin (a chain that asks every visitor to sign in answers nobody else). `{ code, said }`. */
+const cli = async (args) => {
+    const token = await one.adminToken("chain");
+    return new Promise((resolve) => {
+        execFile(PSIBASE, [...args, "-a", `https://${ROOT}/`, "--ca", path.join(CA, "ca.pem"), "--token", token], { encoding: "utf8", timeout: 600000, maxBuffer: 64 << 20 }, (error, out, err) => resolve({ code: error ? (error.code ?? 1) : 0, said: `${out}${err}` }));
+    });
+};
+let sources = 0;
+/** `psibase install --reinstall` of one package file, signed with the key the producer's account was handed over to. */
+const install = async (file) => {
+    // A package source of this one file: the file, and an index that names it (its meta.json, its SHA-256, and its
+    // handle in Files, which is what names the file to the chain). What it depends on: the packages the node was booted from.
+    const source = path.join(RUN, "source", String(++sources));
+    fs.mkdirSync(source, { recursive: true });
+    const meta = JSON.parse(execFileSync("unzip", ["-p", file, "meta.json"], { encoding: "utf8" }));
+    const name = `${meta.name}.psi`;
+    fs.copyFileSync(file, path.join(source, name));
+    const ipfs = execFileSync(PSIBASE, ["files", "id", path.join(source, name)], { encoding: "utf8" }).slice(0, 59);
+    fs.writeFileSync(path.join(source, "index.json"), JSON.stringify([{ ...meta, file: name, sha256: createHash("sha256").update(fs.readFileSync(file)).digest("hex").toUpperCase(), ipfs }]));
+    const r = await cli(["install", "--package-source", source, "--package-source", PACKAGES, "-y", "--sign", KEY, "--reinstall", meta.name]);
+    check(r.code === 0, `psibase install --reinstall ${meta.name} was refused: ${words(r.said).slice(-600)}`);
+    return meta.name;
+};
+/** The content id the node gives `app`'s client plugin file with, asked by this program as the admin. */
+const fileNow = async (app) => {
+    // (As a browser asks for it: the file is kept compressed. A GET: the node's answer to a HEAD is not one this program's reader takes.)
+    const reply = await one.askChain(`${app}.${HOST}`, PLUGIN_PATH, { headers: { "Accept-Encoding": "br" } });
+    check(reply.status === 200, `the node answers ${reply.status} for ${app}'s ${PLUGIN_PATH}`);
+    return String(reply.headers.etag ?? "");
+};
+
+// The package the chain was booted with, and the stand-in for its new version (see the head): nft's own client
+// plugin with the name of one method changed, in a copy of the package.
+const BOOTED = path.join(PACKAGES, "Nft.psi");
+const UPGRADE = path.join(RUN, "upgrade", "Nft.psi");
+{
+    const stage = path.join(RUN, "upgrade", "stage");
+    fs.mkdirSync(stage, { recursive: true });
+    execFileSync("unzip", ["-q", BOOTED, "-d", stage]);
+    const compressed = path.join(stage, "site", APP, "client", "client-plugin.wasm.br");
+    const plain = path.join(stage, "site", APP, "client", "client-plugin.wasm");
+    const module = execFileSync("brotli", ["-d", "-c", compressed], { maxBuffer: 64 << 20 });
+    const from = Buffer.from(OLD_METHOD), to = Buffer.from(NEW_METHOD); // prettier-ignore
+    const places = [];
+    for (let at = module.indexOf(from); at !== -1; at = module.indexOf(from, at + 1)) places.push(at);
+    if (places.length !== 2 || module.includes(to)) {
+        console.log(`FAIL the stand-in for a new version cannot be made: "${OLD_METHOD}" is in nft's client plugin ${places.length} times (2 are expected: the method's name and its full name)`);
+        await end(1, "no stand-in");
+    }
+    for (const at of places) to.copy(module, at);
+    fs.writeFileSync(plain, module);
+    fs.rmSync(compressed);
+    execFileSync("brotli", ["-q", "11", "-o", compressed, plain]);
+    fs.rmSync(plain);
+    execFileSync("python3", ["-I", path.join(tree, "libraries/psibase/sdk/pack_psi.py"), UPGRADE, stage, "meta.json", "service", "site", "script"], { stdio: "ignore" });
+}
+
+await step("0. the operator installs the packages under test over the booted ones", async () => {
+    const done = [];
+    for (const file of [process.env.IPFS_PSI, process.env.SUPERVISOR_PSI]) if (file) done.push(await install(file));
+    return done.length ? `installed again: ${done.join(", ")}` : "none given: the booted set is walked as it is";
+});
+
+// ------------------------------------------------------------------ the person's browser
+const pw = createRequire(path.join(PLAYWRIGHT, "/"))("playwright-core");
+// Chromium is told the public key of the node's own certificate, which is first CHECKED AGAINST THE CA here, and
+// that the network's names are this machine and no other name is anywhere. WebKit cannot be told a key: its pages
+// accept the node's certificate (checked against the CA all the same), and the names are looked up as the machine does.
+const nodeKey = await new Promise((resolve, reject) => {
+    const socket = tls.connect({ host: "127.0.0.1", port: PORT, servername: `home.${HOST}`, ca: caPem }, () => {
+        const key = socket.getPeerX509Certificate().publicKey.export({ type: "spki", format: "der" });
+        socket.end();
+        resolve(key);
+    });
+    socket.on("error", (e) => reject(new Error(`the node's certificate is not of this run's CA for home.${HOST}: ${e.message}`)));
+});
+if (ENGINE === "webkit") {
+    browser = await pw.webkit.launch({ headless: true });
+    context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: W, height: H } });
+    await firstContact(context, "webkit");
+} else {
+    const exe = process.env.CHROME ?? path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
+    browser = await pw.chromium.launch({ executablePath: exe, headless: true, args: [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(nodeKey).digest("base64")}`, ONLY_THIS_MACHINE, "--disable-features=LocalNetworkAccessChecks"] });
+    context = await browser.newContext({ viewport: { width: W, height: H } });
+}
+
+// THE PASSKEY. WebKit: one software device for the browser. Chromium: its own virtual device for each window, given
+// the passkeys the windows before it hold.
+const soft = ENGINE === "webkit" ? await softPasskeys(context, { prf: true }) : undefined;
+const devices = new Map();
+const equip = async (p) => {
+    if (soft) return;
+    const cdp = await context.newCDPSession(p);
+    await cdp.send("WebAuthn.enable");
+    const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
+        options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, hasLargeBlob: true, automaticPresenceSimulation: true },
+    });
+    const has = new Set();
+    for (const [other, device] of devices) {
+        if (other.isClosed()) continue;
+        const held = await device.cdp.send("WebAuthn.getCredentials", { authenticatorId: device.authenticatorId }).catch(() => ({ credentials: [] }));
+        for (const credential of held.credentials) {
+            if (has.has(credential.credentialId)) continue;
+            has.add(credential.credentialId);
+            await cdp.send("WebAuthn.addCredential", { authenticatorId, credential }).catch(() => {});
+        }
+    }
+    devices.set(p, { cdp, authenticatorId });
+};
+// Every request a page makes of the passkey is counted where the page makes it, in both engines.
+await context.exposeBinding("__walkPasskey", (_source, text) => void asked.push(JSON.parse(text)));
+await context.addInitScript(() => {
+    if (!navigator.credentials) return;
+    const where = Object.getPrototypeOf(navigator.credentials);
+    if (where.__walkEars) return;
+    where.__walkEars = true;
+    for (const op of ["create", "get"]) {
+        const real = where[op];
+        where[op] = function (options) {
+            if (options?.publicKey) {
+                try {
+                    window.__walkPasskey(JSON.stringify({ op, at: location.host.split(".")[0] }));
+                } catch {
+                    // The walk is gone.
+                }
+            }
+            return real.call(this, options);
+        };
+    }
+});
+// THE HARNESS PAGE (see the head): the page's own `clientPlugin()`, every state it is told, and every time the host
+// tells this page that its app was updated on the network (a message of the supervisor's frame, which the library
+// of today's pages does not read).
+await context.addInitScript(
+    ([harnessPath, supervisor]) => {
+        if (window.top !== window || window.location.pathname !== harnessPath) return;
+        window.updated = [];
+        window.addEventListener("message", (e) => {
+            if (e.origin === supervisor && e.data?.payload?.kind === "app-updated") window.updated.push(e.data.payload.block);
+        });
+        const start = async () => {
+            const lib = await import("/common/common-lib.js");
+            const plugin = lib.clientPlugin();
+            window.states = [];
+            plugin.onState((s) => window.states.push({ status: s.status, reason: s.reason ?? "", user: s.user }));
+            window.plugin = plugin;
+            window.ready = true;
+        };
+        const run = () => start().catch((e) => console.error("harness:", e));
+        // (The supervisor's frame is appended to the body: not before there is one.)
+        if (document.body) run();
+        else document.addEventListener("DOMContentLoaded", run);
+    },
+    [HARNESS_PATH, origin("supervisor")],
+);
+
+// ------------------------------------------------------------------ ears
+const at = () => new Date().toISOString().slice(11, 23);
+context.on("response", async (response) => {
+    const request = response.request();
+    const url = new URL(response.url());
+    if (response.status() >= 400) said.push(`${at()} [http ${response.status()}] ${request.method()} ${response.url().slice(0, 160)}`);
+    if (request.method() === "POST" && url.pathname.endsWith("/push_transaction")) pushes.push({ status: response.status() });
+});
+// WHAT THE HOST ASKS THE NODE FOR nft's PLUGIN FILE. The host is a shared worker, and Playwright shows no shared
+// worker's requests: in Chromium they are read from the browser's own protocol (each worker of the supervisor's
+// origin is attached to when it is made, and what it asks for that one address is noted, with the node's answer).
+// Nothing is held, changed or answered here. In WebKit they are not shown.
+if (ENGINE === "chromium") {
+    const cdp = await browser.newBrowserCDPSession();
+    const lower = (headers) => Object.fromEntries(Object.entries(headers ?? {}).map(([name, value]) => [name.toLowerCase(), String(value)]));
+    const open = new Map();
+    let n = 0;
+    cdp.on("Target.targetCreated", ({ targetInfo }) => {
+        if (targetInfo.type !== "shared_worker" || !targetInfo.url.startsWith(origin("supervisor"))) return;
+        void cdp
+            .send("Target.attachToTarget", { targetId: targetInfo.targetId, flatten: false })
+            .then(({ sessionId }) => cdp.send("Target.sendMessageToTarget", { sessionId, message: JSON.stringify({ id: ++n, method: "Network.enable" }) }))
+            .catch((e) => void said.push(`${at()} [walk] a worker's requests are not read: ${e.message}`));
+    });
+    cdp.on("Target.receivedMessageFromTarget", ({ sessionId, message }) => {
+        const m = JSON.parse(message);
+        if (m.method === "Network.requestWillBeSent") {
+            const url = new URL(m.params.request.url);
+            if (m.params.request.method !== "GET" || url.host !== `${APP}.${ROOT}` || url.pathname !== PLUGIN_PATH) return;
+            const sent = lower(m.params.request.headers);
+            const entry = { at: Date.now(), ifNoneMatch: sent["if-none-match"] ?? null, atLeast: sent["psibase-at-least-block"] ?? null, status: null, etag: null };
+            open.set(`${sessionId}:${m.params.requestId}`, entry);
+            fileAsked.push(entry);
+        } else if (m.method === "Network.responseReceived") {
+            const entry = open.get(`${sessionId}:${m.params.requestId}`);
+            if (!entry) return;
+            entry.status = m.params.response.status;
+            entry.etag = lower(m.params.response.headers).etag ?? null;
+        }
+    });
+    await cdp.send("Target.setDiscoverTargets", { discover: true });
+}
+context.on("requestfailed", (r) => said.push(`${at()} [request failed] ${r.method()} ${r.url().slice(0, 160)} (${r.failure()?.errorText ?? "no reason"})`));
+const listen = (p) => {
+    p.on("console", (m) => (m.type() === "error" || m.type() === "warning") && said.push(`${at()} [console.${m.type()}] ${m.text().slice(0, 300)}`));
+    p.on("pageerror", (e) => said.push(`${at()} [page error] ${String(e?.message ?? e).slice(0, 300)}`));
+};
+let opened;
+let giving = Promise.resolve();
+context.on("page", (p) => {
+    listen(p);
+    opened = p;
+    // (A window a page opens has the device before its first script asks for it.)
+    giving = giving.then(() => equip(p)).catch((e) => void said.push(`${at()} [walk] a window was given no passkey device: ${e.message}`));
+});
+const newTab = async () => {
+    const tab = await context.newPage();
+    await giving;
+    return tab;
+};
+
+// ------------------------------------------------------------------ looking, then pressing where it is drawn
+const atRest = async (p, loc) => {
+    let box = await loc.boundingBox();
+    for (const stop = Date.now() + 3000; Date.now() < stop; ) {
+        await p.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)))).catch(() => {});
+        const next = await loc.boundingBox();
+        const still = !!box && !!next && box.x === next.x && box.y === next.y && box.width === next.width && box.height === next.height;
+        box = next;
+        if (still) break;
+    }
+    return box;
+};
+/** A press, where the thing is drawn: shown, at rest, inside the window without scrolling, on top at its own centre. */
+const press = async (p, selector, what) => {
+    const loc = typeof selector === "string" ? p.locator(selector).first() : selector;
+    await loc.waitFor({ state: "visible", timeout: T });
+    const label = words(await loc.innerText().catch(() => "")) || words(await loc.getAttribute("aria-label").catch(() => "")) || "(no words)";
+    let box = await atRest(p, loc);
+    const vp = p.viewportSize();
+    if (!box || box.y < 0 || box.y + box.height > vp.height + 0.5 || box.x < 0 || box.x + box.width > vp.width + 0.5) {
+        red(`NOT IN THE WINDOW without scrolling: ${what}: "${label}": at y ${Math.round(box?.y ?? -1)} to ${Math.round((box?.y ?? 0) + (box?.height ?? 0))} of ${vp.height}`);
+        await loc.scrollIntoViewIfNeeded().catch(() => {});
+        box = await atRest(p, loc);
+    }
+    check(box, `${what}: "${label}" is not drawn`);
+    const over = await loc
+        .evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+            if (top && (el === top || el.contains(top) || top.contains(el))) return "";
+            return top ? `${top.tagName.toLowerCase()}${top.id ? `#${top.id}` : ""}` : "nothing of the page";
+        })
+        .catch(() => "");
+    if (over) red(`SOMETHING ELSE IS DRAWN OVER IT: ${what}: "${label}" (on top: ${over})`);
+    await p.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    presses += 1;
+    return label;
+};
+const hostOf = (p) => {
+    try {
+        return new URL(p.url()).host;
+    } catch {
+        return "";
+    }
+};
+const homeState = (p) => p.evaluate(() => ({ account: window.__home?.account ?? null, active: window.__home?.active ?? null, known: window.__home?.welcomeKnown ?? null })).catch(() => ({}));
+
+// ------------------------------------------------------------------ the harness pages
+const ready = (tab) => tab.waitForFunction(() => window.ready === true, null, { timeout: T });
+/** The state the page is told once its plugin is no longer starting. */
+const settled = async (tab) => {
+    await ready(tab);
+    await tab.waitForFunction(() => window.plugin.state().status !== "starting", null, { timeout: T });
+    return tab.evaluate(() => {
+        const s = window.plugin.state();
+        return { status: s.status, reason: s.reason ?? "", user: s.user, service: s.service };
+    });
+};
+/** How a call of `method` with no arguments is refused, with the refusal's words: `{ how: "host/no-method", message }`. */
+const refusal = (tab, method) =>
+    tab.evaluate(
+        async ([method]) => {
+            const r = await Promise.race([window.plugin.attempt(method, {}), new Promise((done) => setTimeout(() => done({ ok: false, error: { source: "walk", code: "no-answer-in-30-s", message: "" } }), 30000))]);
+            return r.ok ? { how: "ok", message: "" } : { how: `${r.error.source}/${r.error.code}`, message: String(r.error.message ?? "") };
+        },
+        [method],
+    );
+const HAS = "host/bad-arguments";
+const HAS_NOT = "host/no-method";
+/** Which plugin answers the page: "old" (it has `offers`, not `offerz`), "new" (the other way), or what was said instead. */
+const answeredBy = async (tab) => {
+    const [a, b] = [await refusal(tab, OLD_METHOD), await refusal(tab, NEW_METHOD)];
+    const which = a.how === HAS && b.how === HAS_NOT ? "old" : a.how === HAS_NOT && b.how === HAS ? "new" : "neither";
+    return { which, said: `${OLD_METHOD}({}) → ${a.how}${a.how.endsWith("/unavailable") ? ` "${a.message}"` : ""}, ${NEW_METHOD}({}) → ${b.how}`, message: a.message };
+};
+const PAGE1 = { page: { first: 20, after: null, last: null, before: null } };
+/** A REAL CALL of the booted plugin's method, with arguments it takes: "ok <its answer>", or how it was refused. */
+const realCall = (tab) =>
+    tab
+        .evaluate(([method, args]) => window.plugin.attempt(method, args).then((r) => (r.ok ? `ok ${JSON.stringify(r.value).slice(0, 80)}` : `${r.error.source}/${r.error.code} ${r.error.message}`)), [OLD_METHOD, PAGE1])
+        .catch((e) => String(e.message));
+/** `app` at its own address, entered as the person: the sign-in page's question ("Continue as"), where it asks one, is answered once. */
+const enter = async (tab, app) => {
+    const questions = [];
+    await tab.goto(`${origin("supervisor")}/sign-in.html?step=account&app=${app}&path=${encodeURIComponent(HARNESS_PATH)}`);
+    await until(`${app}'s own address, entered as ${NAME}`, async () => {
+        const u = new URL(tab.url());
+        if (u.host === `${app}.${ROOT}` && u.pathname === HARNESS_PATH) return true;
+        const go = tab.locator("button", { hasText: new RegExp(`^\\s*Continue as ${NAME}\\s*$`) }).first();
+        if (u.host === `supervisor.${ROOT}` && !questions.length && (await go.isVisible().catch(() => false))) questions.push(await press(tab, go, `the sign-in page's question for ${app}`));
+        return false;
+    });
+    return questions;
+};
+/** What the browser asked the node for nft's plugin file since `from`, in words. */
+const asksSince = (from) => fileAsked.slice(from).map((r) => `GET ${r.ifNoneMatch ? `If-None-Match ${r.ifNoneMatch}` : "(unconditional)"}${r.atLeast ? `, Psibase-At-Least-Block ${r.atLeast}` : ""} → ${r.status ?? "no answer yet"}${r.etag ? ` ${r.etag}` : ""}`);
+/** Waits until the node's answer to each request noted since `from` has been read (the reader hears of an answer a moment after the page has it). */
+const answered = (from) => until("the node's answers are read", async () => fileAsked.slice(from).every((r) => r.status !== null), 5000).catch(() => undefined);
+
+// ====================================================================== the walk
+let page = await newTab();
+await step(`1. ${NAME} signs up by passkey from the network's front page: in Home as ${NAME}`, async () => {
+    await page.goto(`${origin("www")}/`);
+    await page.waitForFunction(() => [...document.querySelectorAll("[data-sign-in]")].some((a) => a.href.includes("/sign-in.html?")), null, { timeout: T });
+    await press(page, page.locator("[data-sign-in] >> visible=true").first(), "the front page: Sign in");
+    await page.waitForURL((u) => u.host === `supervisor.${ROOT}`, { timeout: T });
+    await press(page, "#view-welcome:not([hidden]) #start-providers button >> nth=0", "the sign-in page: a new account");
+    await page.waitForURL((u) => u.host === `x-signup.${ROOT}`, { timeout: T });
+    await press(page, "#providers button >> nth=0", "the sign-up service's page");
+    await page.waitForURL((u) => u.host === `invite.${ROOT}` && u.pathname.startsWith("/i/"), { timeout: T });
+    await press(page, "form #handle:not([disabled])", "the invite's page: the name's field");
+    await page.keyboard.type(NAME, { delay: 15 });
+    await page.waitForFunction((want) => document.getElementById("handle-says")?.textContent?.includes(`${want} is free`), NAME, { timeout: T });
+    opened = undefined;
+    await press(page, 'form button[type="submit"]', "the invite's page: its button");
+    let home, acted = ""; // prettier-ignore
+    for (const stop = Date.now() + 150000; !home; ) {
+        check(Date.now() < stop, `the sign-up did not end in Home as ${NAME} in 150 s; windows: ${context.pages().map((p) => p.url().slice(0, 80)).join(" | ")}`);
+        for (const each of context.pages()) if (!each.isClosed() && hostOf(each) === `home.${ROOT}` && (await homeState(each)).account === NAME) home = each;
+        const v = opened && !opened.isClosed() ? opened : undefined;
+        if (!home && v && hostOf(v) === `vault.${ROOT}`) {
+            const title = words(await v.locator("#title").innerText().catch(() => ""));
+            if (title !== "The account was not created" && (await v.locator("#act:not([hidden])").isVisible().catch(() => false))) {
+                const label = words(await v.locator("#act").innerText().catch(() => ""));
+                // (The vault's window offers its one button once per screen.)
+                if (`${title}/${label}` !== acted) {
+                    acted = `${title}/${label}`;
+                    await press(v, "#act", `the vault's window, "${title}"`);
+                }
+            } else if (await v.locator("#fb-keep:not([hidden]) #fb-kept").isVisible().catch(() => false)) await press(v, "#fb-kept", "the vault's window: the passkey is kept");
+        }
+        if (!home) await new Promise((next) => setTimeout(next, 150));
+    }
+    for (const each of context.pages()) if (each !== home) await each.close().catch(() => {});
+    page = home;
+    return `Home: ${JSON.stringify(await homeState(page))}`;
+});
+
+let wallet;
+await step(`2. ${NAME} opens the wallet at its own address in a tab, which stays open to the end: its plugin is live as ${NAME}`, async () => {
+    wallet = await newTab();
+    const questions = await enter(wallet, WALLET);
+    const state = await settled(wallet);
+    check(state.status === "live" && state.user === NAME && state.service === WALLET, `the wallet's page is told ${JSON.stringify(state)}`);
+    return `${JSON.stringify(state)}; ${questions.length ? `asked ${JSON.stringify(questions)}` : "no question"}`;
+});
+
+let first, second, bootedFile, firstLoadShown;
+await step(`3. ${NAME} opens ${APP} at its own address in two tabs: each is answered by the plugin the chain was booted with, and a real call is answered`, async () => {
+    bootedFile = await fileNow(APP);
+    const from = fileAsked.length;
+    first = await newTab();
+    const questions = await enter(first, APP);
+    const state = await settled(first);
+    check(state.status === "live" && state.user === NAME && state.service === APP, `${APP}'s page is told ${JSON.stringify(state)}`);
+    second = await newTab();
+    await second.goto(`${origin(APP)}${HARNESS_PATH}`);
+    const other = await settled(second);
+    check(other.status === "live" && other.user === NAME, `${APP}'s second page is told ${JSON.stringify(other)}`);
+    for (const tab of [first, second]) {
+        const by = await answeredBy(tab);
+        check(by.which === "old", `a page of ${APP} is not answered by the booted plugin: ${by.said}`);
+    }
+    const offers = await realCall(first);
+    check(offers.startsWith("ok "), `${OLD_METHOD}(page) of the booted plugin: ${offers}`);
+    await answered(from);
+    firstLoadShown = fileAsked.length - from;
+    return `the node's file: ${bootedFile}; ${OLD_METHOD}(page) → ${offers}; ${questions.length ? `asked ${JSON.stringify(questions)}` : "no question"}; the browser's requests for the file: ${asksSince(from).join(" | ") || "none shown by this engine"}`;
+});
+
+let upgradedFile;
+await step(`4. THE OPERATOR UPGRADES ${APP}'s client plugin on the chain (psibase install --reinstall of a package that differs in that file): the node serves the new file`, async () => {
+    await install(UPGRADE);
+    upgradedFile = await until("the node serves another file", async () => {
+        const now = await fileNow(APP);
+        return now !== bootedFile ? now : undefined;
+    });
+    return `${bootedFile} → ${upgradedFile}`;
+});
+
+let toldBefore = [];
+await step(`5. the two tabs of ${APP}, not loaded again, are answered by the plugin they were built for: nothing is replaced under a page`, async () => {
+    // (Where the host hears the node, it tells the app's open pages; waited for, for what step 7 says of it. A host that does not tell is no failure of this step.)
+    await until("the open page is told", async () => (await second.evaluate(() => window.updated.length)) > 0, 10000).catch(() => undefined);
+    toldBefore = await second.evaluate(() => [...window.updated]);
+    for (const tab of [first, second]) {
+        const by = await answeredBy(tab);
+        check(by.which === "old", `a page of ${APP} that was not loaded again is answered otherwise: ${by.said}`);
+        const state = await tab.evaluate(() => window.plugin.state().status);
+        check(state === "live", `a page of ${APP} that was not loaded again is told ${state}`);
+    }
+    return `both: ${OLD_METHOD} is there, ${NEW_METHOD} is not; both live`;
+});
+
+let asksAtReload = [];
+await step(`6. THE DECIDING STEP: one tab of ${APP} is loaded again while the wallet's tab is open (the browser never had the network closed): it is answered by THE NEW PLUGIN`, async () => {
+    const from = fileAsked.length;
+    await first.reload();
+    const state = await settled(first);
+    const by = await answeredBy(first);
+    await answered(from);
+    asksAtReload = fileAsked.slice(from);
+    const shown = asksSince(from).join(" | ") || (firstLoadShown ? "NONE" : "none shown by this engine");
+    check(by.which === "new", `THE PAGE THAT WAS LOADED AGAIN IS ANSWERED BY THE OLD PLUGIN (${by.said}); the node serves ${upgradedFile}; the page is told ${JSON.stringify(state)}; the browser's requests for the file at this load: ${shown}`);
+    check(state.status === "live" && state.user === NAME, `the page that was loaded again is told ${JSON.stringify(state)}`);
+    // (Where the engine shows a worker's requests: the file was asked for ONCE, conditionally, and the new one came.)
+    if (firstLoadShown) check(asksAtReload.length === 1 && asksAtReload[0].ifNoneMatch === bootedFile && asksAtReload[0].status === 200 && asksAtReload[0].etag === upgradedFile, `the host asked the node for the file otherwise than once, with the content id it had: ${shown}`);
+    return `${by.said}; live; the browser's requests for the file at this load: ${shown}`;
+});
+
+await step(`7. the tab of ${APP} that was left open was told ONCE that the app was updated, before any page was loaded again; now it is told to load again, and its calls are refused in those words`, async () => {
+    check(toldBefore.length === 1, `before any page was loaded again the open page had been told ${toldBefore.length} times that ${APP} was updated (blocks: ${JSON.stringify(toldBefore)}): the host did not hear the node tell of the change, or told it otherwise than once`);
+    const WORDS = `${APP} was updated on the network: reload this page`;
+    const state = await until("the open page is told to load again", async () => {
+        const s = await second.evaluate(() => ({ status: window.plugin.state().status, reason: window.plugin.state().reason ?? "" }));
+        return s.status === "stale" ? s : undefined;
+    });
+    check(state.reason === WORDS, `the open page is told "${state.reason}"`);
+    const by = await answeredBy(second);
+    check(by.said.startsWith(`${OLD_METHOD}({}) → host/unavailable "${WORDS}"`), `a call of the page that was left open: ${by.said}`);
+    const told = await second.evaluate(() => [...window.updated]);
+    check(told.length === 1, `the open page was told ${told.length} times that ${APP} was updated`);
+    return `told at block ${toldBefore[0]}; then "${state.reason}"; ${by.said}`;
+}, { fatal: false });
+
+await step(`8. the tab that was left open is loaded again: the new plugin; where the host heard the node, the file is not asked for a second time`, async () => {
+    const from = fileAsked.length;
+    await second.reload();
+    const state = await settled(second);
+    const by = await answeredBy(second);
+    check(by.which === "new" && state.status === "live", `the page is told ${JSON.stringify(state)}; ${by.said}`);
+    await answered(from);
+    const heard = asksAtReload.length === 1 && asksAtReload[0].atLeast !== null;
+    if (heard) check(fileAsked.length === from, `the file was asked for again though nothing changed since: ${asksSince(from).join(" | ")}`);
+    // (The page loaded again in step 6 goes on with the plugin that runs: it is the one it was built for.)
+    const still = await answeredBy(first);
+    check(still.which === "new" && (await first.evaluate(() => window.plugin.state().status)) === "live", `the page loaded again in step 6: ${still.said}`);
+    return `${by.said}; the browser's requests for the file at this load: ${asksSince(from).join(" | ") || (firstLoadShown ? "none" : "none shown by this engine")}${heard ? " (the host heard the node: the answer of step 6 was of the change's block)" : ""}`;
+}, { fatal: false });
+
+await step(`9. the operator installs the package the chain was booted with again (a second upgrade), a tab of ${APP} is loaded again: the plugin the chain serves now answers a real call`, async () => {
+    await install(BOOTED);
+    await until("the node serves the booted file again", async () => (await fileNow(APP)) === bootedFile);
+    const from = fileAsked.length;
+    await first.reload();
+    const state = await settled(first);
+    const by = await answeredBy(first);
+    check(by.which === "old" && state.status === "live", `the page is told ${JSON.stringify(state)}; ${by.said}`);
+    const offers = await realCall(first);
+    check(offers.startsWith("ok "), `${OLD_METHOD}(page) of the plugin installed last: ${offers}`);
+    await answered(from);
+    const wstate = await wallet.evaluate(() => window.plugin.state().status);
+    check(wstate === "live", `the wallet's tab, open all along, is told ${wstate}`);
+    return `${by.said}; ${OLD_METHOD}(page) → ${offers}; the browser's requests for the file at this load: ${asksSince(from).join(" | ") || (firstLoadShown ? "none" : "none shown by this engine")}; the wallet's tab is live`;
+}, { fatal: false });
+
+await finish();
