@@ -24,6 +24,9 @@
 //   7. The nft tab that was left open was told once that the app was updated, when the node told of the change; and
 //      now it is told to load again, and its calls are refused in those words (not answered by a plugin it was not
 //      built for).
+//      (WHERE THE BROWSER STARTS A HOST FOR EACH ADDRESS, which Playwright's WebKit does, nft's tabs have a host of
+//      their own with no event connection: it hears nothing, so the open tab is told nothing before a page is loaded
+//      again, and the step says that instead. Which of the two it is, the walk looks at: step 3, and the note there.)
 //   8. It is loaded again: the new plugin; and the node was not asked for the file a second time.
 //   9. The operator installs the package the chain was booted with again (a second upgrade), a tab is loaded again:
 //      the plugin the chain serves now answers A REAL CALL.
@@ -38,8 +41,10 @@
 //
 // THE PAGES of nft and of the wallet here are HARNESS PAGES, as in client-host.mjs: a small document the node serves
 // at every app's origin (`/common/chainid`), in which this script starts the page's `clientPlugin()`. nft has no
-// page of its own. Nothing is routed, and no request is changed. What the host asks the node for the plugin file is
-// read, in Chromium, from the browser's own protocol (the host is a shared worker); WebKit does not show it.
+// page of its own. In Chromium nothing is routed, and no request is changed; under Playwright's WebKit the walk's
+// first-contact.mjs puts a few lines of its own in front of the supervisor's worker script (that file says why), and
+// nothing else is. What the host asks the node for the plugin file is read, in Chromium, from the browser's own
+// protocol (the host is a shared worker); WebKit does not show it.
 //
 // EVERY PRESS is made where the thing is drawn: shown, at rest, inside the window without scrolling, on top at its
 // own centre; one that is not is a RED, and the walk fails. Counted: the presses, what was asked of the passkey,
@@ -47,10 +52,19 @@
 //
 // THE CHAIN is made by this script: packages/local/XAdmin/ui/e2e/production-walk.mjs, part 1 (the operator's
 // passkey, the boot through the admin page, sign-up opened, the producer's account handed over), on the https port
-// 8651 as `plugfresh.localhost`, with a CA made for the run. The operator's browser is always Chromium; the
-// person's is WALK_BROWSER (where that is WebKit, the operator's is closed before it is started). EVERYTHING THE RUN MAKES IS IN ONE FOLDER, /tmp/plugin-fresh-walk, which this script
+// 8651 as `plugfresh.lvh.me`, with a CA made for the run. The operator's browser is always Chromium; the
+// person's is WALK_BROWSER (where that is WebKit, the operator's is closed before it is started).
+//
+// THE CHAIN'S NAME IS lvh.me-SHAPED, AND NO NAME SERVER IS ASKED FOR IT. To WebKit every `*.localhost` host is a
+// site of its own, and a sign-up does not finish there; under one registered name the network's hosts are one
+// site, as on a real network. Nothing looks the name up: Chromium is told that the chain's names are this machine
+// and that no other name is anywhere; WebKit and the command line go through this run's proxy
+// (plugin-upgrade-proxy.mjs, on 127.0.0.1:8652), which takes the chain's names to the node, TLS untouched, and
+// refuses and writes down every other name. A name it refused is a RED.
+//
+// EVERYTHING THE RUN MAKES IS IN ONE FOLDER, /tmp/plugin-fresh-walk, which this script
 // removes when it ends: passed, failed, stopped by a signal or by its time limit (KEEP=1 leaves the folder, never
-// the node, which is stopped by the pid it was started with).
+// the node or the proxy, which are stopped by the pids they were started with).
 //
 //   WALK_TOOLS=<a build-shaped directory: rust/rust-node-target/release/psinode-rs, rust/release/psibase,
 //               share/psibase/packages>
@@ -67,7 +81,7 @@
 // NOT WALKED HERE (unit tests hold them: src/host/host-plugin-updated.test.ts): an app whose plugin is still served
 // from `sites`; a site that was removed; a guest's host and a host with no event connection (every page connect
 // asks); a new file that does not start; a plugin with no page of its own; two pages that connect at once.
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -79,8 +93,11 @@ import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "./first-contact.mjs";
 
 const RUN = "/tmp/plugin-fresh-walk";
-const HOST = "plugfresh.localhost";
+const HOST = "plugfresh.lvh.me";
 const PORT = 8651;
+const PROXY_PORT = 8652;
+const PROXY = `http://127.0.0.1:${PROXY_PORT}`;
+const REFUSALS = path.join(RUN, "proxy-refused.log");
 const ROOT = `${HOST}:${PORT}`;
 const CA = path.join(RUN, "ca");
 const CHAIN = path.join(RUN, "chain");
@@ -127,8 +144,10 @@ const words = (text) => (text ?? "").replace(/\s+/g, " ").trim();
 const NAME = `plug${Array.from({ length: 2 }, () => "aeinorst"[Math.floor(Math.random() * 8)]).join("")}${Math.floor(Math.random() * 90) + 10}`;
 
 // ------------------------------------------------------------------ the end: the node by its pid, the folder by its constant
-let one, browser, ending = false; // prettier-ignore
+let one, browser, proxy, ending = false; // prettier-ignore
 const nodePid = () => one?.walk()?.pid;
+/** The names the proxy was asked for and refused, one line each: none is expected. */
+const refusedNames = () => (fs.existsSync(REFUSALS) ? fs.readFileSync(REFUSALS, "utf8").split("\n").filter(Boolean) : []);
 const removeRun = () => {
     // (The one folder this script made, by the constant it was made by.)
     if (process.env.KEEP === "1") console.log(`${RUN} is left (KEEP=1); the node is stopped`);
@@ -156,6 +175,8 @@ const end = async (status, why) => {
             await new Promise((next) => setTimeout(next, 200));
         }
     }
+    // (The proxy, by the pid this process started.)
+    proxy?.kill("SIGTERM");
     removeRun();
     process.exit(status);
 };
@@ -169,6 +190,7 @@ process.on("exit", () => {
     } catch {
         /* gone */
     }
+    proxy?.kill("SIGTERM");
     removeRun();
 });
 const MINUTES = Number(process.env.LIMIT_MINUTES ?? 30);
@@ -209,6 +231,17 @@ const until = async (what, fn, ms = T) => {
     }
 };
 const finish = async () => {
+    // (Before the run folder, which holds the list, is removed.)
+    const refused = refusedNames();
+    for (const line of refused) red(`A NAME THAT IS NOT THE CHAIN'S WAS ASKED OF THE PROXY, which refused it: ${line}`);
+    console.log(`${tag} the proxy was asked for no name but the chain's: ${refused.length === 0 ? "it refused nothing" : `NO, it refused ${refused.length}`}`);
+    // (A walk that failed: what the pages said in the whole run, each line once, the last 150. A failed step printed its own already.)
+    if (failed || reds.length) {
+        const seen = new Set();
+        const lines = said.filter((line) => !seen.has(line.slice(13)) && seen.add(line.slice(13))).slice(-150);
+        console.log(`${tag} what the pages said in the whole run (each line at its first time; ${lines.length} lines):`);
+        for (const line of lines) console.log(`     ${line}`);
+    }
     console.log(`${tag} ${passed} ok, ${failed} FAIL, ${reds.length} RED; the person: ${presses} presses, ${pushes.length} transactions pushed, the passkey asked: ${asked.map((a) => `${a.op}@${a.at}`).join(", ") || "never"}`);
     await end(failed || reds.length ? 1 : 0);
 };
@@ -247,6 +280,19 @@ fs.writeFileSync(
     `import { createRequire } from "node:module";\nconst pw = createRequire(${JSON.stringify(path.join(RUN, "walk", "/"))})("playwright-core");\nexport const chromium = { launch: (options = {}) => pw.chromium.launch({ ...options, args: [...(options.args ?? []), ${JSON.stringify(ONLY_THIS_MACHINE)}, "--disable-features=LocalNetworkAccessChecks"] }) };\nexport const webkit = pw.webkit;\n`,
 );
 process.env.PLAYWRIGHT_CORE = pathToFileURL(path.join(RUN, "walk", "playwright-local.mjs")).href;
+// THE PROXY, a process of its own (part 1 runs the command line and waits for it: this process could not answer it
+// meanwhile). The command line, part 1's and this script's, goes through it, so that the chain's name is not looked up.
+fs.writeFileSync(REFUSALS, "");
+proxy = spawn(process.execPath, [path.join(here, "plugin-upgrade-proxy.mjs"), HOST, String(PORT), String(PROXY_PORT), REFUSALS], { stdio: ["ignore", "pipe", "inherit"] });
+await new Promise((up, fail) => {
+    proxy.once("exit", (status) => fail(new Error(`the proxy stopped at its start (${status}): is port ${PROXY_PORT} taken?`)));
+    proxy.stdout.once("data", up);
+}).catch(async (e) => {
+    console.log(`FAIL ${e.message}`);
+    await end(1, "no proxy");
+});
+process.env.HTTPS_PROXY = PROXY;
+process.env.https_proxy = PROXY;
 const started = Date.now();
 one = await import(pathToFileURL(path.join(tree, "packages/local/XAdmin/ui/e2e/production-walk.mjs")).href);
 let hand;
@@ -337,8 +383,9 @@ if (ENGINE === "webkit") {
 // ------------------------------------------------------------------ the person's browser
 const pw = createRequire(path.join(PLAYWRIGHT, "/"))("playwright-core");
 // Chromium is told the public key of the node's own certificate, which is first CHECKED AGAINST THE CA here, and
-// that the network's names are this machine and no other name is anywhere. WebKit cannot be told a key: its pages
-// accept the node's certificate (checked against the CA all the same), and the names are looked up as the machine does.
+// that the network's names are this machine and no other name is anywhere. WebKit cannot be told a key or a name:
+// its pages accept the node's certificate (checked against the CA all the same), and everything it asks for goes
+// through the run's proxy, which knows the chain's names and no other.
 const nodeKey = await new Promise((resolve, reject) => {
     const socket = tls.connect({ host: "127.0.0.1", port: PORT, servername: `home.${HOST}`, ca: caPem }, () => {
         const key = socket.getPeerX509Certificate().publicKey.export({ type: "spki", format: "der" });
@@ -349,7 +396,7 @@ const nodeKey = await new Promise((resolve, reject) => {
 });
 if (ENGINE === "webkit") {
     browser = await pw.webkit.launch({ headless: true });
-    context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: W, height: H } });
+    context = await browser.newContext({ ignoreHTTPSErrors: true, proxy: { server: PROXY }, viewport: { width: W, height: H } });
     await firstContact(context, "webkit");
 } else {
     const exe = process.env.CHROME ?? path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
@@ -412,7 +459,8 @@ await context.addInitScript(
             if (e.origin === supervisor && e.data?.payload?.kind === "app-updated") window.updated.push(e.data.payload.block);
         });
         const start = async () => {
-            const lib = await import("/common/common-lib.js");
+            // (By its whole address: WebKit reads a relative one against the address of this added script, not the page's.)
+            const lib = await import(new URL("/common/common-lib.js", window.location.href).href);
             const plugin = lib.clientPlugin();
             window.states = [];
             plugin.onState((s) => window.states.push({ status: s.status, reason: s.reason ?? "", user: s.user }));
@@ -474,9 +522,17 @@ if (ENGINE === "chromium") {
     await cdp.send("Target.setDiscoverTargets", { discover: true });
 }
 context.on("requestfailed", (r) => said.push(`${at()} [request failed] ${r.method()} ${r.url().slice(0, 160)} (${r.failure()?.errorText ?? "no reason"})`));
+/** The tab a line is of, by the app at whose address it is now. */
+const tabOf = (p) => {
+    try {
+        return new URL(p.url()).host.split(".")[0] || "?";
+    } catch {
+        return "?";
+    }
+};
 const listen = (p) => {
-    p.on("console", (m) => (m.type() === "error" || m.type() === "warning") && said.push(`${at()} [console.${m.type()}] ${m.text().slice(0, 300)}`));
-    p.on("pageerror", (e) => said.push(`${at()} [page error] ${String(e?.message ?? e).slice(0, 300)}`));
+    p.on("console", (m) => (m.type() === "error" || m.type() === "warning") && said.push(`${at()} [console.${m.type()} in the tab of ${tabOf(p)}] ${m.text().slice(0, 300)}`));
+    p.on("pageerror", (e) => said.push(`${at()} [page error in the tab of ${tabOf(p)}] ${String(e?.message ?? e).slice(0, 300)}`));
 };
 let opened;
 let giving = Promise.resolve();
@@ -540,16 +596,30 @@ const hostOf = (p) => {
 const homeState = (p) => p.evaluate(() => ({ account: window.__home?.account ?? null, active: window.__home?.active ?? null, known: window.__home?.welcomeKnown ?? null })).catch(() => ({}));
 
 // ------------------------------------------------------------------ the harness pages
-const ready = (tab) => tab.waitForFunction(() => window.ready === true, null, { timeout: T });
-/** The state the page is told once its plugin is no longer starting. */
+/** Every state the page has been told since it was loaded, in order, in words. */
+const toldStates = (tab) => tab.evaluate(() => (window.states ?? []).map((s) => `${s.status}${s.user ? ` as ${s.user}` : " as nobody"}${s.reason ? ` (${s.reason})` : ""}`).join(" → ")).catch(() => "");
+/**
+ * The state the page SETTLES in: live, as the person. Asked until it is so, and no longer than a step waits: a page
+ * is told "starting" first, and it may be told another state on its way in (under WebKit it is; `toldStates` says
+ * which). A page that does not get there is given as it is then, for the step to say.
+ */
 const settled = async (tab) => {
-    await ready(tab);
-    await tab.waitForFunction(() => window.plugin.state().status !== "starting", null, { timeout: T });
-    return tab.evaluate(() => {
-        const s = window.plugin.state();
-        return { status: s.status, reason: s.reason ?? "", user: s.user, service: s.service };
-    });
+    const read = () =>
+        tab.evaluate(() => {
+            if (window.ready !== true) return undefined;
+            const s = window.plugin.state();
+            return { status: s.status, reason: s.reason ?? "", user: s.user, service: s.service };
+        });
+    return until("the page's plugin is live for the person", async () => {
+        const s = await read();
+        return s?.status === "live" && s.user === NAME ? s : undefined;
+    }).catch(async () => (await read().catch(() => undefined)) ?? { status: "the harness page did not start", reason: "", user: "", service: "" });
 };
+/**
+ * WHICH HOST A TAB IS ON: the number its host told it (common-lib `state().session`: a host numbers itself when it is
+ * started, and tells every page on it that number). Two tabs that are told one number are on one host.
+ */
+const hostNumber = (tab) => tab.evaluate(() => window.plugin.state().session);
 /** How a call of `method` with no arguments is refused, with the refusal's words: `{ how: "host/no-method", message }`. */
 const refusal = (tab, method) =>
     tab.evaluate(
@@ -635,8 +705,8 @@ await step(`2. ${NAME} opens the wallet at its own address in a tab, which stays
     wallet = await newTab();
     const questions = await enter(wallet, WALLET);
     const state = await settled(wallet);
-    check(state.status === "live" && state.user === NAME && state.service === WALLET, `the wallet's page is told ${JSON.stringify(state)}`);
-    return `${JSON.stringify(state)}; ${questions.length ? `asked ${JSON.stringify(questions)}` : "no question"}`;
+    check(state.status === "live" && state.user === NAME && state.service === WALLET, `the wallet's page is told ${JSON.stringify(state)}; it was told, in order: ${await toldStates(wallet)}`);
+    return `${JSON.stringify(state)}; it was told, in order: ${await toldStates(wallet)}; ${questions.length ? `asked ${JSON.stringify(questions)}` : "no question"}`;
 });
 
 // THE FILES APP OPEN. The node keeps ONE filter for a service on a socket (packages/local/XEvents/src/XEvents.cpp:
@@ -644,6 +714,8 @@ await step(`2. ${NAME} opens the wallet at its own address in a tab, which stays
 // to its own service is a query on the host's one event socket: from here on IT is that socket's filter for `ipfs`,
 // and what the host itself listens for there (that a site changed) arrives under the plugin's number. The steps
 // after this one are walked in that state: with the Files app open, an upgrade must reach the page all the same.
+// (Where the browser starts a host for each address, that state is of the Files tab's host alone, and nft's host is
+// another: the step's line says which.)
 let files;
 await step(`2a. ${NAME} opens the Files app at its own address in a tab, which stays open to the end, and opens their folder: its plugin follows its own service, so its subscription is the one filter the node keeps for ${FILES} on the host's event socket`, async () => {
     files = await newTab();
@@ -661,11 +733,21 @@ await step(`2a. ${NAME} opens the Files app at its own address in a tab, which s
         check(frames.follows.length > 0 || frames.sent === 0, `the Files plugin's subscription was not sent on the host's event socket (${frames.sent} frames were sent on it)`);
         if (frames.sent > 0) socket = `the plugin's query was sent on the host's event socket (${frames.follows.length} time(s), of ${frames.sent} frames sent)`;
     }
-    return `${JSON.stringify(state)}; open_folder → ${opened}; ${socket}; ${questions.length ? `asked ${JSON.stringify(questions)}` : "no question"}`;
+    const [f, w] = [await hostNumber(files), await hostNumber(wallet)];
+    return `${JSON.stringify(state)}; open_folder → ${opened}; ${socket}; ${f === w ? "on the wallet's host" : `on a host of its own (${f}; the wallet's: ${w})`}; ${questions.length ? `asked ${JSON.stringify(questions)}` : "no question"}`;
 }, { fatal: false });
 
-let first, second, bootedFile, firstLoadShown;
-await step(`3. ${NAME} opens ${APP} at its own address in two tabs: each is answered by the plugin the chain was booted with, and a real call is answered`, async () => {
+// ONE HOST FOR THE NETWORK, OR ONE FOR EACH ADDRESS. The host is a shared worker of the supervisor's origin, named by
+// the chain and the user: in Chromium that is one for all the person's tabs, and the wallet's plugin, which follows
+// the chain, gives it its event connection. Playwright's WebKit starts one worker of that name FOR EACH ADDRESS a
+// tab is at (seen 19 Dec, with a line put in the worker for one run: four workers of one name for Home, the wallet,
+// Files and nft, the two tabs of nft on one of them, and no socket made by nft's: its plugin subscribes to nothing).
+// Which it is, is LOOKED AT here and not taken from the engine's name: the two tabs of nft must be on one host
+// (`appHost`: what steps 6, 8 and 9 hold the tabs to), and that host is the wallet's or it is not (`ownHost`). A host
+// of nft's own hears nothing of the node, so step 7 expects of it what the rule says of what is not heard: the open
+// page is told nothing while no page connects, and everything at the next page connect.
+let first, second, bootedFile, firstLoadShown, appHost, ownHost;
+await step(`3. ${NAME} opens ${APP} at its own address in two tabs: both on one host, each is answered by the plugin the chain was booted with, and a real call is answered`, async () => {
     bootedFile = await fileNow(APP);
     const from = fileAsked.length;
     first = await newTab();
@@ -684,7 +766,14 @@ await step(`3. ${NAME} opens ${APP} at its own address in two tabs: each is answ
     check(offers.startsWith("ok "), `${OLD_METHOD}(page) of the booted plugin: ${offers}`);
     await answered(from);
     firstLoadShown = fileAsked.length - from;
-    return `the node's file: ${bootedFile}; ${OLD_METHOD}(page) → ${offers}; ${questions.length ? `asked ${JSON.stringify(questions)}` : "no question"}; the browser's requests for the file: ${asksSince(from).join(" | ") || "none shown by this engine"}`;
+    const [a, b, w] = [await hostNumber(first), await hostNumber(second), await hostNumber(wallet)];
+    check(a !== 0 && a === b, `the two tabs of ${APP} are not on one host (they are told the hosts ${a} and ${b}): what the steps after this one say of a tab that was left open would be of another host`);
+    appHost = a;
+    ownHost = a !== w;
+    const host = ownHost
+        ? `both tabs are on one host (${a}), WHICH IS NOT THE WALLET'S (${w}): this browser starts a host for each address, and in ${APP}'s nothing subscribes (it is expected to hear nothing of the node)`
+        : `both tabs are on one host (${a}), the wallet's: one host for the network, which the wallet's plugin gives its event connection`;
+    return `the node's file: ${bootedFile}; ${OLD_METHOD}(page) → ${offers}; ${host}; ${questions.length ? `asked ${JSON.stringify(questions)}` : "no question"}; the browser's requests for the file: ${asksSince(from).join(" | ") || "none shown by this engine"}`;
 });
 
 let upgradedFile;
@@ -712,7 +801,7 @@ await step(`5. the two tabs of ${APP}, not loaded again, are answered by the plu
 });
 
 let asksAtReload = [];
-await step(`6. THE DECIDING STEP: one tab of ${APP} is loaded again while the wallet's tab is open (the browser never had the network closed): it is answered by THE NEW PLUGIN`, async () => {
+await step(`6. THE DECIDING STEP: one tab of ${APP} is loaded again while the other tabs are open (its host is the one it was on before, not a new one): it is answered by THE NEW PLUGIN`, async () => {
     const from = fileAsked.length;
     await first.reload();
     const state = await settled(first);
@@ -722,24 +811,45 @@ await step(`6. THE DECIDING STEP: one tab of ${APP} is loaded again while the wa
     const shown = asksSince(from).join(" | ") || (firstLoadShown ? "NONE" : "none shown by this engine");
     check(by.which === "new", `THE PAGE THAT WAS LOADED AGAIN IS ANSWERED BY THE OLD PLUGIN (${by.said}); the node serves ${upgradedFile}; the page is told ${JSON.stringify(state)}; the browser's requests for the file at this load: ${shown}`);
     check(state.status === "live" && state.user === NAME, `the page that was loaded again is told ${JSON.stringify(state)}`);
+    // (A NEW host would have asked for the file anyway: the step says something only of the host that had the old one.)
+    const on = await hostNumber(first);
+    check(on === appHost, `the page that was loaded again is on ANOTHER HOST (${on}; it was on ${appHost}): a new host asks for the file in any case, and this step says nothing`);
     // (Where the engine shows a worker's requests: the file was asked for ONCE, conditionally, and the new one came.)
     if (firstLoadShown) check(asksAtReload.length === 1 && asksAtReload[0].ifNoneMatch === bootedFile && asksAtReload[0].status === 200 && asksAtReload[0].etag === upgradedFile, `the host asked the node for the file otherwise than once, with the content id it had: ${shown}`);
-    return `${by.said}; live; the browser's requests for the file at this load: ${shown}`;
+    return `${by.said}; live, on the host it was on (${on}); the browser's requests for the file at this load: ${shown}`;
 });
 
-await step(`7. the tab of ${APP} that was left open was told ONCE that the app was updated, before any page was loaded again; now it is told to load again, and its calls are refused in those words`, async () => {
-    check(toldBefore.length === 1, `before any page was loaded again the open page had been told ${toldBefore.length} times that ${APP} was updated (blocks: ${JSON.stringify(toldBefore)}): the host did not hear the node tell of the change, or told it otherwise than once`);
+// (What the open page was told BEFORE any page was loaded again: once, where its host hears the node; nothing, where
+// its host is nft's own and has no event connection. See step 3.)
+const toldOnce = () => (ownHost ? 0 : 1);
+const step7 = () =>
+    ownHost
+        ? `7. the tab of ${APP} that was left open was told NOTHING before a page was loaded again (its host is ${APP}'s own and hears nothing of the node: nothing is assumed of what is not heard); now it is told to load again, and its calls are refused in those words`
+        : `7. the tab of ${APP} that was left open was told ONCE that the app was updated, before any page was loaded again; now it is told to load again, and its calls are refused in those words`;
+await step(step7(), async () => {
     const WORDS = `${APP} was updated on the network: reload this page`;
-    const state = await until("the open page is told to load again", async () => {
-        const s = await second.evaluate(() => ({ status: window.plugin.state().status, reason: window.plugin.state().reason ?? "" }));
-        return s.status === "stale" ? s : undefined;
-    });
-    check(state.reason === WORDS, `the open page is told "${state.reason}"`);
+    // (All of it is looked at before any of it is judged: a failure says the whole of what the open page has.)
+    const now = () => second.evaluate(() => ({ status: window.plugin.state().status, reason: window.plugin.state().reason ?? "" }));
+    const state = await until(
+        "the open page is told to load again",
+        async () => {
+            const s = await now();
+            return s.status === "stale" ? s : undefined;
+        },
+        20000,
+    ).catch(now);
     const by = await answeredBy(second);
-    check(by.said.startsWith(`${OLD_METHOD}({}) → host/unavailable "${WORDS}"`), `a call of the page that was left open: ${by.said}`);
     const told = await second.evaluate(() => [...window.updated]);
-    check(told.length === 1, `the open page was told ${told.length} times that ${APP} was updated`);
-    return `told at block ${toldBefore[0]}; then "${state.reason}"; ${by.said}`;
+    check(
+        toldBefore.length === toldOnce(),
+        `before any page was loaded again the open page had been told ${toldBefore.length} times that ${APP} was updated (blocks: ${JSON.stringify(toldBefore)}; expected of ${ownHost ? `a host of ${APP}'s own, which hears nothing: 0` : "the network's one host, which hears the node: 1"}): the host did not hear the node tell of the change, or told it otherwise than once. Now, after another page of ${APP} was loaded again: it is told ${JSON.stringify(state)}, it has been told of an update ${told.length} times (blocks: ${JSON.stringify(told)}), and its call: ${by.said}`,
+    );
+    check(state.status === "stale" && state.reason === WORDS, `the open page is told ${JSON.stringify(state)}`);
+    check(by.said.startsWith(`${OLD_METHOD}({}) → host/unavailable "${WORDS}"`), `a call of the page that was left open: ${by.said}`);
+    check(told.length === toldOnce(), `the open page was told ${told.length} times that ${APP} was updated`);
+    const on = await hostNumber(second);
+    check(on === appHost, `the page that was left open is on another host (${on}; it was on ${appHost})`);
+    return `${ownHost ? `told nothing in the 10 s after the node served the new file` : `told at block ${toldBefore[0]}`}; then "${state.reason}"; ${by.said}`;
 }, { fatal: false });
 
 await step(`8. the tab that was left open is loaded again: the new plugin; where the host heard the node, the file is not asked for a second time`, async () => {
@@ -748,6 +858,7 @@ await step(`8. the tab that was left open is loaded again: the new plugin; where
     const state = await settled(second);
     const by = await answeredBy(second);
     check(by.which === "new" && state.status === "live", `the page is told ${JSON.stringify(state)}; ${by.said}`);
+    check((await hostNumber(second)) === appHost, `the page is on another host (${await hostNumber(second)}; it was on ${appHost})`);
     await answered(from);
     const heard = asksAtReload.length === 1 && asksAtReload[0].atLeast !== null;
     if (heard) check(fileAsked.length === from, `the file was asked for again though nothing changed since: ${asksSince(from).join(" | ")}`);
@@ -765,6 +876,7 @@ await step(`9. the operator installs the package the chain was booted with again
     const state = await settled(first);
     const by = await answeredBy(first);
     check(by.which === "old" && state.status === "live", `the page is told ${JSON.stringify(state)}; ${by.said}`);
+    check((await hostNumber(first)) === appHost, `the page is on another host (${await hostNumber(first)}; it was on ${appHost})`);
     const offers = await realCall(first);
     check(offers.startsWith("ok "), `${OLD_METHOD}(page) of the plugin installed last: ${offers}`);
     await answered(from);
