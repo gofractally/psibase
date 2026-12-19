@@ -63,10 +63,16 @@ mod service {
     /// * `authorizers`: The set of accounts that have already authorized the execution of the transaction.
     ///
     /// Returns:
-    /// * `true`: If the sender's owner is among the authorizers
+    /// * `true`: If the sender's owner is among the authorizers; or the
+    ///   sender itself is, and its owner's auth service says that the owner
+    ///   alone is enough for `method`
     /// * `false`: Otherwise
     #[action]
-    fn isAuthSys(sender: AccountNumber, authorizers: Vec<AccountNumber>) -> bool {
+    fn isAuthSys(
+        sender: AccountNumber,
+        authorizers: Vec<AccountNumber>,
+        method: Option<ServiceMethod>,
+    ) -> bool {
         unimplemented!()
     }
 

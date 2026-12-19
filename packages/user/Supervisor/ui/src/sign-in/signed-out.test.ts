@@ -1,7 +1,7 @@
 // The mark "signed out of the dock" on ONE account of this browser's record (device.ts), and how it is cleared.
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { loadDevice, markSignedOut, signedOutHere, withSignedOut } from "./device";
+import { appsEnteredAs, loadDevice, markSignedOut, signedOutHere, withSignedOut } from "./device";
 
 const KEY = "psibase.accounts.v1";
 const keep = (record: unknown) => window.localStorage.setItem(KEY, JSON.stringify(record));
@@ -58,6 +58,20 @@ describe("the mark of an account that signed out of the dock", () => {
         keep(two());
         markSignedOut("carol3", true);
         expect(kept()).toEqual(two());
+    });
+});
+
+describe("the apps this browser's record says are entered as an account", () => {
+    beforeEach(() => window.localStorage.clear());
+
+    it("are those whose entry is that account: not another account's, not one that was left, and none for no account or no record", () => {
+        keep({ ...two(), apps: { home: "alice1", chat: "alice1", tokens: "bobby2", www: "" } });
+        expect(appsEnteredAs("alice1")).toEqual(["home", "chat"]);
+        expect(appsEnteredAs("bobby2")).toEqual(["tokens"]);
+        expect(appsEnteredAs("carol3")).toEqual([]);
+        expect(appsEnteredAs("")).toEqual([]);
+        window.localStorage.clear();
+        expect(appsEnteredAs("alice1")).toEqual([]);
     });
 });
 

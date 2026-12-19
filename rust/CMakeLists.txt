@@ -109,6 +109,15 @@ if(ENTER_PAGE_TEST_NODE)
         COMMAND ${ENTER_PAGE_TEST_NODE} --test ${CMAKE_SOURCE_DIR}/packages/user/CommonApi/test/enter-page.test.mjs
     )
     set_tests_properties(t-CommonApi-enter-page-test PROPERTIES TIMEOUT 300)
+
+    # What a page's build counts among its sources (packages/if-build-needed.mjs),
+    # on a made-up tree: a page that takes PSIO's TypeScript by path is built
+    # again when the pin of external/psio moves. No build is needed.
+    add_test(
+        NAME page-build-inputs-unit
+        COMMAND ${ENTER_PAGE_TEST_NODE} --test ${CMAKE_SOURCE_DIR}/packages/if-build-needed.test.mjs
+    )
+    set_tests_properties(page-build-inputs-unit PROPERTIES TIMEOUT 300)
 endif()
 
 # The tests of tools/schema-docs (the documents of every service's existing

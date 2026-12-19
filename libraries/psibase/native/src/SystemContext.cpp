@@ -45,6 +45,7 @@ namespace psibase
       std::shared_ptr<FileStore>                  files;
       std::shared_ptr<UiEventHub>                 uiEvents;
       bool                                        trace = true;
+      std::shared_ptr<SharedTestVault>            testVault;
 
       // TODO: This assumes that systemContexts are always returned to the cache
       std::vector<SystemContext*> allSystemContexts;
@@ -129,6 +130,14 @@ namespace psibase
          context->trace = trace;
    }
 
+   void SharedState::setTestVault(std::shared_ptr<SharedTestVault> vault)
+   {
+      std::lock_guard<std::mutex> lock{impl->mutex};
+      impl->testVault = std::move(vault);
+      for (auto* context : impl->allSystemContexts)
+         context->testVault = impl->testVault;
+   }
+
    BlockNum SharedState::headBlockNum() const
    {
       auto sharedDb = [&]
@@ -190,6 +199,7 @@ namespace psibase
                                                                      impl->files,
                                                                      impl->uiEvents,
                                                                      impl->trace});
+         result->testVault = impl->testVault;
          impl->allSystemContexts.push_back(result.get());
          return result;
       }
