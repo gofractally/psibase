@@ -187,6 +187,7 @@ faults! {
     // Stage 2, runs 2 and 3: borrowing and covers (2c, 2d). `K2Off` is held by
     // tests/k2.rs, the others by their vector family.
     K2Off = "", "K2's first sentence not applied: a trade takes a lend level the weakest position needs";
+    K2aByRow = "payback", "K2a read by the generation's lend ROW and not by its lendable shares: a repayment's sale ends before a level whose LEND-kind orders are all no longer lendable (SL = 0), the reading before 19 Dec";
     K2aOff = "payback", "K2a not applied: a sale takes lendable levels while the weakest position is outside its line (since run 5 the one sale it can end is `payBack`'s; in the rule sets of earlier times, a trade's)";
     HoldSkipped = "", "K1a and K1b's last resort both skipped on the rules as they stand: a trade's legs begin while a weakest position is outside (it trips the check at K2a: held by tests/hand2.rs)";
     K1PassesOwn = "cover-before", "K1 passes over the sender's own position before a take (the rule before run 4)";
@@ -254,10 +255,12 @@ faults! {
     EquityCutOff = "lend-earn", "the pool's cut of the interest not taken: the lenders get all of it";
     InterestNotTaken = "lend-earn", "a claim does not record the interest it paid (it is paid again)";
     OwedKept = "lend-earn", "OWED not lowered by the interest paid";
-    InterestPoolUnchecked = "", "the interest paid without asking whether the POOL row holds it";
+    InterestPoolUnchecked = "lend-earn", "the interest paid without asking whether the POOL row holds it";
+    ExitPoolUnchecked = "exit-claim", "`claimExit` pays without asking whether the POOL row holds it";
     LinKeepsClosed = "lend-earn", "a generation that closed keeps its size in LIN";
     LeaveNotFree = "lend-leave", "a cancel accepted when not free";
     CancelKeepsInterest = "lend-leave", "a cancel does not pay the order's interest";
+    CancelAllReadsOn = "lend-leave", "cancelAll reads on past the 64 orders it examines: all the sender's orders of the market, as before the bound";
     CancelAllTakesLocked = "lend-leave", "cancelAll cancels lendable orders that are not free";
     LeaveReadsFirst = "lend-leave", "a `cancel` reads L2 (free to leave) before the action's K1, as it did until 19 Dec: a lend order nobody needs once the action's covers are made is refused `notice needed`";
     // Run 5, the coordinator's 21:50 decision, C and D: NO THINNING. RETIRED with the two

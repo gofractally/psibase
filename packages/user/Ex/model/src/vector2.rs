@@ -668,6 +668,7 @@ pub const REFUSALS2: &[(&str, &str)] = &[
     ("claimExit", "not open"),
     ("claimExit", "no exit"),
     ("claimExit", "nothing to claim"),
+    ("claimExit", "pool is lent out"),
     ("cancelExit", "no market"),
     ("cancelExit", "not open"),
     ("cancelExit", "no exit"),
@@ -686,6 +687,9 @@ pub const REFUSALS2: &[(&str, &str)] = &[
     ("take(margin)", "too little to repay"),
     ("payBack", "too little to repay"),
     ("cancel", "notice needed"),
+    ("claim", "pool is lent out"),
+    ("cancel", "pool is lent out"),
+    ("cancelAll", "pool is lent out"),
     ("giveNotice", "no order"),
     ("giveNotice", "not owner"),
     ("giveNotice", "not lendable"),
@@ -703,9 +707,10 @@ pub const REFUSALS2: &[(&str, &str)] = &[
 
 /// Texts of rules these sub-stages hold that NO action can reach until a
 /// later sub-stage is built, and why. Reported, never counted as covered.
-pub const UNREACHABLE2: &[(&str, &str)] = &[
-    ("pool is lent out", "rule 18b (`claimExit`): the pool's row runs short only when most of the pool is lent AND most of its shares have been paid out by the queue; the debt limit and the queue's rate keep a vector of ordinary length from it. (7L's, at a lender's `claim`, WAS reached by `lend-earn-pool-short` until run 5's 22:30 decisions: the row ran short of a lender's interest only when a slice had taken the reserve down to what is lent and interest then carried the debt past the reserve. A slice now keeps what is lent within the debt limit (C) and interest is not charged past what the weakest can pay (B, whose test asks the reference reserve to exceed the debt): no vector reaches it under the rules. The crate's test `the_pool_row_short_of_interest` reaches it with the three rules planted off.)"),
-];
+/// (19 Dec: none. `pool is lent out` stood here; play reaches both its places, 7L's and
+/// 18b's: the vectors `lend-earn-pool-lent-out` and `exit-claim-pool-lent-out`, and the
+/// text is in `REFUSALS2` for `claim`, `cancel`, `cancelAll` and `claimExit`.)
+pub const UNREACHABLE2: &[(&str, &str)] = &[];
 
 /// The rule names not looked for yet: rule 17 (2e's `moveLendOrder`, not
 /// built) and 2g.

@@ -2219,7 +2219,10 @@ impl Run {
             return no("nothing to claim");
         }
         for (t, token) in [m.base, m.quote].into_iter().enumerate() {
-            if self.m.ledger.balance(&Address::pool(mk), token) < pays[t] {
+            // PLANTED (ExitPoolUnchecked): not asked; the transfer fails in Tokens.
+            if self.m.ledger.balance(&Address::pool(mk), token) < pays[t]
+                && !f.has(Fault::ExitPoolUnchecked)
+            {
                 return no("pool is lent out");
             }
         }

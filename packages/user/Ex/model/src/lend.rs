@@ -562,18 +562,16 @@ impl Run {
                 .is_some_and(|(_, p)| !self.m.inside_position(lo.key.0, p))
     }
 
-    /// 7L: `cancelAll` does C1 when the sender has an order of kind LEND in the market.
-    pub(crate) fn lenders_clock2(&mut self, mk: u32) -> R<()> {
-        if self
-            .m
-            .s2
-            .lend_orders
-            .values()
-            .any(|lo| lo.key.0 == mk && lo.owner == self.sender)
-        {
+    /// 7L: `cancelAll` does C1 when an order of kind LEND is among the orders it examines
+    /// (`ids`: the first `CANCEL_ALL_EXAMINED` of the sender's in the market; run 5, 19 Dec:
+    /// read within that bound, not by a search of all the sender's orders). Answers whether
+    /// one is there.
+    pub(crate) fn lenders_clock2(&mut self, mk: u32, ids: &[u64]) -> R<bool> {
+        let lends = ids.iter().any(|id| self.m.s2.lend_orders.contains_key(id));
+        if lends {
             self.clock_step(mk)?;
         }
-        Ok(())
+        Ok(lends)
     }
 
     /// 7L: L1 on the order's generation, then what interest it may take;
