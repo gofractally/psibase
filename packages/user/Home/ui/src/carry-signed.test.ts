@@ -73,10 +73,7 @@ describe("a page reads the record (`signed`): carried as a call is", () => {
         carry.from(3, "activity", { type: REQUEST, channel: "c1", action: "signed", id: 5, as: "alice1", before: 1_800_000_000_000, limit: 50, ask: true, app: "tokens", view: "tokens", terminal: true });
         carry.from(3, "activity", { type: REQUEST, channel: "c1", action: "signed", id: 6, as: "alice1", at: 1_799_999_999_000, name: "n1" });
         carry.from(3, "activity", { type: REQUEST, channel: "c1", action: "signed", id: 7, as: "alice1" });
-        expect([
-            posted.slice(1),
-            told,
-        ]).toEqual([
+        expect([posted.slice(1), told]).toEqual([
             [
                 { type: REQUEST, channel, action: "signed", id: 5, as: "alice1", before: 1_800_000_000_000, limit: 50, ask: true },
                 { type: REQUEST, channel, action: "signed", id: 6, as: "alice1", at: 1_799_999_999_000, name: "n1" },
