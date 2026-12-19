@@ -12,12 +12,12 @@ use futures::{
 use indicatif::{ProgressBar, ProgressStyle};
 use psibase::services::{accounts, packages, sites, staged_tx, transact, x_packages};
 use psibase::{
-    account, apply_proxy, as_json, compress_content, create_boot_transactions, fetch_packages,
-    get_installed_manifest, get_local_manifest, get_manifest, get_package_sources, get_schemas,
-    login_action, new_account_action, new_account_key_action, new_account_owned_action,
-    preapprove_action, push_at_head, push_transaction_optimistic, reg_server,
-    set_auth_service_action, set_code_action, set_key_action, set_owner_action, sign_transaction,
-    AccountName, AccountNumber, Action, ActionFormatter, AnyPrivateKey, AnyPublicKey, ChainUrl,
+    account, apply_proxy, as_json, compress_content, fetch_packages, get_installed_manifest,
+    get_local_manifest, get_manifest, get_package_sources, get_schemas, login_action,
+    new_account_action, new_account_key_action, new_account_owned_action, preapprove_action,
+    push_at_head, push_transaction_optimistic, reg_server, set_auth_service_action,
+    set_code_action, set_key_action, set_owner_action, sign_transaction, AccountName,
+    AccountNumber, Action, ActionFormatter, AnyPrivateKey, AnyPublicKey, ChainUrl,
     DirectoryRegistry, EssentialServices, FileSetRegistry, FilteredRegistry, HTTPRegistry,
     HttpSchemaFetcher, JointRegistry, LocalPackageInfo, Meta, NullSchemaFetcher, PackageDataFile,
     PackageList, PackageOp, PackageOpFull, PackageOrigin, PackagePreference, PackageRef,
