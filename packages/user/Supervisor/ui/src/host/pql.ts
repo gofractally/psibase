@@ -157,13 +157,31 @@ export const schemaHoldOff = (count: number) => Math.min(60_000, 1000 * 2 ** Mat
 
 export type Pql = ReturnType<typeof createPql>;
 
+/**
+ * Whose part of the account names the HOST's own questions use (the network's name, an app's verify services,
+ * the key directory): not an account's name, so no app's part is this one.
+ */
+export const OWN_NAMES = "";
+
 export const createPql = (deps: PqlDeps) => {
-    const names = () => accountResolver(async (query, block) => {
+    // THE STORED SPELLINGS THIS HOST HAS READ ARE KEPT APART FOR EACH ASKER: one resolver (and its bounded
+    // store, account-resolver.ts) for each app, used for that app's plugin's reads and subscriptions, for
+    // what its plugin answers its pages (`displayAccounts`) and for its plugin's `account_names`; and one for
+    // the host's own questions (`OWN_NAMES`). Never one for all: a plugin and a page have a clock, and an
+    // answer that needs no request to Accounts comes sooner than one that does, so with one store an app
+    // could tell which accounts ANOTHER app had named. An app asking about a number another app already
+    // asked about has the node asked again.
+    const lookup = async (query: string, block?: number) => {
         const { body } = await deps.post("accounts", GRAPHQL, text(query), false, block);
         return JSON.parse(new TextDecoder().decode(body)).data?.accountNames;
-    });
-    let resolve = names();
-    let display = viewDirectory(resolve);
+    };
+    let resolvers = new Map<string, ReturnType<typeof accountResolver>>();
+    const namesOf = (asker: string) => {
+        let resolver = resolvers.get(asker);
+        if (!resolver) resolvers.set(asker, (resolver = accountResolver(lookup)));
+        return resolver;
+    };
+    let display = viewDirectory(namesOf);
 
     /** What is known of each service: its schema, or null: it takes text. */
     const doors = new Map<string, psio.PqlSchema | null>();
@@ -231,7 +249,7 @@ export const createPql = (deps: PqlDeps) => {
         return asked;
     };
 
-    const compiled = (schema: psio.PqlSchema, query: string): Compiled | { answered: Uint8Array } => {
+    const compiled = (schema: psio.PqlSchema, query: string, asker: string): Compiled | { answered: Uint8Array } => {
         // A question about the schema is answered from it: nothing is sent.
         if (psio.isIntrospection(query)) return { answered: text(psio.introspect(schema, query, {})) };
         const made = psio.compileQuery(schema, query, { handlers });
@@ -240,7 +258,8 @@ export const createPql = (deps: PqlDeps) => {
             read: (reply, block) => {
                 if (otherSchema(reply)) return undefined;
                 // 64-bit integers as JSON numbers, as a text door writes them.
-                return resolve((nameOf) => text(psio.readAnswer(schema, made, reply, {
+                // (Whose part of the names: the asker's, as it is when the answer is read.)
+                return namesOf(asker)((nameOf) => text(psio.readAnswer(schema, made, reply, {
                     handlers: {
                         ...handlers,
                         AccountNumber: { ...handlers.AccountNumber, toText: (value) => nameOf(numberOf(value)) },
@@ -257,8 +276,8 @@ export const createPql = (deps: PqlDeps) => {
     const unread = (app: string, error: unknown) =>
         new Error(failure("refused", `${app}: the service's answer cannot be read: ${error instanceof Error ? error.message : String(error)}`));
 
-    /** GraphQL text of `app`, answered as GraphQL: through `/pql` where the service has a schema. */
-    const graphql = async (app: string, body: Uint8Array, tellRefused: boolean, atLeast?: number): Promise<Stamped> => {
+    /** GraphQL text of `app`, answered as GraphQL: through `/pql` where the service has a schema. `asker`: whose part of the account names its answer is read with. */
+    const graphql = async (app: string, body: Uint8Array, tellRefused: boolean, atLeast: number | undefined, asker: string): Promise<Stamped> => {
         const asText = () => deps.post(app, GRAPHQL, body, tellRefused, atLeast);
         let query: string;
         try {
@@ -287,7 +306,7 @@ export const createPql = (deps: PqlDeps) => {
             };
             let made: ReturnType<typeof compiled>;
             try {
-                made = compiled(schema, query);
+                made = compiled(schema, query, asker);
             } catch (error) {
                 const reason = why(error);
                 if (!fresh && lacking.get(app) !== schema.hash && (await again())) continue;
@@ -317,9 +336,13 @@ export const createPql = (deps: PqlDeps) => {
     };
 
     return {
-        /** A query of any content type: GraphQL text is compiled where the service takes pql; all else is carried as it is. */
-        post: (app: string, contentType: string, body: Uint8Array, tellRefused: boolean, atLeast?: number): Promise<Stamped> =>
-            contentType === GRAPHQL ? graphql(app, body, tellRefused, atLeast) : deps.post(app, contentType, body, tellRefused, atLeast),
+        /**
+         * A query of any content type: GraphQL text is compiled where the service takes pql; all else is carried as it is.
+         * `asker`: who is answered, for the account names in the answer (see the top of `createPql`). An app's plugin
+         * reads its own service, so where none is said it is `app`; the host's own questions say `OWN_NAMES`.
+         */
+        post: (app: string, contentType: string, body: Uint8Array, tellRefused: boolean, atLeast?: number, asker: string = app): Promise<Stamped> =>
+            contentType === GRAPHQL ? graphql(app, body, tellRefused, atLeast, asker) : deps.post(app, contentType, body, tellRefused, atLeast),
         /**
          * `query` (GraphQL text) for a subscription: compiled, for a service that takes pql; undefined: it
          * goes as text to `/graphql`: the service takes text, or the schema it publishes now does not have
@@ -335,7 +358,7 @@ export const createPql = (deps: PqlDeps) => {
             for (;;) {
                 if (!schema) return undefined;
                 try {
-                    const made = compiled(schema, query);
+                    const made = compiled(schema, query, app);
                     if ("answered" in made) throw new Error(failure("host", "a question about the schema is read, not subscribed to"));
                     return made;
                 } catch (error) {
@@ -348,10 +371,17 @@ export const createPql = (deps: PqlDeps) => {
             }
         },
         displayAccounts: (app: string, json: string, block?: number) => display(app, json, block),
-        // Drop the connection's cache on a fork or chain reset, including in-flight lookups.
+        /**
+         * The host call `account_names` of `asker`'s plugin: what each account is called, in the order asked, from
+         * the asker's own part of the names (account-resolver.ts: `names`). `block`: the floor the read rides at.
+         */
+        accountNames: (asker: string, numbers: bigint[], block?: number): Promise<string[]> => namesOf(asker).names(numbers, block),
+        /** The host call `account_of` of `asker`'s plugin: the number registered under exactly `spelling`, or undefined (account-resolver.ts: `numberOf`). */
+        accountOf: (asker: string, spelling: string, block?: number): Promise<bigint | undefined> => namesOf(asker).numberOf(spelling, block),
+        // Drop the connection's cache on a fork or chain reset, including in-flight lookups: every asker's part.
         resetNames: () => {
-            resolve = names();
-            display = viewDirectory(resolve);
+            resolvers = new Map();
+            display = viewDirectory(namesOf);
         },
         /** The next query of `app` asks which door it has. */
         forget: (app: string) => void doors.delete(app),

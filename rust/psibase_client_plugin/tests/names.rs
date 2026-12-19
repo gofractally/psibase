@@ -141,8 +141,8 @@ fn the_played_host_answers_every_case_of_the_shared_vectors() {
                     .host_call(app, "account_of", &psio::to_pssz(&(spelling,)))
                     .expect("account_of is the played host's to answer");
                 let found: Option<u64> = psio::from_pssz(&result.expect(&what)).unwrap();
-                let expected =
-                    Some(number(step.number.as_ref().unwrap())).filter(|_| step.found == Some(true));
+                let expected = Some(number(step.number.as_ref().unwrap()))
+                    .filter(|_| step.found == Some(true));
                 assert_eq!(found, expected, "{what}");
             }
             assert_eq!(host.requests, asked, "{what}: what the node was asked");
@@ -170,8 +170,15 @@ fn what_is_kept_is_bounded_for_each_app_and_the_oldest_goes_first() {
     assert_eq!(directory.kept("tokens"), names::NAMES_KEPT);
     assert_eq!(directory.kept("favor"), 0, "another app's part is its own");
     // The first learned was dropped for the last; the second is still there.
-    assert_eq!(directory.ask("tokens", &[base(0)]).unwrap().unknown(), [base(0)]);
-    assert!(directory.ask("tokens", &[base(1)]).unwrap().unknown().is_empty());
+    assert_eq!(
+        directory.ask("tokens", &[base(0)]).unwrap().unknown(),
+        [base(0)]
+    );
+    assert!(directory
+        .ask("tokens", &[base(1)])
+        .unwrap()
+        .unknown()
+        .is_empty());
     assert!(directory
         .ask("tokens", &[base(names::NAMES_KEPT)])
         .unwrap()
@@ -185,16 +192,46 @@ fn what_is_kept_is_bounded_for_each_app_and_the_oldest_goes_first() {
         directory.answer("tokens", asked, &[Some(name(0))]).unwrap(),
         [name(1), name(0)]
     );
-    assert_eq!(directory.ask("tokens", &[base(1)]).unwrap().unknown(), [base(1)]);
+    assert_eq!(
+        directory.ask("tokens", &[base(1)]).unwrap().unknown(),
+        [base(1)]
+    );
     // A fork: nothing is kept for anybody.
     directory.forget();
     assert_eq!(directory.kept("tokens"), 0);
 }
 
 #[test]
+fn what_the_node_answers_after_a_fork_to_a_question_from_before_it_is_given_and_not_kept() {
+    let mut directory = names::Directory::new();
+    let long = AccountNumber::from_text("a-very-long-account-name")
+        .unwrap()
+        .value;
+    let said = [Some("a-very-long-account-name".to_string())];
+    let asked = directory.ask("tokens", &[long]).unwrap();
+    directory.forget();
+    assert_eq!(
+        directory.answer("tokens", asked, &said).unwrap(),
+        ["a-very-long-account-name"]
+    );
+    assert_eq!(directory.kept("tokens"), 0);
+    // Asked on the chain followed now, it is read again and kept.
+    let asked = directory.ask("tokens", &[long]).unwrap();
+    assert_eq!(asked.unknown(), [long]);
+    directory.answer("tokens", asked, &said).unwrap();
+    assert!(directory
+        .ask("tokens", &[long])
+        .unwrap()
+        .unknown()
+        .is_empty());
+}
+
+#[test]
 fn an_answer_that_is_not_one_entry_for_each_number_asked_is_a_failure_and_keeps_nothing() {
     let mut directory = names::Directory::new();
-    let long = AccountNumber::from_text("a-very-long-account-name").unwrap().value;
+    let long = AccountNumber::from_text("a-very-long-account-name")
+        .unwrap()
+        .value;
     for said in [vec![], vec![None, None]] {
         let asked = directory.ask("tokens", &[long]).unwrap();
         let why = Error::new(directory.answer("tokens", asked, &said).unwrap_err());
@@ -319,7 +356,9 @@ fn a_plugin_words_a_sentence_from_numbers_and_finds_the_user_by_a_typed_name() {
 
     // More than the host names at once: the host's refusal is the call's failure.
     host.requests.clear();
-    let crowd: Vec<AccountNumber> = (0..65u64).map(|i| AccountNumber::new((i + 1) << 8)).collect();
+    let crowd: Vec<AccountNumber> = (0..65u64)
+        .map(|i| AccountNumber::new((i + 1) << 8))
+        .collect();
     pcp::spawn(async move {
         let why = pcp::host::account_names(crowd).await.unwrap_err();
         assert_eq!(why.kind(), kind::HOST, "{why}");
@@ -345,7 +384,10 @@ fn the_users_number_is_computed_from_the_name_signed_in_with() {
     };
     // Nobody: the null account, as `user` is empty.
     played::reset();
-    assert_eq!((rt::user(), rt::user_number()), (String::new(), AccountNumber::default()));
+    assert_eq!(
+        (rt::user(), rt::user_number()),
+        (String::new(), AccountNumber::default())
+    );
     assert_eq!(rt::user_number().value, 0);
     // A readable name.
     played::login(dispatcher, "alice", "wallet", "c0ffee");

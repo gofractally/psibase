@@ -288,7 +288,7 @@ export type HostDeps = {
      * The host's compiler of GraphQL text for services that take pql (pql.ts), for a subscription: the
      * reads above go through it already. Without it a subscription's text goes to `/graphql` as it is.
      */
-    pql?: Pick<Pql, "compile" | "forget" | "resetNames" | "displayAccounts">;
+    pql?: Pick<Pql, "compile" | "forget" | "resetNames" | "displayAccounts"> & Partial<Pick<Pql, "accountNames" | "accountOf">>;
     /**
      * The block the node's head is at now: the stamp of the cheapest answer there is. 0: it could not be learned.
      * `chain` is told the chain's id as that answer says it, where it says one.
@@ -341,6 +341,14 @@ const NETWORK_NAME_QUERY = "{ networkName }";
 const HEAD = "application/x-psibase-head";
 /** How a module says it has no such method (rust/psibase_client_plugin/src/lib.rs `UNKNOWN_METHOD`). */
 export const UNKNOWN_METHOD = "no such method: ";
+
+/** An account's number as the broker writes 64 bits in a host call's arguments: its digits in a string (or a number that fits). Undefined: neither. */
+const accountNumberOf = (value: unknown): bigint | undefined => {
+    if (typeof value === "number") return Number.isSafeInteger(value) && value >= 0 ? BigInt(value) : undefined;
+    if (typeof value !== "string" || !/^(0|[1-9][0-9]{0,19})$/.test(value)) return undefined;
+    const number = BigInt(value);
+    return number < 1n << 64n ? number : undefined;
+};
 /** The most bytes one `read_file` gives (psibase_client_plugin::host::MAX_READ). */
 export const MAX_READ = 4 << 20;
 /** `psibase_client_plugin::stamp::Stamped` as the broker reads it: the bytes in hex, the block if the node said one. */
@@ -1442,6 +1450,25 @@ export class ClientHost {
                 ).then((added) => {
                     if (!this.ended) this.process(this.broker!.pluginLoaded(app, added, this.deps.now()));
                 });
+            }
+            // WHAT ACCOUNTS ARE CALLED (`psibase_client_plugin::host::account_names`, `account_of`; the rule is stated
+            // there and in shared-ui/lib/account-resolver.ts). Read from Accounts as the user, at the floor of the
+            // pages the plugin's read is for, as every read is. WHOSE PART OF THE NAMES: the app the BROKER stamped
+            // on the call (`call.app`), never a word of the plugin's; what another app's asking brought is not used
+            // (pql.ts, `namesOf`). A number is a string of digits on its way here and back (64 bits do not fit a
+            // JSON number). A host made without them answers "no such method", as for any service it lacks.
+            case "account_names": {
+                const names = this.deps.pql?.accountNames;
+                if (!names || call.notification) return call.notification || this.fail(id, `${UNKNOWN_METHOD}${call.method}`);
+                const numbers = Array.isArray(args.numbers) ? (args.numbers as unknown[]).map(accountNumberOf) : [undefined];
+                if (numbers.some((number) => number === undefined)) return this.fail(id, failure("host", "account_names: unreadable arguments"));
+                return void settle(names(call.app, numbers as bigint[], this.floorOf(this.pagesFor(call.app, call.root))));
+            }
+            case "account_of": {
+                const of = this.deps.pql?.accountOf;
+                if (!of || call.notification) return call.notification || this.fail(id, `${UNKNOWN_METHOD}${call.method}`);
+                if (typeof args.spelling !== "string") return this.fail(id, failure("host", "account_of: unreadable arguments"));
+                return void settle(of(call.app, args.spelling, this.floorOf(this.pagesFor(call.app, call.root))).then((number) => (number === undefined ? null : number.toString())));
             }
             case "sleep":
                 return void this.deps.setTimeout(() => this.reply(id, "ok", null), Math.min(60_000, Number(args.ms) || 0));

@@ -19,9 +19,13 @@ const fields = new Map([
     ["ipfs", new Set(["account"])],
 ]);
 
-function viewAccounts(app: string, json: string, resolve: ReturnType<typeof accountResolver>, block?: number) {
+type Resolver = ReturnType<typeof accountResolver>;
+
+function viewAccounts(app: string, json: string, resolverOf: (app: string) => Resolver, block?: number) {
     const names = fields.get(app);
     if (!names || !json.includes('"#')) return json;
+    // (The names this app's askings brought, and no other app's: pql.ts, `namesOf`.)
+    const resolve = resolverOf(app);
     // Consume whole JSON string tokens, including escapes, so a string
     // containing e.g. '"issuer":"#..."' stays text. Preserve bytes outside
     // the selected values, including u64s above Number.MAX_SAFE_INTEGER.
@@ -37,12 +41,12 @@ function viewAccounts(app: string, json: string, resolve: ReturnType<typeof acco
 // A plugin may emit an event immediately after a reply. Deliver them in
 // order without making other apps wait for the directory. The common path
 // (no lookup required and no queue) is synchronous.
-export function viewDirectory(resolve: ReturnType<typeof accountResolver>) {
+export function viewDirectory(resolverOf: (app: string) => Resolver) {
     const pending = new Map<string, { tail: Promise<string>; count: number }>();
     return (app: string, json: string, block?: number): string | Promise<string> => {
         const queue = pending.get(app);
         if (queue && queue.count >= 128) return Promise.reject(new Error("too many messages waiting for account names"));
-        const read = () => viewAccounts(app, json, resolve, block);
+        const read = () => viewAccounts(app, json, resolverOf, block);
         const answer = queue ? queue.tail.then(read, read) : read();
         if (typeof answer === "string") return answer;
         const active = queue ?? { tail: answer, count: 0 };

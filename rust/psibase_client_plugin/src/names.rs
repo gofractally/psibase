@@ -172,6 +172,8 @@ impl Known {
 #[derive(Default)]
 pub struct Directory {
     apps: HashMap<String, Known>,
+    /// How often everything was dropped ([`Directory::forget`]).
+    forgotten: u64,
 }
 
 /// One `account_names` on its way: what was asked, what is known of it
@@ -180,6 +182,8 @@ pub struct Asked {
     numbers: Vec<u64>,
     found: HashMap<u64, String>,
     unknown: Vec<u64>,
+    /// [`Directory::forgotten`] when it was asked.
+    forgotten: u64,
 }
 
 impl Asked {
@@ -232,6 +236,7 @@ impl Directory {
             numbers: numbers.to_vec(),
             found,
             unknown,
+            forgotten: self.forgotten,
         })
     }
 
@@ -247,6 +252,10 @@ impl Directory {
     /// A hashed account with no stored spelling is answered with the text
     /// of its number (`#...`), and the rest of the batch all the same. A
     /// numbered account is its primary's spelling and `+N`.
+    ///
+    /// What the node said is kept for `app` unless everything was dropped
+    /// since it was asked ([`Directory::forget`]): then the answer is of a
+    /// chain no longer followed. It is given, and not kept.
     ///
     /// Fails only where the node's answer is not one entry for each number
     /// asked: then nothing was read.
@@ -267,10 +276,12 @@ impl Directory {
             if !codec::is_account_name(name) || codec::account_number_from_str(name) != *base {
                 continue;
             }
-            self.apps
-                .entry(app.to_string())
-                .or_default()
-                .keep(*base, name.clone());
+            if asked.forgotten == self.forgotten {
+                self.apps
+                    .entry(app.to_string())
+                    .or_default()
+                    .keep(*base, name.clone());
+            }
             asked.found.insert(*base, name.clone());
         }
         Ok(asked
@@ -291,8 +302,10 @@ impl Directory {
 
     /// Everything kept is dropped, for every app: the chain the spellings
     /// were read from is not the one followed any more (a fork, a reset).
+    /// What is on its way from the node is not kept when it comes.
     pub fn forget(&mut self) {
         self.apps.clear();
+        self.forgotten += 1;
     }
 
     /// How many spellings are kept for `app`.
