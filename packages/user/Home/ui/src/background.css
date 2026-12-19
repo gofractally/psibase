@@ -21,6 +21,9 @@
 #bg-ask-asks { padding-bottom: 10px; }
 #bg-ask-fuel { padding-top: 12px; }
 #bg-ask-change { padding-bottom: 6px; }
+/* (The supervisor did not take the answer: Home's own words for it, where the question stood.) */
+#bg-ask-refused { padding-bottom: 6px; }
+#bg-ask .row.done .press { animation: none; }
 /* WHAT AN APP WROTE, wherever Home shows it (the sheet, a switch's row, a notice): SET APART AS THE APP'S OWN WORDS, a
    block with a ground of its own and a rule at its side, never among Home's sentences. Its line breaks are not kept
    (they could push Home's presses out of sight), and nothing of it runs past its block. */

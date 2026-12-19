@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadSchema, prepareArtifact } from "../../../../../external/psio/js/src/index";
 import { type PqlResponse, loadPrepared } from "../../../../../external/psio/js/src/pql-prepared";
 import type { LiveItem } from "./carry";
-import type { Door, HomeHooks, Live, Watch } from "./hooks";
+import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundSaid, Door, HomeHooks, Live, Watch } from "./hooks";
 import { type FuelAnswer, type MoneyAnswer, OF_ANOTHER, STORE_PAGE, type Queries, hooksLive } from "./hooks-live";
 import { PREPARED } from "./prepared";
 import providerQuery from "./queries/profiles/provider.graphql";
@@ -28,6 +28,12 @@ const door = () => {
     const lives: Opened[] = [];
     const heard = new Map<string, ((block: number | undefined, record: unknown) => void)[]>();
     let answer: (...asked: Asked) => unknown = () => null;
+    const background = {
+        hearers: [] as Parameters<Door["backgroundHeard"]>[0][],
+        sent: [] as object[],
+        says: { ok: true } as BackgroundSaid,
+        lists: [] as { onSaid: Parameters<Door["backgroundList"]>[0]; stopped: boolean }[],
+    };
     const way: Door = {
         ask: (app, method, args) => {
             asked.push([app, method, args]);
@@ -40,6 +46,25 @@ const door = () => {
             lives.push(one);
             return () => void (one.stopped = true);
         },
+        // BACKGROUND TRANSACTIONS, as the supervisor's frame is asked and heard (carry.ts): who hears, what was sent of an
+        // answer or a switch (answered by `background.says`), and each live list that was opened.
+        backgroundHeard: (onEvent) => {
+            background.hearers.push(onEvent);
+            return () => void background.hearers.splice(background.hearers.indexOf(onEvent), 1);
+        },
+        backgroundAnswer: (of, answer, shown_ms) => {
+            background.sent.push({ did: "answer", of, answer, shown_ms });
+            return Promise.resolve(background.says);
+        },
+        backgroundSet: (app, on) => {
+            background.sent.push({ did: "set", app, on });
+            return Promise.resolve(background.says);
+        },
+        backgroundList: (onSaid) => {
+            const one = { onSaid, stopped: false };
+            background.lists.push(one);
+            return () => void (one.stopped = true);
+        },
     };
     return {
         way,
@@ -47,6 +72,7 @@ const door = () => {
         listened,
         lives,
         heard,
+        background,
         answers: (with_: typeof answer) => void (answer = with_),
         tells: (app: string, event: string, block?: number) => (heard.get(`${app} ${event}`) ?? []).forEach((handler) => handler(block, undefined)),
     };
@@ -846,5 +872,142 @@ describe("the account's apps, the store and the contact gate: ANSWERED LIVE by t
         expect(lives.map((one) => [one.app, one.stopped])).toEqual([["appstore", true], ["contacts", true], ["appstore", false], ["contacts", false]]);
         lives[2].onItem(answer({ data: { user: "carol3", myApps: [] } }));
         expect(said(apps.items.at(-1)!)).toEqual([false, true, [], undefined]);
+    });
+});
+
+describe("background transactions: the supervisor's own record, asked and heard through the dock's one frame of it", () => {
+    const ASKED: BackgroundAsked = { kind: "dock-background-ask", session: 4, ask: 1, app: "exchange", reason: "Cancel your orders when they expire" };
+    const OVER: BackgroundOver = { kind: "dock-background-over", session: 4, ask: 1 };
+    const ACTED: BackgroundActed = { kind: "dock-background-acted", session: 4, app: "exchange", at: 1_800_000_000_000, fuel: "", applied: true, words: "cancel order 7 at its time" };
+    const ROWS: BackgroundRow[] = [{ app: "exchange", on: true, reason: "Cancel your orders when they expire", at: 9 }];
+    /** The live list as a watch of it sees it: each thing handed, as its marks, its rows and the reason it failed with. */
+    const listed = (hooks: HomeHooks) => {
+        const items: Live<BackgroundRow[]>[] = [];
+        const stop = hooks.backgroundList((now) => void items.push(now));
+        return { items, stop, said: () => items.map((item) => [item.followed, item.data, item.error?.reason]) };
+    };
+
+    it("a question and its end are told to whoever hears the questions, a transaction an app submitted to whoever hears those, and neither to the other; whoever stopped hearing is told nothing", () => {
+        const { hooks, background } = made();
+        const asks: unknown[] = [];
+        const acts: unknown[] = [];
+        const stopAsks = hooks.backgroundAsks((event) => void asks.push(event));
+        const stopActs = hooks.backgroundActs((event) => void acts.push(event));
+        for (const event of [ASKED, ACTED, OVER]) background.hearers[0](event);
+        expect([asks, acts]).toEqual([[ASKED, OVER], [ACTED]]);
+        stopAsks();
+        stopActs();
+        for (const event of [ASKED, ACTED, OVER]) background.hearers[0](event);
+        expect([asks.length, acts.length]).toEqual([2, 1]);
+    });
+    it("the person's answer and a switch go to the frame as they were given, and its word comes back as it said it", async () => {
+        const { hooks, background } = made();
+        expect(await hooks.backgroundAnswer({ session: 4, ask: 1 }, "allow", 1500)).toEqual({ ok: true });
+        background.says = { ok: false, why: "not-asked" };
+        expect(await hooks.backgroundSet("exchange", false)).toEqual({ ok: false, why: "not-asked" });
+        expect(background.sent).toEqual([
+            { did: "answer", of: { session: 4, ask: 1 }, answer: "allow", shown_ms: 1500 },
+            { did: "set", app: "exchange", on: false },
+        ]);
+    });
+    it("before the dock has its supervisor: an answer and a switch are `no-answer`, and the list is a failure that says so; given one, the list that is watched is opened there", async () => {
+        const hooks = hooksLive(() => Promise.resolve(PREPARED));
+        hooks.began("alice1");
+        expect(await hooks.backgroundAnswer({ session: 4, ask: 1 }, "allow", 1500)).toEqual({ ok: false, why: "no-answer" });
+        expect(await hooks.backgroundSet("exchange", true)).toEqual({ ok: false, why: "no-answer" });
+        const list = listed(hooks);
+        expect(list.said()).toEqual([[false, undefined, "no-answer"]]);
+        const plugins = door();
+        hooks.connect(plugins.way);
+        expect(plugins.background.lists).toHaveLength(1);
+        plugins.background.lists[0].onSaid({ ok: true, apps: ROWS });
+        expect(list.said().slice(1)).toEqual([[true, ROWS, undefined]]);
+    });
+    it("ONE LIST, however many watch it: the first watch opens the frame's; a later one is handed what it last said, and the frame is not asked again; each later list is handed to all of them", () => {
+        const { hooks, background } = made();
+        const first = listed(hooks);
+        expect([background.lists.length, first.items]).toEqual([1, []]);
+        background.lists[0].onSaid({ ok: true, apps: [] });
+        const second = listed(hooks);
+        expect(background.lists).toHaveLength(1);
+        expect(second.said()).toEqual([[true, [], undefined]]);
+        background.lists[0].onSaid({ ok: true, apps: ROWS });
+        expect([first.said(), second.said()]).toEqual([
+            [
+                [true, [], undefined],
+                [true, ROWS, undefined],
+            ],
+            [
+                [true, [], undefined],
+                [true, ROWS, undefined],
+            ],
+        ]);
+    });
+    it("let go of when the LAST watch of it stops, and not before; a watch that stopped is handed nothing more; watched again, it is opened anew and nobody is handed what the list before said", () => {
+        const { hooks, background } = made();
+        const first = listed(hooks);
+        const second = listed(hooks);
+        background.lists[0].onSaid({ ok: true, apps: ROWS });
+        first.stop();
+        expect(background.lists[0].stopped).toBe(false);
+        background.lists[0].onSaid({ ok: true, apps: [] });
+        expect([first.items.length, second.items.length]).toEqual([1, 2]);
+        second.stop();
+        expect(background.lists[0].stopped).toBe(true);
+    });
+    it("watched again after it was let go of: the frame's list is opened once more, and nobody is handed what the list before said", () => {
+        const { hooks, background } = made();
+        const first = listed(hooks);
+        background.lists[0].onSaid({ ok: true, apps: ROWS });
+        first.stop();
+        const third = listed(hooks);
+        const fourth = listed(hooks);
+        expect([background.lists.length, third.items, fourth.items]).toEqual([2, [], []]);
+    });
+    it.each(["not-the-dock", "not-signed-in", "unavailable", "no-answer"] as const)("the list is refused (%s): a failure whose reason is that word, never an empty list; `retry` lets go of that one and opens it again", (why) => {
+        const { hooks, background } = made();
+        const list = listed(hooks);
+        background.lists[0].onSaid({ ok: false, why });
+        expect(list.said()).toEqual([[false, undefined, why]]);
+        list.items[0].error!.retry!();
+        expect([background.lists.length, background.lists[0].stopped, background.lists[1].stopped]).toEqual([2, true, false]);
+    });
+    it("ANOTHER ACCOUNT: the watch is told at once that the list it was handed holds no longer, the list of the account before is let go of, and one is opened for the account now signed in; for nobody none is opened", () => {
+        const { hooks, background } = made();
+        const list = listed(hooks);
+        background.lists[0].onSaid({ ok: true, apps: ROWS });
+        hooks.began("bob22");
+        expect(list.items.slice(1)).toEqual([{ pending: false, followed: false }]);
+        expect([background.lists.length, background.lists[0].stopped, background.lists[1].stopped]).toEqual([2, true, false]);
+        hooks.began(null);
+        expect([background.lists.length, background.lists[1].stopped, list.items.length]).toEqual([2, true, 3]);
+    });
+    it("nobody watches the list: another account opens none", () => {
+        const { hooks, background } = made();
+        listed(hooks).stop();
+        hooks.began("carol3");
+        expect(background.lists).toHaveLength(1);
+    });
+    it("ANOTHER SUPERVISOR: heard from the one there is now and no longer from the one before, and a list that is watched is let go of there and opened here; the same one given again changes nothing", () => {
+        const { hooks, way, background } = made();
+        const asks: unknown[] = [];
+        hooks.backgroundAsks((event) => void asks.push(event));
+        const list = listed(hooks);
+        hooks.connect(way);
+        expect([background.hearers.length, background.lists.length]).toEqual([1, 1]);
+        const other = door();
+        hooks.connect(other.way);
+        expect([background.hearers, background.lists[0].stopped, other.background.hearers.length, other.background.lists.length]).toEqual([[], true, 1, 1]);
+        other.background.hearers[0](ASKED);
+        other.background.lists[0].onSaid({ ok: true, apps: ROWS });
+        expect([asks, list.said()]).toEqual([[ASKED], [[true, ROWS, undefined]]]);
+    });
+    it("NOTHING HERE RUNS ON A CLOCK: watching the list sets no timer", () => {
+        vi.useFakeTimers();
+        const { hooks, background } = made();
+        listed(hooks);
+        const timers = vi.getTimerCount();
+        vi.advanceTimersByTime(10 * 60_000);
+        expect([timers, background.lists.length]).toEqual([0, 1]);
     });
 });

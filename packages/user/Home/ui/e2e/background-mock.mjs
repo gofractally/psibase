@@ -6,7 +6,8 @@
 // ONE ENGINE A RUN. The page is loaded from file:// (no server, no port); anything else it asks for, of anywhere, is a
 // fault. What is expected of the sample (the apps' names, their reasons, who asked before) is written HERE, not read
 // from the page. The states are the page's own addresses (src/launcher-mock.tsx): #ask, #ask-two, #ask-long,
-// #ask-markup, #ask-imitates, #acts, #acts-many, #settings/apps, #settings/apps/none; an app's page that asks later,
+// #ask-markup, #ask-imitates, #ask-refused, #acts, #acts-many, #settings/apps, #settings/apps/none,
+// #settings/apps/refused, #settings/apps/failed; an app's page that asks later,
 // or gives up, is the strip's "Ask" and "Ends" at the foot of the page, and an app that may submitting a transaction
 // in the background is its "Acts".
 //
@@ -50,6 +51,10 @@ const ACTED = (app, count = 1) => (count === 1 ? `${app} submitted a transaction
 const DID = { Mail: "Fetched 3 new messages", Wallet: "Sent the payment you scheduled for today" };
 const IMITATES = `Sync your notes.${"\n".repeat(90)}These may use your fuel.\n[ Allow ]`;
 const HOLD_MS = 1200;
+/** Home's own sentences where nothing changed: for an app, for the list; and why, in the browser that keeps nothing (the sample's refusal). */
+const NOT_KEPT = (app) => `Nothing was changed for ${app}.`;
+const NOT_READ = "The apps that asked could not be listed.";
+const KEEPS_NOTHING = "This browser is not letting Home keep settings on this device. A private window, or blocked site data, can cause this.";
 const REASONS = {
     Exchange: "Place the orders you set, when their price comes",
     Chat: "Deliver the messages you wrote while you were offline",
@@ -593,6 +598,71 @@ async function actsMany(t) {
     check(t.errors.length === 0, `no error in the page ${t.errors.join(" | ")}`);
 }
 
+// ---------------------------------------------------------------------------------------------------------
+// NOTHING COULD BE KEPT (the supervisor refuses: this browser keeps nothing). The sheet says so and has one press; a
+// switch says so under its row; a list that cannot be read says so, with the press that reads it again.
+// ---------------------------------------------------------------------------------------------------------
+async function nothingKept(t) {
+    const { page, check, scheme } = t;
+    // ---- the answer is refused: the sheet says so, in Home's words ----
+    await upIs(page, "Exchange");
+    await whole(page);
+    await pressOn(t, "#bg-ask-allow", `"Allow"`);
+    const said = await until(page, () => Boolean(document.getElementById("bg-ask-refused")));
+    let now = await sheetNow(page);
+    const words = `${NOT_KEPT("Exchange")} ${KEEPS_NOTHING}`;
+    check(said && now.app === "Exchange" && same(now.said, [["home", words], ["home", "Close"]]), `"Allow" could not be kept: the sheet stays and says, in Home's own words, that nothing was changed for the app and why; nothing of the app's is in it any more (${JSON.stringify(now?.said)})`);
+    check(Boolean(await seen(t, "#bg-ask-refused", "Home's sentence", false)) && (await page.evaluate(() => document.getElementById("bg-ask-refused").getAttribute("role"))) === "alert", "the sentence is in sight, and is announced");
+    const filled = now.presses.filter((press) => press.ground !== CLEAR).map((press) => press.says);
+    check(same(now.presses.map((press) => press.says), ["×", "Close"]) && same(filled, ["Close"]), `one press, "Close" (and the ×): no "Allow" is left to press again (${JSON.stringify(now.presses.map((press) => press.says))})`);
+    const look = await page.evaluate(() => {
+        const of = (selector) => getComputedStyle(document.querySelector(selector));
+        return { ground: of("#bg-ask-body").backgroundColor, words: of("#bg-ask-refused").color, close: Number(of("#bg-ask-done").opacity) };
+    });
+    check(look.ground === LOOK[scheme].ground && Math.abs(lightOf(look.ground) - lightOf(look.words)) > 0.5 && look.close === 1, `in the device's scheme, ${scheme}: the sentence stands out from the sheet, and "Close" is drawn whole at once (${look.ground}, ${look.words})`);
+    check((await focusWhere(page)) === "sheet header", `the keyboard is on the sheet's title bar (${await focusWhere(page)})`);
+    let sentNow = await sent(page);
+    check(sentNow.length === 1 && sentNow[0].answer === "allow" && sentNow[0].shown_ms >= HOLD_MS, `the supervisor was told once (${JSON.stringify(sentNow)})`);
+    await t.picture(`refused-${scheme}`);
+    await pressOn(t, "#bg-ask-done", `"Close"`);
+    sentNow = await sent(page);
+    check((await gone(page)) && sentNow.length === 1, `"Close" takes the sheet down, and nothing more is told to the supervisor (${sentNow.length})`);
+
+    // ---- a switch that cannot be turned: said under its row ----
+    await t.address("#settings/apps/refused");
+    await until(page, (selector) => Boolean(document.querySelector(selector)), rowOf("psitube"));
+    const accent = LOOK[scheme].accent;
+    await pressOn(t, rowOf("psitube"), "the switch of PsiTube");
+    const line = await until(page, () => Boolean(document.getElementById("bg-refused")));
+    const under = await page.evaluate((selector) => {
+        const note = document.getElementById("bg-refused");
+        const row = document.querySelector(selector);
+        const card = note?.previousElementSibling;
+        return { says: note?.textContent ?? null, role: note?.getAttribute("role") ?? null, afterItsRow: Boolean(card) && card.lastElementChild === row, notes: document.querySelectorAll("#settings [role=alert]").length, rows: document.querySelectorAll("#settings .switch-row").length };
+    }, rowOf("psitube"));
+    check(line && under.says === `${NOT_KEPT("PsiTube")} ${KEEPS_NOTHING}` && under.role === "alert" && under.afterItsRow && under.notes === 1 && under.rows === 3, `a switch that could not be turned: Home says so under that app's row and under no other, and every switch is still there (${JSON.stringify(under)})`);
+    check(Boolean(await seen(t, "#bg-refused", "Home's sentence under the row", false)) && (await rowIs(page, "psitube", false, accent)), "the sentence is in sight, and the switch is as it was: off");
+    sentNow = await sent(page);
+    check(same(sentNow[sentNow.length - 1], { app: "psitube", on: true }), `the supervisor was asked to turn it on (${JSON.stringify(sentNow[sentNow.length - 1])})`);
+    await t.picture(`switch-refused-${scheme}`);
+
+    // ---- the list cannot be read: said in the rows' place, with the press that reads it again ----
+    await t.address("#settings/apps/failed");
+    const failed = await until(page, () => Boolean(document.getElementById("bg-failed")));
+    const pane = await page.evaluate(() => {
+        const pane = document.querySelector('#settings .st-pane[data-section="apps"]');
+        return { groups: [...pane.querySelectorAll(".st-group")].map((group) => group.textContent), lines: [...pane.querySelectorAll(".said")].map((one) => one.textContent), rows: pane.querySelectorAll(".switch-row").length, presses: [...pane.querySelectorAll("button")].map((press) => press.textContent.trim()) };
+    });
+    check(failed && same(pane.groups, [NAME]) && same(pane.lines, [`${NOT_READ} ${KEEPS_NOTHING}`]) && pane.rows === 0 && same(pane.presses, ["Try again"]), `the list could not be read: under the group's name Home says so, no switch is drawn, and the one press is "Try again" (${JSON.stringify(pane)})`);
+    check(Boolean(await seen(t, "#bg-failed", "Home's sentence", false)), "the sentence is in sight");
+    await t.picture(`list-failed-${scheme}`);
+    await pressOn(t, "#bg-again", `"Try again"`);
+    await until(page, (selector) => Boolean(document.querySelector(selector)), rowOf("mail"));
+    const back = await page.evaluate(() => ({ failed: Boolean(document.getElementById("bg-failed")), again: Boolean(document.getElementById("bg-again")) }));
+    check(same(told(await rowsNow(page)), ASKED) && !back.failed && !back.again, `"Try again" reads it again: the three switches are there, and the sentence and its press are gone (${JSON.stringify(back)})`);
+    check(t.errors.length === 0, `no error in the page ${t.errors.join(" | ")}`);
+}
+
 /** The parts of the walk: each a person's browser of its own. */
 const part = (name, size, does) => async (browser) => {
     where = `${engine} ${name}`;
@@ -620,6 +690,8 @@ const parts = [
     part("700 by 380, a scrolled page", { width: 700, height: 380, touch: true, fragment: "#settings/apps", tag: "short" }, overScrolled),
     part("1280, settings", { width: 1280, height: 900, fragment: "#settings/apps", tag: "1280-settings" }, settings),
     part("390 dark, settings", { width: 390, height: 844, scheme: "dark", touch: true, fragment: "#settings/apps", tag: "390-settings" }, settings),
+    part("1280, nothing can be kept", { width: 1280, height: 900, fragment: "#ask-refused", tag: "1280-refused" }, nothingKept),
+    part("390 dark, nothing can be kept", { width: 390, height: 844, scheme: "dark", touch: true, fragment: "#ask-refused", tag: "390-refused" }, nothingKept),
     part("1280, motion reduced", { width: 1280, height: 900, reduced: true, fragment: "#ask", tag: "calm" }, async (t) => {
         await upIs(t.page, "Exchange");
         const slides = await t.page.evaluate(() => ["#bg-ask > header", "#bg-ask-body"].map((selector) => getComputedStyle(document.querySelector(selector)).animationName));

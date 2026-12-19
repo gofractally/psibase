@@ -61,6 +61,10 @@
         <section id="panel-me" class="panel" aria-label="Your account"></section>
         <section id="panel-intro" class="panel" aria-label="Waiting for you"></section>
         <main id="stage">
+            <!-- THE DOCK'S QUESTION WHEN AN APP ASKS TO SUBMIT TRANSACTIONS IN THE BACKGROUND: a sheet of the dock's own over the stage, the stage's first child (src/background.tsx). -->
+            <div id="bg-root"></div>
+            <!-- THE DOCK'S NOTICES of what apps submitted in the background: under the bar, at the stage's top (src/background.tsx). -->
+            <div id="bg-notice-root"></div>
             <!-- The network has not said who is signed in for a while (src/reach.ts): one line, and nobody is taken for a visitor. -->
             <p id="unreached" role="status" hidden></p>
             <section id="welcome" hidden>

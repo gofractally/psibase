@@ -28,6 +28,12 @@
 // put that app's approval page on top) and `dock-dismiss` (it is decided:
 // take the page away). The dock tells it `undecided` when the person
 // closed that page without deciding.
+// AND OF BACKGROUND TRANSACTIONS (Supervisor BACKGROUND-SEND.md, "For Home"; `Carrier.backgroundHeard`): on the
+// channel of an app's page, that the app asks the person whether it may submit transactions in the background
+// (`dock-background-ask`) and that the question is over (`dock-background-over`); on whichever of the dock's
+// channels, that an app submitted one (`dock-background-acted`). None of these is told to a page. The dock answers
+// the question on that page's channel (`background-answer`), and reads and turns the person's switches on its own
+// channel (`background-list`, `background-unwatch`, `background-set`).
 //
 // WHO THE DOCK IS ENTERED AS ON THIS DEVICE. The dock's account is the
 // node's word (the session cookie at the dock's host). What an app's page
@@ -83,6 +89,8 @@
 // Nothing here touches the document: `post` sends to the supervisor's
 // frame, `tell` to a page's window, so that this is tested without a
 // browser.
+import { actedOf, askedOf, overOf, rowsOf, saidOf, whyOf } from "./background-wire";
+import type { BackgroundActed, BackgroundAnswer, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundSaid, BackgroundWhy } from "./hooks";
 import { eventBlockOf, failureOf, SESSION_ENDED } from "./roles-core";
 
 export const REQUEST = "CLIENT_PLUGIN_REQUEST";
@@ -243,6 +251,36 @@ export interface Carrier {
      */
     /** `marked`: the dock's look at its start, answered only from a mark the supervisor's frame keeps (no rows, and nothing asked of the node, where there is none). */
     keyRows(as: string, remove: string | undefined, press: boolean, marked?: boolean): Promise<KeyRow[]>;
+    /**
+     * BACKGROUND TRANSACTIONS: WHAT THE SUPERVISOR'S FRAME TELLS THE DOCK OF THEM BY ITSELF (Supervisor
+     * BACKGROUND-SEND.md, "For Home"; what each message is held to: background-wire.ts). `onEvent` is handed each;
+     * the function returned stops it.
+     *   A QUESTION (`dock-background-ask`) IS TAKEN ONLY ON THE CHANNEL OF A PAGE OF THAT SAME APP THAT THE DOCK
+     *   CARRIES. The app is the dock's own word for the frame it made that channel for: a question that names another
+     *   app, or comes on the terminal page's channel or on a channel that is no page's, is dropped and said in the
+     *   log (`dropped`).
+     *   IT IS OVER (`dock-background-over`) at the frame's word on that same channel; and, said here in the frame's
+     *   place, when that channel is closed (the page is gone) or its host becomes another: the frame says nothing of
+     *   a question then.
+     *   A TRANSACTION AN APP SUBMITTED (`dock-background-acted`) IS TAKEN ON WHICHEVER CHANNEL IT COMES: the app is
+     *   the message's own `app`, never the channel's.
+     */
+    backgroundHeard(onEvent: (event: BackgroundAsked | BackgroundOver | BackgroundActed) => void): () => void;
+    /**
+     * `background-answer`: what the person did with the question `of`, on the channel that question came on, and for
+     * how long it had been in view. Never rejects. A question that is not up here (over, or its page gone) is
+     * answered `not-a-page` and nothing is sent; no word in time: `no-answer`.
+     */
+    backgroundAnswer(of: Pick<BackgroundAsked, "session" | "ask">, answer: BackgroundAnswer, shown_ms: number): Promise<BackgroundSaid>;
+    /**
+     * `background-list`, LIVE, on the dock's own channel: `onSaid` is handed the frame's list now and again after
+     * every change of it, or the frame's refusal. ONE AT A TIME, as the frame keeps one: another one opened ends
+     * this one, which is handed nothing more. Returns the stop (`background-unwatch`). NOTHING HERE RUNS ON A CLOCK:
+     * the list is never asked for a second time, and no time is set for its answer.
+     */
+    backgroundList(onSaid: (said: { ok: true; apps: BackgroundRow[] } | { ok: false; why: BackgroundWhy }) => void): () => void;
+    /** `background-set`, on the dock's own channel: the switch of an app that asked. Never rejects; no word in time: `no-answer`. */
+    backgroundSet(app: string, on: boolean): Promise<BackgroundSaid>;
 }
 
 /**
@@ -342,6 +380,8 @@ export const carrier = (deps: {
      * NOT, and why (its own short word); "": they ride one now. The dock says it to the person.
      */
     unpublished(why: string): void;
+    /** Something the supervisor's frame said was not taken, and why, in words: for the log. Nothing of it is shown. */
+    dropped?(why: string): void;
 }): Carrier => {
     /** The channel as the supervisor's frame knows it → the page it was opened by and the page's own name for it. */
     const channels = new Map<string, { page: PageId; app: string; own: string; terminal: boolean }>();
@@ -377,6 +417,7 @@ export const carrier = (deps: {
             if (of.page === page) {
                 channels.delete(channel);
                 deps.post({ type: REQUEST, channel, action: "close" });
+                backgroundOver(channel);
             }
     };
     /** The dock's own channel to the supervisor (no app's): for the one thing the dock asks for itself. */
@@ -387,6 +428,75 @@ export const carrier = (deps: {
     const own = () => {
         if (!ownOpen) deps.post({ type: REQUEST, channel: OWN, action: "open" });
         ownOpen = true;
+    };
+    // ---- BACKGROUND TRANSACTIONS (`Carrier.backgroundHeard` says the rule) ----
+    type BackgroundEvent = BackgroundAsked | BackgroundOver | BackgroundActed;
+    const backgroundTold = new Set<(event: BackgroundEvent) => void>();
+    const tellBackground = (event: BackgroundEvent) => {
+        for (const hear of [...backgroundTold]) hear(event);
+    };
+    /** The questions that are up, by their host's number and their own: the page's channel each came on. */
+    const backgroundUp = new Map<string, { channel: string; session: number; ask: number }>();
+    const upKey = (of: { session: number; ask: number }) => `${of.session} ${of.ask}`;
+    /** The questions that came on `channel` are over, and whoever hears is told: all of them, or all but those of the host `but`. */
+    const backgroundOver = (channel: string, but?: number) => {
+        for (const [key, up] of [...backgroundUp]) {
+            if (up.channel !== channel || up.session === but) continue;
+            backgroundUp.delete(key);
+            tellBackground({ kind: "dock-background-over", session: up.session, ask: up.ask });
+        }
+    };
+    /** What the dock sent the frame of an answer or a switch and waits to hear of, by id; and the one live list. */
+    const backgroundWaits = new Map<number, { channel: string; took?: string; resolve(said: BackgroundSaid): void; timer: ReturnType<typeof setTimeout> }>();
+    let listing: { id: number; onSaid(said: { ok: true; apps: BackgroundRow[] } | { ok: false; why: BackgroundWhy }): void } | undefined;
+    /** The ids of the dock's answers on A PAGE'S channel: under zero, where no id of the page's own library is (it counts up from one). */
+    let answerId = 0;
+    /** The frame's word with the id `id` on `channel`, if the dock waits for one there. False: it is not the dock's. */
+    const backgroundWord = (channel: string, id: number, payload: unknown): boolean => {
+        if (channel === OWN && listing?.id === id) {
+            const said = payload as { ok?: unknown; apps?: unknown; why?: unknown };
+            const apps = said.ok === true ? rowsOf(said.apps) : undefined;
+            listing.onSaid(apps ? { ok: true, apps } : { ok: false, why: said.ok === false ? whyOf(said.why) : "no-answer" });
+            return true;
+        }
+        const waits = backgroundWaits.get(id);
+        if (!waits || waits.channel !== channel) return false;
+        backgroundWaits.delete(id);
+        clearTimeout(waits.timer);
+        const said = saidOf(payload);
+        // (An answer the frame took: that question is answered, and is up no longer.)
+        if (said.ok && waits.took !== undefined) backgroundUp.delete(waits.took);
+        waits.resolve(said);
+        return true;
+    };
+    /** Sends the frame something of the dock's own that it answers `{ id, ok }`, and waits for that word (not for ever). */
+    const backgroundSend = (channel: string, id: number, message: object, took?: string): Promise<BackgroundSaid> =>
+        new Promise((resolve) => {
+            const timer = setTimeout(() => {
+                backgroundWaits.delete(id);
+                resolve({ ok: false, why: "no-answer" });
+            }, ASK_WAIT_MS);
+            backgroundWaits.set(id, { channel, resolve, timer, ...(took === undefined ? {} : { took }) });
+            deps.post({ type: REQUEST, channel, id, ...message });
+        });
+    /** A question, or its end, as the frame said it on `name`: taken only on the channel of a page of that same app. */
+    const backgroundQuestion = (name: string, payload: unknown) => {
+        const channel = channels.get(name);
+        if ((payload as { kind?: unknown }).kind === "dock-background-over") {
+            const over = overOf(payload);
+            // (Only the channel a question came on says that it is over.)
+            if (!over || backgroundUp.get(upKey(over))?.channel !== name) return;
+            backgroundUp.delete(upKey(over));
+            return tellBackground(over);
+        }
+        const asked = askedOf(payload);
+        if (!asked) return deps.dropped?.("a question about background transactions that is not in its shape was dropped");
+        if (!channel || channel.terminal) return deps.dropped?.(`a question about background transactions for ${asked.app} came on a channel that is no page's of an app, and was dropped`);
+        if (asked.app !== channel.app) return deps.dropped?.(`a question about background transactions for ${asked.app} came on a page of ${channel.app}, and was dropped`);
+        // (Said a second time: the question that is up.)
+        if (backgroundUp.has(upKey(asked))) return;
+        backgroundUp.set(upKey(asked), { channel: name, session: asked.session, ask: asked.ask });
+        tellBackground(asked);
     };
     /** The dock's own channels to apps' plugins: `dock/<app>` → what waits on it and who listens. */
     type Own = {
@@ -497,6 +607,39 @@ export const carrier = (deps: {
                 sealing.set(id, { resolve, reject, timer });
                 deps.post({ type: REQUEST, channel: OWN, action, id, name, data, as });
             });
+        },
+        backgroundHeard(onEvent) {
+            backgroundTold.add(onEvent);
+            return () => void backgroundTold.delete(onEvent);
+        },
+        backgroundAnswer(of, answer, shown_ms) {
+            const up = backgroundUp.get(upKey(of));
+            // (Never asked, over, or its page is gone (a question goes with its channel): there is no channel to answer on, and the frame would say the same.)
+            if (!up) return Promise.resolve({ ok: false, why: "not-a-page" });
+            return backgroundSend(up.channel, --answerId, { action: "background-answer", ask: up.ask, answer, shown_ms }, upKey(up));
+        },
+        backgroundList(onSaid) {
+            // (Nobody signed in on this device as the dock's account: the frame's list would be nobody's, or another's. Said once this call has returned.)
+            if (!deps.who() || deps.parted()) {
+                let stopped = false;
+                void Promise.resolve().then(() => void (stopped || onSaid({ ok: false, why: "not-signed-in" })));
+                return () => void (stopped = true);
+            }
+            own();
+            const id = ++askId;
+            listing = { id, onSaid };
+            deps.post({ type: REQUEST, channel: OWN, action: "background-list", id, live: true });
+            return () => {
+                // (Ended already by another list: the frame let go of this one then.)
+                if (listing?.id !== id) return;
+                listing = undefined;
+                deps.post({ type: REQUEST, channel: OWN, action: "background-unwatch", id });
+            };
+        },
+        backgroundSet(app, on) {
+            if (!deps.who() || deps.parted()) return Promise.resolve({ ok: false, why: "not-signed-in" });
+            own();
+            return backgroundSend(OWN, ++askId, { action: "background-set", app, on });
         },
         outside(app, action, line) {
             return new Promise((resolve) => {
@@ -648,13 +791,25 @@ export const carrier = (deps: {
             } else {
                 channels.delete(channel);
                 deps.post({ type: REQUEST, channel, action: "close" });
+                backgroundOver(channel);
             }
             return true;
         },
         back(data) {
             const m = data as { type?: unknown; channel?: unknown; payload?: { kind?: unknown; app?: unknown; request?: unknown } } | null;
             if (!m || m.type !== MESSAGE || typeof m.channel !== "string" || !m.payload || typeof m.payload.kind !== "string") return;
+            // BACKGROUND TRANSACTIONS, for the dock alone (no page is told any of it). An app submitted one: taken on
+            // whichever channel it came, its app read from the message. A question or its end: only on the channel of a
+            // page of that same app (`backgroundQuestion`).
+            if (m.payload.kind === "dock-background-acted") {
+                const acted = actedOf(m.payload);
+                return acted ? tellBackground(acted) : deps.dropped?.("a notice of a background transaction that is not in its shape was dropped");
+            }
+            if (m.payload.kind === "dock-background-ask" || m.payload.kind === "dock-background-over") return backgroundQuestion(m.channel, m.payload);
             if (m.channel === OWN) {
+                // (The frame's word on the list of background switches, or on one that was turned: `backgroundWord`.)
+                const word = m.payload as { kind?: unknown; id?: unknown };
+                if (word.kind === "reply" && typeof word.id === "number") return void backgroundWord(OWN, word.id, m.payload);
                 const said = m.payload as { kind?: unknown; ok?: unknown; name?: unknown };
                 if (said.kind === "network-name") {
                     named?.(said.ok === true && typeof said.name === "string" && said.name.trim() ? said.name.trim().slice(0, 60) : undefined);
@@ -797,6 +952,13 @@ export const carrier = (deps: {
             const channel = channels.get(m.channel);
             if (!channel) return;
             const { kind, app, request } = m.payload;
+            // (THE HOST OF THIS PAGE'S CHANNEL IS ANOTHER NOW, or none yet: the questions about background transactions
+            // that the host before put on this channel are over. It is gone, and says nothing of them.)
+            const hostNow = kind === "state" ? (m.payload as { state?: { session?: unknown } }).state?.session : undefined;
+            if (typeof hostNow === "number") backgroundOver(m.channel, hostNow);
+            // (The frame's word on the dock's own answer to a question that came on this channel: not the page's.)
+            const wordId = kind === "reply" ? (m.payload as { id?: unknown }).id : undefined;
+            if (typeof wordId === "number" && backgroundWord(m.channel, wordId, m.payload)) return;
             // THE SUPERVISOR'S HOST RUNS AS SOMEBODY ELSE THAN THE DOCK SHOWS, OR AS NOBODY (the account was switched
             // or signed out in another tab and the supervisor's frame followed at once; or this device's supervisor
             // never held the account the node's session names: see the top of this file). The page is NOT told: it

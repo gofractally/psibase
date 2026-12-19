@@ -7,8 +7,8 @@
 //
 // ACTING IN THE BACKGROUND (hooks.ts `BackgroundHooks`) is answered as the supervisor answers Home: its record of the
 // apps that asked, its question when an app asks (`backgroundAsk`, here the test's or the mock's hand), and its own
-// refusals. The live hooks do not answer these yet.
-import type { BackgroundActed, BackgroundAsked, BackgroundHooks, BackgroundOver, BackgroundRow, BackgroundSaid, BackgroundWhy, ChangedKey, Fuel, HomeHooks, Money, Receipt, Watch } from "./hooks";
+// refusals. (The live hooks ask the supervisor's frame itself: hooks-live.ts.)
+import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundSaid, BackgroundWhy, ChangedKey, Fuel, HomeHooks, Money, Receipt, Watch } from "./hooks";
 import type { Role } from "./roles-hooks";
 import type { StoreCard } from "./store";
 
@@ -139,7 +139,7 @@ export const hooksDummy = () => {
             said("changedKeys");
         });
 
-    const hooks: HomeHooks & BackgroundHooks = {
+    const hooks: HomeHooks = {
         connect: () => undefined,
         began(account) {
             if (account !== null) data.account = account;
@@ -272,7 +272,7 @@ export const hooksDummy = () => {
          */
         backgroundAct(app: string, words: string, how: { at?: number; fuel?: string; applied?: boolean } = {}): boolean {
             if (!data.background.some((row) => row.app === app && row.on)) return false;
-            const event: BackgroundActed = { kind: "dock-background-acted", app, at: how.at ?? Date.now(), fuel: how.fuel ?? "0", applied: how.applied ?? true, words };
+            const event: BackgroundActed = { kind: "dock-background-acted", session: SESSION, app, at: how.at ?? Date.now(), fuel: how.fuel ?? "0", applied: how.applied ?? true, words };
             for (const hear of [...acts]) hear({ ...event });
             return true;
         },
@@ -280,9 +280,10 @@ export const hooksDummy = () => {
         get backgroundAsking() {
             return asks.map((one) => ({ ...one }));
         },
-        /** What the supervisor refuses from here on, whatever is asked: nothing changes. */
-        refuse(what: Turned, why: BackgroundWhy) {
-            refusals.set(what, why);
+        /** What the supervisor refuses from here on, whatever is asked: nothing changes. No `why`: it refuses that no longer. */
+        refuse(what: Turned, why?: BackgroundWhy) {
+            if (why === undefined) refusals.delete(what);
+            else refusals.set(what, why);
         },
         /** What the person did, in order; and each "Try again" pressed on a value that failed. */
         done,
@@ -306,4 +307,4 @@ export const hooksDummy = () => {
 
 /** The one dummy of a build: its hooks (`#hooks`), and the hand that puts them in a state. */
 export const dummy = hooksDummy();
-export const hooks: HomeHooks & BackgroundHooks = dummy.hooks;
+export const hooks: HomeHooks = dummy.hooks;

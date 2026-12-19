@@ -330,6 +330,17 @@ describe("acting in the background: the supervisor's side, as the dummy answers 
         expect(await dummy.hooks.backgroundAnswer({ session: 1, ask: next }, "allow", 5000)).toEqual({ ok: true });
         expect(await dummy.hooks.backgroundSet("psitube", false)).toEqual({ ok: true });
     });
+    it("put to refuse no longer (no word given): that one is done again as asked, and the other is refused still", async () => {
+        const dummy = hooksDummy();
+        dummy.data.background = [{ app: "mail", on: true, reason: "Fetch new mail", at: 1 }];
+        dummy.refuse("backgroundAnswer", "not-signed-in");
+        dummy.refuse("backgroundSet", "unavailable");
+        dummy.refuse("backgroundSet");
+        expect(await dummy.hooks.backgroundSet("mail", false)).toEqual({ ok: true });
+        expect(rows(dummy.hooks)).toEqual([["mail", false, "Fetch new mail"]]);
+        const ask = dummy.backgroundAsk("psitube", "Finish uploads")!;
+        expect(await dummy.hooks.backgroundAnswer({ session: 1, ask }, "allow", 5000)).toEqual({ ok: false, why: "not-signed-in" });
+    });
 });
 
 describe("acting in the background: what an app submitted, as the dummy tells it", () => {
@@ -348,7 +359,7 @@ describe("acting in the background: what an app submitted, as the dummy tells it
     it("an app whose switch is on submits: whoever listens is told the app, when, the fuel, that it was applied, and the app's words", () => {
         const { dummy, events } = heard();
         expect(dummy.backgroundAct("mail", "Fetched 3 new messages", { at: 1234, fuel: "40000", applied: false })).toBe(true);
-        expect(events).toEqual([{ kind: "dock-background-acted", app: "mail", at: 1234, fuel: "40000", applied: false, words: "Fetched 3 new messages" }]);
+        expect(events).toEqual([{ kind: "dock-background-acted", session: 1, app: "mail", at: 1234, fuel: "40000", applied: false, words: "Fetched 3 new messages" }]);
     });
     it("said with nothing more: applied, no fuel, now", () => {
         const { dummy, events } = heard();

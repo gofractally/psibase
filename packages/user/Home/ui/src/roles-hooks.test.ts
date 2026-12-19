@@ -6,7 +6,8 @@ import { hooksLive } from "./hooks-live";
 /** The registry's client plugin, answered by the test: the dock's live hooks ask it, as the dock does (hooks-live.ts `rolesOf`). */
 const registry = (answer: () => Promise<unknown>) => {
     const live = hooksLive();
-    live.connect({ ask: () => answer(), on: () => undefined, listen: () => undefined, live: () => () => undefined });
+    // (Nothing of background transactions is asked here: the door's part for them answers nothing.)
+    live.connect({ ask: () => answer(), on: () => undefined, listen: () => undefined, live: () => () => undefined, backgroundHeard: () => () => undefined, backgroundAnswer: () => Promise.resolve({ ok: true }), backgroundList: () => () => undefined, backgroundSet: () => Promise.resolve({ ok: true }) });
     return live.rolesOf;
 };
 

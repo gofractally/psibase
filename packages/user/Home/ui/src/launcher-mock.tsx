@@ -18,11 +18,14 @@
 //   #ask-imitates          an app whose reason imitates Home: line breaks, Home's own sentence, the word "Allow"
 //   #acts                  an app that may submitted a transaction in the background
 //   #acts-many             one app submitted three (one was refused), another one
+//   #ask-refused           an app asks, and the answer cannot be kept (this browser keeps nothing): the sheet says so
 //   #settings/apps         Settings: three apps that asked (on, off, on)
 //   #settings/apps/none    Settings: nobody asked
+//   #settings/apps/refused Settings: a switch that is pressed cannot be kept: said under its row
+//   #settings/apps/failed  Settings: the apps that asked cannot be listed; "Try again" lists them
 import { mountBackground, mountBackgroundNotices } from "./background";
 import { type BackgroundSwitches, backgroundSwitches } from "./background-core";
-import { BACKGROUND_DO, backgroundRows } from "./background-settings";
+import { BACKGROUND_AGAIN, BACKGROUND_DO, backgroundRows } from "./background-settings";
 import { widthClass } from "./desk";
 import "./dock.css";
 import type { BackgroundHooks, BackgroundRow } from "./hooks";
@@ -159,7 +162,8 @@ const noteSent = () => {
 const background: BackgroundHooks = {
     backgroundAsks: hooks.backgroundAsks,
     backgroundActs: hooks.backgroundActs,
-    backgroundList: hooks.backgroundList,
+    // (Where the sample's list could not be read, it can be by the time it is read again: "Try again" has something to show.)
+    backgroundList: (onItem) => hooks.backgroundList((now) => onItem(now.error ? { ...now, error: { reason: now.error.reason, retry: () => dummy.put("backgroundList", "answered") } } : now)),
     backgroundAnswer: (of, answer, shown_ms) => {
         const said = hooks.backgroundAnswer(of, answer, shown_ms);
         noteSent();
@@ -187,7 +191,7 @@ const actors = () => dummy.data.background.filter((row) => row.on).map((row) => 
 const settingsUi = settingsView(el, {
     shown: () => shownFor({ word: section }, document.body.dataset.width === "narrow", false),
     // (Of Home's settings only these rows are here: the other sections are empty in the mock.)
-    rows: (of) => (of === "apps" ? backgroundRows(el, switches.rows(), (app) => ({ name: nameOf(app), mark: mark(app, nameOf(app)) })) : []),
+    rows: (of) => (of === "apps" ? backgroundRows(el, switches.rows(), switches.said(), (app) => ({ name: nameOf(app), mark: mark(app, nameOf(app)) })) : []),
     role: () => ({ name: "", about: "" }),
     go: (to) => {
         section = to ?? "";
@@ -330,6 +334,8 @@ document.addEventListener("click", (event) => {
     // (A switch of Settings: the supervisor is asked, and the row is drawn again when its list is another.)
     const turned = target.closest<HTMLElement>(`#settings [data-do="${BACKGROUND_DO}"]`);
     if (turned?.dataset.app) return void switches.press(turned.dataset.app);
+    // ("Try again", where the list could not be read: it is read again.)
+    if (target.closest(`#settings [data-do="${BACKGROUND_AGAIN}"]`)) return switches.again();
     if (target.closest("#mock-ask")) {
         const next = nextAsker();
         if (next) ask(...next);
@@ -384,6 +390,10 @@ const toState = () => {
     // (The same state however the page was left: the questions that were up are over, and the sample's three apps have asked.)
     for (const one of dummy.backgroundAsking) dummy.backgroundOver(one.ask);
     dummy.data.background = rest === "/apps/none" ? [] : ASKED();
+    // (What the sample's supervisor refuses, and whether its list can be read, are the state's own: the browser that keeps nothing.)
+    dummy.refuse("backgroundAnswer", rest === "-refused" ? "unavailable" : undefined);
+    dummy.refuse("backgroundSet", rest === "/apps/refused" ? "unavailable" : undefined);
+    dummy.put("backgroundList", rest === "/apps/failed" ? { error: "unavailable" } : "answered");
     dummy.said("backgroundList");
     // (No notice of before, and nothing submitted.)
     noticesFrom++;

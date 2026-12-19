@@ -101,6 +101,11 @@ const dockOf = (account: string, net: ReturnType<typeof node>, time: ReturnType<
             });
             return () => void answering.delete(answer);
         },
+        // (Nothing of background transactions is asked here: the door's part for them answers nothing.)
+        backgroundHeard: () => () => undefined,
+        backgroundAnswer: () => Promise.resolve({ ok: true }),
+        backgroundList: () => () => undefined,
+        backgroundSet: () => Promise.resolve({ ok: true }),
     });
     hooks.began(account);
     const contactsChanged = () => [...answering].forEach((again) => again());
