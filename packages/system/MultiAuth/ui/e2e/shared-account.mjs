@@ -32,7 +32,22 @@
 //         no passkey prompt; the page says "Approved. 2 of 3 have approved."; the chain says 2 of 3, not complete
 //      5c the same once more in a phone's window (390x844), for a second proposal that also changes how long
 //         proposals stay open: the changed figure with what it is now, and the controls in the window
-//      THE LAST APPROVAL AND THE SEND ARE NOT WALKED HERE, and nothing is held about them.
+//      5d THE LAST APPROVAL SENDS, AND WHOEVER PRESSES PAYS (gofractally/psibase#2711). The first shared account
+//         (step 3: made on the page, and NOBODY GAVE IT FUEL; this chain bills) needs 2 of 2. ONE proposes that it
+//         need 1 of 2 (asked of the plugin, as in 5b). TWO's notice, "Review", and the proposal's page offers
+//         "Reject" and "Approve and send", says "Approving and sending use your fuel." and shows the two steps of
+//         the one press. ONE press of "Approve and send" is ONE transaction of TWO's own (the approval, then the
+//         send) and no passkey prompt; the page says "Approved and sent." and lists it under "Done" as sent; the
+//         chain says it is closed as executed, BY TWO, and the account needs 1 of 2: in the record, and on ONE's
+//         page, which nobody touched
+//      5e "SEND NOW" IS THE PRESSER'S OWN TRANSACTION, whoever they are among its people. ONE proposes that the
+//         account need 2 of 2 again: with 1 needed it has its approvals at once and nothing sends it by itself.
+//         TWO's notice, by itself, "Review"; the page offers "Send now" alone (TWO approved nothing, and need
+//         not). ONE press is ONE transaction of TWO's, no passkey prompt: "Sent.", closed as executed by TWO,
+//         and the account needs 2 of 2 again
+//      WHAT IS NOT WALKED: a send the chain refuses (the approval alone, "Not sent: ...", "Send now"): the page's
+//      and the plugins' tests hold that. THE FUEL ITSELF IS NOT READ HERE (an account's fuel is told to that
+//      account alone): that the sender's falls and the account's does not is the service's billing test.
 //   6  A NAME THAT IS TAKEN is refused in the page's words and the form stays
 //   7  AN INVITATION DECLINED: ONE makes a second shared account and invites TWO; TWO's page shows it by itself;
 //      "Decline", one transaction; it is gone from TWO's page and TWO is no longer "Invited" on ONE's; the account
@@ -74,13 +89,21 @@ try {
 
     const text = async (scope, selector) => words(await scope.locator(selector).first().innerText());
     const names = (scope, selector, attribute) => scope.locator(selector).evaluateAll((all, attribute) => all.map((one) => one.getAttribute(attribute)), attribute);
+    /** The same, sorted: for people a page draws from the chain's list (the form's own rows keep the order they were added in). */
+    const people = async (scope, selector, attribute) => sorted(await names(scope, selector, attribute));
     /** The account's record as the chain answers the person of `frame` (the plugin's read, which the account's own page draws from); null: not shown to them. */
     const recordOf = async (frame, account) => {
         const read = await askPlugin(frame, "record", { account });
         check(read.ok, `the record of ${account} could not be read: ${read.error}`);
-        return read.value && { members: read.value.members.map((m) => `${m.account}:${m.level}`), invited: (read.value.invited ?? []).map((i) => `${i.account}:${i.level}:${i.by}`), needed: Number(read.value.approvals_needed), approvers: Number(read.value.approvers), control: Number(read.value.control_needed), public: read.value.public };
+        return read.value && { members: sorted(read.value.members.map((m) => `${m.account}:${m.level}`)), invited: sorted((read.value.invited ?? []).map((i) => `${i.account}:${i.level}:${i.by}`)), needed: Number(read.value.approvals_needed), approvers: Number(read.value.approvers), control: Number(read.value.control_needed), public: read.value.public };
     };
     const same = (got, want) => JSON.stringify(got) === JSON.stringify(want);
+    /**
+     * PEOPLE THAT COME BACK FROM THE CHAIN AS A LIST (a record's members and invited, who approved, the faces a
+     * page draws from them) are compared SORTED, both sides by the same key: the chain's own order is by account
+     * number, which is not the alphabet's, and nothing here holds an order.
+     */
+    const sorted = (list) => [...list].sort();
     /** Home's account menu, "＋ New shared account", for somebody who has not added the app: the store's "Add app", then the page. */
     const openNew = async (p) => {
         const menu = await accountMenu(p);
@@ -148,10 +171,10 @@ try {
             // WHAT IT NEEDS NOW IS NEVER MORE THAN WHO IS IN IT: asked 2 of 2, it stands at 1 of 1 with TWO invited.
             // (Read when the page's own watch has it: the row of "Your shared accounts" is no longer "Creating…".)
             await page1.locator(`#shared [data-group="${A}"][data-pending="false"]`).waitFor({ state: "visible", timeout: T });
-            const said = { rule: await text(page1, "#created-row .chip.count"), in: await names(page1, "#created-row [data-face]", "data-face"), invited: await names(page1, "#created-row [data-invited]", "data-invited") };
+            const said = { rule: await text(page1, "#created-row .chip.count"), in: await people(page1, "#created-row [data-face]", "data-face"), invited: await people(page1, "#created-row [data-invited]", "data-invited") };
             check(said.rule === "1 of 1" && same(said.in, [ONE]) && same(said.invited, [TWO]), `the page says of the account made: ${JSON.stringify(said)}`);
             check((await text(page1, `#created-row [data-invited="${TWO}"] .badge`)) === "Invited", `${TWO} is not marked "Invited"`);
-            const listed = { rule: await text(page1, `#shared [data-group="${A}"] .chip.count`), in: await names(page1, `#shared [data-group="${A}"] [data-face]`, "data-face"), invited: await names(page1, `#shared [data-group="${A}"] [data-invited]`, "data-invited") };
+            const listed = { rule: await text(page1, `#shared [data-group="${A}"] .chip.count`), in: await people(page1, `#shared [data-group="${A}"] [data-face]`, "data-face"), invited: await people(page1, `#shared [data-group="${A}"] [data-invited]`, "data-invited") };
             check(same(listed, said), `"Your shared accounts" says of it: ${JSON.stringify(listed)}`);
             await onePrimary(page1, "#card", "switch");
             await inView(one.page, page1.locator("#switch"), "Switch to it");
@@ -172,7 +195,7 @@ try {
             const invite = page2.locator(`#invites [data-invite="${A}"]`);
             await invite.waitFor({ state: "visible", timeout: T });
             check((await text(page2, "#invites h2")) === "Invitations", `the section is titled "${await text(page2, "#invites h2")}"`);
-            const shown = { account: await text(invite, ".line .account-name"), rule: await text(invite, ".chip.count"), by: await text(invite, "small .account-name"), in: await names(invite, "[data-face]", "data-face") };
+            const shown = { account: await text(invite, ".line .account-name"), rule: await text(invite, ".chip.count"), by: await text(invite, "small .account-name"), in: await people(invite, "[data-face]", "data-face") };
             check(same(shown, { account: `@${A}`, rule: "1 of 1", by: `@${ONE}`, in: [ONE] }), `the invitation says ${JSON.stringify(shown)}`);
             const accept = invite.locator(`button[aria-label="Accept @${A}"]`), decline = invite.locator(`button[aria-label="Decline @${A}"]`); // prettier-ignore
             check(words(await accept.innerText()) === "Accept" && words(await decline.innerText()) === "Decline", `its buttons say "${words(await accept.innerText())}" and "${words(await decline.innerText())}"`);
@@ -184,16 +207,16 @@ try {
             await page2.locator(`#shared [data-group="${A}"][data-pending="false"]`).waitFor({ state: "visible", timeout: T });
             await until(`the invitation of ${A} gone from ${TWO}'s page`, async () => (await invite.count()) === 0);
             const cost = await costs(two, before, { pushes: 1 }, "Accept");
-            const mine = { rule: await text(page2, `#shared [data-group="${A}"] .chip.count`), in: await names(page2, `#shared [data-group="${A}"] [data-face]`, "data-face"), invited: await names(page2, `#shared [data-group="${A}"] [data-invited]`, "data-invited") };
-            check(same(mine, { rule: "2 of 2", in: [ONE, TWO], invited: [] }), `${TWO}'s page says of ${A}: ${JSON.stringify(mine)}`);
+            const mine = { rule: await text(page2, `#shared [data-group="${A}"] .chip.count`), in: await people(page2, `#shared [data-group="${A}"] [data-face]`, "data-face"), invited: await people(page2, `#shared [data-group="${A}"] [data-invited]`, "data-invited") };
+            check(same(mine, { rule: "2 of 2", in: sorted([ONE, TWO]), invited: [] }), `${TWO}'s page says of ${A}: ${JSON.stringify(mine)}`);
             // ONE'S PAGE, WHICH NOBODY TOUCHED: the same document, and it says so by itself.
             await until(`${ONE}'s page saying 2 of 2`, async () => (await text(page1, "#created-row .chip.count")) === "2 of 2");
             check(!page1.isDetached() && frameOf(one.page, APP) === page1, `${ONE}'s page was loaded again`);
-            const theirs = { rule: await text(page1, "#created-row .chip.count"), in: await names(page1, "#created-row [data-face]", "data-face"), invited: await names(page1, "#created-row [data-invited]", "data-invited") };
+            const theirs = { rule: await text(page1, "#created-row .chip.count"), in: await people(page1, "#created-row [data-face]", "data-face"), invited: await people(page1, "#created-row [data-invited]", "data-invited") };
             check(same(theirs, mine), `${ONE}'s page says of ${A}: ${JSON.stringify(theirs)}`);
             check((await page1.locator("#not-live").count()) === 0 && (await page2.locator("#not-live").count()) === 0, 'a page says "Not live"');
             const record = await recordOf(page1, A);
-            check(same(record, { members: [`${ONE}:approve`, `${TWO}:approve`], invited: [], needed: 2, approvers: 2, control: 2, public: false }), `the record of ${A}, read as ${ONE}: ${JSON.stringify(record)}`);
+            check(same(record, { members: sorted([`${ONE}:approve`, `${TWO}:approve`]), invited: [], needed: 2, approvers: 2, control: 2, public: false }), `the record of ${A}, read as ${ONE}: ${JSON.stringify(record)}`);
             await shot(two, two.page, "4-accepted");
             await shot(one, one.page, "4-accepted");
             return `"Add app": ${opened.cost}; the invitation: ${shown.account} ${shown.rule}, from ${shown.by}; Accept: ${cost}; both pages: ${mine.rule}, in it ${mine.in.join(", ")}; the record: needs ${record.needed} of ${record.approvers}, a change of its people ${record.control}`;
@@ -240,7 +263,7 @@ try {
             const cost = await costs(two, before, { pushes: 1 }, "Accept");
             await until(`${TWO}'s page saying 3 of 3 of ${D}`, async () => (await text(page2, `#shared [data-group="${D}"] .chip.count`)) === "3 of 3");
             const record = await recordOf(page2, D);
-            check(same(record, { members: [`${producer}:approve`, `${ONE}:approve`, `${TWO}:approve`], invited: [], needed: 3, approvers: 3, control: 3, public: false }), `the record of ${D}, read as ${TWO}: ${JSON.stringify(record)}`);
+            check(same(record, { members: sorted([`${producer}:approve`, `${ONE}:approve`, `${TWO}:approve`]), invited: [], needed: 3, approvers: 3, control: 3, public: false }), `the record of ${D}, read as ${TWO}: ${JSON.stringify(record)}`);
             return `${producer} made ${D} from the command line; ${ONE} accepted (${theirs}); ${TWO}: Accept, ${cost}; the record: needs ${record.needed} of ${record.approvers}, members ${record.members.join(", ")}`;
         });
 
@@ -336,8 +359,8 @@ try {
             // THE CHAIN: two of three, and it waits for the third.
             const read = await askPlugin(page1, "proposal", { id });
             check(read.ok && read.value, `proposal ${id} could not be read: ${JSON.stringify(read)}`);
-            const has = { complete: read.value.complete, approvals: Number(read.value.approvals), needed: Number(read.value.approvals_needed), by: read.value.approved.map((a) => a.member), left: read.value.can_still_approve };
-            check(same(has, { complete: false, approvals: 2, needed: 3, by: [ONE, TWO], left: [producer] }), `the chain says of proposal ${id}: ${JSON.stringify(has)}`);
+            const has = { complete: read.value.complete, approvals: Number(read.value.approvals), needed: Number(read.value.approvals_needed), by: sorted(read.value.approved.map((a) => a.member)), left: read.value.can_still_approve };
+            check(same(has, { complete: false, approvals: 2, needed: 3, by: sorted([ONE, TWO]), left: [producer] }), `the chain says of proposal ${id}: ${JSON.stringify(has)}`);
             await shot(two, two.page, `5-approved-${width}`);
             // BACK TO "NEW SHARED ACCOUNT", by the account menu, in the window the walk goes on in.
             await two.page.setViewportSize({ width: 1280, height: 800 });
@@ -355,6 +378,158 @@ try {
         await step(two, `5c. the same in a phone's window (390x844), for a second proposal (public, and how long proposals stay open): the proposal in full, with the changed time beside what it is now, what public opens and "Approve" in the window above the tab bar; ONE press of "Approve": one transaction, "Approved.", 2 of 3`, () => {
             const other = (was) => (Number(was.lifetime) === 3 * 86400 ? 2 * 86400 : 3 * 86400);
             return approveOne({ width: 390, height: 844 }, (was) => ({ public: true, lifetime: other(was) }), (was) => [as("To send", "3 of 3"), as("To change who controls it", "3 of 3"), as("Public", "Yes", "No"), as("Proposals stay open for", days(other(was)), days(Number(was.lifetime)))]);
+        });
+
+        // ------------------------------------------------------------ the last approval, and the send (gofractally/psibase#2711)
+        /** ONE proposes a new rule for A's sends and changes of control (asked of the plugin from ONE's page's own document: one transaction of ONE's). */
+        const proposeRule = async (needed, reason) => {
+            const now = await askPlugin(page1, "record", { account: A });
+            check(now.ok && now.value, `the record of ${A} could not be read: ${JSON.stringify(now)}`);
+            const proposing = counted(one);
+            const proposed = await askPlugin(page1, "propose_set_record", { account: A, members: now.value.members.map((m) => ({ account: m.account, key_service: m.key_service ?? "", key: m.key ?? "", level: m.level, label: m.label ?? "" })), needed, control: needed, public: now.value.public, lifetime: Number(now.value.lifetime), reason }, ONE); // prettier-ignore
+            check(proposed.ok, `the proposal was not taken: ${proposed.error}`);
+            return { id: Number(proposed.value), was: Number(now.value.approvals_needed), cost: await costs(one, proposing, { pushes: 1 }, "the proposal") };
+        };
+        /** The page of proposal `id` of A, in TWO's window, after ONE press of "Review" on `row` (no transaction). */
+        const review = async (scope, row, id, what) => {
+            const button = row.locator("button", { hasText: /^Review$/ });
+            await inView(two.page, button, "Review");
+            const before = counted(two);
+            await press(two, two.page, scope, button, what);
+            const own = await until(`the page of proposal ${id} of ${A}`, async () => {
+                const frame = frameOf(two.page, APP);
+                return frame && new URL(frame.url()).pathname === "/" && new URL(frame.url()).hash === `#/${A}/waiting/${id}` ? frame : undefined;
+            });
+            await own.locator(".told .says").first().waitFor({ state: "visible", timeout: T });
+            return { own, cost: await costs(two, before, { pushes: 0 }, "Review") };
+        };
+        /** How proposal `id` of A ended, as the chain says it to ONE (the plugin's reads, from ONE's page's own document). */
+        const endOf = async (id) => {
+            const open = await askPlugin(page1, "proposal", { id });
+            check(open.ok && open.value === null, `proposal ${id} is still open on the chain: ${JSON.stringify(open).slice(0, 300)}`);
+            const history = await askPlugin(page1, "history", { account: A });
+            check(history.ok, `the history of ${A} could not be read: ${history.error}`);
+            const closed = history.value.find((c) => Number(c.id) === id);
+            check(closed, `proposal ${id} is not in the history of ${A}: ${JSON.stringify(history.value.map((c) => c.id))}`);
+            return { outcome: closed.outcome, by: closed.by };
+        };
+        const ruleOn = (scope) => text(scope, `#shared [data-group="${A}"] .chip.count`);
+        /** TWO's page of A after a send: the list, with proposal `id` under "Done" as sent and nothing left to press for it. */
+        const sentOn = async (own, id) => {
+            const done = own.locator(`.prow[data-closed="${id}"]`);
+            await done.waitFor({ state: "visible", timeout: T });
+            const line = await text(done, ".nm b");
+            check((await done.getAttribute("data-outcome")) === "executed" && /^Sent\b/.test(line), `under "Done" the page says of proposal ${id}: "${line}" (${await done.getAttribute("data-outcome")})`);
+            const left = await own.locator(`[data-proposal="${id}"], [data-do="approve"], [data-do="send"]`).count();
+            check(left === 0, `after the send the page still offers something for proposal ${id}`);
+            return line;
+        };
+
+        await step(two, `5d. THE LAST APPROVAL SENDS, AND WHOEVER PRESSES PAYS: ${A} was made on the page and nobody gave it fuel; ${ONE} proposes that it need 1 of 2; ${TWO}'s notice, "Review", then ONE press of "Approve and send": ONE transaction of ${TWO}'s own, no prompt; "Approved and sent."; closed as executed by ${TWO}; ${A} needs 1 of 2 in the record and on ${ONE}'s page, which nobody touched`, async () => {
+            // THE CHAIN BILLS, AND A HAS NOTHING TO PAY WITH: it was made on the page in step 3 and no step of this
+            // walk buys fuel for it. (An account's fuel is told to that account alone: A's cannot be read here.)
+            const bills = await reads("vserver", "is_billing_enabled", {});
+            check(bills === true, `this chain does not bill (is_billing_enabled: ${JSON.stringify(bills)}): the step would show nothing about who pays`);
+            check((await ruleOn(page1)) === "2 of 2", `before the proposal ${ONE}'s page says of ${A}: "${await ruleOn(page1)}"`);
+            const WHY = "One of us is enough for a send";
+            const { id, was, cost: proposal } = await proposeRule(1, WHY);
+            check(was === 2, `${A} needed ${was} before the proposal`);
+            // TWO'S NOTICE, by itself, on the page nobody loaded again.
+            const row = page2.locator(`#shared [data-group="${A}"] [data-waiting="${id}"]`);
+            await row.waitFor({ state: "visible", timeout: T });
+            check(!page2.isDetached() && frameOf(two.page, APP) === page2, `${TWO}'s page was loaded again`);
+            const waits = await notice(row);
+            check(same(waits, { what: "Waiting for approval", line: `@${ONE} · 1 of 2 approved`, offers: ["Review"], yours: "true", quoted: { by: ONE, words: WHY, under: `@${ONE}` } }), `${TWO}'s page says of what waits: ${JSON.stringify(waits)}`);
+            const { own, cost: looking } = await review(page2, row, id, `Your shared accounts: Review what waits in @${A}`);
+            // WHAT IS APPROVED: the rule as it would be, beside what it is now.
+            const title = await text(own, ".told .big-title");
+            check(title === `Change who controls ${A}: 1 of 2, 2 listed`, `the proposal's page is titled "${title}"`);
+            const rules = (await toldOn(own)).Rules ?? [];
+            const toSend = rules.find((line) => line.name === "To send");
+            check(same(toSend, as("To send", "1 of 2", "2 of 2")), `the proposal's page says of a send: ${JSON.stringify(toSend)} (all its rules: ${JSON.stringify(rules)})`);
+            // THIS APPROVAL IS THE LAST: the button says what the one press does, the page who pays for it.
+            const offers = await own.locator(".decide button").evaluateAll((all) => all.map((b) => b.textContent.trim()));
+            check(same(offers, ["Reject", "Approve and send"]), `the proposal's page offers ${JSON.stringify(offers)} (this approval is the last: 1 of 2 so far)`);
+            const pays = await text(own, ".pays");
+            check(pays === "Approving and sending use your fuel.", `the page says of who pays: "${pays}"`);
+            const twoSteps = await text(own, ".decide .two-step");
+            check(twoSteps.includes("Your approval") && twoSteps.includes(`Sent as ${A}`), `the two steps of the press are drawn as "${twoSteps}"`);
+            const approve = own.locator('.decide [data-do="approve"]');
+            await inView(two.page, approve, "Approve and send");
+            await inView(two.page, own.locator(".decide .two-step"), "the two steps of the press");
+            await plainWords(two, own, `the page of proposal ${id} of ${A}`);
+            await shot(two, two.page, "5d-last-approval");
+            // ONE PRESS: one transaction of TWO's own, which carries the approval and the send. No passkey prompt.
+            const pressing = counted(two);
+            await press(two, two.page, own, approve, "the proposal's page: Approve and send");
+            const said = own.locator("#said");
+            await said.waitFor({ state: "visible", timeout: T });
+            const cost = await costs(two, pressing, { pushes: 1 }, "Approve and send");
+            const after = { words: words(await said.innerText()), kind: await said.getAttribute("data-kind") };
+            check(same(after, { words: "Approved and sent.", kind: "approved-and-sent" }), `after "Approve and send" the page says ${JSON.stringify(after)}`);
+            await inView(two.page, said, 'what the page says after "Approve and send"');
+            const done = await sentOn(own, id);
+            await plainWords(two, own, `the page of ${A} after the send`);
+            await shot(two, two.page, "5d-sent");
+            // THE CHAIN: closed as executed, BY TWO (who sent it, and paid); and what it did: A needs 1 of 2.
+            const ended = await endOf(id);
+            check(same(ended, { outcome: "executed", by: TWO }), `the chain says of how proposal ${id} ended: ${JSON.stringify(ended)}`);
+            const record = await recordOf(page1, A);
+            check(same(record, { members: sorted([`${ONE}:approve`, `${TWO}:approve`]), invited: [], needed: 1, approvers: 2, control: 1, public: false }), `the record of ${A} after the send, read as ${ONE}: ${JSON.stringify(record)}`);
+            // ONE'S PAGE, WHICH NOBODY TOUCHED, says so by itself.
+            await until(`${ONE}'s page saying 1 of 2 of ${A}`, async () => (await ruleOn(page1)) === "1 of 2");
+            check(!page1.isDetached() && frameOf(one.page, APP) === page1, `${ONE}'s page was loaded again`);
+            // BACK TO "NEW SHARED ACCOUNT", by the account menu: it says 1 of 2 there too, and nothing waits.
+            page2 = await backToNew(two);
+            await until(`${TWO}'s page saying 1 of 2 of ${A}`, async () => (await ruleOn(page2)) === "1 of 2");
+            check((await page2.locator(`#shared [data-group="${A}"] [data-waiting]`).count()) === 0, `${TWO}'s page still shows something waiting in ${A}`);
+            return `the chain bills; ${A} was given no fuel; proposed by ${ONE}: ${proposal}; the notice: ${waits.line}, [${waits.offers.join(", ")}]; Review: ${looking}; "${title}", ${toSend.name}: ${toSend.value} (${toSend.now}); the page offers [${offers.join(", ")}] and says "${pays}"; "Approve and send": ${cost}; the page: "${after.words}", under Done "${done}"; the chain: ${ended.outcome} by ${ended.by}; the record: needs ${record.needed} of ${record.approvers}; ${ONE}'s page, untouched: ${await ruleOn(page1)}`;
+        });
+
+        await step(two, `5e. "SEND NOW" IS THE PRESSER'S OWN TRANSACTION: ${ONE} proposes that ${A} need 2 of 2 again; with 1 needed it has its approvals at once; ${TWO}'s notice, "Review"; "Send now" alone; ONE press: ONE transaction of ${TWO}'s, no prompt; "Sent."; closed as executed by ${TWO}; ${A} needs 2 of 2 again`, async () => {
+            const WHY = "Both of us again";
+            const { id, was, cost: proposal } = await proposeRule(2, WHY);
+            check(was === 1, `${A} needed ${was} before the proposal`);
+            // NOTHING SENT IT BY ITSELF: it has its approvals (the proposer's is the one it needs) and waits to be sent.
+            const read = await askPlugin(page1, "proposal", { id });
+            check(read.ok && read.value, `proposal ${id} could not be read: ${JSON.stringify(read).slice(0, 300)}`);
+            const has = { complete: read.value.complete, approvals: Number(read.value.approvals), needed: Number(read.value.approvals_needed), by: read.value.approved.map((a) => a.member) };
+            check(same(has, { complete: true, approvals: 1, needed: 1, by: [ONE] }), `the chain says of proposal ${id}: ${JSON.stringify(has)}`);
+            // ON TWO'S PAGE, by itself, as any proposal of an account of theirs: the notice, with "Review" alone.
+            const row = page2.locator(`#shared [data-group="${A}"] [data-waiting="${id}"]`);
+            await row.waitFor({ state: "visible", timeout: T });
+            check(!page2.isDetached() && frameOf(two.page, APP) === page2, `${TWO}'s page was loaded again`);
+            const waits = await notice(row);
+            check(same({ line: waits.line, offers: waits.offers, quoted: waits.quoted }, { line: `@${ONE} · 1 of 1 approved`, offers: ["Review"], quoted: { by: ONE, words: WHY, under: `@${ONE}` } }), `${TWO}'s page says of it: ${JSON.stringify(waits)}`);
+            const { own, cost: looking } = await review(page2, row, id, `Your shared accounts: Review what waits in @${A}`);
+            // TWO APPROVED NOTHING, AND NEED NOT: the page offers the send alone, and says who pays.
+            const offers = await own.locator(".decide button").evaluateAll((all) => all.map((b) => b.textContent.trim()));
+            check(same(offers, ["Send now"]), `the proposal's page offers ${JSON.stringify(offers)}`);
+            const pays = await text(own, ".pays");
+            check(pays === "Approving and sending use your fuel.", `the page says of who pays: "${pays}"`);
+            const send = own.locator('.decide [data-do="send"]');
+            await inView(two.page, send, "Send now");
+            await plainWords(two, own, `the page of proposal ${id} of ${A}, ready`);
+            await shot(two, two.page, "5e-ready");
+            const pressing = counted(two);
+            await press(two, two.page, own, send, "the proposal's page: Send now");
+            const said = own.locator("#said");
+            await said.waitFor({ state: "visible", timeout: T });
+            const cost = await costs(two, pressing, { pushes: 1 }, "Send now");
+            check(words(await said.innerText()) === "Sent.", `after "Send now" the page says "${words(await said.innerText())}"`);
+            await inView(two.page, said, 'what the page says after "Send now"');
+            const done = await sentOn(own, id);
+            await shot(two, two.page, "5e-sent");
+            const ended = await endOf(id);
+            check(same(ended, { outcome: "executed", by: TWO }), `the chain says of how proposal ${id} ended: ${JSON.stringify(ended)}`);
+            const record = await recordOf(page1, A);
+            check(same(record, { members: sorted([`${ONE}:approve`, `${TWO}:approve`]), invited: [], needed: 2, approvers: 2, control: 2, public: false }), `the record of ${A} after the send, read as ${ONE}: ${JSON.stringify(record)}`);
+            await until(`${ONE}'s page saying 2 of 2 of ${A}`, async () => (await ruleOn(page1)) === "2 of 2");
+            // BACK TO "NEW SHARED ACCOUNT", by the account menu: the walk goes on from there.
+            page2 = await backToNew(two);
+            await until(`${TWO}'s page saying 2 of 2 of ${A}`, async () => (await ruleOn(page2)) === "2 of 2");
+            check((await page2.locator(`#shared [data-group="${A}"] [data-waiting]`).count()) === 0, `${TWO}'s page still shows something waiting in ${A}`);
+            return `proposed by ${ONE}: ${proposal}; the chain: ${has.approvals} of ${has.needed}, complete, not sent; the notice on ${TWO}'s page, by itself: "${waits.what}", ${waits.line}, [${waits.offers.join(", ")}]; Review: ${looking}; the page offers [${offers.join(", ")}]; "Send now": ${cost}; the page: "Sent.", under Done "${done}"; the chain: ${ended.outcome} by ${ended.by}; the record: needs ${record.needed} of ${record.approvers}; both pages: 2 of 2`;
         });
     }
 
@@ -376,7 +551,7 @@ try {
             // (The chain itself refuses a name that exists: the press is one transaction, pushed and refused.)
             const cost = await costs(one, before, { pushes: 1, refused: 1 }, "Create shared account, for a name that is taken");
             const record = await recordOf(page1, A);
-            check(same(record.members, [`${ONE}:approve`, `${TWO}:approve`]), `the people of ${A} after the refused press: ${JSON.stringify(record.members)}`);
+            check(same(record.members, sorted([`${ONE}:approve`, `${TWO}:approve`])), `the people of ${A} after the refused press: ${JSON.stringify(record.members)}`);
             await shot(one, one.page, "6-taken");
             return `"${said}"; ${cost}`;
         });
@@ -399,7 +574,7 @@ try {
             const invite = page2.locator(`#invites [data-invite="${B}"]`);
             await invite.waitFor({ state: "visible", timeout: T });
             check(!page2.isDetached() && frameOf(two.page, APP) === page2, `${TWO}'s page was loaded again`);
-            await until(`${ONE}'s page showing ${TWO} invited to ${B}`, async () => same(await names(page1, `#shared [data-group="${B}"] [data-invited]`, "data-invited"), [TWO]));
+            await until(`${ONE}'s page showing ${TWO} invited to ${B}`, async () => same(await people(page1, `#shared [data-group="${B}"] [data-invited]`, "data-invited"), [TWO]));
             const decline = invite.locator(`button[aria-label="Decline @${B}"]`);
             await inView(two.page, decline, "Decline");
             const before = counted(two);
@@ -410,7 +585,7 @@ try {
             check((await page2.locator("#invites [data-invite]").count()) === 0, `${TWO}'s page still shows an invitation: ${JSON.stringify(await names(page2, "#invites [data-invite]", "data-invite"))}`);
             // ON ONE'S PAGE TWO IS NO LONGER "INVITED", by itself; the account is as it was made.
             await until(`${TWO} no longer invited on ${ONE}'s page`, async () => (await page1.locator(`#shared [data-group="${B}"] [data-invited]`).count()) === 0);
-            const theirs = { rule: await text(page1, `#shared [data-group="${B}"] .chip.count`), in: await names(page1, `#shared [data-group="${B}"] [data-face]`, "data-face") };
+            const theirs = { rule: await text(page1, `#shared [data-group="${B}"] .chip.count`), in: await people(page1, `#shared [data-group="${B}"] [data-face]`, "data-face") };
             check(same(theirs, { rule: "1 of 1", in: [ONE] }), `${ONE}'s page says of ${B}: ${JSON.stringify(theirs)}`);
             const record = await recordOf(page1, B);
             check(same(record, { members: [`${ONE}:approve`], invited: [], needed: 1, approvers: 1, control: 1, public: false }), `the record of ${B}, read as ${ONE}: ${JSON.stringify(record)}`);
@@ -434,7 +609,7 @@ try {
             const direct = await pushAsProducer([{ sender: producer, service: APP, method: "acceptInvite", data: { account: A } }]);
             check(direct.code !== 0 && /no such invite/.test(direct.said), `the chain took acceptInvite(${A}) from ${producer}: ${words(direct.said).slice(-300)}`);
             const after = await recordOf(page1, A);
-            check(same(after.members, [`${ONE}:approve`, `${TWO}:approve`]) && after.needed === 2, `the record of ${A} after it: ${JSON.stringify(after)}`);
+            check(same(after.members, sorted([`${ONE}:approve`, `${TWO}:approve`])) && after.needed === 2, `the record of ${A} after it: ${JSON.stringify(after)}`);
             return `${TWO}, of ${B}: "${asked.error}" (${cost}); ${producer}, of ${A}, from the command line: refused, "no such invite"; ${B}: ${record.members.join(", ")}; ${A}: ${after.members.join(", ")}`;
         });
 

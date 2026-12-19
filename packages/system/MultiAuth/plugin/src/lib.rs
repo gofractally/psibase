@@ -10,8 +10,11 @@
 //!   `render`, `working-on`, `page` and `level` are the service's own word
 //!   about its actions and accounts.
 //! - `api`: what the service's own pages do as the current user (approve,
-//!   reject, withdraw, propose a new record) and the unsigned send of an
-//!   approved proposal.
+//!   reject, withdraw, propose a new record, send an approved proposal).
+//!   EVERY ONE IS THE PERSON'S OWN TRANSACTION, the send too: whoever
+//!   presses sends it as themselves and pays for it, and the approval that
+//!   completes a proposal carries the send in the same transaction
+//!   (`approve-and-send`). Nothing here is sent as the account.
 #[allow(warnings)]
 mod bindings;
 mod errors;
@@ -215,6 +218,15 @@ impl Api for AuthMulti {
         Transact::add_action_to_transaction("approve", &psio::to_pssz(&(id,)))
     }
 
+    fn approve_and_send(id: u64) -> Result<(), Error> {
+        own_page_only("approve-and-send")?;
+        // ONE CALL, ONE TRANSACTION: both actions are the current user's.
+        for (method, data) in approval_with_send(id) {
+            Transact::add_action_to_transaction(method, &data)?;
+        }
+        Ok(())
+    }
+
     fn reject(id: u64, reason: String) -> Result<(), Error> {
         own_page_only("reject")?;
         Transact::add_action_to_transaction("reject", &psio::to_pssz(&(id, reason)))
@@ -348,10 +360,10 @@ impl Api for AuthMulti {
         )
     }
 
-    fn send_pre_approved(account: String, id: u64) -> Result<(), Error> {
+    fn send_pre_approved(id: u64) -> Result<(), Error> {
         own_page_only("send-pre-approved")?;
-        name(&account)?;
-        RolesHost::push_pre_approved(&account, "sendPreApproved", &psio::to_pssz(&(id,)))
+        let (method, data) = send_of(id);
+        Transact::add_action_to_transaction(method, &data)
     }
 }
 

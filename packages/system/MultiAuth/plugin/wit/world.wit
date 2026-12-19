@@ -16,8 +16,16 @@ interface api {
         label: string,
     }
 
-    /// The current user approves proposal `id`.
+    /// The current user approves proposal `id`: their own transaction, `approve(id)`. Nothing is sent
+    /// by it, whether or not it completes the proposal.
     approve: func(id: u64) -> result<_, error>;
+
+    /// The current user approves proposal `id` AND SENDS IT, in ONE transaction of their own:
+    /// `approve(id)`, then `sendPreApproved(id)`. For the approval that completes a proposal. The chain
+    /// applies both or neither: where the send is refused (the approvals are not there after all, an
+    /// action of the proposal fails), so is the approval, and the page sends the approval alone
+    /// (`approve`).
+    approve-and-send: func(id: u64) -> result<_, error>;
 
     /// The current user rejects proposal `id`, with a reason.
     reject: func(id: u64, reason: string) -> result<_, error>;
@@ -111,8 +119,9 @@ interface api {
         lifetime: u32,
     }
 
-    /// The send of proposal `id` of `account`, which has the approvals it needs: one
-    /// transaction with no signature whose one action is `account -> sendPreApproved(id)`,
-    /// charged to `account`. Nothing of the current user's is signed.
-    send-pre-approved: func(account: string, id: u64) -> result<_, error>;
+    /// The current user sends proposal `id`, which has the approvals it needs: their own
+    /// transaction, `sendPreApproved(id)`, signed and paid for like any other of theirs. Its actions
+    /// run as the proposal's account; the sender brings no authority (the approvals are the
+    /// authority), and the account needs no fuel.
+    send-pre-approved: func(id: u64) -> result<_, error>;
 }

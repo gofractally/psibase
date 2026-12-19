@@ -1,7 +1,8 @@
 //! The owner's story (2026-12-14): alice is a manager of an LLC (2 of 3
 //! managers: alice, bob, carol) and the LLC is a member of a union (3 of
 //! 5: the LLC, dave, erin, frank, harbor). Every step is a transaction
-//! through transact; every send is unsigned.
+//! through transact; every send is a person's own transaction, as
+//! themselves (who sends pays; the authority is the approvals).
 
 use super::queries::proposal;
 use super::*;
@@ -39,8 +40,8 @@ fn approvers_of(chain: &Chain, id: u64) -> Vec<AccountNumber> {
         .collect()
 }
 
-// FAULT: (a) the LLC's agreement, met by its managers and sent
-// unsigned, is not an approval at the union, or is more than one; (d)
+// FAULT: (a) the LLC's agreement, met by its managers and sent by one
+// of them, is not an approval at the union, or is more than one; (d)
 // the LLC's seat counts twice when it agrees twice; (f) the steps do
 // not show where each rung stands, from either rung.
 #[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
@@ -84,16 +85,16 @@ fn the_inner_accounts_agreement_is_one_seat_at_the_outer_account(
         "only a member of the account",
     );
 
-    // The LLC is not at 2 of 3: its send is refused, and the union's
+    // The LLC is not at 2 of 2: its send is refused, and the union's
     // payment has dave alone.
-    refused(send(&chain, LLC, agree), &no_authority(LLC));
+    refused(send(&chain, ALICE, agree), &not_approved(1, 2));
     assert_eq!(approvers_of(&chain, payment), vec![DAVE]);
 
-    // Bob completes the LLC's agreement. The LLC's unsigned send IS its
-    // approval at the union: one seat.
+    // Bob completes the LLC's agreement. Its send (bob's, as himself) IS
+    // the LLC's approval at the union: one seat.
     assert!(Wrapper::push_from(&chain, BOB).approve(agree).get()?);
     assert_eq!(proposal(&chain, BOB, agree)["complete"], true);
-    ok(send(&chain, LLC, agree));
+    ok(send(&chain, BOB, agree));
     assert_eq!(approvers_of(&chain, payment), vec![DAVE, LLC]);
     let outer = proposal(&chain, DAVE, payment);
     assert_eq!(
@@ -105,20 +106,20 @@ fn the_inner_accounts_agreement_is_one_seat_at_the_outer_account(
         json!([{"member": "dave"}, {"member": "llc"}])
     );
     assert_eq!(outer["canStillApprove"], json!(["erin", "frank", "harbor"]));
-    refused(send(&chain, UNION, payment), &no_authority(UNION));
+    refused(send(&chain, DAVE, payment), &not_approved(2, 3));
 
     // (d) The LLC agrees a second time (alice and carol): its send is
     // refused by the union's proposal, and the seat is still one.
     let again = llc_agrees(&chain, payment);
     assert!(Wrapper::push_from(&chain, CAROL).approve(again).get()?);
-    refused(send(&chain, LLC, again), "already approved");
+    refused(send(&chain, CAROL, again), "already approved");
     assert_eq!(approvers_of(&chain, payment), vec![DAVE, LLC]);
     assert_eq!(proposal(&chain, DAVE, payment)["approvals"], 2);
-    refused(send(&chain, UNION, payment), &no_authority(UNION));
+    refused(send(&chain, DAVE, payment), &not_approved(2, 3));
 
-    // The third seat: erin. Then the union's own unsigned send.
+    // The third seat: erin. Then the union's send, hers.
     assert!(Wrapper::push_from(&chain, ERIN).approve(payment).get()?);
-    ok(send(&chain, UNION, payment));
+    ok(send(&chain, ERIN, payment));
     assert_eq!(issuer_of(&chain, 651), Some(UNION));
     Ok(())
 }
@@ -158,7 +159,7 @@ fn an_inner_rejection_or_expiry_leaves_the_outer_proposal_open(
     chain.start_block_after(MicroSeconds::from_ticks(
         (MIN_LIFETIME as i64 + 5) * 1_000_000,
     ));
-    refused(send(&chain, LLC, late), &no_authority(LLC));
+    refused(send(&chain, BOB, late), "proposal expired");
     assert_eq!(Wrapper::push_from(&chain, ASKER).sweep(10).get()?, 1);
     assert!(stored(&chain, payment).is_some());
     assert_eq!(approvers_of(&chain, payment), vec![DAVE]);
@@ -166,7 +167,7 @@ fn an_inner_rejection_or_expiry_leaves_the_outer_proposal_open(
     // The LLC proposes again, and this time agrees.
     let third = llc_agrees(&chain, payment);
     assert!(Wrapper::push_from(&chain, CAROL).approve(third).get()?);
-    ok(send(&chain, LLC, third));
+    ok(send(&chain, CAROL, third));
     assert_eq!(approvers_of(&chain, payment), vec![DAVE, LLC]);
     Ok(())
 }
@@ -209,20 +210,20 @@ fn an_inner_proposal_whose_outer_one_ended_cannot_be_sent_and_says_so(
     for who in [ERIN, FRANK] {
         Wrapper::push_from(&chain, who).approve(sent).get()?;
     }
-    ok(send(&chain, UNION, sent));
+    ok(send(&chain, FRANK, sent));
     chain.start_block_after(MicroSeconds::from_ticks(
         (MIN_LIFETIME as i64 + 5) * 1_000_000,
     ));
 
     // Before the sweep the expired one is still a row: the LLC's
     // approval of it is refused because it expired.
-    refused(send(&chain, LLC, inner[2]), "proposal expired");
+    refused(send(&chain, BOB, inner[2]), "proposal expired");
     assert_eq!(Wrapper::push_from(&chain, ASKER).sweep(10).get()?, 1);
 
     for (outer, inner) in [withdrawn, sent, expired].into_iter().zip(&inner) {
         // Approved at the LLC, and unsendable: the union has no such
         // proposal.
-        refused(send(&chain, LLC, *inner), "no such proposal");
+        refused(send(&chain, BOB, *inner), "no such proposal");
         let kept = stored(&chain, *inner).expect("the inner proposal stays");
         assert_eq!(kept.approvals.len(), 2);
         let view = proposal(&chain, ALICE, *inner);
@@ -278,7 +279,7 @@ fn an_agreement_sent_too_late_to_another_auth_service_fails_and_can_be_sent_agai
 
     // The other service closes its matter before the LLC's send.
     other.close(7).get()?;
-    refused(send(&chain, LLC, id), "the matter is closed");
+    refused(send(&chain, BOB, id), "the matter is closed");
     let kept = stored(&chain, id).expect("still there");
     assert_eq!(kept.approvals.len(), 2);
     assert!(closed(&chain, LLC, id).is_none());
@@ -287,12 +288,12 @@ fn an_agreement_sent_too_late_to_another_auth_service_fails_and_can_be_sent_agai
         "deciding"
     );
     // Again, and again refused: still nothing used up.
-    refused(send(&chain, LLC, id), "the matter is closed");
+    refused(send(&chain, BOB, id), "the matter is closed");
     assert!(stored(&chain, id).is_some());
 
     // The matter is open again: the same approved proposal is sent.
     other.open(7).get()?;
-    ok(send(&chain, LLC, id));
+    ok(send(&chain, BOB, id));
     assert_eq!(agreed(&chain), Some(vec![LLC]));
     assert_eq!(closed(&chain, LLC, id).unwrap().outcome, EXECUTED);
     assert_eq!(
@@ -304,7 +305,7 @@ fn an_agreement_sent_too_late_to_another_auth_service_fails_and_can_be_sent_agai
     // the LLC is refused there, and stays approved here.
     let second = propose(&chain, ALICE, LLC, vec![agree()]);
     assert!(Wrapper::push_from(&chain, CAROL).approve(second).get()?);
-    refused(send(&chain, LLC, second), "this seat has agreed already");
+    refused(send(&chain, CAROL, second), "this seat has agreed already");
     assert_eq!(agreed(&chain), Some(vec![LLC]));
     assert!(stored(&chain, second).is_some());
     Ok(())

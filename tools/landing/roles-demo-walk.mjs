@@ -13,7 +13,7 @@
 // PART 1, all of it through Home and the pages: larimerllc (2 of alice, bob, carol) gets a name.
 //   alice enters larimerllc in Home, saves its Profile; Home unwinds the send through auth-multi's plugin, which asks
 //   on its own page why; alice's own signed transaction is the proposal. bob finds it under Waiting, presses
-//   "Approve and send": his approval is his transaction, the send is larimerllc's own, with no signature.
+//   "Approve and send": ONE transaction of his own, his approval and with it the send, which he pays for.
 // PART 3, two rungs, all of it in the browsers: alice, as larimerllc, as a member of tradeunion, saves tradeunion's
 //   Profile. Home unwinds it through union-vote's plugin (its page asks for the motion's title) and then through
 //   auth-multi's (why): ONE transaction signed by alice, the proposal at larimerllc to open the motion. bob approves
@@ -128,7 +128,7 @@ const writeStory = (ended) => {
 <p style="margin:8px 0 0"><b>As alice, through larimerllc:</b> press <b>@alice</b> at the top right and in the menu press the row <b>larimerllc</b>. The top now reads alice › larimerllc. Open the same menu again and press the row <b>tradeunion</b>: alice › larimerllc › tradeunion. Then press <b>Union Vote</b> under Your apps: it is the union's page as larimerllc sees it, 12 votes.</p>
 <p style="margin:8px 0 0;color:#555">For a second person at the same time use a private window or another browser profile, as the walk does (one browser each). These clicks were made in a headless browser; the device's passkey prompt in step 3 is the one thing it does not show.</p>
 </div>
-<p style="margin:0 0 10px"><b>1. A company three people run.</b> Alice, Bob and Carol share the account <b>larimerllc</b>; two of the three must approve anything it does. Alice picks larimerllc from her account menu, changes its profile and presses Save. Nothing is sent: the account's own page asks her why, shows exactly what would be sent, and her answer becomes a proposal. Bob sees "1 waiting" in his menu, reads the proposal and presses "Approve and send". The company's profile has changed. Nobody signed as the company; the company paid the fee.</p>
+<p style="margin:0 0 10px"><b>1. A company three people run.</b> Alice, Bob and Carol share the account <b>larimerllc</b>; two of the three must approve anything it does. Alice picks larimerllc from her account menu, changes its profile and presses Save. Nothing is sent: the account's own page asks her why, shows exactly what would be sent, and her answer becomes a proposal. Bob sees "1 waiting" in his menu, reads the proposal and presses "Approve and send". The company's profile has changed. Nobody signed as the company; Bob, who pressed, paid the fee.</p>
 <p style="margin:0 0 10px"><b>2. A union the company is a member of.</b> <b>tradeunion</b> acts by vote: 60 votes, 31 carry a motion. larimerllc holds 12, Dave 20, Erin 16. Dave moves to pay the printer 500 psi. Alice, acting as larimerllc, presses "Vote yes" on the union's page; again it becomes a proposal at larimerllc, Bob approves, the company's 12 votes are cast, the motion has passed, Dave presses "Send it now", and the printer has 500 psi more, once. Erin, who did nothing, sees what her union did.</p>
 <p style="margin:0 0 10px"><b>3. Two steps away.</b> Alice goes through larimerllc into tradeunion and changes the union's profile. The union asks for a motion's title, larimerllc asks why, and what Alice signs is one proposal at larimerllc to move that motion. Bob approves; Dave votes and sends; the union has the name Alice typed. Last, the union's own page opened three deep is larimerllc's page: its 12 votes, Alice's name nowhere on it.</p>
 <p style="margin:0 0 10px"><b>4. A company among the approvers of another.</b> <b>lholdings</b> needs both of its approvers: Carol, and the company larimerllc. Carol proposes its name; larimerllc's approval is itself something larimerllc decides, so it becomes a proposal at larimerllc, which Bob approves; then lholdings has its two approvals and Carol sends it. <i>Not in the browser yet:</i> Alice cannot enter lholdings through larimerllc, another account of the same kind, for the same reason as the Wallet (the node still answers a page as the person); her proposal at larimerllc is made from the command line here.</p>
@@ -143,7 +143,7 @@ const writeStory = (ended) => {
 <li>A caution about story 3: the trade union works two steps away only because the union's demo service answers its questions to anybody. It is not proof that a private account can be read through another account; that waits for the same change to the node.</li>
 <li>While somebody acts as a shared account the Wallet still does not load for it (the reason above). It now waits between tries instead of asking without a pause; the count is in the steps below.</li>
 <li>The union's open page follows a change of its members and votes by itself. It does not yet follow a new motion or a vote cast from somewhere else: the union's service says nothing about those, so that page shows them when it is opened or looked at again.</li>
-<li>Everything else below is pressed on the real pages and signed in the browser; larimerllc's and tradeunion's own sends carry no signature and are pushed by Home.</li>
+<li>Everything else below is pressed on the real pages and signed in the browser; what larimerllc's people approve is sent by the one of them who presses, in their own signed transaction; tradeunion's own send carries no signature and is pushed by Home.</li>
 </ul></div>
 <p style="margin:0 0 8px"><b>The cast.</b> alice, bob, carol: the three approvers of <b>larimerllc</b> (2 of 3 must approve). <b>lholdings</b>: larimerllc and carol, both must approve. <b>tradeunion</b>: larimerllc 12 votes, dave 20, erin 16, franksons 6, harborcoop 6; a motion passes at 31 of 60. The printer is paid. Every picture is of the real pages on real data; the mark on each step says how the step was driven.</p>
 <p style="margin:0 0 16px">The same accounts on a terminal: <a href="social-rolesdemo-terminal-shared-accounts.txt">Shared accounts in the terminal client, as bob</a> (what waits, and an approval made there), and <a href="social-rolesdemo-terminal-union-vote.txt">Union Vote in the terminal client, as erin</a>.</p>
@@ -246,7 +246,7 @@ const enter = async (p, role) => {
     await p.page.waitForFunction((role) => window.__home?.role?.account === role, role, { timeout: T });
     await p.page.waitForTimeout(800);
 };
-/** bob presses the one button of a proposal that lacks one approval: his approval, then the account's own send. */
+/** bob presses the one button of a proposal that lacks one approval: his approval and the send, one transaction of his own. */
 const approveAndSend = async (p, id) => {
     const f = await waitingPage(p, id);
     const button = f.locator('[data-do="approve"]');
@@ -377,7 +377,7 @@ try {
         return `the page's own words: "${(await text(f.locator(".says"))).slice(0, 200)}"`;
     });
 
-    await step(bob, "bob-approved-sent", 'bob presses "Approve and send": his approval is his transaction; the send is larimerllc\'s own, with no signature, and larimerllc pays for it', "page", async () => {
+    await step(bob, "bob-approved-sent", 'bob presses "Approve and send": his approval and the send are one transaction of his own, which he pays for; its actions run as larimerllc', "page", async () => {
         await approveAndSend(bob, first.id);
         const closed = await until(`proposal ${first.id} in larimerllc's history`, history, (all) => all.some((h) => h.id === first.id), 60000);
         const mine = closed.find((h) => h.id === first.id);
@@ -753,7 +753,7 @@ try {
         return `bob read: "${says.slice(0, 160)}". Proposal ${inner.id} at larimerllc: executed. Proposal ${held.id} at ${HOLD}: approved by carol and larimerllc, 2 of 2, ready, not sent yet`;
     });
 
-    await step(carol, "holdings-sent", "carol presses Send: lholdings' own send, with no signature; lholdings has the name she typed", "page", async () => {
+    await step(carol, "holdings-sent", "carol presses Send: her own transaction, which she pays for; lholdings has the name she typed", "page", async () => {
         await homeAsSelf(carol);
         await carol.page.goto(`${HOME}/@auth-multi/#/${HOLD}/waiting/${held.id}`);
         const f = await holdPage(carol, held.id);
@@ -772,12 +772,12 @@ try {
     // larimerllc with the Profile form open, is told she no longer is, without pressing anything.)
     const peopleOf = (f) => f.locator(".prow[data-member]").evaluateAll((rows) => rows.map((r) => r.dataset.member).sort().join(","));
     const member = (account) => ({ account, key_service: "", key: "", level: "approve", label: "" });
-    /** bob proposes larimerllc's people, carol approves, larimerllc sends: all from the terminal and the command line. */
+    /** bob proposes larimerllc's people, carol approves and sends (her own transaction): all from the terminal and the command line. */
     const setPeople = async (names, reason) => {
         const id = Number(execFileSync(`${DEMO}/clpsi.sh`, ["bob", "call", "auth-multi", "propose_set_record", JSON.stringify({ account: "larimerllc", members: names.map(member), needed: 2, control: 2, public: false, lifetime: 604800, reason })], { encoding: "utf8" }).trim().split("\n").pop());
         check(Number.isInteger(id) && id > 0, `the proposal's number: ${id}`);
         asPerson("carol", "auth-multi", "approve", { id });
-        push(null, { sender: "larimerllc", service: "auth-multi", method: "sendPreApproved", data: { id } });
+        push("carol", { sender: "carol", service: "auth-multi", method: "sendPreApproved", data: { id } });
         await until("larimerllc's new people", () => asPerson("bob", "auth-multi", "record", { account: "larimerllc" }), (r) => r.members.map((m) => m.account).sort().join(",") === [...names].sort().join(","), 45000);
         return id;
     };
@@ -808,7 +808,7 @@ try {
         out = await setPeople(["bob", "carol"], "Alice steps out for a while");
         const rows = asPerson("alice", "roles", "roles_of", { who: "alice" });
         check(!rows.some((r) => r.account === "larimerllc"), `the registry still gives alice larimerllc: ${JSON.stringify(rows)}`);
-        return `proposal ${out}: larimerllc → auth-multi::setRecord (bob, carol; 2 of 2), proposed by bob, approved by carol, sent by larimerllc with no signature. The registry no longer gives alice larimerllc`;
+        return `proposal ${out}: larimerllc → auth-multi::setRecord (bob, carol; 2 of 2), proposed by bob, approved by carol, sent by carol in a transaction of her own. The registry no longer gives alice larimerllc`;
     });
     await step(bob, "bob-people-follow", "bob's People page, which nobody touched, no longer lists alice: the account's service said its people changed", "page", async () => {
         await until("bob's page without alice", () => peopleOf(peoplePage), (list) => list === "bob,carol", 30000);

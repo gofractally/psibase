@@ -318,3 +318,26 @@ fn only_the_host_signs_the_plugin_in() {
     let (answer, _) = call(HOST, APP, 40, LOGIN, args);
     assert!(answer.is_ok(), "{answer:?}");
 }
+
+// FAULT: another app's plugin, another app's view or the host has this
+// plugin approve, or send an approved proposal, as the signed-in person:
+// a transaction of theirs that they did not ask for on this app's own
+// view. (The played host panics when it is handed a transaction here: for
+// a caller these are not for, none may reach it.)
+#[test]
+fn an_approval_with_its_send_and_a_send_are_for_the_apps_own_view() {
+    signed_in();
+    let id = psio::to_pssz(&(34u64,));
+    let mut request = 10;
+    for method in ["approve", "approve_and_send", "send"] {
+        for (from, origin) in NOT_THE_OWN_VIEW {
+            request += 1;
+            let (answer, seen) = call(from, origin, request, method, id.clone());
+            assert!(
+                answer.as_ref().is_err_and(|said| said.contains(OWN_PAGE)),
+                "{method} from {from} of {origin}: {answer:?}"
+            );
+            assert_eq!(seen.queries, 0, "{method} from {from} of {origin}");
+        }
+    }
+}
