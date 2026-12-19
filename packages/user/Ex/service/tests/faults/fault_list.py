@@ -491,6 +491,16 @@ EQUIVALENT = [
 # LE9n the level's alone: green over the whole stage 2 set, red under the own vector
 # `cover-twice-into-lend-level` (`cover(market, 2)` answers 1 where the model says 2). The rest of the list
 # runs on the second machine (one job at 05b1a3526c, which has LE9 and LW3 as they were before this).
+# 2026-12-19, `built` AS THE VECTOR WRITES IT (the driver at 01048fe793): SO5b red under `band-speed-zero` (the
+# final query answers 47), SO5v red under `m-credit-deposits` by the vector's own event 17.
+# 2026-12-19, RULE 4c UNDER STAGE 2 (FAULTS_4C, 11), on the first machine, the tree at f29e872555, one build and
+# one filtered test each: ALL 11 RED. EP1 and EP8: `proportion-enter-clock-long` step 7 is `fault: leg` where
+# the vector says `too much` (the figure is not that of the rows the entry is made on, so the two amounts
+# convert and the guard refuses). EP2: `proportion-enter-crowd` step 22 succeeds where the vector says `too
+# much`. EP3: its step 23 is `fault: leg`. EP4: its step 23 says `levels` 1. EP5: `proportion-enter-netted`,
+# the leaver's claim is `nothing to claim`. EP7: `proportion-enter-outside-left` step 22 is `fault: leg` (the
+# second K1 covered the one still outside and moved the rows). EP9: `proportion-enter-band-edge` step 5
+# succeeds. EP1u, EP2u, EP6: the unit test of what the entry asks its world for.
 RED_WITH_2F = ['Q%d' % i for i in range(1, 17)]
 RED_BEFORE_2F = ['W1', 'W2', 'W3', 'W4', 'O1', 'O2', 'O3', 'CR1', 'CR2', 'CR3', 'T1', 'T2', 'T4', 'T5']
 # `--todo`: the rest of 2f, then what of 2a and 2b never ran, then the 14 to run again.
