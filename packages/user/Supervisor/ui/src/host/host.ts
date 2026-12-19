@@ -1387,7 +1387,8 @@ export class ClientHost {
                 // A name of the HOST's own events (`REQUEST_WAITING`): not a plugin's to emit.
                 this.deps.log(`${app}: its plugin emitted ${JSON.stringify(message.method.slice(0, 40))}, a name of the host's own events: not passed on`);
             } else {
-                // (A page set apart is not told: what this instance emits is not that page's plugin's.)
+                // (A page set apart is not this instance's, and is sent nothing of it: `apart`. Asked again when the
+                // names are there, since a page may be set apart while they are looked up.)
                 const pages = [...this.channels].filter((channel) => channel.app === app && !this.apart.has(channel));
                 if (!pages.length) continue;
                 const body = this.deps.pql?.displayAccounts(app, message.json, this.floorOf(pages)) ?? message.json;
@@ -1395,7 +1396,7 @@ export class ClientHost {
                 const send = (json: string) => {
                     if (epoch !== this.epoch) return;
                     for (const page of pages)
-                        if (this.channels.has(page))
+                        if (this.channels.has(page) && !this.apart.has(page))
                             page.send({ kind: "event", session: this.deps.session, name: message.method, json, ...eventBlock(this.floors.get(page)) });
                 };
                 if (typeof body === "string") send(body);

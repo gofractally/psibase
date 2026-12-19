@@ -545,6 +545,27 @@ describe("a page of a marked app connects: the file is asked for again, conditio
         expect(next.states().at(-1)).toMatch(/^stale: lost: /);
     });
 
+    it("AN EVENT WHOSE ACCOUNT NAMES ARE STILL BEING LOOKED UP when the page is set apart is not sent to it once the names are there", async () => {
+        const { h, open } = await running();
+        // The names in an event's body are looked up (pql.ts `displayAccounts`), and here the answer waits.
+        let named!: (json: string) => void;
+        const deps = (h.host as unknown as { deps: { pql?: unknown } }).deps;
+        deps.pql = { compile: () => undefined, forget: () => undefined, resetNames: () => undefined, displayAccounts: () => new Promise<string>((resolve) => (named = resolve)) };
+        h.broker.emits("shop", "changed");
+        expect(open.events()).toEqual([]);
+        // Meanwhile the app is upgraded and another page of it connects: the first page is set apart.
+        upgraded(h, "shop", 12);
+        const next = h.page("shop");
+        await next.connect();
+        expect(open.states().at(-1)).toBe("stale: shop was updated on the network: reload this page");
+        // The names arrive: the event is of the plugin that ended, and the page set apart is sent nothing of it.
+        named("null");
+        await idle();
+        expect(open.events()).toEqual([]);
+        // (The page that connected afterwards was not open when the event was emitted.)
+        expect(next.events()).toEqual([]);
+    });
+
     it("A CALL UNDER WAY at the plugin that is replaced is answered: the instance ended (the broker's word), and the page is told to load again", async () => {
         const { h, open } = await running();
         h.host.call(open.channel, 7, "wait", "[]");
