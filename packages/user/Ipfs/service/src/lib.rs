@@ -446,10 +446,35 @@ pub struct CodeFile {
     pub name: String,
 }
 
+/// What the store has under a content id (`stat`).
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct Stat {
+    /// `FILE` (0) or `FOLDER` (1).
+    pub kind: u8,
+    /// A file's bytes, all of them, however many chunks it is. A folder: 0.
+    pub size: u64,
+    /// Where the bytes are kept: 0 objective, 1 replicated. A file of one
+    /// chunk: that chunk's tier. A file of more than one chunk, and a
+    /// folder: 0, which is where its own rows are; each chunk of such a
+    /// file has its own tier, which the `stat` of that chunk's id says.
+    pub tier: u8,
+}
+
 #[psibase::service(name = "ipfs", tables = "tables")]
 pub mod service {
     use crate::store;
-    use crate::{ChunkIn, CodeFile, EntryIn};
+    use crate::{ChunkIn, CodeFile, EntryIn, Stat};
     use psibase::*;
 
     /// Stores chunks: at most 2 in one action, each at most 1,048,576 bytes
@@ -521,6 +546,59 @@ pub mod service {
     #[action]
     fn setPath(path: String, id: String) {
         store::set_path(get_sender(), &path, &id);
+    }
+
+    /// Stores `bytes` as one file at `path` in the sender's files and
+    /// answers its content id (in text): `putChunks` of one chunk and
+    /// `setPath`, in one action, for a service that holds the bytes in its
+    /// own action (gofractally/psibase#2592). The hash is computed here
+    /// instead of checked, and the id is the one the IPFS tools give the
+    /// same bytes, and the one the other way of storing them gives.
+    ///
+    /// At most one chunk, 1,048,576 bytes: more is refused, and is put as
+    /// its chunks. No bytes at all is a file: the empty file. `tier` is
+    /// `putChunks`'s (0 objective, 1 replicated), and a chunk the store has
+    /// is treated as there. Everything about `path` is `setPath`'s: what
+    /// was at that path is replaced in this one action, and what nothing
+    /// else names of it is released as an `unpin` releases; the folder
+    /// above `path` must be there; a path ending in `.br` says the bytes
+    /// are the Brotli stream of the file. The files are the SENDER's: a
+    /// service that calls this writes its own files, nobody else's.
+    #[action]
+    fn put(path: String, bytes: Vec<u8>, tier: u8) -> String {
+        store::put(get_sender(), &path, &bytes, tier)
+    }
+
+    /// For each content id (in text), in the order asked: what the store
+    /// has under it, or nothing where it is not stored whole (nothing is
+    /// stored under it, nothing holds it, its release has begun, or the
+    /// text is no content id). At most 64 ids; more is refused. Anyone may
+    /// call it, and it changes nothing: it is the form of the query
+    /// service's `stat` that a service calls inside a transaction.
+    ///
+    /// Only the store's small rows are read, never content, so the answer
+    /// is the same for both tiers: THE SIZE AND TIER OF A REPLICATED FILE
+    /// ARE KNOWN HERE (they are on its chunk's row, which is objective);
+    /// its BYTES are what no transaction can read. `size` is of the stored
+    /// bytes: for a file stored compressed, of the Brotli stream. `tier`
+    /// of a file of more than one chunk is 0 whatever its chunks' tiers
+    /// are (`Stat::tier`): whether a transaction can read such a file is
+    /// asked of its chunks. An id says nothing of what the bytes ARE: a
+    /// service that must know reads them, or takes them and calls `put`.
+    #[action]
+    fn stat(ids: Vec<String>) -> Vec<Option<Stat>> {
+        store::stat(&ids)
+    }
+
+    /// The content type the store serves a file named `name` with on an
+    /// account's website and says in `resolve` and in a listing: read
+    /// from the end of the name by the store's one table
+    /// (`core::content_type_of`); `application/octet-stream` for a name
+    /// the table does not know. The name alone decides: nothing is
+    /// stored or read, and no bytes are looked at.
+    #[action]
+    fn contentType(name: String) -> String {
+        crate::core::content_type_of(&name).to_string()
     }
 
     /// Deploys the folder at `folder` of the sender's files as the

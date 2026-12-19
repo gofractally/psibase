@@ -567,6 +567,7 @@ pub fn token_info(details: &logic::TokenDetails) -> api::TokenInfo {
         may_proxy: details.may_proxy,
         cancelled: details.cancelled,
         label: details.label.clone(),
+        keeps_history: details.keeps_history,
     }
 }
 

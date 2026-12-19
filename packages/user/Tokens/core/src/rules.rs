@@ -151,7 +151,9 @@ fn world() -> (MemLedger, Tid) {
             terms::BENEFICIARY_WITHDRAWS | terms::ALL_OR_NOTHING,
         ),
         (ONE_WAY_IN, FUEL_TERMS),
-        (LONG_LIVED, EXCHANGE_TERMS),
+        // (Not linked: what a linked row costs more is counted by
+        // itself, `a_linked_row_costs_...`.)
+        (LONG_LIVED, EXCHANGE_TERMS & !terms::LINKS),
     ] {
         l.push(
             TRUSTEE,
@@ -965,8 +967,9 @@ fn an_offer_names_who_may_withdraw_and_only_what_can_be_offered() {
         l.push(TRUSTEE, &offer(terms::ANYONE_DEPOSITS | terms::KEEP_ZERO)),
         Err(Error::BadSettings)
     );
-    // Reject is an own balance's, and 0x08 and 0x80 are no terms.
-    for bad in [terms::REFUSES, 0x08, 0x80] {
+    // Reject is an own balance's, and 0x80 is no term. (0x08 is one:
+    // the trustee links the row's transfers by counterparty.)
+    for bad in [terms::REFUSES, 0x80] {
         assert_eq!(
             l.push(TRUSTEE, &offer(terms::DEFAULT | bad)),
             Err(Error::BadSettings)
@@ -3270,6 +3273,8 @@ enum Key {
     FileSize(Handle),
     /// The call to a token's issuer.
     Asks(Account, Tid),
+    /// The head row of a pair's chain.
+    Head(Account, Account),
 }
 
 impl Key {
@@ -3405,6 +3410,15 @@ impl Ledger for Counting<'_> {
     fn clean_log(&mut self, now: u32, n: u32) -> u32 {
         self.l.clean_log(now, n)
     }
+    // (A pair's head IS a row an action reads back: counted.)
+    fn pair_head(&self, a: Account, b: Account) -> Option<crate::log::Seq> {
+        self.read(Key::Head(a, b));
+        self.l.pair_head(a, b)
+    }
+    fn set_pair_head(&mut self, a: Account, b: Account, head: Option<crate::log::Seq>) {
+        self.writes.push(Key::Head(a, b));
+        self.l.set_pair_head(a, b, head)
+    }
     fn close_day(&mut self, token: Tid, day: u16, totals: &crate::stats::DayTotals, now: u32) {
         self.l.close_day(token, day, totals, now)
     }
@@ -3497,6 +3511,75 @@ fn counted(
     }
     reads.clear();
     (result, gets, writes.len(), calls)
+}
+
+/// A LINKED ROW COSTS ONE GET AND ONE PUT OF A HEAD ROW FOR EACH PAIR, AND
+/// AN UNLINKED ROW NOTHING: the same transfers through two kinds of row
+/// one trustee offers on the same terms, one with `terms::LINKS`.
+#[test]
+fn a_linked_row_costs_one_get_and_one_put_for_each_pair_and_an_unlinked_row_none() {
+    let (mut l, t) = world();
+    const LINKED: u8 = 60;
+    const PLAIN: u8 = 61;
+    let open = terms::DEFAULT | terms::ANYONE_DEPOSITS | terms::KEEP_ZERO;
+    for (kind, terms) in [(LINKED, open | terms::LINKS), (PLAIN, open)] {
+        l.push(
+            EXCHANGE,
+            &Action::SetOffer {
+                token: t,
+                kind,
+                terms: Some(terms),
+            },
+        )
+        .unwrap();
+    }
+    let mut both = |l: &mut MemLedger, sender, from: fn(u8) -> Addr, to: fn(u8) -> Addr| {
+        let cost = |l: &mut MemLedger, kind: u8| {
+            let (result, gets, writes, calls) =
+                counted(l, sender, &transfer(t, from(kind), to(kind), 3, 0));
+            result.unwrap();
+            let heads = l.state.heads.len();
+            (gets, writes, calls, heads)
+        };
+        let plain = cost(l, PLAIN);
+        let linked = cost(l, LINKED);
+        (plain, linked)
+    };
+    // A deposit that opens the row (a new pair), and one into the row as
+    // it is (the pair's head is there): one get and one put more each
+    // time, and nothing for the row that is not linked.
+    for (round, heads) in [("opens", 1), ("existing", 1)] {
+        let (plain, linked) = both(
+            &mut l,
+            BEN,
+            |_| own(BEN),
+            |kind| Addr::escrow(EXCHANGE, BEN, kind),
+        );
+        assert_eq!(
+            plain.3,
+            heads - 1 + (round == "existing") as usize,
+            "{round}"
+        );
+        assert_eq!(
+            (linked.0, linked.1, linked.2, linked.3),
+            (plain.0 + 1, plain.1 + 1, plain.2, heads),
+            "{round}"
+        );
+    }
+    // Between two people's rows of that trustee: two pairs, two gets and
+    // two puts more.
+    let (plain, linked) = both(
+        &mut l,
+        EXCHANGE,
+        |kind| Addr::escrow(EXCHANGE, BEN, kind),
+        |kind| Addr::escrow(EXCHANGE, STRANGER, kind),
+    );
+    assert_eq!(
+        (linked.0, linked.1, linked.2),
+        (plain.0 + 2, plain.1 + 2, plain.2)
+    );
+    assert_eq!(linked.3, 2);
+    l.check(t);
 }
 
 /// The keys one accepted action wrote.
@@ -4189,14 +4272,22 @@ fn no_key_is_read_twice_and_no_row_written_twice_in_any_action() {
                     // an escrow) the trustee's own balance.
                     // (And where the token proxies transfers: the record
                     // before the call, alone if the issuer handled it.)
+                    // (And where a row is linked: the head of each pair
+                    // the transfer is on, read once and written once.)
+                    let pairs = done
+                        .transfer()
+                        .and_then(|seq| l.state.log.get(&seq))
+                        .map_or(0, |entry| crate::log::links(entry).len());
+                    assert!(pairs <= crate::log::MAX_LINKS);
                     assert!(
-                        ((2..=7).contains(&gets) && writes <= 3) || (gets == 1 && writes == 0),
-                        "{action:?}: {gets} gets, {writes} writes"
+                        ((2..=7 + pairs).contains(&gets) && writes <= 3 + pairs)
+                            || (gets == 1 && writes == 0),
+                        "{action:?}: {gets} gets, {writes} writes, {pairs} pairs"
                     );
                     if !from.is_of_token() && !to.is_of_token() && from.has(sender) {
                         // A party's own transfer between rows reads no
                         // token row unless it needed the issuer's right.
-                        transfers_reading_the_token += (gets > 4) as usize;
+                        transfers_reading_the_token += (gets > 4 + pairs) as usize;
                     }
                 }
             }

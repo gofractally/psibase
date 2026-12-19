@@ -367,11 +367,13 @@ fn an_answer_is_stamped_with_the_block_it_was_read_at_and_says_only_if_it_waited
     assert_eq!(stamp(&parked.0), (None, None));
     assert_eq!(parked.0.header(EXPOSE), Some(WAITED_HEADER));
     assert_eq!(counters(&status), [1, 1, 0, 0, 1, 0]);
-    // That answer can be read by the page that asked when it is a page of
-    // another host of this network (a browser gives a page nothing of an
-    // answer that does not name it): the page is named, with credentials,
-    // and nobody else is. A page of elsewhere, and a request that names no
-    // page, are told nothing.
+    // That answer can be read by the page that asked when it is the
+    // Supervisor's page or a node-local service's, of this node's own name
+    // and at the port that was asked (a browser gives a page nothing of
+    // an answer that does not name it): the page is named, with
+    // credentials, and nobody else is. A page of an app, of a name that
+    // only looks like those, at another port, of elsewhere, and a request
+    // that names no page, are told nothing.
     let from = |origin: &str| {
         let fields = if origin.is_empty() {
             String::new()
@@ -384,20 +386,33 @@ fn an_answer_is_stamped_with_the_block_it_was_read_at_and_says_only_if_it_waited
         );
         timed(&node, raw.as_bytes()).0
     };
-    let sibling = format!("http://{}", host("supervisor"));
-    let answer = from(&sibling);
-    assert_eq!(answer.status, 500, "{}", answer.text());
-    assert_eq!(answer.header("Content-Type"), Some("application/json"));
-    assert_eq!(
-        answer.header("Access-Control-Allow-Origin"),
-        Some(sibling.as_str())
-    );
-    assert_eq!(
-        answer.header("Access-Control-Allow-Credentials"),
-        Some("true")
-    );
-    for other in ["http://elsewhere.example", ""] {
-        let answer = from(other);
+    for sibling in [
+        format!("http://{}", host("supervisor")),
+        format!("http://{}", host("x-admin")),
+    ] {
+        let answer = from(&sibling);
+        assert_eq!(answer.status, 500, "{}", answer.text());
+        assert_eq!(answer.header("Content-Type"), Some("application/json"));
+        assert_eq!(
+            answer.header("Access-Control-Allow-Origin"),
+            Some(sibling.as_str())
+        );
+        assert_eq!(
+            answer.header("Access-Control-Allow-Credentials"),
+            Some("true")
+        );
+    }
+    for other in [
+        format!("http://{}", host("homepage")),
+        format!("http://{}", host("supervisorx")),
+        format!("http://{}", host("xadmin")),
+        format!("http://{}:8080", host("supervisor")),
+        "http://supervisor.localhost".to_string(),
+        "http://supervisor.other.example".to_string(),
+        "http://elsewhere.example".to_string(),
+        String::new(),
+    ] {
+        let answer = from(&other);
         assert_eq!(answer.status, 500, "{}", answer.text());
         assert_eq!(
             answer.header("Access-Control-Allow-Origin"),

@@ -14,8 +14,8 @@
 //!   app's view it started; what would be read), asks the client to bring
 //!   Profiles' view to the front for it (`host::present`), and answers the
 //!   caller at once with a failure of kind `needs-user`. The view shows
-//!   the request (`pending_request`) and tells the plugin the user's
-//!   answer (`answer_request`). Allowed: a row of the persistent table
+//!   the request (the live query's `request(id)`) and tells the plugin the
+//!   user's answer (`answer_request`). Allowed: a row of the persistent table
 //!   `Permission` is written, and the call, delivered once more by the
 //!   broker, returns the profile; from then on that app is not asked
 //!   about again. Declined: the call fails with the kind `declined`, and
@@ -42,6 +42,9 @@
 //! profiles of the accounts its page shows, in one stream (`profiles`). A
 //! LIVE QUERY NEVER ASKS THE USER ANYTHING: an app that may not read is
 //! told so in the answer, and asks with `request_permission(what, why)`.
+//!
+//! THE PLUGIN HAS NO EVENTS: nothing is sent to a view for it to read by.
+//! What changed reaches a view as the next answer of its open query.
 
 use psibase_client_plugin::interface;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -197,19 +200,5 @@ interface! {
         /// Forgets a no: the app is asked about the next time it wants a
         /// profile.
         fn ask_again(app: String);
-    }
-}
-
-pub mod events {
-    use super::*;
-    interface! {
-        pub trait Api = "profiles.events" {
-            /// An app was let read profiles, or its permission taken back.
-            fn permission_changed(app: String);
-            /// A request for a decision came, or was decided.
-            fn requests_changed();
-            /// The user's own profile changed.
-            fn profile_changed();
-        }
     }
 }

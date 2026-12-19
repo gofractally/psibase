@@ -121,7 +121,8 @@ async fn carried(network: &str, seq: Option<u64>, link: &str) -> Option<String> 
 }
 
 /// The bridge's page on this network, as a person opens it: `network` is
-/// the node's host as the client names it.
+/// the node's host as the client names it. An app is used in Home, never at
+/// its own address: the page is the bridge's place in the network's Home.
 fn page_of(network: &str, query: &str) -> String {
     match network.is_empty() {
         true => format!(
@@ -132,7 +133,7 @@ fn page_of(network: &str, query: &str) -> String {
                 format!(" (/{query})")
             }
         ),
-        false => format!("https://bridge.{network}/{query}"),
+        false => format!("https://home.{network}/@bridge/{query}"),
     }
 }
 

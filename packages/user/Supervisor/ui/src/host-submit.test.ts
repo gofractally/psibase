@@ -634,7 +634,7 @@ describe("Supervisor.hostSubmit", () => {
             json: async () => ({ data: { depsFor: null } }),
             text: async () =>
                 String(init?.body).includes("history(")
-                    ? JSON.stringify({ data: { history: { edges: [{ node: { tokenId: 1, c: "vserver", d: "alice", toKind: 31, toTag: "0", amount: first } }] } } })
+                    ? JSON.stringify({ data: { history: { edges: [{ node: { transfer: { tokenId: 1, to: { trustee: "vserver", beneficiary: "alice", kind: 31, tag: "0" }, amount: first } } }] } } })
                     : JSON.stringify({ data: { getBillingConfig: { enabled: true, token: 1 } } }),
         }));
         vi.stubGlobal("fetch", fetched);

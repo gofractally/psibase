@@ -130,6 +130,10 @@ namespace UserService
       static const TokensTerms beneficiaryWithdraws;
       /// Somebody other than the trustee and the beneficiary may deposit.
       static const TokensTerms anyoneDeposits;
+      /// The trustee links this row's transfers by counterparty: each is
+      /// put on the chain of (the row's trustee, each other account of
+      /// the transfer), read newest first by `transfersIn`.
+      static const TokensTerms links;
       /// An account's own balance only: deposits by others are refused.
       static const TokensTerms refuses;
       /// The escrow stays when it is empty.
@@ -140,6 +144,7 @@ namespace UserService
    inline constexpr TokensTerms TokensTerms::trusteeWithdraws{0x01};
    inline constexpr TokensTerms TokensTerms::beneficiaryWithdraws{0x02};
    inline constexpr TokensTerms TokensTerms::anyoneDeposits{0x04};
+   inline constexpr TokensTerms TokensTerms::links{0x08};
    inline constexpr TokensTerms TokensTerms::refuses{0x10};
    inline constexpr TokensTerms TokensTerms::keepZero{0x20};
    inline constexpr TokensTerms TokensTerms::allOrNothing{0x40};

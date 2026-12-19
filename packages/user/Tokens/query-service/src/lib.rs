@@ -79,8 +79,7 @@ pub const NOT_ITS_TRANSFER: &str = "permission denied: a transfer is read by the
 
 /// The refusal of `tokenHistory` for a token whose issuer has not turned
 /// its history on.
-pub const NO_HISTORY: &str =
-    "this token keeps no history for its issuer: its issuer turns that on with setHistory";
+pub const NO_HISTORY: &str = tokens_core::log::NO_HISTORY;
 
 /// The refusal of an issuer's question about what is not its own.
 pub const NOT_SEEN: &str = "permission denied: a token's holders and its whole history are read by its issuer, and only where the token was created to let its issuer see all";
@@ -121,7 +120,8 @@ pub struct HeldRow {
     pub amount: u64,
     /// The row's terms (`Terms` bits): 1 the trustee may
     /// withdraw, 2 the beneficiary may withdraw, 4 somebody other than
-    /// the two may deposit, 32 the row stays when it is empty, 64 funds
+    /// the two may deposit, 8 the trustee links the row's transfers by
+    /// counterparty, 32 the row stays when it is empty, 64 funds
     /// leave only as the whole amount.
     pub terms: psibase::services::tokens::Terms,
     /// The row's orders (`Orders` bits): 1 the trustee's
@@ -238,6 +238,7 @@ impl TransferRecord {
             by,
             memo,
             data,
+            ..
         } = entry
         else {
             return None;
@@ -256,9 +257,52 @@ impl TransferRecord {
     }
 }
 
-/// The refusal of `transfersIn` with a counterparty for a party that has
-/// no counterparty index (after the party's name).
-pub const NO_COUNTERPARTY_INDEX: &str = "has not turned on its counterparty index";
+/// THE CHAIN OF TWO ACCOUNTS, WALKED NEWEST FIRST from its head: the
+/// transfers on it whose numbers are below `before` (and of `token`,
+/// where one is given), at most `limit`. One point read for each record
+/// walked, at most [`SCAN_BUDGET`] of them; the walk ends at the first of
+/// the chain (`prev` 0) and at the first record that is no longer there
+/// (entries expire oldest first: what is older is gone too).
+pub fn walk(
+    reader: &tokens::history::Reader,
+    party: u64,
+    counterparty: u64,
+    token: Option<u32>,
+    before: Option<u64>,
+    limit: usize,
+) -> TransferPage {
+    let pair = tokens_core::log::pair(party, counterparty);
+    let mut page = TransferPage {
+        transfers: Vec::new(),
+        last: psibase::services::tokens::Seq::NONE,
+        more: false,
+    };
+    let mut next = reader.head(party, counterparty).unwrap_or(0);
+    let mut walked = 0;
+    while next != 0 {
+        if page.transfers.len() >= limit || walked >= SCAN_BUDGET {
+            // (There is a record before the last one walked.)
+            page.more = true;
+            break;
+        }
+        let seq = next;
+        let Some(entry) = reader.entry(seq) else {
+            break;
+        };
+        walked += 1;
+        page.last = psibase::services::tokens::Seq(seq);
+        next = tokens_core::log::links(&entry)
+            .iter()
+            .find(|link| (link.a, link.b) == pair)
+            .map_or(0, |link| link.prev);
+        let wanted = before.is_none_or(|before| seq < before)
+            && token.is_none_or(|token| entry.token() == token);
+        if let Some(record) = TransferRecord::of(seq, &entry).filter(|_| wanted) {
+            page.transfers.push(record);
+        }
+    }
+    page
+}
 
 /// A page of `transfersIn`.
 #[derive(
@@ -826,7 +870,8 @@ mod service {
         /// `kind`, the kind of escrow asked about. The answer is the
         /// offer's terms as a number (bits: 1 the trustee may withdraw, 2
         /// the beneficiary may withdraw, 4 somebody other than the two
-        /// may deposit, 32 the row stays when it is empty, 64 funds
+        /// may deposit, 8 the trustee links the rows' transfers by
+        /// counterparty, 32 the row stays when it is empty, 64 funds
         /// leave only as the whole amount); null where the account
         /// offers nothing for that kind in that token. Never refused.
         fn offer(&self, tokenId: TokenId, account: AccountNumber, kind: Kind) -> Option<Terms> {
@@ -1452,11 +1497,20 @@ mod service {
     /// - `party`: the account whose transfers are read.
     /// - `token_id`: absent, of every token; else of that token only
     ///   (read from the index of that token: no scan).
-    /// - `counterparty`: only the transfers between `party` and this
-    ///   account. NOT ANSWERED YET: it needs the party's counterparty
-    ///   links, which are not built, and nothing is scanned in their
-    ///   place: every call that names a counterparty is refused,
-    ///   "<party> has not turned on its counterparty index".
+    /// - `counterparty`: only the transfers on the CHAIN of `party` and
+    ///   this account, newest first: read from the pair's head row and
+    ///   then record by record, each naming the one before it (one point
+    ///   read a record; nothing is scanned). ONLY TRANSFERS THAT TOUCHED A
+    ///   LINKED ROW ARE ON A CHAIN: a row whose terms have the bit 8
+    ///   (`Terms::LINKS`), whose trustee is one of the two accounts, the
+    ///   other being any other account of that transfer. A transfer
+    ///   between own balances is on none, nor one of a row opened without
+    ///   the bit. One chain serves both accounts of the pair. A pair with
+    ///   no chain is answered an empty page (nothing is refused: there is
+    ///   no switch to be off). With `token_id` too, the chain's records of
+    ///   other tokens are walked and left out, at most 512 records a
+    ///   call, so a page may be short with `more` true. A chain ends
+    ///   where its older records have expired.
     /// - `before`: the page has only transfers with a smaller number;
     ///   `Seq::NONE` (0) for the newest.
     /// - `limit`: the most transfers wanted; above 100 it is 100.
@@ -1465,7 +1519,8 @@ mod service {
     /// addresses (`from` and `to`, with kind and tag), its memo and its
     /// data; `last`, the number of the last entry READ (give it as the
     /// next `before`); `more`, whether the party has entries before
-    /// `last`. The party's list also holds entries that are no transfers
+    /// `last` (on a chain: whether the last record walked names one
+    /// before it). The party's list also holds entries that are no transfers
     /// (changes of tokens it issues, sweeps): they are read and left out
     /// (at most 512 entries a call), so a page may be short with `more`
     /// true.
@@ -1481,11 +1536,18 @@ mod service {
         limit: u32,
     ) -> crate::TransferPage {
         asks_as_party(party);
-        if counterparty.is_some() {
-            abort_message(&format!("{party} {}", crate::NO_COUNTERPARTY_INDEX));
-        }
         let limit = (limit as usize).min(MAX_IDS);
         let reader = log();
+        if let Some(counterparty) = counterparty {
+            return crate::walk(
+                &reader,
+                party.value,
+                counterparty.value,
+                token_id,
+                (!before.is_none()).then_some(before.0),
+                limit,
+            );
+        }
         let (kept, last, more) = page_of(
             &reader,
             |after, before, n| reader.of_account(party.value, token_id, after, before, true, n),

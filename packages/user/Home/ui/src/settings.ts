@@ -7,6 +7,7 @@
 // drop-down. This file lays them out and keeps nothing: what a press changes is the dock's to write, in the one place
 // the settings are kept (settings-core.ts `settingsStoreFor`).
 import type { Down } from "./own-page";
+import { type PressHold, pressHold } from "./press-hold";
 import { SECTIONS, type SectionId, type Shown } from "./settings-core";
 
 type El = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string, string>, ...kids: (Node | string)[]) => HTMLElementTagNameMap[K];
@@ -52,9 +53,20 @@ const keyOf = (node: Element) => KEYS.map((name) => `${name}=${node.getAttribute
 export const settingsView = (el: El, deps: SettingsDeps) => {
     let root: HTMLElement | undefined;
     let drawn = "";
+    /** `drawn` with every line of plain words (`.said`) emptied: what the page has apart from those lines. */
+    let drawnBare = "";
     let was: string | undefined;
+    /** The draw waits while a press is on its way inside the frame (press-hold.ts). */
+    let hold: PressHold | undefined;
 
-    const draw = () => {
+    /** `holder` as HTML with its lines of plain words (`.said`: no control is ever in one) emptied. */
+    const bareOf = (holder: HTMLElement) => {
+        const bare = holder.cloneNode(true) as HTMLElement;
+        bare.querySelectorAll(".said").forEach((line) => line.replaceChildren());
+        return bare.innerHTML;
+    };
+
+    const drawNow = () => {
         if (!root) return;
         const shown = deps.shown();
         const of = shown.section === "role" ? deps.role() : SECTIONS.find((s) => s.id === shown.section);
@@ -91,6 +103,16 @@ export const settingsView = (el: El, deps: SettingsDeps) => {
         root.className = shown.section ? (shown.list ? "st-two" : "st-one") : "st-only-list";
         // (Not drawn again under a press that is on its way: only when what it says changed.)
         if (holder.innerHTML === drawn) return;
+        // ONLY A LINE OF PLAIN WORDS CHANGED (where the settings are kept, once the file was read or written): the
+        // line is changed where it stands, and every control stays the element it was.
+        const bare = bareOf(holder);
+        if (bare === drawnBare) {
+            const lines = [...root.querySelectorAll(".said")];
+            holder.querySelectorAll(".said").forEach((line, i) => lines[i]?.replaceChildren(...line.cloneNode(true).childNodes));
+            drawn = holder.innerHTML;
+            return;
+        }
+        drawnBare = bare;
         const focused = root.contains(document.activeElement) ? (document.activeElement as HTMLElement) : undefined;
         const key = focused ? keyOf(focused) : "";
         drawn = holder.innerHTML;
@@ -102,6 +124,7 @@ export const settingsView = (el: El, deps: SettingsDeps) => {
         else if (key) [...root.querySelectorAll<HTMLElement>("button, a")].find((b) => keyOf(b) === key)?.focus({ preventScroll: true });
         was = now;
     };
+    const draw = () => (hold ? hold.draw() : drawNow());
 
     const press = (event: Event) => {
         const to = (event.target as Element).closest<HTMLElement>("[data-settings-go]")?.dataset.settingsGo;
@@ -114,10 +137,14 @@ export const settingsView = (el: El, deps: SettingsDeps) => {
         mount(into: HTMLElement): Down {
             root = into;
             drawn = "";
+            drawnBare = "";
             was = undefined;
             into.addEventListener("click", press);
+            hold = pressHold(into, window, drawNow);
             draw();
             return () => {
+                hold?.stop();
+                hold = undefined;
                 into.removeEventListener("click", press);
                 into.replaceChildren();
                 root = undefined;

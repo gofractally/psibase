@@ -148,6 +148,7 @@ pub const CALLERS: &[(&str, Caller)] = &[
     ("cancel_token", OwnView),
     ("sweep", OwnView),
     ("set_flag", OwnView),
+    ("set_history", OwnView),
     ("set_icon", OwnView),
     ("remove_icon", OwnView),
     // ---- sub-accounts, escrows ----

@@ -635,7 +635,8 @@ fn the_half_in_tokens_goes_to_an_escrow_where_the_inviters_balance_would_not_tak
         // row, 80 bytes of key and value in the token service and so 117.)
         assert_eq!(
             system_writes(&records_before, &chain, &refill.trace),
-            vec![ESCROW_ROW],
+            // (and the log entries of the refill's three transfers)
+            vec![ESCROW_ROW, 3 * super::helpers::TRANSFER_LOG],
             "{why}"
         );
         assert!(holds_what_it_owes(&chain, token), "{why}");
@@ -645,9 +646,10 @@ fn the_half_in_tokens_goes_to_an_escrow_where_the_inviters_balance_would_not_tak
         buy_fuel(&chain, token, ISSUER, payer, 10_0000).get()?;
         let records_before = records(&chain);
         let refill = run(&chain, vec![Wrapper::pack_from(payer).refresh_res()]);
+        // (Its three transfers' log entries, as before, and no row.)
         assert_eq!(
             system_writes(&records_before, &chain, &refill.trace),
-            Vec::<i64>::new(),
+            vec![3 * super::helpers::TRANSFER_LOG],
             "{why}"
         );
         let again = holdings(&chain, token, inviter, accepted);
@@ -745,7 +747,12 @@ fn a_refill_at_settlement_and_at_a_transactions_start_pays_the_commission(
     // Erin's two escrows are new rows, made after the transaction's
     // storage was read: told with what the system stored after
     // settlement, and no part of what Bob stored.
-    assert_eq!(stored_after(&ran.trace), 2 * ESCROW_ROW);
+    // (With them, the log entries of the three transfers settlement
+    // made: the take of his escrow and the two that pay the commission.)
+    assert_eq!(
+        stored_after(&ran.trace),
+        2 * ESCROW_ROW + 3 * super::helpers::TRANSFER_LOG
+    );
     assert_eq!(ran.billed.disk_added, 0);
     assert_eq!(
         due(&chain, BOB),
@@ -794,9 +801,11 @@ fn a_refill_at_settlement_and_at_a_transactions_start_pays_the_commission(
         (owed - owed / 2, owed / 2)
     );
     assert_eq!(stored_after(&ran.trace), 0);
+    // (The log entries of the three transfers the refill made, and
+    // nothing else.)
     assert_eq!(
         system_writes(&records_before, &chain, &ran.trace),
-        Vec::<i64>::new()
+        vec![3 * super::helpers::TRANSFER_LOG]
     );
     assert!(holds_what_it_owes(&chain, token));
     Ok(())

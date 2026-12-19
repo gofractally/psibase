@@ -22,8 +22,6 @@ pub const MAX_SHOTS: u32 = 6;
 /// the file store, as every file read here is, so 1 MiB: stored, and as
 /// the module it is once decompressed. (The P-384 module is about 155 KB.)
 pub const MAX_SIGNER: u64 = 1024 * 1024;
-/// The vectors a loader checks a signer module against.
-pub const MAX_SIGNER_VECTORS: u64 = 64 * 1024;
 pub const MAX_LINK: usize = 200;
 pub const MAX_DEPENDENCIES: usize = 16;
 pub const MAX_REASON: usize = 160;
@@ -55,10 +53,11 @@ pub const SHOT_KINDS: &[(&str, &str)] = &[
 pub fn shot_name(n: u32, ending: &str) -> String {
     format!("appstore/img/screenshot-{n}.{ending}")
 }
-/// A key type's signer module and its vectors (the listing of a verify
-/// service): at the TOP of the listed folder.
+/// A key type's signer module (the listing of a verify service): at the
+/// TOP of the listed folder. The module only: the answers a loader checks
+/// it against are the loader's own, and no file of the folder is served
+/// as them.
 pub const SIGNER: &str = "signer.wasm";
-pub const SIGNER_VECTORS: &str = "signer-vectors.json";
 
 fn resolve(app: AccountNumber, folder: &str, path: &str) -> Option<r_ipfs::Resolved> {
     r_ipfs::Wrapper::call().resolve(app, folder.to_string(), path.to_string())
@@ -390,8 +389,8 @@ fn not_found() -> HttpReply {
     }
 }
 
-/// `GET /listing/<app>/icon`, `/banner`, `/shot/<n>`, `/signer` and
-/// `/signer-vectors`. None: not an address of this door.
+/// `GET /listing/<app>/icon`, `/banner`, `/shot/<n>` and `/signer`. None:
+/// not an address of this door.
 pub fn serve(request: &HttpRequest) -> Option<HttpReply> {
     use psibase::Table;
     let path = request.path();
@@ -463,16 +462,12 @@ pub fn serve(request: &HttpRequest) -> Option<HttpReply> {
                 headers: headers(&tag),
             });
         }
-        // A key type's signer module and its vectors: the two fixed files
-        // at the top of the listed folder, sent as the bytes they are (a
-        // file stored compressed is sent decompressed), under the tag of
-        // the file as it is stored.
-        ("signer", None) | ("signer-vectors", None) => {
-            let (name, kind, most) = if what == "signer" {
-                (SIGNER, "application/wasm", MAX_SIGNER)
-            } else {
-                (SIGNER_VECTORS, "application/json", MAX_SIGNER_VECTORS)
-            };
+        // A key type's signer module: the one fixed file at the top of
+        // the listed folder, sent as the bytes it is (a file stored
+        // compressed is sent decompressed), under the tag of the file as
+        // it is stored.
+        ("signer", None) => {
+            let (name, kind, most) = (SIGNER, "application/wasm", MAX_SIGNER);
             // What the name is, first: a file of one chunk within its
             // bound. Who has it already (its tag) is answered from that
             // alone; the bytes are read, and decompressed, only to be sent.
