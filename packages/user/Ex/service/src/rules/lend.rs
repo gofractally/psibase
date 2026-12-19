@@ -765,7 +765,7 @@ impl<'a, W: World> Act<'a, W> {
         mine: &[OrderRow],
         lends: bool,
         beyond: bool,
-    ) -> R<(u32, bool)> {
+    ) -> R<CancelAllOut> {
         if lends {
             self.k1_steps(false)?;
         }
@@ -794,7 +794,10 @@ impl<'a, W: World> Act<'a, W> {
         if done == 0 && stayed == 0 && !more {
             return Err(NOTHING);
         }
-        Ok((done as u32, more))
+        Ok(CancelAllOut {
+            cancelled: done as u32,
+            more,
+        })
     }
 
     // ----- rules 16 and 16b -------------------------------------------------------

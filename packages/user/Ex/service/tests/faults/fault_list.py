@@ -63,7 +63,7 @@ FAULTS_2AB = [
  ('CK5', 'clockChanged is not said', [(R, '        if self.stepped {\n', '        if false {\n')], 'stage2_clock_average'),
  ('CK6', 'cancel, claim and cancelAll step the clock', [
      (R, '    } else {\n        Act::quiet(w, market)?\n    };\n    act.cancel_or_claim(order, claim)?;\n', '    } else {\n        Act::new(w, market)?\n    };\n    act.cancel_or_claim(order, claim)?;\n'),
-     (R, 'pub fn cancel_all<W: World>(w: &mut W, market: u32) -> R<(u32, bool)> {\n    let mut act = Act::quiet(w, market)?;\n', 'pub fn cancel_all<W: World>(w: &mut W, market: u32) -> R<(u32, bool)> {\n    let mut act = Act::new(w, market)?;\n')], 'the_actions_c1_leaves_out'),
+     (R, 'pub fn cancel_all<W: World>(w: &mut W, market: u32) -> R<CancelAllOut> {\n    let mut act = Act::quiet(w, market)?;\n', 'pub fn cancel_all<W: World>(w: &mut W, market: u32) -> R<CancelAllOut> {\n    let mut act = Act::new(w, market)?;\n')], 'the_actions_c1_leaves_out'),
  # ---- the fixed order of events, and who is sent them
  ('EV1', 'events: an action says clockChanged before paramsChanged', [
      (R, '    pub fn done(mut self) -> R<()> {\n', '    pub fn done(mut self) -> R<()> {\n        if self.stepped {\n            self.w.emit(Event::ClockChanged(self.clock.clone()));\n        }\n'),

@@ -684,6 +684,15 @@ pub struct Legs {
     pub covers: u32,
 }
 
+/// What `cancelAll` did (rule 7b): how many orders it cancelled, and
+/// whether an order of the sender's in the market lies beyond the last one
+/// it judged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct CancelAllOut {
+    pub cancelled: u32,
+    pub more: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct TakeOut {
     pub base: u64,
@@ -2955,7 +2964,7 @@ pub fn cancel_or_claim<W: World>(w: &mut W, order: u64, claim: bool) -> R<()> {
 /// sender's in the market lies beyond the last one it judged. It examines
 /// the first 64 of them and reads no further ([`Act::mine`]). 7L: C1 when
 /// an order of kind LEND is AMONG THOSE IT EXAMINES.
-pub fn cancel_all<W: World>(w: &mut W, market: u32) -> R<(u32, bool)> {
+pub fn cancel_all<W: World>(w: &mut W, market: u32) -> R<CancelAllOut> {
     let mut act = Act::quiet(w, market)?;
     let (mine, beyond) = act.mine();
     let lends = mine.iter().any(|o| o.kind == lend::KIND_LEND);
