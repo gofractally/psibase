@@ -360,6 +360,18 @@ held for the owner, and the service fee to what is held for the treasury.
   `makeBatch` asks the signers itself; then the person's page makes the
   batch when it is due and everything after follows from the signers'
   own transactions.
+- **An upgrade of the plugin does not reach a browser that has the
+  network open.** The host of client plugins is one SharedWorker for a
+  person, shared by every tab of the network, and it starts an app's
+  plugin ONCE and keeps it while any of those tabs is open
+  (`packages/user/Supervisor/ui/src/host`). After this app is deployed
+  again with another schema, a page opened anew is the new page and the
+  plugin that answers it is the old one: a query that selects a new field
+  is refused, and the Bridge screen says "The bridge could not be read".
+  Reloading the page does not help; closing every tab of the network
+  does, and that is what the page says now. Seen on the dev chain on
+  2026-12-19, after two deploys in an hour. The host's to mend (start an
+  app's plugin anew when its file changed); nothing an app can do.
 - **The Move-in screen does not say the proof's share.** Who proves a
   deposit is paid the proof's share of the deposit fee; a person whose
   page proves their own deposit is charged less than the fee the screen

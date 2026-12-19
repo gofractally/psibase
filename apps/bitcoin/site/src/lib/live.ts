@@ -52,7 +52,9 @@ type Entry = {
 /** How long a query nobody watches any more stays open before it is let go of (a timed CLOSE: nothing is read by it). */
 export const LINGER_MS = 5 * 60 * 1000;
 
-const UPDATED = "Bitcoin was updated. Reload this page.";
+// (The plugin that answers is the one the network's host started for this person, which every tab of the network
+// shares and keeps for as long as one of them is open: reloading this page alone leaves the older plugin running.)
+const UPDATED = "Bitcoin was updated while it was open. Close every tab of this network, then open it again.";
 const ENDED = "The bridge stopped answering.";
 
 /** The open queries of one plugin, and those nobody watches with the timer that lets go of each. */
