@@ -620,6 +620,10 @@ const sendApproved = async (p, who, approved, withApproval) => {
  * proposal's page; the account it names is the one whose send was refused. "Not now" sends nothing and leaves the
  * proposal as it is, approved and ready to send. "Pay from <person>" is the one control here that sends: the same
  * send as the person's own, which the person pays for (`hooks.payAndSend`). Nothing is kept of either answer.
+ *
+ * WHAT THE PERSON PAYS FOR IS SAID IN THE QUESTION ITSELF: the send, AND THE SPACE IT USES. Whoever pays for a
+ * transaction pays for what its actions store, and that space is then the person's, not the account's: it does
+ * not come back to them when the account removes what was stored.
  */
 const offerToPay = (p, who, broke, approved) => {
     const notSent = `${approved} Not sent`;
@@ -656,7 +660,7 @@ const offerToPay = (p, who, broke, approved) => {
     const veil = h(
         "div",
         { class: "veil", id: "offer", data: { offer: broke }, vars: { position: "fixed" }, onkeydown: (event) => event.key === "Escape" && notNow() },
-        h("div", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-labelledby": "offer-title", tabindex: "-1" }, h("h3", { id: "offer-title", text: `@${hooks.nameOf(broke)} is out of fuel` }), h("p", { text: `${notSent}.` }), h("p", { text: `Pay for sending it from @${who}?` }), acts),
+        h("div", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-labelledby": "offer-title", tabindex: "-1" }, h("h3", { id: "offer-title", text: `@${hooks.nameOf(broke)} is out of fuel` }), h("p", { text: `${notSent}.` }), h("p", { text: `Pay for sending it from @${who}, including the space it uses?` }), acts),
     );
     // What is behind the sheet cannot be pressed while it is open, by the keyboard either.
     for (const behind of page.children) behind.inert = true;

@@ -220,7 +220,8 @@ export const hooks = {
     },
     // THE SAME SEND AS THE PERSON'S OWN TRANSACTION, WHICH THE PERSON PAYS FOR: asked for only after the person
     // pressed the page's offer for an account that is out of fuel. The service takes it from a member who may
-    // propose or approve, and from nobody else.
+    // propose or approve, and from nobody else. (The person pays for the space the send uses too: whoever pays
+    // for a transaction pays for what its actions store. The page's offer says so.)
     payAndSend: async (id) => {
         await command("api", "payAndSend", [BigInt(id)]);
         await until(() => hooks.proposal(id), (p) => !p);

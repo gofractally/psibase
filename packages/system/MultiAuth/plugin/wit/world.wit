@@ -132,5 +132,9 @@ interface api {
     /// transaction"), so that nobody puts actions of their own around what the account does. This
     /// adds the one action and nothing else; a caller makes no other call that adds an action
     /// beside it.
+    /// WHAT THE USER PAYS FOR: the transaction's time and size, AND THE SPACE ITS ACTIONS STORE
+    /// (whoever pays for a transaction pays for what it stores). That space is then the user's
+    /// own, not the account's: it does not come back to them when the account later removes what
+    /// was stored. A page that offers this send says so in its offer.
     pay-and-send: func(id: u64) -> result<_, error>;
 }

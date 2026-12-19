@@ -188,7 +188,7 @@ describe("the page of an account, for a person, whose names do not fit their num
             { method: "approve", params: [7n] },
             { method: "sendPreApproved", params: [ACCOUNT, 7n] },
         ]);
-        expect(texts("#offer .sheet h3, #offer .sheet p")).toEqual([`@${ACCOUNT} is out of fuel`, "Approved. 3 of 3 have approved. Not sent.", `Pay for sending it from @${ME}?`]);
+        expect(texts("#offer .sheet h3, #offer .sheet p")).toEqual([`@${ACCOUNT} is out of fuel`, "Approved. 3 of 3 have approved. Not sent.", `Pay for sending it from @${ME}, including the space it uses?`]);
         expect(texts("#offer .sheet button")).toEqual(["Not now", `Pay from ${ME}`]);
         expect(page().textContent).not.toContain("#");
         q(`#offer [data-do="pay"]`)!.click();

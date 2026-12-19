@@ -380,14 +380,14 @@ describe("after Approve is pressed", () => {
         expect(order(hooks)).toEqual(["approve", "sendPreApproved"]);
     });
 
-    it("where the account is out of fuel the person is OFFERED to pay: a sheet names the account, says the approval and that it is not sent, and has \"Not now\" and the one \"Pay from\"; nothing of the person's was sent", async () => {
+    it("where the account is out of fuel the person is OFFERED to pay: a sheet names the account, says the approval and that it is not sent, asks whether they pay for the send and the space it uses, and has \"Not now\" and the one \"Pay from\"; nothing of the person's was sent", async () => {
         // (The account that is out of fuel is the one the hooks answer, said by its name.)
         const hooks = await approving(lastOne, three, () => ({ approve: vi.fn(async () => true), sendPreApproved: accountIsOutOfFuel("#kqeh35ftkuwaa"), nameOf: (account: string) => (account === "#kqeh35ftkuwaa" ? "our-team-of-2026" : account) }));
         await press(`.decide [data-do="approve"]`);
         expect(order(hooks)).toEqual(["approve", "sendPreApproved"]);
         expect(sheet()).toEqual({
             title: "@our-team-of-2026 is out of fuel",
-            says: ["Approved. 3 of 3 have approved. Not sent.", `Pay for sending it from @${ME}?`],
+            says: ["Approved. 3 of 3 have approved. Not sent.", `Pay for sending it from @${ME}, including the space it uses?`],
             controls: [
                 { text: "Not now", quiet: true, does: "not-now" },
                 { text: `Pay from ${ME}`, quiet: false, does: "pay" },
@@ -465,7 +465,7 @@ describe("after Approve is pressed", () => {
         await press(`.decide [data-do="send"]`);
         expect(sheet()).toEqual({
             title: `@${ACCOUNT} is out of fuel`,
-            says: ["Approved. 3 of 3 have approved. Not sent.", `Pay for sending it from @${ME}?`],
+            says: ["Approved. 3 of 3 have approved. Not sent.", `Pay for sending it from @${ME}, including the space it uses?`],
             controls: [
                 { text: "Not now", quiet: true, does: "not-now" },
                 { text: `Pay from ${ME}`, quiet: false, does: "pay" },

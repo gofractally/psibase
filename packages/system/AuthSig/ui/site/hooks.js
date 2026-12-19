@@ -152,7 +152,7 @@
  *   THE ACCOUNT'S OWN SEND of a proposal that has its approvals: a second send, unsigned, charged to the account.
  *   `sent`: it was sent. Not sent, with `outOfFuel`: the account (named) cannot pay for it, and nothing was sent;
  *   the page then offers that the person pays. Any other refusal is thrown.
- * @property {(id: number) => Promise<void>} payAndSend                   The same send as the PERSON'S own transaction, which the person pays for: only after they pressed the offer for an account that is out of fuel. A member who may propose or approve may (`mayAct`).
+ * @property {(id: number) => Promise<void>} payAndSend                   The same send as the PERSON'S own transaction, which the person pays for, the space it uses included (the page's offer says so): only after they pressed the offer for an account that is out of fuel. A member who may propose or approve may (`mayAct`).
  * @property {(id: number, reason: string) => Promise<void>} reject
  * @property {(id: number) => Promise<void>} withdraw
  * @property {(fn: (event: RecordEvent) => void) => () => void} onEvent   The service's events 0 to 6. Returns the function that stops it.
