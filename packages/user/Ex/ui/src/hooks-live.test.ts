@@ -5,27 +5,17 @@
 // the shapes the page gets (hooks.ts) are made from the plugin's own bytes.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@psibase/common-lib", async () => {
-    // The library's OWN reading of a refusal that names a hop, and its own error: its source, not played here.
-    // (It reads the page's address when it loads.)
-    vi.stubGlobal("window", { location: { href: "https://ex.example.localhost/" } });
-    const { needsUser, ClientPluginError } = await import("../../../CommonApi/common/packages/common-lib/src/client-plugin");
-    vi.unstubAllGlobals();
-    return {
-        needsUser,
-        ClientPluginError,
-        clientPlugin: () => {
-            throw new Error("the test hands in its plugin");
-        },
-        account: { signIn: vi.fn() },
-        preferences: { current: { appearance: "dark" }, subscribe: () => () => undefined },
-    };
-});
-
-import { ClientPluginError } from "@psibase/common-lib";
+vi.mock("@psibase/common-lib", () => ({
+    clientPlugin: () => {
+        throw new Error("the test hands in its plugin");
+    },
+    account: { signIn: vi.fn() },
+    preferences: { current: { appearance: "dark" }, subscribe: () => () => undefined },
+}));
 
 import type * as H from "./hooks";
 import { hooks } from "./hooks-live";
+import { rowsOf } from "./lib/history";
 import { type Plugin, pxRatio, shape, setPlugin } from "./plugin-live";
 import fixture from "./queries/answers.fixture.json";
 
@@ -42,10 +32,8 @@ const play = (user = "alice") => {
     const states = new Set<(s: State) => void>(), sessions = new Set<(s: State) => void>(); // prettier-ignore
     const opened: Opened[] = [];
     const calls: [string, unknown][] = [];
-    const proceeded: { hop: string }[] = [];
     const answers: { next: unknown } = { next: { state: "APPLIED", id: "7" } };
     const plugin = {
-        proceed: (need: { hop: string }) => void proceeded.push(need),
         live(prepared: Uint8Array, onItem: Opened["onItem"]) {
             const query = { request: hex(prepared), onItem, stopped: false };
             opened.push(query);
@@ -68,7 +56,7 @@ const play = (user = "alice") => {
     };
     setPlugin(plugin as unknown as Plugin);
     return {
-        opened, calls, answers, proceeded,
+        opened, calls, answers,
         /** The plugin's own answer to the query file `name`, handed to the newest open query (`followed`: the library's word that the node sends the plugin its events). */
         answer: (name: string, followed = true) => opened[opened.length - 1].onItem({ block: 9, pending: false, followed, answer: bytes(cases[name].answer) }),
         state: (next: Partial<State>) => { state = { ...state, ...next }; for (const h of states) h(state); },
@@ -116,6 +104,7 @@ describe("each query of the contract is one prepared live query, and its answer 
         stops: () => hooks.stops(1),
         "auto-permission": () => hooks.auto_permission,
         balances: () => hooks.balances(null),
+        "wallet-tokens": () => hooks.wallet_tokens,
         history: () => hooks.history(null, null, null, 20, null),
         "has-permission": () => hooks.has_permission(1),
         quote: () => hooks.quote({ market: 1, mode: "SPOT", side: "BUY", amount: 15000n, limit: { quote: 19n, base: 10n }, kind: "STANDARD", expires: null, auto: false }, null),
@@ -124,7 +113,8 @@ describe("each query of the contract is one prepared live query, and its answer 
     };
 
     it("answers every query file there is", () => {
-        expect(Object.keys(opens).sort()).toEqual(Object.keys(cases).filter((name) => name !== "model").sort());
+        // (Beside the query files the fixture holds `model`, and the history's two other answers: none, and unread.)
+        expect(Object.keys(opens).sort()).toEqual(Object.keys(cases).filter((name) => "request" in cases[name]).sort());
     });
 
     for (const [name, open] of Object.entries(opens)) {
@@ -173,7 +163,7 @@ describe("each query of the contract is one prepared live query, and its answer 
         const base = answered("balances", hooks.balances(null)).value.find((b) => b.token.id === 1)!;
         expect(base.spot).toBe(big(cases.model.spot));
         expect(typeof base.in_orders).toBe("bigint");
-        const entry = answered("history", hooks.history(null, null, null, 20, null)).value.find((e) => e.what === "DEPOSIT")!;
+        const entry = rowsOf(answered("history", hooks.history(null, null, null, 20, null)).value).find((e) => e.what === "DEPOSIT")!;
         expect([entry.amount, typeof entry.seq, entry.incoming, entry.final]).toEqual([123456n, "bigint", true, true]);
         const trade = answered("trades", hooks.trades(1, 10, null)).value[0];
         expect([typeof trade.seq, typeof trade.base, typeof trade.time]).toEqual(["bigint", "bigint", "number"]);
@@ -239,6 +229,61 @@ describe("a live query", () => {
         expect(markets).toEqual([]);
     });
 
+    it("a history that could not be read is handed on as unread, whatever failed it; one that has no rows is an empty list", () => {
+        // (The bytes are the plugin's own: its answer where the token service refuses the read, and where she has no rows.)
+        const told = fixture as unknown as { "history-unread": { answer: string; errors: { message: string }[] }; "history-none": { answer: string } };
+        const host = play();
+        const seen: (H.Entry[] | H.Unread)[] = [];
+        hooks.history(null, null, null, 20, null)((answer) => seen.push(answer));
+        const hand = (answer: Uint8Array) => host.opened[0].onItem({ block: 9, pending: false, followed: true, answer });
+        hand(bytes(told["history-unread"].answer));
+        expect(told["history-unread"].errors[0].message.length).toBeGreaterThan(0);
+        expect(seen).toEqual([{ unread: told["history-unread"].errors[0].message }]);
+        hand(bytes(told["history-none"].answer));
+        expect(seen[1]).toEqual([]);
+        // ANY failure of the read, and not these words: an answer that cannot be read at all is unread too.
+        hand(new Uint8Array([2]));
+        expect(Array.isArray(seen[2])).toBe(false);
+        expect(Object.keys(seen[2])).toEqual(["unread"]);
+        // (And rows are rows.)
+        host.answer("history");
+        expect(rowsOf(seen[3]).length).toBeGreaterThan(0);
+    });
+
+    it("the wallet's list: null where the wallet has not let this app read, and where no answer can be had; never an empty list of either", () => {
+        // (The bytes are the plugin's own: its answer where the wallet has not let it read.)
+        const told = fixture as unknown as { "wallet-tokens-unread": { answer: string; data: { walletTokens: null } } };
+        const host = play();
+        const seen: (H.Balance[] | null)[] = [];
+        hooks.wallet_tokens((answer) => seen.push(answer));
+        const hand = (answer: Uint8Array) => host.opened[0].onItem({ block: 9, pending: false, followed: true, answer });
+        hand(bytes(told["wallet-tokens-unread"].answer));
+        expect(seen).toEqual([null]);
+        hand(new Uint8Array([2]));
+        expect(seen).toEqual([null, null]);
+        // (And a list is the list: what the wallet has of each, and what the exchange holds, whole numbers.)
+        host.answer("wallet-tokens");
+        expect(seen[2]!.map((b) => [b.token.id, typeof b.wallet, typeof b.spot])).toEqual([[1, "bigint", "bigint"], [2, "bigint", "bigint"], [3, "bigint", "bigint"]]); // prettier-ignore
+        expect(seen[2]![0].spot).toBe(BigInt(cases.model.spot));
+    });
+
+    it("the two readings a press of the form's button waits for ALWAYS answer: where the plugin's answer cannot be had, the quote is a refusal with the reason and the price is not one", () => {
+        const host = play();
+        const quotes: H.Quote[] = [], prices: (H.ParsedPrice | null)[] = []; // prettier-ignore
+        hooks.quote({ market: 1, mode: "SPOT", side: "BUY", amount: 15000n, limit: { quote: 19n, base: 10n }, kind: "STANDARD", expires: null, auto: false }, null)((q) => quotes.push(q));
+        hooks.parse_price(1, "SELL", "205.5")((p) => prices.push(p));
+        // (An answer that cannot be read at all.)
+        for (const query of host.opened) query.onItem({ block: 9, pending: false, followed: true, answer: new Uint8Array([2]) });
+        expect(quotes.length).toBe(1);
+        expect(quotes[0].refused?.length).toBeGreaterThan(0);
+        expect({ ...quotes[0], refused: null }).toEqual({ base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: 0n, minimum: 0n, reach: null, refused: null });
+        expect(prices).toEqual([null]);
+        // (And the plugin's own answers are what they were.)
+        host.opened[0].onItem({ block: 9, pending: false, followed: true, answer: bytes(cases.quote.answer) });
+        host.opened[1].onItem({ block: 9, pending: false, followed: true, answer: bytes(cases["parse-price"].answer) });
+        expect([quotes[1].refused, typeof quotes[1].rests, prices[1]!.limit.quote * 1000n === prices[1]!.limit.base * 2055n]).toEqual([null, "bigint", true]);
+    });
+
     it("says who is signed in from the plugin's state", () => {
         const host = play("");
         const seen: (string | null)[] = [];
@@ -252,7 +297,7 @@ describe("an intent", () => {
     it("is one call of the plugin with 64-bit amounts as decimal text, and resolves to its receipt", async () => {
         const host = play();
         const receipt = await hooks.place_limit({ market: 1, mode: "SPOT", side: "SELL", amount: 18446744073709551615n, limit: { quote: 205n, base: 100n }, kind: "POST_ONLY", expires: null, auto: false });
-        expect(receipt).toEqual({ state: "APPLIED", id: "7", refused: null, ask: null });
+        expect(receipt).toEqual({ state: "APPLIED", id: "7", refused: null });
         expect(host.calls).toEqual([
             ["place_limit", { order: { market: 1, mode: "SPOT", side: "SELL", amount: "18446744073709551615", limit: { quote: "205", base: "100" }, kind: "POST_ONLY", expires: null, auto: false } }],
         ]);
@@ -268,22 +313,7 @@ describe("an intent", () => {
     it("that could not be answered is a refusal with the reason, never a rejection", async () => {
         const host = play();
         host.answers.next = new Error("the plugin did not answer in time");
-        expect(await hooks.withdraw(1, 5n)).toEqual({ state: "REFUSED", id: null, refused: "the plugin did not answer in time", ask: null });
-    });
-
-    it("that the wallet must ask the person about first: its sentence, and ONE press hands the library the way there", async () => {
-        const host = play();
-        // As the supervisor answers a page at the top of its own host: the plugin's call ended in the wallet's
-        // `needs-user`, and the reply names the hop (Supervisor/ui/src/host/host.ts; DOCK-APPS.md 5).
-        host.answers.next = new ClientPluginError("plugin", "needs-user: tokens 9f3a01: Wallet needs your OK: @ex wants to move 0.0005 GOLD.", undefined, { app: "tokens", hop: "hop-7" });
-        const receipt = await hooks.deposit(1, 5n, "SPOT", null, false);
-        expect(receipt).toEqual({ state: "NEEDS_USER", id: null, refused: "Wallet needs your OK: @ex wants to move 0.0005 GOLD.", ask: "hop-7" });
-        expect(host.proceeded).toEqual([]);
-        hooks.open_wallet(receipt.ask!);
-        expect(host.proceeded).toEqual([{ hop: "hop-7" }]);
-        // The same words with no hop named (the wallet's page cannot be gone to from here): a refusal, no button.
-        host.answers.next = new ClientPluginError("plugin", "needs-user: tokens 9f3a01: Wallet needs your OK: @ex wants to move 0.0005 GOLD.");
-        expect((await hooks.deposit(1, 5n, "SPOT", null, false)).state).toBe("REFUSED");
+        expect(await hooks.withdraw(1, 5n)).toEqual({ state: "REFUSED", id: null, refused: "the plugin did not answer in time" });
     });
 
     it("of stage 2 is refused in the service's words and asks the plugin nothing", async () => {

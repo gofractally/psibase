@@ -210,12 +210,58 @@ pub struct State {
 pub struct LendGen {
     /// `SL`: shares of its lendable orders.
     pub sl: u128,
-    /// `SN`: of those, shares under notice.
+    /// `SN`: of those, shares under notice in the level's CURRENT batch of
+    /// notices (run 5: the notices given before the batch's first end).
     pub sn: u128,
-    /// `E`: the sum of `sl * notice_ends` over them.
+    /// `E`: the sum of `sl * notice_ends` over the current batch.
     pub e: W,
+    /// Run 5: shares of noticed orders that are in NO batch any more: they
+    /// have run out, count as nothing in W and, like every noticed share,
+    /// earn nothing.
+    pub due: u128,
+    /// Run 5: the earliest `notice_ends` that ever joined the current batch; 0: no batch.
+    pub base: u32,
+    /// Run 5 (the coordinator's 20:00 line, two batches side by side): the
+    /// OLDER batch, the one that was current before this one: its shares,
+    pub sn0: u128,
+    /// its sum of `sl * notice_ends`,
+    pub e0: W,
+    /// and the earliest `notice_ends` that ever joined it; 0: no older batch.
+    pub base0: u32,
     pub gacc: u128,
     pub snap_a: u128,
+}
+
+impl LendGen {
+    /// The shares that gave no notice: `SL - SN - SN0 - due`. They count
+    /// whole in W, and they alone earn (run 5, shape (c)).
+    pub fn free(&self) -> u128 {
+        self.sl
+            .saturating_sub(self.sn)
+            .saturating_sub(self.sn0)
+            .saturating_sub(self.due)
+    }
+
+    /// THE SIDE RULE: a noticed order is in the current batch (`SN`, `E`)
+    /// when its notice ends at or after `base`; else in the older batch
+    /// (`SN0`, `E0`) when it ends at or after `base0`; else in `due`.
+    pub fn side(&self, notice_ends: u32) -> Side {
+        if self.base != 0 && notice_ends >= self.base {
+            Side::Current
+        } else if self.base0 != 0 && notice_ends >= self.base0 {
+            Side::Older
+        } else {
+            Side::Due
+        }
+    }
+}
+
+/// Where a noticed order's shares are in its level's notice figures.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Side {
+    Current,
+    Older,
+    Due,
 }
 
 /// What an ORDER of kind LEND gains (section 2), with where it rests.
@@ -460,13 +506,13 @@ pub enum Event2 {
     /// A cover step's event 3 (stage 1's `traded`), sent right after its 13.
     CoverTraded(Event),
     /// 15. Run 4 (the coordinator's (iv)): `to_lost`, what of `amount` neither the pot nor
-    /// the reserve paid, and `lost`, `LOST[t]` after it (a pool figure, no person in it).
+    /// the reserve paid (a pool figure, no person in it). Run 5 (the coordinator's (xv)):
+    /// `to_lost` ONLY; the total `LOST[t]` is the query's, and a picture adds.
     LossBooked {
         market: u32,
         token: u32,
         amount: u64,
         to_lost: u64,
-        lost: u64,
     },
     /// 9: once per generation whose lend figures changed.
     LendChanged {
@@ -477,6 +523,11 @@ pub enum Event2 {
         sl: u128,
         sn: u128,
         e: W,
+        due: u128,
+        base: u32,
+        sn0: u128,
+        e0: W,
+        base0: u32,
         gacc: u128,
         snap_a: u128,
     },
@@ -592,8 +643,15 @@ pub struct More {
     pub covers: Vec<CoverLeg>,
     /// The positions K1 or rule 14 looked at (M1, M2), covered or not.
     pub looked: Vec<(String, u32)>,
-    /// K6: `(market, token place, L, what of L went to LOST, LOST after it)`.
-    pub losses: Vec<(u32, usize, u64, u64, u64)>,
+    /// K6: `(market, token place, L, what of L went to LOST)`.
+    pub losses: Vec<(u32, usize, u64, u64)>,
+    /// C4's bound (run 5, the 22:30 decision, B): the interest a clock step did NOT charge,
+    /// `(market, token, amount)`. It is not carried; no event says it (event 8's figures are
+    /// absolute). For the tests' measure of what lenders forgo.
+    pub forgone: Vec<(u32, usize, u64)>,
+    /// K1c (run 5, the 22:30 decision, A): the transfers the clock's K1 sent in this action,
+    /// and the cover steps it made (section 6 counts them apart from the action's own row).
+    pub clock: (usize, usize),
 }
 
 /// One cover step (K3 to K6), for the checks.
@@ -645,11 +703,29 @@ pub struct Scratch {
     pub(crate) covering: Option<(String, u32)>,
     /// K1's cover steps of this action.
     pub(crate) k1_covers: u32,
+    /// K1c: the transfers the clock's K1 sent in this action and the cover steps it made.
+    pub(crate) clock_k1: (usize, usize),
+    /// K3 (run 5): a cover step's amount, set for a trial of `least_cover`.
+    pub(crate) cover_target: Option<u64>,
+    /// K1b (run 5): this run is a TRIAL of an action's own legs: no K1, no K1a, no K1b.
+    pub(crate) trial: bool,
+    /// K1b: the action whose legs follow the cover step being worked out.
+    pub(crate) ahead: Option<crate::model::Action>,
+    /// K1b: the action as it was sent.
+    pub(crate) action: Option<crate::model::Action>,
+    /// K1b (run 5, the coordinator's 19 Dec 00:10 decision): the cover step being made is
+    /// made AHEAD of an action's legs: its penalty goes whole to the fee pot, no reward.
+    pub(crate) to_pot: bool,
+    /// PLANTED (CoverAfterCause) only: the market whose K1 runs after the legs.
+    pub(crate) after_cause: Option<u32>,
+    /// K1a (run 5): a weakest position was not inside after K1: the action's own legs end.
+    pub(crate) hold_ends: bool,
     pub(crate) covers: Vec<CoverLeg>,
     pub(crate) looked: Vec<(String, u32)>,
     /// Events 13, each with its 3, in the order made.
     pub(crate) cover_events: Vec<Event2>,
-    pub(crate) losses: Vec<(u32, usize, u64, u64, u64)>,
+    pub(crate) losses: Vec<(u32, usize, u64, u64)>,
+    pub(crate) forgone: Vec<(u32, usize, u64)>,
     /// K2: the weakest position of the side the action's legs take from, as the legs found it.
     pub(crate) k2: Option<crate::debt::K2>,
     /// 2e (L1): `(R, S, SL)` of every generation in the lend index, as the action found it.
@@ -936,7 +1012,12 @@ impl Run {
         };
         let band = Band {
             rr: Some(rr),
-            speed: m2.params.speed_ppm,
+            // PLANTED (BandTwice): twice as wide as the market's parameters say.
+            speed: if f.has(Fault::BandTwice) {
+                m2.params.speed_ppm.saturating_mul(2)
+            } else {
+                m2.params.speed_ppm
+            },
             sd,
         };
         if f.has(Fault::BandFarPoolFrozen) && !(band.buy(x, y, 0, 0) && band.sell(x, y, 0, 0)) {
@@ -1008,7 +1089,6 @@ impl Run {
         if now <= m2.time {
             return Ok(());
         }
-        let pool = self.m.markets.get_mut(&mk).expect("market");
         let dt = if f.has(Fault::ClockIgnoresGap) {
             1
         } else {
@@ -1022,6 +1102,8 @@ impl Run {
         }
         // For each token C4, then C3. (C6 is 2e.)
         let p = m2.params;
+        // C4, first half: the interest as the rate and the time give it.
+        let mut wanted = [0u64; 2];
         for t in 0..2 {
             let d = &mut m2.debt[t];
             // The gate (A2, run 2): the rate starts when BORROW opens. A
@@ -1050,6 +1132,29 @@ impl Run {
                 d.icarry,
             );
             d.icarry = carry;
+            wanted[t] = i;
+        }
+        // The clock is at `now` from here: W's counted sizes and the bound read it.
+        m2.time = now;
+        // C4's bound (run 5, the coordinator's 22:30 decision, B; r4 section 4): of `t` no
+        // more interest than leaves `weakest(t)` able to be covered in full. What is not
+        // charged is not carried.
+        let mut charges = [0u64; 2];
+        for t in 0..2 {
+            charges[t] = self.interest_bound(mk, t, wanted[t]);
+            if charges[t] < wanted[t] {
+                self.x2.forgone.push((mk, t, wanted[t] - charges[t]));
+            }
+        }
+        let m2 = self.m.s2.markets.get_mut(&mk).expect("market");
+        let pool = self.m.markets.get_mut(&mk).expect("market");
+        // K1c follows a clock step whose interest was DUE (C4's figure over 0), also where the
+        // bound cut what it charged to nothing: the position that stops the interest is the
+        // one the cover is for.
+        let charged_any = wanted != [0, 0];
+        for t in 0..2 {
+            let d = &mut m2.debt[t];
+            let i = charges[t];
             if i > 0 {
                 if let Some(sd) = d.sd.checked_add(i) {
                     // PLANTED (EquityCutOff): the pool takes no cut.
@@ -1080,7 +1185,6 @@ impl Run {
                     crate::debt::rate_after(d.rate, d.stepped, to, d.sd, r, d.notice_until, &p);
             }
         }
-        m2.time = now;
         let opened = m2.slow;
         if self.m.s2.cover_worst == CoverWorst::Opening {
             // (The candidate, not the contract.) The block's opening average.
@@ -1091,6 +1195,17 @@ impl Run {
         self.slice(mk, None)?;
         // C6.
         self.c6(mk);
+        // K1c (run 5, the coordinator's 22:30 decision, A): K1 follows the interest in every
+        // clock step that charged, whatever the action. It passes over the sender's own
+        // position, as `payBack`'s K1 does (an action's own taking legs cover it, K1); its
+        // steps count toward the action's `covers_per_action`.
+        // PLANTED (ClockNoCover): the rule before: a clock step sends nothing.
+        if charged_any && self.m.s2.is_open(bit::COVER) && !f.has(Fault::ClockNoCover) {
+            let (sent, steps) = (self.transfers.len(), self.x2.covers.len());
+            self.k1(mk, false)?;
+            self.x2.clock_k1.0 += self.transfers.len() - sent;
+            self.x2.clock_k1.1 += self.x2.covers.len() - steps;
+        }
         Ok(())
     }
 
@@ -1147,12 +1262,24 @@ impl Run {
                 }
             }
         };
-        // The most that leaves the reserves at their floors and above what is lent.
+        // The most that leaves the reserves at their floors and what is lent within the
+        // debt limit of each (run 5, the coordinator's 22:30 decision, C: a slice keeps to
+        // `SD[t] * 1,000,000 <= debt_limit_ppm * R[t]`, as a borrow does; what it cannot
+        // take waits in the queue).
+        // PLANTED (SliceIgnoresDebtLimit): down to what is lent, the rule before.
         let sd = [m2.debt[0].sd, m2.debt[1].sd];
+        let limit = if f.has(Fault::SliceIgnoresDebtLimit) {
+            PPM as u128
+        } else {
+            p.debt_limit_ppm as u128
+        };
         if !f.has(Fault::SliceIgnoresFloor) {
             n = largest(n, |n| {
                 let (x, y) = (m.x - part(m.x, n, m.t), m.y - part(m.y, n, m.t));
-                x as u128 >= min_x(m.bp) && y >= MIN_Y && x >= sd[0] && y >= sd[1]
+                x as u128 >= min_x(m.bp)
+                    && y >= MIN_Y
+                    && sd[0] as u128 * PPM as u128 <= limit * x as u128
+                    && sd[1] as u128 * PPM as u128 <= limit * y as u128
             });
         }
         if n == 0 {
@@ -1377,7 +1504,8 @@ impl Run {
     /// Then M2: what it holds of a token it owes repays.
     pub(crate) fn count_of(&mut self, who: &str, mk: u32) -> R<Position> {
         let mut p = self.counted_of(who, mk);
-        self.m2(who, mk, &mut p)?;
+        // A deposit the action FOUND: it repays as before (run 5, (xiv)).
+        self.m2(who, mk, &mut p, false)?;
         self.put_position_of(who, mk, p.clone());
         Ok(p)
     }
@@ -1513,7 +1641,15 @@ impl Run {
                 self.send(token, spot, margin, amount, data)?;
                 p.held[t] = add(p.held[t], amount)?;
                 // M2: a deposit of the token owed repays. Never refused for the position.
-                self.m2(&who, mk, &mut p)?;
+                // Run 5 (xiv): a move of the token OWED that would lower the debt by nothing is
+                // `too little to repay`. (A move of the other token never is: what repays then
+                // is only a deposit M1 found.)
+                let own = p.ds[t] > 0;
+                self.m2(&who, mk, &mut p, own)?;
+                // Point 5: his own repayment leaves nothing owed or a position of size.
+                if own {
+                    self.m.sized(mk, &p).map_err(String::from)?;
+                }
             }
             Move::ToSpot | Move::Withdraw => {
                 if p.held[t] < amount {
@@ -1522,8 +1658,20 @@ impl Run {
                 // After it the position owes nothing or is inside its line (M3).
                 let mut after = p.clone();
                 after.held[t] -= amount;
-                if !self.m.inside_position(mk, &after) {
+                // PLANTED (ToSpotNoLine): not tested.
+                if !self.m.inside_position(mk, &after) && !self.f().has(Fault::ToSpotNoLine) {
                     return no("over the margin limit");
+                }
+                // Point 5: what is left is a position of size.
+                self.m.sized(mk, &after).map_err(String::from)?;
+                // K1a (run 5, the coordinator's 21:00 decision, point 2): nothing is taken
+                // out of a margin row while a weakest position is not inside its line.
+                // PLANTED (TakeOutPastBacklog): it is.
+                if self.m.s2.is_open(bit::COVER)
+                    && !self.f().has(Fault::TakeOutPastBacklog)
+                    && self.somebody_outside(mk)
+                {
+                    return no("covers come first");
                 }
                 // PLANTED (ToSpotByCreation): the creation test (M4) instead of the line.
                 if self.f().has(Fault::ToSpotByCreation) {
@@ -1613,7 +1761,7 @@ impl Run {
                 return no("borrowing not open");
             }
             if p.lend_orders > 0 && !self.f().has(Fault::LenderBorrows) {
-                return no("lender cannot borrow");
+                return no(self.lender_text2(mk));
             }
             borrowed = pay - p.held[pays];
             self.borrow(mk, pays, &mut p, borrowed)?;
@@ -1623,7 +1771,8 @@ impl Run {
         p.held[pays] -= pay;
         p.held[gets] = add(p.held[gets], if buy { l.base } else { l.quote })?;
         let who = self.sender.clone();
-        let repaid = self.m2(&who, mk, &mut p)?;
+        // (xiv): what the legs delivered is the sender's own repayment.
+        let repaid = self.m2(&who, mk, &mut p, true)?;
         self.put_position(mk, p.clone());
         // 5. New debt meets the creation test (M4); a position that owes
         // and took no new debt must be inside its line (M3).
@@ -1635,6 +1784,8 @@ impl Run {
             None if !self.m.inside_position(mk, &p) => return no("over the margin limit"),
             None => {}
         }
+        // Point 5: a position that owes after its owner's own take is of size.
+        self.m.sized(mk, &p).map_err(String::from)?;
         self.x2.take = Some(TakeMore {
             borrowed,
             repaid,
@@ -1998,6 +2149,12 @@ impl Run {
         if !params.valid(self.m.max_levels, f) {
             return no("bad params");
         }
+        // Run 5 (the coordinator's 21:00 decision, point 4): the tie that keeps "no
+        // default" (I16): the band on where borrowing is possible, the cushion against the
+        // speed limit at the debt limit, one clock step's interest against the cushion.
+        if !params.holds_but(f) {
+            return no("bad params");
+        }
         if mk == 0 {
             self.m.s2.defaults = params;
         } else {
@@ -2191,6 +2348,11 @@ impl Run {
                     sl: lg.sl,
                     sn: lg.sn,
                     e: lg.e,
+                    due: lg.due,
+                    base: lg.base,
+                    sn0: lg.sn0,
+                    e0: lg.e0,
+                    base0: lg.base0,
                     gacc: lg.gacc,
                     snap_a: lg.snap_a,
                 });
@@ -2224,7 +2386,7 @@ impl Run {
         }
         // 13 with its 3, per cover step in the order made; then 15.
         events.extend(self.x2.cover_events.iter().cloned());
-        for (mk, t, amount, to_lost, lost) in &self.x2.losses {
+        for (mk, t, amount, to_lost) in &self.x2.losses {
             let pool = &self.m.markets[mk];
             // PLANTED (LostUntold): the event says nothing of LOST.
             let told = !self.f().has(Fault::LostUntold);
@@ -2233,7 +2395,6 @@ impl Run {
                 token: [pool.base, pool.quote][*t],
                 amount: *amount,
                 to_lost: if told { *to_lost } else { 0 },
-                lost: if told { *lost } else { 0 },
             });
         }
         // 10: the covered positions in the order covered, then the sender's (and any other that changed).
@@ -2310,6 +2471,8 @@ impl Run {
             covers: std::mem::take(&mut self.x2.covers),
             looked: std::mem::take(&mut self.x2.looked),
             losses: std::mem::take(&mut self.x2.losses),
+            forgone: std::mem::take(&mut self.x2.forgone),
+            clock: self.x2.clock_k1,
         }
     }
 }

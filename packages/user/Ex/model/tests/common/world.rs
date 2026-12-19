@@ -35,45 +35,101 @@ pub struct Rules {
     /// NOT ADOPTED). `Off` is the contract.
     pub worst: CoverWorst,
 }
-/// actions-2.md as adopted in run 4: K2, K2a (candidate A), and K1 does
-/// not pass over the sender's own position (candidate B).
+/// actions-2.md as it stands after run 5's 21:00 decisions: K2, K2a, B (K1 does not pass over
+/// the sender's own position), a cover takes the least that leaves the position inside (K3),
+/// a taking action's legs end while somebody is outside after K1 (K1a), rule 21 asks the tie.
 pub const ADOPTED: Rules = Rules {
-    name: "K2, K2a and B  ",
+    name: "the rules      ",
     faults: Faults::NONE,
     worst: CoverWorst::Off,
 };
-/// B planted off (run 3's rules, "A alone"): K1 passes over the sender's own position.
-pub fn a_alone() -> Rules {
+/// The rules BEFORE run 5's 21:00 decisions, planted: a cover step takes a tenth of the debt,
+/// an action's legs go on while somebody is outside, money leaves a margin row whoever is.
+pub fn before_2100() -> Rules {
     Rules {
-        name: "B planted off  ",
-        faults: Faults::one(Fault::K1PassesOwn),
+        name: "before 21:00   ",
+        faults: Faults::one(Fault::CoverNotToInside)
+            .with(Fault::LegsPastBacklog)
+            .with(Fault::TakeOutPastBacklog)
+            // Points 5 and 6 of the same decisions: no least position, no cover ahead.
+            .with(Fault::LeastOff)
+            .with(Fault::CoverLeavesDust)
+            .with(Fault::NoCoverAhead)
+            // And the 22:30 decisions (A, B, C): no K1 after a clock step's interest, the
+            // interest in full, a slice down to what is lent.
+            .with(Fault::ClockNoCover)
+            .with(Fault::InterestBoundOff)
+            .with(Fault::SliceIgnoresDebtLimit),
         worst: CoverWorst::Off,
     }
+}
+/// The rules of runs 2 to 4, planted, for the reports of those runs whose subject is a choice
+/// the 21:00 decisions closed (a cover step's size, a band of 5% at the default margin, K2 and
+/// K2a beside each other): `before_2100` and rule 21 without the tie. Their pins are the pins
+/// of their time, to the atom; what the rules do NOW is asserted where `ADOPTED` is named.
+pub fn run4() -> Rules {
+    Rules {
+        name: "run 4's rules  ",
+        faults: before_2100()
+            .faults
+            .with(Fault::CushionNotTied)
+            .with(Fault::TieBandOff)
+            .with(Fault::TieInterest)
+            .with(Fault::LeastUnderFloor),
+        worst: CoverWorst::Off,
+    }
+}
+/// The rules of PART ONE of run 5's 21:00 decisions (points 1 to 4), planted: no least
+/// position (point 5), no cover before the action that causes it (point 6). For the costs of
+/// part two beside part one's.
+pub fn part_one() -> Rules {
+    Rules {
+        name: "21:00 part one ",
+        faults: Faults::one(Fault::LeastOff)
+            .with(Fault::CoverLeavesDust)
+            .with(Fault::LeastUnderFloor)
+            .with(Fault::NoCoverAhead)
+            // (Part one came before the 22:30 decisions A, B, C.)
+            .with(Fault::ClockNoCover)
+            .with(Fault::InterestBoundOff)
+            .with(Fault::SliceIgnoresDebtLimit),
+        ..ADOPTED
+    }
+}
+/// A set of run 4's rules with more planted off.
+fn run4_less(name: &'static str, off: &[Fault]) -> Rules {
+    Rules {
+        name,
+        faults: off.iter().fold(run4().faults, |s, f| s.with(*f)),
+        ..run4()
+    }
+}
+/// B planted off (run 3's rules, "A alone"): K1 passes over the sender's own position.
+/// (This and the three sets after it stand on `run4`: they are that run's comparisons.)
+pub fn a_alone() -> Rules {
+    run4_less("B planted off  ", &[Fault::K1PassesOwn])
 }
 /// A planted off, B stays ("B alone"): K2a not applied.
 pub fn b_alone() -> Rules {
-    Rules {
-        name: "K2a planted off",
-        faults: Faults::one(Fault::K2aOff),
-        worst: CoverWorst::Off,
-    }
+    run4_less("K2a planted off", &[Fault::K2aOff])
 }
 /// K2 alone (run 2's "as written"): K2a and B planted off.
 pub fn no_k2a() -> Rules {
-    Rules {
-        name: "K2a, B off     ",
-        faults: Faults::one(Fault::K2aOff).with(Fault::K1PassesOwn),
-        worst: CoverWorst::Off,
-    }
+    run4_less("K2a, B off     ", &[Fault::K2aOff, Fault::K1PassesOwn])
 }
 /// None of the three: any trade takes any lend level, K1 passes over the sender's own.
 pub fn off() -> Rules {
+    run4_less(
+        "K2, K2a, B off ",
+        &[Fault::K2Off, Fault::K2aOff, Fault::K1PassesOwn],
+    )
+}
+/// The rules as they stand with one fault planted.
+pub fn less(name: &'static str, f: Fault) -> Rules {
     Rules {
-        name: "K2, K2a, B off ",
-        faults: Faults::one(Fault::K2Off)
-            .with(Fault::K2aOff)
-            .with(Fault::K1PassesOwn),
-        worst: CoverWorst::Off,
+        name,
+        faults: Faults::one(f),
+        ..ADOPTED
     }
 }
 
@@ -92,6 +148,10 @@ pub struct World {
     pub outside: (i128, i128),
     /// K6's losses booked by the actions so far, covers made, trades K2 ended.
     pub booked: u64,
+    /// C4's bound (the 22:30 decision, B): the interest clock steps did not charge, and
+    /// how many of them it bound.
+    pub forgone: u64,
+    pub bound: u32,
     pub covers: u32,
     pub ended: u32,
     /// The worst `walk_short` seen after any step: (step, what was unpaid);
@@ -105,6 +165,34 @@ pub struct World {
     pub checked: bool,
     /// `liquidate_all` is not run after every step (the long streams of `what_k2a_costs_a_taker`).
     pub quick: bool,
+    /// I16, no default (run 5): the steps after which it did not hold, and the first of them.
+    pub defaults: u32,
+    pub first_default: Option<(usize, u32, String)>,
+    /// Run 5, after the coordinator's 21:00 decisions: a world under the rules as they stand
+    /// (no fault planted, no candidate switched on) is HELD to "no default": a step after
+    /// which I16 does not hold, or in which K6 books a loss, panics. A world that is not held
+    /// says why where it sets this to `false` (a state set by hand past rule 21's tie; a case
+    /// that waits for the 21:00 decision's points 5 and 6) and pins what it shows instead.
+    pub held: bool,
+    /// What a stream says of itself in a failure of the two (its seed).
+    pub tag: String,
+}
+
+/// `EX_I16=1`: a measuring aid (run 5). Every world that ends having broken "no default" (I16)
+/// after a step, or with a loss booked by K6, says so on stderr: one line a world.
+impl Drop for World {
+    fn drop(&mut self) {
+        if std::env::var_os("EX_I16").is_some() && (self.defaults > 0 || self.booked > 0) {
+            eprintln!(
+                "I16-world: faults {}, {} steps, broke I16 after {} of them, K6 booked {}; first: {}",
+                if self.m.faults == Faults::NONE { "none" } else { "planted" },
+                self.steps,
+                self.defaults,
+                self.booked,
+                self.first_default.as_ref().map_or(String::new(), |f| format!("step {} at {}: {}", f.0, f.1, f.2.chars().take(90).collect::<String>()))
+            );
+        }
+    }
 }
 
 impl World {
@@ -153,6 +241,8 @@ impl World {
             now: 1,
             outside: (y as i128, x as i128),
             booked: 0,
+            forgone: 0,
+            bound: 0,
             covers: 0,
             ended: 0,
             worst: (0, 0),
@@ -161,6 +251,10 @@ impl World {
             steps: 0,
             checked: faults == Faults::NONE,
             quick: false,
+            defaults: 0,
+            first_default: None,
+            held: faults == Faults::NONE && rules.worst == CoverWorst::Off,
+            tag: String::new(),
         };
         for who in PEOPLE {
             for token in [BASE, QUOTE] {
@@ -191,6 +285,41 @@ impl World {
         self.m = next;
         self.steps += 1;
         self.booked += out.more.losses.iter().map(|l| l.2).sum::<u64>();
+        self.forgone += out.more.forgone.iter().map(|f| f.2).sum::<u64>();
+        self.bound += !out.more.forgone.is_empty() as u32;
+        if let Err(t) = ex_model::check2::no_default(&self.m) {
+            assert!(
+                !self.held,
+                "{}step {} at {} ({who} {a:?}): {t}\n{}",
+                self.tag,
+                self.steps,
+                self.now,
+                lines(&self.m)
+            );
+            self.defaults += 1;
+            self.first_default.get_or_insert((self.steps, self.now, t));
+        }
+        // I16 AT THE POOL AS IT STANDS (run 5, the coordinator's word on rule 15, thing 3):
+        // beside I16, in every world that is held.
+        if self.held {
+            if let Err(t) = ex_model::check2::no_default_at(&self.m, true) {
+                panic!(
+                    "{}step {} at {} ({who} {a:?}): {t}\n{}",
+                    self.tag,
+                    self.steps,
+                    self.now,
+                    lines(&self.m)
+                );
+            }
+        }
+        assert!(
+            !self.held || out.more.losses.is_empty(),
+            "{}step {} at {} ({who} {a:?}): K6 booked {:?}",
+            self.tag,
+            self.steps,
+            self.now,
+            out.more.losses
+        );
         self.covers += out.more.covers.len() as u32;
         self.ended += out.more.take.is_some_and(|t| t.stopped == 2) as u32;
         let short = if self.quick { 0 } else { self.short() };

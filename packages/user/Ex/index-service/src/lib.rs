@@ -62,7 +62,17 @@ pub mod tables {
     /// numbers, so the ring has its number. A ring's key (market) is no
     /// key of the old table, and nothing reads a range of this one.
     #[table(name = "TapeTable", index = 0)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+    )]
     pub struct TapeRow {
         #[primary_key]
         pub market: u32,
@@ -75,7 +85,19 @@ pub mod tables {
     /// A candle: open, high, low, close as the price reached (`px`) of the
     /// trade that set each.
     #[table(name = "CandleTable", index = 1)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, Serialize, Deserialize)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        Serialize,
+        Deserialize,
+    )]
     pub struct CandleRow {
         pub market: u32,
         pub interval: u32,
@@ -98,7 +120,19 @@ pub mod tables {
     /// The pool at the close of an interval in which it changed, and the
     /// fees taken in the interval.
     #[table(name = "PointTable", index = 2)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, Serialize, Deserialize)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        Serialize,
+        Deserialize,
+    )]
     pub struct PointRow {
         pub market: u32,
         pub interval: u32,
@@ -121,7 +155,20 @@ pub mod tables {
     /// its last trade, and the last trade of the day before the last
     /// trade's day.
     #[table(name = "MarketTable", index = 3)]
-    #[derive(Debug, Clone, PartialEq, Eq, Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, Serialize, Deserialize)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        Serialize,
+        Deserialize,
+    )]
     pub struct MarketRow {
         #[primary_key]
         pub market: u32,
@@ -139,7 +186,19 @@ pub mod tables {
 
     /// The last block a record of which was indexed.
     #[table(name = "HeadTable", index = 4)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, Serialize, Deserialize)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        Serialize,
+        Deserialize,
+    )]
     pub struct HeadRow {
         pub block: u32,
     }
@@ -166,20 +225,37 @@ pub mod service {
     /// One record of `ex`.
     #[action]
     #[allow(clippy::too_many_arguments, unused_variables)]
-    fn index(emitter: AccountNumber, key: Vec<u8>, value: Option<Vec<u8>>, eventNum: u32, gas: u64, blockNum: u32, blockTime: BlockTime) {
+    fn index(
+        emitter: AccountNumber,
+        key: Vec<u8>,
+        value: Option<Vec<u8>>,
+        eventNum: u32,
+        gas: u64,
+        blockNum: u32,
+        blockTime: BlockTime,
+    ) {
         // Anybody can make a request to this service: only `ex`'s count.
         if emitter != ex::Wrapper::SERVICE {
             abort_message("not ex");
         }
-        let Some(value) = value else { abort_message("no value") };
-        let Ok(r) = psio::from_pssz::<Record>(&value) else { abort_message("not a record") };
+        let Some(value) = value else {
+            abort_message("no value")
+        };
+        let Ok(r) = psio::from_pssz::<Record>(&value) else {
+            abort_message("not a record")
+        };
         if r.kind != TRADED && r.kind != POOL {
             abort_message("not a record");
         }
         // The time `ex` put in its events (list 11), not this thread's own.
         let now = r.time;
         let markets = MarketTable::new();
-        let mut m = markets.get_index_pk().get(&r.market).unwrap_or(MarketRow { market: r.market, candles: vec![0; INTERVALS.len()], points: vec![0; INTERVALS.len()], ..Default::default() });
+        let mut m = markets.get_index_pk().get(&r.market).unwrap_or(MarketRow {
+            market: r.market,
+            candles: vec![0; INTERVALS.len()],
+            points: vec![0; INTERVALS.len()],
+            ..Default::default()
+        });
 
         if r.kind == TRADED {
             // The tape: the market's one row, read as bytes, the next slot
@@ -187,8 +263,20 @@ pub mod service {
             // A market's row is made by its first trade, with every slot.
             let rows = TapeTable::new();
             let key = rows.serialize_key(0, &r.market).data;
-            let mut row = kv_get_bytes(rows.handle(), &key).unwrap_or_else(|| psio::to_pssz(&TapeRow::empty(r.market)));
-            tape::write(&mut row, &tape::TapeTrade { seq: r.seq, time: now, side: r.side, base: r.traded_base, quote: r.traded_quote, fee: r.fee, px: r.px.into() });
+            let mut row = kv_get_bytes(rows.handle(), &key)
+                .unwrap_or_else(|| psio::to_pssz(&TapeRow::empty(r.market)));
+            tape::write(
+                &mut row,
+                &tape::TapeTrade {
+                    seq: r.seq,
+                    time: now,
+                    side: r.side,
+                    base: r.traded_base,
+                    quote: r.traded_quote,
+                    fee: r.fee,
+                    px: r.px.into(),
+                },
+            );
             kv_put_bytes(rows.handle(), &key, &row);
             // The candles.
             let px = r.px;
@@ -212,12 +300,27 @@ pub mod service {
                     None => {
                         m.candles[i] += 1;
                         if m.candles[i] > KEPT {
-                            if let Some(oldest) = candles.get_index_pk().range((r.market, *interval, 0)..=(r.market, *interval, u32::MAX)).next() {
+                            if let Some(oldest) = candles
+                                .get_index_pk()
+                                .range((r.market, *interval, 0)..=(r.market, *interval, u32::MAX))
+                                .next()
+                            {
                                 candles.remove(&oldest);
                                 m.candles[i] -= 1;
                             }
                         }
-                        CandleRow { market: r.market, interval: *interval, start, open: px, high: px, low: px, close: px, base: r.traded_base, quote: r.traded_quote, trades: 1 }
+                        CandleRow {
+                            market: r.market,
+                            interval: *interval,
+                            start,
+                            open: px,
+                            high: px,
+                            low: px,
+                            close: px,
+                            base: r.traded_base,
+                            quote: r.traded_quote,
+                            trades: 1,
+                        }
                     }
                 };
                 candles.put(&candle).unwrap();
@@ -239,12 +342,25 @@ pub mod service {
                 None => {
                     m.points[i] += 1;
                     if m.points[i] > KEPT {
-                        if let Some(oldest) = points.get_index_pk().range((r.market, *interval, 0)..=(r.market, *interval, u32::MAX)).next() {
+                        if let Some(oldest) = points
+                            .get_index_pk()
+                            .range((r.market, *interval, 0)..=(r.market, *interval, u32::MAX))
+                            .next()
+                        {
                             points.remove(&oldest);
                             m.points[i] -= 1;
                         }
                     }
-                    PointRow { market: r.market, interval: *interval, start, base: 0, quote: 0, shares: 0, fee_base: 0, fee_quote: 0 }
+                    PointRow {
+                        market: r.market,
+                        interval: *interval,
+                        start,
+                        base: 0,
+                        quote: 0,
+                        shares: 0,
+                        fee_base: 0,
+                        fee_quote: 0,
+                    }
                 }
             };
             (point.base, point.quote, point.shares) = (r.base, r.quote, r.shares);

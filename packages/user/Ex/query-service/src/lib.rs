@@ -56,7 +56,8 @@ pub struct TransferRow {
 }
 
 pub fn transfer_row(r: &r_tokens::TransferRecord) -> TransferRow {
-    let address = |a: &psibase::services::tokens::Address| (a.trustee, a.beneficiary, a.kind.0, a.tag.0);
+    let address =
+        |a: &psibase::services::tokens::Address| (a.trustee, a.beneficiary, a.kind.0, a.tag.0);
     TransferRow {
         seq: r.seq.0,
         time: (r.seq.0 >> 32) as u32,
@@ -67,7 +68,11 @@ pub fn transfer_row(r: &r_tokens::TransferRecord) -> TransferRow {
         flags: r.flags.0,
         by: r.by,
         memo: r.memo.clone(),
-        data: if r.data.is_empty() { String::new() } else { psio::pjson_json::to_json(&r.data).unwrap_or_default() },
+        data: if r.data.is_empty() {
+            String::new()
+        } else {
+            psio::pjson_json::to_json(&r.data).unwrap_or_default()
+        },
     }
 }
 
@@ -119,7 +124,10 @@ mod service {
     /// The head block's time, in seconds.
     fn now() -> u32 {
         let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
-        kv_get::<StatusRow, _>(&native, &status_key()).ok().flatten().map_or(0, |status| status.current.time.ticks())
+        kv_get::<StatusRow, _>(&native, &status_key())
+            .ok()
+            .flatten()
+            .map_or(0, |status| status.current.time.ticks())
     }
 
     fn seconds(interval: Interval) -> u32 {
@@ -127,7 +135,10 @@ mod service {
     }
 
     fn px(p: ex::Px) -> Px {
-        Px { m: p.m, x: p.x as i32 }
+        Px {
+            m: p.m,
+            x: p.x as i32,
+        }
     }
 
     fn candle_of(c: &ex_index::tables::CandleRow) -> Candle {
@@ -144,7 +155,16 @@ mod service {
     }
 
     fn trade_of(market: u32, t: &ex_index::tape::TapeTrade) -> Trade {
-        Trade { seq: t.seq, market, side: side_of(t.side), base: t.base, quote: t.quote, fee: t.fee, px: px(t.px.into()), time: t.time }
+        Trade {
+            seq: t.seq,
+            market,
+            side: side_of(t.side),
+            base: t.base,
+            quote: t.quote,
+            fee: t.fee,
+            px: px(t.px.into()),
+            time: t.time,
+        }
     }
 
     /// A market's tape: the ONE row `ex+2` keeps of it, a ring
@@ -152,7 +172,9 @@ mod service {
     /// first trade. `trades` and `tradesAfter` each read that one row by
     /// its key, 8,162 bytes under 15 of key, and nothing else of the tape.
     fn tape_of(market: u32) -> Option<ex_index::tables::TapeRow> {
-        indexed::<_, ex_index::tables::TapeTable>().get_index_pk().get(&market)
+        indexed::<_, ex_index::tables::TapeTable>()
+            .get_index_pk()
+            .get(&market)
     }
 
     /// How many rows of a list of at most `most` were asked for.
@@ -231,7 +253,10 @@ mod service {
         x: i32,
     }
     fn price(p: math::Price) -> Price {
-        Price { m: p.m as i32, x: p.x as i32 }
+        Price {
+            m: p.m as i32,
+            x: p.x as i32,
+        }
     }
 
     /// A price reached (list 14): `m * 2^x` quote atoms per base atom,
@@ -258,7 +283,10 @@ mod service {
         quote: u64,
     }
     fn pair(p: (u64, u64)) -> Pair {
-        Pair { base: p.0, quote: p.1 }
+        Pair {
+            base: p.0,
+            quote: p.1,
+        }
     }
 
     #[derive(SimpleObject)]
@@ -442,8 +470,27 @@ mod service {
     }
     impl TokenTransfer {
         fn of(r: crate::TransferRow) -> TokenTransfer {
-            let address = |(trustee, beneficiary, kind, tag): (AccountNumber, AccountNumber, u8, u64)| TransferAddress { trustee, beneficiary, kind: kind as i32, tag: tag.to_string() };
-            TokenTransfer { seq: r.seq, time: r.time, token_id: r.token_id, from: address(r.from), to: address(r.to), amount: r.amount, flags: r.flags as i32, by: r.by, memo: r.memo, data: r.data }
+            let address =
+                |(trustee, beneficiary, kind, tag): (AccountNumber, AccountNumber, u8, u64)| {
+                    TransferAddress {
+                        trustee,
+                        beneficiary,
+                        kind: kind as i32,
+                        tag: tag.to_string(),
+                    }
+                };
+            TokenTransfer {
+                seq: r.seq,
+                time: r.time,
+                token_id: r.token_id,
+                from: address(r.from),
+                to: address(r.to),
+                amount: r.amount,
+                flags: r.flags as i32,
+                by: r.by,
+                memo: r.memo,
+                data: r.data,
+            }
         }
     }
 
@@ -473,16 +520,39 @@ mod service {
     }
 
     fn market_of(m: &MarketRow) -> Market {
-        let p = PoolTable::with_service(EX).get_index_pk().get(&m.id).expect("a market has a pool");
+        let p = PoolTable::with_service(EX)
+            .get_index_pk()
+            .get(&m.id)
+            .expect("a market has a pool");
         let tokens = TokenTable::with_service(EX);
-        let share_of = |t: u32| tokens.get_index_pk().get(&t).map(|r| r.share_of).filter(|s| *s != 0);
+        let share_of = |t: u32| {
+            tokens
+                .get_index_pk()
+                .get(&t)
+                .map(|r| r.share_of)
+                .filter(|s| *s != 0)
+        };
         let (bid, ask) = (best(m.id, BID), best(m.id, ASK));
         // What the index service keeps of the market: one row, and today's candle.
-        let kept = indexed::<_, ex_index::tables::MarketTable>().get_index_pk().get(&m.id).filter(|k| k.last_time != 0);
+        let kept = indexed::<_, ex_index::tables::MarketTable>()
+            .get_index_pk()
+            .get(&m.id)
+            .filter(|k| k.last_time != 0);
         let today = now() / ex_index::DAY;
-        let traded_today = kept.as_ref().is_some_and(|k| k.last_time / ex_index::DAY == today);
-        let prev_close = kept.as_ref().and_then(|k| if traded_today { (k.prev.m != 0).then_some(px(k.prev)) } else { Some(px(k.last)) });
-        let day = indexed::<_, ex_index::tables::CandleTable>().get_index_pk().get(&(m.id, ex_index::DAY, today * ex_index::DAY)).map(|c| candle_of(&c));
+        let traded_today = kept
+            .as_ref()
+            .is_some_and(|k| k.last_time / ex_index::DAY == today);
+        let prev_close = kept.as_ref().and_then(|k| {
+            if traded_today {
+                (k.prev.m != 0).then_some(px(k.prev))
+            } else {
+                Some(px(k.last))
+            }
+        });
+        let day = indexed::<_, ex_index::tables::CandleTable>()
+            .get_index_pk()
+            .get(&(m.id, ex_index::DAY, today * ex_index::DAY))
+            .map(|c| candle_of(&c));
         Market {
             id: m.id,
             base: m.base,
@@ -497,8 +567,14 @@ mod service {
                 fee_base: p.fx,
                 fee_quote: p.fy,
                 shares: p.t,
-                per_share_base: Ratio { quote: p.x.saturating_add(p.fx), base: p.t },
-                per_share_quote: Ratio { quote: p.y.saturating_add(p.fy), base: p.t },
+                per_share_base: Ratio {
+                    quote: p.x.saturating_add(p.fx),
+                    base: p.t,
+                },
+                per_share_quote: Ratio {
+                    quote: p.y.saturating_add(p.fy),
+                    base: p.t,
+                },
             },
             last: kept.as_ref().map(|k| px(k.last)),
             prev_close,
@@ -519,10 +595,19 @@ mod service {
             if after == Some(0) {
                 return Vec::new();
             }
-            index.range((market, side, 0)..=(market, side, top)).rev().take(limit).collect()
+            index
+                .range((market, side, 0)..=(market, side, top))
+                .rev()
+                .take(limit)
+                .collect()
         } else {
-            let Some(bottom) = after.map_or(Some(0), |r| r.checked_add(1)) else { return Vec::new() };
-            index.range((market, side, bottom)..=(market, side, u32::MAX)).take(limit).collect()
+            let Some(bottom) = after.map_or(Some(0), |r| r.checked_add(1)) else {
+                return Vec::new();
+            };
+            index
+                .range((market, side, bottom)..=(market, side, u32::MAX))
+                .take(limit)
+                .collect()
         }
     }
 
@@ -536,7 +621,9 @@ mod service {
     }
 
     fn order_of(o: &OrderRow) -> Option<Order> {
-        let g = GenTable::with_service(EX).get_index_pk().get(&(o.market, o.side, o.rank, o.g))?;
+        let g = GenTable::with_service(EX)
+            .get_index_pk()
+            .get(&(o.market, o.side, o.rank, o.g))?;
         let (remaining, claimable) = rules::order_figures(o, &g).ok()?;
         Some(Order {
             id: o.id,
@@ -583,7 +670,9 @@ mod service {
 
         async fn me(&self, user: AccountNumber) -> Result<Me> {
             if self.user != Some(user) {
-                return Err(Error::new(format!("permission denied: this is answered to '{user}' only, signed in to ex")));
+                return Err(Error::new(format!(
+                    "permission denied: this is answered to '{user}' only, signed in to ex"
+                )));
             }
             Ok(Me { user })
         }
@@ -596,63 +685,117 @@ mod service {
         }
 
         async fn market(&self, id: u32) -> Option<Market> {
-            MarketTable::with_service(EX).get_index_pk().get(&id).map(|m| market_of(&m))
+            MarketTable::with_service(EX)
+                .get_index_pk()
+                .get(&id)
+                .map(|m| market_of(&m))
         }
 
         /// The markets, by id.
-        async fn markets(&self, first: Option<i32>, after: Option<String>) -> Result<Connection<String, Market>> {
+        async fn markets(
+            &self,
+            first: Option<i32>,
+            after: Option<String>,
+        ) -> Result<Connection<String, Market>> {
             let size = page_size(first);
             let from = cursor::<u32>(&after)?.map_or(Some(0), |id| id.checked_add(1));
             let mut rows: Vec<MarketRow> = match from {
-                Some(from) => MarketTable::with_service(EX).get_index_pk().range(from..=u32::MAX).take(size + 1).collect(),
+                Some(from) => MarketTable::with_service(EX)
+                    .get_index_pk()
+                    .range(from..=u32::MAX)
+                    .take(size + 1)
+                    .collect(),
                 None => Vec::new(),
             };
             let more = rows.len() > size;
             rows.truncate(size);
             let mut connection = Connection::new(after.is_some(), more);
-            connection.edges.extend(rows.iter().map(|m| Edge::new(m.id.to_string(), market_of(m))));
+            connection.edges.extend(
+                rows.iter()
+                    .map(|m| Edge::new(m.id.to_string(), market_of(m))),
+            );
             Ok(connection)
         }
 
         /// Markets with these two tokens, either order: one per fee, by
         /// fee, from the pair index. A cursor is the fee.
-        async fn markets_of(&self, a: u32, b: u32, first: Option<i32>, after: Option<String>) -> Result<Connection<String, Market>> {
+        async fn markets_of(
+            &self,
+            a: u32,
+            b: u32,
+            first: Option<i32>,
+            after: Option<String>,
+        ) -> Result<Connection<String, Market>> {
             let size = page_size(first);
             let (lo, hi) = (a.min(b), a.max(b));
             let from = cursor::<u32>(&after)?.map_or(Some(0), |fee| fee.checked_add(1));
             let mut rows: Vec<MarketRow> = match from {
-                Some(from) => MarketTable::with_service(EX).get_index::<(u32, u32, u32)>(1).range((lo, hi, from)..=(lo, hi, u32::MAX)).take(size + 1).collect(),
+                Some(from) => MarketTable::with_service(EX)
+                    .get_index::<(u32, u32, u32)>(1)
+                    .range((lo, hi, from)..=(lo, hi, u32::MAX))
+                    .take(size + 1)
+                    .collect(),
                 None => Vec::new(),
             };
             let more = rows.len() > size;
             rows.truncate(size);
             let mut connection = Connection::new(after.is_some(), more);
-            connection.edges.extend(rows.iter().map(|m| Edge::new(m.fee_ppm.to_string(), market_of(m))));
+            connection.edges.extend(
+                rows.iter()
+                    .map(|m| Edge::new(m.fee_ppm.to_string(), market_of(m))),
+            );
             Ok(connection)
         }
 
         /// Markets one of whose tokens is `market`'s share token, by id,
         /// from the two indexes (base, market) and (quote, market). A
         /// cursor is the market's id.
-        async fn side_pools_of(&self, market: u32, first: Option<i32>, after: Option<String>) -> Result<Connection<String, Market>> {
+        async fn side_pools_of(
+            &self,
+            market: u32,
+            first: Option<i32>,
+            after: Option<String>,
+        ) -> Result<Connection<String, Market>> {
             let size = page_size(first);
             let table = MarketTable::with_service(EX);
             let mut connection = Connection::new(after.is_some(), false);
-            let Some(m) = table.get_index_pk().get(&market) else { return Ok(connection) };
-            let Some(from) = cursor::<u32>(&after)?.map_or(Some(0), |id| id.checked_add(1)) else { return Ok(connection) };
+            let Some(m) = table.get_index_pk().get(&market) else {
+                return Ok(connection);
+            };
+            let Some(from) = cursor::<u32>(&after)?.map_or(Some(0), |id| id.checked_add(1)) else {
+                return Ok(connection);
+            };
             let t = m.share_token;
-            let mut rows: Vec<MarketRow> = table.get_index::<(u32, u32)>(2).range((t, from)..=(t, u32::MAX)).take(size + 1).collect();
-            rows.extend(table.get_index::<(u32, u32)>(3).range((t, from)..=(t, u32::MAX)).take(size + 1));
+            let mut rows: Vec<MarketRow> = table
+                .get_index::<(u32, u32)>(2)
+                .range((t, from)..=(t, u32::MAX))
+                .take(size + 1)
+                .collect();
+            rows.extend(
+                table
+                    .get_index::<(u32, u32)>(3)
+                    .range((t, from)..=(t, u32::MAX))
+                    .take(size + 1),
+            );
             rows.sort_by_key(|m| m.id);
             connection.has_next_page = rows.len() > size;
             rows.truncate(size);
-            connection.edges.extend(rows.iter().map(|m| Edge::new(m.id.to_string(), market_of(m))));
+            connection.edges.extend(
+                rows.iter()
+                    .map(|m| Edge::new(m.id.to_string(), market_of(m))),
+            );
             Ok(connection)
         }
 
         /// A side's levels, best first: the open generations with
         /// something left. A cursor is the level's rank.
-        async fn book(&self, market: u32, side: Side, first: Option<i32>, after: Option<String>) -> Result<Connection<String, Level>> {
+        async fn book(
+            &self,
+            market: u32,
+            side: Side,
+            first: Option<i32>,
+            after: Option<String>,
+        ) -> Result<Connection<String, Level>> {
             let size = page_size(first);
             let wire = side as u8;
             let mut rows = levels(market, wire, cursor::<u32>(&after)?, size + 1);
@@ -661,14 +804,25 @@ mod service {
             let (heads, gens) = (LevelTable::with_service(EX), GenTable::with_service(EX));
             let mut connection = Connection::new(after.is_some(), more);
             for row in rows {
-                let Some(head) = heads.get_index_pk().get(&(market, wire, row.rank)) else { continue };
-                let Some(g) = gens.get_index_pk().get(&(market, wire, row.rank, head.g)) else { continue };
+                let Some(head) = heads.get_index_pk().get(&(market, wire, row.rank)) else {
+                    continue;
+                };
+                let Some(g) = gens.get_index_pk().get(&(market, wire, row.rank, head.g)) else {
+                    continue;
+                };
                 if !g.open || g.r == 0 {
                     continue;
                 }
                 connection.edges.push(Edge::new(
                     row.rank.to_string(),
-                    Level { side, price: price(math::Price::from_rank(row.rank)), generation: g.g as i32, remaining: g.r, shares: g.s.to_string(), acc: g.acc.to_string() },
+                    Level {
+                        side,
+                        price: price(math::Price::from_rank(row.rank)),
+                        generation: g.g as i32,
+                        remaining: g.r,
+                        shares: g.s.to_string(),
+                        acc: g.acc.to_string(),
+                    },
                 ));
             }
             Ok(connection)
@@ -678,31 +832,62 @@ mod service {
         /// counts are one row read each.
         async fn indexed(&self, market: u32) -> Indexed {
             Indexed {
-                handed: PoolTable::with_service(EX).get_index_pk().get(&market).map_or(0, |p| p.handed),
-                done: indexed::<_, ex_index::tables::MarketTable>().get_index_pk().get(&market).map_or(0, |m| m.records),
+                handed: PoolTable::with_service(EX)
+                    .get_index_pk()
+                    .get(&market)
+                    .map_or(0, |p| p.handed),
+                done: indexed::<_, ex_index::tables::MarketTable>()
+                    .get_index_pk()
+                    .get(&market)
+                    .map_or(0, |m| m.records),
             }
         }
 
         /// The last block a trade or a pool change of which the index holds.
         async fn index_block(&self) -> u32 {
-            indexed::<_, ex_index::tables::HeadTable>().get_index_pk().get(&()).map_or(0, |h| h.block)
+            indexed::<_, ex_index::tables::HeadTable>()
+                .get_index_pk()
+                .get(&())
+                .map_or(0, |h| h.block)
         }
 
         /// A pool's points of one interval, newest first, at most 500.
-        async fn pool_points(&self, market: u32, interval: Interval, last: Option<i32>, before: Option<u32>) -> Vec<PoolPoint> {
-            let Some(top) = before.map_or(Some(u32::MAX), |b| b.checked_sub(1)) else { return Vec::new() };
+        async fn pool_points(
+            &self,
+            market: u32,
+            interval: Interval,
+            last: Option<i32>,
+            before: Option<u32>,
+        ) -> Vec<PoolPoint> {
+            let Some(top) = before.map_or(Some(u32::MAX), |b| b.checked_sub(1)) else {
+                return Vec::new();
+            };
             let iv = seconds(interval);
             indexed::<_, ex_index::tables::PointTable>()
                 .get_index_pk()
                 .range((market, iv, 0)..=(market, iv, top))
                 .rev()
                 .take(last_of(last, 500))
-                .map(|p| PoolPoint { start: p.start, base: p.base, quote: p.quote, shares: p.shares, fee_base: p.fee_base, fee_quote: p.fee_quote })
+                .map(|p| PoolPoint {
+                    start: p.start,
+                    base: p.base,
+                    quote: p.quote,
+                    shares: p.shares,
+                    fee_base: p.fee_base,
+                    fee_quote: p.fee_quote,
+                })
                 .collect()
         }
 
         /// STAGE 2: always empty.
-        async fn rate_points(&self, market: u32, token: u32, interval: Interval, last: Option<i32>, before: Option<u32>) -> Vec<RatePoint> {
+        async fn rate_points(
+            &self,
+            market: u32,
+            token: u32,
+            interval: Interval,
+            last: Option<i32>,
+            before: Option<u32>,
+        ) -> Vec<RatePoint> {
             let _ = (market, token, interval, last, before);
             Vec::new()
         }
@@ -711,8 +896,13 @@ mod service {
         /// seq, for the page of older ones (empty once it is older than
         /// the ring's oldest). ONE row read: the market's ring.
         async fn trades(&self, market: u32, last: Option<i32>, before: Option<u64>) -> Vec<Trade> {
-            let Some(tape) = tape_of(market) else { return Vec::new() };
-            tape.page(before, last_of(last, MAX_ROWS)).iter().map(|t| trade_of(market, t)).collect()
+            let Some(tape) = tape_of(market) else {
+                return Vec::new();
+            };
+            tape.page(before, last_of(last, MAX_ROWS))
+                .iter()
+                .map(|t| trade_of(market, t))
+                .collect()
         }
 
         /// Everything after a seq the asker holds, oldest first, at most
@@ -722,26 +912,67 @@ mod service {
         /// (the asker's tape then has a gap and it reads `trades` afresh).
         /// ONE row read: the market's ring.
         async fn trades_after(&self, market: u32, after: u64) -> TradeTail {
-            let Some(tape) = tape_of(market) else { return TradeTail { known: true, rows: Vec::new(), more: false } };
+            let Some(tape) = tape_of(market) else {
+                return TradeTail {
+                    known: true,
+                    rows: Vec::new(),
+                    more: false,
+                };
+            };
             let (known, records) = tape.after(after);
             let more = records.len() > 500;
-            TradeTail { known, rows: records.iter().take(500).map(|t| trade_of(market, t)).collect(), more }
+            TradeTail {
+                known,
+                rows: records
+                    .iter()
+                    .take(500)
+                    .map(|t| trade_of(market, t))
+                    .collect(),
+                more,
+            }
         }
 
         /// A market's candles of one interval, newest first, at most 500.
-        async fn candles(&self, market: u32, interval: Interval, last: Option<i32>, before: Option<u32>) -> Vec<Candle> {
-            let Some(top) = before.map_or(Some(u32::MAX), |b| b.checked_sub(1)) else { return Vec::new() };
+        async fn candles(
+            &self,
+            market: u32,
+            interval: Interval,
+            last: Option<i32>,
+            before: Option<u32>,
+        ) -> Vec<Candle> {
+            let Some(top) = before.map_or(Some(u32::MAX), |b| b.checked_sub(1)) else {
+                return Vec::new();
+            };
             let iv = seconds(interval);
-            indexed::<_, ex_index::tables::CandleTable>().get_index_pk().range((market, iv, 0)..=(market, iv, top)).rev().take(last_of(last, 500)).map(|c| candle_of(&c)).collect()
+            indexed::<_, ex_index::tables::CandleTable>()
+                .get_index_pk()
+                .range((market, iv, 0)..=(market, iv, top))
+                .rev()
+                .take(last_of(last, 500))
+                .map(|c| candle_of(&c))
+                .collect()
         }
 
         /// What an order would do now: the action's own rules, funds
         /// apart (nobody's funds are read here). With `atLeast`: a market
         /// order (`take`); without: `placeLimit`.
         async fn quote(&self, order: OrderInput, at_least: Option<u64>) -> Quote {
-            let o = OrderIn { market: order.market, mode: order.mode as u8, side: order.side as u8, amount: order.amount, limit: math::Ratio { quote: order.limit.quote, base: order.limit.base }, kind: order.kind as u8 };
+            let o = OrderIn {
+                market: order.market,
+                mode: order.mode as u8,
+                side: order.side as u8,
+                amount: order.amount,
+                limit: math::Ratio {
+                    quote: order.limit.quote,
+                    base: order.limit.base,
+                },
+                kind: order.kind as u8,
+            };
             let buy = o.side == math::BUY;
-            let refused = |text: &str| Quote { refused: Some(text.to_string()), ..Default::default() };
+            let refused = |text: &str| Quote {
+                refused: Some(text.to_string()),
+                ..Default::default()
+            };
             let mut world = Reader::new();
             let mut act = match Act::new(&mut world, o.market) {
                 Ok(act) => act,
@@ -750,20 +981,27 @@ mod service {
             act.dry = true;
             let bp = act.m.bp;
             let back = math::back(buy, o.limit);
-            let mut out = Quote { reach: reach_of(o.market, o.side), minimum: back.map_or(0, |g| math::minb(bp, g)), ..Default::default() };
-            // What the order takes from the spot row: the trade and what rests.
-            let paid = |base: u64, quote: u64, fee: u64, rests: u64, at: Option<math::Price>| -> u64 {
-                if buy {
-                    let resting = at.map_or(0, |g| math::quote_ceil(rests, g).unwrap_or(u64::MAX));
-                    quote.saturating_add(fee).saturating_add(resting)
-                } else {
-                    // (A sell pays its fee in base, beside what it sells: actions.md rule 9,
-                    // "a sell `amount + fee(amount)` base".)
-                    base.saturating_add(fee).saturating_add(rests)
-                }
+            let mut out = Quote {
+                reach: reach_of(o.market, o.side),
+                minimum: back.map_or(0, |g| math::minb(bp, g)),
+                ..Default::default()
             };
+            // What the order takes from the spot row: the trade and what rests.
+            let paid =
+                |base: u64, quote: u64, fee: u64, rests: u64, at: Option<math::Price>| -> u64 {
+                    if buy {
+                        let resting =
+                            at.map_or(0, |g| math::quote_ceil(rests, g).unwrap_or(u64::MAX));
+                        quote.saturating_add(fee).saturating_add(resting)
+                    } else {
+                        // (A sell pays its fee in base, beside what it sells: actions.md rule 9,
+                        // "a sell `amount + fee(amount)` base".)
+                        base.saturating_add(fee).saturating_add(rests)
+                    }
+                };
             if let Some(at_least) = at_least {
-                let done = rules::take_checks(o.mode, o.side, o.amount, o.limit).and_then(|_| act.take(o.side, o.amount, o.limit, at_least));
+                let done = rules::take_checks(o.mode, o.side, o.amount, o.limit)
+                    .and_then(|_| act.take(o.side, o.amount, o.limit, at_least));
                 match done {
                     Ok(t) => {
                         out.base = t.base;
@@ -819,7 +1057,10 @@ mod service {
                 Err(e) => return refused(e, empty),
             };
             act.dry = true;
-            let before = Ratio { quote: act.p.y, base: act.p.x };
+            let before = Ratio {
+                quote: act.p.y,
+                base: act.p.x,
+            };
             if base == 0 && quote == 0 {
                 return refused("zero amount", before);
             }
@@ -832,7 +1073,10 @@ mod service {
                     paid_in: pair(e.paid_in),
                     returned: pair(e.returned),
                     price_before: before,
-                    price_after: Ratio { quote: act.p.y, base: act.p.x },
+                    price_after: Ratio {
+                        quote: act.p.y,
+                        base: act.p.x,
+                    },
                     levels: e.levels as i32,
                     whole: e.whole,
                     refused: None,
@@ -846,14 +1090,29 @@ mod service {
         /// the end of a level. `summed` is this page's; a reader adds the
         /// pages up and compares once `complete`. A cursor is
         /// `side.rank` of the last level walked.
-        async fn audit(&self, market: u32, first: Option<i32>, after: Option<String>) -> Result<Audit> {
+        async fn audit(
+            &self,
+            market: u32,
+            first: Option<i32>,
+            after: Option<String>,
+        ) -> Result<Audit> {
             let size = page_size(first).max(1);
-            let Some(m) = MarketTable::with_service(EX).get_index_pk().get(&market) else { return Err(Error::new("no market")) };
-            let p = PoolTable::with_service(EX).get_index_pk().get(&market).expect("a market has a pool");
+            let Some(m) = MarketTable::with_service(EX).get_index_pk().get(&market) else {
+                return Err(Error::new("no market"));
+            };
+            let p = PoolTable::with_service(EX)
+                .get_index_pk()
+                .get(&market)
+                .expect("a market has a pool");
             let from = match &after {
                 Some(text) => {
-                    let (side, rank) = text.split_once('.').ok_or_else(|| Error::new(NOT_A_CURSOR))?;
-                    let (side, rank): (u8, u32) = (side.parse().map_err(|_| Error::new(NOT_A_CURSOR))?, rank.parse().map_err(|_| Error::new(NOT_A_CURSOR))?);
+                    let (side, rank) = text
+                        .split_once('.')
+                        .ok_or_else(|| Error::new(NOT_A_CURSOR))?;
+                    let (side, rank): (u8, u32) = (
+                        side.parse().map_err(|_| Error::new(NOT_A_CURSOR))?,
+                        rank.parse().map_err(|_| Error::new(NOT_A_CURSOR))?,
+                    );
                     (market, side, rank, u32::MAX)
                 }
                 None => (market, 0, 0, 0),
@@ -868,7 +1127,11 @@ mod service {
             let mut check = |l: (u8, u32, u64), checked: &mut i32, faults: &mut i32| {
                 let token = if l.0 == BID { m.quote } else { m.base };
                 *checked += 1;
-                if held(token, rules::level_row(EX, market, l.0, l.1)).amount.value != l.2 {
+                if held(token, rules::level_row(EX, market, l.0, l.1))
+                    .amount
+                    .value
+                    != l.2
+                {
                     *faults += 1;
                 }
             };
@@ -902,8 +1165,14 @@ mod service {
             let at = paid_row(EX, market);
             Ok(Audit {
                 summed: pair(summed),
-                unclaimed: Pair { base: p.unclaimed_base, quote: p.unclaimed_quote },
-                held: Pair { base: held(m.base, at).amount.value, quote: held(m.quote, at).amount.value },
+                unclaimed: Pair {
+                    base: p.unclaimed_base,
+                    quote: p.unclaimed_quote,
+                },
+                held: Pair {
+                    base: held(m.base, at).amount.value,
+                    quote: held(m.quote, at).amount.value,
+                },
                 levels_checked: checked,
                 level_faults: faults,
                 complete,
@@ -916,19 +1185,35 @@ mod service {
     impl Me {
         /// The person's orders (resting, and closed ones not yet claimed
         /// away), by id; of one market or of all. A cursor is the id.
-        async fn orders(&self, market: Option<u32>, first: Option<i32>, after: Option<String>) -> Result<Connection<String, Order>> {
+        async fn orders(
+            &self,
+            market: Option<u32>,
+            first: Option<i32>,
+            after: Option<String>,
+        ) -> Result<Connection<String, Order>> {
             let size = page_size(first);
             let from = cursor::<u64>(&after)?.map_or(Some(0), |id| id.checked_add(1));
             let table = OrderTable::with_service(EX);
             let mut rows: Vec<OrderRow> = match (from, market) {
                 (None, _) => Vec::new(),
-                (Some(from), Some(market)) => table.get_index::<(AccountNumber, u32, u64)>(1).range((self.user, market, from)..=(self.user, market, u64::MAX)).take(size + 1).collect(),
-                (Some(from), None) => table.get_index::<(AccountNumber, u64)>(2).range((self.user, from)..=(self.user, u64::MAX)).take(size + 1).collect(),
+                (Some(from), Some(market)) => table
+                    .get_index::<(AccountNumber, u32, u64)>(1)
+                    .range((self.user, market, from)..=(self.user, market, u64::MAX))
+                    .take(size + 1)
+                    .collect(),
+                (Some(from), None) => table
+                    .get_index::<(AccountNumber, u64)>(2)
+                    .range((self.user, from)..=(self.user, u64::MAX))
+                    .take(size + 1)
+                    .collect(),
             };
             let more = rows.len() > size;
             rows.truncate(size);
             let mut connection = Connection::new(after.is_some(), more);
-            connection.edges.extend(rows.iter().filter_map(|o| Some(Edge::new(o.id.to_string(), order_of(o)?))));
+            connection.edges.extend(
+                rows.iter()
+                    .filter_map(|o| Some(Edge::new(o.id.to_string(), order_of(o)?))),
+            );
             Ok(connection)
         }
 
@@ -949,10 +1234,29 @@ mod service {
         /// links for the counterparty); no row is read here. `upTo` is its
         /// `last`, `more` its `more`: a page may be short or empty with
         /// `more` true. Its refusal ends the query in its words.
-        async fn transfers(&self, before: Option<u64>, limit: Option<i32>, token: Option<u32>) -> Result<TransferPage> {
+        async fn transfers(
+            &self,
+            before: Option<u64>,
+            limit: Option<i32>,
+            token: Option<u32>,
+        ) -> Result<TransferPage> {
             let limit = limit.map_or(MAX_ROWS as u32, |n| n.max(0) as u32);
-            let page = r_tokens::Wrapper::call().transfersIn(EX, token, Some(self.user), Seq(before.unwrap_or(0)), limit);
-            Ok(TransferPage { rows: page.transfers.iter().map(|r| TokenTransfer::of(crate::transfer_row(r))).collect(), up_to: page.last.0, more: page.more })
+            let page = r_tokens::Wrapper::call().transfersIn(
+                EX,
+                token,
+                Some(self.user),
+                Seq(before.unwrap_or(0)),
+                limit,
+            );
+            Ok(TransferPage {
+                rows: page
+                    .transfers
+                    .iter()
+                    .map(|r| TokenTransfer::of(crate::transfer_row(r)))
+                    .collect(),
+                up_to: page.last.0,
+                more: page.more,
+            })
         }
 
         /// STAGE 2: always empty.
@@ -964,15 +1268,28 @@ mod service {
 
     #[action]
     #[allow(unused_variables)]
-    fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
-        assert_eq!(get_sender(), http_server::SERVICE, "permission denied: only 'http-server' may call serveSys");
+    fn serveSys(
+        request: HttpRequest,
+        socket: Option<i32>,
+        user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
+        assert_eq!(
+            get_sender(),
+            http_server::SERVICE,
+            "permission denied: only 'http-server' may call serveSys"
+        );
 
         // A session of another host, or a request another app's page made
         // through the node, is told what anybody is told.
         let root = http_server::Wrapper::call().rootHost(request.host.clone());
         let root = root.to_string_lossy();
-        let via_another_app = request.headers.iter().any(|header| header.matches(crate::VIA_HEADER));
-        let user = (!via_another_app && request.host.eq_ignore_ascii_case(&format!("{EX}.{root}"))).then_some(user).flatten();
+        let via_another_app = request
+            .headers
+            .iter()
+            .any(|header| header.matches(crate::VIA_HEADER));
+        let user = (!via_another_app && request.host.eq_ignore_ascii_case(&format!("{EX}.{root}")))
+            .then_some(user)
+            .flatten();
 
         None.or_else(|| serve_graphql(&request, Query { user }))
             .or_else(|| serve_graphiql(&request))

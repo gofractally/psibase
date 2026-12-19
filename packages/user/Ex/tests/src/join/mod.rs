@@ -77,7 +77,12 @@ impl World {
                 rig.deposit(person, token, 1_000_000_000);
             }
         }
-        World { rig, base, quote, other }
+        World {
+            rig,
+            base,
+            quote,
+            other,
+        }
     }
 
     /// With two markets made by carol: 1 (base/quote, 1 base atom = 2 quote
@@ -85,8 +90,30 @@ impl World {
     pub fn with_markets(chain: Chain) -> World {
         let mut w = World::new(chain);
         let (base, quote, other) = (w.base, w.quote, w.other);
-        w.rig.act(CAROL, &model::Action::CreateMarket { base, quote, base_amount: 10_000_000, quote_amount: 20_000_000, fee_ppm: 3000 }).unwrap();
-        w.rig.act(CAROL, &model::Action::CreateMarket { base, quote: other, base_amount: 10_000_000, quote_amount: 5_000_000, fee_ppm: 1000 }).unwrap();
+        w.rig
+            .act(
+                CAROL,
+                &model::Action::CreateMarket {
+                    base,
+                    quote,
+                    base_amount: 10_000_000,
+                    quote_amount: 20_000_000,
+                    fee_ppm: 3000,
+                },
+            )
+            .unwrap();
+        w.rig
+            .act(
+                CAROL,
+                &model::Action::CreateMarket {
+                    base,
+                    quote: other,
+                    base_amount: 10_000_000,
+                    quote_amount: 5_000_000,
+                    fee_ppm: 1000,
+                },
+            )
+            .unwrap();
         w
     }
 
@@ -97,31 +124,70 @@ impl World {
         let market = 1 + rng.below(2) as u32;
         let mid = if market == 1 { 200 } else { 50 };
         let m = &chain.model.markets[&market];
-        let mine: Vec<u64> = chain.model.orders.iter().filter(|(_, o)| o.owner == who).map(|(id, _)| *id).collect();
+        let mine: Vec<u64> = chain
+            .model
+            .orders
+            .iter()
+            .filter(|(_, o)| o.owner == who)
+            .map(|(id, _)| *id)
+            .collect();
         Some(match rng.below(100) {
             0..=39 => {
                 let side = rng.below(2) as u8;
                 // Bids below the pool's price and asks above it rest; some cross.
                 let away = rng.below(24) as i64 - 3;
                 let quote = if side == 0 { mid - away } else { mid + away };
-                vec![limit(market, side, 2_000 + rng.below(60_000), quote.max(1) as u64, 100)]
+                vec![limit(
+                    market,
+                    side,
+                    2_000 + rng.below(60_000),
+                    quote.max(1) as u64,
+                    100,
+                )]
             }
             40..=64 => {
                 let side = rng.below(2) as u8;
                 let worst = if side == 0 { (1_000, 1) } else { (1, 1_000) };
-                vec![take(market, side, 500 + rng.below(120_000), worst.0, worst.1)]
+                vec![take(
+                    market,
+                    side,
+                    500 + rng.below(120_000),
+                    worst.0,
+                    worst.1,
+                )]
             }
-            65..=74 => vec![model::Action::Cancel { order: *mine.get(rng.below(mine.len().max(1) as u64) as usize)? }],
-            75..=84 => vec![model::Action::Claim { order: *mine.get(rng.below(mine.len().max(1) as u64) as usize)? }],
-            85..=89 => vec![model::Action::EnterPool { market, base: rng.below(50_000), quote: rng.below(50_000), at_least: 0 }],
+            65..=74 => vec![model::Action::Cancel {
+                order: *mine.get(rng.below(mine.len().max(1) as u64) as usize)?,
+            }],
+            75..=84 => vec![model::Action::Claim {
+                order: *mine.get(rng.below(mine.len().max(1) as u64) as usize)?,
+            }],
+            85..=89 => vec![model::Action::EnterPool {
+                market,
+                base: rng.below(50_000),
+                quote: rng.below(50_000),
+                at_least: 0,
+            }],
             90..=94 => {
-                let held = chain.model.ledger.balance(&model::Address::spot(who), m.share_token);
-                vec![model::Action::ExitPool { market, shares: held / (2 + rng.below(8)), at_least: model::Pair { base: 0, quote: 0 } }]
+                let held = chain
+                    .model
+                    .ledger
+                    .balance(&model::Address::spot(who), m.share_token);
+                vec![model::Action::ExitPool {
+                    market,
+                    shares: held / (2 + rng.below(8)),
+                    at_least: model::Pair { base: 0, quote: 0 },
+                }]
             }
             95..=96 => vec![model::Action::CancelAll { market }],
             _ => {
                 let token = [self.base, self.quote, self.other][rng.below(3) as usize];
-                vec![model::Action::TokensTransfer { token, from: model::Address::wallet(who), to: model::Address::spot(who), amount: 1 + rng.below(5_000) }]
+                vec![model::Action::TokensTransfer {
+                    token,
+                    from: model::Address::wallet(who),
+                    to: model::Address::spot(who),
+                    amount: 1 + rng.below(5_000),
+                }]
             }
         })
     }

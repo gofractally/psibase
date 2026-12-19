@@ -136,14 +136,21 @@ pub fn expiry_due(record: &Expiry, now: u32, resting: Option<bool>) -> Due {
 
 /// The earliest time anything is to be done: what the ONE wake-up is set for.
 pub fn next_wake(records: &[Expiry], now: u32) -> Option<u32> {
-    records.iter().filter(|r| r.expires > now).map(|r| r.expires).min()
+    records
+        .iter()
+        .filter(|r| r.expires > now)
+        .map(|r| r.expires)
+        .min()
 }
 
 /// The exact comparison of plugin.schema: a SELL stop is reached when
 /// `Y * trigger.base <= X * trigger.quote`, a BUY stop when `>=`. `x`, `y`:
 /// the pool's reserves without the fee pots.
 pub fn reached(side: u8, x: u64, y: u64, trigger_quote: u64, trigger_base: u64) -> bool {
-    let (pool, trigger) = ((y as u128) * (trigger_base as u128), (x as u128) * (trigger_quote as u128));
+    let (pool, trigger) = (
+        (y as u128) * (trigger_base as u128),
+        (x as u128) * (trigger_quote as u128),
+    );
     if side == 1 {
         pool <= trigger
     } else {

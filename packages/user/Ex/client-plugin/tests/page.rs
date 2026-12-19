@@ -17,22 +17,47 @@ fn cases() -> Vec<(&'static str, Value)> {
     vec![
         ("markets", json!({ "first": 100, "after": null })),
         ("market", json!({ "id": 1 })),
-        ("side-pools-of", json!({ "market": 1, "first": 100, "after": null })),
+        (
+            "side-pools-of",
+            json!({ "market": 1, "first": 100, "after": null }),
+        ),
         ("book", json!({ "market": 1 })),
         ("trades", json!({ "market": 1, "last": 10, "before": null })),
-        ("candles", json!({ "market": 1, "interval": 60, "last": 10, "before": null })),
-        ("pool-history", json!({ "market": 1, "interval": 60, "last": 10, "before": null })),
-        ("rate-history", json!({ "market": 1, "token": 1, "interval": 60, "last": 10, "before": null })),
+        (
+            "candles",
+            json!({ "market": 1, "interval": 60, "last": 10, "before": null }),
+        ),
+        (
+            "pool-history",
+            json!({ "market": 1, "interval": 60, "last": 10, "before": null }),
+        ),
+        (
+            "rate-history",
+            json!({ "market": 1, "token": 1, "interval": 60, "last": 10, "before": null }),
+        ),
         ("stamp", json!({})),
         ("orders", json!({ "market": null })),
         ("stops", json!({ "market": 1 })),
         ("auto-permission", json!({})),
         ("balances", json!({ "tokens": null })),
-        ("history", json!({ "market": null, "what": null, "order": null, "last": 20, "before": null })),
+        ("wallet-tokens", json!({})),
+        (
+            "history",
+            json!({ "market": null, "what": null, "order": null, "last": 20, "before": null }),
+        ),
         ("has-permission", json!({ "token": 1 })),
-        ("quote", json!({ "market": 1, "mode": "SPOT", "side": "BUY", "amount": "15000", "limitQuote": "19", "limitBase": "10", "kind": "STANDARD", "atLeast": null })),
-        ("pool-entry", json!({ "market": 1, "base": "100000", "quote": "0" })),
-        ("parse-price", json!({ "market": 1, "side": "SELL", "text": "205.5" })),
+        (
+            "quote",
+            json!({ "market": 1, "mode": "SPOT", "side": "BUY", "amount": "15000", "limitQuote": "19", "limitBase": "10", "kind": "STANDARD", "atLeast": null }),
+        ),
+        (
+            "pool-entry",
+            json!({ "market": 1, "base": "100000", "quote": "0" }),
+        ),
+        (
+            "parse-price",
+            json!({ "market": 1, "side": "SELL", "text": "205.5" }),
+        ),
     ]
 }
 
@@ -42,16 +67,30 @@ fn hex(bytes: &[u8]) -> String {
 
 #[test]
 fn every_query_of_the_page_is_answered_and_the_answers_are_the_pages_fixture() {
-    let files: Vec<String> = std::fs::read_dir(QUERIES).unwrap().filter_map(|f| f.unwrap().file_name().to_str().and_then(|n| n.strip_suffix(".graphql").map(String::from))).collect();
+    let files: Vec<String> = std::fs::read_dir(QUERIES)
+        .unwrap()
+        .filter_map(|f| {
+            f.unwrap()
+                .file_name()
+                .to_str()
+                .and_then(|n| n.strip_suffix(".graphql").map(String::from))
+        })
+        .collect();
     let mut named: Vec<&str> = cases().iter().map(|c| c.0).collect();
     let mut found: Vec<&str> = files.iter().map(String::as_str).collect();
     named.sort();
     found.sort();
-    assert_eq!(named, found, "a query file the page has and this test does not answer (or the other way round)");
+    assert_eq!(
+        named, found,
+        "a query file the page has and this test does not answer (or the other way round)"
+    );
 
     // A market with a resting order of alice's partly bought, a trade, a deposit of hers.
     let mut host = Host::with_market();
-    host.intent("deposit", psio::to_pssz(&(BASE, 12_3456u64, "SPOT".to_string(), None::<u32>, false)));
+    host.intent(
+        "deposit",
+        psio::to_pssz(&(BASE, 12_3456u64, "SPOT".to_string(), None::<u32>, false)),
+    );
     host.block();
     host.act("alice", limit(1, 1, 400_000, 205, 100)).unwrap();
     host.block();
@@ -65,17 +104,36 @@ fn every_query_of_the_page_is_answered_and_the_answers_are_the_pages_fixture() {
         let prepared = Prepared::new(&text);
         let request = prepared.request(&variables.to_string());
         let watch = host.watch(request.clone());
-        let item = host.watched(watch).pop().unwrap_or_else(|| panic!("{name}: no answer"));
+        let item = host
+            .watched(watch)
+            .pop()
+            .unwrap_or_else(|| panic!("{name}: no answer"));
         host.unwatch(watch);
         let read = prepared.read(&item.answer);
-        assert!(read.get("errors").is_none_or(|e| e.is_null() || e.as_array().is_some_and(|a| a.is_empty())), "{name}: {read}");
-        let data = read["data"].as_object().unwrap_or_else(|| panic!("{name}: {read}"));
-        assert!(data.values().all(|v| !v.is_null()), "{name}: a field is not answered: {read}");
+        assert!(
+            read.get("errors")
+                .is_none_or(|e| e.is_null() || e.as_array().is_some_and(|a| a.is_empty())),
+            "{name}: {read}"
+        );
+        let data = read["data"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{name}: {read}"));
+        assert!(
+            data.values().all(|v| !v.is_null()),
+            "{name}: a field is not answered: {read}"
+        );
         fixture.insert(name.to_string(), json!({ "variables": variables, "request": hex(&request), "answer": hex(&item.answer), "data": read["data"] }));
     }
     // What the page's test expects, said by the model.
     let m = &host.chain.model.markets[&1];
-    let order = host.chain.model.orders.iter().find(|(_, o)| o.owner == "alice").map(|(id, _)| *id).unwrap();
+    let order = host
+        .chain
+        .model
+        .orders
+        .iter()
+        .find(|(_, o)| o.owner == "alice")
+        .map(|(id, _)| *id)
+        .unwrap();
     let last = m.last.unwrap();
     fixture.insert(
         "model".into(),
@@ -83,6 +141,66 @@ fn every_query_of_the_page_is_answered_and_the_answers_are_the_pages_fixture() {
             "last": { "m": last.m, "x": last.x }, "pool": { "base": m.x.to_string(), "quote": m.y.to_string() }, "order": order.to_string(),
             "spot": host.chain.model.ledger.balance(&Address::spot("alice"), BASE).to_string(),
         }),
+    );
+    // THE HISTORY WHERE IT HAS NO ROWS, AND WHERE IT COULD NOT BE READ (the token service answers no read
+    // of one pair's transfers): the two answers a page must tell apart, as the plugin writes them. The
+    // first has an empty list; the second has no list, and the words of whoever failed it.
+    let text = std::fs::read_to_string(format!("{QUERIES}/history.graphql")).unwrap();
+    let prepared = Prepared::new(&text);
+    let request = prepared.request(
+        &json!({ "market": null, "what": null, "order": null, "last": 20, "before": null })
+            .to_string(),
+    );
+    let mut none = Host::with_market();
+    let watch = none.watch(request.clone());
+    let item = none.watched(watch).pop().expect("history-none: no answer");
+    let read = prepared.read(&item.answer);
+    assert_eq!(read["data"]["history"], json!([]), "{read}");
+    fixture.insert(
+        "history-none".into(),
+        json!({ "answer": hex(&item.answer), "data": read["data"] }),
+    );
+    let mut refused = Host::with_market();
+    refused.chain.tokens.counterparty_index.clear();
+    let watch = refused.watch(request);
+    let item = refused
+        .watched(watch)
+        .pop()
+        .expect("history-unread: no answer");
+    let read = prepared.read(&item.answer);
+    assert!(
+        read["data"]["history"].is_null()
+            && read["errors"][0]["message"]
+                .as_str()
+                .is_some_and(|m| !m.is_empty()),
+        "{read}"
+    );
+    fixture.insert(
+        "history-unread".into(),
+        json!({ "answer": hex(&item.answer), "errors": read["errors"] }),
+    );
+    // THE WALLET'S LIST WHERE THE WALLET HAS NOT LET THIS APP READ: null, and no failure of anybody's (a page
+    // must tell it from a list with no lines).
+    let text = std::fs::read_to_string(format!("{QUERIES}/wallet-tokens.graphql")).unwrap();
+    let prepared = Prepared::new(&text);
+    let mut unread = Host::with_market();
+    unread.wallet.read = None;
+    let watch = unread.watch(prepared.request("{}"));
+    let item = unread
+        .watched(watch)
+        .pop()
+        .expect("wallet-tokens-unread: no answer");
+    let read = prepared.read(&item.answer);
+    assert!(
+        read["data"]["walletTokens"].is_null()
+            && read
+                .get("errors")
+                .is_none_or(|e| e.is_null() || e.as_array().is_some_and(|a| a.is_empty())),
+        "{read}"
+    );
+    fixture.insert(
+        "wallet-tokens-unread".into(),
+        json!({ "answer": hex(&item.answer), "data": read["data"] }),
     );
     let text = serde_json::to_string_pretty(&Value::Object(fixture)).unwrap() + "\n";
     let file = format!("{QUERIES}/answers.fixture.json");

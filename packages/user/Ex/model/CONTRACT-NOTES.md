@@ -308,6 +308,63 @@ market's base and quote (2). 32 + 32 + 1 + 2 = 67, in the fixed order of list 10
 does not raise it: a swept closed generation now sends the one event an open one already sent.
 Transfers: up to 4 an order (funds, proceeds, two sweeps), 128.
 
+## Rule 4b: the read `inProportion` (2026-12-19; numbered and worded in this tree)
+
+`actions.md` has no such rule. Another service enters a pool with both tokens "at the market's
+own ratio" in one transaction and must know the second amount before it pays in; rule 4 takes
+any proportion and SELLS an excess. The number 4b is this tree's (14 to 23 are stage 2's; 7b is
+the precedent), and so is the one new text, `not this market's token`, which is the text stage
+2's margin actions already refuse a token with.
+
+**`inProportion(market, token, amount) -> u64`**, by anybody, holding nothing:
+
+1. `no market`.
+2. `token` is neither the market's base nor its quote: `not this market's token`.
+3. `amount = 0`: `zero amount`.
+4. `G` and `O`: what the pool's ROWS hold of `token` and of the other token, reserve plus fee
+   pot (`Market::totals`, the one measure rule 4's conversion uses). The answer is
+   `ceil(amount * O / G)`, in 512 bits; `overflow` when it does not fit a u64.
+
+Nothing is written, sent or said (`check_step`: the state after it is the state before it).
+
+**What the answer is.** The least `other` with `amount * O <= other * G`: rule 4's first test
+read from the other side, "the GIVEN token is not in excess". The two are in proportion
+exactly, or the other token is over by less than one of its atoms.
+
+**No leg, whatever the book holds.** Rule 4 converts whole atoms of the token in excess and
+never past the proportion (`more` in `Run::enter`). With `E = other * G - amount * O < G`, a
+leg that gives up `s >= 1` atoms of the other token needs `E >= s * G` and more: none fits. So
+`enterPool(amount, answer)` (in the market's order) has `sold`, `bought`, `fee` and `levels`
+0, sends no `traded`, and its three transfers name no trade.
+
+**"The least amount that makes no leg" is NOT the rule, and would be no rule.** With one atom
+less the given token is in excess by at most what one atom of the other is worth; a leg must
+take in at least one whole atom of the other (a leg that is paid nothing is not made: the
+pool's `dy > 0`, a level's H2), which needs more than that excess. So one atom less makes no leg either, and
+"no leg" holds over a range of amounts whose lower end follows no formula. "Not in excess" is
+the statement rule 4 itself tests, and it has one answer.
+
+**What rule 4 does with the answer besides.** When `token` is the QUOTE and the answer is not
+exact, BASE is over by under an atom: rule 4 then looks at the bids, and a best bid that cannot
+buy an atom is closed and passed over (TS G1; one `levelChanged` each, `open = false`; they
+count toward `max_levels` and not in `levels`). From the base side the asks are looked at and
+nothing is touched. `proportion-at-a-level` holds both; `which_side_rule_4_finds_in_excess`
+(`tests/hand.rs`) uses such a bid to SEE on the real entry which side rule 4 found in excess,
+with the answer and with one atom less.
+
+**What comes back** (`returned`), with `T` shares before the entry and unless the shares reach
+the u64's end: of the given token less than `G / T + max(2, 2 * G / O)`, of the other less than
+`O / T + max(2, 1 + 2 * O / G)`. Under one share's price in that token, plus two atoms or what
+two atoms of the other token are worth in it. Each of the pool's four figures grows to exactly
+`ceil(old * (T + shares) / T)`: the price moves by that rounding and no more. An amount that
+does not pay for one share is rule 4's `too few shares` (`proportion-far-apart`: one atom of
+each while a pot holds something).
+
+**Held by:** `tests/proportion.rs` (the property against the model's own `enterPool` over
+states written down, with levels better than the pool on either side, and states reached by
+actions; the eight planted faults of family `proportion`, each found), `tests/hand.rs` (typed
+figures), the four `proportion-` vectors.
+
 ## Stage 2, run 1 (package A2, 2026-12-18): 2a, 2b, 2f and rules 20, 21
 
 The contract is `mocks/trade/build2/` (`actions-2.md`, `vectors-2.md`, `live-2.md`), written and
@@ -1786,3 +1843,1445 @@ measured again.
 After this piece: `ex-vec check` 174 vectors, 0 failed; `ex-vec coverage` 0 not covered
 (rule 17 and 2g not looked for); `ex-vec faults` 160 caught, 0 still passing, 10 with
 no family, 1 waits; suite (logged) 106 tests pass, 138.8 s.
+
+## Stage 2, run 5 (package A2c, 2026-12-18)
+
+Run 5 builds what the coordinator decided at actions-2.md K2 ((viii), (xi) to (xv)), rule 17,
+measures candidate (C) where run 4 did not, and writes the vectors and the derivation run 4
+left. Every line of the contract added by this run begins `A2c 2026-12-18 (run 5):`.
+
+### The small rules: (xi) to (xv)
+
+**(xiv) `too little to repay`.** `debt.rs` `repay` refuses a repayment `r < debt(t)` whose
+`drop` is 0. The text does not say WHERE; the smallest reading is built: only where the
+action itself brings what repays (`toMargin` of the token owed; a margin take's delivery,
+9m step 4; `payBack`'s sale). A deposit an action only FOUND in the margin row (M1) and a
+cover step repay as before: MARGIN rows take deposits from anybody, and a refused found atom
+would let a stranger's atom refuse the owner's `toSpot` and `credit` and every trade of the
+market whose K1 looks at the position. The three shapes are at M2. What it is in practice:
+`drop = 0` needs `r = 1`; the only borrower of a token is refused one atom from the first
+interest on (`floor(floor(DS / SD) * SD / DS) = 0`), among several borrowers one atom
+sometimes lowers `SD` by one. The whole debt is never refused.
+
+**(xii) A run-out notice counts as nothing. WITHDRAWN by the coordinator the same day (the
+next section); this paragraph is what was built first.** `debt.rs` `walk_w` leaves out of `SN` and `E`
+every order of the level whose notice has run out (`notice_ends != 0`, `now >= notice_ends`)
+before the level's noticed part is worked out; the stored `SN`, `E` and event 9 are
+unchanged. The model reads the level's orders for it. A SERVICE CANNOT (not on the walk, and
+no table is ordered by time): what it stores instead is NOT DECIDED and changes a stored row
+or adds an index. The shapes are at W: (1) an index of notice ends per level and a bounded
+sweep that ends run-out notices at the level's next touch; (2) the level's noticed part in a
+fixed number of time buckets, each clamped apart; (3) as before with keepers. A page cannot
+work out `Level.lendable` from event 9 once a notice of the level has run out un-ended
+(live-2.md, derivation 3).
+
+**(xiii) The words when a lender tries to borrow.** `lend.rs` `lender_text2`: `claim filled
+lend orders first` when none of the sender's lend orders of the market is in an open
+generation, `lender cannot borrow` otherwise. The text is new in the list of texts in use.
+A service reads the sender's orders of the market on the refusal's path only.
+
+**(xi) The bound of a lend order's `claim` and `cancel`.** The checker (`check2.rs`
+`most_transfers`) held 4 since run 4. Run 5 looked for the worst case and FOUND 5, in one
+corner: the last order of a CLOSED generation that kept something of what it offered. What
+remains is then not 0 and stage 1's sweep sends two transfers. Vector `bounds-lend-order`,
+step 15: `claim 4,000,006; claim 1; dust 2; dust 1; interest 1,692`. The checker holds 4, and
+5 for that order only. A move stays 5 (an order in a closed generation cannot be moved).
+The coordinator's figure 4 is therefore not the worst case; shapes at section 6.
+
+**(xv) Event 15 carries `toLost` only.** `Event2::LossBooked { market, token, amount,
+to_lost }`. The checker holds `LOST` after = `LOST` before + the sum of the action's
+`toLost`. The picture (`tests/common/picture2.rs`) ADDS: it is the one pictured figure that
+is not an absolute value.
+
+**Planted faults, each seen red.**
+
+| planted | red in |
+|---|---|
+| `RepayForNothing` (the repayment that lowers nothing is accepted) | vectors `repay-too-little`, `rounding-2-one-atom` |
+| the notice faults | the next section (the rule was withdrawn and the faults follow it) |
+| `FilledLenderNotTold` (one text for both cases) | vector `role-filled-lender` |
+| `LenderBorrows` (run 4's) | vectors `role-filled-lender`, `role-one-at-a-time` |
+| `InterestInTwo` (the interest in two transfers) | vector `bounds-lend-order` and 4 more; `hand2::a_lend_orders_claim_and_cancel_keep_their_bound`: I13 names "at most 5" at the closed generation's last order and "at most 4" at an open generation's |
+| `LostUntold` (run 4's; `toLost` 0) | vector `loss-reaches-lost`; `live2` (the picture's `lost` is 0, the read's is not) |
+
+After this piece: `ex-vec check` 178 vectors, 0 failed; `ex-vec coverage` 0 not covered
+(rule 17 and 2g not looked for yet); `ex-vec faults` 165 caught, 0 still passing, 10 with no
+family, 1 waits (`LossFromOwed`); suite (logged) 107 tests pass, 123.1 s.
+
+### (xii) withdrawn: W as written, and what a notice left un-ended costs
+
+The coordinator withdrew (xii) (actions-2.md K2, the 19:00 line): the exact rule needs a
+time-ordered index inside a level or a changed level row, both hard to undo. `walk_w` reads
+the level's stored `SN` and `E` again: `(SL - SN) + clamp(floor((E - now * SN) /
+notice_secs), 0, SN)`. A notice that ran out counts NEGATIVE against the other noticed
+orders of its level, the noticed part is never under 0, and anybody's `endNotice` (16b)
+mends it. The exact rule is kept as a planted fault.
+
+Vector `notice-run-out` (rewritten), the figures by hand in
+`hand2::a_notice_that_ran_out_counts_negative_until_it_is_ended`:
+
+| at | the level counts | why |
+|---|---|---|
+| 91,012: the first notice ran out 3,599 s ago, the second order gave none | 2,475,000,000 (the second order whole) | the noticed part is clamped at 0 |
+| 91,013: the second order gives notice | 2,371,875,000 = 82,800 / 86,400 of one order | `E - now * SN` = one order * (-3,600 + 86,400) |
+| 91,013: anybody ends the first notice | 2,475,000,000 | the level's `SN`, `E` lose it |
+
+For bob, who stood 1,000 atoms inside his line: outside it at the second notice, 13,598 base
+atoms more collateral needed, and exactly those free again when the notice is ended.
+
+**The cost, measured** (`adv::adv_notice_left`, pinned in `NOTICE_LEFT`). Two lenders of
+10,000,000 quote on one bid level; ann and bea owe 6,000,000 each and stand on it with 1% to
+spare. The first lender's notice runs out. It is ended at once, or left. Then the second
+lender gives notice and a keeper pokes and covers every hour for that notice's day. Worth is
+counted at the price outside.
+
+| the first notice was left | the second notice counts, of 10,000,000 | ann first covered, hours after it | ann worth less at 0 / 6 / 12 / 24 h | the first lender earned meanwhile |
+|---|---|---|---|---|
+| ended at once (1 h case) | 10,000,000 | 2 | 0 / 11,820 / 23,546 / 38,022 | 0 |
+| 1 hour | 9,583,333 | 1 | 0 / 22,732 / 35,987 / 37,478 | 80 |
+| ended at once (1 day case) | 10,000,000 | 2 | 0 / 12,154 / 24,242 / 39,586 | 0 |
+| 1 day | 0 | 0 | 34,846 / 35,373 / 36,078 / 38,291 | 2,360 |
+| ended at once (10 day case) | 10,000,000 | 2 | 0 / 31,979 / 59,941 / 98,928 | 0 |
+| 10 days | 0 | 0 | 32,976 / 44,563 / 56,188 / 81,856 | 262,065 |
+
+14 cover steps in every run. Read plainly:
+
+- The position loses its WARNING, not more money in the end: after a day un-ended, the next
+  notice of the level counts nothing from its first second, and what a day's thinning would
+  have taken step by step is covered in one block. By the end of the day both runs have
+  covered about as much.
+- A borrower who would have acted within the first hours (added collateral, paid back) loses
+  what the early covers cost: 34,846 at once in the 1 day case against 0.
+- THE LENDER WHO LEAVES IT LOSES NOTHING AND IS PAID: his order stays in `SL`, earns, and is
+  free to `cancel` at any time without `endNotice` (L2's third case). The coordinator's
+  reason for the withdrawal says the owner must end it to be paid; the rules as written do
+  not make that true. The shapes are at W. Not decided.
+- Who mends it: anybody, with one `endNotice`. The borrower on the level has the reason to;
+  a keeper who lives on cover rewards has a reason not to.
+
+| planted | red in |
+|---|---|
+| `RunOutCountsNothing` (the withdrawn rule: the formula not applied) | vector `notice-run-out` (bob's atom is accepted); `hand2` (2,475,000,000 where 2,371,875,000 is typed); `adv` (the pinned row of "1 hour") |
+| `NoticeNotClamped` (no clamp at 0) | vector `notice-run-out` (the step before the second notice is refused); `hand2` (103,096,355 less); `adv` ("an order that gave no notice counts whole") |
+| `EndNoticeKeepsWeight` (`endNotice` leaves the order in `SN` and `E`) | vectors `notice-run-out`, `notice-thins`; `hand2` (2,371,875,000 after the end); `adv` ("ended, the notice just given counts whole") |
+
+Section 6's row for a lend order's `claim` and `cancel` is decided by the same 19:00 line as
+the checker has it: 4, and 5 for the last order of a closed generation that kept something.
+
+After this piece: `ex-vec check` 178 vectors, 0 failed; `ex-vec faults` 166 caught, 0 still
+passing, 10 with no family, 1 waits (`LossFromOwed`); suite (logged) 109 tests pass, 120.0 s.
+
+### The 19:40 line: a noticed order earns nothing, and the level's notices re-base
+
+The coordinator's 19:40 line (actions-2.md K2) adopted shape (c) and required that a notice
+that has run out, ended or not, never shortens the warning of a notice given after it ran
+out, within two more scalars on the level row and no walk over orders. Both are built. The
+section above ("W as written") describes the rule this replaces; `RunOutCountsNothing` is gone
+from `fault.rs` (the exact count is computed in `tests/adv.rs` from the orders, `exact_size`).
+
+**Shape (c).** The earning size of a generation is that of the shares that gave no notice,
+`sf = SL - SN - due` (`lend_size`, `LIN`, L1). `giveNotice` runs L1, fixes the order's accrual
+into `ifix` and the order earns nothing from there; `endNotice` adds nothing. Interest is per
+token: the noticed size leaves `LIN`, and C4 gives what it would have earned to the token's
+earning lend orders, or leaves it with the pool where `LIN < SD` (shapes at L1).
+
+**The re-base.** The level row is `SL, SN, E, due, base, gacc, snapA`. `SN`, `E`: the current
+batch of notices. In `giveNotice` only: if the batch's earliest end has passed (`now >= base`)
+the whole batch moves to `due` and the notice starts a new batch; else it joins. An order's
+own leaving takes from the batch when `notice_ends >= base`, else from `due`. The coordinator's
+own candidate (re-base when the formula counts the batch at 0) is the planted fault
+`RebaseWhenAllOut`: it is count-neutral, equal in his three cases, and breaks the required
+outcome in the chain below.
+
+`adv_notice_left` (two orders of 10,000,000; the first notice left for the time given, then the
+second notice; ended at once and left un-ended give THE SAME row: cost 0; the lender earned 0
+under his notice):
+
+| left | second notice counts | first cover | ann worth less at 0, 6, 12, 24 h | cover steps |
+|---|---|---|---|---|
+| 1 hour | 10,000,000 of 10,000,000 | 2 h | 0, 11,820, 23,546, 38,022 | 14 |
+| 1 day | 10,000,000 | 2 h | 0, 12,154, 24,242, 39,586 | 14 |
+| 10 days | 10,000,000 | 2 h | 0, 31,979, 59,941, 98,928 | 14 |
+
+`adv_notice_overlap` (the second notice given with half the first left; then nobody touches
+the level's notices, 10 days for the equal sizes): the level says "all run out" at the batch's
+weighted mean end; the last notice ends at 24 h.
+
+| sizes | the first | nothing counted from | most under the exact count | first cover | ann worth less at 12, 18, 24 h |
+|---|---|---|---|---|---|
+| 10,000,000 and 10,000,000 | ended as it ran out | 24 h | 1 | 5 h | 31,827, 39,418, 42,911 |
+| | nobody touches | 18 h (6 h early) | 1,641,195 at 18 h | 5 h | 31,827, 42,460, 42,850 |
+| 15,000,000 and 5,000,000 | ended as it ran out | 24 h | 1 | 2 h | 38,916, 39,240, 42,719 |
+| | nobody touches | 15 h (9 h early) | 1,230,927 at 15 h | 2 h | 38,916, 42,292, 42,683 |
+
+`adv_notice_chain` (three orders of 4,900,000; A at 0 h, B at 17 h, C at 29 h; measured from
+C's notice; the exact count is 7,350,000 before and after it):
+
+| rule | A | counts before / after C's notice | nothing counted from | most under C's own | first cover | ann worth less at 0, 6, 12, 24 h |
+|---|---|---|---|---|---|---|
+| as built | left | 6,329,166 / 4,900,000 | 24 h | 1 | 0 h | 4,716, 11,976, 13,019, 26,978 |
+| as built | ended | 7,350,000 / 4,900,000 | 24 h | 1 | 0 h | 11,143, 11,921, 18,659, 26,596 |
+| candidate | left | 6,329,166 / 6,329,166 | 11 h | 2,154,528 at 10 h | 1 h | 0, 11,992, 23,919, 26,568 |
+| candidate | ended | 7,350,000 / 7,350,000 | 18 h | 921,354 at 18 h | 2 h | 0, 12,022, 18,811, 26,706 |
+
+Where the rule as built is WORSE than the candidate: at the re-base the old batch's running
+notices stop counting at once (1,429,166 of the formula's count, 2,450,000 against the exact
+count), the position is covered in that block, and it happens also where A was ended in time
+(`base` is the earliest end that ever joined). Where it is better: the new notice counts for
+its whole period (the candidate: 11 h of 24 with A left, minutes with a large A).
+
+Not decided by the text, written at the rule with shapes: which price (W); the side rule
+where `notice_secs` is lowered while a notice runs (W); the counted size in L2 of an order a
+re-base set aside (L2); interest per token and not per level (L1).
+
+Vectors: `notice-run-out` rewritten as the vector of the rule; `notice-rebase` new;
+`notice-thins` changed in figures (the order is paid 39 of interest, not 110,304; the pool's
+equity keeps 110,265); eleven more changed in fields only (event 9's `due`, `base`; the
+`lendBook` node's `dueShares`, `noticeBase`): vectors-2.md has the list.
+
+| planted | red in |
+|---|---|
+| `NoRebase` (a notice always joins) | vectors `notice-run-out` (bob's 1,000 atoms refused), `notice-rebase`; `hand2` (2,371,875,000 where 2,475,000,000 is typed); `adv` ("a notice given after another ran out counts whole"; the chain's promise) |
+| `RebaseWhenAllOut` (the candidate) | vector `notice-rebase` (the atom refused at C's notice is accepted); `hand2` (3,267,000,000 after C's notice; C counts nothing half a period on); `adv` ("a notice counts for its whole time whatever ran out before it: 3,548,526 under 3,735,291 at 4 h") |
+| `RebaseEarly` (a re-base at every notice) | vector `notice-rebase` (bob's 1,000 atoms after B's notice refused); `hand2` (3,960,000,000 where 4,257,000,000 is typed); `adv` (the chain's pinned row) |
+| `RebaseWrongSide` | vectors `notice-run-out` (the 50,000 refused), `notice-rebase`, `notice-thins`; `hand2` (the level counts 0); `adv` ("ending the old notice changes no count") |
+| `NoticedEarns` (the rule before (c)) | vectors `notice-run-out`, `notice-rebase`, `notice-thins`; `hand2` (more than 10,602); `adv` ("an order under notice earns nothing") |
+| `NoticeNotSettled` | vectors `notice-run-out` (`ifix` 0, no interest at `cancel`), `notice-rebase`, `notice-thins`; `hand2` (0 where 10,602 is typed) |
+| `DueStillCounted` | vector `notice-rebase` (`cancel` of the order set aside: `notice needed`) |
+| `NoticeSpillOff` (no family) | `hand2` `a_lowered_notice_period_leaves_no_shares_behind` (`due` keeps 990,000,000 for good; the level counts 1,980,000,000 where its orders hold 2,970,000,000) |
+| `NoticeNotClamped` | vector `notice-run-out` (step 17 refused); `hand2` (103,096,355 less); `adv` ("an order that gave no notice counts whole") |
+| `EndNoticeKeepsWeight` | vectors `notice-run-out`, `notice-rebase`, `notice-thins`; `hand2` (`due` keeps 2,475,000,000); `adv` ("an order that gave no notice counts whole"; "ended, the level counts what is left of the other notice: 3,095,851 of 3,405,436 at 13 h") |
+| `NoticeNotThinned` | `adv` ("the level counts no more than its orders commit: 20,000,000 over 15,000,000 at 0 h"), with its vectors of run 4 |
+
+After this piece: `ex-vec check` 179 vectors, 0 failed; `ex-vec coverage` 33 rules and 25
+refusal texts looked for, 0 not covered (rule 17 and 2g not looked for); `ex-vec faults` 172
+caught, 0 still passing, 11 with no family, 1 waits (`LossFromOwed`); suite (logged) 113 tests
+pass, 157.2 s.
+
+### "No default" (I16): the invariant checked, what breaks it as written, candidate (D)
+
+The owner (2026-12-18, relayed): "There are never any losses by lenders ... the algorithm
+insures that no one ever loses because everything is covered first." r4 section 10: "no default
+by construction: at every state the committed orders and the relay at the average can buy all
+collateral at prices that repay all debt". Both open questions of `src/lend.rs` are answered as
+built (the pool lends; one margin account per market).
+
+**A2c 2026-12-18 (run 5), on the words of earlier sections.** Where these notes say the pool's
+holders "lose", "pay" or "carry" a loss (the K2 question: "The pool's holders lose 11.7M";
+K2a's cost: "the pool's holders are the ones who pay"; the columns "the pool" and "the pool's
+holders" of the walk tables where they are negative; `tests/k2.rs` "costs the pool"), read:
+that is what K6's BOOKS show when "no default" is broken, by a rule planted off, by parameters
+past the tie, or by the backlog below. It is not a cost the rules as written let anybody
+carry; no lender takes a loss in any case. The history lines stay as they were written.
+
+**The invariant as the checker states it** (`check2::no_default`, apart from the engine;
+actions-2.md I16, the run 5 line after I8). For every position owing `D` of `t` with collateral
+`C`: M3's test with the maintenance margin read as 1 (`FF0 = 1,000,000 + fee_ppm + penalty_ppm`)
+and every committed level it reaches at its WHOLE size until its notice ends, the reserves at
+the average: `z = RR[t] + B16 - SD[t] > 0` and `C * z^2 * PPM >= D * KR * FF0`. Its second
+half: K6 books nothing. It differs from M3 by the margin (M3 may fail: that is when a cover is
+due; I16 may not) and by notices (counted thinning in M3, whole here); from I8 in that I8 is a
+figure of the pool (`R >= SD`) and its measure covers against the pool as it stands, where I16
+reads the average and so sees a default earlier (the walker's own position, B planted off:
+I16 broken at 6 blocks, the spot measure shows nothing unpaid until 10).
+
+**Where it is asserted.**
+- `ex-vec check`: after every step of every vector whose parameters keep the tie
+  (`MarginParams::holds`, below): 179 vectors, 0 failed. Red: `NoticeNotThinned` in
+  `notice-thins` at step 26 (`the_vector_runner_holds_no_default`).
+- The reports (`tests/common/world.rs` counts it after every step of every world): asserted in
+  eight of nine walk settings as written and all nine under (D); in the walker's own position
+  under the rules at 3, 6, 10 and 20 blocks.
+- The streams: measured and pinned (it does not hold as written).
+
+**What rule 21 does today about the tie.** It refuses a cushion under 1.1 times the speed
+limit. It accepts the band off where borrowing is possible, a band of 5% beside a cushion of
+5.5% and a debt limit of a half, and thirty days of interest in one clock step; K6's vectors
+are made with exactly these, and their notes now name the parameter (13 files changed in the
+note only: `loss-pot-then-reserve`, `loss-reaches-lost`, `band-reserve-lent`,
+`lend-earn-pool-short` and the nine vectors of the 5% band). The tie that keeps I16:
+`speed_ppm >= 1`; `(mm - 1,000,000) * (1,000,000 - debt_limit_ppm) * 10 >= speed_ppm * 11 *
+1,000,000` (with a part `u` of the reserve lent, the price after every cover moves `1 / (1 - u)`
+times as far as the average); `rate_ceiling_ppm * accrue_max * 10 <= (mm - 1,000,000) * YEAR`.
+The defaults meet the second with EQUALITY. Not adopted into rule 21 (15 vectors would be `bad
+params`); under (D) rule 21 asks it (`the_tie_that_keeps_no_default`, typed figures).
+
+**What failed first, as written, default parameters.** `adv_no_default_walk`: 20 longs owing
+40,000,000, a seller at the band's edge in 12 blocks 600 s apart: I16 broken after 12 steps,
+first at step 132 (3,601 s in); 145,372 unpaid on the way; K6 0 in the end. Streams (flavour 5,
+seeds 11 to 22, 1,500 steps; the band stays at its default there): K6 books 40 times, the most
+497,399; six steps leave a position of 10,000 atoms of collateral or more that cannot be
+covered in full (first: seed 15, step 957, bob owing 33,484,015 with collateral 409,156) and
+897 leave dust that cannot.
+
+**Candidate (D), behind the model's switch `s2.hold`, NOT ADOPTED.** (a) K3 takes the least
+amount whose cover leaves the position inside its line (r4 section 5; bisection on the sale's
+arithmetic, no closed form derived); (b) after K1, while a weakest position, the sender's own
+or not, is not inside, the action's own legs end before their first (`stopped = 2`), a
+conversion makes no leg (K2a widened: bounded work stops the action, never the cover); (c) a
+clock step charges no interest past what leaves the weakest inside (r4 section 4); and rule 21
+asks the tie. None is "one sentence back to r4's words" without changing pinned figures of the
+cover vectors, so none is adopted.
+
+The nine walks (`adv_no_default_walk`, pinned): what the borrowers lose.
+
+| positions | blocks | as written: I16 broken after | unpaid on the way | borrowers | (D): I16, unpaid, K6 | longest outside | borrowers | (D) with tenth steps |
+|---|---|---|---|---|---|---|---|---|
+| 1 long owing 10,000,000 | 6 s | 0 | 0 | -38,275 | 0, 0, 0 | 0 s | -38,160 | -38,275 |
+| | 60 s | 0 | 0 | -196,340 | 0, 0, 0 | 0 s | -144,892 | -196,329 |
+| | 600 s | 0 | 0 | -1,484,143 | 0, 0, 0 | 0 s | -1,626,813 | -1,505,115 |
+| 1 long owing 40,000,000 | 6 s | 0 | 0 | -285,001 | 0, 0, 0 | 0 s | -97,046 | -285,001 |
+| | 60 s | 0 | 0 | -175,672 | 0, 0, 0 | 0 s | -392,090 | -978,415 |
+| | 600 s | 0 | 0 | -5,366,573 | 0, 0, 0 | 0 s | -5,475,231 | -5,495,986 |
+| 20 longs owing 40,000,000 | 6 s | 0 | 0 | -21,663 | 0, 0, 0 | 0 s | -20,400 | -63,145 |
+| | 60 s | 0 | 0 | -108,806 | 0, 0, 0 | 300 s | -19,739 | -237,824 |
+| | 600 s | 12 steps | 145,372 | -5,845,050 | 0, 0, 0 | 2,400 s | -103,230 | -590,512 |
+
+WHERE (D) IS WORSE: the borrowers lose more in three of nine (one position alone is back
+inside after each minimum cover, so the walker walks on and every block sells a little more
+into his pool: 1,626,813 against 1,484,143; 392,090 against 175,672; 5,475,231 against
+5,366,573); while any position is outside nobody can trade, only cover (up to 2,400 s in the
+ninth walk); a position kept at its line stops the token's interest for everybody (c).
+
+The walker's own position (`the_walkers_own_position`): under the rules I16 holds at 3, 6, 10
+and 20 blocks; with `K1PassesOwn` it is broken after 3 steps at 6 blocks and 11 at 10.
+
+The streams (`the_streams_hold_no_default_under_the_candidate`, pinned): (takes that borrowed,
+cover steps, K6's losses, the largest, steps that broke I16 for a position of 10,000 atoms of
+collateral or more, and for dust).
+
+| rules | borrows | covers | K6 books | largest | I16 broken, not dust | dust |
+|---|---|---|---|---|---|---|
+| as written | 332 | 1,013 | 40 | 497,399 | 6 | 897 |
+| candidate (D) | 320 | 403 | 21 | 148 | 0 | 31 |
+| (D) with tenth steps | 297 | 1,036 | 37 | 168,041 | 0 | 601 |
+
+**What (D) does not close.** (1) DUST: a position holding a handful of atoms of collateral
+(seen: 19 base atoms worth 137 quote each, owing 2,518) loses more to one atom of rounding and
+the fee's `ceil` than the whole cushion; every loss left under (D) is of this kind (148 atoms
+at most). A rounding reserve in the line was tried and breaks I8's walk (the weakest index is
+by `C / D`). Shapes at K3's run 5 line. (2) THE BORROW ABOVE THE WEAKEST (`adv_weakest`): a
+large borrow raises `SD`, and with it the price after every cover; ann (owing 20,020,000) is
+past I16 in the SAME action, as written and under (D) alike (3 worlds each). r4 section 3 says
+such a borrow is never refused and "they are covered as section 5"; the sixth addition's
+correction "covers before the action that causes them" is what would close it (the borrow
+first covers whom it would put outside), or `protect_weakest` (refuses; off since run 3
+because one parked position then blocks every borrow). Not built.
+
+**Every adversarial report, counted** (`EX_I16=1`, worlds with no fault planted that broke I16
+after a step or booked K6; `EX_HOLD=1` puts every world under (D); pinned figures of those
+reports are the rules' as written, so under (D) this is a count, not a pass):
+
+| report | as written | under (D) |
+|---|---|---|
+| `adv_gap`, `adv_deposit`, `adv_cover_grief`, `adv_drain`, `adv_clock` | 0 | 0 |
+| `adv_notice_left`, `adv_notice_overlap`, `adv_notice_chain` | 0 | 0 |
+| `adv_weakest` | 3 | 3 |
+| `adv_backlog` (a real fall of 30%) | 2 | 0 |
+| `adv_walk_residual` (the tweaks: band 5%, margin 1.10, ...) | 7 | 0 |
+| `adv_cover_worst_price` (candidate C's shapes; the weakest long under a large borrow) | 26 | 22 |
+| `adv_cover_worst_price_in_a_fall` | 8 | 0 |
+
+**What r4 section 6 would change about the borrowers' loss** (2g, not built; candidate (C)
+stays a measurement). I16 is about the debt being repaid; it does not make a cover cheap:
+under (D) the walked borrowers still lose 19,739 to 5,475,231, because each cover sells into a
+pool the walker moved and he buys it back. Section 6 is aimed at that: the trigger already
+reads the average (built); NO CHASE keeps the pool's price on the side a reversal trades at
+where it was before the cover, decaying over a window, so he cannot buy the collateral back at
+the price his walk made; the SURCHARGE makes each push away from the average cost more than
+the base fee. Neither changes who is covered or when; both move the walker's gain to the pool.
+"Everything is covered first" then reaches a step further than default: the covered lose the
+penalty and the fee, not the walk.
+
+**Fault -> red (run 5, this piece).**
+
+| fault | what goes red |
+|---|---|
+| `BandTwice` (9b reads the band at 5%) | `each_promise`: "adv-no-default, the band at 5%" (1 long owing 10,000,000, 600 s: I16 broken after 6 steps, K6 237,186) |
+| `LegsPastBacklog` ((D) less (b)) | `each_promise`: "the legs go on past a position K1 left outside" (ninth walk: broken after 9 steps) |
+| `K1PassesOwn` | `the_walkers_own_position`: I16 broken from 6 blocks on, 0 under the rules |
+| `CoverNotToInside` ((D) less (a)) | the streams: K6's largest loss 168,041, asserted not dust |
+| `CushionNotTied` | `the_tie_that_keeps_no_default`: a 5% band taken under (D) |
+| `NoticeNotThinned` | `the_vector_runner_holds_no_default`: `notice-thins` step 26 |
+| `InterestPastWeakest` ((D) less (c)) | `each_promise`: "adv-interest-at-the-line, all the interest charged" (ann at her line, a day of hourly pokes: as written she owes 10,011,274 and is outside her line; under (D) 10,010,000 and inside) |
+
+**Checks (run 5, this piece).** `ex-vec check`: 179 vectors, 0 failed (I16 held in every vector
+whose parameters keep the tie). `ex-vec coverage`: 0 not covered (rule 17 and 2g not looked
+for). `ex-vec faults`: 172 caught, 0 still passing, 15 with no family (held by the crate's
+tests; the five added here among them), 1 waits (`LossFromOwed`, needs a loss while lenders
+are owed interest). Suite, logged: `ex model stage2 on jubilee: 228.9 s, pass, 118 tests`
+(the two stream runs under (D) and the walks add about 70 s: the model bisects the cover on a
+copy of the state).
+
+**Not done in this piece.** The lend streams of `tests/lend.rs` step the model directly and are
+not counted for I16; the notice reports are (0 worlds). No vector walks a pool for twelve
+blocks at the default band, so the three planted causes are red in the model's reports, not in
+`ex-vec faults`. The dust rule and "covers before the borrow that causes them" are written as
+shapes, not built. `OWNER-2.md` (the coordinator's file) still says "bears no loss" as one of
+two answers; it is not mine to change.
+
+### Two batches of notices side by side (the coordinator's 20:00 line, shape (c))
+
+Built, and it replaces the one-batch rule of the section above (kept as planted fault
+`OldBatchDropped`). The level row is `SL`; the current batch `SN, E, base`; the older batch
+`SN0, E0, base0`; `due`; `gacc, snapA`. A notice joins the current batch while that batch's
+first end has not passed; after it, the notice starts a new batch, the batch that was current
+becomes the older one and goes on counting by its own formula, and the batch that was the
+older one is folded into `due`. Nothing is dropped: by then every member of the folded batch
+has run out. The contract text is at W in actions-2.md (the 20:00 lines); events, schema and
+the page's derivation follow (event 9 carries `SN0, E0, base0`; a page needs
+`SL, SN, E, SN0, E0, due`).
+
+"A third batch is never needed" is held three ways. (1) The checker's I11 fails on any order on
+the `due` side whose notice still runs, after every step of every vector and stream. (2)
+`a_third_batch_of_notices_is_never_needed` (tests/hand2.rs): 150 random schedules of 50 steps
+on one level (give, end, cancel, new orders, time steps from ten minutes to over a day): 1,312
+notices, up to 10 batches in a run, 375 new batches started while two earlier ones still had
+members. A reference kept in the test, with as many batches as the schedule makes and no fold,
+gives the level's count to the atom at every step. (3) `notice-rebase`, by typed figures.
+What remains is the error inside ONE batch: it says "all run out" at its weighted mean end;
+in the schedules at most 37,816 s before its last notice ended, and the level at most
+954,616,666 quote atoms under the exact count (one order: 990,000,000); never over it.
+
+`adv_notice_left` (three cases): unchanged, cost 0. `adv_notice_overlap`: unchanged (both
+notices are one batch). `adv_notice_chain` (three orders of 4,900,000; A at 0 h, B at 17 h,
+C at 29 h; exact count 7,350,000 before and after C's notice):
+
+| rule | A | counts before / after C | beyond C's own at 2 h | nothing from | most under C's own | first cover | ann worth less at 0/6/12/24 h |
+|---|---|---|---|---|---|---|---|
+| built (two batches) | left | 6,329,166 / 6,329,166 | 582,826 | 24 h | 1 | 1 h | 0, 11,991, 13,034, 26,993 |
+| built | ended | 7,350,000 / 7,350,000 | 2,041,666 | 24 h | 1 | 2 h | 0, 12,022, 18,811, 26,748 |
+| shape (a), one batch | left | 6,329,166 / 4,900,000 | 0 | 24 h | 1 | 0 h | 4,716, 11,976, 13,019, 26,978 |
+| shape (a) | ended | 7,350,000 / 4,900,000 | 0 | 24 h | 1 | 0 h | 11,143, 11,921, 18,659, 26,596 |
+| the refused candidate | left | 6,329,166 / 6,329,166 | 582,826 | 11 h | 2,154,528 | 1 h | 0, 11,992, 23,919, 26,568 |
+| the refused candidate | ended | 7,350,000 / 7,350,000 | 2,041,667 | 18 h | 921,354 | 2 h | 0, 12,022, 18,811, 26,706 |
+
+The built rule has both: C counts for its whole 24 h and nothing leaves the count at C's
+notice. (With A left, the older batch counts 7/24 of an order where 12/24 is exact: A's
+overrun against B, the stated error of one batch; with A ended it is exact.)
+
+The notice WITHOUT thinning (r4's own; `adv_notice_lump`, planted `NoticeNotThinned` beside
+the built rule; one notice of 4,900,000 on a level it is 5%, 20%, 50% of):
+
+| notice is | rule | base sold before the end / in its block | ann worth less at 12/23/24/30 h | the waiting trader |
+|---|---|---|---|---|
+| 5% | either | `giveNotice` is `not needed`: the order may leave at once | | |
+| 20% | thinning | 11,389,026 / 0 | 37,191, 66,504, 66,616, 67,351 | -1,189 |
+| 20% | no thinning | 2,428,537 / 10,253,989 | 12,839, 14,413, 74,816, 75,467 | -11,955 |
+| 50% | thinning | 4,975,334 / 0 | 22,558, 27,787, 27,849, 28,172 | -1,189 |
+| 50% | no thinning | 1,213,058 / 3,762,978 | 5,209, 5,996, 28,193, 28,530 | -1,189 |
+
+The lump costs the covered borrowers 1.3% (50%) to 12% (20%) more by the end and leaves them
+their positions 23 hours longer; a trader who waits for it gains nothing under either rule.
+The level's notice state (seven scalars, batches, the side rule) buys that 1% to 12% and
+nothing else by these figures. Not measured: a lump larger than the lend levels can buy, and
+a walker in the hours before the known end. The paragraph is at W in actions-2.md.
+
+Fault to red (family `notice`; the vectors are `notice-rebase`, `notice-run-out`, `notice-thins`):
+
+| fault | vectors | tests/hand2.rs | tests/adv.rs |
+|---|---|---|---|
+| `OldBatchDropped` (shape (a)) | rebase, run-out | 1,980,000,000 where 2,970,000,000 is typed; the schedules | "a new notice drops nothing from the level's count" |
+| `RebaseWhenAllOut` (the candidate) | rebase | 990,045,833 where 1,485,000,000; the schedules | "a notice counts for its whole time" |
+| `NoRebase` | rebase, run-out | the same; 2,371,875,000 where 2,475,000,000; the schedules | the chain and `adv_notice_left` |
+| `RebaseEarly` | rebase | 3,762,000,000 where 3,861,000,000; the schedules | the chain's pinned row |
+| `RebaseWrongSide` | all three | 990,000,000 where 1,683,000,000; the level counts 0; the schedules; the lender streams (I11) | "ending the old notice changes no count" |
+| `OlderNotCounted` | rebase | 1,732,500,000 where 1,980,000,000; the schedules | "a new notice drops nothing" |
+| `FoldNever` | rebase (I11) | 2,970,000,000 where 990,000,000; the schedules | none |
+| `EndNoticeKeepsWeight` | all three | 495,000,000 where 1,683,000,000; the lender streams (I11) | as before |
+| `NoticeSpillOff` (no family) | none | `a_lowered_notice_period_leaves_no_shares_behind`: the older batch keeps an order's shares | none |
+| `NoticeNotThinned` | rebase, thins | none | "no hour takes more than a 24th of the noticed order from the count" (new), and as before |
+
+`DueStillCounted` is removed: with nothing dropped no running order is on the `due` side.
+The lender streams (tests/lend.rs) let a notice run to its end two times in three before
+`endNotice`: 13 notices given, 9 ended in the 24 streams (run 4: 15 and 2).
+
+Changed vectors: `notice-rebase` rewritten; `notice-run-out` in event 9's figures and its
+note (the run-out batch is the older one, not `due`); twelve in the three new fields only.
+`ex-vec check`: 179 vectors, 0 failed. `ex-vec coverage`: 0 not covered (rule 17 and 2g not
+looked for). `ex-vec faults`: 174 caught, 0 still passing, 15 held by the crate's tests, 1
+waits (`LossFromOwed`).
+
+Suite (logged, "run 5: two notice batches"): pass, 120 tests, 168.2 s.
+
+### The 21:00 decisions, part one: the least cover (K3), legs that end (K1a), the tie in rule 21; interest in full, measured
+
+The coordinator's 21:00 decisions, points 1, 2, 4 and 7, are rules of the model now, with no
+switch (`s2.hold` is gone); point 3 is measured; points 5 (dust) and 6 (covers before the
+action that causes them) are NOT built and are what still breaks "no default" below. The
+dated lines are in actions-2.md at K3, K1 (K1a), rule 21, I16, C4, C5, K6 and the list of
+texts, and in vectors-2.md.
+
+**K3, the least cover (point 1).** No closed form: the amount raised enters M3 through the
+reserves after the sale, the levels filled (each fill lowers `B`), the fee and the penalty.
+The rule is the search, stated at K3 to the atom: `fit(a) = D` when `D - a < least`, else
+`a`; `ok(a)`: the step with `T = fit(a)`, as a trial, leaves no debt or the position inside;
+`lo = min(least, D)`; if `ok(lo)` then `T = fit(lo)`; else `hi = D`, halve with
+`mid = lo + floor((hi - lo) / 2)` (`ok` moves `hi`, else `lo`) while `hi - lo > 1`;
+`T = fit(hi)`. At most 65 trials, no row read twice, nothing sent. A step leaves the
+position AT its line; the next clock step's interest puts it outside again.
+
+**K1a, legs that end (point 2).** Somebody is outside: a weakest position of either token is
+not inside, as the state stands.
+
+| stopped | how |
+|---|---|
+| `take` (spot), `take` (margin, a borrow), `placeLimit`'s crossing legs, `enterPool`'s conversion | K1 first; if somebody is outside after it the legs end before the first: accepted, `stopped` 2, nothing traded, the covers and the clock step stand |
+| `toSpot`, `withdrawMargin`, `cancel` (and `cancelAll`) of a lend order in an open generation whose token's weakest is outside | no K1; refused `covers come first` |
+
+Never stopped: `payBack`, `toMargin`, `cancel` of any other order, `claim`, a `placeLimit`
+that rests, an `enterPool` in proportion, `exitPool`, `claimExit`, `cancelExit`,
+`giveNotice`, `endNotice`, `cover`, `poke`, `openMargin`, `credit`, `setParams`, `setOpen`,
+`open`, `createMarket`, `setMaxLevels`, a deposit.
+
+**The tie (point 4).** Rule 21 refuses parameters outside `MarginParams::holds`; equality is
+allowed; the defaults are unchanged. What became `bad params` and where it went:
+
+| vectors | before | now |
+|---|---|---|
+| `band-speed-zero` | `speedPpm` 0 | and `debtLimitPpm` 0 |
+| `borrow-flip`, `cover-before-take`, `cover-penalty-own`, `cover-step-levels`, `cover-step-minimum`, `cover-step-tenth`, `cover-step-whole`, `wall-cover-step` | `speedPpm` 50,000 | and `maintenanceMarginPpm` 1,110,000 |
+| `rounding-2-one-atom`, `line-weakest-order` | `accrueMax` 2,592,000 at 100% a year | and both margins 1,830,000 |
+| `lend-earn-pool-short` | `accrueMax` 2,592,000 at 500% a year | and both margins 5,110,000; `noDefaultWaits` |
+| `params-bad-each` | accepted edges past the tie | set beside `debtLimitPpm` 0 or a margin that holds; one refused step more |
+| `band-reserve-lent`, `loss-reaches-lost` | the band off | the same, BY HAND (`config.byHand`) |
+| `cover-penalty-capped` | a band of 5% at the default margin | the same, by hand (K5's cap is not reached under the tie) |
+| `loss-pot-then-reserve` | a band of 5% at the default margin | REWRITTEN, the band off by hand: K6 books 25,696,649,800 (`toLost` 0) |
+
+Refused, one for each line: `tie-band-off` (`TieBandOff`), `tie-cushion` (`CushionNotTied`),
+`tie-interest` (`TieInterest`), each with the edge to the atom.
+
+**Point 3, measured: interest in full.** Candidate (D)'s part (c) is removed. With K3, K1a
+and the tie, and the order as it stands (the clock step charges; the cover that follows is
+K1 of an action that takes or of `payBack`, or `cover`):
+
+| where | I16 broken | unpaid on the way | K6 |
+|---|---|---|---|
+| the nine walks (`adv_no_default_walk`) | 0 | 0 | 0 |
+| the walker's own position, 3, 6, 10, 20 blocks (`the_walkers_own_position_now`) | 0 | 0 | 0 |
+| the gap families (`adv_gap`), the fall, the drain, the clock, cover-grief (worlds held) | 0 | 0 | 0 |
+| the streams, 12 seeds of 1,500 steps, positions that are not dust | 0 (before 21:00: 6) | | |
+| the streams, dust (waits for point 5) | 30 steps | | 18 times, 148 atoms at most (before 21:00: 40 times, 497,399 at most) |
+| ONE long of 20,020,000 at its line, a month of one poke an hour and no action that covers (`adv_interest_in_full`) | from hour 137 | 4,094,744 | 4,113,408 at the first take after it |
+| the same with 5,005,000 owed (the rate at its floor) | never (outside all 720 hours) | 0 | 0 |
+| either, with K1 following every clock step (`s2.clock_covers`, model only, off) | never; never outside at an hour's end | 0 | 0 (593 cover steps in the month for the larger) |
+
+The poke case is the smallest in which full interest breaks "no default" as the rules
+stand. The mend offered at C4 (K1 follows the interest in every clock step) is built behind
+the switch and measured there only; it changes section 6's bounds for every action.
+
+**What still breaks I16, pinned.** Dust in the streams (above; point 5). The borrow above
+the weakest (`adv_weakest`, `WEAKEST`; point 6): after mal's borrow of 25,000,000 ann
+(20,020,000 owed, 33,113,900 of collateral) cannot be covered in full; one cover step takes
+her inside and costs her 3,097,743 (before 21:00: 16 steps, 3,217,774). A slice of the exit
+queue (`lend-earn-pool-short` step 10, `an_exit_slice_leaves_a_position_short`): bob owes
+1,754,731,693 with 312,270,403 of collateral; not in the decision's list, written at C5.
+Interest with nobody covering (above). Every other world of tests/adv.rs, tests/k2.rs and
+tests/lend.rs that runs the rules as they stand is HELD: a step that breaks I16 or books a
+loss panics (`World::held`).
+
+**What it costs (the nine walks; borrowers' worth at the price outside).**
+
+| longs, owed, blocks | before 21:00 | the rules now | longest outside (nobody can take) | walker's sales ended, of 12 |
+|---|---|---|---|---|
+| 1, 10,000,000, 6 s | -38,275 | -38,177 | 0 s | 0 |
+| 1, 10,000,000, 60 s | -196,340 | -144,939 | 60 s | 0 |
+| 1, 10,000,000, 600 s | -1,484,143 | **-1,626,680** | 0 s | 0 |
+| 1, 40,000,000, 6 s | -285,001 | -97,110 | 0 s | 0 |
+| 1, 40,000,000, 60 s | -175,672 | **-391,916** | 0 s | 0 |
+| 1, 40,000,000, 600 s | -5,366,573 | **-5,476,005** | 0 s | 0 |
+| 20, 40,000,000, 6 s | -21,663 | -20,746 | 0 s | 0 |
+| 20, 40,000,000, 60 s | -108,806 | -31,654 | 360 s | 8 |
+| 20, 40,000,000, 600 s | -5,845,050 (I16 broken after 12 steps, 145,372 unpaid) | -103,552 | 2,400 s | 10 |
+
+The three in bold are where the borrowers lose more than before the decisions. With the
+band read at 5% (`BandTwice`) one of the nine breaks I16 (20 longs, 6 s, one step).
+
+**K2 and K2a under the rules now** (`the_committed_depth_now`): under the rules the six
+cases of the committed depth end with nothing unpaid, booked or short. With K2 and K2a
+planted off K6 books 72,712, 12,483,468 and 12,463,691 in three of them: K2 still keeps the
+levels. K2a planted off ALONE changes none of the six to the atom: K1a ends what K2a ends
+(question at K1a). The comparisons of runs 2 to 4 (tests/k2.rs; `adv_walk_residual`; the
+cover-worst tables) stand on `run4()`, the rules of their time planted, and pass with their
+pins unchanged: the six planted faults reproduce the rules before 21:00 to the atom.
+
+**The notice reports re-pinned** (covers are larger and fewer legs go on): `adv_notice_left`
+46 cover steps a day (14), `adv_notice_overlap`, `adv_notice_chain`. `adv_notice_lump`: the
+level is read around the taker's sale too (its K1 fills from the level). A trader who waits
+for a notice's known end still gains nothing: with thinning -1,069 and -1,148, without
+-10,579 and -3,983.
+
+Fault to red:
+
+| fault | vectors (`ex-vec faults`) | crate tests |
+|---|---|---|
+| `CoverNotToInside` | 16 fail, 9 of family `cover` | the streams: K6 books a loss that is no dust |
+| `CoverOneShort` | 15 fail, 8 of family `cover` | |
+| `LegsPastBacklog` | `hold-take-ends` | the ninth walk breaks I16; with `K1PassesOwn`, the walker at ten blocks |
+| `TakeOutPastBacklog` | `hold-take-ends` and one more | |
+| `PayBackHeld` | `hold-take-ends` and three more | |
+| `K1Unbounded` (moved to family `hold`) | `hold-take-ends` | "K1 made 7 cover steps in one action" |
+| `TieBandOff`, `CushionNotTied`, `TieInterest` | `tie-band-off`, `tie-cushion` and `params-bad-each`, `tie-interest` | `the_tie_that_keeps_no_default` |
+| `K1PassesOwn` | two of family `cover-before` (first: `cover-before-k2`) | her own sales no longer cover her (`the_walkers_own_position_now`) |
+| `BandTwice` | 13 fail (it names no family) | the seventh walk breaks I16 |
+| `K2aOff` | none fails | red only on `run4()`, where the legs go on |
+| `OldBatchDropped`, `OlderNotCounted` | as before | now checked by the words of the promise each trips: "a new notice drops nothing from the level's count: 6329166 before it, 4900000 after" |
+
+`InterestPastWeakest` is removed.
+
+**What the text did not decide** (the smallest reading is built; each question is at its
+rule in actions-2.md with its shapes):
+
+1. K3: no closed form exists, so the search is the rule (65 trials at most).
+   `cover_step_ppm` is no longer read. Shapes: (a) strike it [built: kept in the row, not
+   read]; (b) keep it as the floor of the search (a step takes at least that part).
+2. K1a, taking out of a margin row and a lend order's withdrawal (`toSpot`,
+   `withdrawMargin`, `cancel` of a lend order): (a) refused `covers come first` with no K1
+   [built]; (b) K1 first, refused if somebody is still outside; (c) K1 first, accepted with
+   nothing moved, as a trade is.
+3. K1a does not place `claim`, `exitPool` and its queue's slice, `giveNotice`, `endNotice`,
+   `setParams`: never stopped [built]. The slice of the exit queue takes reserves and can
+   leave a position short (`lend-earn-pool-short` step 10): a finding at C5, the mend (the
+   slice waits while somebody is outside) offered as text, not built.
+4. K2a: where COVER is open K1a ends what K2a ends (planted off alone it changes nothing).
+   (a) keep both [built]; (b) strike K2a.
+5. `covers_per_action` 0 is valid: then only `cover` covers, and every action that takes
+   ends while somebody is outside. (a) allowed [built]; (b) rule 21 asks at least 1.
+6. Point 3, "the cover step in the same clock step after the interest": (a) the order as it
+   stands, the cover is K1 of the action [built, the default]; (b) K1 follows every clock
+   step, `poke`'s and `payBack`'s too (`s2.clock_covers`, model only, measured in the poke
+   case; it changes section 6's bounds; not run on the streams); (c) an outside position's
+   interest waits (not built).
+7. Point 4, "creation refuses": `createMarket` carries no parameters, the defaults hold;
+   the three refused vectors are `setParams`.
+8. Under the tie K5's cap and K6 are not reached (dust apart), so their accounting vectors
+   are made by hand (`config.byHand`, model only, named in each note). Whether the service
+   needs those paths at all is for points 5 and 6.
+9. The count of vectors that became `bad params`: the decision says 15; 16 were found, and
+   the accepted edges of `params-bad-each` beside them (the table above).
+
+**Checks.** `ex-vec check`: 183 vectors, 0 failed. `ex-vec coverage`: 33 rules and 25
+refusal texts looked for, 0 not covered (`pool is lent out` cannot be reached, as before;
+rule 17 and 2g are not looked for). `ex-vec faults` (194 faults): 181 caught by a vector of their family, 0 still passing, 12 that
+name no family and are held by the crate's tests, 1 waits (`LossFromOwed`, for the rule of
+the loss). The suite through the logger
+("run 5: cover to inside, legs end, the tie"): pass, 123 tests, 1 ignored (the long run),
+209.8 s.
+
+**The long run, for another machine** (about 1.7 s a seed; 6 seeds here gave non-dust
+breaks 0, dust `[171, 249, 11, 148, 0, 7]`), as in "Building" above with the host's target:
+
+    cd packages/user/Ex/model
+    EX_SEEDS=1000 cargo test --offline --locked -p ex-model --target aarch64-apple-darwin \
+      --test fuzz2 the_streams_hold_no_default_long -- --ignored --nocapture
+
+**Not built here** (part two): point 5 (dust), point 6 (covers before the action that
+causes them), and I16 and "K6 books nothing" asserted in every walk and stream by default.
+What stands between the tree and that end is exactly the pinned list above: `noDefaultWaits`
+on `lend-earn-pool-short`, `World::held = false` in the worlds of `adv_weakest` and
+`adv_interest_in_full`, the dust column of `the_streams_hold_no_default`, and the by-hand
+vectors.
+
+### The 21:00 decisions, part two: the least position (point 5), covers before the action (point 6), no default by default
+
+Points 5 and 6 of the coordinator's 21:00 decisions are rules of the model now, with no
+switch, and "no default" (I16) and "K6 books nothing" are asserted after every step by
+default. The dated lines are in actions-2.md at P, M4 (h), K1 (K1b and what it makes of its
+neighbours), K3, K6 (the THEN), rules 9m, 12, 15 and 21 and the list of texts; in
+service-2.schema (`minPosition`), live-2.md (R-D) and vectors-2.md. The 21:50 and 22:30 lines
+(no thinning; the clock, the slice, and the rest) are NOT built here.
+
+**Point 5, the least position.** A market parameter `min_position` (`minPosition`, u32,
+ATOMS of either token; default 10,000; the 38th field, after `protect_weakest`). A position
+that owes `t` is OF SIZE when `debt(t) >= min_position` and `held[c] >= min_position`. M4 (h):
+the owner's own action may not open a position or leave it under that, unless it closes it
+whole: `position too small` (a margin take, `toSpot`, `withdrawMargin`, `toMargin` of the
+owed token, `payBack`). K3: a cover step whose least amount would leave the position owing
+and not of size takes the whole debt. Rule 21, line (4): the floor,
+
+    min_position >= ceil((4 * cover_levels_max + 5) * 1,000,000 / slack)
+    slack = (maintenance_margin_ppm - 1,000,000)
+          - ceil(speed_ppm * 1,000,000 / (1,000,000 - debt_limit_ppm))
+          - ceil(rate_ceiling_ppm * accrue_max / 31,536,000)
+
+The bound: a cover step makes at most `2 * Lc + 1` legs (`Lc` level legs, a pool leg before
+each and after the last); a leg rounds twice against the position by less than an atom each
+(a sale: proceeds down, fee up; a purchase: cost up, fee up); the repayment rounds twice and
+the debt is counted up: `4 * Lc + 5` atoms a step. Steps: one (the search's test is exact, so
+a step never leaves what it found short; between steps the cushion is spent by the price and
+the interest, which the tie's lines (2) and (3) bound). Against what those two leave of the
+cushion. The defaults: 55,000 - 50,000 - 571 = 4,429 ppm; 37 atoms; floor 8,355. What is
+claimed is the bound of one step; that nothing is booked over sequences is measured below.
+
+**Point 6, K1b.** Where K1 runs before the first leg of a `take`, a `placeLimit` that takes
+or an `enterPool` that trades, and the market has debt: the action's own legs are run as a
+trial on a copy; while the trial leaves a weakest position (quote, then base) not inside,
+that position gets one cover step now, at the state before the action, of the least amount
+after which the trial leaves it inside (K3's search with the legs added to its test), if a
+step of `covers_per_action` is left; if none is left the legs end before their first
+(accepted, `stopped` 2). Work: at most `n + 1` trials of the legs and `n` searches of 66
+trials (`n = covers_per_action`), reading only the rows the action touches and the two
+weakest; no transfer or event more than K1 already allows.
+
+**What it costs: the nine walks** (`adv_no_default_walk`; the borrowers' loss; the longest
+time somebody was outside, while which every take ends; the walker's twelve sales ended):
+
+| walk | before 21:00 | part one | the rules | longest outside, part one / now | sales ended |
+|---|---|---|---|---|---|
+| 1 long owing 10,000,000, 6 s | -38,275 | -38,177 | -38,177 | 0 / 0 s | 0 / 0 |
+| 1 long, 60 s | -196,340 | -144,939 | -144,907 | 60 / 0 s | 0 / 0 |
+| 1 long, 600 s | -1,484,143 | -1,626,680 | -1,626,436 | 0 / 0 s | 0 / 0 |
+| 1 long owing 40,000,000, 6 s | -285,001 | -97,110 | -97,807 | 0 / 0 s | 0 / 0 |
+| 1 long, 60 s | -175,672 | -391,916 | -391,858 | 0 / 0 s | 0 / 0 |
+| 1 long, 600 s | -5,366,573 | -5,476,005 | -5,476,005 | 0 / 0 s | 0 / 0 |
+| 20 longs owing 40,000,000, 6 s | -21,663 | -20,746 | -20,746 | 0 / 0 s | 0 / 0 |
+| 20 longs, 60 s | -108,806 | -31,654 | -31,654 | 360 / 360 s | 8 / 8 |
+| 20 longs, 600 s | -5,845,050 | -103,552 | -103,552 | 2,400 / 2,400 s | 10 / 10 |
+
+The three walks where the decisions cost the borrowers more than the rules before them are
+the third, fifth and sixth (by 142,293, 216,186 and 109,432). Points 5 and 6 move no walk by
+more than 697 (the fourth, against the borrower); the 60 s of the second walk are gone (its
+cover is made before the sale that would have caused it). The longest time nobody could take
+is still 2,400 s, the ninth walk: twenty positions and two steps an action.
+
+**The streams** (flavour 5, seeds 11 to 22, 1,500 steps each; `the_streams_hold_no_default`):
+
+| | before 21:00 | part one | the rules | least position planted off |
+|---|---|---|---|---|
+| takes that borrowed | 332 | 324 | 182 | 323 |
+| cover steps | 1,013 | 411 | 160 | 438 |
+| of them, the whole debt | 59 | 65 | 26 | 61 |
+| K6's losses (the largest) | 40 (497,399) | 18 (148) | 0 | 20 (148) |
+| steps that left a position short | 903 | 30 (dust) | 0 | 30 (dust) |
+| takes ended before their first leg | 0 | 12 | 3 | 9 |
+| `covers come first` | 0 | 79 | 18 | 72 |
+| `position too small` | 0 | 0 | 222 | 0 |
+
+The dust cases are gone. The least position costs these streams 142 of 324 borrows: one
+amount in five that they draw is under 41 atoms, and two of their four markets have a
+reserve of some 49,000 atoms of one token, where 10,000 atoms a side is a fifth of the
+reserve. In a market of coarse atoms the least position all but closes borrowing. (The
+streams' "worked enough" floors for flavour 5 are lowered to what three seeds now give: 45
+borrows, 50 cover steps, 11 `payBack`s; the generator was not taught to draw amounts of
+size.) With K3's tenth steps planted the streams book nothing either, now: 34 takes end
+before their first leg where the least cover ends 3.
+
+**The borrow above the weakest** (`adv_weakest`): ann loses 3,051,005 (part one 3,097,743
+with I16 broken after the step; before 21:00 3,217,774); the attacker, paid the reward of
+the cover his own borrow causes, gains 2,966,052 alone, 399,120 beside an arbitrageur (part
+one: -16,024), 3,051,004 holding the pool's shares. `protect_weakest` on refuses the borrow.
+
+**Fault -> red.**
+
+| fault | red in |
+|---|---|
+| `LeastOff` | `least-position` (2 vectors fail); the streams: 30 steps short and 20 losses come back |
+| `CoverLeavesDust` | `least-cover-whole` |
+| `LeastUnderFloor` | `least-floor`; `the_tie_that_keeps_no_default` (typed: 8,355 / 8,354) |
+| `NoCoverAhead` | `ahead-borrow` (3 vectors fail); "adv-weakest, no cover before the borrow": I16 broken at step 30, ann owes 20,020,000 with 33,113,900 |
+| `CoverAfterCause` | `ahead-borrow` (4 vectors fail); "adv-weakest, the cover made after the borrow": ann loses 3,097,743 where 3,051,005 |
+| `CausePastBound` | `ahead-borrow` (the take with no step left runs) |
+| `LegsPastBacklog` (K1a's; planted in K1b's last sentence too) | `hold-take-ends`; "adv-no-default, the legs go on past a position K1 left outside" |
+
+**Where the two are asserted, and every exception by name.** `ex-vec check` for every vector
+but the four `config.byHand` ones (`band-reserve-lent`, `cover-penalty-capped`,
+`loss-pot-then-reserve`, `loss-reaches-lost`) and `lend-earn-pool-short`; `World` for every
+world under the rules as they stand but `lent_whole` (`by_hand`: the band off past rule 21)
+and `pokes_at_the_line`; every stream of tests/fuzz2.rs (all six flavours), tests/lend.rs and
+tests/k2.rs (`streams_of_takers` and `what_k2a_costs_a_taker` under the rules; their run 4
+comparisons stay as they were), with the seed in the failure. WAITS FOR THE COORDINATOR, the
+same two findings as part one: (1) the clock: `pokes_at_the_line` (`adv_interest_in_full`),
+and three clock steps of `streams_of_lenders` in 24 seeds (the first: seed 4, step 231, a
+keeper's `endNotice`; ann owes 10,757,980 quote with 13,556,755 base; a `poke` alone at that
+time leaves her short too, which is the test the stream applies before it excuses a step);
+(2) the exit queue's slice: `lend-earn-pool-short` (`noDefaultWaits`). K1b closes neither.
+
+**What the text did not decide** (shapes; the first of each is built).
+1. What the least measures: (a) collateral and debt, one parameter; (b) the collateral alone,
+   as the decision's words (a debt of 5 coarse atoms then stays possible); (c) one a side.
+2. A remainder under the least that the owner did not make (a stranger's deposit; a raised
+   parameter): (a) left, and the owner's next move out is refused until he repays or adds;
+   (b) the next cover of it takes all (it does already, when it is outside).
+3. The tie's lines (2) and (3) at equality together ask 100.9% of the cushion: (a) line (4)
+   refuses such parameters (the defaults with `accrue_max` 34,689); (b) (3) is read against
+   what (2) leaves.
+4. Which actions get K1b: (a) those with legs; (b) every action that moves another's line
+   (the 21:50 line, C (i), says so for a notice's end; the 22:30 line, C, says not for the
+   exit's slice).
+5. How "would cause" is found: (a) the whole action as a trial; (b) the borrow alone; (c)
+   the cover after the legs (planted).
+6. Who is paid for a K1b step: (a) the sender, as K1 (the borrower above the weakest is paid
+   for the cover he causes); (b) nobody (the penalty whole to the pot).
+7. K2 and K2a beside K1b: (a) kept; (b) struck: in the six cases of the committed depth
+   K1b alone leaves nothing unpaid (2, 7, 1, 2, 5, 1 trades ended against 10, 10, 1, 9, 10, 1).
+8. Coarse atoms: (a) the least in atoms, whatever the reserve; (b) a least reserve asked at
+   market creation; (c) a least a token.
+9. `covers_per_action`: (a) one count for K1 and K1b; (b) a count of its own for K1b.
+
+**Checks.** `ex-vec check`: 188 vectors, 0 failed. `ex-vec coverage`: 33 rules and 25
+refusal texts looked for, 0 not covered (`position too small` for each of its five actions).
+`ex-vec faults` (200 faults): 187 caught by a vector of their family, 0 still passing, 12
+that name no family, 1 waits (`LossFromOwed`). The suite through the logger ("run 5: least
+collateral, covers before the action, no default by default"): pass, 123 tests, 1 ignored (the long run), 306.5 s on a loaded machine (270.9 s the run before the last addition to tests/k2.rs).
+
+**The long run, for another machine** (about 2 s a seed, so 30 to 40 minutes; every stream
+asserts the two after every step and the first failure carries its seed; 12 seeds here: 182
+borrows, 160 cover steps, nothing short, nothing booked):
+
+    cd packages/user/Ex/model
+    EX_SEEDS=1000 cargo test --offline --locked -p ex-model --target aarch64-apple-darwin \
+      --test fuzz2 the_streams_hold_no_default_long -- --ignored --nocapture
+
+**Not done.** No typed-figure test of K1b in tests/hand2.rs (its figures are the vector
+`ahead-borrow` and the report `adv_weakest`). The corner of point 5 that is reasoned and not
+closed: a debt under the least that its owner did not make, and a large move against it. The
+measuring aid `EX_DUST` of tests/fuzz2.rs stays (it prints, it asserts nothing).
+
+
+### The 22:30 decisions A, B, C: the clock covers, the interest bound, the exit slice held
+
+The coordinator's 22:30 decisions A, B and C are rules of the model now, with no switch
+(`s2.clock_covers` is gone). D to H of the same text are NOT built here. The dated lines
+(`A2c 2026-12-19 (run 5)`) are in actions-2.md at I16, C1 (K1c), C4 (C4b and the crowd's
+finding), C5, K1, K6, rules 14, 18s and 19 and section 6, and in vectors-2.md.
+
+**A, the clock (K1c).** After C6, when C4's figure was over 0 for either token and COVER is
+open, the clock step does K1, whatever the action: up to `covers_per_action` steps, weakest
+first, the sender's own position passed over, the sender paid the rewards, one count with
+the action's own K1. Section 6's new rows: C1 may send K1's transfers (`k * (Lc + 4)` and a
+look's repayment for each of two positions; the checker: `Lc + 6` a cover step the clock
+made, and 2); every action that steps the clock may carry `k * (Lc + 6) + 2` [30] transfers
+beyond its own row (`toMargin`, `toSpot`, `withdrawMargin`, `credit`, `poke`, `openMargin`,
+`giveNotice`, `endNotice`, `setParams`, `setOpen`, a lend order's `cancel` and `claim`,
+`exitPool`, `claimExit`, `cancelExit`, `cover`); a margin `take` and `payBack` keep their
+rows (the count is one); events: `k * (2 * Lc + 4)` [40] of cover steps in any such action;
+work: one K1 and C4b's search (at most 66 walks W a token). The checker counts the clock's
+transfers apart from the action's own row (`Outcome.more.clock`), so `InterestInTwo` is
+still seen by the row of a lend order's claim.
+
+**B, the interest bound (C4b).** No closed form (the debt is a ceiling, the levels a step
+function, the inequality a cubic): the bounded search is the rule. `can(j)`: I16's test for
+`weakest(t)` with `SD + j`. `can(I)`: charge `I`; not `can(0)`: charge 0; else bisect
+`lo = 0, hi = I`, `mid = lo + floor((hi - lo) / 2)`, keep `lo` while `can(mid)`, until
+`hi - lo <= 1`; charge `lo`. What is not charged is not carried. The checker has its own copy
+(`check2::charged`); I7 names a step that charged another figure.
+
+Where it binds and what lenders forgo:
+
+| where | binds | interest not charged |
+|---|---|---|
+| the nine walks, the rules | never (asserted) | 0 |
+| borrow-and-cover streams, 12 seeds x 1,500 steps, the rules | never | 0 |
+| the same streams, the rules before 21:00 planted / part one planted | 23 clock steps / 1 | 4,422 / 1 |
+| lender streams, 24 seeds | 2 clock steps | 106 (55,571 charged) |
+| pokes at the line, 20,020,000 owed, 720 hours, the rules | never | 0 |
+| the same, A planted off (B alone) | from hour 137, 584 hours | 6,907,108; nobody short |
+| the same, A and B planted off (before 22:30) | - | short from hour 137, K6 books 4,113,408 |
+| the crowd, 1 to 100 at the line | never | 0 |
+| the crowd, 150 / 200 at the line | from hour 71 (12 hours) / 64 (196 hours) | 67,703 of 15,015,000 / 1,618,073 of 20,020,000 |
+
+The pokes (`adv_interest_in_full`, pinned `POKES`; hours ended outside the line, cover
+steps, owed at the end):
+
+| owed | the rules | A off | B off | A and B off |
+|---|---|---|---|---|
+| 5,005,000 | 0, 2, 4,987,439 | 720, 1, 4,988,740 | 0, 2, 4,987,439 | 720, 1, 4,988,740 |
+| 20,020,000 | 0, 593, 7,238,581 | 720, 1, 17,954,589 | 0, 593, 7,238,581 | 720, 1, 0 (K6: 4,113,408) |
+
+**The crowd** (`adv_crowd`, pinned, 1 to 40; `adv_crowd_long`, measured, beyond). N longs of
+100,000 quote at their line in one block, the rate at its ceiling, one stranger's poke an
+hour, nobody trading:
+
+| N | hours | A alone (B planted off): short | A and B: short | cover steps | most outside at an hour's end | the bound |
+|---|---|---|---|---|---|---|
+| 1 | 240 | never | never | 10 | 0 | never binds |
+| 2 | 240 | never | never | 20 | 0 | never |
+| 10 | 240 | never | never | 100 | 8 | never |
+| 40 | 240 | never | never | 346 | 38 | never |
+| 100 | 300 | never | never | 600 | 99 | never |
+| 150 | 450 | from hour 71, 108 hours | from hour 71, 8 hours, BY AN ATOM | 900 | 149 | hour 71, 12 hours |
+| 200 | 600 | from hour 64, 526 hours | from hour 64, 188 hours, BY AN ATOM | 1,200 | 199 | hour 64, 196 hours |
+
+A FINDING: "with A and B it must be never" does not hold to the atom beyond 100 at the
+line. The first case typed (N = 200, hour 64): crowd34 owes 103,742 with 165,405 base;
+`z` = 79,274,930; reference reserves 101,368,854 and 98,649,733; I16's inequality fails by
+5.6 millionths, and holds with one atom less of debt. The cause: C4b asks I16's test of
+`weakest(t)`, the first of an index kept by shares; I16 rounds each position's debt up by
+its own atom; when the bound binds the weakest is left exactly at the edge and a position
+within an atom of it fails. Under A alone the shortfall is real and grows; under A and B it
+is the atom and does not grow. K6 books nothing in either. Not tuned away; shapes at
+actions-2.md C4b ((a) the test asks `ceil(PPM / (min_position - 1))` ppm more; (b) I16
+stated up to an atom of a position's own debt, as M3's line is; (c) the first few of the
+index). Verified by arithmetic for the first case at 200 only; the 8 and 188 hours are
+taken to be of the same kind (no interest is charged while they stand), not each checked.
+
+**C, the exit slice.** A slice leaves `SD[t] * 1,000,000 <= debt_limit_ppm * R[t]` for both
+tokens (both kinds of slice; where `SD` is already over, it takes nothing). It CLOSES both
+cases: `lend-earn-pool-short` holds "no default" after every step with no mark (the mark
+`noDefaultWaits` and its code are gone), and `an_exit_slice_leaves_a_position_short` is now
+`an_exit_slice_no_longer_leaves_a_position_short`; with the rule before planted the runner
+fails the vector at step 10 (K6 books 27,110,818). The first shape ("no more than leaves
+`weakest(t)` inside its line") was not needed and is not built. The wait it adds: no figure
+of any other vector or test of the exit families changed. In `exit-queue-debt-limit` half of
+what waits is paid at 600 s where all but 0.4% was; the rest waits for as long as the debt
+stands (paid at 1,202 s and 2,809 s there, by the borrower's repayments). In
+`lend-earn-pool-short` 975,127,108 of 999,000,000 shares are paid by the first slice where
+987,563,554 were. THE RULE SETS NO BOUND IN TIME ON THE WAIT: it ends when the debt falls or
+the reserve grows. Not measured in the streams (no stream counts a leaver's wait).
+
+A consequence, reported: 7L's `pool is lent out` at a lender's `claim` is reached by no
+vector under these rules (the row ran short only when a slice had taken the reserve to what
+is lent and interest then carried the debt past it). The refusal stays in the model; the
+coverage tool lists it as not reached; `the_pool_row_short_of_interest` (tests/hand2.rs)
+reaches it with C, B and A planted off, and `InterestPoolUnchecked` is held by that test.
+
+**The exceptions of the default assertion that remain**, by name: the four vectors written
+by hand past rule 21 (`config.byHand`: `band-reserve-lent`, `cover-penalty-capped`,
+`loss-pot-then-reserve`, `loss-reaches-lost`) and the by-hand world `lent_whole` of
+tests/adv.rs. The clock's are gone (`pokes_at_the_line`, the three steps of
+`streams_of_lenders`), and the slice's mark. Worlds run with a rule planted off are not held,
+as before. Two test aids hold the clock's K1 back for ONE step so that a state can be read
+or set up, in worlds still held to "no default": `tick` (the notice reports read the level
+between the hour's thinning and the covers; the grief report sets up seven positions
+outside at once); and where a report needs a position outside, its owner pokes
+(`until_outside`, `drained_by_pokes`).
+
+**The streams' floors.** The borrowing flavour draws amounts of size (at or over the
+market's least position, nine times in ten). In the 12 seeds of `the_streams_keep_every_
+invariant`: 113 takes that borrowed, 61 cover steps, 32 `payBack`s. The floors: borrows 50,
+cover steps 40, `payBack` 20 (accepted and repaid), `cover` accepted 5. Covers do not go
+back to 80: a cover step takes the least that leaves the position inside (one step where a
+tenth of the debt took several), and since 22:30 the clock's K1 makes most of them (5 of 202
+`cover`s sent find something). In `the_streams_hold_no_default` (seeds 11 to 22) the rows
+are re-pinned for the new draws: the rules 429 borrows, 223 cover steps, nothing short,
+nothing booked, 252 `position too small`.
+
+**COSTS.**
+
+| walk | borrowers, before 21:00 | borrowers, now | longest time nobody could take | sales ended |
+|---|---|---|---|---|
+| 1 long owing 10,000,000, 6 s | -38,275 | -38,177 | 0 s | 0 |
+| 1 long, 60 s | -196,340 | -144,907 | 0 s | 0 |
+| 1 long, 600 s | -1,484,143 | -1,626,436 | 0 s | 0 |
+| 1 long owing 40,000,000, 6 s | -285,001 | -97,807 | 0 s | 0 |
+| 1 long, 60 s | -175,672 | -391,858 | 0 s | 0 |
+| 1 long, 600 s | -5,366,573 | -5,476,005 | 0 s | 0 |
+| 20 longs owing 40,000,000, 6 s | -21,663 | -20,746 | 0 s | 0 |
+| 20 longs, 60 s | -108,806 | -31,654 | 360 s | 8 of 12 |
+| 20 longs, 600 s | -5,845,050 | -103,552 | 2,400 s | 10 of 12 |
+
+(No walk figure moved by an atom in this run: a take's own K1 was there already, and the
+bound never binds in them.) Interest lenders forgo under B: the table above (0 wherever K1
+comes in time; 6,907,108 of a 20,020,000 debt in a month of pokes with no K1; 1,618,073 of
+20,020,000 in 600 hours of the crowd of 200). Longest exit wait under C: none added in the
+exit families' existing cases; unbounded in time by the rule (above).
+
+**Vectors.** 191 (three new: `clock-covers`, `interest-bound`, `exit-queue-debt-limit`).
+Changed: `lend-earn-pool-short`, `notice-thins`, `least-cover-partial`, `least-cover-whole`,
+`cover-step-levels`, `shares-2-on-plain-token`, `shares-2-on-share-token`, and by hand
+`band-reserve-lent`, `cover-penalty-capped`, `loss-pot-then-reserve`, `loss-reaches-lost`
+(vectors-2.md says what changed in each).
+
+**Fault -> red.**
+
+| fault | red in |
+|---|---|
+| `ClockNoCover` | `clock-covers` (figures); `a_poke_covers_after_the_interest`; "adv-interest-in-full, no K1 after the clock's interest" (outside at every hour's end) |
+| `InterestBoundOff` | `interest-bound` (I7: SD 1,885,356,857 where 1,805,064,216); `interest_stops_at_what_the_weakest_can_pay`; "adv-interest-in-full, the bound off" (short from hour 137) |
+| `InterestBoundAtLine` | `interest-bound` (the first poke is cut); "adv-interest-in-full, the bound at the line" (binds in hour 1); "adv-crowd, the bound at the line" (one position forgoes) |
+| `InterestBoundOther` | `interest-bound` (in full, read from dave); "adv-interest-in-full, the bound read from another" |
+| `SliceIgnoresDebtLimit` | `exit-queue-debt-limit` (K6 books 125,546,338 at step 7); `lend-earn-pool-short` (I16 at step 10, 27,110,818); `a_slice_keeps_what_is_lent_within_the_debt_limit` |
+| `InterestPoolUnchecked` (family now none) | `the_pool_row_short_of_interest` (`insufficient funds` from Tokens) |
+| `NoticeNotThinned` | `notice-thins` again by I16 at step 26 (bob owes 501,128,495 with 6,122,245) |
+
+**Checks.** `ex-vec check`: 191 vectors, 0 failed. `ex-vec coverage`: 191
+vectors, 33 rules and 25 refusal texts looked for, 0 not covered (`pool is lent out` is
+listed as reached by no vector, above). `ex-vec faults` (the whole folder, once): 191 caught,
+13 with no family (held by the crate's tests), 0 still passing; one waits for its family,
+`LossFromOwed` (later:loss). The suite through the logger, note "run 5: the clock covers,
+the interest bound, the exit slice held": 278.2 s, pass, 128 tests (adv 19 and 1 ignored,
+adversarial 9, clock 3, fuzz 3, fuzz2 5 and 1 ignored, hand 15, hand2 37, k2 10, lend 2,
+live 7, live2 3, math 10, vectors 5). After it one leftover print was taken out of
+tests/hand2.rs and hand2 run again: 37 passed.
+
+**The long runs, for another machine** (commit 63e5424327):
+
+    cd packages/user/Ex/model
+    EX_SEEDS=1000 cargo test --offline --locked -p ex-model --target aarch64-apple-darwin \
+      --test fuzz2 the_streams_hold_no_default_long -- --ignored --nocapture
+    EX_CROWD=300,400 cargo test --offline --locked -p ex-model --target aarch64-apple-darwin \
+      --test adv adv_crowd_long -- --ignored --nocapture
+
+The first: about 2 s a seed (35 minutes); it asserts "no default" and "K6 books nothing"
+after every step and names the seed of a failure. The second: measured, asserts nothing;
+about 10 minutes for 300 and 20 for 400 on this machine (150 and 200 took 110 s and 174 s).
+
+**What the text did not decide** (the model's reading first): (1) the clock's K1 passes
+over the sender's own position / covers it but in `payBack` and `toMargin`. (2) "a clock
+step that charged" is one in which interest was DUE, also where B cut it to nothing / every
+clock step. (3) the clock's rewards go to the sender / to the fee pot. (4) B reads the
+levels at their counted sizes / whole committed sizes, as I16. (5) the weakest for B is the
+index's first, the sender's own included. (6) both kinds of slice keep C / C5's only.
+(7) with `SD` already over the limit a slice takes nothing / what it would at the limit.
+(8) `cover`'s clock step's covers are steps of the action and count toward `max` (`cover(1)`
+may return 2) / come on top / are held to `max`. (9) the crowd's atom: shapes (a) to (c).
+(10) no bound in time on a leaver's wait under C.
+
+**Not done.** The checker's bound on the clock's K1 (`Lc + 6` a step and 2) is not seen red
+by a planted fault (no fault makes a cover step send that many). I12's fee-pot equation is
+not asked in a leaver's step whose clock's K1 sent transfers (a repayment's rounding and a
+cover's fee reach the pot). The crowd between 100 and 150 was not searched, nor each short
+hour under A and B checked to be the atom. The streams of tests/fuzz2.rs keep the 22:30
+rules in force in their "before 21:00" and "part one" rows (the checker holds B's bound in
+every stream); the worlds of tests/adv.rs and tests/k2.rs plant them off there.
+
+### 19 Dec: a cover made ahead pays the pool (K1b, the 00:10 decision (b)); C4b's rounding (the 01:20 decision, shape (a)); two checker gaps
+
+(A2c, run 5. This piece was cut short by the coordinator after abraham's long run at
+ba0d0c697b booked a loss: D to H of the 22:30 line, the clock covering the sender's own and
+the leaver's wait are NOT in it.)
+
+**K1b (b).** A cover step made AHEAD of an action's legs pays no reward: K5's `reward` is 0
+for it, the whole penalty goes to the fee pot of the collateral token, no `reward` transfer
+is sent. K1, the clock's K1c, `cover` and `payBack`'s K1 pay their sender as before.
+`src/debt.rs`: `k1b` and K3's trial set `x2.to_pot`; `cover_step` reads it at K5.
+
+Typed (`a_cover_made_ahead_pays_the_pot`, tests/hand2.rs; vector `ahead-borrow`, step 13,
+carol's margin buy of 200,000,000 base): pool 999,375,586 base and 100,062,480,414 quote,
+base fee pot 0, bob 5,349,956 base, inside. One step ahead: target 454,373,272 quote,
+4,558,762 base sold for 454,373,370, fee 4,559, penalty 4,558, reward 0; the pot ends
+9,117; carol's spot row gains nothing; bob keeps 782,077 base and is inside after her legs.
+(One atom less of target sells 4,558,761 for 454,373,271 and a second step follows.)
+
+The weakest case (`adv_weakest` re-pinned; `adv_weakest_shares` pinned; quote atoms; ann
+ends -3,051,005 in every row):
+
+| the attacker's share of the pool | the attacker | the pool's other members | the arbitrageur | above the arbitrageur |
+|---|---|---|---|---|
+| nobody else trades, 0% | +2,956,588 (+2,966,052 while he was paid) | | | |
+| 0% | +389,656 (+399,120 while he was paid) | +94,416 | +2,566,932 | no |
+| 50% | +436,864 | +47,208 | +2,566,932 | no |
+| 90% | +474,630 | +9,441 | +2,566,932 | no |
+
+A FINDING, not tuned: beside an arbitrageur the attacker still ends above zero (+389,656
+with no shares; -15,850 under the rules before 21:00). The reward was 9,464 of it. The rest
+is that ann's forced sale is made ahead of his buy, at the prices before it, and his legs
+trade right after it. (b) stays in: he is never above the arbitrageur.
+
+**C4b, shape (a).** The bound's test asks `ceil(PPM / (min_position - 1))` ppm more than
+I16's (101 at the defaults); I16's own test is not raised. `src/debt.rs` `payable_with`;
+the checker's own copy, `src/check2.rs` `can_pay`.
+
+| N at the line | hours | short | K6 | cover steps | the bound binds | not charged, of what was owed | before (a) |
+|---|---|---|---|---|---|---|---|
+| 150 | 450 | nobody | 0 | 900 | from hour 71, 12 hours | 70,683 of 15,015,000 | 67,703, short in 8 hours by an atom |
+| 200 | 600 | nobody | 0 | 1,200 | from hour 64, 196 hours | 1,625,722 of 20,020,000 | 1,618,073, short in 188 hours by an atom |
+
+1 to 40 at the line: unchanged, the bound never binds. The nine walks: it never binds,
+nothing forgone, before and after (asserted). The poke case with A planted off: 6,908,023
+not charged where 6,907,108; she owes 17,958,608 in the end where 17,954,589 (`POKES`
+re-pinned). Vector `interest-bound`: the eighth poke charges 62,723,538 where 62,899,019.
+`adv_crowd_past_100` is in the suite (about 160 s at two threads under load);
+`adv_crowd_long` (300, 400) now asserts nobody short and was NOT run here.
+
+Not decided by the text (my arithmetic, nothing built on it): what covers the rounding
+exactly is `ceil(FF0 / (min_position - 1))`, not `ceil(PPM / (min_position - 1))`; both are
+101 at the defaults and differ where fee and penalty are large (a penalty of 10%: 111
+against 101). The crowd was run at the defaults only.
+
+**The checker.** (1) I12's fee-pot equation is held again in a leaver's step where covers
+were made (it was skipped there): the pot gains each cover leg's `fee + penalty - reward +
+dust` of its collateral token, and a repayment's rounding. (2) The clock's K1 is counted to
+the transfer: `Lc + 2 + [raised > debt] + [reward > 0]` a step and at most 2 looks'
+repayments (it was `Lc + 6` a step, which let one transfer too many through).
+
+| planted fault | red in |
+|---|---|
+| `AheadPaysSender` (the sender is paid for the cover his action causes) | `a_cover_made_ahead_pays_the_pot` (reward 2,279, pot 6,838); `each_promise_fails_with_its_fault` (`adv_weakest_shares`) |
+| `CoverAfterCause` (the cover made after the legs) | `a_cover_made_ahead_pays_the_pot` |
+| `NoCoverAhead` | `a_cover_made_ahead_pays_the_pot` (no cover, bob outside) |
+| `InterestBoundExact` (I16's own test, no ppm more) | `interest_stops_at_what_the_weakest_can_pay` (62,899,019; the vector fails at I7); `each_promise_fails_with_its_fault` (150 at the line short) |
+| `PenaltyToReserve` (the penalty to the reserve, not the pot) | `the_fee_pot_is_held_where_a_leavers_clock_step_covered` (`I12: market 1 token 0: the fee pot went from ...`) |
+| `RewardInTwo` (a cover's reward in two transfers) | `the_clocks_cover_keeps_its_transfers_to_the_bound` (10 transfers where 8: `I13: the clock's K1 sent ...`) |
+
+`ex-vec faults` on the one file each: `AheadPaysSender`, `CoverAfterCause` and
+`NoCoverAhead` are caught by `ahead-borrow`; `InterestBoundExact` (and the three older
+faults of the bound) by `interest-bound`. `ex-vec faults` over the WHOLE folder and
+`ex-vec coverage` were NOT run for this commit.
+
+The streams (`the_streams_hold_no_default`, 12 seeds): under the rules 222 cover steps, 22
+of a whole debt, where 223 and 23 while the sender of an action was paid for the cover it
+causes (`THE_RULES` re-pinned); nobody short, nothing booked, the bound never binds. The
+rule sets of earlier times and the two planted sets are unchanged.
+
+Checks on this commit: `ex-vec check` 191 vectors, 0 failed. Test binaries run one by one
+under the load rule (not the logged suite): `adv` 21 passed, 1 ignored (20 in one run; the
+re-pinned `adv_interest_in_full` after it); `hand2` 40 passed; `fuzz2` 5 passed, 1 ignored;
+`k2` 10; `lend` 2; `live2` 3; `vectors` 5. NOT run on this tree: the stage 1 binaries
+(`adversarial`, `clock`, `fuzz`, `hand`, `live`, `math`), whose code is untouched.
+
+Re-pinned vectors: `ahead-borrow`, `cover-order-weakest`, `creation-protect-weakest`,
+`interest-bound`. 191 vectors, none new.
+
+For another machine, on this commit (not run here):
+
+- `EX_SEEDS=1000 cargo test --test fuzz2 the_streams_hold_no_default_long -- --ignored --nocapture` (about 35 minutes)
+- `EX_CROWD=300,400 cargo test --test adv adv_crowd_long -- --ignored --nocapture` (about 10 and 20 minutes; it now fails if anybody is short)
+
+### 19 Dec: the long run's seed 155: a repayment that weakens its own position (rule 15), a hole, not mended
+
+The other machine ran `the_streams_hold_no_default_long` at ba0d0c697b and it failed:
+`K6 booked a loss: (1, 1, 196198, 0) (seed 155, flavour 5, step 1333 at 174021151: erin Two(Poke { market: 1 }))`.
+
+**It reproduces here with the same text at a42575367b**, the rules as they stand: neither
+K1b (b) (a cover made ahead pays the pool) nor C4b (a) (the rounding's ppm) moves it. It is
+committed as the always-run test `seed_155_books_nothing` (`tests/fuzz2.rs`), which is **RED ON
+PURPOSE**: the suite is red by this one test until rule 15 is mended.
+
+**The trace.** The loss is booked in step 1333, it was made in step 1332, and the rule is
+**rule 15, "No margin test: it only lowers debt (D18)"**.
+
+| | before step 1332 | after step 1332 | after step 1333 |
+|---|---|---|---|
+| bob owes (quote) | 85,703,630 | 19,760,525 | 0 (K6 booked 196,198) |
+| bob's collateral (base) | 849,488 | 184,976 | 0 |
+| his break-even, debt over collateral | 100.889 | 106.827 | |
+| the pool's price | 105.897 | 105.893 | 105.852 |
+| the average | 108.613 | 108.608 | 105.859 |
+| collateral over debt at the average | 1.0766 (inside his line) | 1.0167 (outside) | |
+| I16 at the average | holds | holds: 20,073,000 against 19,800,000 | |
+| the same at the pool as it stands | holds | SHORT: 19,571,000 against 19,800,000 | |
+
+- Step 1332, bob: `payBack(65,943,103, worstPrice = any price)`. The pool stands at the band's
+  lower edge (2.5% under the average), so 9b stops the pool leg after 21,237 base (665 of it
+  the fee) for 2,178,472 quote. The sale goes on, as his `worstPrice` allows, into a resting
+  bid at 99.125: 643,275 base for 63,764,634. That bid is under his own break-even of 100.889:
+  each base sold there repays less than its share of the debt. He repays 77% of the debt with
+  78% of the collateral, at 6.4% under the pool, and what is left is weaker than what he had.
+- Rule 15 asks no test after the sale; (h), the least position, passes (184,976 atoms).
+  `payBack`'s K1 ran before the sale, when he was inside his line.
+- I16 after step 1332 holds, because it values the pool at the average; at the pool as it
+  stands he is already short. So no check fires in step 1332.
+- Step 1333, erin: `poke`, 3,600 s later. The clock brings the average onto the pool, C4b cuts
+  the interest (25 atoms not charged: the weakest cannot be covered in full), K1c covers bob
+  whole: 184,791 base sold and 185 of fee raise 19,564,326; K6 books 196,198.
+
+So I16 was asserted at every step and held at every step before the booking: the state passed
+I16 and still booked, because I16 reads the average and a cover sells into the pool as it
+stands. The tie (rule 21) keeps the band's width between the two harmless for a position
+inside its line; nothing keeps it harmless for a position that its owner's own repayment
+left outside its line.
+
+**A hole in the rule set, not a slip of the model**: the model does what rule 15 says.
+Nothing is mended and no parameter is touched.
+
+**What closes it by construction** (written at rule 15 with shapes; NOT built, it changes when a
+borrower can sell out): a repayment never weakens the position.
+- (a) rule 15's sale is bounded by the better of `worstPrice` and the position's own break-even
+  with the fee counted; it fills what helps and stops; then `C' * D >= C * D'` exactly, and both
+  sides of M3 and I16 grow with `C / D`. `payBack` is still never stopped by covers. My reading.
+- (b) the same as a test after the sale; the action is refused whole (a text is needed).
+- (c) D18's test for a trade without new debt (M3 after it): refuses a person outside his line
+  who repays a part, which the 21:00 decision's point 7 forbids.
+- Cost of (a) or (b): a borrower cannot sell collateral through `payBack` below his own
+  break-even; he can still bring the owed token (`toMargin`), add collateral, or name a price
+  that helps.
+
+**Measured** (seeds 0 to 300 of the borrowing stream, 1,500 steps each, one run of 531 s):
+
+| | |
+|---|---|
+| seeds that fail | 1: seed 155 |
+| `payBack`s that repaid, in the 300 other seeds | 2,518 |
+| of them left their sender weaker | 16 (none short) |
+| steps of any action that first left a position short at the pool as it stands while I16 held | 0 in the 300; 1 in seed 155 (step 1332) |
+| seed 155 with no weakening `payBack` sent (emulated in the test, no rule built) | 1,500 steps, 1 repayment held, nothing short, nothing booked |
+
+The last row is the always-run test `seed_155_holds_when_no_repayment_weakens`: a measure of
+the candidate, not a test of a rule. It goes when rule 15 is mended.
+
+**Aids added to `tests/fuzz2.rs`** (none changes a stream that does not ask for it):
+- `EX_TRACE=a..b`: prints the steps a to b of every stream run: the action, the state before and
+  after (pool, average, debts, positions, lend levels, I16), what the step did.
+- `EX_NOW=1`: prints each step that first leaves a position short at the pool as it stands.
+- `EX_FROM=n` and `EX_ALL=1` for `the_streams_hold_no_default_long`: the first seed; and every
+  failing seed is printed with its text and the run goes on (it fails at the end if any did).
+- `EX_GUARD=1`: the emulated mend (a `payBack` that would weaken its sender is not sent).
+- `check2::no_default_at(m, true)`: I16's test with the pool as it stands. A measure, asserted
+  nowhere. Offered at I16: assert it beside I16, so a failure names the step that causes it.
+
+**For another machine**, on the commit of this section, in `packages/user/Ex/model` of a full
+checkout (not run here beyond seeds 0 to 300):
+
+- `EX_SEEDS=1000 EX_ALL=1 cargo test --offline --locked -p ex-model --target <host> --test fuzz2 the_streams_hold_no_default_long -- --ignored --nocapture`
+  (about 35 minutes; seeds 11 to 1010; expected to fail at its end naming seed 155 and any
+  other seed, each with its text)
+- the same with `EX_GUARD=1` in front (about 35 minutes): what is left with the candidate
+  emulated; expected: no failing seed, and the count of repayments held
+- `EX_CROWD=300,400 cargo test --offline --locked -p ex-model --target <host> --test adv adv_crowd_long -- --ignored --nocapture`
+  (about 10 and 20 minutes; it asserts nobody short)
+
+**Not done**: no hand-made smallest case (one position, one bid, a pool at the band's edge);
+the seed's own step is the case. The walks and worlds of `tests/adv.rs` are not measured with
+the test at the pool as it stands.
+
+**Checks on this commit**:
+- Suite through the logger, every test binary run (`--no-fail-fast`), note "run 5: seed 155 (red on
+  purpose by seed_155_books_nothing)": `ex model stage2 on jubilee: 387.7 s, fail, 135 tests`:
+  134 pass, 1 fails on purpose (`seed_155_books_nothing`), 2 ignored (the two long runs). It is
+  also the first whole logged run since a42575367b: every other binary is green.
+- `ex-vec check`: 191 vectors, 0 failed.
+- `ex-vec coverage`: 191 vectors, 33 rules and 25 refusal texts looked for, 0 not covered (rule 17
+  and 2g not looked for).
+- `ex-vec faults`: 193 caught, 0 still passing, 15 held by the crate's tests, 1 waits
+  (`LossFromOwed`).
+
+### The merge of claude/exchange at c8cd292167: rule 4b's read `inProportion` under stage 2 (2026-12-19)
+
+**What was taken from which side.** Everything outside `model/` is claude/exchange's, whole (no
+file there was changed on this branch but `vectors/README.md`, which merged by itself). In
+`model/` eight files conflicted (`CONTRACT-NOTES.md`, `src/bin/ex_vec.rs`, `src/check.rs`,
+`src/ledger.rs`, `src/model.rs`, `src/scenarios.rs`, `src/vector.rs`, `tests/common/mod.rs`): in
+every hunk this branch's side is kept (it is in the tree's format and has stage 2), and rule 4b's
+additions are carried in: the action `InProportion` and its arm, `Answer::Amount`, the action's
+name in the reader and writer of vectors, the helper `proportion`, the text `not this market's
+token`, the rule `4b`, and the 4b section of these notes (placed before the stage 2 sections). The
+rest of 4b merged by itself (`Market::totals`, `Model::in_proportion`, the eight faults of family
+`proportion`, the checker's "a read changed something", `tests/hand.rs`, `tests/proportion.rs`,
+the four `proportion-` vectors).
+
+**Two things stage 2 asked of what came in.**
+- `tests/proportion.rs` plants states by hand; a state whose markets have no stage 2 figures is no
+  state here (`check_state`). Its planted markets now get what rule 3 gives a new market: the
+  defaults, the clock at the pool's own price at the test's time, nothing owed, no queue.
+- The scratch manifest under `target/standalone/crate` (not in git) lists the test binaries by
+  name: `proportion` was added to it.
+
+**The figure.** `inProportion` and rule 4's conversion (`enter`) measure the pool by one function,
+`Market::totals`: reserve plus fee pot of each token as counted. Stage 2 changes neither of the
+two users and has nothing else that belongs in the measure (what is lent is still in the reserve
+figure; `OWED` is the lenders'; the queue's dues are the leavers'). What a service must not do
+under stage 2 is answer from the POOL row's token balance: that is `X + FX` less what is lent,
+plus `OWED`, plus the queue's dues (I1').
+
+**What stage 2 does to the read's promise** (dated line at rule 4 of `actions-2.md`, with shapes;
+nothing of `inProportion` was changed). The read does no clock step and no cover and is never
+stopped. `enterPool` does both before its legs, and both move the pool's rows. Vector
+`hold-read-answers` (family `hold`), one block, three longs outside after a day:
+
+| step | what | answer or result |
+|---|---|---|
+| 22 | alice's `toSpot` | `covers come first` |
+| 23 | `inProportion(1, base, 1,000,000)`, the clock a day behind | 99,131,596 |
+| 24 | alice's take: clock step, two covers, one still outside | legs end (`stopped` 2) |
+| 25 | the read again | 98,908,961 |
+| 26 | alice enters with (1,000,000, 98,908,961); her own K1 covers the third first | sells 56,610 quote for 573 base, fee 57 |
+| 27 | the read again | 98,795,625 |
+| 28 | alice enters with (1,000,000, 98,795,625), nobody outside | sold 0, bought 0, fee 0 |
+
+So the answer is exact for an entry in the same block after a clock step of the market and with
+nobody outside. Shapes at the rule: (a) as built, the caller pokes first and bounds the rest by
+`atLeast`; (b) the read answers on the rows as the entry's own clock step would leave them (more
+rows read, and K1's covers still not foreseen); (c) `enterPool` takes one amount "in proportion".
+
+**Fault to red.**
+
+| fault | red in |
+|---|---|
+| `ProportionHeld` (new, family `hold`: the read stopped while somebody is outside) | `hold-read-answers`, steps 23 and 25 |
+| `ProportionStepsClock` (new, family `proportion`: the read steps the clock) | the checker's "4b: a read changed something" in `hold-read-answers` and the four `proportion-` vectors |
+| the eight `Proportion...` faults that came with 4b | their vectors as before, and `each_planted_fault_of_the_read_is_found` under the stage 2 engine |
+
+**Checks on the merge.**
+- `tools/check-rustfmt.sh`: names 7 files, all under `packages/user/Tokens` (older, not this
+  branch's); none under `packages/user/Ex`.
+- `ex-vec check`: 196 vectors, 0 failed (191, the four `proportion-`, `hold-read-answers`); the
+  scripts regenerate every other file byte-equal.
+- `ex-vec coverage`: 196 vectors, 34 rules and 26 refusal texts looked for, 0 not covered (rule 17
+  and 2g not looked for).
+- `ex-vec faults`: 203 caught, 0 still passing, 15 held by the crate's tests, 1 waits
+  (`LossFromOwed`).
+- Suite through the logger, every binary, note "run 5: merge of claude/exchange c8cd292167":
+  `ex model stage2 on jubilee: 384.8 s, fail, 140 tests`: 139 pass, 2 ignored, and the one red is
+  `seed_155_books_nothing` in `tests/fuzz2.rs`, red on purpose (a finding that waits), untouched.
+  Every other binary green: adv 21, adversarial 9, clock 3, fuzz 3, fuzz2 6 of 7, hand 18,
+  hand2 40, k2 10, lend 2, live 7, live2 3, math 10, proportion 2, vectors 5.
+
+`hold-read-answers` step 22 is the refusal `covers come first` of a `toSpot`; the coordinator's
+22:30 decision E (accepted with nothing moved) will re-pin that step when it is built.
+
+### 19 Dec: rule 15 built: a repayment never weakens the position (the coordinator's word, shape (a)); I17; I16 at the pool as it stands
+
+The coordinator's word on rule 15 is in `actions-2.md` at the rule, verbatim (the `COORDINATOR`
+line after the seed-155 finding). This section is what was built for it and what it measured.
+The section before the merge ("the long run's seed 155 ... a hole, not mended") stands as the
+finding; its emulation is gone (below).
+
+**The rule** (`src/debt.rs`: `Own`, the sale's `own`, `pay_back`). `C`, `D`: the position's
+collateral and debt in atoms when the sale begins (after C1, M1, M2, K1), taken once.
+`F = 1,000,000 + fee_ppm`.
+
+| | a long (owes quote, sells base) | a short (owes base, buys it) |
+|---|---|---|
+| a resting level at `P` is filled only if | `P * C * 1,000,000 >= D * F` | `P * D * F <= C * 1,000,000` |
+| a pool leg is the largest `dx` (within `worstPrice`, 9b, the next level, the need) with | `(Y - dy) * C * 1,000,000 >= (X + dx) * D * F` | `(Y + dy) * D * F <= (X - dx) * C * 1,000,000` |
+| the exact test after every leg (`S` given so far with fees, `D'` by M2's own arithmetic) | `D' = 0` or `(C - S) * D >= C * D'` | the same |
+
+A leg that fails the exact test is not made and the sale ends. Part sold: accepted, `stopped` as
+before (0 for a price bound, 3 where the band left pool trade undone that the price bounds
+allowed). Nothing sold: `nothing done`. A repayment so small that M2 would lower `SD` by nothing
+is left to M2's refusal `too little to repay` (so `repay-too-little` did not change).
+The cost, as the coordinator wrote it: he cannot sell collateral through `payBack` below his own
+break-even; he can bring the owed token, add collateral, or name a better price.
+
+**Thing 1: the trace, by hand** (`tests/fuzz2.rs`, `seed_155_step_1332_by_hand`; the state is the
+trace's own, reached with `RepayAnyPrice` planted up to the step). Fee 1,000 ppm; pool
+975,017,828 base and 103,251,715,839 quote (105.897); bob owes 85,703,630 quote against 849,488
+base (break-even 100.889, with the fee 100.990); `payBack(65,943,103, any price)`; a bid rests at
+99.125.
+
+| | the rule | the rule before (`RepayAnyPrice`) |
+|---|---|---|
+| pool leg | 20,572 base for 2,178,472 (the band ends it) | the same |
+| the bid at 99.125 | not touched | 643,275 base for 63,764,634 |
+| sold, fee, `stopped` | 20,572, 21, 3 | 663,847, 665, 0 |
+| owes against | 83,525,159 against 828,895 | 19,760,525 against 184,976 |
+| `C' * D` and `C * D'` | 71,039,310,388,850 >= 70,953,620,268,592 | 15,853,114,662,880 < 16,786,328,861,200 |
+| inside his line; coverable at the pool as it stands | yes; yes | no; no |
+
+(The finding's "pool leg of 21,237" was the transfer to the pool under the rule before: 20,572
+sold and the whole sale's fee of 665. Under the rule 20,593 leave his row: 20,572 and a fee of 21.)
+
+`seed_155_books_nothing` is green by the rule. `seed_155_is_red_under_any_price`: with the rule
+before planted the same stream is red at step 1332, named by the checker ("rule 15: a repayment
+left its sender weaker: bob in market 1, token 1: collateral 849488 -> 184976, debt 85703632 ->
+19760525"), one step before K6 booked.
+
+The same shape made by actions, both sides: vectors `payback-not-under-break-even` and
+`payback-short-not-over-break-even`; the long's figures typed in `tests/hand2.rs`
+(`a_repayment_sells_nothing_under_break_even`). The pool leg's bound to the atom needs a state
+set by hand (`a_repayments_pool_leg_ends_at_break_even_to_the_atom`: `dx` = 953,918 holds, one
+atom more does not): under the rules the band ends a pool leg before the break-even does, a
+position being covered long before the pool is that near its break-even.
+
+**The emulation is deleted** from `tests/fuzz2.rs`: `EX_GUARD`, the `GUARD` switch, `guarded`,
+`seed_155_holds_when_no_repayment_weakens` and `HELD_155`; and the measuring aids `EX_NOW`,
+`short_now`, `first_now` (the test at the pool as it stands is asserted now). `EX_TRACE`,
+`EX_FROM` and `EX_ALL` stay.
+
+**Thing 2: I17, never weaker by one's own action** (`check2::never_weaker`, called first in
+`check2::check_step`: every vector, stream, world and walk). Weaker: `C' * D < C * D'`, with `D`
+the debt his shares before are worth at the share price after. Every action:
+
+| action | what holds it | rule |
+|---|---|---|
+| `take` in margin mode, new debt | the creation test | M4 (9m step 5) |
+| `take` in margin mode, no new debt | inside the line after | M3 (9m step 5) |
+| `toSpot`, `withdrawMargin` | inside the line after | M3 (12) |
+| `payBack` | never weaker, by the sale's own test | 15 |
+| `toMargin`, `credit`, M2 inside any action | they add or repay: never weaker | 12, 23, M2 |
+| a cover step of the sender's own position (K1, K1b, K1c, 14) | left out: K3 to K6, with their own checks | K3 to K6 |
+| every other action | does not debit the sender's margin row | S2, I10 |
+
+No other action was found that weakens its sender with no test after: nothing stopped this part.
+Fault for the property itself: `ToSpotNoLine` (new: `toSpot` and `withdrawMargin` skip M3); the
+checker names `m-move-line` step 5 by I17 (`collateral_taken_out_past_the_line_is_named`).
+
+**The count of weakening repayments.** The streams print two counts. By the rule's reading: 0,
+asserted (the checker after every step, and the long test at its end). By the raw figures (the
+debt before the action began, so the action's own clock step's interest is counted against the
+repayment): 2 in seeds 0 to 300; the finding's 16 were counted this way. Such a repayment sold
+over its break-even; the hour's interest charged by the same action was more than the sale
+gained, and a `poke` would have charged it too. By hand, typed:
+`a_repayment_is_not_weakened_by_its_own_sale_though_interest_is_charged` (30,023 repaid over
+break-even, 2,427 of interest: `C' * D` by the rule's reading 1,937,804,802,960,150 >=
+1,937,799,109,563,159; by the raw figures 1,937,793,732,272,460, lower). The emulation's guard
+used the raw figures, so it also held repayments of this kind.
+
+**Seeds 0 to 300, once** (`EX_FROM=0 EX_SEEDS=301 EX_ALL=1`, 525 s; the line as printed, the
+"weaker" count then still by the raw figures):
+
+| | the rule built, seeds 0 to 300 | the emulation (`EX_GUARD`), the other machine's 1,000 seeds at 9af1d4964a |
+|---|---|---|
+| failing seeds | none | none |
+| repayments that repaid | 2,511 | 8,220 |
+| the bound cut short (sold less than the rule before would have) | 1 | (the guard held 56 whole) |
+| the bound left nothing to sell (`nothing done`) | 14 | |
+| left weaker, the rule's reading | 0 (asserted every step) | |
+| left weaker, raw figures | 2 | 0 (the guard withheld them) |
+| borrows, cover steps | 9,718, 5,537 | 32,604, 17,848 |
+| K6 losses, steps short | 0, 0 | 0, 0 |
+
+Read against the guard: it held 56 in 1,000 seeds, about 17 in 300; here 1 + 14 are the bound's
+and 2 are repayments the guard would have held for interest alone. A held repayment mostly
+becomes `nothing done`, seldom a partial fill: in these streams a repayment that would weaken
+usually has nothing but prices under its break-even to sell into.
+
+**Thing 3: I16 at the pool as it stands** (`check2::no_default_at(m, true)`): asserted by
+default beside I16 in `check2::held_as_written` (the vectors), `World` (every held world and
+walk of `tests/adv.rs`, `tests/k2.rs`, `tests/lend.rs`) and the streams (`tests/fuzz2.rs`,
+`tests/lend.rs`). It holds everywhere it was run with rule 15 in: the 198 vectors, the whole
+suite, seeds 0 to 300. What it adds: it names the step that leaves a position short (seed 155:
+step 1332), where I16 at the average did not and K6 named the poke after (1333).
+
+**Pinned rows that moved** (`the_streams_hold_no_default`; rule 15 is in force in every row):
+
+| row | before | now |
+|---|---|---|
+| the rules before 21:00 | 487, 1,058, 21, 240,303, 22, 454, 47, 0, 0, 0 | 486, 1,058, 20, 240,303, 19, 457, 44, 0, 0, 0 |
+| part one | 487, 576, 3, 36, 1, 0, 36, 22, 28, 0 | 489, 571, 6, 41, 1, 0, 39, 22, 27, 0 |
+| the least position planted off | 493, 602, 5, 89, 0, 5, 44, 19, 21, 0 | 490, 605, 3, 89, 0, 0, 43, 20, 22, 0 |
+| the rules as they stand | 429, 222, 0, 0, 0, 0, 22, 2, 6, 252 | the same |
+| tenth steps | 427, 298, 0, 0, 0, 0, 21, 24, 6, 253 | the same |
+
+The first failure of the first row is now "erin owes 1199491 ... collateral 16073" (seed 12, step
+567). With the least position planted off K6 still books 3 times; no step is left short of dust
+by I16's measure any more, so that test asks only for K6's bookings.
+
+**Fault to red.**
+
+| fault | red in |
+|---|---|
+| `RepayAnyPrice` (new, `payback`: rule 15 as it was) | both new vectors (step 11 of the long's: the checker's "rule 15: a repayment left its sender weaker"); `seed_155_is_red_under_any_price`; the trace's step and the hand cases |
+| `EvenWithoutFee` (new, `payback`) | `payback-not-under-break-even` step 12 (the bid at 93.375 is filled) and the short's; the pool leg by hand (1,454,270 base where 953,918) |
+| `EvenGuardOff` (new, `payback`) | `payback-not-under-break-even` step 11 (the one atom is sold: 501,086,458 against 5,369,069) |
+| `ToSpotNoLine` (new, `m-move`) | `m-move-line` step 5, named by I17 |
+
+**What the text did not decide** (each built in its smallest reading; shapes at the rule):
+1. `C` and `D` are taken once, when the sale begins. So a second `payBack` in the same block can
+   fill a level the first left (the vectors' last step). Other shape: re-read after every fill.
+2. Nothing sold is `nothing done`. Other shape: accepted with nothing sold, so that K1's covers
+   and the clock step stand (as K2's `stopped` 2).
+3. No `stopped` code says "his own break-even ended the sale": it is 0, as for `worstPrice`.
+   Other shape: a code 4.
+4. A leg the exact test refuses ends the sale, also where a better level waits behind a pool leg
+   of a few atoms. Other shape: pass over that leg and go on.
+5. "Weaker" is read with the debt before at the share price after the action (the action's own
+   interest is not the repayment's doing). Other shape: the raw figures, under which a small
+   repayment after a gap would be cut by the interest its own clock step charges.
+
+**Not done.** The trace's own state is pinned in `tests/fuzz2.rs` (it needs the stream), not in
+`tests/hand2.rs`; `tests/hand2.rs` and the vectors carry the same shape made by actions. The
+1,000-seed run was not made here.
+
+**For another machine**, on the commit of this section, in `packages/user/Ex/model` of a full
+checkout (not run here):
+
+- `EX_SEEDS=1000 EX_ALL=1 cargo test --offline --locked -p ex-model --target <host> --test fuzz2 the_streams_hold_no_default_long -- --ignored --nocapture`
+  (about 30 to 35 minutes; seeds 11 to 1010). Expected: no failing seed, and one line beginning
+  `RULE 15, seeds 11..1011:` with the rule's own figures (repaid; cut short; nothing sold; weaker
+  0, and the count by the raw figures alone with its first case; borrows; cover steps; K6 losses
+  0; steps short 0), to be read against the emulation's run at 9af1d4964a.
+
+**Checks on this commit.**
+- `tools/check-rustfmt.sh`: names 7 files, all under `packages/user/Tokens`; none under
+  `packages/user/Ex`.
+- `ex-vec check`: 198 vectors, 0 failed (I16 at the pool as it stands held with it).
+- `ex-vec coverage`: 198 vectors, 34 rules and 26 refusal texts looked for, 0 not covered (rule 17
+  and 2g not looked for).
+- `ex-vec faults` (once): 207 caught, 0 still passing, 15 held by the crate's tests, 1 waits
+  (`LossFromOwed`).
+- Suite through the logger, every binary, note "run 5: rule 15, a repayment never weakens":
+  `ex model stage2 on jubilee: 431.2 s, pass, 145 tests`: ALL GREEN, 2 ignored (the two long
+  runs): adv 21, adversarial 9, clock 3, fuzz 3, fuzz2 8, hand 18, hand2 44, k2 10, lend 2,
+  live 7, live2 3, math 10, proportion 2, vectors 5.

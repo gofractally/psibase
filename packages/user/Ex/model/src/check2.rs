@@ -99,6 +99,330 @@ pub fn walk_short(m: &Model) -> Option<crate::debt::Short> {
         .find(|s| s.loss + s.stuck > s.positions as u64)
 }
 
+/// NO DEFAULT (run 5; r4 section 10 and S2, actions-2.md I16): every position
+/// can be covered in full at this state. For a position owing `D > 0` of `t`
+/// with collateral `C`: `FF0 = PPM + fee_ppm + penalty_ppm` (the cover's fee
+/// and penalty, NO maintenance margin); it reaches a level of `W(t)` at `P`
+/// when `C * P * PPM >= D * FF0` (a bid; an ask the other way round); `B` the
+/// counted sizes of the levels it reaches; `z = RR[t] + B - SD[t]` with the
+/// reserves at the AVERAGE; it holds when `z > 0` and
+/// `C * z^2 * PPM >= D * KR * FF0`: `z^2 / KR` is the pool's price after
+/// EVERY debt of `t` was covered into the levels and the pool at the
+/// average, the worst price any cover is made at. It is M3 with the margin
+/// read as 1. M1 is taken first: the margin rows as they stand.
+pub fn no_default(m: &Model) -> Result<(), String> {
+    no_default_at(m, false)
+}
+
+/// I16's test, and with `as_it_stands` the SAME test with the pool's reserves AS THEY STAND in
+/// place of the average. A cover sells into the pool as it stands, and the tie keeps the
+/// band's width between the two harmless only for a position INSIDE ITS LINE; one that an
+/// action left outside its line can pass I16 at the average and be short at the pool already
+/// (run 5, 19 Dec, the long run's seed 155: a `payBack` under its sender's break-even). Since
+/// rule 15's "a repayment never weakens" it is ASSERTED BESIDE I16 wherever I16 is
+/// (`held_as_written`, the worlds and the streams): it names the step that leaves a position
+/// short, not the poke after it. No rule of its own promises it; a state that fails it is a
+/// finding.
+pub fn no_default_at(m: &Model, as_it_stands: bool) -> Result<(), String> {
+    for (id, m2) in &m.s2.markets {
+        let Some(mk) = m.markets.get(id) else {
+            continue;
+        };
+        let rr = if as_it_stands {
+            [mk.x, mk.y]
+        } else {
+            m.s2.reference_reserves(*id, mk.x, mk.y)
+        };
+        let kr = w(rr[0]).mul(w(rr[1]));
+        let ff0 = PPM + mk.fee_ppm as u64 + m2.params.penalty_ppm as u64;
+        let tokens = [mk.base, mk.quote];
+        for t in 0..2 {
+            let sd = m2.debt[t].sd;
+            if sd == 0 {
+                continue;
+            }
+            // The committed levels of the lender side of `t`, best first, the
+            // first `edge_walk_max` of them, each at its WHOLE committed size:
+            // an order under notice is bound to stay until its notice ends,
+            // so until then all of it can buy collateral (W thins its COUNT
+            // to bring the covers on in time); one whose notice has run out
+            // may leave and is left out. Read from the orders.
+            let side = if t == 1 {
+                crate::math::BID
+            } else {
+                crate::math::ASK
+            };
+            let mut levels: Vec<(crate::model::LevelKey, u32, u64)> =
+                m.s2.lend
+                    .range(((*id, side, 0), 0)..=((*id, side, u32::MAX), u32::MAX))
+                    .filter(|(_, lg)| lg.sl > 0)
+                    .filter_map(|((key, g), lg)| {
+                        let gen = m
+                            .levels
+                            .get(key)?
+                            .gens
+                            .get(g)
+                            .filter(|gen| gen.open && gen.s > 0)?;
+                        let out: u128 =
+                            m.s2.lend_orders
+                                .values()
+                                .filter(|lo| {
+                                    lo.key == *key
+                                        && lo.g == *g
+                                        && lo.notice_ends != 0
+                                        && lo.notice_ends <= m2.time
+                                })
+                                .map(|lo| lo.sl)
+                                .sum();
+                        let size = w(lg.sl.saturating_sub(out))
+                            .mul(w(gen.r))
+                            .div_floor(w(gen.s))
+                            .to_u64()?;
+                        Some((*key, *g, size))
+                    })
+                    .collect();
+            if side == crate::math::BID {
+                levels.reverse();
+            }
+            levels.truncate(m2.params.edge_walk_max as usize);
+            for ((who, market), p) in &m.s2.positions {
+                if market != id || p.ds[t] == 0 {
+                    continue;
+                }
+                let row = Address::margin(who, *id);
+                let c = m.ledger.balance(&row, tokens[1 - t]);
+                let d = m
+                    .debt(*id, t, p.ds[t])
+                    .saturating_sub(m.ledger.balance(&row, tokens[t]));
+                if d == 0 {
+                    continue;
+                }
+                let b: u128 = levels
+                    .iter()
+                    .filter(|(key, _, _)| {
+                        let price = crate::math::Price::from_rank(key.2).scaled();
+                        if t == 1 {
+                            w(c).mul(price).mul(w(PPM)) >= w(d).mul(w(ff0)).shl(64)
+                        } else {
+                            w(c).mul(w(PPM)).shl(64) >= w(d).mul(price).mul(w(ff0))
+                        }
+                    })
+                    .map(|(_, _, size)| *size as u128)
+                    .sum();
+                let have = rr[t] as u128 + b;
+                let z = have.saturating_sub(sd as u128);
+                if z == 0 || w(c).mul(w(z)).mul(w(z)).mul(w(PPM)) < w(d).mul(kr).mul(w(ff0)) {
+                    return fail(format!(
+                        "I16, no default: {who} owes {d} of token {t} of market {id} with collateral {c}; with every debt of that token covered at {} the pool is left {z} of {} and that does not repay it",
+                        if as_it_stands {
+                            "the pool as it stands"
+                        } else {
+                            "the average"
+                        },
+                        rr[t]
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// NEVER WEAKER BY ONE'S OWN ACTION (run 5, the coordinator's word on rule 15, 19 Dec;
+/// actions-2.md rule 15 and I17). For each position of the SENDER that owes a token `t`
+/// after the step, with `C`, `C'` its margin row's balance of the other token before and
+/// after, `D'` what it owes after, and `D` what the shares it had BEFORE are worth at the
+/// share price AFTER (`debt_of(ds before, SD after, DS after)`: interest and other people's
+/// covers move the share price inside the same action and are not the sender's doing), the
+/// position is WEAKER when `C' * D < C * D'`. Then:
+/// - after a `payBack`: never (rule 15: a repayment never weakens the position);
+/// - after any other action: only if a margin test passed after it: the position is inside
+///   its line (M3: `toSpot`, `withdrawMargin`, a margin take that took no new debt), or it
+///   took new debt and meets the creation test (M4: a margin take that borrowed).
+/// A position a cover step of this action covered is left out (K3 to K6 are the rules' own
+/// doing, with their own checks).
+pub fn never_weaker(
+    before: &Model,
+    sender: &str,
+    action: &Action,
+    after: &Model,
+    out: &Outcome,
+) -> Result<(), String> {
+    let paying = matches!(action, Action::Two(Action2::PayBack { .. }));
+    for ((who, id), p) in &after.s2.positions {
+        if who != sender || p.ds == [0, 0] {
+            continue;
+        }
+        if out
+            .more
+            .covers
+            .iter()
+            .any(|c| c.account == *who && c.market == *id)
+        {
+            continue;
+        }
+        let (Some(mk), Some(m2)) = (after.markets.get(id), after.s2.markets.get(id)) else {
+            continue;
+        };
+        let was = before.s2.positions.get(&(who.clone(), *id));
+        let row = Address::margin(who, *id);
+        let tokens = [mk.base, mk.quote];
+        for t in 0..2 {
+            if p.ds[t] == 0 {
+                continue;
+            }
+            let debt = &m2.debt[t];
+            let had = was.map_or(0, |b| b.ds[t]);
+            let d = crate::debt::debt_of(had, debt.sd, debt.ds);
+            let d1 = crate::debt::debt_of(p.ds[t], debt.sd, debt.ds);
+            let c = before.ledger.balance(&row, tokens[1 - t]);
+            let c1 = after.ledger.balance(&row, tokens[1 - t]);
+            if w(c1).mul(w(d)) >= w(c).mul(w(d1)) {
+                continue;
+            }
+            let figures = format!(
+                "{who} in market {id}, token {t}: collateral {c} -> {c1}, debt {d} -> {d1} (at the share price after)"
+            );
+            if paying {
+                return fail(format!(
+                    "rule 15: a repayment left its sender weaker: {figures}"
+                ));
+            }
+            let borrowed = p.ds[t] > had && after.creation(*id, t, p, None).is_ok();
+            if !borrowed && !after.inside_position(*id, p) {
+                return fail(format!(
+                    "I17: {action:?} left its sender weaker with no margin test passed after it: {figures}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether every market's parameters, and the defaults, keep the tie that
+/// "no default" needs (`MarginParams::holds`). Since run 5's 21:00 decision
+/// rule 21 refuses parameters that do not (the band off; a band of 5%
+/// beside a cushion of 5.5% and a debt limit of a half; thirty days of
+/// interest in one clock step), so only a state made BY HAND is not tied
+/// (a vector's `config.byHand`): in such a state I16 is promised by nobody.
+pub fn tied(m: &Model) -> bool {
+    m.s2.defaults.holds() && m.s2.markets.values().all(|m2| m2.params.holds())
+}
+
+/// I16 for a driver that runs the rules AS WRITTEN (the vectors): after a
+/// step of a run whose parameters kept the tie throughout, every position
+/// can be covered in full, at the average and at the pool as it stands, and
+/// K6 booked nothing.
+pub fn held_as_written(after: &Model, out: &Outcome) -> Result<(), String> {
+    if let Some((mk, t, loss, _)) = out.more.losses.first() {
+        return fail(format!(
+            "I16, no default: K6 booked a loss of {loss} of token {t} of market {mk}"
+        ));
+    }
+    no_default(after)?;
+    // And at the pool as it stands (run 5, the coordinator's word on rule 15, thing 3).
+    no_default_at(after, true)
+}
+
+/// C4's bound, the test, as the checker reads it (run 5, the coordinator's 22:30 decision,
+/// B): the position `p` owing `t`, once `extra` more interest of `t` is charged, can be
+/// covered in full: I16's inequality (`FF0`, no margin) with `SD[t] + extra`, its debt at
+/// that `SD`, its collateral as counted, the reserves at the average and W's counted sizes.
+/// The 19 Dec 01:20 decision, shape (a): `FF0` is raised here by
+/// `ceil(PPM / (min_position - 1))` ppm, the rounding of the positions beside the weakest
+/// (I16's own test, `no_default`, is NOT raised: it stays exact for every position).
+fn can_pay(at: &Model, id: u32, t: usize, p: &crate::stage2::Position, extra: u64) -> bool {
+    let (mk, m2) = (&at.markets[&id], &at.s2.markets[&id]);
+    let Some(sd) = m2.debt[t].sd.checked_add(extra) else {
+        return false;
+    };
+    let d = crate::debt::debt_of(p.ds[t], sd, m2.debt[t].ds);
+    if d == 0 {
+        return true;
+    }
+    let c = p.held[1 - t];
+    let rr = at.s2.reference_reserves(id, mk.x, mk.y);
+    let kr = w(rr[0]).mul(w(rr[1]));
+    let ff0 = PPM
+        + mk.fee_ppm as u64
+        + m2.params.penalty_ppm as u64
+        + PPM.div_ceil((m2.params.min_position as u64).max(2) - 1);
+    let b: u128 = at
+        .walk_w(id, t)
+        .into_iter()
+        .filter(|(key, _, _)| {
+            let price = crate::math::Price::from_rank(key.2).scaled();
+            if t == 1 {
+                w(c).mul(price).mul(w(PPM)) >= w(d).mul(w(ff0)).shl(64)
+            } else {
+                w(c).mul(w(PPM)).shl(64) >= w(d).mul(price).mul(w(ff0))
+            }
+        })
+        .map(|(_, _, size)| size as u128)
+        .sum();
+    let z = (rr[t] as u128 + b).saturating_sub(sd as u128);
+    z > 0 && w(c).mul(w(z)).mul(w(z)).mul(w(PPM)) >= w(d).mul(kr).mul(w(ff0))
+}
+
+/// The interest a clock step at `time` charges of token `t`, from C4's figure `as_written`
+/// (run 5, the 22:30 decision, B): no more than leaves `weakest(t)`, as the state before
+/// has it, able to be covered in full, with the average as C2 of this step leaves it and
+/// the clock at `time`. Worked apart from the engine: the largest `j <= as_written` with
+/// `can_pay(j)`, found from below.
+fn charged(before: &Model, id: u32, t: usize, time: u32, as_written: u64) -> u64 {
+    let Some(b) = before.s2.markets.get(&id) else {
+        return as_written;
+    };
+    if as_written == 0 || time <= b.time {
+        return as_written;
+    }
+    let Some((_, p)) = before.s2.weakest(id, t, None) else {
+        return as_written;
+    };
+    let p = p.clone();
+    let mut at = before.clone();
+    at.faults = crate::fault::Faults::NONE;
+    let pool = &before.markets[&id];
+    let m2 = at.s2.markets.get_mut(&id).expect("market");
+    m2.slow = clock::slow_after(b.slow, pool.x, pool.y, b.params.slow_window, time - b.time);
+    m2.time = time;
+    if can_pay(&at, id, t, &p, as_written) {
+        return as_written;
+    }
+    if !can_pay(&at, id, t, &p, 0) {
+        return 0;
+    }
+    // `can_pay` falls once and stays down as `j` grows: the last `j` that can.
+    let (mut can, mut cannot) = (0u64, as_written);
+    while cannot - can > 1 {
+        let mid = can + (cannot - can) / 2;
+        if can_pay(&at, id, t, &p, mid) {
+            can = mid;
+        } else {
+            cannot = mid;
+        }
+    }
+    can
+}
+
+/// C4 of the clock step of an action that left the market's clock at `time`, worked from
+/// the state before: the interest as the rate gives it, then the bound.
+fn clock_interest(before: &Model, after: &Model, id: u32, t: usize, time: u32) -> u64 {
+    let b = &before.s2.markets[&id];
+    if time <= b.time {
+        return 0;
+    }
+    let was = &b.debt[t];
+    let started = after.s2.is_open(bit::BORROW) && was.stepped < after.s2.borrow_since;
+    let rate = if started {
+        b.params.rate_initial_ppm
+    } else {
+        was.rate
+    };
+    let i = crate::debt::interest(was.sd, rate, time - b.time, b.params.accrue_max, was.icarry).0;
+    charged(before, id, t, time, i)
+}
+
 /// What must hold of any state.
 pub fn check_state(m: &Model) -> Result<(), String> {
     let (l, s) = (&m.ledger, &m.s2);
@@ -176,29 +500,60 @@ pub fn check_state(m: &Model) -> Result<(), String> {
                 if mine.is_empty() {
                     return fail(format!("I11: market {id} level {key:?} generation {g}: lend figures kept with no order of kind LEND in it"));
                 }
-                let mut size = 0u128;
+                // Run 5: `size` is the EARNING size, of the shares that gave no
+                // notice (`free`); the noticed shares are in the level's batch
+                // (`SN`, `E`) or in `due`, by the side rule: an order whose
+                // notice ends at or after `base` is in the batch. (The split is
+                // exact while `notice_secs` is not lowered while a notice runs;
+                // no stream and no vector lowers it. `SN + due` is exact always.)
+                let (mut size, mut free) = (0u128, 0u128);
                 if open {
                     let sl: u128 = mine.iter().map(|lo| lo.sl).sum();
-                    let noticed = mine.iter().filter(|lo| lo.notice_ends != 0);
-                    let sn: u128 = noticed.clone().map(|lo| lo.sl).sum();
-                    let e = noticed.fold(crate::wide::W::ZERO, |a, lo| {
-                        a.add(w(lo.sl).mul(w(lo.notice_ends)))
-                    });
-                    if (sl, sn, e) != (lg.sl, lg.sn, lg.e) {
-                        return fail(format!("I11: market {id} level {key:?} generation {g}: SL {} SN {} E {}, its orders say {sl}, {sn}, {e}", lg.sl, lg.sn, lg.e));
+                    // Run 5, the 20:00 line: two batches. An order whose notice
+                    // ends at or after `base` is in the current batch; else at or
+                    // after `base0` in the older; else in `due`. And NOTHING IS
+                    // DROPPED: an order in `due` has run out (a third batch is
+                    // never needed).
+                    let zero = crate::wide::W::ZERO;
+                    let (mut sn, mut e, mut sn0, mut e0, mut due) =
+                        (0u128, zero, 0u128, zero, 0u128);
+                    let now = s.markets.get(id).map_or(0, |m2| m2.time);
+                    for lo in mine.iter().filter(|lo| lo.notice_ends != 0) {
+                        if lg.base != 0 && lo.notice_ends >= lg.base {
+                            sn += lo.sl;
+                            e = e.add(w(lo.sl).mul(w(lo.notice_ends)));
+                        } else if lg.base0 != 0 && lo.notice_ends >= lg.base0 {
+                            sn0 += lo.sl;
+                            e0 = e0.add(w(lo.sl).mul(w(lo.notice_ends)));
+                        } else {
+                            due += lo.sl;
+                            if lo.notice_ends > now {
+                                return fail(format!("I11: market {id} level {key:?} generation {g}: an order whose notice runs until {} is out of the level's count at {now}", lo.notice_ends));
+                            }
+                        }
+                    }
+                    if (sl, sn, e, sn0, e0, due) != (lg.sl, lg.sn, lg.e, lg.sn0, lg.e0, lg.due) {
+                        return fail(format!("I11: market {id} level {key:?} generation {g}: SL {} SN {} E {} SN0 {} E0 {} due {} (base {}, base0 {}), its orders say {sl}, {sn}, {e}, {sn0}, {e0}, {due}", lg.sl, lg.sn, lg.e, lg.sn0, lg.e0, lg.due, lg.base, lg.base0));
+                    }
+                    if (lg.sn == 0) != (lg.base == 0) || (lg.sn0 == 0) != (lg.base0 == 0) {
+                        return fail(format!(
+                            "I11: market {id} level {key:?} generation {g}: SN {} with base {}, SN0 {} with base0 {}",
+                            lg.sn, lg.base, lg.sn0, lg.base0
+                        ));
                     }
                     let gen = gen.expect("open");
                     if lg.sl > gen.s {
                         return fail(format!("I11: market {id} level {key:?} generation {g}: SL {} over the generation's shares {}", lg.sl, gen.s));
                     }
-                    if lg.sl > 0 {
-                        size = w(lg.sl)
+                    free = sl - sn - sn0 - due;
+                    if free > 0 {
+                        size = w(free)
                             .mul(w(gen.r))
                             .div_floor(w(gen.s))
                             .to_u128()
                             .unwrap_or(u128::MAX);
                     }
-                } else if (lg.sl, lg.sn) != (0, 0) {
+                } else if (lg.sl, lg.sn, lg.due, lg.base, lg.sn0, lg.base0) != (0, 0, 0, 0, 0, 0) {
                     return fail(format!("I11: market {id} level {key:?} generation {g}: closed, and still in the lend index (SL {})", lg.sl));
                 }
                 let earns = d.earn_edge != 0
@@ -212,10 +567,10 @@ pub fn check_state(m: &Model) -> Result<(), String> {
                 }
                 // What its orders may claim once it is settled at `A` as it stands.
                 let mut gacc = lg.gacc;
-                if earns && lg.sl > 0 && d.a > lg.snap_a {
+                if earns && free > 0 && d.a > lg.snap_a {
                     gacc += w(d.a - lg.snap_a)
                         .mul(w(size))
-                        .div_floor(w(lg.sl))
+                        .div_floor(w(free))
                         .to_u128()
                         .unwrap_or(0);
                 }
@@ -226,12 +581,17 @@ pub fn check_state(m: &Model) -> Result<(), String> {
                     if lo.gacc0 > gacc {
                         return fail(format!("I11: market {id}: an order's gacc0 {} is ahead of its generation's {gacc}", lo.gacc0));
                     }
-                    let earned = lo.ifix as u128
-                        + w(lo.sl)
+                    // (Run 5, shape (c): under a notice it has what `giveNotice` fixed.)
+                    let accrued = if lo.notice_ends == 0 {
+                        w(lo.sl)
                             .mul(w(gacc - lo.gacc0))
                             .shr(64)
                             .to_u128()
-                            .unwrap_or(u128::MAX);
+                            .unwrap_or(u128::MAX)
+                    } else {
+                        0
+                    };
+                    let earned = lo.ifix as u128 + accrued;
                     if earned < lo.itaken as u128 {
                         return fail(format!("I11: market {id}: an order has taken {} of interest and earned {earned}", lo.itaken));
                     }
@@ -435,23 +795,41 @@ fn most_transfers(before: &Model, action: &Action) -> Option<usize> {
                 m2.params.covers_per_action as usize * (m2.params.cover_levels_max as usize + 6) + 2
             })
     };
+    // K1c (run 5, the coordinator's 22:30 decision, A): the clock step of ANY action that
+    // names a market may be followed by K1. A margin `take` and `payBack` have K1's
+    // transfers in their row already and share the one count `covers_per_action` with the
+    // clock's: their rows stand. Every other action's row is what the action sends ITSELF,
+    // and the clock's K1 is counted apart (`clock_k1_bound`), so one transfer too many in a
+    // row is still seen.
+    let kc = 0;
     Some(match action {
         // With debt: `toMargin` is the move and ONE repayment, of what M1
         // counted and what the move brought together (run 4 (vi)); a move
         // out is a counted deposit's repayment and the move (section 6).
-        Action::ToMargin { .. } => 2,
-        Action::ToSpot { .. } | Action::WithdrawMargin { .. } => 2,
+        Action::ToMargin { .. } => 2 + kc,
+        Action::ToSpot { .. } | Action::WithdrawMargin { .. } => 2 + kc,
         Action::Take { market, mode, .. } if *mode != 0 => l + 5 + k1(*market),
-        Action::ExitPool { .. } if before.s2.is_open(bit::QUEUE) => 1,
-        // 7L: stage 1's transfers and the interest. Section 6 says 3; SEEN
-        // (the streams of tests/k2.rs): 4, when the order is the last of its
-        // generation and stage 1 sweeps the generation's dust (what remains,
-        // the proceeds, the dust, the interest). The checker holds 4; the
-        // figure of section 6 is MEASURED, NOT DECIDED (actions-2.md).
+        Action::ExitPool { .. } if before.s2.is_open(bit::QUEUE) => 1 + kc,
+        // 7L: stage 1's transfers and the interest. Run 5 (the coordinator's
+        // (xi)): up to 4 (what remains, the proceeds, the dust of the
+        // proceeds when the order is the last of its generation, the
+        // interest). SEEN in run 5 (the vector `bounds-lend-order`): 5, in
+        // one corner the decision did not count: the LAST order of a CLOSED
+        // generation that kept something of what it offered (a bid left
+        // unable to buy one atom). Stage 1's sweep then sends two transfers,
+        // the dust of what was offered and the dust of the proceeds, and
+        // what remains is not 0. The checker holds 4, and 5 there only.
         Action::Cancel { order } | Action::Claim { order }
             if before.s2.lend_orders.contains_key(order) =>
         {
-            4
+            let kept = before.orders.get(order).is_some_and(|o| {
+                before
+                    .levels
+                    .get(&(o.market, o.side, o.price.rank()))
+                    .and_then(|l| l.gens.get(&o.g))
+                    .is_some_and(|g| !g.open && g.n == 1 && g.final_r > 0)
+            });
+            4 + kept as usize + kc
         }
         Action::Two(a) => match a {
             Action2::OpenMargin { .. }
@@ -459,13 +837,13 @@ fn most_transfers(before: &Model, action: &Action) -> Option<usize> {
             | Action2::SetOpen { .. }
             | Action2::GiveNotice { .. }
             | Action2::EndNotice { .. }
-            | Action2::SetParams { .. } => 0,
-            Action2::Credit { .. } => 2,
-            Action2::ClaimExit { .. } => 3,
-            Action2::CancelExit { .. } => 4,
-            // Section 6, with a look's repayment (M2) beside each step.
+            | Action2::SetParams { .. } => kc,
+            Action2::Credit { .. } => 2 + kc,
+            Action2::ClaimExit { .. } => 3 + kc,
+            Action2::CancelExit { .. } => 4 + kc,
+            // Section 6, with a look's repayment (M2) beside each step; and K1c's before it.
             Action2::Cover { market, max } => before.s2.markets.get(market).map_or(0, |m2| {
-                *max as usize * (m2.params.cover_levels_max as usize + 6)
+                *max as usize * (m2.params.cover_levels_max as usize + 6) + kc
             }),
             Action2::PayBack { market, .. } => l + 3 + 1 + k1(*market),
         },
@@ -490,6 +868,8 @@ pub fn check_step(
     let moves = matches!(action, Action::ToMargin { .. } | Action::ToSpot { .. });
     let sets_open = matches!(action, Action::Two(Action2::SetOpen { .. }));
     let sets_params = matches!(action, Action::Two(Action2::SetParams { .. }));
+    // Rule 15 and I17 (run 5): no action leaves its sender's position weaker untested.
+    never_weaker(before, sender, action, after, out)?;
     // S2, I10: by the transfers.
     // A position K1 or rule 14 looked at: its rows are counted and may repay (M2); one that was covered pays its cover.
     let looked = |a: &Address| {
@@ -658,11 +1038,12 @@ pub fn check_step(
         if m2.time < b.time {
             return fail(format!("C1: the clock of market {id} went back"));
         }
-        // Event 15 (run 4): one for each loss in the order booked; `toLost` is what the loss
-        // added to LOST and `lost` is LOST after it.
+        // Event 15: one for each loss in the order booked; `toLost` is what the loss added
+        // to LOST. (Run 5, the coordinator's (xv): the event no longer carries the total;
+        // what the events of an action told must add up to what LOST rose by.)
         for t in 0..2 {
             let token = [after.markets[id].base, after.markets[id].quote][t];
-            let told: Vec<(u64, u64, u64)> = out
+            let told: Vec<(u64, u64)> = out
                 .more
                 .events
                 .iter()
@@ -672,25 +1053,18 @@ pub fn check_step(
                         token: of,
                         amount,
                         to_lost,
-                        lost,
-                    } if market == id && *of == token => Some((*amount, *to_lost, *lost)),
+                    } if market == id && *of == token => Some((*amount, *to_lost)),
                     _ => None,
                 })
                 .collect();
-            let booked: Vec<(u64, u64, u64)> = out
+            let booked: Vec<(u64, u64)> = out
                 .more
                 .losses
                 .iter()
                 .filter(|l| l.0 == *id && l.1 == t)
-                .map(|l| (l.2, l.3, l.4))
+                .map(|l| (l.2, l.3))
                 .collect();
-            let mut lost = b.debt[t].lost;
-            for (_, to_lost, after_it) in &told {
-                lost += to_lost;
-                if lost != *after_it {
-                    return fail(format!("event 15: market {id} token {t}: `lost` {after_it} after {to_lost} went to LOST, counted {lost}"));
-                }
-            }
+            let lost = b.debt[t].lost + told.iter().map(|x| x.1).sum::<u64>();
             if told != booked || lost != m2.debt[t].lost {
                 return fail(format!("event 15: market {id} token {t}: told {told:?}, booked {booked:?}; LOST was {} and is {}", b.debt[t].lost, m2.debt[t].lost));
             }
@@ -763,6 +1137,7 @@ pub fn check_step(
             } else {
                 0
             };
+            let interest = charged(before, *id, t, m2.time, interest);
             let sum = |w: &str, from_pool: bool| {
                 out.transfers
                     .iter()
@@ -963,10 +1338,46 @@ pub fn check_step(
     queue_step(before, sender, action, after, out)?;
     // I13: the transfers of an action.
     if let Some(most) = most_transfers(before, action) {
-        if out.transfers.len() > most {
+        // The clock's K1 (K1c): at most `Lc + 6` transfers a cover step it made, and the two
+        // looks' repayments.
+        // Run 5 (19 Dec), counted to the transfer so that one too many is seen: the clock's
+        // transfers are the action's first; of them the looks' repayments (MARGIN -> POOL,
+        // `repay`) are at most 2; a cover step sends at most `Lc` from levels, one to PAID,
+        // one to the pool's row, what was raised over the debt back, and its reward, the
+        // last two only where there is one.
+        let (sent, steps) = out.more.clock;
+        let lc = named
+            .and_then(|id| before.s2.markets.get(&id))
+            .map_or(0, |m2| m2.params.cover_levels_max as usize);
+        let looks = out
+            .transfers
+            .iter()
+            .take(sent)
+            .filter(|t| t.data.w == "repay" && t.from.is_margin())
+            .count();
+        let of_steps: usize = out
+            .more
+            .covers
+            .iter()
+            .take(steps)
+            .map(|c| lc + 2 + (c.raised > c.debt) as usize + (c.reward > 0) as usize)
+            .sum();
+        if looks > 2 || sent - looks > of_steps {
+            return fail(format!(
+                "I13: the clock's K1 sent {sent} transfers ({looks} of them looks' repayments) in {steps} cover steps; at most {of_steps} and 2"
+            ));
+        }
+        let shared = matches!(action, Action::Take { mode, .. } if *mode != 0)
+            || matches!(action, Action::Two(Action2::PayBack { .. }));
+        let own = if shared {
+            out.transfers.len()
+        } else {
+            out.transfers.len() - sent
+        };
+        if own > most {
             return fail(format!(
                 "I13: {action:?} sent {} transfers ({}); at most {most}",
-                out.transfers.len(),
+                own,
                 out.transfers
                     .iter()
                     .map(|t| format!("{} {}", t.data.w, t.amount))
@@ -1026,13 +1437,7 @@ pub fn check_step(
             if r >= sd {
                 continue;
             }
-            let poke = Action::Two(Action2::Poke { market: *id });
-            let interest = match before.step(m2.time, crate::ledger::EX, &poke) {
-                Ok((poked, _)) if m2.time > b.time => {
-                    poked.s2.markets[id].debt[t].sd.saturating_sub(b.debt[t].sd)
-                }
-                _ => 0,
-            };
+            let interest = clock_interest(before, after, *id, t, m2.time);
             let covers: u64 = out
                 .more
                 .covers
@@ -1098,8 +1503,15 @@ fn queue_step(
             } else {
                 0
             };
-            i - crate::debt::lenders_part(i, b2.params.equity_cut_ppm, was.lin, was.sd)
+            let i = charged(before, *id, tok, a2.time, i);
+            (
+                i,
+                i - crate::debt::lenders_part(i, b2.params.equity_cut_ppm, was.lin, was.sd),
+            )
         };
+        // (What C4 charged of the token, and the pot's part of it.)
+        let interest_charged = |tok: usize| pot_interest(tok).0;
+        let pot_interest = |tok: usize| pot_interest(tok).1;
         // What the slices took out of the fee pots, and what generations that went left to them.
         let (mut pot_out, mut dust) = ([0u64; 2], [0u64; 2]);
         let legs: Vec<&crate::stage2::SliceLeg> =
@@ -1240,14 +1652,60 @@ fn queue_step(
                 }
             }
         }
-        // Nothing a slice put aside reaches the fee pot but that rounding.
-        if leavers && before.s2.is_open(bit::QUEUE) {
+        // I12, THE FEE POT IN A LEAVER'S STEP (run 5, 19 Dec: also where the action's clock
+        // step was followed by K1, K1c): nothing a slice put aside reaches the fee pot but
+        // that rounding, and beside it only what the rules name:
+        //   pot after + what the slices took of it
+        //     = pot before + the dust of generations that went + the pot's part of C4's interest
+        //       + for every cover step whose COLLATERAL is the token: fee + penalty - reward + dust
+        //       + what was repaid of the token less what `SD` fell by (M2's rounding);
+        // repaid: a cover step's `min(raised, debt)` and every look's repayment (MARGIN ->
+        // POOL, `repay`); `SD` fell by `SD before + interest charged - SD after` (a leaver's
+        // step borrows nothing). (Not where K6 booked a loss: that takes from the pot, and
+        // exists by hand only.)
+        let cover_legs: Vec<&crate::stage2::CoverLeg> =
+            out.more.covers.iter().filter(|c| c.market == *id).collect();
+        if leavers && before.s2.is_open(bit::QUEUE) && cover_legs.iter().all(|c| c.loss == 0) {
             let (b, a) = (&before.markets[id], &after.markets[id]);
+            let tokens = [b.base, b.quote];
             for (t, (was, is)) in [(b.fx, a.fx), (b.fy, a.fy)].into_iter().enumerate() {
+                let of_covers: u128 = cover_legs
+                    .iter()
+                    .filter(|c| 1 - c.t == t)
+                    .map(|c| {
+                        (c.fee as u128 + c.penalty as u128 + c.dust as u128) - c.reward as u128
+                    })
+                    .sum();
+                let repaid: u128 = cover_legs
+                    .iter()
+                    .filter(|c| c.t == t)
+                    .map(|c| c.raised.min(c.debt) as u128)
+                    .sum::<u128>()
+                    + out
+                        .transfers
+                        .iter()
+                        .filter(|x| {
+                            x.data.w == "repay"
+                                && x.data.mk == *id
+                                && x.token == tokens[t]
+                                && x.from.is_margin()
+                        })
+                        .map(|x| x.amount as u128)
+                        .sum::<u128>();
+                let fell = (b2.debt[t].sd as u128 + interest_charged(t) as u128)
+                    .checked_sub(a2.debt[t].sd as u128)
+                    .ok_or_else(|| format!("I12: market {id} token {t}: SD rose in a leaver's step by more than the interest"))?;
+                let rounding = repaid.checked_sub(fell).ok_or_else(|| {
+                    format!("I12: market {id} token {t}: SD fell by {fell} in a leaver's step and {repaid} was repaid")
+                })?;
                 if is as u128 + pot_out[t] as u128
-                    != was as u128 + dust[t] as u128 + pot_interest(t) as u128
+                    != was as u128
+                        + dust[t] as u128
+                        + pot_interest(t) as u128
+                        + of_covers
+                        + rounding
                 {
-                    return fail(format!("I12: market {id} token {t}: the fee pot went from {was} to {is} in {action:?}; the slices took {} and the generations that went leave {}", pot_out[t], dust[t]));
+                    return fail(format!("I12: market {id} token {t}: the fee pot went from {was} to {is} in {action:?}; the slices took {} and the generations that went leave {}; covers bring {of_covers}, repayments' rounding {rounding}", pot_out[t], dust[t]));
                 }
             }
         }

@@ -37,7 +37,19 @@ pub use params::MarginParams;
 mod tests;
 
 /// A resting price: `m * 2^x` quote atoms per base atom.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct Price {
     pub m: u16,
     pub x: i8,
@@ -47,20 +59,58 @@ pub struct Price {
 /// with `2^31 <= m < 2^32`, so equal prices are equal bytes and prices
 /// compare by `x`, then `m`. A grid price is exact in it; a pool's `Y / X`
 /// is taken down to it (`math::px_of_pool`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct Px {
     pub m: u32,
     pub x: i8,
 }
 
 /// Any exact price: `quote / base` quote atoms per base atom.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct Ratio {
     pub quote: u64,
     pub base: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct Pair {
     pub base: u64,
     pub quote: u64,
@@ -69,7 +119,19 @@ pub struct Pair {
 /// `placeLimit`'s argument. `mode`: 0 spot (1, margin, is stage 2).
 /// `side`: 0 buy, 1 sell. `amount`: base atoms. `kind`: 0 standard,
 /// 1 post only (2, lend, is stage 2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct OrderInput {
     pub market: u32,
     pub mode: u8,
@@ -100,7 +162,19 @@ pub struct TakeResult {
 
 /// What `placeLimit` did. `order`: 0 when nothing rests. `rested` and
 /// `returned` are base atoms.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct PlaceResult {
     pub order: u64,
     pub base: u64,
@@ -112,7 +186,19 @@ pub struct PlaceResult {
 }
 
 /// What `enterPool` did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct EnterResult {
     pub shares: u64,
     pub sold: Pair,
@@ -217,12 +303,34 @@ pub mod ui {
         pub burnt: u64,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct ConfigChanged {
         pub maxLevels: u32,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct MarketCreated {
         pub market: u32,
         pub base: u32,
@@ -233,7 +341,18 @@ pub mod ui {
         pub sidePoolOf: u32,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct PoolChanged {
         pub market: u32,
         pub base: u64,
@@ -245,7 +364,18 @@ pub mod ui {
         pub time: u32,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct LevelChanged {
         pub market: u32,
         pub side: u8,
@@ -258,7 +388,18 @@ pub mod ui {
         pub open: bool,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Traded {
         pub market: u32,
         pub side: u8,
@@ -274,7 +415,18 @@ pub mod ui {
         pub seq: u64,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct OrderChanged {
         pub account: AccountNumber,
         pub order: u64,
@@ -297,7 +449,18 @@ pub mod tables {
 
     /// The service's one row of counters and the level limit (N7).
     #[table(name = "ConfigTable", index = 0)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct ConfigRow {
         pub next_market: u32,
         pub next_order: u64,
@@ -310,7 +473,18 @@ pub mod tables {
 
     /// What a market IS: never written again after `createMarket`.
     #[table(name = "MarketTable", index = 1)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct MarketRow {
         #[primary_key]
         pub id: u32,
@@ -345,7 +519,18 @@ pub mod tables {
     /// `fx`, `fy` (the POOL row holds reserve plus pot: I1), the shares
     /// outstanding `t` (I5), and what PAID holds of each token (I3).
     #[table(name = "PoolTable", index = 2)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct PoolRow {
         #[primary_key]
         pub id: u32,
@@ -368,7 +553,18 @@ pub mod tables {
     /// A token `ex` has accepted in the token service (A9).
     /// `share_of`: the market whose share token it is, or 0.
     #[table(name = "TokenTable", index = 3)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct TokenRow {
         #[primary_key]
         pub token: u32,
@@ -379,7 +575,18 @@ pub mod tables {
     /// number. Removed when the generation closes or is swept (list 13:
     /// nothing is kept per emptied level). `open` is always true.
     #[table(name = "LevelTable", index = 4)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct LevelRow {
         pub market: u32,
         pub side: u8,
@@ -401,7 +608,18 @@ pub mod tables {
     /// are paid `floor(s * r0 / S)` of what it held when it closed, and
     /// `r` falls as they are paid; what is left goes to the pool (E5).
     #[table(name = "GenTable", index = 5)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct GenRow {
         pub market: u32,
         pub side: u8,
@@ -425,7 +643,18 @@ pub mod tables {
     /// THE BOOK: the levels whose open generation has shares, in price
     /// order. What a take walks.
     #[table(name = "BookTable", index = 6)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct BookRow {
         pub market: u32,
         pub side: u8,
@@ -442,7 +671,18 @@ pub mod tables {
     /// reads the time for an order).
     /// The trades of the block being built, counted for `traded.seq`.
     #[table(name = "SeqTable", index = 8)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct SeqRow {
         pub block: u32,
         pub next: u32,
@@ -453,7 +693,18 @@ pub mod tables {
     }
 
     #[table(name = "OrderTable", index = 7)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct OrderRow {
         #[primary_key]
         pub id: u64,
@@ -649,11 +900,17 @@ pub mod service {
     }
 
     fn pair(p: (u64, u64)) -> Pair {
-        Pair { base: p.0, quote: p.1 }
+        Pair {
+            base: p.0,
+            quote: p.1,
+        }
     }
 
     fn ratio(r: Ratio) -> math::Ratio {
-        math::Ratio { quote: r.quote, base: r.base }
+        math::Ratio {
+            quote: r.quote,
+            base: r.base,
+        }
     }
 
     fn taken(o: rules::TakeOut) -> TakeResult {
@@ -672,14 +929,51 @@ pub mod service {
     /// liquidity, paid from the sender's spot rows; answers its number.
     #[action]
     fn createMarket(base: u32, quote: u32, baseAmount: u64, quoteAmount: u64, feePpm: u32) -> u32 {
-        done(rules::create_market(&mut OnChain::new(), base, quote, baseAmount, quoteAmount, feePpm))
+        done(rules::create_market(
+            &mut OnChain::new(),
+            base,
+            quote,
+            baseAmount,
+            quoteAmount,
+            feePpm,
+        ))
     }
 
     /// Rule 4. Enters the pool with one token or both, in any proportion.
     #[action]
     fn enterPool(market: u32, base: u64, quote: u64, atLeast: u64) -> EnterResult {
-        let o = done(rules::enter_pool(&mut OnChain::new(), market, base, quote, atLeast));
-        EnterResult { shares: o.shares, sold: pair(o.sold), bought: pair(o.bought), fee: o.fee, paidIn: pair(o.paid_in), returned: pair(o.returned), levels: o.levels }
+        let o = done(rules::enter_pool(
+            &mut OnChain::new(),
+            market,
+            base,
+            quote,
+            atLeast,
+        ));
+        EnterResult {
+            shares: o.shares,
+            sold: pair(o.sold),
+            bought: pair(o.bought),
+            fee: o.fee,
+            paidIn: pair(o.paid_in),
+            returned: pair(o.returned),
+            levels: o.levels,
+        }
+    }
+
+    /// Rule 4b, A READ. What of the market's other token goes with
+    /// `amount` of `token` (its base or its quote) in the pool's own
+    /// proportion: the least amount with which `amount` is not in excess,
+    /// `ceil(amount * other row / token row)` on the pool's rows, fee pot
+    /// included. `enterPool` with the two, in the market's order, converts
+    /// nothing. No row is written; no transfer and no event is sent.
+    #[action]
+    fn inProportion(market: u32, token: u32, amount: u64) -> u64 {
+        done(rules::in_proportion(
+            &mut OnChain::new(),
+            market,
+            token,
+            amount,
+        ))
     }
 
     /// Rule 5. Sells `shares` of the pool, paid at once. While the part
@@ -687,14 +981,26 @@ pub mod service {
     /// exit queue, nothing is paid yet, and `atLeast` is not read.
     #[action]
     fn exitPool(market: u32, shares: u64, atLeast: Pair) {
-        done(rules::exit_pool(&mut OnChain::new(), market, shares, (atLeast.base, atLeast.quote)));
+        done(rules::exit_pool(
+            &mut OnChain::new(),
+            market,
+            shares,
+            (atLeast.base, atLeast.quote),
+        ));
     }
 
     /// Rule 6. A limit order: it takes what its limit allows, and what is
     /// left rests at the limit rounded back onto the grid.
     #[action]
     fn placeLimit(order: OrderInput) -> PlaceResult {
-        let o = OrderIn { market: order.market, mode: order.mode, side: order.side, amount: order.amount, limit: ratio(order.limit), kind: order.kind };
+        let o = OrderIn {
+            market: order.market,
+            mode: order.mode,
+            side: order.side,
+            amount: order.amount,
+            limit: ratio(order.limit),
+            kind: order.kind,
+        };
         let out = done(rules::place_limit(&mut OnChain::new(), &o));
         PlaceResult {
             order: out.order,

@@ -92,7 +92,22 @@ pub fn setup(v: &Value, m: &mut Model) -> R<()> {
             .and_then(|n| u32::try_from(n).ok())
             .ok_or("`config.built`")?;
     }
-    if let Some(p) = c.get("params") {
+    // `config.byHand` (run 5): the defaults are put into the state BY HAND, past rule 21's
+    // tie (they must still be valid otherwise). No action can make such a state; only a
+    // vector marked `modelOnly` may ask for it (K6's accounting needs a default to book).
+    if c.get("byHand").and_then(Value::as_bool) == Some(true) {
+        if v.get("modelOnly").is_none() {
+            return Err("`config.byHand` is for a vector marked `modelOnly`: rule 21 refuses such parameters".into());
+        }
+        let p = c
+            .get("params")
+            .ok_or("`config.byHand` without `config.params`")?;
+        let params = params(p, MarginParams::default(), false)?;
+        if !params.valid(m.max_levels, crate::Faults::NONE) {
+            return Err("`config.params`: bad params".into());
+        }
+        m.s2.defaults = params;
+    } else if let Some(p) = c.get("params") {
         let params = params(p, MarginParams::default(), false)?;
         m.apply(
             0,
@@ -317,6 +332,11 @@ pub fn event2(e: &Event2) -> Value {
             sl,
             sn,
             e,
+            due,
+            base,
+            sn0,
+            e0,
+            base0,
             gacc,
             snap_a,
         } => (
@@ -330,6 +350,11 @@ pub fn event2(e: &Event2) -> Value {
                 s(sl),
                 s(sn),
                 s(e),
+                s(due),
+                base,
+                s(sn0),
+                s(e0),
+                base0,
                 s(gacc),
                 s(snap_a)
             ]),
@@ -373,11 +398,7 @@ pub fn event2(e: &Event2) -> Value {
             token,
             amount,
             to_lost,
-            lost,
-        } => (
-            "lossBooked",
-            json!([market, token, s(amount), s(to_lost), s(lost)]),
-        ),
+        } => ("lossBooked", json!([market, token, s(amount), s(to_lost)])),
         Event2::CoverTraded(_) => {
             unreachable!("a cover's event 3 is written as stage 1's `traded`")
         }
@@ -507,10 +528,10 @@ pub fn finals(m: &Model, queries: &mut Vec<Value>) {
                 let lg = &st.lend[&(*key, *g)];
                 let p = crate::math::Price::from_rank(key.2);
                 let lendable = walked.iter().find(|(k, gen, _)| k == key && gen == g).map_or(0, |x| x.2);
-                json!({ "node": { "price": { "m": p.m, "x": p.x }, "generation": g, "lendShares": s(lg.sl), "noticedShares": s(lg.sn), "noticeWeight": s(lg.e), "interestAcc": s(lg.gacc), "snap": s(lg.snap_a), "lendable": s(lendable), "earning": m.earns(*key) } })
+                json!({ "node": { "price": { "m": p.m, "x": p.x }, "generation": g, "lendShares": s(lg.sl), "noticedShares": s(lg.sn), "noticeWeight": s(lg.e), "dueShares": s(lg.due), "noticeBase": lg.base, "olderNoticedShares": s(lg.sn0), "olderNoticeWeight": s(lg.e0), "olderNoticeBase": lg.base0, "interestAcc": s(lg.gacc), "snap": s(lg.snap_a), "lendable": s(lendable), "earning": m.earns(*key) } })
             }).collect();
             queries.push(json!({
-                "query": format!("public {{ lendBook(market: {id}, side: {name}) {{ edges {{ node {{ price {{ m x }} generation lendShares noticedShares noticeWeight interestAcc snap lendable earning }} }} }} }}"),
+                "query": format!("public {{ lendBook(market: {id}, side: {name}) {{ edges {{ node {{ price {{ m x }} generation lendShares noticedShares noticeWeight dueShares noticeBase olderNoticedShares olderNoticeWeight olderNoticeBase interestAcc snap lendable earning }} }} }} }}"),
                 "answer": { "public": { "lendBook": { "edges": edges } } }
             }));
         }
@@ -645,8 +666,19 @@ pub const REFUSALS2: &[(&str, &str)] = &[
     ("placeLimit", "borrower cannot lend"),
     ("placeLimit", "lend too small"),
     ("take(margin)", "lender cannot borrow"),
+    ("take(margin)", "claim filled lend orders first"),
+    ("toMargin", "position too small"),
+    ("take(margin)", "position too small"),
+    ("toSpot", "position too small"),
+    ("withdrawMargin", "position too small"),
+    ("payBack", "position too small"),
+    ("toMargin", "too little to repay"),
+    ("take(margin)", "too little to repay"),
+    ("payBack", "too little to repay"),
     ("cancel", "notice needed"),
-    ("claim", "pool is lent out"),
+    ("cancel", "covers come first"),
+    ("toSpot", "covers come first"),
+    ("withdrawMargin", "covers come first"),
     ("giveNotice", "no order"),
     ("giveNotice", "not owner"),
     ("giveNotice", "not lendable"),
@@ -665,7 +697,7 @@ pub const REFUSALS2: &[(&str, &str)] = &[
 /// Texts of rules these sub-stages hold that NO action can reach until a
 /// later sub-stage is built, and why. Reported, never counted as covered.
 pub const UNREACHABLE2: &[(&str, &str)] = &[
-    ("pool is lent out", "rule 18b (`claimExit`): the pool's row runs short only when most of the pool is lent AND most of its shares have been paid out by the queue; the debt limit and the queue's rate keep a vector of ordinary length from it. (7L's, at a lender's `claim`, is reached: `lend-earn-pool-short`.)"),
+    ("pool is lent out", "rule 18b (`claimExit`): the pool's row runs short only when most of the pool is lent AND most of its shares have been paid out by the queue; the debt limit and the queue's rate keep a vector of ordinary length from it. (7L's, at a lender's `claim`, WAS reached by `lend-earn-pool-short` until run 5's 22:30 decisions: the row ran short of a lender's interest only when a slice had taken the reserve down to what is lent and interest then carried the debt past the reserve. A slice now keeps what is lent within the debt limit (C) and interest is not charged past what the weakest can pay (B, whose test asks the reference reserve to exceed the debt): no vector reaches it under the rules. The crate's test `the_pool_row_short_of_interest` reaches it with the three rules planted off.)"),
 ];
 
 /// The rule names not looked for yet: rule 17 (2e's `moveLendOrder`, not

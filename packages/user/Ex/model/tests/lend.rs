@@ -55,6 +55,10 @@ struct Tally {
     borrowed: u32,
     closed: u32,
     edge_moves: u32,
+    /// C4's bound (run 5, 22:30, B): the clock steps that charged less than was due, and the
+    /// interest not charged.
+    cut: u32,
+    forgone: u64,
 }
 
 /// One stream. `Err`: the first step the invariants or the picture refuse.
@@ -137,6 +141,19 @@ fn stream(seed: u64, faults: Faults) -> Result<Tally, String> {
             }
             5 => {
                 let order = pick(&mut rng, &noticed);
+                // Run 5: two times in three the notice is let run to its end first, so
+                // that notices run their course in the streams and not only begin.
+                if let Some(ends) =
+                    w.m.s2
+                        .lend_orders
+                        .get(&order)
+                        .map(|lo| lo.notice_ends)
+                        .filter(|ends| *ends > w.now)
+                {
+                    if rng.below(3) > 0 {
+                        w.wait(ends - w.now);
+                    }
+                }
                 ("kee", Action::Two(Action2::EndNotice { order }))
             }
             6 => (
@@ -263,6 +280,25 @@ fn stream(seed: u64, faults: Faults) -> Result<Tally, String> {
             Ok((next, out)) => {
                 check_invariants(&w.m, who, &a, &next, &out)
                     .map_err(|e| format!("seed {seed} step {step} ({who} {a:?}): {e}"))?;
+                // Run 5, the 21:00 decisions' THEN: under the rules as they stand "no
+                // default" (I16) and "K6 books nothing" after every step, the seed in the text.
+                if faults == Faults::NONE {
+                    if let Some(l) = out.more.losses.first() {
+                        return Err(format!(
+                            "seed {seed} step {step} ({who} {a:?}): K6 booked a loss: {l:?}"
+                        ));
+                    }
+                    // (Run 5, the coordinator's 22:30 decision, A and B: the clock's
+                    // exception is gone. K1 follows the interest in every clock step and
+                    // interest is not charged past what the weakest can pay.)
+                    if let Err(e) = ex_model::check2::no_default(&next) {
+                        return Err(format!("seed {seed} step {step} ({who} {a:?}): {e}"));
+                    }
+                    // And at the pool as it stands (run 5, rule 15's thing 3).
+                    if let Err(e) = ex_model::check2::no_default_at(&next, true) {
+                        return Err(format!("seed {seed} step {step} ({who} {a:?}): {e}"));
+                    }
+                }
                 pic.step(&out);
                 pic.agrees(&next)
                     .map_err(|e| format!("seed {seed} step {step} ({who} {a:?}): picture: {e}"))?;
@@ -278,6 +314,8 @@ fn stream(seed: u64, faults: Faults) -> Result<Tally, String> {
                 t.noticed += matches!(&a, Action::Two(Action2::GiveNotice { .. })) as u32;
                 t.ended += matches!(&a, Action::Two(Action2::EndNotice { .. })) as u32;
                 t.borrowed += out.more.take.is_some_and(|x| x.borrowed > 0) as u32;
+                t.cut += !out.more.forgone.is_empty() as u32;
+                t.forgone += out.more.forgone.iter().map(|f| f.2).sum::<u64>();
                 w.m = next;
                 t.closed += (w.m.s2.lend.len() < lend0) as u32;
                 t.edge_moves += (edge(&w) != edge0) as u32;
@@ -316,6 +354,8 @@ fn streams_of_lenders() {
         all.noticed += t.noticed;
         all.ended += t.ended;
         all.borrowed += t.borrowed;
+        all.cut += t.cut;
+        all.forgone += t.forgone;
         all.closed += t.closed;
         all.edge_moves += t.edge_moves;
     }
@@ -345,6 +385,11 @@ fn the_streams_find_what_is_planted() {
         (Fault::LendCountKept, "I15"),
         (Fault::LenderBorrows, "I15"),
         (Fault::LendEventsMissing, "picture"),
+        // Run 5: the level's notice figures against its orders (the side rule). (The
+        // streams do not reach a second or third batch on one level: those are held by
+        // `a_third_batch_of_notices_is_never_needed` in tests/hand2.rs and by `notice-rebase`.)
+        (Fault::RebaseWrongSide, "I11"),
+        (Fault::EndNoticeKeepsWeight, "I11"),
     ] {
         let found = (1..=seeds())
             .filter_map(|seed| stream(seed, Faults::one(fault)).err())

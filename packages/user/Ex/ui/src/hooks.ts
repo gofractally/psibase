@@ -54,7 +54,7 @@ export type Mode = "SPOT" | "MARGIN"; // MARGIN: stage 2
 /** A deposit's destination; MARGIN: stage 2. */
 export type Target = "SPOT" | "MARGIN";
 export type What = "DEPOSIT" | "WITHDRAW" | "PLACE" | "FILL" | "PAY" | "FEE" | "CLAIM" | "CANCEL" | "ENTER" | "EXIT" | "OTHER";
-export type ReceiptState = "APPLIED" | "NEEDS_USER" | "REFUSED";
+export type ReceiptState = "APPLIED" | "REFUSED";
 /** NONE: no expiration. ARMED: permission held, the plugin will send the cancel. ASK: no permission, the view asks at the time. DUE: the time has passed and the cancel is not yet in a block. */
 export type AutoState = "NONE" | "ARMED" | "ASK" | "DUE";
 export type StopState = "ARMED" | "ASK" | "SENT" | "DONE" | "FAILED" | "CANCELLED";
@@ -218,12 +218,10 @@ export type PoolEntry = {
 /** read: the wallet's read grant for this app. deposit: a standing permission exists for this token into the exchange balance. */
 export type Permission = { read: boolean; deposit: boolean };
 /**
- * APPLIED: in a block. REFUSED: `refused` is the service's or the wallet's text. NEEDS_USER: the wallet must ask the
- * person first, on a page of its own: `refused` is the wallet's own sentence, shown beside ONE button whose press
- * hands `ask` to `open_wallet`; back on this page the person sends the intent again. (In Home's frame the wallet's
- * page is shown over this one and the intent simply waits: no NEEDS_USER is seen there.)
+ * APPLIED: in a block. REFUSED: `refused` is the service's or the wallet's text. (Where the wallet must ask the person
+ * first, Home shows the wallet's page over this one and the intent waits for the answer: the page sees only the end.)
  */
-export type Receipt = { state: ReceiptState; id: string | null; refused: string | null; ask: string | null };
+export type Receipt = { state: ReceiptState; id: string | null; refused: string | null };
 export type OrderInput = { market: MarketId; mode: Mode; side: Side; /** Base atoms. */ amount: Quantity; limit: RatioInput; kind: OrderKind;
     /** CLIENT side: not sent to the service. Null: until cancelled. A time already past is refused by the plugin, `expired`. */
     expires: Time | null;
@@ -233,6 +231,13 @@ export type OrderInput = { market: MarketId; mode: Mode; side: Side; /** Base at
 export type StopInput = { market: MarketId; side: Side; trigger: RatioInput; amount: Quantity; worst_price: RatioInput; at_least: Quantity; auto: boolean };
 /** A typed decimal price as the exact fraction, and where it would rest. */
 export type ParsedPrice = { limit: Ratio; rests_at: Price; shown: string };
+
+/**
+ * A list that COULD NOT BE READ just now: the read failed, whoever failed it and whatever it said. It is never an
+ * empty list, and a view never says "none" for it: it marks it "Not available". `unread`: the words of whoever
+ * failed it, which are shown behind Details and nowhere else, and which nothing reads.
+ */
+export type Unread = { unread: string };
 
 export type Stop_ = () => void;
 /** A live query: `handler` is answered now and again at every change. Returns the stop. */
@@ -263,8 +268,16 @@ export interface PluginQueries {
     auto_permission: Live<boolean>;
     /** Null: the tokens of the open market and any held. */
     balances(tokens: TokenId[] | null): Live<Balance[]>;
-    /** Newest first, at most 100 a page. Rows that are `final` never change (lib/history.ts keeps such pages). */
-    history(market: MarketId | null, what: What[] | null, order: OrderId | null, last: number, before: Seq | null): Live<Entry[]>;
+    /**
+     * The person's tokens AS THE WALLET LISTS THEM (the wallet's own list, a line that holds nothing included): what a
+     * new market can be made of. Null: the wallet has not let this app read (`request_read`), or could not say.
+     */
+    wallet_tokens: Live<Balance[] | null>;
+    /**
+     * Newest first, at most 100 a page. Rows that are `final` never change (lib/history.ts keeps such pages).
+     * `Unread`: it could not be read (the token service keeps the transfers, and may refuse the read).
+     */
+    history(market: MarketId | null, what: What[] | null, order: OrderId | null, last: number, before: Seq | null): Live<Entry[] | Unread>;
     has_permission(token: TokenId | null): Live<Permission>;
     // ---- previews ----
     /** `at_least` null: a limit order. Not null: a market order (0: fill what fits; the amount: all or nothing). */
@@ -274,13 +287,15 @@ export interface PluginQueries {
     parse_price(market: MarketId, side: Side, text: string): Live<ParsedPrice | null>;
 }
 export interface PluginIntents {
-    /** The person pressed "Open wallet" under a NEEDS_USER receipt: `ask` is what that receipt carried. The page builds no address. */
-    open_wallet(ask: string): void;
     request_read(): Promise<Receipt>;
     /** From the wallet into the exchange balance (or, stage 2, the Margin account of `market`). */
     deposit(token: TokenId, amount: Quantity, target: Target, market: MarketId | null, standing: boolean): Promise<Receipt>;
     /** The exchange balance back to the wallet. */
     withdraw(token: TokenId, amount: Quantity): Promise<Receipt>;
+    /**
+     * ONE transaction: the market, and before it what the exchange balance lacks of the two amounts, paid in from the
+     * wallet (the person's own transfers, each approved in the wallet). Declined or refused: nothing has moved.
+     */
     create_market(base: TokenId, quote: TokenId, base_amount: Quantity, quote_amount: Quantity, fee_ppm: Ppm): Promise<Receipt>;
     place_limit(order: OrderInput): Promise<Receipt>;
     take(market: MarketId, side: Side, amount: Quantity, worst_price: RatioInput, at_least: Quantity): Promise<Receipt>;

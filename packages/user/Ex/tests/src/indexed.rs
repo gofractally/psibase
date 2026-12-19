@@ -23,13 +23,20 @@ fn stored<K: psio::key::KeyPack>(b: &Bench, table: u16, key: &K) -> Option<(usiz
     b.chain.start_block();
     let mut raw = psio::to_key(&(crate::index::SERVICE, table, 0u8));
     raw.extend_from_slice(&psio::to_key(key));
-    b.chain.kv_get_bytes(DbId::events(crate::index::THREAD).unwrap(), &raw).map(|value| (raw.len(), value))
+    b.chain
+        .kv_get_bytes(DbId::events(crate::index::THREAD).unwrap(), &raw)
+        .map(|value| (raw.len(), value))
 }
 
 /// The row `trades` and `tradesAfter` must hold for a trade: event 3's own
 /// fields, but `poolBase` and `levels`.
 fn on_the_tape(t: &Done) -> Value {
-    let e = &t.ok().events.iter().find(|e| e["name"] == "traded").expect("a trade")["fields"];
+    let e = &t
+        .ok()
+        .events
+        .iter()
+        .find(|e| e["name"] == "traded")
+        .expect("a trade")["fields"];
     let number = |i: usize| -> u64 { e[i].as_str().unwrap().parse().unwrap() };
     json!({ "seq": number(9), "side": if e[1] == 0 { "BUY" } else { "SELL" }, "base": number(2), "quote": number(3), "fee": number(4), "px": e[7], "time": e[8] })
 }
@@ -51,7 +58,12 @@ const POINT: &str = "start base quote shares feeBase feeQuote";
 
 /// The price a trade's event says it reached.
 fn px(t: &Done) -> Value {
-    t.ok().events.iter().find(|e| e["name"] == "traded").expect("a trade")["fields"][7].clone()
+    t.ok()
+        .events
+        .iter()
+        .find(|e| e["name"] == "traded")
+        .expect("a trade")["fields"][7]
+        .clone()
 }
 
 /// Whether the price `a` is over `b` (list 14: by x, then m).
@@ -67,13 +79,21 @@ fn the_tape_the_candles_and_the_points_are_what_was_traded(chain: Chain) -> Resu
     let (mut b, alice, bob, base, quote) = world(chain);
     let d = (b.now() / DAY + 2) * DAY;
     at(&b, d - 100);
-    let market = b.create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000).id() as u32;
+    let market = b
+        .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
+        .id() as u32;
 
     // No trade yet: nothing on the tape, and the pool's first point.
     let p = public(&b, &format!("market(id: {market}) {{ last {{ m x }} prevClose {{ m x }} day {{ start }} }} trades(market: {market}) {{ seq }} candles(market: {market}, interval: M1) {{ start }} poolPoints(market: {market}, interval: M1) {{ {POINT} }}"));
-    assert_eq!(p["market"], json!({ "last": null, "prevClose": null, "day": null }));
+    assert_eq!(
+        p["market"],
+        json!({ "last": null, "prevClose": null, "day": null })
+    );
     assert_eq!((&p["trades"], &p["candles"]), (&json!([]), &json!([])));
-    assert_eq!(p["poolPoints"], json!([{ "start": d - 120, "base": 1_000_000_000u64, "quote": 100_000_000_000u64, "shares": b.pool(market).t, "feeBase": 0, "feeQuote": 0 }]));
+    assert_eq!(
+        p["poolPoints"],
+        json!([{ "start": d - 120, "base": 1_000_000_000u64, "quote": 100_000_000_000u64, "shares": b.pool(market).t, "feeBase": 0, "feeQuote": 0 }])
+    );
 
     at(&b, d + 10);
     let t1 = b.take(bob, market, 0, 0, 1_000_000, ratio(801, 8), 0); // a buy
@@ -92,13 +112,38 @@ fn the_tape_the_candles_and_the_points_are_what_was_traded(chain: Chain) -> Resu
     assert_eq!(p["indexBlock"], block3);
     // The tape, newest first: each record is event 3's own figures (the
     // fee is not the quote, so neither can stand for the other).
-    assert_eq!(p["trades"], json!([on_the_tape(&t3), on_the_tape(&t2), on_the_tape(&t1)]));
+    assert_eq!(
+        p["trades"],
+        json!([on_the_tape(&t3), on_the_tape(&t2), on_the_tape(&t1)])
+    );
     let tape = p["trades"].as_array().unwrap();
     let seq = |i: usize| tape[i]["seq"].as_u64().unwrap();
     // A seq is the trade's block and its number in the block.
-    assert_eq!((seq(0), seq(1)), ((block3 as u64) << 32, (block2 as u64) << 32));
-    for (row, (t, side, time)) in tape.iter().zip([(&t3, "BUY", d + 70), (&t2, "SELL", d + 20), (&t1, "BUY", d + 10)]) {
-        assert_eq!((&row["base"], &row["quote"], &row["fee"], &row["side"], &row["time"]), (&json!(t.u64("base")), &json!(t.u64("quote")), &json!(t.u64("fee")), &json!(side), &json!(time)));
+    assert_eq!(
+        (seq(0), seq(1)),
+        ((block3 as u64) << 32, (block2 as u64) << 32)
+    );
+    for (row, (t, side, time)) in tape.iter().zip([
+        (&t3, "BUY", d + 70),
+        (&t2, "SELL", d + 20),
+        (&t1, "BUY", d + 10),
+    ]) {
+        assert_eq!(
+            (
+                &row["base"],
+                &row["quote"],
+                &row["fee"],
+                &row["side"],
+                &row["time"]
+            ),
+            (
+                &json!(t.u64("base")),
+                &json!(t.u64("quote")),
+                &json!(t.u64("fee")),
+                &json!(side),
+                &json!(time)
+            )
+        );
     }
 
     // The first minute: opened by the buy, closed by the sell; the buy paid more per atom.
@@ -113,12 +158,25 @@ fn the_tape_the_candles_and_the_points_are_what_was_traded(chain: Chain) -> Resu
     assert!(over(&px(&t1), &px(&t3)) && over(&px(&t3), &px(&t2)));
     let day = json!({ "start": d, "open": px(&t1), "high": px(&t1), "low": px(&t2), "close": px(&t3), "base": t1.u64("base") + t2.u64("base") + t3.u64("base"), "quote": t1.u64("quote") + t2.u64("quote") + t3.u64("quote"), "trades": 3 });
     assert_eq!(p["d1"], json!([day]));
-    assert_eq!(p["market"], json!({ "last": px(&t3), "prevClose": null, "day": day }));
+    assert_eq!(
+        p["market"],
+        json!({ "last": px(&t3), "prevClose": null, "day": day })
+    );
 
     // The points: the pool with its pots as each minute left it, and the
     // fees of the minute in the token they were taken in.
-    assert_eq!(p["poolPoints"][0], json!({ "start": d + 60, "base": pool3.x + pool3.fx, "quote": pool3.y + pool3.fy, "shares": pool3.t, "feeBase": 0, "feeQuote": t3.u64("fee") }));
-    assert_eq!((&p["poolPoints"][1]["start"], &p["poolPoints"][1]["feeBase"], &p["poolPoints"][1]["feeQuote"]), (&json!(d), &json!(t2.u64("fee")), &json!(t1.u64("fee"))));
+    assert_eq!(
+        p["poolPoints"][0],
+        json!({ "start": d + 60, "base": pool3.x + pool3.fx, "quote": pool3.y + pool3.fy, "shares": pool3.t, "feeBase": 0, "feeQuote": t3.u64("fee") })
+    );
+    assert_eq!(
+        (
+            &p["poolPoints"][1]["start"],
+            &p["poolPoints"][1]["feeBase"],
+            &p["poolPoints"][1]["feeQuote"]
+        ),
+        (&json!(d), &json!(t2.u64("fee")), &json!(t1.u64("fee")))
+    );
 
     assert_eq!(p["before"], json!([{ "start": d }, { "start": d - 120 }]));
 
@@ -126,32 +184,63 @@ fn the_tape_the_candles_and_the_points_are_what_was_traded(chain: Chain) -> Resu
     // first. Nothing has left this ring, so every trade after any seq is
     // here and `known` says so, for a seq that is no record's too.
     let p = public(&b, &format!("held: tradesAfter(market: {market}, after: {}) {{ known more rows {{ seq }} }} between: tradesAfter(market: {market}, after: {}) {{ known rows {{ seq }} }} none: tradesAfter(market: {market}, after: 0) {{ known rows {{ {TRADE} }} }} older: trades(market: {market}, last: 1, before: {}) {{ seq }} other: trades(market: {}) {{ seq }}", seq(2), seq(2) + 1, seq(0), market + 1));
-    assert_eq!(p["held"], json!({ "known": true, "more": false, "rows": [{ "seq": seq(1) }, { "seq": seq(0) }] }));
-    assert_eq!(p["between"], json!({ "known": true, "rows": [{ "seq": seq(1) }, { "seq": seq(0) }] }));
-    assert_eq!(p["none"], json!({ "known": true, "rows": [on_the_tape(&t1), on_the_tape(&t2), on_the_tape(&t3)] }));
-    assert_eq!((&p["older"], &p["other"]), (&json!([{ "seq": seq(1) }]), &json!([])));
+    assert_eq!(
+        p["held"],
+        json!({ "known": true, "more": false, "rows": [{ "seq": seq(1) }, { "seq": seq(0) }] })
+    );
+    assert_eq!(
+        p["between"],
+        json!({ "known": true, "rows": [{ "seq": seq(1) }, { "seq": seq(0) }] })
+    );
+    assert_eq!(
+        p["none"],
+        json!({ "known": true, "rows": [on_the_tape(&t1), on_the_tape(&t2), on_the_tape(&t3)] })
+    );
+    assert_eq!(
+        (&p["older"], &p["other"]),
+        (&json!([{ "seq": seq(1) }]), &json!([]))
+    );
 
     // A pool change without a trade moves the point and no fee.
-    b.exit_pool(alice, market, 1_000_000, crate::Pair { base: 0, quote: 0 }).ok();
+    b.exit_pool(alice, market, 1_000_000, crate::Pair { base: 0, quote: 0 })
+        .ok();
     let pool = b.pool(market);
     let p = public(&b, &format!("poolPoints(market: {market}, interval: M1, last: 1) {{ {POINT} }} trades(market: {market}) {{ seq }}"));
     assert_eq!(p["trades"].as_array().unwrap().len(), 3);
     assert_ne!(pool.t, pool3.t);
-    assert_eq!(p["poolPoints"][0], json!({ "start": d + 60, "base": pool.x + pool.fx, "quote": pool.y + pool.fy, "shares": pool.t, "feeBase": 0, "feeQuote": t3.u64("fee") }));
+    assert_eq!(
+        p["poolPoints"][0],
+        json!({ "start": d + 60, "base": pool.x + pool.fx, "quote": pool.y + pool.fy, "shares": pool.t, "feeBase": 0, "feeQuote": t3.u64("fee") })
+    );
 
     // Four records so far handed over and indexed (the creation, three trades), and the exit.
-    assert_eq!(public(&b, &format!("indexed(market: {market}) {{ handed done }}"))["indexed"], json!({ "handed": 5, "done": 5 }));
+    assert_eq!(
+        public(&b, &format!("indexed(market: {market}) {{ handed done }}"))["indexed"],
+        json!({ "handed": 5, "done": 5 })
+    );
     // The day after, before a trade: yesterday's last trade is the close, and no candle of today.
     at(&b, d + DAY + 5);
-    let p = public(&b, &format!("market(id: {market}) {{ last {{ m x }} prevClose {{ m x }} day {{ start }} }}"));
-    assert_eq!(p["market"], json!({ "last": px(&t3), "prevClose": px(&t3), "day": null }));
+    let p = public(
+        &b,
+        &format!("market(id: {market}) {{ last {{ m x }} prevClose {{ m x }} day {{ start }} }}"),
+    );
+    assert_eq!(
+        p["market"],
+        json!({ "last": px(&t3), "prevClose": px(&t3), "day": null })
+    );
     let t4 = b.take(bob, market, 0, 1, 700_000, ratio(799, 8), 0);
     let p = public(&b, &format!("market(id: {market}) {{ last {{ m x }} prevClose {{ m x }} day {{ start trades open {{ m x }} }} }}"));
-    assert_eq!(p["market"], json!({ "last": px(&t4), "prevClose": px(&t3), "day": { "start": d + DAY, "trades": 1, "open": px(&t4) } }));
+    assert_eq!(
+        p["market"],
+        json!({ "last": px(&t4), "prevClose": px(&t3), "day": { "start": d + DAY, "trades": 1, "open": px(&t4) } })
+    );
     // A buy after the day's opening sell is the day's high, and the sell stays its low.
     let t5 = b.take(bob, market, 0, 0, 800_000, ratio(801, 8), 0);
     let p = public(&b, &format!("market(id: {market}) {{ day {{ trades open {{ m x }} high {{ m x }} low {{ m x }} close {{ m x }} }} }}"));
-    assert_eq!(p["market"]["day"], json!({ "trades": 2, "open": px(&t4), "high": px(&t5), "low": px(&t4), "close": px(&t5) }));
+    assert_eq!(
+        p["market"]["day"],
+        json!({ "trades": 2, "open": px(&t4), "high": px(&t5), "low": px(&t4), "close": px(&t5) })
+    );
     // A take of one atom says the price the pool reached, like any other
     // (list 13): no rounding of its own amounts is in it.
     let t6 = b.take(bob, market, 0, 0, 1, ratio(900, 8), 0);
@@ -159,10 +248,20 @@ fn the_tape_the_candles_and_the_points_are_what_was_traded(chain: Chain) -> Resu
     let pool6 = b.pool(market);
     let p6 = crate::math::px_of_pool(pool6.x, pool6.y);
     assert_eq!(px(&t6), json!({ "m": p6.m, "x": p6.x }));
-    assert!(over(&px(&t6), &px(&t5)) && p6.x == px(&t5)["x"] && (p6.m as u64) < px(&t5)["m"].as_u64().unwrap() + 100);
+    assert!(
+        over(&px(&t6), &px(&t5))
+            && p6.x == px(&t5)["x"]
+            && (p6.m as u64) < px(&t5)["m"].as_u64().unwrap() + 100
+    );
     let p = public(&b, &format!("market(id: {market}) {{ last {{ m x }} day {{ trades base high {{ m x }} low {{ m x }} close {{ m x }} }} }} trades(market: {market}, last: 1) {{ base quote px {{ m x }} }}"));
-    assert_eq!(p["trades"], json!([{ "base": 1, "quote": t6.u64("quote"), "px": px(&t6) }]));
-    assert_eq!(p["market"], json!({ "last": px(&t6), "day": { "trades": 3, "base": t4.u64("base") + t5.u64("base") + 1, "high": px(&t6), "low": px(&t4), "close": px(&t6) } }));
+    assert_eq!(
+        p["trades"],
+        json!([{ "base": 1, "quote": t6.u64("quote"), "px": px(&t6) }])
+    );
+    assert_eq!(
+        p["market"],
+        json!({ "last": px(&t6), "day": { "trades": 3, "base": t4.u64("base") + t5.u64("base") + 1, "high": px(&t6), "low": px(&t4), "close": px(&t6) } })
+    );
     b.sound();
     Ok(())
 }
@@ -179,7 +278,9 @@ fn only_the_newest_trades_candles_and_points_are_kept(chain: Chain) -> Result<()
     let (mut b, alice, bob, base, quote) = world(chain);
     let start = (b.now() / DAY + 2) * DAY;
     at(&b, start);
-    let market = b.create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000).id() as u32;
+    let market = b
+        .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
+        .id() as u32;
     const TRADES: u32 = 1445;
     let ring = TAPE as u32;
     let ring_table = <TapeTable as Table<TapeRow>>::TABLE_INDEX;
@@ -190,18 +291,34 @@ fn only_the_newest_trades_candles_and_points_are_kept(chain: Chain) -> Result<()
     for i in 1..=TRADES {
         at(&b, start + DAY * i);
         let side = (i % 2) as u8;
-        let worst = if side == 0 { ratio(900, 8) } else { ratio(700, 8) };
+        let worst = if side == 0 {
+            ratio(900, 8)
+        } else {
+            ratio(700, 8)
+        };
         traded.push(on_the_tape(&b.take(bob, market, 0, side, 10_000, worst, 0)));
         // The row as it is stored, one trade short of full, full, and at
         // the first trade that overwrites: within the bound, and holding
         // exactly the newest, newest first.
         if [1, ring - 1, ring, ring + 1].contains(&i) {
             let (key, row) = stored(&b, ring_table, &market).expect("the market's ring");
-            println!("MEASURE ex+2 ring row after {i} trades: key {key} + value {} bytes", row.len());
-            assert!(row.len() <= ROW_BOUND, "the ring row is {} bytes after {i} trades", row.len());
+            println!(
+                "MEASURE ex+2 ring row after {i} trades: key {key} + value {} bytes",
+                row.len()
+            );
+            assert!(
+                row.len() <= ROW_BOUND,
+                "the ring row is {} bytes after {i} trades",
+                row.len()
+            );
             let row: TapeRow = psio::from_pssz(&row).expect("a ring row");
             let held: Vec<u64> = row.newest_first().map(|r| r.seq).collect();
-            let newest: Vec<u64> = traded.iter().rev().take(TAPE).map(|t| t["seq"].as_u64().unwrap()).collect();
+            let newest: Vec<u64> = traded
+                .iter()
+                .rev()
+                .take(TAPE)
+                .map(|t| t["seq"].as_u64().unwrap())
+                .collect();
             assert_eq!(held, newest, "the ring after {i} trades");
         }
     }
@@ -210,7 +327,11 @@ fn only_the_newest_trades_candles_and_points_are_kept(chain: Chain) -> Result<()
         let mut rows: Vec<Value> = Vec::new();
         let mut before = String::new();
         loop {
-            let page = public(&b, &format!("{list}{before}) {{ start }}"))[list.split('(').next().unwrap()].as_array().unwrap().clone();
+            let page = public(&b, &format!("{list}{before}) {{ start }}"))
+                [list.split('(').next().unwrap()]
+            .as_array()
+            .unwrap()
+            .clone();
             let n = page.len();
             if let Some(last) = page.last() {
                 before = format!(", before: {}", last["start"]);
@@ -222,28 +343,48 @@ fn only_the_newest_trades_candles_and_points_are_kept(chain: Chain) -> Result<()
         }
     };
     // Every record handed over was indexed: the market's creation and each trade.
-    assert_eq!(public(&b, &format!("indexed(market: {market}) {{ handed done }}"))["indexed"], json!({ "handed": TRADES + 1, "done": TRADES + 1 }), "records were lost");
+    assert_eq!(
+        public(&b, &format!("indexed(market: {market}) {{ handed done }}"))["indexed"],
+        json!({ "handed": TRADES + 1, "done": TRADES + 1 }),
+        "records were lost"
+    );
 
     // The tape is exactly the newest `TAPE` trades, each as its event said it.
     let kept = &traded[traded.len() - TAPE..];
     let seq = |t: &Value| t["seq"].as_u64().unwrap();
     // An asker who holds nothing is given all of the ring, oldest first,
     // and told that trades before it are gone.
-    let tail = public(&b, &format!("tradesAfter(market: {market}, after: 0) {{ known more rows {{ {TRADE} }} }}"))["tradesAfter"].clone();
+    let tail = public(
+        &b,
+        &format!("tradesAfter(market: {market}, after: 0) {{ known more rows {{ {TRADE} }} }}"),
+    )["tradesAfter"]
+        .clone();
     assert_eq!(tail, json!({ "known": false, "more": false, "rows": kept }));
     // The ring's oldest record is still known, and the rows after it are
     // the rest of the ring; the trade before it has left.
     let left = seq(&traded[traded.len() - TAPE - 1]);
     let p = public(&b, &format!("oldest: tradesAfter(market: {market}, after: {}) {{ known more rows {{ {TRADE} }} }} left: tradesAfter(market: {market}, after: {left}) {{ known }} between: tradesAfter(market: {market}, after: {}) {{ known }}", seq(&kept[0]), seq(&kept[0]) - 1));
-    assert_eq!(p["oldest"], json!({ "known": true, "more": false, "rows": kept[1..] }));
-    assert_eq!((&p["left"], &p["between"]), (&json!({ "known": false }), &json!({ "known": false })));
+    assert_eq!(
+        p["oldest"],
+        json!({ "known": true, "more": false, "rows": kept[1..] })
+    );
+    assert_eq!(
+        (&p["left"], &p["between"]),
+        (&json!({ "known": false }), &json!({ "known": false }))
+    );
     // Pages of 100, newest first, back through the ring (its newest record
     // is in the middle of the row by now), and nothing older than it.
     let mut pages: Vec<Vec<Value>> = Vec::new();
     let mut before = String::new();
     // (One page more than the ring can fill: the last is empty.)
     for _ in 0..TAPE.div_ceil(100) + 1 {
-        let page = public(&b, &format!("trades(market: {market}, last: 100{before}) {{ {TRADE} }}"))["trades"].as_array().unwrap().clone();
+        let page = public(
+            &b,
+            &format!("trades(market: {market}, last: 100{before}) {{ {TRADE} }}"),
+        )["trades"]
+            .as_array()
+            .unwrap()
+            .clone();
         if let Some(last) = page.last() {
             before = format!(", before: {}", last["seq"]);
         }
@@ -254,31 +395,102 @@ fn only_the_newest_trades_candles_and_points_are_kept(chain: Chain) -> Result<()
     assert_eq!(pages.iter().map(Vec::as_slice).collect::<Vec<_>>(), asked);
     // A page is at most 100, whatever is asked for.
     let p = public(&b, &format!("most: trades(market: {market}, last: 500) {{ {TRADE} }} unsaid: trades(market: {market}) {{ {TRADE} }}"));
-    assert_eq!((p["most"].as_array().unwrap().as_slice(), p["unsaid"].as_array().unwrap().as_slice()), (asked[0], asked[0]));
+    assert_eq!(
+        (
+            p["most"].as_array().unwrap().as_slice(),
+            p["unsaid"].as_array().unwrap().as_slice()
+        ),
+        (asked[0], asked[0])
+    );
 
     for list in ["candles", "poolPoints"] {
         for interval in ["M1", "M5", "M15", "H1", "H4", "D1"] {
-            let kept = all(&format!("{list}(market: {market}, interval: {interval}, last: 500"));
+            let kept = all(&format!(
+                "{list}(market: {market}, interval: {interval}, last: 500"
+            ));
             assert_eq!(kept.len(), 1440, "{list} {interval}");
-            assert_eq!((&kept[0]["start"], &kept[1439]["start"]), (&json!(start + DAY * TRADES), &json!(start + DAY * (TRADES - 1439))), "{list} {interval}");
+            assert_eq!(
+                (&kept[0]["start"], &kept[1439]["start"]),
+                (
+                    &json!(start + DAY * TRADES),
+                    &json!(start + DAY * (TRADES - 1439))
+                ),
+                "{list} {interval}"
+            );
         }
     }
 
     // What a trade writes, as stored: the rows' own bytes (key + value).
     let newest = start + DAY * TRADES;
-    let sizes = [
-        ("candle", stored(&b, <ex_pkg::ex_index::tables::CandleTable as Table<ex_pkg::ex_index::tables::CandleRow>>::TABLE_INDEX, &(market, DAY, newest))),
-        ("point", stored(&b, <ex_pkg::ex_index::tables::PointTable as Table<ex_pkg::ex_index::tables::PointRow>>::TABLE_INDEX, &(market, DAY, newest))),
-        ("market", stored(&b, <ex_pkg::ex_index::tables::MarketTable as Table<ex_pkg::ex_index::tables::MarketRow>>::TABLE_INDEX, &market)),
-        ("head", stored(&b, <ex_pkg::ex_index::tables::HeadTable as Table<ex_pkg::ex_index::tables::HeadRow>>::TABLE_INDEX, &())),
-    ];
+    let sizes =
+        [
+            (
+                "candle",
+                stored(
+                    &b,
+                    <ex_pkg::ex_index::tables::CandleTable as Table<
+                        ex_pkg::ex_index::tables::CandleRow,
+                    >>::TABLE_INDEX,
+                    &(market, DAY, newest),
+                ),
+            ),
+            (
+                "point",
+                stored(
+                    &b,
+                    <ex_pkg::ex_index::tables::PointTable as Table<
+                        ex_pkg::ex_index::tables::PointRow,
+                    >>::TABLE_INDEX,
+                    &(market, DAY, newest),
+                ),
+            ),
+            (
+                "market",
+                stored(
+                    &b,
+                    <ex_pkg::ex_index::tables::MarketTable as Table<
+                        ex_pkg::ex_index::tables::MarketRow,
+                    >>::TABLE_INDEX,
+                    &market,
+                ),
+            ),
+            (
+                "head",
+                stored(
+                    &b,
+                    <ex_pkg::ex_index::tables::HeadTable as Table<
+                        ex_pkg::ex_index::tables::HeadRow,
+                    >>::TABLE_INDEX,
+                    &(),
+                ),
+            ),
+        ];
     for (name, row) in sizes {
         let (key, value) = row.unwrap_or_else(|| panic!("no {name} row"));
-        println!("MEASURE ex+2 {name} row: key {key} + value {} bytes", value.len());
+        println!(
+            "MEASURE ex+2 {name} row: key {key} + value {} bytes",
+            value.len()
+        );
     }
     // What a trade puts in the block for the index: the record handed over.
-    let handed = crate::index::Record { kind: crate::index::TRADED, px: crate::Px { m: 1 << 31, x: 0 }, market, side: 1, traded_base: 1, traded_quote: 1, fee: 1, seq: 1, base: 1, quote: 1, shares: 1, time: newest };
-    println!("MEASURE ex record handed over: {} bytes", psio::to_pssz(&handed).len());
+    let handed = crate::index::Record {
+        kind: crate::index::TRADED,
+        px: crate::Px { m: 1 << 31, x: 0 },
+        market,
+        side: 1,
+        traded_base: 1,
+        traded_quote: 1,
+        fee: 1,
+        seq: 1,
+        base: 1,
+        quote: 1,
+        shares: 1,
+        time: newest,
+    };
+    println!(
+        "MEASURE ex record handed over: {} bytes",
+        psio::to_pssz(&handed).len()
+    );
     Ok(())
 }
 
@@ -288,26 +500,41 @@ fn only_the_newest_trades_candles_and_points_are_kept(chain: Chain) -> Result<()
 /// point of every interval and removes the oldest of each, and starts six
 /// candles. It is indexed within its gas like any other.
 #[psibase::test_case(packages("Tokens", "Ex"))]
-fn a_markets_first_trade_makes_its_ring_when_its_points_are_full(chain: Chain) -> Result<(), Error> {
+fn a_markets_first_trade_makes_its_ring_when_its_points_are_full(
+    chain: Chain,
+) -> Result<(), Error> {
     let (mut b, alice, bob, base, quote) = world(chain);
     let start = (b.now() / DAY + 2) * DAY;
     at(&b, start);
-    let market = b.create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000).id() as u32;
+    let market = b
+        .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
+        .id() as u32;
     const CHANGES: u32 = 1445;
     for i in 1..=CHANGES {
         at(&b, start + DAY * i);
-        b.exit_pool(alice, market, 1_000, crate::Pair { base: 0, quote: 0 }).ok();
+        b.exit_pool(alice, market, 1_000, crate::Pair { base: 0, quote: 0 })
+            .ok();
     }
     let first = start + DAY * (CHANGES + 1);
     at(&b, first);
     let trade = on_the_tape(&b.take(bob, market, 0, 0, 10_000, ratio(900, 8), 0));
     let p = public(&b, &format!("indexed(market: {market}) {{ handed done }} trades(market: {market}) {{ {TRADE} }} poolPoints(market: {market}, interval: D1, last: 500) {{ start }} candles(market: {market}, interval: D1) {{ start }}"));
     // The creation, the pool changes and the trade.
-    assert_eq!(p["indexed"], json!({ "handed": CHANGES + 2, "done": CHANGES + 2 }), "records were lost");
+    assert_eq!(
+        p["indexed"],
+        json!({ "handed": CHANGES + 2, "done": CHANGES + 2 }),
+        "records were lost"
+    );
     assert_eq!(p["trades"], json!([trade]));
     assert_eq!(p["candles"], json!([{ "start": first }]));
     // The lists of points were full before the trade: 500 of the 1,440 kept, the trade's day the newest.
-    assert_eq!((p["poolPoints"].as_array().unwrap().len(), &p["poolPoints"][0]), (500, &json!({ "start": first })));
+    assert_eq!(
+        (
+            p["poolPoints"].as_array().unwrap().len(),
+            &p["poolPoints"][0]
+        ),
+        (500, &json!({ "start": first }))
+    );
     Ok(())
 }
 
@@ -315,7 +542,18 @@ fn a_markets_first_trade_makes_its_ring_when_its_points_are_full(chain: Chain) -
 
 /// The market's `k`th trade (from 1), every field its own.
 fn trade(k: u64) -> TapeTrade {
-    TapeTrade { seq: k << 32, time: 1_000 + k as u32, side: (k % 2) as u8, base: 10 * k, quote: 1_000 * k, fee: k, px: TapePx { m: 0x8000_0000 + k as u32, x: -7 } }
+    TapeTrade {
+        seq: k << 32,
+        time: 1_000 + k as u32,
+        side: (k % 2) as u8,
+        base: 10 * k,
+        quote: 1_000 * k,
+        fee: k,
+        px: TapePx {
+            m: 0x8000_0000 + k as u32,
+            x: -7,
+        },
+    }
 }
 
 /// A market's row after `n` trades: written by the service's own function
@@ -341,14 +579,19 @@ fn the_ring_row_is_the_most_records_that_fit_in_8192_bytes() {
     let record = psio::to_pssz(&trade(1)).len();
     assert_eq!(ROW_BOUND, 8192);
     assert!(row <= ROW_BOUND, "the row is {row} bytes");
-    assert!(row + record > ROW_BOUND, "a row of {row} bytes has room for one more record of {record}");
+    assert!(
+        row + record > ROW_BOUND,
+        "a row of {row} bytes has room for one more record of {record}"
+    );
     // A row is the same bytes long whatever it holds.
     let mut full = psio::to_pssz(&TapeRow::empty(7));
     for k in 1..=TAPE as u64 + 1 {
         tape::write(&mut full, &trade(k));
     }
     assert_eq!(full.len(), row);
-    println!("MEASURE ex+2 ring: {TAPE} records of {record} bytes, row value {row} bytes of {ROW_BOUND}");
+    println!(
+        "MEASURE ex+2 ring: {TAPE} records of {record} bytes, row value {row} bytes of {ROW_BOUND}"
+    );
 }
 
 /// One trade short of full, full, and one over: the ring holds exactly the
@@ -358,10 +601,17 @@ fn the_ring_holds_exactly_the_newest_trades_in_order() {
     let n = TAPE as u64;
     for (written, oldest) in [(n - 1, 1), (n, 1), (n + 1, 2), (3 * n + 5, 2 * n + 6)] {
         let row = ring(written);
-        assert_eq!(row.newest_first().copied().collect::<Vec<_>>(), down(written, oldest), "after {written} trades");
+        assert_eq!(
+            row.newest_first().copied().collect::<Vec<_>>(),
+            down(written, oldest),
+            "after {written} trades"
+        );
         assert_eq!(row.oldest(), Some(&trade(oldest)), "after {written} trades");
     }
-    assert_eq!((ring(0).newest_first().count(), ring(0).oldest()), (0, None));
+    assert_eq!(
+        (ring(0).newest_first().count(), ring(0).oldest()),
+        (0, None)
+    );
 }
 
 /// `trades`: pages of 100 go back through the ring, newest first, across
@@ -378,7 +628,10 @@ fn a_page_of_trades_goes_back_across_the_wrap() {
     // Older than the ring's oldest: nothing.
     assert_eq!(row.page(Some(second.last().unwrap().seq), 100), Vec::new());
     // `before` is a bound, not a record: one over a seq gives that trade first.
-    assert_eq!(row.page(Some(trade(written - 3).seq + 1), 2), down(written - 3, written - 4));
+    assert_eq!(
+        row.page(Some(trade(written - 3).seq + 1), 2),
+        down(written - 3, written - 4)
+    );
 }
 
 /// `tradesAfter`: the ring's oldest record is known and the one before it,

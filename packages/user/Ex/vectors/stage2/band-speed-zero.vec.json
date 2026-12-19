@@ -2,8 +2,8 @@
   "v": 1,
   "name": "band-speed-zero",
   "rules": ["9b", "P"],
-  "note": "`speed_ppm` 0 is the band switched off for that market: with BAND open a take moves the pool 10% in one leg (`stopped` 0). (`config.params` sets the defaults a new market copies; the maintenance margin's tie to the speed limit holds for any speed below.)",
-  "config": { "max_levels": 32, "open": 2, "params": { "speedPpm": 0 } },
+  "note": "`speed_ppm` 0 is the band switched off for that market: with BAND open a take moves the pool 10% in one leg (`stopped` 0). (`config.params` sets the defaults a new market copies; the maintenance margin's tie to the speed limit holds for any speed below.) Run 5: rule 21's tie takes the band off only where nothing can be borrowed, so this vector's config also has `debtLimitPpm` 0.",
+  "config": { "max_levels": 32, "open": 2, "params": { "speedPpm": 0, "debtLimitPpm": 0 } },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -48,7 +48,7 @@
                 "speedPpm": 0,
                 "slowWindow": 600,
                 "utilTargetPpm": 105573,
-                "debtLimitPpm": 500000,
+                "debtLimitPpm": 0,
                 "ratePeriod": 3600,
                 "rateGainPpm": 125000,
                 "rateMaxUpPpm": 50000,
@@ -63,6 +63,7 @@
                 "minLendPpm": 1000,
                 "positionCapPpm": 0,
                 "protectWeakest": false,
+                "minPosition": 10000,
                 "penaltyPpm": 1000,
                 "coverRewardPpm": 500000,
                 "coverStepPpm": 100000,
@@ -180,7 +181,7 @@
         }
       },
       {
-        "query": "public { config { defaults { creationMarginPpm maintenanceMarginPpm speedPpm slowWindow utilTargetPpm debtLimitPpm ratePeriod rateGainPpm rateMaxUpPpm rateMaxDownPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateStepsMax accrueMax equityCutPpm minDebtPpm minLendPpm positionCapPpm protectWeakest penaltyPpm coverRewardPpm coverStepPpm coversPerAction coverMax coverLevelsMax edgeWalkMax earnStep noticeSecs exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm nochaseWindow supportFactorPpm supportSharePpm } } }",
+        "query": "public { config { defaults { creationMarginPpm maintenanceMarginPpm speedPpm slowWindow utilTargetPpm debtLimitPpm ratePeriod rateGainPpm rateMaxUpPpm rateMaxDownPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateStepsMax accrueMax equityCutPpm minDebtPpm minLendPpm positionCapPpm protectWeakest minPosition penaltyPpm coverRewardPpm coverStepPpm coversPerAction coverMax coverLevelsMax edgeWalkMax earnStep noticeSecs exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm nochaseWindow supportFactorPpm supportSharePpm } } }",
         "answer": {
           "public": {
             "config": {
@@ -190,7 +191,7 @@
                 "speedPpm": 0,
                 "slowWindow": 600,
                 "utilTargetPpm": 105573,
-                "debtLimitPpm": 500000,
+                "debtLimitPpm": 0,
                 "ratePeriod": 3600,
                 "rateGainPpm": 125000,
                 "rateMaxUpPpm": 50000,
@@ -205,6 +206,7 @@
                 "minLendPpm": 1000,
                 "positionCapPpm": 0,
                 "protectWeakest": false,
+                "minPosition": 10000,
                 "penaltyPpm": 1000,
                 "coverRewardPpm": 500000,
                 "coverStepPpm": 100000,
@@ -228,7 +230,7 @@
         }
       },
       {
-        "query": "public { market(id: 1) { params { creationMarginPpm maintenanceMarginPpm speedPpm slowWindow utilTargetPpm debtLimitPpm ratePeriod rateGainPpm rateMaxUpPpm rateMaxDownPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateStepsMax accrueMax equityCutPpm minDebtPpm minLendPpm positionCapPpm protectWeakest penaltyPpm coverRewardPpm coverStepPpm coversPerAction coverMax coverLevelsMax edgeWalkMax earnStep noticeSecs exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm nochaseWindow supportFactorPpm supportSharePpm } } }",
+        "query": "public { market(id: 1) { params { creationMarginPpm maintenanceMarginPpm speedPpm slowWindow utilTargetPpm debtLimitPpm ratePeriod rateGainPpm rateMaxUpPpm rateMaxDownPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateStepsMax accrueMax equityCutPpm minDebtPpm minLendPpm positionCapPpm protectWeakest minPosition penaltyPpm coverRewardPpm coverStepPpm coversPerAction coverMax coverLevelsMax edgeWalkMax earnStep noticeSecs exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm nochaseWindow supportFactorPpm supportSharePpm } } }",
         "answer": {
           "public": {
             "market": {
@@ -238,7 +240,7 @@
                 "speedPpm": 0,
                 "slowWindow": 600,
                 "utilTargetPpm": 105573,
-                "debtLimitPpm": 500000,
+                "debtLimitPpm": 0,
                 "ratePeriod": 3600,
                 "rateGainPpm": 125000,
                 "rateMaxUpPpm": 50000,
@@ -253,6 +255,7 @@
                 "minLendPpm": 1000,
                 "positionCapPpm": 0,
                 "protectWeakest": false,
+                "minPosition": 10000,
                 "penaltyPpm": 1000,
                 "coverRewardPpm": 500000,
                 "coverStepPpm": 100000,

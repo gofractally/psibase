@@ -32,7 +32,11 @@ pub(super) fn sorted(v: &Value) -> Value {
         Value::Object(o) => {
             let mut keys: Vec<&String> = o.keys().collect();
             keys.sort();
-            Value::Object(keys.into_iter().map(|k| (k.clone(), sorted(&o[k]))).collect())
+            Value::Object(
+                keys.into_iter()
+                    .map(|k| (k.clone(), sorted(&o[k])))
+                    .collect(),
+            )
         }
         other => other.clone(),
     }
@@ -68,9 +72,34 @@ pub(super) const SHIFT: u32 = 1_000_000_000;
 /// is the token service's, whose wording the model does not have: for
 /// those only "refused" is compared.
 pub(super) const TEXTS: &[&str] = &[
-    "no market", "no token", "no order", "not owner", "same token", "token not listable", "bad fee", "market exists", "token frozen", "pool too small",
-    "margin not open", "bad side", "bad kind", "bad price", "zero amount", "order too small", "would cross", "insufficient funds", "insufficient shares",
-    "too few shares", "too little", "filled too little", "nothing done", "overflow", "bad number", "fault: paid", "fault: due",
+    "no market",
+    "no token",
+    "no order",
+    "not owner",
+    "same token",
+    "token not listable",
+    "bad fee",
+    "market exists",
+    "token frozen",
+    "pool too small",
+    "margin not open",
+    "bad side",
+    "bad kind",
+    "bad price",
+    "zero amount",
+    "order too small",
+    "would cross",
+    "insufficient funds",
+    "insufficient shares",
+    "too few shares",
+    "too little",
+    "filled too little",
+    "nothing done",
+    "overflow",
+    "bad number",
+    "fault: paid",
+    "fault: due",
+    "not this market's token",
 ];
 
 pub(super) struct Run {
@@ -96,26 +125,71 @@ impl Run {
         let names = self.names.clone();
         let tk = |name: &str| {
             let id = arg(args, name);
-            names.iter().find(|n| n.0 == id).map_or(4_000_000_000 + id as u32, |n| n.1)
+            names
+                .iter()
+                .find(|n| n.0 == id)
+                .map_or(4_000_000_000 + id as u32, |n| n.1)
         };
         let b = &mut self.b;
         match action {
             "open" => b.open(sender, tk("token")),
             "createMarket" => {
                 let (base, quote) = (tk("base"), tk("quote"));
-                b.create_market(sender, base, quote, arg(args, "baseAmount"), arg(args, "quoteAmount"), arg(args, "feePpm") as u32)
+                b.create_market(
+                    sender,
+                    base,
+                    quote,
+                    arg(args, "baseAmount"),
+                    arg(args, "quoteAmount"),
+                    arg(args, "feePpm") as u32,
+                )
             }
-            "enterPool" => b.enter_pool(sender, arg(args, "market") as u32, arg(args, "base"), arg(args, "quote"), arg(args, "atLeast")),
-            "exitPool" => b.exit_pool(sender, arg(args, "market") as u32, arg(args, "shares"), Pair { base: arg(&args["atLeast"], "base"), quote: arg(&args["atLeast"], "quote") }),
+            "enterPool" => b.enter_pool(
+                sender,
+                arg(args, "market") as u32,
+                arg(args, "base"),
+                arg(args, "quote"),
+                arg(args, "atLeast"),
+            ),
+            "inProportion" => b.in_proportion(
+                sender,
+                arg(args, "market") as u32,
+                tk("token"),
+                arg(args, "amount"),
+            ),
+            "exitPool" => b.exit_pool(
+                sender,
+                arg(args, "market") as u32,
+                arg(args, "shares"),
+                Pair {
+                    base: arg(&args["atLeast"], "base"),
+                    quote: arg(&args["atLeast"], "quote"),
+                },
+            ),
             "placeLimit" => {
                 let o = args.get("order").unwrap_or(args);
-                let order = OrderInput { market: arg(o, "market") as u32, mode: arg(o, "mode") as u8, side: arg(o, "side") as u8, amount: arg(o, "amount"), limit: ratio_of(&o["limit"]), kind: arg(o, "kind") as u8 };
+                let order = OrderInput {
+                    market: arg(o, "market") as u32,
+                    mode: arg(o, "mode") as u8,
+                    side: arg(o, "side") as u8,
+                    amount: arg(o, "amount"),
+                    limit: ratio_of(&o["limit"]),
+                    kind: arg(o, "kind") as u8,
+                };
                 b.place_limit(sender, order)
             }
             "cancel" => b.cancel(sender, arg(args, "order")),
             "cancelAll" => b.cancel_all(sender, arg(args, "market") as u32),
             "claim" => b.claim(sender, arg(args, "order")),
-            "take" => b.take(sender, arg(args, "market") as u32, arg(args, "mode") as u8, arg(args, "side") as u8, arg(args, "amount"), ratio_of(&args["worstPrice"]), arg(args, "atLeast")),
+            "take" => b.take(
+                sender,
+                arg(args, "market") as u32,
+                arg(args, "mode") as u8,
+                arg(args, "side") as u8,
+                arg(args, "amount"),
+                ratio_of(&args["worstPrice"]),
+                arg(args, "atLeast"),
+            ),
             "setMaxLevels" => b.set_max_levels(sender, arg(args, "n") as u32),
             "toMargin" | "toSpot" | "withdrawMargin" => {
                 let w = crate::Wrapper::push_from(&b.chain, sender);
@@ -125,22 +199,43 @@ impl Run {
                     "toSpot" => w.toSpot(m, t, a),
                     _ => w.withdrawMargin(m, t, a),
                 };
-                Done { refused: r.trace.error_text(), result: Value::Null, sent: vec![], events: vec![] }
+                Done {
+                    refused: r.trace.error_text(),
+                    result: Value::Null,
+                    sent: vec![],
+                    events: vec![],
+                }
             }
             // "reject": strangers' deposits into the sender's own balance fail.
             "tokens.setReject" => {
                 let token = tk("token");
                 let t = tokens::Wrapper::push_from(&b.chain, sender);
                 let _ = t.accept(token).trace.error_text();
-                let refused = t.setState(token, if args["on"].as_bool().unwrap() { 2 } else { 1 }).trace.error_text();
-                Done { refused, result: Value::Null, sent: vec![], events: vec![] }
+                let refused = t
+                    .setState(token, if args["on"].as_bool().unwrap() { 2 } else { 1 })
+                    .trace
+                    .error_text();
+                Done {
+                    refused,
+                    result: Value::Null,
+                    sent: vec![],
+                    events: vec![],
+                }
             }
             // A person's own deposit or withdrawal.
             "tokens.transfer" => {
                 let token = tk("token");
-                let (from, to) = (address_of(args["from"].as_str().unwrap()), address_of(args["to"].as_str().unwrap()));
+                let (from, to) = (
+                    address_of(args["from"].as_str().unwrap()),
+                    address_of(args["to"].as_str().unwrap()),
+                );
                 let refused = b.transfer(sender, token, from, to, arg(args, "amount"));
-                Done { refused, result: Value::Null, sent: vec![], events: vec![] }
+                Done {
+                    refused,
+                    result: Value::Null,
+                    sent: vec![],
+                    events: vec![],
+                }
             }
             other => panic!("the driver does not know the action {other}"),
         }
@@ -165,11 +260,18 @@ pub(super) fn setup(chain: Chain, vector: &Value) -> Result<Run, String> {
     let mut names: Vec<(u64, u32)> = Vec::new();
     // Tokens to prepare once the accounts are there.
     let (mut denied, mut late_unfreezable) = (Vec::new(), Vec::new());
-    for t in vector["tokens"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+    for t in vector["tokens"]
+        .as_array()
+        .map(|a| a.as_slice())
+        .unwrap_or(&[])
+    {
         let listable = t["listable"].as_bool().unwrap_or(true);
         let mut flags = t.get("flags").map_or(if listable { 7 } else { 0 }, num) as u8;
         let mut may_proxy = t.get("mayProxy").map_or(0, num) as u8;
-        let frozen = vector["funds"].as_array().is_some_and(|f| f.iter().any(|f| f["frozen"].as_bool() == Some(true) && f["token"] == t["id"]));
+        let frozen = vector["funds"].as_array().is_some_and(|f| {
+            f.iter()
+                .any(|f| f["frozen"].as_bool() == Some(true) && f["token"] == t["id"])
+        });
         if frozen {
             // A row can only be frozen before the token gives freezing up
             // (tokens-contract.md A12): made freezable, given up below.
@@ -203,7 +305,11 @@ pub(super) fn setup(chain: Chain, vector: &Value) -> Result<Run, String> {
             return Err(format!("setup: the issuer could not deny ex: {e}"));
         }
     }
-    for a in vector["accounts"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+    for a in vector["accounts"]
+        .as_array()
+        .map(|a| a.as_slice())
+        .unwrap_or(&[])
+    {
         b.account(a.as_str().unwrap());
     }
     let mut run = Run { b, names };
@@ -212,22 +318,47 @@ pub(super) fn setup(chain: Chain, vector: &Value) -> Result<Run, String> {
             run.b.set_max_levels(EX, num(n) as u32).ok();
         }
     }
-    for f in vector["funds"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
-        let (account, token) = (acct(f["account"].as_str().unwrap()), run.token(arg(f, "token")));
+    for f in vector["funds"]
+        .as_array()
+        .map(|a| a.as_slice())
+        .unwrap_or(&[])
+    {
+        let (account, token) = (
+            acct(f["account"].as_str().unwrap()),
+            run.token(arg(f, "token")),
+        );
         let (spot, wallet) = (f.get("spot").map_or(0, num), f.get("wallet").map_or(0, num));
-        let total = spot.checked_add(wallet).ok_or("setup: the funds of one account are beyond a u64")?;
-        run.b.give(account, token, total).map_err(|e| format!("setup: {e}"))?;
+        let total = spot
+            .checked_add(wallet)
+            .ok_or("setup: the funds of one account are beyond a u64")?;
+        run.b
+            .give(account, token, total)
+            .map_err(|e| format!("setup: {e}"))?;
         if f.get("spot").is_some() {
             run.b.deposit(account, token, spot);
         }
         if f["frozen"].as_bool() == Some(true) {
-            if let Some(e) = run.b.issuer().freeze(token, crate::rules::spot(EX, account), true).trace.error_text() {
-                return Err(format!("setup: the issuer could not freeze the spot row: {e}"));
+            if let Some(e) = run
+                .b
+                .issuer()
+                .freeze(token, crate::rules::spot(EX, account), true)
+                .trace
+                .error_text()
+            {
+                return Err(format!(
+                    "setup: the issuer could not freeze the spot row: {e}"
+                ));
             }
         }
     }
     for token in late_unfreezable {
-        if let Some(e) = run.b.issuer().setTokenConf(token, TokenSettings::UNFREEZABLE).trace.error_text() {
+        if let Some(e) = run
+            .b
+            .issuer()
+            .setTokenConf(token, TokenSettings::UNFREEZABLE)
+            .trace
+            .error_text()
+        {
             return Err(format!("setup: the token could not give freezing up: {e}"));
         }
     }
@@ -240,7 +371,13 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
     let mut clock = 0u64;
     run.b.chain.start_block();
     super::events::taken(&run.b.chain);
-    for (i, step) in vector["steps"].as_array().map(|a| a.as_slice()).unwrap_or(&[]).iter().enumerate() {
+    for (i, step) in vector["steps"]
+        .as_array()
+        .map(|a| a.as_slice())
+        .unwrap_or(&[])
+        .iter()
+        .enumerate()
+    {
         let action = step["action"].as_str().unwrap();
         let sender = acct(step["sender"].as_str().unwrap());
         let at = |what: &str| format!("step {i} ({action} by {sender}): {what}");
@@ -252,13 +389,26 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
         clock = time;
         // What a refused step must leave as it was (read only where the
         // vector expects a refusal: any other refusal fails the vector).
-        let before = expect["refused"].is_string().then(|| run.b.picture());
+        // Rule 4b is a read: answered or refused, it leaves everything.
+        let before =
+            (expect["refused"].is_string() || action == "inProportion").then(|| run.b.picture());
         let block_time = (SHIFT + time as u32).max(run.b.now() + 1);
-        run.b.chain.start_block_at(BlockTime::from_ticks(block_time));
+        run.b
+            .chain
+            .start_block_at(BlockTime::from_ticks(block_time));
         let block = run.b.block();
-        let pool_before: Vec<(u32, u128)> = run.b.markets().iter().map(|m| (m.id, run.b.pool(m.id))).map(|(id, p)| (id, p.x as u128 * p.y as u128)).collect();
+        let pool_before: Vec<(u32, u128)> = run
+            .b
+            .markets()
+            .iter()
+            .map(|m| (m.id, run.b.pool(m.id)))
+            .map(|(id, p)| (id, p.x as u128 * p.y as u128))
+            .collect();
         let done = run.play(sender, action, &step["args"]);
-        match (expect.get("refused").and_then(|r| r.as_str()), &done.refused) {
+        match (
+            expect.get("refused").and_then(|r| r.as_str()),
+            &done.refused,
+        ) {
             (Some(want), Some(got)) => {
                 // A refusal of the token service has its own text: only "refused" is compared.
                 if want != got && TEXTS.contains(&want) && !action.starts_with("tokens.") {
@@ -269,18 +419,31 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
                 }
                 continue;
             }
-            (Some(want), None) => return Err(at(&format!("succeeded, expected the refusal `{want}`"))),
+            (Some(want), None) => {
+                return Err(at(&format!("succeeded, expected the refusal `{want}`")))
+            }
             (None, Some(got)) => return Err(at(&format!("refused `{got}`, expected to succeed"))),
             (None, None) => {}
+        }
+        if action == "inProportion" && Some(run.b.picture()) != before {
+            return Err(at("a read changed something"));
         }
         if action == "createMarket" {
             // The market's share token: the vector's number of it is in
             // its `marketCreated`.
             let made = run.b.market(num(&done.result) as u32).share_token;
-            let named = expect["events"].as_array().and_then(|e| e.iter().find(|e| e["name"] == "marketCreated")).map(|e| num(&e["fields"][4]));
+            let named = expect["events"]
+                .as_array()
+                .and_then(|e| e.iter().find(|e| e["name"] == "marketCreated"))
+                .map(|e| num(&e["fields"][4]));
             // (Or in the transfer of the first shares; or the next number.)
             let named = named
-                .or_else(|| expect["transfers"].as_array().and_then(|t| t.iter().find(|t| t["from"] == "ex.ex.0.0")).map(|t| num(&t["token"])))
+                .or_else(|| {
+                    expect["transfers"]
+                        .as_array()
+                        .and_then(|t| t.iter().find(|t| t["from"] == "ex.ex.0.0"))
+                        .map(|t| num(&t["token"]))
+                })
                 .unwrap_or_else(|| run.names.iter().map(|n| n.0).max().unwrap_or(0) + 1);
             run.names.push((named, made));
         }
@@ -296,7 +459,12 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
                 .map(|s| json!({ "token": run.named(s.token), "from": address_text(&s.from), "to": address_text(&s.to), "amount": s.amount, "data": s.data, "memo": s.memo }))
                 .collect();
             if want.len() != got.len() {
-                return Err(at(&format!("{} transfers, expected {}: {}", got.len(), want.len(), Value::Array(got))));
+                return Err(at(&format!(
+                    "{} transfers, expected {}: {}",
+                    got.len(),
+                    want.len(),
+                    Value::Array(got)
+                )));
             }
             for (n, (w, g)) in want.iter().zip(&got).enumerate() {
                 // The memo is compared where the vector states one.
@@ -308,7 +476,8 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
                 // as `traded.seq` below. A vector writes the block as the step's number plus one.
                 if let Some(t) = g["data"].get("t").map(num) {
                     if t >> 32 == block as u64 {
-                        g["data"]["t"] = json!(((i as u64 + 1) << 32 | (t & 0xffff_ffff)).to_string());
+                        g["data"]["t"] =
+                            json!(((i as u64 + 1) << 32 | (t & 0xffff_ffff)).to_string());
                     }
                 }
                 if !same(w, &g) {
@@ -350,7 +519,10 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
                 }
                 e
             };
-            let (mut w, mut g): (Vec<String>, Vec<String>) = (want.iter().map(key).collect(), done.events.iter().map(unshifted).map(|e| key(&e)).collect());
+            let (mut w, mut g): (Vec<String>, Vec<String>) = (
+                want.iter().map(key).collect(),
+                done.events.iter().map(unshifted).map(|e| key(&e)).collect(),
+            );
             w.sort();
             g.sort();
             if w != g {
@@ -372,27 +544,49 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
             return Err(at(&format!("the audit: {faults:#?}")));
         }
     }
-    for row in vector["final"]["rows"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+    for row in vector["final"]["rows"]
+        .as_array()
+        .map(|a| a.as_slice())
+        .unwrap_or(&[])
+    {
         let address = address_of(row["address"].as_str().unwrap());
         let has = run.row(&address, run.token(arg(row, "token")));
         if has != arg(row, "amount") {
-            return Err(format!("final: {} holds {has} of token {}, expected {}", row["address"], row["token"], row["amount"]));
+            return Err(format!(
+                "final: {} holds {has} of token {}, expected {}",
+                row["address"], row["token"], row["amount"]
+            ));
         }
         // The terms of `ex`'s rows (an own balance has none to compare).
         if let Some(terms) = row.get("terms").filter(|_| address.kind.0 != 0) {
             let has = run.b.terms(run.token(arg(row, "token")), address);
             if has as u64 != num(terms) {
-                return Err(format!("final: {} is on terms {has}, expected {terms}", row["address"]));
+                return Err(format!(
+                    "final: {} is on terms {has}, expected {terms}",
+                    row["address"]
+                ));
             }
         }
     }
     // The index service is read one block late (`last`): a block first.
     run.b.chain.start_block();
-    for q in vector["final"]["queries"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+    for q in vector["final"]["queries"]
+        .as_array()
+        .map(|a| a.as_slice())
+        .unwrap_or(&[])
+    {
         let query = q["query"].as_str().unwrap();
-        let got = super::queries::ask(&run.b.chain, super::queries::user_of(query), &format!("{{ {query} }}")).map_err(|e| format!("final: the query {query}: {e}"))?;
+        let got = super::queries::ask(
+            &run.b.chain,
+            super::queries::user_of(query),
+            &format!("{{ {query} }}"),
+        )
+        .map_err(|e| format!("final: the query {query}: {e}"))?;
         if !same(&q["answer"], &got) {
-            return Err(format!("final: the query {query} answers {got}, expected {}", q["answer"]));
+            return Err(format!(
+                "final: the query {query} answers {got}, expected {}",
+                q["answer"]
+            ));
         }
     }
     Ok(())
@@ -408,7 +602,14 @@ pub fn fresh_chain() -> Chain {
     // As `#[psibase::test_case(packages("Tokens", "Ex"))]` makes one.
     let chain = Chain::test_chain();
     chain
-        .install(&Chain::test_registry(), &["TestDefault".to_string(), "Tokens".to_string(), "Ex".to_string()])
+        .install(
+            &Chain::test_registry(),
+            &[
+                "TestDefault".to_string(),
+                "Tokens".to_string(),
+                "Ex".to_string(),
+            ],
+        )
         .expect("the packages install");
     chain
 }

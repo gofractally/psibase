@@ -29,7 +29,10 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 fn arg(args: &[String], name: &str) -> Option<String> {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .cloned()
 }
 
 fn report(name: &str, runs: &[Run], seconds: f64) {
@@ -56,25 +59,55 @@ fn report(name: &str, runs: &[Run], seconds: f64) {
     }
     for (k, v) in all {
         if v != f64::MIN && v != f64::MAX {
-            println!("   {k}: {}", if v.fract() == 0.0 && v.abs() < 1e15 { format!("{v:.0}") } else { format!("{v:.6}") });
+            println!(
+                "   {k}: {}",
+                if v.fract() == 0.0 && v.abs() < 1e15 {
+                    format!("{v:.0}")
+                } else {
+                    format!("{v:.6}")
+                }
+            );
         }
     }
-    let s = runs.iter().fold((0, 0, 0, 0i64), |a, r| (a.0.max(r.stats.max_transfers), a.1.max(r.stats.max_events), a.2.max(r.stats.max_rows), a.3.max(r.stats.max_growth)));
+    let s = runs.iter().fold((0, 0, 0, 0i64), |a, r| {
+        (
+            a.0.max(r.stats.max_transfers),
+            a.1.max(r.stats.max_events),
+            a.2.max(r.stats.max_rows),
+            a.3.max(r.stats.max_growth),
+        )
+    });
     let breaks: u64 = runs.iter().map(|r| r.breaks).sum();
     if breaks > 0 {
         println!("   THE BOUND WAS BROKEN {breaks} times");
     }
-    println!("   most of one action: {} transfers, {} events, {} rows written, {} rows added", s.0, s.1, s.2, s.3);
+    println!(
+        "   most of one action: {} transfers, {} events, {} rows written, {} rows added",
+        s.0, s.1, s.2, s.3
+    );
 }
 
 /// Writes the shortest of the findings (the first few are shrunk and compared).
 fn write_found(all: &[&Finding], dir: &Path) {
-    let (f, (name, v)) = all.iter().take(8).map(|f| (*f, found_vector(f, Faults::NONE, 4000))).min_by_key(|(_, (_, v))| v["steps"].as_array().unwrap().len()).expect("a finding");
-    println!("\nFOUND by `{}` with seed {}: {}", f.strategy, f.seed, f.text);
+    let (f, (name, v)) = all
+        .iter()
+        .take(8)
+        .map(|f| (*f, found_vector(f, Faults::NONE, 4000)))
+        .min_by_key(|(_, (_, v))| v["steps"].as_array().unwrap().len())
+        .expect("a finding");
+    println!(
+        "\nFOUND by `{}` with seed {}: {}",
+        f.strategy, f.seed, f.text
+    );
     std::fs::create_dir_all(dir).expect("the folder for found vectors");
     let path = dir.join(format!("{name}.vec.json"));
     std::fs::write(&path, to_text(&v)).expect("write the found vector");
-    println!("   {} steps, shrunk to {}; written to {}", f.world.steps.len(), v["steps"].as_array().unwrap().len(), path.display());
+    println!(
+        "   {} steps, shrunk to {}; written to {}",
+        f.world.steps.len(),
+        v["steps"].as_array().unwrap().len(),
+        path.display()
+    );
 }
 
 fn main() -> ExitCode {
@@ -87,13 +120,18 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("run") => {
-            let steps: u64 = arg(&args, "--steps").map_or(1_000_000, |v| v.parse().expect("--steps N"));
-            let seconds: f64 = arg(&args, "--seconds").map_or(600.0, |v| v.parse().expect("--seconds S"));
+            let steps: u64 =
+                arg(&args, "--steps").map_or(1_000_000, |v| v.parse().expect("--steps N"));
+            let seconds: f64 =
+                arg(&args, "--seconds").map_or(600.0, |v| v.parse().expect("--seconds S"));
             let seed: u64 = arg(&args, "--seed").map_or(1, |v| v.parse().expect("--seed K"));
             let only = arg(&args, "--only");
             let go_on = args.iter().any(|a| a == "--go-on");
             let found_dir = arg(&args, "--found").unwrap_or("../vectors/found".into());
-            let which: Vec<_> = ALL.iter().filter(|s| only.as_ref().is_none_or(|o| o == s.name)).collect();
+            let which: Vec<_> = ALL
+                .iter()
+                .filter(|s| only.as_ref().is_none_or(|o| o == s.name))
+                .collect();
             assert!(!which.is_empty(), "no such strategy");
             let n = which.len();
             // The budget is shared evenly; a strategy stops at its first finding.
@@ -107,7 +145,11 @@ fn main() -> ExitCode {
                 let mut k = seed;
                 let mut played = 0;
                 while played < each && began.elapsed().as_secs_f64() < seconds / n as f64 {
-                    let r = if go_on { run_on(s, k, slice.min(each - played)) } else { run(s, k, slice.min(each - played), Faults::NONE, true) };
+                    let r = if go_on {
+                        run_on(s, k, slice.min(each - played))
+                    } else {
+                        run(s, k, slice.min(each - played), Faults::NONE, true)
+                    };
                     played += r.steps;
                     k += 1;
                     let stop = r.finding.is_some() && !go_on;
@@ -117,14 +159,19 @@ fn main() -> ExitCode {
                     }
                 }
                 report(s.name, &runs, began.elapsed().as_secs_f64());
-                let findings: Vec<&Finding> = runs.iter().filter_map(|r| r.finding.as_ref()).collect();
+                let findings: Vec<&Finding> =
+                    runs.iter().filter_map(|r| r.finding.as_ref()).collect();
                 if !findings.is_empty() {
                     write_found(&findings, Path::new(&found_dir));
                     found += 1;
                 }
                 total += played;
             }
-            println!("\n{total} steps in {:.1} s; {found} of {} strategies found something", started.elapsed().as_secs_f64(), ALL.len());
+            println!(
+                "\n{total} steps in {:.1} s; {found} of {} strategies found something",
+                started.elapsed().as_secs_f64(),
+                ALL.len()
+            );
             if found > 0 {
                 ExitCode::FAILURE
             } else {
@@ -132,7 +179,9 @@ fn main() -> ExitCode {
             }
         }
         Some("export") => {
-            let (Some(name), Some(seed), Some(steps), Some(dir)) = (args.get(1), args.get(2), args.get(3), args.get(4)) else {
+            let (Some(name), Some(seed), Some(steps), Some(dir)) =
+                (args.get(1), args.get(2), args.get(3), args.get(4))
+            else {
                 eprintln!("usage: ex-stress export <strategy> <seed> <steps> <dir>");
                 return ExitCode::from(2);
             };
@@ -144,22 +193,39 @@ fn main() -> ExitCode {
                 let file = format!("stress-{name}-{seed}-{i}");
                 let note = format!("A trace of the stress driver: strategy `{name}`, seed {seed}, world {i}. It tries: {}. Written by the model: every engine must answer the same.", s.claim);
                 let v = w.vector(&file, &["stress"], &note, None);
-                std::fs::write(Path::new(dir).join(format!("{file}.vec.json")), to_text(&v)).expect("write");
+                std::fs::write(Path::new(dir).join(format!("{file}.vec.json")), to_text(&v))
+                    .expect("write");
             }
             println!("{} worlds written to {dir}", worlds.len());
             ExitCode::SUCCESS
         }
         Some("faults") => {
             // Every planted fault against the strategy meant to find it.
-            let budget: u64 = arg(&args, "--steps").map_or(200_000, |v| v.parse().expect("--steps N"));
+            let budget: u64 =
+                arg(&args, "--steps").map_or(200_000, |v| v.parse().expect("--steps N"));
             let mut missed = 0;
-            println!("{:<24} {:<14} {:>8} {:>5}  {:<10} what it said", "fault", "strategy", "steps", "seed", "caught by");
+            println!(
+                "{:<24} {:<14} {:>8} {:>5}  {:<10} what it said",
+                "fault", "strategy", "steps", "seed", "caught by"
+            );
             for p in ex_stress::strategies::PLANTED {
                 match ex_stress::strategies::hunt(p, budget) {
-                    Some(h) => println!("{:<24} {:<14} {:>8} {:>5}  {:<10} {}", p.fault.name(), p.strategy, h.steps, h.seed, if h.by_bound { "bound" } else { "invariant" }, h.finding.text.chars().take(150).collect::<String>()),
+                    Some(h) => println!(
+                        "{:<24} {:<14} {:>8} {:>5}  {:<10} {}",
+                        p.fault.name(),
+                        p.strategy,
+                        h.steps,
+                        h.seed,
+                        if h.by_bound { "bound" } else { "invariant" },
+                        h.finding.text.chars().take(150).collect::<String>()
+                    ),
                     None => {
                         missed += 1;
-                        println!("{:<24} {:<14} NOT FOUND in {budget} steps", p.fault.name(), p.strategy);
+                        println!(
+                            "{:<24} {:<14} NOT FOUND in {budget} steps",
+                            p.fault.name(),
+                            p.strategy
+                        );
                     }
                 }
             }
@@ -174,19 +240,43 @@ fn main() -> ExitCode {
             // writes what the model answers NOW (after a change of the rules
             // or of the format); says where the finding no longer shows.
             let dir = Path::new(args.get(1).map_or("../vectors/found", String::as_str));
-            let mut files: Vec<_> = std::fs::read_dir(dir).expect("the folder").map(|e| e.unwrap().path()).filter(|f| f.to_string_lossy().ends_with(".vec.json")).collect();
+            let mut files: Vec<_> = std::fs::read_dir(dir)
+                .expect("the folder")
+                .map(|e| e.unwrap().path())
+                .filter(|f| f.to_string_lossy().ends_with(".vec.json"))
+                .collect();
             files.sort();
             for file in files {
-                let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).expect("read")).expect("json");
+                let v: serde_json::Value =
+                    serde_json::from_str(&std::fs::read_to_string(&file).expect("read"))
+                        .expect("json");
                 let mut w = ex_stress::World::from_setup(v.clone(), Faults::NONE, false);
                 for s in v["steps"].as_array().unwrap() {
                     w.time = s["time"].as_u64().unwrap() as u32;
-                    let _ = w.act(s["sender"].as_str().unwrap(), ex_model::vector::action(s["action"].as_str().unwrap(), &s["args"]).expect("an action"));
+                    let _ = w.act(
+                        s["sender"].as_str().unwrap(),
+                        ex_model::vector::action(s["action"].as_str().unwrap(), &s["args"])
+                            .expect("an action"),
+                    );
                 }
-                let rules: Vec<&str> = v["rules"].as_array().unwrap().iter().map(|r| r.as_str().unwrap()).collect();
-                let new = w.vector(v["name"].as_str().unwrap(), &rules, v["note"].as_str().unwrap(), Some(v["found"].clone()));
+                let rules: Vec<&str> = v["rules"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r.as_str().unwrap())
+                    .collect();
+                let new = w.vector(
+                    v["name"].as_str().unwrap(),
+                    &rules,
+                    v["note"].as_str().unwrap(),
+                    Some(v["found"].clone()),
+                );
                 std::fs::write(&file, to_text(&new)).expect("write");
-                println!("{}: {} steps written again", file.display(), new["steps"].as_array().unwrap().len());
+                println!(
+                    "{}: {} steps written again",
+                    file.display(),
+                    new["steps"].as_array().unwrap().len()
+                );
             }
             ExitCode::SUCCESS
         }
@@ -198,7 +288,8 @@ fn main() -> ExitCode {
             let mut w = ex_stress::World::from_setup(v.clone(), Faults::NONE, false);
             let mut seen = std::collections::BTreeSet::new();
             for (i, s) in v["steps"].as_array().unwrap().iter().enumerate() {
-                let a = ex_model::vector::action(s["action"].as_str().unwrap(), &s["args"]).expect("an action");
+                let a = ex_model::vector::action(s["action"].as_str().unwrap(), &s["args"])
+                    .expect("an action");
                 w.time = s["time"].as_u64().unwrap() as u32;
                 let r = w.act(s["sender"].as_str().unwrap(), a.clone());
                 for (k, l) in &w.m.levels {

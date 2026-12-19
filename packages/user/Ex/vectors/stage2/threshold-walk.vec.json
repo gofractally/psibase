@@ -63,6 +63,7 @@
                 "minLendPpm": 1000,
                 "positionCapPpm": 0,
                 "protectWeakest": false,
+                "minPosition": 10000,
                 "penaltyPpm": 1000,
                 "coverRewardPpm": 500000,
                 "coverStepPpm": 100000,
@@ -118,7 +119,7 @@
           },
           {
             "name": "lendChanged",
-            "fields": [1, 0, 792, -3, 0, "198000000", "0", "0", "0", "0"]
+            "fields": [1, 0, 792, -3, 0, "198000000", "0", "0", "0", 0, "0", "0", 0, "0", "0"]
           },
           {
             "name": "orderChanged",
@@ -159,7 +160,7 @@
           },
           {
             "name": "lendChanged",
-            "fields": [1, 0, 784, -3, 1, "196000000", "0", "0", "0", "0"]
+            "fields": [1, 0, 784, -3, 1, "196000000", "0", "0", "0", 0, "0", "0", 0, "0", "0"]
           },
           {
             "name": "orderChanged",
@@ -200,7 +201,7 @@
           },
           {
             "name": "lendChanged",
-            "fields": [1, 0, 776, -3, 2, "194000000", "0", "0", "0", "0"]
+            "fields": [1, 0, 776, -3, 2, "194000000", "0", "0", "0", 0, "0", "0", 0, "0", "0"]
           },
           {
             "name": "orderChanged",
@@ -241,7 +242,7 @@
           },
           {
             "name": "lendChanged",
-            "fields": [1, 0, 768, -3, 3, "192000000", "0", "0", "0", "0"]
+            "fields": [1, 0, 768, -3, 3, "192000000", "0", "0", "0", 0, "0", "0", 0, "0", "0"]
           },
           {
             "name": "orderChanged",
@@ -282,7 +283,7 @@
           },
           {
             "name": "lendChanged",
-            "fields": [1, 0, 760, -3, 4, "190000000", "0", "0", "0", "0"]
+            "fields": [1, 0, 760, -3, 4, "190000000", "0", "0", "0", 0, "0", "0", 0, "0", "0"]
           },
           {
             "name": "orderChanged",
@@ -323,7 +324,7 @@
           },
           {
             "name": "lendChanged",
-            "fields": [1, 0, 752, -3, 5, "188000000", "0", "0", "0", "0"]
+            "fields": [1, 0, 752, -3, 5, "188000000", "0", "0", "0", 0, "0", "0", 0, "0", "0"]
           },
           {
             "name": "orderChanged",
@@ -538,7 +539,7 @@
           },
           {
             "name": "lendChanged",
-            "fields": [1, 0, 784, -3, 1, "196000000", "0", "0", "78937082508310", "78937082508310"]
+            "fields": [1, 0, 784, -3, 1, "196000000", "0", "0", "0", 0, "0", "0", 0, "78937082508310", "78937082508310"]
           }
         ]
       }
@@ -567,7 +568,7 @@
           },
           {
             "name": "lendChanged",
-            "fields": [1, 0, 792, -3, 0, "198000000", "0", "0", "78937082508310", "78937082508310"]
+            "fields": [1, 0, 792, -3, 0, "198000000", "0", "0", "0", 0, "0", "0", 0, "78937082508310", "78937082508310"]
           }
         ]
       }
@@ -857,7 +858,7 @@
         }
       },
       {
-        "query": "public { config { defaults { creationMarginPpm maintenanceMarginPpm speedPpm slowWindow utilTargetPpm debtLimitPpm ratePeriod rateGainPpm rateMaxUpPpm rateMaxDownPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateStepsMax accrueMax equityCutPpm minDebtPpm minLendPpm positionCapPpm protectWeakest penaltyPpm coverRewardPpm coverStepPpm coversPerAction coverMax coverLevelsMax edgeWalkMax earnStep noticeSecs exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm nochaseWindow supportFactorPpm supportSharePpm } } }",
+        "query": "public { config { defaults { creationMarginPpm maintenanceMarginPpm speedPpm slowWindow utilTargetPpm debtLimitPpm ratePeriod rateGainPpm rateMaxUpPpm rateMaxDownPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateStepsMax accrueMax equityCutPpm minDebtPpm minLendPpm positionCapPpm protectWeakest minPosition penaltyPpm coverRewardPpm coverStepPpm coversPerAction coverMax coverLevelsMax edgeWalkMax earnStep noticeSecs exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm nochaseWindow supportFactorPpm supportSharePpm } } }",
         "answer": {
           "public": {
             "config": {
@@ -882,6 +883,7 @@
                 "minLendPpm": 1000,
                 "positionCapPpm": 0,
                 "protectWeakest": false,
+                "minPosition": 10000,
                 "penaltyPpm": 1000,
                 "coverRewardPpm": 500000,
                 "coverStepPpm": 100000,
@@ -905,7 +907,7 @@
         }
       },
       {
-        "query": "public { market(id: 1) { params { creationMarginPpm maintenanceMarginPpm speedPpm slowWindow utilTargetPpm debtLimitPpm ratePeriod rateGainPpm rateMaxUpPpm rateMaxDownPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateStepsMax accrueMax equityCutPpm minDebtPpm minLendPpm positionCapPpm protectWeakest penaltyPpm coverRewardPpm coverStepPpm coversPerAction coverMax coverLevelsMax edgeWalkMax earnStep noticeSecs exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm nochaseWindow supportFactorPpm supportSharePpm } } }",
+        "query": "public { market(id: 1) { params { creationMarginPpm maintenanceMarginPpm speedPpm slowWindow utilTargetPpm debtLimitPpm ratePeriod rateGainPpm rateMaxUpPpm rateMaxDownPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateStepsMax accrueMax equityCutPpm minDebtPpm minLendPpm positionCapPpm protectWeakest minPosition penaltyPpm coverRewardPpm coverStepPpm coversPerAction coverMax coverLevelsMax edgeWalkMax earnStep noticeSecs exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm nochaseWindow supportFactorPpm supportSharePpm } } }",
         "answer": {
           "public": {
             "market": {
@@ -930,6 +932,7 @@
                 "minLendPpm": 1000,
                 "positionCapPpm": 0,
                 "protectWeakest": false,
+                "minPosition": 10000,
                 "penaltyPpm": 1000,
                 "coverRewardPpm": 500000,
                 "coverStepPpm": 100000,
@@ -992,28 +995,28 @@
         }
       },
       {
-        "query": "public { lendBook(market: 1, side: BID) { edges { node { price { m x } generation lendShares noticedShares noticeWeight interestAcc snap lendable earning } } } }",
+        "query": "public { lendBook(market: 1, side: BID) { edges { node { price { m x } generation lendShares noticedShares noticeWeight dueShares noticeBase olderNoticedShares olderNoticeWeight olderNoticeBase interestAcc snap lendable earning } } } }",
         "answer": {
           "public": {
             "lendBook": {
               "edges": [
                 {
-                  "node": { "price": { "m": 792, "x": -3 }, "generation": 0, "lendShares": "198000000", "noticedShares": "0", "noticeWeight": "0", "interestAcc": "78937082508310", "snap": "78937082508310", "lendable": "198000000", "earning": false }
+                  "node": { "price": { "m": 792, "x": -3 }, "generation": 0, "lendShares": "198000000", "noticedShares": "0", "noticeWeight": "0", "dueShares": "0", "noticeBase": 0, "olderNoticedShares": "0", "olderNoticeWeight": "0", "olderNoticeBase": 0, "interestAcc": "78937082508310", "snap": "78937082508310", "lendable": "198000000", "earning": false }
                 },
                 {
-                  "node": { "price": { "m": 784, "x": -3 }, "generation": 1, "lendShares": "196000000", "noticedShares": "0", "noticeWeight": "0", "interestAcc": "78937082508310", "snap": "78937082508310", "lendable": "196000000", "earning": false }
+                  "node": { "price": { "m": 784, "x": -3 }, "generation": 1, "lendShares": "196000000", "noticedShares": "0", "noticeWeight": "0", "dueShares": "0", "noticeBase": 0, "olderNoticedShares": "0", "olderNoticeWeight": "0", "olderNoticeBase": 0, "interestAcc": "78937082508310", "snap": "78937082508310", "lendable": "196000000", "earning": false }
                 },
                 {
-                  "node": { "price": { "m": 776, "x": -3 }, "generation": 2, "lendShares": "194000000", "noticedShares": "0", "noticeWeight": "0", "interestAcc": "0", "snap": "0", "lendable": "194000000", "earning": false }
+                  "node": { "price": { "m": 776, "x": -3 }, "generation": 2, "lendShares": "194000000", "noticedShares": "0", "noticeWeight": "0", "dueShares": "0", "noticeBase": 0, "olderNoticedShares": "0", "olderNoticeWeight": "0", "olderNoticeBase": 0, "interestAcc": "0", "snap": "0", "lendable": "194000000", "earning": false }
                 },
                 {
-                  "node": { "price": { "m": 768, "x": -3 }, "generation": 3, "lendShares": "192000000", "noticedShares": "0", "noticeWeight": "0", "interestAcc": "0", "snap": "0", "lendable": "192000000", "earning": false }
+                  "node": { "price": { "m": 768, "x": -3 }, "generation": 3, "lendShares": "192000000", "noticedShares": "0", "noticeWeight": "0", "dueShares": "0", "noticeBase": 0, "olderNoticedShares": "0", "olderNoticeWeight": "0", "olderNoticeBase": 0, "interestAcc": "0", "snap": "0", "lendable": "192000000", "earning": false }
                 },
                 {
-                  "node": { "price": { "m": 760, "x": -3 }, "generation": 4, "lendShares": "190000000", "noticedShares": "0", "noticeWeight": "0", "interestAcc": "0", "snap": "0", "lendable": "190000000", "earning": false }
+                  "node": { "price": { "m": 760, "x": -3 }, "generation": 4, "lendShares": "190000000", "noticedShares": "0", "noticeWeight": "0", "dueShares": "0", "noticeBase": 0, "olderNoticedShares": "0", "olderNoticeWeight": "0", "olderNoticeBase": 0, "interestAcc": "0", "snap": "0", "lendable": "190000000", "earning": false }
                 },
                 {
-                  "node": { "price": { "m": 752, "x": -3 }, "generation": 5, "lendShares": "188000000", "noticedShares": "0", "noticeWeight": "0", "interestAcc": "0", "snap": "0", "lendable": "188000000", "earning": false }
+                  "node": { "price": { "m": 752, "x": -3 }, "generation": 5, "lendShares": "188000000", "noticedShares": "0", "noticeWeight": "0", "dueShares": "0", "noticeBase": 0, "olderNoticedShares": "0", "olderNoticeWeight": "0", "olderNoticeBase": 0, "interestAcc": "0", "snap": "0", "lendable": "188000000", "earning": false }
                 }
               ]
             }

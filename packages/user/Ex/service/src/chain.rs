@@ -12,7 +12,9 @@ use crate::tables::*;
 use crate::ui;
 use event_wire::{Audience, Kind};
 use psibase::services::token_types::{Precision, Quantity};
-use psibase::services::tokens::{Address, Orders, Proxies, Terms, TokenSettings, TransferFlags, Wrapper as Tokens};
+use psibase::services::tokens::{
+    Address, Orders, Proxies, Terms, TokenSettings, TransferFlags, Wrapper as Tokens,
+};
 use psibase::services::transact::Wrapper as Transact;
 use crate::MarginParams;
 use psibase::{AccountNumber, Memo, ServiceWrapper, Table};
@@ -25,7 +27,10 @@ pub struct OnChain {
 
 impl OnChain {
     pub fn new() -> OnChain {
-        OnChain { ex: psibase::get_service(), sender: psibase::get_sender() }
+        OnChain {
+            ex: psibase::get_service(),
+            sender: psibase::get_sender(),
+        }
     }
 }
 
@@ -36,24 +41,38 @@ impl Default for OnChain {
 }
 
 /// The settings a listable token has (C3), and a share token is made with (B5).
-pub const LISTABLE: TokenSettings = TokenSettings(TokenSettings::UNRECALLABLE.0 | TokenSettings::UNFREEZABLE.0 | TokenSettings::UNCANCELLABLE.0);
+pub const LISTABLE: TokenSettings = TokenSettings(
+    TokenSettings::UNRECALLABLE.0 | TokenSettings::UNFREEZABLE.0 | TokenSettings::UNCANCELLABLE.0,
+);
 
 /// The listing rule: the issuer can neither recall, freeze nor cancel,
 /// and neither transfers nor acceptance can ever be routed to it.
 pub fn listable(flags: TokenSettings, may_proxy: Proxies) -> bool {
-    flags.0 & LISTABLE.0 == LISTABLE.0 && may_proxy.0 & (Proxies::TRANSFER.0 | Proxies::ACCEPT.0) == 0
+    flags.0 & LISTABLE.0 == LISTABLE.0
+        && may_proxy.0 & (Proxies::TRANSFER.0 | Proxies::ACCEPT.0) == 0
 }
 
 /// A leg's `data`: one pjson object (`tokens-contract.md` M), packed by
 /// the tree's coder.
 pub fn pack_leg(leg: &Leg) -> Vec<u8> {
-    let mut members: Vec<(&[u8], Value)> = vec![(b"v", Value::UInt(1)), (b"w", Value::Str(leg.w.as_bytes(), 0)), (b"mk", Value::UInt(leg.mk as u128))];
+    let mut members: Vec<(&[u8], Value)> = vec![
+        (b"v", Value::UInt(1)),
+        (b"w", Value::Str(leg.w.as_bytes(), 0)),
+        (b"mk", Value::UInt(leg.mk as u128)),
+    ];
     if let Some(s) = leg.s {
         members.push((b"s", Value::UInt(s as u128)));
     }
     if let Some(p) = leg.p {
         members.push((b"m", Value::UInt(p.m as u128)));
-        members.push((b"x", if p.x < 0 { Value::NegInt((-(p.x as i32)) as u128) } else { Value::UInt(p.x as u128) }));
+        members.push((
+            b"x",
+            if p.x < 0 {
+                Value::NegInt((-(p.x as i32)) as u128)
+            } else {
+                Value::UInt(p.x as u128)
+            },
+        ));
     }
     if let Some(o) = leg.o {
         members.push((b"o", Value::UInt(o as u128)));
@@ -90,7 +109,10 @@ impl World for OnChain {
         self.sender
     }
     fn share_of(&mut self, token: u32) -> u32 {
-        TokenTable::new().get_index_pk().get(&token).map_or(0, |t| t.share_of)
+        TokenTable::new()
+            .get_index_pk()
+            .get(&token)
+            .map_or(0, |t| t.share_of)
     }
     fn next_seq(&mut self) -> u64 {
         let act = Transact::pack_from(self.ex).currentBlock();
@@ -99,7 +121,11 @@ impl World for OnChain {
         let block = psio::PsszView::<psibase::BlockHeader>::trusted(&header).blockNum();
         let block = u32::from_le_bytes(block.bytes()[..4].try_into().unwrap());
         let table = SeqTable::new();
-        let n = table.get_index_pk().get(&()).filter(|s| s.block == block).map_or(0, |s| s.next);
+        let n = table
+            .get_index_pk()
+            .get(&())
+            .filter(|s| s.block == block)
+            .map_or(0, |s| s.next);
         table.put(&SeqRow { block, next: n + 1 }).unwrap();
         (block as u64) << 32 | n as u64
     }
@@ -114,7 +140,14 @@ impl World for OnChain {
     }
 
     fn config(&mut self) -> ConfigRow {
-        ConfigTable::new().get_index_pk().get(&()).unwrap_or(ConfigRow { next_market: 1, next_order: 1, max_levels: crate::math::DEFAULT_MAX_LEVELS })
+        ConfigTable::new()
+            .get_index_pk()
+            .get(&())
+            .unwrap_or(ConfigRow {
+                next_market: 1,
+                next_order: 1,
+                max_levels: crate::math::DEFAULT_MAX_LEVELS,
+            })
     }
     fn put_config(&mut self, c: &ConfigRow) {
         ConfigTable::new().put(c).unwrap();
@@ -126,7 +159,10 @@ impl World for OnChain {
         MarketTable::new().put(m).unwrap();
     }
     fn market_of_pair(&mut self, lo: u32, hi: u32, fee_ppm: u32) -> bool {
-        MarketTable::new().get_index::<(u32, u32, u32)>(1).get(&(lo, hi, fee_ppm)).is_some()
+        MarketTable::new()
+            .get_index::<(u32, u32, u32)>(1)
+            .get(&(lo, hi, fee_ppm))
+            .is_some()
     }
     fn pool(&mut self, id: u32) -> Option<PoolRow> {
         PoolTable::new().get_index_pk().get(&id)
@@ -138,7 +174,9 @@ impl World for OnChain {
         TokenTable::new().get_index_pk().get(&token).is_some()
     }
     fn set_accepted(&mut self, token: u32, share_of: u32) {
-        TokenTable::new().put(&TokenRow { token, share_of }).unwrap();
+        TokenTable::new()
+            .put(&TokenRow { token, share_of })
+            .unwrap();
     }
 
     fn head(&mut self, market: u32, side: u8, rank: u32) -> Option<LevelRow> {
@@ -163,7 +201,9 @@ impl World for OnChain {
         GenTable::new().remove(g);
     }
     fn book_add(&mut self, market: u32, side: u8, rank: u32) {
-        BookTable::new().put(&BookRow { market, side, rank }).unwrap();
+        BookTable::new()
+            .put(&BookRow { market, side, rank })
+            .unwrap();
     }
     fn book_del(&mut self, market: u32, side: u8, rank: u32) {
         BookTable::new().remove(&BookRow { market, side, rank });
@@ -172,7 +212,11 @@ impl World for OnChain {
         let table = BookTable::new();
         let index = table.get_index_pk();
         let mut levels = index.range((market, side, 0)..=(market, side, u32::MAX));
-        let row = if side == crate::math::BID { levels.next_back() } else { levels.next() };
+        let row = if side == crate::math::BID {
+            levels.next_back()
+        } else {
+            levels.next()
+        };
         row.map(|r| r.rank)
     }
 
@@ -186,7 +230,11 @@ impl World for OnChain {
         OrderTable::new().remove(o);
     }
     fn orders_of(&mut self, owner: AccountNumber, market: u32, limit: usize) -> Vec<OrderRow> {
-        OrderTable::new().get_index::<(AccountNumber, u32, u64)>(1).range((owner, market, 0)..=(owner, market, u64::MAX)).take(limit).collect()
+        OrderTable::new()
+            .get_index::<(AccountNumber, u32, u64)>(1)
+            .range((owner, market, 0)..=(owner, market, u64::MAX))
+            .take(limit)
+            .collect()
     }
 
     fn config2(&mut self) -> Config2Row {
@@ -250,17 +298,41 @@ impl World for OnChain {
     }
 
     fn token(&mut self, id: u32) -> Option<TokenInfo> {
-        Tokens::call().getToken(id).map(|t| TokenInfo { precision: t.precision, listable: listable(t.flags, t.may_proxy) })
+        Tokens::call().getToken(id).map(|t| TokenInfo {
+            precision: t.precision,
+            listable: listable(t.flags, t.may_proxy),
+        })
     }
     fn accept(&mut self, token: u32) {
         Tokens::call().accept(token);
     }
     fn look(&mut self, token: u32, at: &Address) -> Look {
         let row = Tokens::call().getEscrow(token, *at);
-        Look { amount: row.amount.value, exists: row.exists, frozen: row.orders.0 & Orders::FROZEN.0 != 0 }
+        Look {
+            amount: row.amount.value,
+            exists: row.exists,
+            frozen: row.orders.0 & Orders::FROZEN.0 != 0,
+        }
     }
-    fn transfer(&mut self, token: u32, from: &Address, to: &Address, amount: u64, terms: u8, leg: &Leg) {
-        Tokens::call().transfer(token, *from, *to, Quantity::from(amount), memo(leg.memo()), pack_leg(leg), TransferFlags(0), Terms(terms));
+    fn transfer(
+        &mut self,
+        token: u32,
+        from: &Address,
+        to: &Address,
+        amount: u64,
+        terms: u8,
+        leg: &Leg,
+    ) {
+        Tokens::call().transfer(
+            token,
+            *from,
+            *to,
+            Quantity::from(amount),
+            memo(leg.memo()),
+            pack_leg(leg),
+            TransferFlags(0),
+            Terms(terms),
+        );
     }
     fn open_row(&mut self, token: u32, at: &Address, terms: u8) {
         // B3: a trustee opens a row empty by setting its order on, which
@@ -283,29 +355,89 @@ impl World for OnChain {
     }
 
     fn index(&mut self, r: crate::index::Record) {
-        psibase::index_event(crate::index::GAS, crate::index::THREAD, crate::index::SERVICE, &[], &psio::to_pssz(&r));
+        psibase::index_event(
+            crate::index::GAS,
+            crate::index::THREAD,
+            crate::index::SERVICE,
+            &[],
+            &psio::to_pssz(&r),
+        );
     }
 
     fn emit(&mut self, e: Event) {
         match e {
             Event::MarketCreated(m, side_pool) => {
-                let e = ui::MarketCreated { market: m.id, base: m.base, quote: m.quote, feePpm: m.fee_ppm, shareToken: m.share_token, basePrecision: m.bp, sidePoolOf: side_pool };
+                let e = ui::MarketCreated {
+                    market: m.id,
+                    base: m.base,
+                    quote: m.quote,
+                    feePpm: m.fee_ppm,
+                    shareToken: m.share_token,
+                    basePrecision: m.bp,
+                    sidePoolOf: side_pool,
+                };
                 stream(&Audience::Public, ui::MARKET_CREATED, &psio::to_pssz(&e));
             }
             Event::PoolChanged(p, time) => {
-                let e = ui::PoolChanged { market: p.id, base: p.x, quote: p.y, shares: p.t, feeBase: p.fx, feeQuote: p.fy, time };
+                let e = ui::PoolChanged {
+                    market: p.id,
+                    base: p.x,
+                    quote: p.y,
+                    shares: p.t,
+                    feeBase: p.fx,
+                    feeQuote: p.fy,
+                    time,
+                };
                 stream(&Audience::Public, ui::POOL_CHANGED, &psio::to_pssz(&e));
             }
             Event::LevelChanged(g) => {
                 let p = crate::math::Price::from_rank(g.rank);
-                let e = ui::LevelChanged { market: g.market, side: g.side, m: p.m, x: p.x, generation: g.g, remaining: if g.open { g.r } else { g.r0 }, shares: g.s, acc: g.acc, open: g.open };
+                let e = ui::LevelChanged {
+                    market: g.market,
+                    side: g.side,
+                    m: p.m,
+                    x: p.x,
+                    generation: g.g,
+                    remaining: if g.open { g.r } else { g.r0 },
+                    shares: g.s,
+                    acc: g.acc,
+                    open: g.open,
+                };
                 stream(&Audience::Public, ui::LEVEL_CHANGED, &psio::to_pssz(&e));
             }
             Event::ConfigChanged(max_levels) => {
-                stream(&Audience::Public, ui::CONFIG_CHANGED, &psio::to_pssz(&ui::ConfigChanged { maxLevels: max_levels }));
+                stream(
+                    &Audience::Public,
+                    ui::CONFIG_CHANGED,
+                    &psio::to_pssz(&ui::ConfigChanged {
+                        maxLevels: max_levels,
+                    }),
+                );
             }
-            Event::Traded { market, side, base, quote, fee, pool_base, levels, px, time, seq } => {
-                let e = ui::Traded { market, side, base, quote, fee, poolBase: pool_base, levels, px, time, seq };
+            Event::Traded {
+                market,
+                side,
+                base,
+                quote,
+                fee,
+                pool_base,
+                levels,
+                px,
+                time,
+                seq,
+            } => {
+                let e = ui::Traded {
+                    market,
+                    side,
+                    base,
+                    quote,
+                    fee,
+                    poolBase: pool_base,
+                    levels,
+                    px,
+                    time,
+                    seq,
+                };
                 stream(&Audience::Public, ui::TRADED, &psio::to_pssz(&e));
             }
             Event::OrderChanged(o, open) => {
@@ -324,7 +456,11 @@ impl World for OnChain {
                     kind: o.kind,
                     open,
                 };
-                stream(&Audience::of(&[o.owner.value]), ui::ORDER_CHANGED, &psio::to_pssz(&e));
+                stream(
+                    &Audience::of(&[o.owner.value]),
+                    ui::ORDER_CHANGED,
+                    &psio::to_pssz(&e),
+                );
             }
             Event::ClockChanged(c) => {
                 let e = ui::ClockChanged { market: c.market, slow: c.slow, time: c.time };
@@ -377,9 +513,15 @@ mod tests {
     #[test]
     fn the_listing_rule() {
         assert!(listable(TokenSettings(7), Proxies(0)));
-        assert!(listable(TokenSettings(7 | 16), Proxies(Proxies::SET_UP.0 | Proxies::READ.0)));
+        assert!(listable(
+            TokenSettings(7 | 16),
+            Proxies(Proxies::SET_UP.0 | Proxies::READ.0)
+        ));
         for missing in [6, 5, 3, 0] {
-            assert!(!listable(TokenSettings(missing), Proxies(0)), "settings {missing}");
+            assert!(
+                !listable(TokenSettings(missing), Proxies(0)),
+                "settings {missing}"
+            );
         }
         assert!(!listable(TokenSettings(7), Proxies::TRANSFER));
         assert!(!listable(TokenSettings(7), Proxies::ACCEPT));

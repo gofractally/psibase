@@ -1,0 +1,996 @@
+{
+  "v": 1,
+  "name": "hold-take-ends",
+  "rules": ["K1", "K3", "9", "12", "15", "14"],
+  "note": "K1a (run 5, the coordinator's 21:00 decision, point 2): while a weakest position is not inside its line after K1, an action's legs that TAKE end before their first; `payBack` is never stopped. Bob, carol and dave are long on borrowed quote and take their collateral back to their lines in one block; in that block alice sells 5,000,000 base, and a day later the average has followed the pool down: all three are outside. (1) Alice's `toSpot` of one quote atom out of her own margin row, which owes nothing, is `covers come first`, and so is her `withdrawMargin` of it: nothing is taken out of a margin row while somebody is outside. (2) Alice buys 1,000 base: K1 covers two of the three (`covers` 2; each step the least that leaves its position inside), the third is still outside, and her own legs END before their first: the action is accepted, `stopped` 2, nothing bought; the two covers and the clock step stand. (3) In that block her `toSpot` is still `covers come first`. (4) Bob, the one still outside, sends `payBack` of all he owes: K1 passes over his own position, and the sale is made while he is outside: paying back is never stopped. (5) In that block nobody is outside: alice's `toSpot` is taken and her take buys. (Planted: the legs go on in (2); the moves are made in (1); `payBack` is refused in (4); K1 without its bound covers all three in (2) and the take buys.)",
+  "config": { "max_levels": 32, "open": 47 },
+  "tokens": [
+    { "id": 1, "precision": 4, "listable": true },
+    { "id": 2, "precision": 4, "listable": true }
+  ],
+  "accounts": ["alice", "bob", "carol", "dave"],
+  "funds": [
+    { "account": "alice", "token": 1, "spot": "10000000000000" },
+    { "account": "alice", "token": 2, "spot": "10000000000000" },
+    { "account": "bob", "token": 1, "spot": "10000000000000" },
+    { "account": "bob", "token": 2, "spot": "10000000000000" },
+    { "account": "carol", "token": 1, "spot": "10000000000000" },
+    { "account": "carol", "token": 2, "spot": "10000000000000" },
+    { "account": "dave", "token": 1, "spot": "10000000000000" },
+    { "account": "dave", "token": 2, "spot": "10000000000000" }
+  ],
+  "steps": [
+    {
+      "time": 1000,
+      "sender": "alice",
+      "action": "createMarket",
+      "args": { "base": 1, "quote": 2, "baseAmount": "1000000000", "quoteAmount": "100000000000", "feePpm": 1000 },
+      "expect": {
+        "refused": null,
+        "result": 1,
+        "transfers": [
+          { "token": 1, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "1000000000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1000000000", "q": "100000000000" } },
+          { "token": 2, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "100000000000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1000000000", "q": "100000000000" } },
+          { "token": 3, "from": "ex.ex.0.0", "to": "ex.alice.16.0", "amount": "1000000000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1000000000", "q": "100000000000" } }
+        ],
+        "events": [
+          {
+            "name": "marketCreated",
+            "fields": [1, 1, 2, 1000, 3, 4, 0]
+          },
+          {
+            "name": "paramsChanged",
+            "fields": [
+              1,
+              {
+                "creationMarginPpm": 1250000,
+                "maintenanceMarginPpm": 1055000,
+                "speedPpm": 25000,
+                "slowWindow": 600,
+                "utilTargetPpm": 105573,
+                "debtLimitPpm": 500000,
+                "ratePeriod": 3600,
+                "rateGainPpm": 125000,
+                "rateMaxUpPpm": 50000,
+                "rateMaxDownPpm": 50000,
+                "rateFloorPpm": 5000,
+                "rateCeilingPpm": 5000000,
+                "rateInitialPpm": 50000,
+                "rateStepsMax": 512,
+                "accrueMax": 3600,
+                "equityCutPpm": 250000,
+                "minDebtPpm": 100,
+                "minLendPpm": 1000,
+                "positionCapPpm": 0,
+                "protectWeakest": false,
+                "minPosition": 10000,
+                "penaltyPpm": 1000,
+                "coverRewardPpm": 500000,
+                "coverStepPpm": 100000,
+                "coversPerAction": 2,
+                "coverMax": 8,
+                "coverLevelsMax": 8,
+                "edgeWalkMax": 32,
+                "earnStep": 4,
+                "noticeSecs": 86400,
+                "exitRatePpm": 50000,
+                "exitDay": 86400,
+                "exitGapCap": 600,
+                "exitGenerationsMax": 8,
+                "surchargeCapPpm": 0,
+                "nochaseWindow": 0,
+                "supportFactorPpm": 1000000,
+                "supportSharePpm": 500000
+              }
+            ]
+          },
+          {
+            "name": "clockChanged",
+            "fields": [1, "1870079266324480", 1000]
+          },
+          {
+            "name": "poolChanged",
+            "fields": [1, "1000000000", "100000000000", "1000000000", "0", "0", 1000]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1001,
+      "sender": "alice",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "100000000", "limit": { "quote": "801", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "1", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 801, "x": -3 }, "rested": "100000000", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.alice.16.0", "to": "ex.ex.19.4315743009", "amount": "100000000", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 801, "x": -3, "o": "1" } }
+        ],
+        "events": [
+          {
+            "name": "clockChanged",
+            "fields": [1, "1870079266324480", 1001]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 801, -3, 0, "100000000", "100000000", "0", true]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["alice", "1", 1, 1, 801, -3, 0, "100000000", "0", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1002,
+      "sender": "bob",
+      "action": "openMargin",
+      "args": { "market": 1, "token": 1 },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [],
+        "events": []
+      }
+    },
+    {
+      "time": 1003,
+      "sender": "bob",
+      "action": "openMargin",
+      "args": { "market": 1, "token": 2 },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [],
+        "events": []
+      }
+    },
+    {
+      "time": 1004,
+      "sender": "bob",
+      "action": "toMargin",
+      "args": { "market": 1, "token": 1, "amount": "10000000" },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [
+          { "token": 1, "from": "ex.bob.16.0", "to": "ex.bob.17.1", "amount": "10000000", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } }
+        ],
+        "events": [
+          {
+            "name": "clockChanged",
+            "fields": [1, "1870079266324480", 1004]
+          },
+          {
+            "name": "positionChanged",
+            "fields": ["bob", 1, "10000000", "0", "0", "0", 0]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1005,
+      "sender": "bob",
+      "action": "take",
+      "args": { "market": 1, "mode": 1, "side": 0, "amount": "5000000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "5000000", "quote": "500585963", "fee": "500587", "levels": 1, "borrowed": "501086550", "repaid": "0", "covers": 0, "stopped": 0 },
+        "transfers": [
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.bob.17.1", "amount": "501086550", "memo": "Margin borrow", "data": { "v": 1, "w": "borrow", "mk": 1 } },
+          { "token": 1, "from": "ex.ex.19.4315743009", "to": "ex.bob.17.1", "amount": "4375586", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 801, "x": -3, "o": "0", "b": "5000000", "q": "500585963", "t": "25769803776" } },
+          { "token": 2, "from": "ex.bob.17.1", "to": "ex.ex.22.1", "amount": "438105549", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "5000000", "q": "500585963", "t": "25769803776" } },
+          { "token": 2, "from": "ex.bob.17.1", "to": "ex.ex.18.1", "amount": "62981001", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "5000000", "q": "500585963", "f": "500587", "t": "25769803776" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.bob.17.1", "amount": "624414", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "5000000", "q": "500585963", "t": "25769803776" } }
+        ],
+        "events": [
+          {
+            "name": "clockChanged",
+            "fields": [1, "1870079266324480", 1005]
+          },
+          {
+            "name": "poolChanged",
+            "fields": [1, "999375586", "100062480414", "1000000000", "0", "500587", 1005]
+          },
+          {
+            "name": "debtChanged",
+            "fields": [1, 2, "501086550", "2152150344715468800", 50000, 1000, 0, "0", "0", "0", 0, 0, "15000000", "2152150344715468800", 1005]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 801, -3, 0, "95624414", "100000000", "80816209396750195772", true]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "5000000",
+              "500585963",
+              "500587",
+              "624414",
+              1,
+              { "m": 3359637504, "x": -25 },
+              1005,
+              "25769803776"
+            ]
+          },
+          {
+            "name": "positionChanged",
+            "fields": ["bob", 1, "15000000", "0", "0", "2152150344715468800", 0]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1006,
+      "sender": "carol",
+      "action": "openMargin",
+      "args": { "market": 1, "token": 1 },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [],
+        "events": []
+      }
+    },
+    {
+      "time": 1007,
+      "sender": "carol",
+      "action": "openMargin",
+      "args": { "market": 1, "token": 2 },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [],
+        "events": []
+      }
+    },
+    {
+      "time": 1008,
+      "sender": "carol",
+      "action": "toMargin",
+      "args": { "market": 1, "token": 1, "amount": "10000000" },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [
+          { "token": 1, "from": "ex.carol.16.0", "to": "ex.carol.17.1", "amount": "10000000", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } }
+        ],
+        "events": [
+          {
+            "name": "clockChanged",
+            "fields": [1, "1870081798527461", 1008]
+          },
+          {
+            "name": "poolChanged",
+            "fields": [1, "999375586", "100062480414", "1000000000", "0", "500589", 1008]
+          },
+          {
+            "name": "debtChanged",
+            "fields": [1, 2, "501086552", "2152150344715468800", 50000, 1000, 0, "0", "0", "0", 0, 0, "15000000", "2152150344715468800", 1008]
+          },
+          {
+            "name": "positionChanged",
+            "fields": ["carol", 1, "10000000", "0", "0", "0", 0]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1009,
+      "sender": "carol",
+      "action": "take",
+      "args": { "market": 1, "mode": 1, "side": 0, "amount": "5000000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "5000000", "quote": "500625000", "fee": "500625", "levels": 1, "borrowed": "501125625", "repaid": "0", "covers": 0, "stopped": 0 },
+        "transfers": [
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.carol.17.1", "amount": "501125625", "memo": "Margin borrow", "data": { "v": 1, "w": "borrow", "mk": 1 } },
+          { "token": 1, "from": "ex.ex.19.4315743009", "to": "ex.carol.17.1", "amount": "5000000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 801, "x": -3, "o": "0", "b": "5000000", "q": "500625000", "t": "42949672960" } },
+          { "token": 2, "from": "ex.carol.17.1", "to": "ex.ex.22.1", "amount": "500625000", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "5000000", "q": "500625000", "t": "42949672960" } },
+          { "token": 2, "from": "ex.carol.17.1", "to": "ex.ex.18.1", "amount": "500625", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "5000000", "q": "500625000", "f": "500625", "t": "42949672960" } }
+        ],
+        "events": [
+          {
+            "name": "clockChanged",
+            "fields": [1, "1870082639783127", 1009]
+          },
+          {
+            "name": "poolChanged",
+            "fields": [1, "999375586", "100062480414", "1000000000", "0", "1001215", 1009]
+          },
+          {
+            "name": "debtChanged",
+            "fields": [1, 2, "1002212178", "4304468502392122218", 50000, 1000, 0, "0", "0", "0", 0, 0, "15000000", "2152318157676653418", 1009]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 801, -3, 0, "90624414", "100000000", "173165221915758638549", true]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "5000000",
+              "500625000",
+              "500625",
+              "0",
+              1,
+              { "m": 3359637504, "x": -25 },
+              1009,
+              "42949672960"
+            ]
+          },
+          {
+            "name": "positionChanged",
+            "fields": ["carol", 1, "15000000", "0", "0", "2152318157676653418", 0]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1010,
+      "sender": "dave",
+      "action": "openMargin",
+      "args": { "market": 1, "token": 1 },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [],
+        "events": []
+      }
+    },
+    {
+      "time": 1011,
+      "sender": "dave",
+      "action": "openMargin",
+      "args": { "market": 1, "token": 2 },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [],
+        "events": []
+      }
+    },
+    {
+      "time": 1012,
+      "sender": "dave",
+      "action": "toMargin",
+      "args": { "market": 1, "token": 1, "amount": "10000000" },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [
+          { "token": 1, "from": "ex.dave.16.0", "to": "ex.dave.17.1", "amount": "10000000", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } }
+        ],
+        "events": [
+          {
+            "name": "clockChanged",
+            "fields": [1, "1870085155146911", 1012]
+          },
+          {
+            "name": "poolChanged",
+            "fields": [1, "999375586", "100062480414", "1000000000", "0", "1001219", 1012]
+          },
+          {
+            "name": "debtChanged",
+            "fields": [1, 2, "1002212182", "4304468502392122218", 50000, 1000, 0, "0", "0", "0", 0, 0, "15000000", "2152318157676653418", 1012]
+          },
+          {
+            "name": "positionChanged",
+            "fields": ["dave", 1, "10000000", "0", "0", "0", 0]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1013,
+      "sender": "dave",
+      "action": "take",
+      "args": { "market": 1, "mode": 1, "side": 0, "amount": "5000000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "5000000", "quote": "500625000", "fee": "500625", "levels": 1, "borrowed": "501125625", "repaid": "0", "covers": 0, "stopped": 0 },
+        "transfers": [
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.dave.17.1", "amount": "501125625", "memo": "Margin borrow", "data": { "v": 1, "w": "borrow", "mk": 1 } },
+          { "token": 1, "from": "ex.ex.19.4315743009", "to": "ex.dave.17.1", "amount": "5000000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 801, "x": -3, "o": "0", "b": "5000000", "q": "500625000", "t": "60129542144" } },
+          { "token": 2, "from": "ex.dave.17.1", "to": "ex.ex.22.1", "amount": "500625000", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "5000000", "q": "500625000", "t": "60129542144" } },
+          { "token": 2, "from": "ex.dave.17.1", "to": "ex.ex.18.1", "amount": "500625", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "5000000", "q": "500625000", "f": "500625", "t": "60129542144" } }
+        ],
+        "events": [
+          {
+            "name": "clockChanged",
+            "fields": [1, "1870085990808211", 1013]
+          },
+          {
+            "name": "poolChanged",
+            "fields": [1, "999375586", "100062480414", "1000000000", "0", "1501846", 1013]
+          },
+          {
+            "name": "debtChanged",
+            "fields": [1, 2, "1503337809", "6456786647183371575", 50000, 1000, 0, "0", "0", "0", 0, 0, "15000000", "2152318157676653418", 1013]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 801, -3, 0, "85624414", "100000000", "265514234434767081326", true]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "5000000",
+              "500625000",
+              "500625",
+              "0",
+              1,
+              { "m": 3359637504, "x": -25 },
+              1013,
+              "60129542144"
+            ]
+          },
+          {
+            "name": "positionChanged",
+            "fields": ["dave", 1, "15000000", "0", "0", "2152318144791249357", 0]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1014,
+      "sender": "alice",
+      "action": "openMargin",
+      "args": { "market": 1, "token": 1 },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [],
+        "events": []
+      }
+    },
+    {
+      "time": 1015,
+      "sender": "alice",
+      "action": "openMargin",
+      "args": { "market": 1, "token": 2 },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [],
+        "events": []
+      }
+    },
+    {
+      "time": 1016,
+      "sender": "alice",
+      "action": "toMargin",
+      "args": { "market": 1, "token": 2, "amount": "1000" },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [
+          { "token": 2, "from": "ex.alice.16.0", "to": "ex.alice.17.1", "amount": "1000", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } }
+        ],
+        "events": [
+          {
+            "name": "clockChanged",
+            "fields": [1, "1870088489444779", 1016]
+          },
+          {
+            "name": "poolChanged",
+            "fields": [1, "999375586", "100062480414", "1000000000", "0", "1501853", 1016]
+          },
+          {
+            "name": "debtChanged",
+            "fields": [1, 2, "1503337816", "6456786647183371575", 50000, 1000, 0, "0", "0", "0", 0, 0, "15000000", "2152318157676653418", 1016]
+          },
+          {
+            "name": "positionChanged",
+            "fields": ["alice", 1, "0", "1000", "0", "0", 0]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1017,
+      "sender": "bob",
+      "action": "toSpot",
+      "args": { "market": 1, "token": 1, "amount": "9540739" },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [
+          { "token": 1, "from": "ex.bob.17.1", "to": "ex.bob.16.0", "amount": "9540739", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } }
+        ],
+        "events": [
+          {
+            "name": "clockChanged",
+            "fields": [1, "1870089319548916", 1017]
+          },
+          {
+            "name": "poolChanged",
+            "fields": [1, "999375586", "100062480414", "1000000000", "0", "1501856", 1017]
+          },
+          {
+            "name": "debtChanged",
+            "fields": [1, 2, "1503337819", "6456786647183371575", 50000, 1000, 0, "0", "0", "0", 0, 0, "5459261", "2152150344715468800", 1017]
+          },
+          {
+            "name": "positionChanged",
+            "fields": ["bob", 1, "5459261", "0", "0", "2152150344715468800", 0]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1017,
+      "sender": "carol",
+      "action": "toSpot",
+      "args": { "market": 1, "token": 1, "amount": "9540314" },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [
+          { "token": 1, "from": "ex.carol.17.1", "to": "ex.carol.16.0", "amount": "9540314", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } }
+        ],
+        "events": [
+          {
+            "name": "debtChanged",
+            "fields": [1, 2, "1503337819", "6456786647183371575", 50000, 1000, 0, "0", "0", "0", 0, 0, "5459686", "2152318157676653418", 1017]
+          },
+          {
+            "name": "positionChanged",
+            "fields": ["carol", 1, "5459686", "0", "0", "2152318157676653418", 0]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1017,
+      "sender": "dave",
+      "action": "toSpot",
+      "args": { "market": 1, "token": 1, "amount": "9540314" },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [
+          { "token": 1, "from": "ex.dave.17.1", "to": "ex.dave.16.0", "amount": "9540314", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } }
+        ],
+        "events": [
+          {
+            "name": "positionChanged",
+            "fields": ["dave", 1, "5459686", "0", "0", "2152318144791249357", 0]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1017,
+      "sender": "alice",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 1, "amount": "5000000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "5000000", "quote": "498132779", "fee": "5000", "levels": 0, "borrowed": "0", "repaid": "0", "covers": 0, "stopped": 0 },
+        "transfers": [
+          { "token": 1, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "5005000", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 1, "o": "0", "b": "5000000", "q": "498132779", "f": "5000", "t": "77309411328" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.alice.16.0", "amount": "498132779", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 1, "o": "0", "b": "5000000", "q": "498132779", "t": "77309411328" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "1004375586", "99564347635", "1000000000", "5000", "1501856", 1017]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              1,
+              "5000000",
+              "498132779",
+              "5000",
+              "5000000",
+              0,
+              { "m": 3326270748, "x": -25 },
+              1017,
+              "77309411328"
+            ]
+          }
+        ]
+      }
+    },
+    { "time": 87417, "sender": "alice", "action": "toSpot", "args": { "market": 1, "token": 2, "amount": "1" }, "expect": { "refused": "covers come first" } },
+    { "time": 87417, "sender": "alice", "action": "withdrawMargin", "args": { "market": 1, "token": 2, "amount": "1" }, "expect": { "refused": "covers come first" } },
+    {
+      "time": 87418,
+      "sender": "alice",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "1000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "0", "quote": "0", "fee": "0", "levels": 0, "borrowed": "0", "repaid": "0", "covers": 2, "stopped": 2 },
+        "transfers": [
+          { "token": 1, "from": "ex.carol.17.1", "to": "ex.ex.18.1", "amount": "561322", "memo": "Margin cover", "data": { "v": 1, "w": "cover", "mk": 1, "b": "560481", "q": "55529826", "f": "561" } },
+          { "token": 1, "from": "ex.carol.17.1", "to": "ex.alice.16.0", "amount": "280", "memo": "Cover reward", "data": { "v": 1, "w": "reward", "mk": 1, "b": "560481", "q": "55529826" } },
+          { "token": 1, "from": "ex.dave.17.1", "to": "ex.ex.18.1", "amount": "569319", "memo": "Margin cover", "data": { "v": 1, "w": "cover", "mk": 1, "b": "568466", "q": "56257707", "f": "569" } },
+          { "token": 1, "from": "ex.dave.17.1", "to": "ex.alice.16.0", "amount": "284", "memo": "Cover reward", "data": { "v": 1, "w": "reward", "mk": 1, "b": "568466", "q": "56257707" } }
+        ],
+        "events": [
+          {
+            "name": "clockChanged",
+            "fields": [1, "1865620935999488", 87418]
+          },
+          {
+            "name": "poolChanged",
+            "fields": [1, "1005504533", "99452560102", "1000000000", "6694", "1510438", 87418]
+          },
+          {
+            "name": "debtChanged",
+            "fields": [1, 1, "0", "0", 14606, 87400, 0, "0", "0", "0", 0, 0, "0", "0", 87418]
+          },
+          {
+            "name": "debtChanged",
+            "fields": [1, 2, "1391558868", "5976665598552702828", 14606, 87400, 0, "0", "0", "0", 0, 0, "5459261", "2152150344715468800", 87418]
+          },
+          {
+            "name": "covered",
+            "fields": [1, 2, "560481", "55529826", "560", 87418]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              1,
+              "560481",
+              "55529826",
+              "561",
+              "560481",
+              0,
+              { "m": 3322561474, "x": -25 },
+              87418,
+              "85899345920"
+            ]
+          },
+          {
+            "name": "covered",
+            "fields": [1, 2, "568466", "56257707", "568", 87418]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              1,
+              "568466",
+              "56257707",
+              "569",
+              "568466",
+              0,
+              { "m": 3318805689, "x": -25 },
+              87418,
+              "85899345921"
+            ]
+          },
+          {
+            "name": "positionChanged",
+            "fields": ["carol", 1, "4898084", "0", "0", "1913820736954414523", 0]
+          },
+          {
+            "name": "positionChanged",
+            "fields": ["dave", 1, "4890083", "0", "0", "1910694516882819505", 0]
+          }
+        ]
+      }
+    },
+    { "time": 87418, "sender": "alice", "action": "toSpot", "args": { "market": 1, "token": 2, "amount": "1" }, "expect": { "refused": "covers come first" } },
+    {
+      "time": 87419,
+      "sender": "bob",
+      "action": "payBack",
+      "args": { "market": 1, "amount": "0", "worstPrice": { "quote": "1", "base": "18446744073709551615" } },
+      "expect": {
+        "refused": null,
+        "result": { "base": "5091867", "quote": "501089464", "fee": "5092", "levels": 0, "borrowed": "0", "repaid": "501089421", "covers": 0, "stopped": 0 },
+        "transfers": [
+          { "token": 1, "from": "ex.bob.17.1", "to": "ex.ex.18.1", "amount": "5096959", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 1, "o": "0", "b": "5091867", "q": "501089464", "f": "5092" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.bob.17.1", "amount": "43", "memo": "Margin repayment", "data": { "v": 1, "w": "repay", "mk": 1, "s": 1, "o": "0", "b": "5091867", "q": "501089464" } }
+        ],
+        "events": [
+          {
+            "name": "clockChanged",
+            "fields": [1, "1865620935999488", 87419]
+          },
+          {
+            "name": "poolChanged",
+            "fields": [1, "1010596400", "98951470638", "1000000000", "11786", "1510440", 87419]
+          },
+          {
+            "name": "debtChanged",
+            "fields": [1, 2, "890469449", "3824515253837234028", 14606, 87400, 0, "0", "0", "0", 0, 0, "4898084", "1913820736954414523", 87419]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              1,
+              "5091867",
+              "501089464",
+              "5092",
+              "5091867",
+              0,
+              { "m": 3285446487, "x": -25 },
+              87419,
+              "90194313216"
+            ]
+          },
+          {
+            "name": "positionChanged",
+            "fields": ["bob", 1, "362302", "43", "0", "0", 0]
+          }
+        ]
+      }
+    },
+    {
+      "time": 87419,
+      "sender": "alice",
+      "action": "toSpot",
+      "args": { "market": 1, "token": 2, "amount": "1" },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [
+          { "token": 2, "from": "ex.alice.17.1", "to": "ex.alice.16.0", "amount": "1", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } }
+        ],
+        "events": [
+          {
+            "name": "positionChanged",
+            "fields": ["alice", 1, "0", "999", "0", "0", 0]
+          }
+        ]
+      }
+    },
+    {
+      "time": 87419,
+      "sender": "alice",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "1000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "1000", "quote": "97915", "fee": "98", "levels": 0, "borrowed": "0", "repaid": "0", "covers": 0, "stopped": 0 },
+        "transfers": [
+          { "token": 2, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "98013", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "1000", "q": "97915", "f": "98", "t": "90194313217" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.alice.16.0", "amount": "1000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "1000", "q": "97915", "t": "90194313217" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "1010595400", "98951568553", "1000000000", "11786", "1510538", 87419]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "1000",
+              "97915",
+              "98",
+              "1000",
+              0,
+              { "m": 3285452989, "x": -25 },
+              87419,
+              "90194313217"
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "final": {
+    "rows": [
+      { "address": "ex.alice.16.0", "token": 1, "amount": "9998894996564", "terms": 35 },
+      { "address": "ex.alice.16.0", "token": 2, "amount": "9900498033767", "terms": 35 },
+      { "address": "ex.alice.16.0", "token": 3, "amount": "1000000000", "terms": 35 },
+      { "address": "ex.alice.17.1", "token": 1, "amount": "0", "terms": 37 },
+      { "address": "ex.alice.17.1", "token": 2, "amount": "999", "terms": 37 },
+      { "address": "ex.bob.16.0", "token": 1, "amount": "9999999540739", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
+      { "address": "ex.bob.17.1", "token": 1, "amount": "362302", "terms": 37 },
+      { "address": "ex.bob.17.1", "token": 2, "amount": "43", "terms": 37 },
+      { "address": "ex.carol.16.0", "token": 1, "amount": "9999999540314", "terms": 35 },
+      { "address": "ex.carol.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
+      { "address": "ex.carol.17.1", "token": 1, "amount": "4898084", "terms": 37 },
+      { "address": "ex.carol.17.1", "token": 2, "amount": "0", "terms": 37 },
+      { "address": "ex.dave.16.0", "token": 1, "amount": "9999999540314", "terms": 35 },
+      { "address": "ex.dave.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
+      { "address": "ex.dave.17.1", "token": 1, "amount": "4890083", "terms": 37 },
+      { "address": "ex.dave.17.1", "token": 2, "amount": "0", "terms": 37 },
+      { "address": "ex.ex.18.1", "token": 1, "amount": "1010607186", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 2, "amount": "98062609642", "terms": 33 },
+      { "address": "ex.ex.19.4315743009", "token": 1, "amount": "85624414", "terms": 1 },
+      { "address": "ex.ex.22.1", "token": 2, "amount": "1439355549", "terms": 33 }
+    ],
+    "queries": [
+      {
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "answer": {
+          "public": {
+            "market": { "pool": { "base": "1010595400", "quote": "98951568553", "feeBase": "11786", "feeQuote": "1510538", "shares": "1000000000" } }
+          }
+        }
+      },
+      {
+        "query": "public { market(id: 1) { last { m x } } }",
+        "answer": {
+          "public": {
+            "market": { "last": { "m": 3285452989, "x": -25 } }
+          }
+        }
+      },
+      {
+        "query": "public { book(market: 1, side: SELL) { edges { node { side price { m x } generation remaining shares acc } } } }",
+        "answer": {
+          "public": {
+            "book": {
+              "edges": [
+                {
+                  "node": { "side": "SELL", "price": { "m": 801, "x": -3 }, "generation": 0, "remaining": "85624414", "shares": "100000000", "acc": "265514234434767081326" }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "query": "public { audit(market: 1) { summed { base quote } unclaimed { base quote } held { base quote } complete } }",
+        "answer": {
+          "public": {
+            "audit": { "summed": { "base": "0", "quote": "1439355549" }, "unclaimed": { "base": "0", "quote": "1439355549" }, "held": { "base": "0", "quote": "1439355549" }, "complete": true }
+          }
+        }
+      },
+      {
+        "query": "me(user: \"alice\") { orders { edges { node { id market side kind price { m x } generation shares acc0 taken remaining claimable open } } } }",
+        "answer": {
+          "me": {
+            "orders": {
+              "edges": [
+                {
+                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 801, "x": -3 }, "generation": 0, "shares": "100000000", "acc0": "0", "taken": "0", "remaining": "85624414", "claimable": "1439355548", "open": true }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "query": "public { config { open built } }",
+        "answer": {
+          "public": { "config": { "open": 47, "built": 47 } }
+        }
+      },
+      {
+        "query": "public { market(id: 1) { clock { time slow referenceReserves { base quote } } } }",
+        "answer": {
+          "public": {
+            "market": {
+              "clock": { "time": 87419, "slow": "1865620935999488", "referenceReserves": { "base": "1005504532", "quote": "99452560098" } }
+            }
+          }
+        }
+      },
+      {
+        "query": "public { market(id: 1) { debt { token debt shares ratePpm stepped noticeUntil acc lendIn owed lost earning { m x } weakest { collateral shares } } } }",
+        "answer": {
+          "public": {
+            "market": {
+              "debt": [
+                { "token": 1, "debt": "0", "shares": "0", "ratePpm": 14606, "stepped": 87400, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": null },
+                { "token": 2, "debt": "890469449", "shares": "3824515253837234028", "ratePpm": 14606, "stepped": 87400, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": { "collateral": "4898084", "shares": "1913820736954414523" } }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "query": "public { market(id: 1) { queue { generation waiting retired paidAt live { generation waiting units accBase accQuote } } } }",
+        "answer": {
+          "public": {
+            "market": {
+              "queue": {
+                "generation": 0,
+                "waiting": "0",
+                "retired": "0",
+                "paidAt": 0,
+                "live": []
+              }
+            }
+          }
+        }
+      },
+      {
+        "query": "me(user: \"alice\") { position(market: 1) { held { base quote } debtShares lendOrders } }",
+        "answer": {
+          "me": {
+            "position": {
+              "held": { "base": "0", "quote": "999" },
+              "debtShares": ["0", "0"],
+              "lendOrders": 0
+            }
+          }
+        }
+      },
+      {
+        "query": "me(user: \"bob\") { position(market: 1) { held { base quote } debtShares lendOrders } }",
+        "answer": {
+          "me": {
+            "position": {
+              "held": { "base": "362302", "quote": "43" },
+              "debtShares": ["0", "0"],
+              "lendOrders": 0
+            }
+          }
+        }
+      },
+      {
+        "query": "me(user: \"carol\") { position(market: 1) { held { base quote } debtShares lendOrders } }",
+        "answer": {
+          "me": {
+            "position": {
+              "held": { "base": "4898084", "quote": "0" },
+              "debtShares": ["0", "1913820736954414523"],
+              "lendOrders": 0
+            }
+          }
+        }
+      },
+      {
+        "query": "me(user: \"dave\") { position(market: 1) { held { base quote } debtShares lendOrders } }",
+        "answer": {
+          "me": {
+            "position": {
+              "held": { "base": "4890083", "quote": "0" },
+              "debtShares": ["0", "1910694516882819505"],
+              "lendOrders": 0
+            }
+          }
+        }
+      },
+      {
+        "query": "me(user: \"alice\") { margin(market: 1) }",
+        "answer": {
+          "me": {
+            "margin": ["0", "999"]
+          }
+        }
+      },
+      {
+        "query": "me(user: \"bob\") { margin(market: 1) }",
+        "answer": {
+          "me": {
+            "margin": ["362302", "43"]
+          }
+        }
+      },
+      {
+        "query": "me(user: \"carol\") { margin(market: 1) }",
+        "answer": {
+          "me": {
+            "margin": ["4898084", "0"]
+          }
+        }
+      },
+      {
+        "query": "me(user: \"dave\") { margin(market: 1) }",
+        "answer": {
+          "me": {
+            "margin": ["4890083", "0"]
+          }
+        }
+      }
+    ]
+  }
+}

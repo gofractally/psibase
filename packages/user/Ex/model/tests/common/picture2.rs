@@ -70,7 +70,7 @@ pub struct DebtPic {
     pub earn: (u16, i8),
     /// `held[c]` and `ds[t]` of the weakest position; both 0: none.
     pub weak: (u64, u128),
-    /// `LOST[t]`, from event 15 (run 4).
+    /// `LOST[t]`: the read's, and what each event 15 said went to it since (run 5).
     pub lost: u64,
 }
 
@@ -104,7 +104,18 @@ pub struct Picture2 {
     pub lend_orders: BTreeMap<u64, (String, u128, u128, u64, u64, u32)>,
 }
 
-pub type LendPic = (u128, u128, ex_model::wide::W, u128, u128);
+pub type LendPic = (
+    u128,
+    u128,
+    ex_model::wide::W,
+    u128,
+    u32,
+    u128,
+    ex_model::wide::W,
+    u32,
+    u128,
+    u128,
+);
 
 /// floor(a * b / den) with a product of up to 256 bits, for den <= 2^127:
 /// the plugin's own arithmetic, bit by bit of `b` (value = value * 2 +
@@ -157,7 +168,10 @@ impl Picture2 {
                     let price = ex_model::Price::from_rank(key.2);
                     (
                         (key.0, key.1, (price.m, price.x), *g),
-                        (lg.sl, lg.sn, lg.e, lg.gacc, lg.snap_a),
+                        (
+                            lg.sl, lg.sn, lg.e, lg.due, lg.base, lg.sn0, lg.e0, lg.base0, lg.gacc,
+                            lg.snap_a,
+                        ),
                     )
                 })
                 .collect(),
@@ -355,15 +369,18 @@ impl Picture2 {
                     built,
                     borrow_since,
                 } => (self.open, self.built, self.borrow_since) = (open, built, borrow_since),
-                // 15 carries `LOST` after the loss, an absolute value like
-                // the rest: the one figure of a `DebtPool` event 7 leaves out.
+                // 15 carries what of the loss went to `LOST` (run 5, the
+                // coordinator's (xv): no longer the total): the one figure of
+                // a `DebtPool` event 7 leaves out is the read's, and each
+                // event 15 ADDS to it. Not absolute: an event 15 applied
+                // twice would count twice (live-2.md, the run 5 line).
                 Event2::LossBooked {
                     market,
                     token,
-                    lost,
+                    to_lost,
                     ..
                 } => {
-                    self.debts.entry((market, token)).or_default().lost = lost;
+                    self.debts.entry((market, token)).or_default().lost += to_lost;
                 }
                 Event2::LendChanged {
                     market,
@@ -373,11 +390,18 @@ impl Picture2 {
                     sl,
                     sn,
                     e,
+                    due,
+                    base,
+                    sn0,
+                    e0,
+                    base0,
                     gacc,
                     snap_a,
                 } => {
-                    self.lend
-                        .insert((market, side, price, generation), (sl, sn, e, gacc, snap_a));
+                    self.lend.insert(
+                        (market, side, price, generation),
+                        (sl, sn, e, due, base, sn0, e0, base0, gacc, snap_a),
+                    );
                 }
                 Event2::LendOrderChanged {
                     account,

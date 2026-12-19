@@ -131,6 +131,13 @@ pub fn enter(market: u32, base: u64, quote: u64, at_least: u64) -> Step {
         json!({ "market": market, "base": n(base), "quote": n(quote), "atLeast": n(at_least) }),
     )
 }
+/// Rule 4b, the read: what of the market's other token goes with `amount` of `token`.
+pub fn proportion(market: u32, token: u32, amount: u64) -> Step {
+    (
+        "inProportion",
+        json!({ "market": market, "token": token, "amount": n(amount) }),
+    )
+}
 pub fn exit(market: u32, shares: u64, least: (u64, u64)) -> Step {
     (
         "exitPool",
@@ -195,6 +202,7 @@ pub fn all() -> Vec<(String, Value)> {
     out.extend(book());
     out.extend(takes());
     out.extend(pools());
+    out.extend(proportions());
     out.extend(edges());
     out.extend(adversarial());
     // Stage 2 (vectors-2.md): the families of the sub-stages built.
@@ -681,6 +689,85 @@ fn pools() -> Vec<(String, Value)> {
             .step("carol", enter(2, 0, 1_000_000_000, 0))
             .step("alice", create(4, 3, 1_000_000, 1_000_000, 0))
             .step("alice", claim(1))
+            .done(),
+    ]
+}
+
+/// Rule 4b. The amounts an entry is made with are the answers of the step
+/// before it, typed here; `tests/hand.rs` holds each to its figure worked by
+/// hand, and that the entry then converts nothing.
+fn proportions() -> Vec<(String, Value)> {
+    vec![
+        vec("proportion-both-tokens", &["4b", "4", "TS A1"], "Rule 4b, the read `inProportion`: the least amount of the market's other token with which the given amount is not in excess by rule 4's own test, on the pool's ROWS (reserve plus fee pot). Asked by an account that holds nothing and has no row (erin). With an empty pot the usual market answers 100 quote a base exactly; after a buy and a sell both pots hold something and the answers are no longer whole: each is rounded UP. One atom of either token; then an entry with the answered amounts from the base side (carol) and from the quote side (dave) converts nothing: `sold`, `bought` and `fee` are 0 and no `traded` is sent. A second market on the same two tokens the other way round (base 2, quote 1) is answered from its own pool.")
+            .usual()
+            .step("erin", proportion(1, 1, 1_000_000))
+            .step("bob", take(1, BUY, 1_000_000, p(801), 0))
+            .step("bob", take(1, SELL, 3_000_000, p(799), 0))
+            .step("erin", proportion(1, 1, 1_000_000))
+            .step("erin", proportion(1, 2, 100_000_000))
+            .step("erin", proportion(1, 1, 1))
+            .step("erin", proportion(1, 2, 1))
+            .step("carol", enter(1, 1_000_000, 99_874_938, 0))
+            .step("erin", proportion(1, 2, 250_000_000))
+            .step("dave", enter(1, 2_503_131, 250_000_000, 0))
+            .step("alice", create(2, 1, 5_000_000_000, 70_000_000, 3000))
+            .step("erin", proportion(2, 1, 1_000_000))
+            .step("erin", proportion(2, 2, 1_000_000))
+            .step("erin", proportion(1, 1, 1_000_000))
+            .done(),
+        vec("proportion-refusals", &["4b", "TS A3"], "Rule 4b's refusals, in their order: `no market` (whatever the token and the amount); `not this market's token` (a token that does not exist; the market's own share token, which does), before the amount is looked at; `zero amount` (either token); `overflow` when the answer does not fit a u64. The usual market answers 100 quote a base exactly: 184,467,440,737,095,516 base is the most whose answer fits (18,446,744,073,709,551,600), one atom more is `overflow`, and so is 2^64 - 1; 2^64 - 1 quote is answered (184,467,440,737,095,517 base, rounded up). The sender holds nothing: a read takes nothing and needs nothing.")
+            .usual()
+            .step("erin", proportion(9, 9, 0))
+            .step("erin", proportion(1, 9, 0))
+            .step("erin", proportion(1, 3, 0))
+            .step("erin", proportion(1, 3, 1000))
+            .step("erin", proportion(1, 1, 0))
+            .step("erin", proportion(1, 2, 0))
+            .step("erin", proportion(1, 1, u64::MAX))
+            .step("erin", proportion(1, 1, 184_467_440_737_095_516))
+            .step("erin", proportion(1, 1, 184_467_440_737_095_517))
+            .step("erin", proportion(1, 2, u64::MAX))
+            .done(),
+        vec("proportion-at-a-level", &["4b", "4", "TS G1"], "Rule 4b where a level rests at the pool's own price, on either side. FIRST an ask of 2,000,000 at 100.125 that a buy has walked the pool up to and partly filled: the answered amounts enter from the base side and from the quote side with no leg (the ask is not touched). THEN the pool is sold down to 99.875, where a bid is left that cannot buy one atom (TS G1: two bids of 13, a sell of 25 into them, one cancelled: 51 quote) above a bid of 1,000 at 99.75. From the base side the answer is over by under an atom of quote: the entry looks at the asks and touches nothing. From the quote side the answer is over by under an atom of BASE, so rule 4 looks at the bids: it closes the bid that cannot buy and passes it over (one `levelChanged`, closed), and still makes no leg: `sold`, `bought`, `fee` and `levels` are 0.")
+            .usual()
+            .step("bob", post(1, SELL, 2_000_000, p(801)))
+            .step("carol", take(1, BUY, 1_500_000, p(801), 0))
+            .step("erin", proportion(1, 1, 1_000_000))
+            .step("dave", enter(1, 1_000_000, 100_125_151, 0))
+            .step("erin", proportion(1, 2, 100_000_000))
+            .step("dave", enter(1, 998_751, 100_000_000, 0))
+            .step("carol", take(1, SELL, 5_000_000, p(799), 0))
+            .step("bob", post(1, BUY, 13, p(799)))
+            .step("dave", post(1, BUY, 13, p(799)))
+            .step("bob", post(1, BUY, 1000, p(798)))
+            .step("carol", take(1, SELL, 25, p(799), 25))
+            .step("dave", cancel(3))
+            .step("erin", proportion(1, 1, 1_000_000))
+            .step("dave", enter(1, 1_000_000, 99_875_026, 0))
+            .step("erin", proportion(1, 2, 100_000_000))
+            .step("dave", enter(1, 1_001_252, 100_000_000, 0))
+            .done(),
+        vec("proportion-far-apart", &["4b", "4", "N6"], "Rule 4b between tokens of very different atoms: base of precision 8 (4,000,000,000 atoms, 40 units), quote of precision 0 (90,000), fee 3,000 ppm; one quote atom is worth some 44,444 base atoms. One base atom is answered with one quote atom (the least whole amount), one quote atom with 44,445 base atoms. After a buy and a sell the pots hold 7 quote atoms and 150,000 base atoms, which the answers count (one quote atom: 43,339). One atom of each is in proportion and still buys no whole share while a pot holds something: rule 4's own `too few shares`. The entries with the answers for 7 quote atoms and for 123,456,789,012 base atoms convert nothing; what comes back (43,318 and 38,727 base atoms) is under one quote atom's worth. Near the top: 400,000,000,000,000 quote is answered in base, 430,000,000,000,000 is `overflow`.")
+            .token(1, 8)
+            .token(2, 0)
+            .fund("alice", 1, RICH)
+            .fund("alice", 2, RICH)
+            .fund("bob", 1, RICH)
+            .fund("bob", 2, RICH)
+            .step("alice", create(1, 2, 4_000_000_000, 90_000, 3000))
+            .step("erin", proportion(1, 1, 1))
+            .step("erin", proportion(1, 2, 1))
+            .step("bob", take(1, BUY, 100_000_000, ANY_BUY, 0))
+            .step("bob", take(1, SELL, 50_000_000, ANY_SELL, 0))
+            .step("erin", proportion(1, 1, 1))
+            .step("erin", proportion(1, 2, 1))
+            .step("bob", enter(1, 1, 1, 0))
+            .step("erin", proportion(1, 2, 7))
+            .step("bob", enter(1, 303_368, 7, 0))
+            .step("erin", proportion(1, 1, 123_456_789_012))
+            .step("bob", enter(1, 123_456_789_012, 2_848_712, 0))
+            .step("erin", proportion(1, 2, 400_000_000_000_000))
+            .step("erin", proportion(1, 2, 430_000_000_000_000))
             .done(),
     ]
 }

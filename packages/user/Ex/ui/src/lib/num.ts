@@ -40,8 +40,27 @@ export const trim = (v: number, d = 4): string => {
     const s = fixed(v, d);
     return s.includes(".") ? s.replace(/0+$/, "").replace(/\.$/, "") : s;
 };
-/** An amount for reading: at most `d` places. */
-export const amount = (atoms: Quantity, precision: number, d = 4): string => trim(units(atoms, precision), Math.min(d, precision));
+/**
+ * A figure that is WORKED OUT (a pool's size, what shares are worth, fees over a day), for reading: at least `least`
+ * places and as many more as leave four digits that say something, never more than `most` (the places of the token
+ * it is counted in). A fixed two places would make 0 of 0.0003 of a token that is worth much.
+ */
+export const about = (v: number, most: number, least = 0): string => {
+    const size = Math.abs(v);
+    return trim(v, Math.max(0, Math.min(most, Math.max(least, size > 0 && isFinite(size) ? 3 - Math.floor(Math.log10(size)) : 0))));
+};
+/**
+ * An amount for reading: grouped, at most `d` places (rounded half up), trailing zeros dropped. EXACT, whatever its
+ * size: whole-number arithmetic. (An amount is 64 bits; a number holds 53, and a balance read through one loses its
+ * smallest units past 9,007,199,254,740,992 of them.)
+ */
+export const amount = (atoms: Quantity, precision: number, d = precision): string => {
+    const places = Math.max(0, Math.min(d, precision)), cut = pow10(precision - places), unit = pow10(places); // prettier-ignore
+    const size = atoms < 0n ? -atoms : atoms, v = (size + cut / 2n) / cut; // prettier-ignore
+    const whole = (v / unit).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    const part = places ? (v % unit).toString().padStart(places, "0").replace(/0+$/, "") : "";
+    return (atoms < 0n && v > 0n ? "-" : "") + whole + (part ? "." + part : "");
+};
 
 /** Quote atoms per base atom, as quote UNITS per base UNIT. */
 export const priceScale = (basePrecision: number, quotePrecision: number): number => 10 ** quotePrecision / 10 ** basePrecision;
@@ -49,12 +68,51 @@ export const gridNumber = (p: Price, basePrecision: number, quotePrecision: numb
 export const ratioNumber = (r: Ratio | Pair, basePrecision: number, quotePrecision: number): number =>
     r.base > 0n ? Number(r.quote) / Number(r.base) / priceScale(basePrecision, quotePrecision) : 0;
 
-/** Places a price is read with: fewer for a dear token. */
-export const priceDecimals = (price: number): number => (price >= 100 ? 2 : price >= 1 ? 3 : 5);
+/**
+ * Places a price is read with: fewer for a dear token, and for a price far under 1 (a token of many places priced
+ * in one that is worth much: 0.00001) as many as leave FOUR DIGITS THAT SAY SOMETHING: a grid price is told from the
+ * next one by its fourth. Five places for every such price would make 0.00001 of them all.
+ */
+export const priceDecimals = (price: number): number => (price >= 100 ? 2 : price >= 1 ? 3 : price > 0 ? Math.min(18, Math.max(5, 3 - Math.floor(Math.log10(price)))) : 5);
 export const pct = (ppm: number): string => (ppm / 1e4).toFixed(2) + "%";
 
-export const clock = (t: number): string => new Date(t * 1000).toISOString().slice(11, 19);
-export const stamp = (t: number): string => new Date(t * 1000).toISOString().slice(0, 16).replace("T", " ");
-export const shortStamp = (t: number): string => stamp(t).slice(5);
+// TIMES ARE THE PERSON'S OWN: every time shown is in the device's time zone and written the device's way (a day as
+// "Dec 19", an hour as "2:03 PM" or "14:03", whichever the device says). No time on the page is in another zone, and
+// none names a zone. (`t`: seconds since 1970, as everywhere in hooks.ts.)
+const written = (options: Intl.DateTimeFormatOptions) => {
+    let made: Intl.DateTimeFormat | null = null;
+    return (t: number): string => (made ??= new Intl.DateTimeFormat(undefined, options)).format(new Date(t * 1000));
+};
+/** A time of day with its seconds (the tape). */
+export const clock = written({ hour: "numeric", minute: "2-digit", second: "2-digit" });
+/** A time of day (a chart's axis). */
+export const timeText = written({ hour: "numeric", minute: "2-digit" });
+/** A day (a chart's axis). */
+export const dayText = written({ month: "short", day: "numeric" });
+const dateText = written({ year: "numeric", month: "short", day: "numeric" });
+/**
+ * A day and a time of day (a row). The two are the device's; they are joined HERE, by a comma: a device that joins
+ * them with a word of its own ("Dec 19 at 2:03 PM") would make "cancels at Dec 19 at 2:03 PM" of a row's words.
+ */
+export const shortStamp = (t: number): string => `${dayText(t)}, ${timeText(t)}`;
+/** The same with its year. */
+export const stamp = (t: number): string => `${dateText(t)}, ${timeText(t)}`;
+
+// A TIME THAT IS TYPED is the device's time too, in the field's own form: YYYY-MM-DD HH:MM (digits; the marks are put
+// in as they are typed, form.tsx `dateTyped`).
+const two = (v: number) => String(v).padStart(2, "0");
+/** A time as the field has it. */
+export const typedStamp = (t: number): string => {
+    const d = new Date(t * 1000);
+    return `${String(d.getFullYear()).padStart(4, "0")}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+};
+/** The time a field's text names, in seconds; null: it is not a whole time (yet). */
+export const typedTime = (text: string): number | null => {
+    const m = /^(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d)$/.exec(text);
+    if (!m) return null;
+    const [y, mo, d, h, mi] = m.slice(1).map(Number);
+    const t = new Date(y, mo - 1, d, h, mi).getTime();
+    return isNaN(t) ? null : Math.floor(t / 1000);
+};
 export const inTime = (s: number): string =>
     s < 90 ? "in " + Math.max(0, Math.round(s)) + " s" : s < 5400 ? "in " + Math.round(s / 60) + " min" : s < 129600 ? "in " + Math.round(s / 3600) + " h" : "in " + Math.round(s / 86400) + " d";

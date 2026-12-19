@@ -199,6 +199,21 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
         _ if held > 0 => 1 + rng.below(held),
         _ => rng.amount(usual),
     };
+    // Run 5 (the 22:30 decisions' THEN): the borrowing flavour draws amounts OF SIZE, at or
+    // over the market's least position, nine times in ten, so that what it is for (borrows,
+    // covers, repayments) is not refused `position too small`. The other flavours draw as
+    // they did.
+    let least =
+        m.s2.markets
+            .get(&market)
+            .map_or(10_000, |k| k.params.min_position as u64);
+    let sized = |rng: &mut Rng, usual: u64| {
+        if flavour == 5 && rng.below(10) != 0 {
+            least + rng.below(usual.max(least))
+        } else {
+            rng.amount(usual)
+        }
+    };
     let act = match rng.weighted(&WEIGHTS[flavour]) {
         0 => {
             // A deposit `ex` does not make: the owner's own, or a stranger's.
@@ -222,7 +237,7 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
         3 => Action::ToMargin {
             market,
             token,
-            amount: rng.amount(usual),
+            amount: sized(rng, usual),
         },
         4 => Action::ToSpot {
             market,
@@ -244,7 +259,7 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
                 market,
                 mode: 1,
                 side,
-                amount: rng.amount(usual),
+                amount: sized(rng, usual),
                 worst_price,
                 at_least: 0,
             }
@@ -339,7 +354,22 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
                     .get(&market)
                     .map_or(m.s2.defaults, |k| k.params);
             match rng.below(5) {
-                0 => p.speed_ppm = *rng.pick(&[0, 10_000, 30_000, 50_000, 60_000]),
+                0 => {
+                    p.speed_ppm = *rng.pick(&[0, 10_000, 30_000, 50_000, 60_000]);
+                    // Rule 21's tie (run 5): the operator moves the margin with the band and
+                    // ends borrowing where the band is off; one time in four it does not, and
+                    // of the five bands only 1% is then taken.
+                    if rng.below(4) != 0 {
+                        if p.speed_ppm == 0 {
+                            p.debt_limit_ppm = 0;
+                        } else {
+                            p.debt_limit_ppm = 500_000;
+                            p.maintenance_margin_ppm = p
+                                .maintenance_margin_ppm
+                                .max(1_000_000 + p.speed_ppm / 10 * 22);
+                        }
+                    }
+                }
                 1 => p.slow_window = *rng.pick(&[1, 60, 600, 3600, 0]),
                 2 => {
                     p.exit_rate_ppm = *rng.pick(&[0, 1_000, 50_000, 400_000, 1_000_000, 1_000_001])
@@ -459,7 +489,7 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
             let amount = if rng.below(3) == 0 {
                 0
             } else {
-                rng.amount(usual * 40)
+                sized(rng, usual * 40)
             };
             let worst_price = match rng.below(4) {
                 0 => near(rng, m, market),
@@ -548,6 +578,23 @@ fn name(a: &Action) -> &'static str {
 
 #[derive(Default, PartialEq, Debug)]
 struct Seen {
+    /// Accepted `payBack`s that left their sender's own position weaker (`weakens`). Rule 15
+    /// (run 5, the coordinator's word): NONE by the rule's reading, and the checker says so
+    /// after every step. `weak_by_interest`: those whose raw figures alone are lower, because
+    /// the action's own clock step charged more interest than the sale gained (and the first).
+    weak: u32,
+    weak_by_interest: u32,
+    first_by_interest: Option<String>,
+    /// Rule 15's break-even at work, measured against the rule before it (the same step sent
+    /// under the planted `RepayAnyPrice`): `payBack`s that repaid and sold LESS collateral than
+    /// the rule before would have (the bound cut them short), and `payBack`s refused `nothing
+    /// done` that the rule before would have taken (the bound left nothing to sell).
+    cut_short: u32,
+    nothing_sold: u32,
+    /// C4's bound (run 5, 22:30, B): the clock steps that charged less than was due, and the
+    /// interest not charged.
+    cut: u32,
+    forgone: u64,
     accepted: BTreeMap<&'static str, u32>,
     refused: BTreeMap<String, u32>,
     /// Takes that ended at the band; deposits by somebody else than the
@@ -558,6 +605,15 @@ struct Seen {
     borrows: u32,
     covers: u32,
     losses: u32,
+    /// I16: the largest loss K6 booked; steps after which a position of at least `DUST` atoms
+    /// of collateral could not be covered in full (and the first), and of less.
+    loss_most: u64,
+    /// Cover steps that took the whole debt; takes whose legs ended before their first.
+    whole: u32,
+    ended: u32,
+    broke_real: u32,
+    broke_dust: u32,
+    first_real: Option<String>,
     paid_back: u32,
     strangers: u32,
     by_rate: u64,
@@ -726,6 +782,12 @@ impl Shadow {
                         .filter(|l| l.market == *id)
                         .map(|l| mul_div_floor([l.pool.1, l.pool.3][t], l.shares, l.pool.4) as u64)
                         .sum();
+                    // (Run 5, K1c: where K1 followed the action's clock step the debt also
+                    // moved by a repayment or a cover, and their fee, penalty and rounding
+                    // reached the pot: this sum is not asked there.)
+                    if out.more.clock.0 > 0 {
+                        continue;
+                    }
                     // A leaver's action changes `SD` only by its clock step's interest (C4), and what
                     // of that is not the lenders' (`OWED`) went to this pot before the slice.
                     let interest =
@@ -794,6 +856,94 @@ impl Shadow {
     }
 }
 
+/// Whether `who`'s position in `market` is WEAKER in `next` than in `m`: for a token it still
+/// owes, collateral over debt is lower (`C' * D < C * D'`, exact). Collateral as I16 reads it
+/// (the margin row as it stands). Two readings of `D`, the debt before:
+/// - `.0`, THE RULE'S (rule 15, I17; written here apart from the checker): what the shares he
+///   had before are worth at the share price AFTER the action. The action's own clock step
+///   charges interest whatever he sends; that is not the repayment's doing.
+/// - `.1`, THE RAW FIGURES: what he owed before the action began (less what his row held of the
+///   token owed, which M2 repays first), the step's own interest counted against the repayment.
+fn weakens(m: &Model, next: &Model, who: &str, market: u32) -> (bool, bool) {
+    let (Some(mk), Some(p), Some(p1)) = (
+        m.markets.get(&market),
+        m.s2.positions.get(&(who.to_string(), market)),
+        next.s2.positions.get(&(who.to_string(), market)),
+    ) else {
+        return (false, false);
+    };
+    let row = Address::margin(who, market);
+    let tokens = [mk.base, mk.quote];
+    let mut weak = (false, false);
+    for t in 0..2 {
+        if p.ds[t] == 0 || p1.ds[t] == 0 {
+            continue;
+        }
+        let (c, c1) = (
+            m.ledger.balance(&row, tokens[1 - t]) as u128,
+            next.ledger.balance(&row, tokens[1 - t]) as u128,
+        );
+        let d1 = next
+            .debt(market, t, p1.ds[t])
+            .saturating_sub(next.ledger.balance(&row, tokens[t])) as u128;
+        if d1 == 0 {
+            continue;
+        }
+        let after = &next.s2.markets[&market].debt[t];
+        // ceil(ds_before * SD_after / DS_after)
+        let exact = w(p.ds[t])
+            .mul(w(after.sd))
+            .div_ceil(w(after.ds))
+            .to_u128()
+            .expect("a debt");
+        let raw = m
+            .debt(market, t, p.ds[t])
+            .saturating_sub(m.ledger.balance(&row, tokens[t])) as u128;
+        weak.0 |= c1 * exact < c * d1;
+        weak.1 |= c1 * raw < c * d1;
+    }
+    weak
+}
+
+/// A stream's clock: mostly the same block or the next second; now and then a long gap.
+fn tick(rng: &mut Rng) -> u32 {
+    match rng.below(40) {
+        0..=15 => 0,
+        16..=27 => 1,
+        28..=32 => 2 + rng.below(30) as u32,
+        33..=35 => 600,
+        36..=37 => 3600,
+        38 => 86_400,
+        _ => {
+            if rng.below(6) == 0 {
+                31_536_000
+            } else {
+                7 * 86_400
+            }
+        }
+    }
+}
+
+/// The state a stream reaches BEFORE its step `at` (the block's time set), the time, and the
+/// step itself: the stream's own clock, actions and model, nothing checked.
+fn before_step(seed: u64, flavour: usize, at: u32, faults: Faults) -> (Model, u32, String, Action) {
+    let mut rng = Rng(seed ^ (flavour as u64) << 32);
+    let mut m = start(faults, if flavour == 5 { 47 } else { 35 });
+    let mut now = 1000u32;
+    for i in 0.. {
+        now = now.saturating_add(tick(&mut rng)).min(4_000_000_000);
+        m.at_block(now);
+        let (who, act) = action(&mut rng, &m, flavour);
+        if i == at {
+            return (m, now, who.to_string(), act);
+        }
+        if let Ok((next, _)) = m.step(now, who, &act) {
+            m = next;
+        }
+    }
+    unreachable!()
+}
+
 /// Runs `steps` random actions; the first invariant that fails, with its step.
 fn fuzz(seed: u64, flavour: usize, steps: u32, faults: Faults) -> Result<Seen, String> {
     stream(seed, flavour, steps, faults, false)
@@ -808,6 +958,39 @@ fn stream(
     faults: Faults,
     shadow_only: bool,
 ) -> Result<Seen, String> {
+    stream_under(seed, flavour, steps, faults, shadow_only, false)
+}
+
+/// `hold`: run 5's candidate (D) is on, and with it the checker's I16
+/// ("no default" after every step, K6 books nothing).
+fn stream_under(
+    seed: u64,
+    flavour: usize,
+    steps: u32,
+    faults: Faults,
+    shadow_only: bool,
+    before: bool,
+) -> Result<Seen, String> {
+    // `before`: the rules before run 5's 21:00 decisions, planted (a tenth a cover step, legs
+    // that go on while somebody is outside, rule 21 without the tie).
+    let faults = if before {
+        faults
+            .with(Fault::CoverNotToInside)
+            .with(Fault::LegsPastBacklog)
+            .with(Fault::TakeOutPastBacklog)
+            .with(Fault::CushionNotTied)
+            .with(Fault::TieBandOff)
+            .with(Fault::TieInterest)
+            // Points 5 and 6 of the same decisions.
+            .with(Fault::LeastOff)
+            .with(Fault::CoverLeavesDust)
+            .with(Fault::LeastUnderFloor)
+            .with(Fault::NoCoverAhead)
+        // (The 22:30 decisions A, B, C stay in force in these streams: the checker
+        // holds B's bound in every stream, I7, and names a stream that charges past it.)
+    } else {
+        faults
+    };
     let mut rng = Rng(seed ^ (flavour as u64) << 32);
     // Flavour 5 has BORROW and COVER open; the others run the parts of 2a, 2b and 2f alone.
     let mut m = start(faults, if flavour == 5 { 47 } else { 35 });
@@ -820,22 +1003,7 @@ fn stream(
         if i == steps / 2 {
             pictures.push((Picture::read(&m), Picture2::read(&m)));
         }
-        // The clock: mostly the same block or the next second; now and then a long gap.
-        let gap = match rng.below(40) {
-            0..=15 => 0,
-            16..=27 => 1,
-            28..=32 => 2 + rng.below(30) as u32,
-            33..=35 => 600,
-            36..=37 => 3600,
-            38 => 86_400,
-            _ => {
-                if rng.below(6) == 0 {
-                    31_536_000
-                } else {
-                    7 * 86_400
-                }
-            }
-        };
+        let gap = tick(&mut rng);
         now = now.saturating_add(gap).min(4_000_000_000);
         if gap == 0 {
             seen.same_block += 1;
@@ -846,7 +1014,88 @@ fn stream(
         let said = |t: String| {
             format!("{t} (seed {seed}, flavour {flavour}, step {i} at {now}: {who} {act:?})")
         };
-        match m.step(now, who, &act) {
+        // A TRACING AID (run 5, 19 Dec, how seed 155 was read): `EX_TRACE=a..b` prints, for the
+        // steps a to b of every stream run, the action, the state before and after (pool,
+        // average, debts, positions, lend levels, I16) and what the step did. It steps a copy.
+        let tracing = std::env::var("EX_TRACE").ok().and_then(|t| {
+            let (a, b) = t.split_once("..")?;
+            Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?))
+        });
+        let dump = |m: &Model, tag: &str| {
+            for (id, m2) in &m.s2.markets {
+                let Some(mk) = m.markets.get(id) else {
+                    continue;
+                };
+                let rr = m.s2.reference_reserves(*id, mk.x, mk.y);
+                eprintln!(
+                    "  {tag} market {id}: x {} y {} rr {:?} time {} fee {} debt0 {:?}",
+                    mk.x, mk.y, rr, m2.time, mk.fee_ppm, m2.debt[0]
+                );
+                eprintln!("  {tag} market {id}: debt1 {:?}", m2.debt[1]);
+                for ((who, market), p) in &m.s2.positions {
+                    if market != id || p.ds == [0, 0] {
+                        continue;
+                    }
+                    let row = Address::margin(who, *id);
+                    eprintln!(
+                        "  {tag}   {who}: ds {:?} owes [{}, {}] row [{}, {}] lend_orders {}",
+                        p.ds,
+                        m.debt(*id, 0, p.ds[0]),
+                        m.debt(*id, 1, p.ds[1]),
+                        m.ledger.balance(&row, mk.base),
+                        m.ledger.balance(&row, mk.quote),
+                        p.lend_orders
+                    );
+                }
+                for (k, lg) in m.s2.lend.iter().filter(|(k, _)| k.0 .0 == *id) {
+                    eprintln!("  {tag}   lend {k:?} {lg:?}");
+                }
+            }
+            eprintln!("  {tag} I16: {:?}", ex_model::check2::no_default(m));
+        };
+        if tracing.is_some_and(|(a, b)| a <= i && i <= b) {
+            eprintln!("STEP {i} at {now} (gap {gap}): {who} {act:?}");
+            dump(&m, "before");
+            match m.step(now, who, &act) {
+                Ok((next, out)) => {
+                    eprintln!("  -> ok {:?}; covers {:?}; losses {:?}; forgone {:?}; clock {:?}; take {:?}", out.result, out.more.covers, out.more.losses, out.more.forgone, out.more.clock, out.more.take);
+                    for t in &out.transfers {
+                        eprintln!("     transfer {:?}", t);
+                    }
+                    dump(&next, "after");
+                }
+                Err(t) => eprintln!("  -> refused {t}"),
+            }
+        }
+        // Rule 15's break-even, measured (run 5): what the SAME `payBack` does under the rule
+        // before (planted `RepayAnyPrice`), beside what it does under the rules.
+        let sold = |r: &Result<(Model, Outcome), String>| match r {
+            Ok((_, out)) => match (&act, &out.result) {
+                (Action::Two(Action2::PayBack { .. }), Answer::Take(r)) => Some((r.base, r.quote)),
+                _ => None,
+            },
+            Err(_) => None,
+        };
+        let stepped = m.step(now, who, &act);
+        if matches!(act, Action::Two(Action2::PayBack { .. })) && faults == Faults::NONE {
+            let mut twin = m.clone();
+            twin.faults = Faults::one(Fault::RepayAnyPrice);
+            match (sold(&stepped), sold(&twin.step(now, who, &act))) {
+                (Some(a), Some(b)) if a != b && a != (0, 0) => seen.cut_short += 1,
+                (Some((0, 0)), Some(b)) if b != (0, 0) => seen.nothing_sold += 1,
+                (None, Some(b)) if b != (0, 0) => {
+                    // Only the refusal for nothing sold is the bound's.
+                    assert_eq!(
+                        stepped.as_ref().err().map(String::as_str),
+                        Some("nothing done"),
+                        "seed {seed}, step {i}"
+                    );
+                    seen.nothing_sold += 1
+                }
+                _ => {}
+            }
+        }
+        match stepped {
             Ok((next, out)) => {
                 if !shadow_only {
                     check_invariants(&m, who, &act, &next, &out).map_err(&said)?;
@@ -859,8 +1108,82 @@ fn stream(
                     seen.band_stops += 1;
                 }
                 seen.borrows += out.more.take.as_ref().is_some_and(|t| t.borrowed > 0) as u32;
+                seen.cut += !out.more.forgone.is_empty() as u32;
+                seen.forgone += out.more.forgone.iter().map(|f| f.2).sum::<u64>();
                 seen.covers += out.more.covers.len() as u32;
                 seen.losses += out.more.losses.len() as u32;
+                seen.whole += out
+                    .more
+                    .covers
+                    .iter()
+                    .filter(|c| c.target >= c.debt)
+                    .count() as u32;
+                seen.ended += out.more.take.as_ref().is_some_and(|t| t.stopped == 2) as u32;
+                // Run 5, the 21:00 decisions' THEN: under the rules as they stand "no
+                // default" (I16) and "K6 books nothing" are asserted after EVERY step of
+                // EVERY stream of this file, the seed in the text. No switch.
+                if faults == Faults::NONE {
+                    if let Some(l) = out.more.losses.first() {
+                        return Err(said(format!("K6 booked a loss: {l:?}")));
+                    }
+                    ex_model::check2::no_default(&next).map_err(&said)?;
+                    // I16 AT THE POOL AS IT STANDS (run 5, the coordinator's word on rule
+                    // 15, thing 3): asserted beside I16. It names the step that leaves a
+                    // position short, not the poke after it.
+                    ex_model::check2::no_default_at(&next, true).map_err(&said)?;
+                }
+                if let Action::Two(Action2::PayBack { market, .. }) = &act {
+                    let (exact, raw) = weakens(&m, &next, who, *market);
+                    seen.weak += exact as u32;
+                    if raw && !exact {
+                        seen.weak_by_interest += 1;
+                        seen.first_by_interest.get_or_insert_with(|| {
+                            let figures = |m: &Model| {
+                                let p = &m.s2.positions[&(who.to_string(), *market)];
+                                (
+                                    p.held,
+                                    [0, 1].map(|t| m.debt(*market, t, p.ds[t])),
+                                    m.s2.markets[market].debt.clone().map(|d| (d.sd, d.ds)),
+                                )
+                            };
+                            said(format!(
+                                "held, owed, (SD, DS) before {:?} and after {:?}",
+                                figures(&m),
+                                figures(&next)
+                            ))
+                        });
+                    }
+                }
+                // I16 (run 5), measured: K6's losses by size, and the positions the state
+                // after the step could not cover in full, by their collateral in atoms.
+                for l in &out.more.losses {
+                    seen.loss_most = seen.loss_most.max(l.2);
+                    if std::env::var("EX_DUST").is_ok() {
+                        eprintln!(
+                            "LOSS {:?} covers {:?} {}",
+                            l,
+                            out.more.covers,
+                            said(String::new())
+                        );
+                    }
+                }
+                if let Err(t) = ex_model::check2::no_default(&next) {
+                    let c: u64 = t
+                        .split("with collateral ")
+                        .nth(1)
+                        .and_then(|x| x.split(';').next())
+                        .and_then(|x| x.parse().ok())
+                        .expect("the collateral in I16's text");
+                    if c >= DUST {
+                        seen.broke_real += 1;
+                        seen.first_real.get_or_insert(said(t));
+                    } else {
+                        seen.broke_dust += 1;
+                        if std::env::var("EX_DUST").is_ok() {
+                            eprintln!("DUST {}", said(t));
+                        }
+                    }
+                }
                 seen.paid_back += (matches!(act, Action::Two(Action2::PayBack { .. }))
                     && out.more.take.as_ref().is_some_and(|t| t.repaid > 0))
                     as u32;
@@ -937,6 +1260,321 @@ fn stream(
 const SEEDS: [u64; 3] = [11, 12, 13];
 const STEPS: u32 = 1500;
 
+/// A position holding under this many atoms of collateral is DUST for I16's measure: one atom of
+/// it is then more than a hundredth of a per cent of it, and a cover's rounding (an atom a leg
+/// and the fee's) is no longer small against the cushion.
+const DUST: u64 = 10_000;
+
+/// Run 5, I16 in the streams that borrow and cover (flavour 5, seeds 11 to 22), under the
+/// rules as they stand less `faults` (`before`: the rules before the 21:00 decisions, planted):
+/// takes that borrowed, cover steps, K6's losses, the largest, steps that broke I16 for a
+/// position that is not dust, and for dust; then cover steps that took the whole debt, takes
+/// whose legs ended before their first (`stopped` 2: K1a, K1b, K2), and the refusals
+/// `covers come first` and `position too small`. And the first of the fifth.
+fn held_streams(before: bool, faults: Faults) -> ([u64; 10], Option<String>) {
+    let (mut row, mut first) = ([0u64; 10], None);
+    let (mut cut, mut forgone) = (0u32, 0u64);
+    for seed in 11..=22u64 {
+        let seen = stream_under(seed, 5, STEPS, faults, faults != Faults::NONE, before)
+            .unwrap_or_else(|t| panic!("{t}"));
+        tally(&mut row, &seen);
+        cut += seen.cut;
+        forgone += seen.forgone;
+        first = first.or(seen.first_real);
+    }
+    println!("    C4's bound in these 12 streams: {cut} clock steps charged less than was due, {forgone} atoms not charged");
+    (row, first)
+}
+
+fn tally(row: &mut [u64; 10], seen: &Seen) {
+    row[0] += seen.borrows as u64;
+    row[1] += seen.covers as u64;
+    row[2] += seen.losses as u64;
+    row[3] = row[3].max(seen.loss_most);
+    row[4] += seen.broke_real as u64;
+    row[5] += seen.broke_dust as u64;
+    row[6] += seen.whole as u64;
+    row[7] += seen.ended as u64;
+    for (i, text) in [(8, "covers come first"), (9, "position too small")] {
+        row[i] += seen.refused.get(text).copied().unwrap_or(0) as u64;
+    }
+}
+
+/// The rules of PART ONE of the 21:00 decisions (points 1 to 4): points 5 and 6 planted off.
+fn part_one() -> Faults {
+    Faults::one(Fault::LeastOff)
+        .with(Fault::CoverLeavesDust)
+        .with(Fault::LeastUnderFloor)
+        .with(Fault::NoCoverAhead)
+    // (With the 22:30 decisions A, B, C in force, as in every row here.)
+}
+
+/// Run 5, "no default" in the streams that borrow and cover (flavour 5, 12 seeds of 1,500
+/// steps). UNDER THE RULES AS THEY STAND every stream of this file asserts it after every
+/// step (`stream_under`: I16 and "K6 books nothing", the seed in the text); here the same
+/// streams are counted beside the rules before the coordinator's 21:00 decisions and beside
+/// part one of them (K3's least cover, K1a, the tie; no least position, no cover ahead), and
+/// the dust that point 5 closes is seen to come back with the least position planted off.
+#[test]
+fn the_streams_hold_no_default() {
+    // Before 21:00 (run 5, 22:30: the streams' amounts are of size now, and the clock's K1,
+    // the interest bound and the slice's limit are in force in every row; 19 Dec: and rule
+    // 15's "a repayment never weakens", which re-pinned the rows that plant something off):
+    // K6 books 20 times, the most 240,303; 19 steps leave a position of 10,000 atoms of
+    // collateral or more that cannot be covered in full. The first, pinned.
+    let (written, first) = held_streams(true, Faults::NONE);
+    println!("streams before 21:00: {written:?}; first: {first:?}");
+    // Part one: one such step (what the cover ahead closes), and K6 books 6 times, 41 atoms
+    // at most.
+    let (one, none) = held_streams(false, part_one());
+    println!("streams under part one: {one:?}");
+    // The rules as they stand: nothing breaks and nothing is booked (asserted in the stream).
+    let (held, _) = held_streams(false, Faults::NONE);
+    println!("streams under the rules: {held:?}");
+    // The least position planted off alone (the cover ahead stays): the dust is back.
+    let (dusty, _) = held_streams(
+        false,
+        Faults::one(Fault::LeastOff)
+            .with(Fault::CoverLeavesDust)
+            .with(Fault::LeastUnderFloor),
+    );
+    println!("streams with the least position planted off: {dusty:?}");
+    // K3's least cover planted off (tenth steps): K6 books a loss that is no dust.
+    let (tenth, _) = held_streams(false, Faults::one(Fault::CoverNotToInside));
+    println!("streams under the rules with tenth steps: {tenth:?}");
+    assert_eq!(written, WRITTEN);
+    let first = first.expect("a first failure");
+    assert!(
+        first.contains("erin owes 1199491 of token 1 of market 2 with collateral 16073")
+            && first.contains("seed 12, flavour 5, step 567"),
+        "{first}"
+    );
+    println!("part one, the first: {none:?}");
+    assert_eq!(none.is_some(), one[4] > 0);
+    assert_eq!(one, PART_ONE);
+    assert_eq!(held, THE_RULES);
+    // Seen red: without the least position K6 books 3 times (dust, 89 atoms at most). (Until
+    // rule 15's "a repayment never weakens", 19 Dec, five steps also left dust short by I16's
+    // measure and K6 booked 5 times; none is left short now.)
+    assert_eq!(dusty, LEAST_OFF);
+    assert!(dusty[2] > 0, "{dusty:?}");
+    // (Part two: with the least position and the cover ahead in force, tenth steps book
+    // nothing in these streams any more; they end 24 takes before their first leg where the
+    // least cover ends 2. K3's least cover is held red by its own vectors and reports.)
+    assert_eq!(tenth, TENTH);
+}
+// 19 Dec, rule 15 (a repayment never weakens) in force in every row: the three rows that
+// plant something off were [487, 1_058, 21, 240_303, 22, 454, 47, 0, 0, 0],
+// [487, 576, 3, 36, 1, 0, 36, 22, 28, 0] and [493, 602, 5, 89, 0, 5, 44, 19, 21, 0]; the
+// rules as they stand and the tenth steps did not move.
+const WRITTEN: [u64; 10] = [486, 1_058, 20, 240_303, 19, 457, 44, 0, 0, 0];
+const PART_ONE: [u64; 10] = [489, 571, 6, 41, 1, 0, 39, 22, 27, 0];
+// 19 Dec (a cover made ahead pays the pool, K1b (b)): 222 cover steps, 22 of a whole debt,
+// where 223 and 23 while the sender was paid; nothing short, nothing booked, as before.
+const THE_RULES: [u64; 10] = [429, 222, 0, 0, 0, 0, 22, 2, 6, 252];
+const LEAST_OFF: [u64; 10] = [490, 605, 3, 89, 0, 0, 43, 20, 22, 0];
+const TENTH: [u64; 10] = [427, 298, 0, 0, 0, 0, 21, 24, 6, 253];
+
+/// THE LONG RUN of `the_streams_hold_no_default`, for another machine (not part of the suite):
+/// `EX_SEEDS` seeds from 11 (default 1,000; about 2 s a seed) under the rules as they stand.
+/// Every stream asserts "no default" and "K6 books nothing" after every step; the first
+/// failure is the test's, with its seed.
+/// `cargo test --test fuzz2 the_streams_hold_no_default_long -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn the_streams_hold_no_default_long() {
+    let seeds: u64 = std::env::var("EX_SEEDS")
+        .ok()
+        .and_then(|t| t.parse().ok())
+        .unwrap_or(1_000);
+    // `EX_FROM`: the first seed (default 11). `EX_ALL`: every failing seed is printed with its
+    // text and the run goes on; it fails at the end if any did.
+    let from: u64 = std::env::var("EX_FROM")
+        .ok()
+        .and_then(|t| t.parse().ok())
+        .unwrap_or(11);
+    let all = std::env::var("EX_ALL").is_ok();
+    let mut row = [0u64; 10];
+    let mut failed = vec![];
+    let (mut weak, mut paid) = (0u32, 0u32);
+    let (mut by_interest, mut first_by_interest) = (0u32, None);
+    let (mut cut_short, mut nothing_sold) = (0u32, 0u32);
+    for seed in from..from + seeds {
+        match stream_under(seed, 5, STEPS, Faults::NONE, false, false) {
+            Ok(seen) => {
+                cut_short += seen.cut_short;
+                nothing_sold += seen.nothing_sold;
+                weak += seen.weak;
+                by_interest += seen.weak_by_interest;
+                first_by_interest = first_by_interest.or(seen.first_by_interest.clone());
+                paid += seen.paid_back;
+                tally(&mut row, &seen)
+            }
+            Err(t) if all => {
+                println!("FAILED seed {seed}: {t}");
+                failed.push(seed)
+            }
+            Err(t) => panic!("{t}"),
+        }
+    }
+    // THE BUILT RULE'S OWN FIGURES (rule 15, run 5), one line, to be read against the other
+    // machine's run of the emulation (`EX_GUARD`, commit 9af1d4964a: 56 held, 8,220 repaid, 0
+    // weaker, 32,604 borrows, 17,848 cover steps, 0 losses, 0 steps short, no failing seed).
+    println!(
+        "RULE 15, seeds {from}..{}: failing seeds {failed:?}; in the seeds that passed: payBacks that repaid {paid}; of them the break-even bound cut short {cut_short}; payBacks it left with nothing sold (`nothing done`) {nothing_sold}; left their sender weaker {weak} (and {by_interest} more by the raw figures alone: the action's own clock step charged more interest than the sale gained); borrows {}; cover steps {}; K6 losses {}; steps short {} and of dust {} (I16 at the average AND at the pool as it stands, asserted after every step: a step short is a failing seed)",
+        from + seeds, row[0], row[1], row[2], row[4], row[5]
+    );
+    if let Some(t) = first_by_interest {
+        println!("the first of those by the raw figures alone: {t}");
+    }
+    assert_eq!(weak, 0, "rule 15: a repayment left its sender weaker");
+    assert!(
+        failed.is_empty(),
+        "{} seeds failed: {failed:?}",
+        failed.len()
+    );
+    println!("{seeds} seeds under the rules: (borrows, cover steps, K6 losses, the largest, steps short that are not dust, of dust, covers of the whole debt, takes ended before their first leg, `covers come first`, `position too small`) {row:?}");
+    assert_eq!(row[2..6], [0, 0, 0, 0], "{row:?}");
+}
+
+/// Run 5, 19 Dec: THE SEED THE LONG RUN FOUND (the other machine, commit ba0d0c697b): seed 155
+/// of the borrowing flavour booked a loss of 196,198 in a `poke` at step 1333. Always run:
+/// under the rules as they stand this stream keeps "no default" and books nothing.
+#[test]
+fn seed_155_books_nothing() {
+    stream_under(155, 5, STEPS, Faults::NONE, false, false).unwrap_or_else(|t| panic!("{t}"));
+}
+
+/// The same seed under rule 15 as it was (planted `RepayAnyPrice`): the checker names the
+/// repayment that left its sender weaker, at its own step, one step before K6 booked.
+#[test]
+fn seed_155_is_red_under_any_price() {
+    let t = fuzz(155, 5, STEPS, Faults::one(Fault::RepayAnyPrice))
+        .err()
+        .expect("the rule before run 5's word on rule 15");
+    println!("{t}");
+    assert!(
+        t.contains("rule 15: a repayment left its sender weaker") && t.contains("step 1332"),
+        "{t}"
+    );
+}
+
+/// RULE 15 BY HAND, FROM THE LONG RUN'S TRACE (run 5, the coordinator's word on rule 15): step
+/// 1332 of seed 155, on the state the rule before reaches (the trace's own; planted
+/// `RepayAnyPrice` up to the step), sent under the rule and under the rule before.
+///
+/// Market 1, fee 1,000 ppm. The pool holds 975,017,828 base and 103,251,715,839 quote (105.897).
+/// Bob owes `D` = 85,703,630 quote against `C` = 849,488 base: break-even 100.889, with the fee
+/// 100.990. He sends `payBack(65,943,103, any price)`. A bid rests at 99.125 (793 / 8).
+///
+/// THE RULE. The pool is over his break-even, so the pool leg is made: the band (9b) lets the
+/// pool take 20,572 base, for 2,178,472 quote (105.89 a base); the fee is 21 base, so 20,593
+/// leave his row. The bid at 99.125 is under his break-even with the fee
+/// (99.125 * 849,488 * 1,000,000 = 84,205,498,000,000 < 85,703,630 * 1,001,000 =
+/// 85,789,333,630,000) and is NOT taken; it stays as it was. `stopped` = 3. He then owes
+/// 83,525,159 (85,703,630 - 2,178,472, and one atom of M2's rounding) against 828,895:
+/// `C' * D` = 828,895 * 85,703,630 = 71,039,310,388,850 >= `C * D'` = 849,488 * 83,525,159 =
+/// 70,953,620,268,592: not weaker. He is inside his line, and could be covered in full at the
+/// pool as it stands.
+///
+/// THE RULE BEFORE (planted). The same pool leg, then 643,275 base to the bid at 99.125 for
+/// 63,764,634 quote: 663,847 base sold, 665 of fee. He owes 19,760,525 against 184,976:
+/// 184,976 * 85,703,630 = 15,853,114,662,880 < 849,488 * 19,760,525 = 16,786,328,861,200:
+/// WEAKER (break-even 106.83 where it was 100.89), outside his line, and short at the pool
+/// as it stands; the next step's cover then books the loss the long run found.
+#[test]
+fn seed_155_step_1332_by_hand() {
+    use ex_model::check2::{never_weaker, no_default_at};
+    use ex_model::model::TakeResult;
+    use ex_model::stage2::TakeMore;
+    let (mut m, now, who, act) = before_step(155, 5, 1332, Faults::one(Fault::RepayAnyPrice));
+    assert_eq!(who, "bob");
+    assert_eq!(
+        act,
+        Action::Two(Action2::PayBack {
+            market: 1,
+            amount: 65_943_103,
+            worst_price: Ratio {
+                quote: 1,
+                base: u64::MAX
+            }
+        })
+    );
+    let key = ("bob".to_string(), 1);
+    let figures = |m: &Model| {
+        let p = &m.s2.positions[&key];
+        (m.debt(1, 1, p.ds[1]), p.held)
+    };
+    let bid = (
+        1,
+        ex_model::math::BID,
+        ex_model::Price { m: 793, x: -3 }.rank(),
+    );
+    assert_eq!(
+        (m.markets[&1].x, m.markets[&1].y, m.markets[&1].fee_ppm),
+        (975_017_828, 103_251_715_839, 1_000)
+    );
+    assert_eq!(figures(&m), (85_703_630, [849_488, 0]));
+    // The rule.
+    m.faults = Faults::NONE;
+    let (next, out) = m.step(now, &who, &act).expect("accepted");
+    assert_eq!(
+        out.result,
+        Answer::Take(TakeResult {
+            base: 20_572,
+            quote: 2_178_472,
+            fee: 21,
+            levels: 0
+        })
+    );
+    assert_eq!(
+        out.more.take,
+        Some(TakeMore {
+            borrowed: 0,
+            repaid: 2_178_472,
+            covers: 0,
+            stopped: 3
+        })
+    );
+    assert_eq!(figures(&next), (83_525_159, [828_895, 0]));
+    assert_eq!(
+        out.transfers.iter().map(|t| t.amount).collect::<Vec<_>>(),
+        [20_593]
+    );
+    assert_eq!(
+        next.levels[&bid], m.levels[&bid],
+        "the bid at 99.125 is not touched"
+    );
+    assert!(next.inside_position(1, &next.s2.positions[&key]));
+    never_weaker(&m, &who, &act, &next, &out).unwrap();
+    no_default_at(&next, true).unwrap();
+    // The rule before, planted.
+    m.faults = Faults::one(Fault::RepayAnyPrice);
+    let (next, out) = m.step(now, &who, &act).expect("accepted");
+    assert_eq!(
+        out.result,
+        Answer::Take(TakeResult {
+            base: 663_847,
+            quote: 65_943_106,
+            fee: 665,
+            levels: 1
+        })
+    );
+    assert_eq!(figures(&next), (19_760_525, [184_976, 0]));
+    assert_eq!(
+        out.transfers.iter().map(|t| t.amount).collect::<Vec<_>>(),
+        [63_764_634, 643_275, 21_237]
+    );
+    assert!(!next.inside_position(1, &next.s2.positions[&key]));
+    let weaker = never_weaker(&m, &who, &act, &next, &out).unwrap_err();
+    assert!(
+        weaker.contains("rule 15: a repayment left its sender weaker")
+            && weaker.contains("collateral 849488 -> 184976"),
+        "{weaker}"
+    );
+    assert!(no_default_at(&next, true).is_err());
+}
+
 #[test]
 fn the_streams_keep_every_invariant() {
     for flavour in 0..6 {
@@ -953,6 +1591,7 @@ fn the_streams_keep_every_invariant() {
             all.borrows += seen.borrows;
             all.covers += seen.covers;
             all.losses += seen.losses;
+            all.loss_most = all.loss_most.max(seen.loss_most);
             all.paid_back += seen.paid_back;
             all.strangers += seen.strangers;
             all.by_rate += seen.by_rate;
@@ -1024,8 +1663,14 @@ fn the_streams_keep_every_invariant() {
                 ("toMargin", 300),
                 ("toSpot", 150),
                 ("take(margin)", 200),
+                // (Run 5, 22:30: the flavour draws amounts of size, at or over the least
+                // position nine times in ten: 32 `payBack`s are accepted in these seeds,
+                // the floor is back at 20.)
                 ("payBack", 20),
-                ("cover", 20),
+                // (Run 5: K1 before every take and, since 22:30, after every clock step's
+                // interest covers to inside and leaves rule 14 little: 5 of the 202 `cover`s
+                // sent find something. The cover steps are counted below.)
+                ("cover", 5),
                 ("poke", 200),
             ],
             _ => &[
@@ -1056,18 +1701,23 @@ fn the_streams_keep_every_invariant() {
                 all.band_stops
             ),
             5 => {
-                println!("flavour 5: takes that borrowed {}, cover steps {}, K6 losses {}, payBacks that repaid {}", all.borrows, all.covers, all.losses, all.paid_back);
+                println!("flavour 5: takes that borrowed {}, cover steps {}, K6 losses {} (the largest {}), payBacks that repaid {}", all.borrows, all.covers, all.losses, all.loss_most, all.paid_back);
+                // (Run 5: K6 is not asked to be worked any more: under the rules it books
+                // nothing but dust, pinned in `the_streams_hold_no_default`, and its accounting
+                // is held by the vectors made by hand.)
                 assert!(
-                    all.borrows >= 50
-                        && all.covers >= 150
-                        && all.losses >= 3
-                        && all.paid_back >= 20,
+                    // (Run 5, 22:30, amounts of size: 113 borrows, 61 cover steps, 32
+                    // repayments seen. The floors: 50, 40, 20. A cover step now takes
+                    // the least that leaves the position inside, one step where a tenth
+                    // of the debt took several: 80 steps are not there to be made.)
+                    all.borrows >= 50 && all.covers >= 40 && all.paid_back >= 20,
                     "2c and 2d were not worked: {} borrows, {} covers, {} losses, {} payBacks",
                     all.borrows,
                     all.covers,
                     all.losses,
                     all.paid_back
                 );
+                assert_eq!(all.losses, 0, "K6 booked {}", all.loss_most);
             }
             3 => assert!(
                 all.by_rate > 0
@@ -1207,7 +1857,10 @@ fn the_streams_find_each_planted_fault() {
         (&[Fault::CoverFromSpot], &["fault: spot"]),
         (&[Fault::RewardFromPool], &["I10"]),
         (&[Fault::CoverWithoutCount], &["I9"]),
-        (&[Fault::CoversAfterLegs], &["I14"]),
+        // (Run 5: with K1a an entry's conversion is not made while somebody is outside; covers
+        // made after it change the pool under an entry already worked out, and I1 sees that
+        // before I14 sees a band.)
+        (&[Fault::CoversAfterLegs], &["I14", "I1"]),
         (&[Fault::AverageNotCarried], &["C2"]),
     ];
     for (faults, expected) in cases {
@@ -1240,13 +1893,18 @@ fn the_streams_find_each_planted_fault() {
         } else {
             0
         };
-        let found = (0..6).map(|i| (first + i) % 6).find_map(|flavour| {
-            SEEDS
-                .iter()
-                .find_map(|seed| fuzz(*seed, flavour, STEPS, set).err())
-        });
+        let search = |seeds: &[u64]| {
+            (0..6).map(|i| (first + i) % 6).find_map(|flavour| {
+                seeds
+                    .iter()
+                    .find_map(|seed| fuzz(*seed, flavour, STEPS, set).err())
+            })
+        };
+        // (Run 5: rule 21's tie refuses some of the operator's settings, and a fault whose
+        // state three seeds no longer reach is looked for in six more.)
+        let found = search(&SEEDS).or_else(|| search(&[14, 15, 16, 17, 18, 19]));
         let text =
-            found.unwrap_or_else(|| panic!("{faults:?}: 27,000 actions and no invariant failed"));
+            found.unwrap_or_else(|| panic!("{faults:?}: 81,000 actions and no invariant failed"));
         println!("{faults:?}: {}", &text[..text.len().min(130)]);
         assert!(
             expected.iter().any(|e| text.starts_with(e)),

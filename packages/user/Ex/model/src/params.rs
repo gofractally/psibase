@@ -54,6 +54,10 @@ pub struct MarginParams {
     pub min_lend_ppm: u32,
     pub position_cap_ppm: u32,
     pub protect_weakest: bool,
+    /// Run 5 (the coordinator's 21:00 decision, point 5): THE LEAST POSITION, in ATOMS: a
+    /// position that owes holds at least this many atoms of its collateral and owes at least
+    /// this many atoms (M4, K3). Its floor: `least_position_floor`.
+    pub min_position: u32,
     pub penalty_ppm: u32,
     pub cover_reward_ppm: u32,
     pub cover_step_ppm: u32,
@@ -99,6 +103,8 @@ impl Default for MarginParams {
             min_lend_ppm: 1_000,
             position_cap_ppm: 0,
             protect_weakest: false,
+            // The floor at these defaults is 8,355 (`least_position_floor`).
+            min_position: 10_000,
             penalty_ppm: 1_000,
             cover_reward_ppm: 500_000,
             cover_step_ppm: 100_000,
@@ -125,7 +131,7 @@ pub type Field = (&'static str, u64);
 
 impl MarginParams {
     /// Every field in the schema's order; `protectWeakest` as 0 or 1.
-    pub fn fields(&self) -> [Field; 37] {
+    pub fn fields(&self) -> [Field; 38] {
         [
             ("creationMarginPpm", self.creation_margin_ppm as u64),
             ("maintenanceMarginPpm", self.maintenance_margin_ppm as u64),
@@ -147,6 +153,7 @@ impl MarginParams {
             ("minLendPpm", self.min_lend_ppm as u64),
             ("positionCapPpm", self.position_cap_ppm as u64),
             ("protectWeakest", self.protect_weakest as u64),
+            ("minPosition", self.min_position as u64),
             ("penaltyPpm", self.penalty_ppm as u64),
             ("coverRewardPpm", self.cover_reward_ppm as u64),
             ("coverStepPpm", self.cover_step_ppm as u64),
@@ -191,6 +198,7 @@ impl MarginParams {
             "accrueMax" => &mut self.accrue_max,
             "equityCutPpm" => &mut self.equity_cut_ppm,
             "minDebtPpm" => &mut self.min_debt_ppm,
+            "minPosition" => &mut self.min_position,
             "minLendPpm" => &mut self.min_lend_ppm,
             "positionCapPpm" => &mut self.position_cap_ppm,
             "protectWeakest" => {
@@ -222,6 +230,71 @@ impl MarginParams {
 
     /// Rule 21: `bad params` unless every condition of actions-2.md
     /// section 1 holds. `max_levels` is the service's (N7).
+    /// (Run 5, the coordinator's 21:00 decision, point 4: `holds` is part of
+    /// rule 21.) The tie that keeps "no default" (I16): where
+    /// borrowing is possible the band is on, and the cushion times the part
+    /// of the reserve that is NOT lent at the debt limit is at least 1.1
+    /// times the speed limit:
+    /// `(maintenance_margin_ppm - 1,000,000) * (1,000,000 - debt_limit_ppm) * 10 >= speed_ppm * 11 * 1,000,000`.
+    /// And the most one clock step can charge is small against the cushion:
+    /// `rate_ceiling_ppm * accrue_max * 10 <= (maintenance_margin_ppm - 1,000,000) * YEAR`.
+    /// (With a part `u` of the reserve lent, the price after every debt is
+    /// covered moves `1 / (1 - u)` times as far as the average does.)
+    pub fn holds(&self) -> bool {
+        self.holds_but(Faults::NONE)
+    }
+
+    /// Rule 21's tie (run 5, the coordinator's 21:00 decision, point 4), line by line;
+    /// `f`: the planted faults that let a line through.
+    pub fn holds_but(&self, f: Faults) -> bool {
+        let cushion = (self.maintenance_margin_ppm as u128).saturating_sub(PPM as u128);
+        self.debt_limit_ppm == 0
+            || ((self.speed_ppm >= 1 || f.has(Fault::TieBandOff))
+                && (cushion * (PPM as u128).saturating_sub(self.debt_limit_ppm as u128) * 10
+                    >= self.speed_ppm as u128 * 11 * PPM as u128
+                    || f.has(Fault::CushionNotTied))
+                // One clock step's interest at the ceiling is at most a tenth of the cushion.
+                && (self.rate_ceiling_ppm as u128 * self.accrue_max as u128 * 10
+                    <= cushion * YEAR as u128
+                    || f.has(Fault::TieInterest))
+                // Point 5: the least position is at least what rounding can eat.
+                && (self
+                    .least_position_floor()
+                    .is_some_and(|floor| self.min_position as u64 >= floor)
+                    || f.has(Fault::LeastUnderFloor)))
+    }
+
+    /// Run 5 (the coordinator's 21:00 decision, point 5): what of the cushion the tie's
+    /// other two lines leave for rounding, in ppm:
+    /// `(maintenance_margin_ppm - 1,000,000) - ceil(speed_ppm * 1,000,000 / (1,000,000 - debt_limit_ppm)) - ceil(rate_ceiling_ppm * accrue_max / YEAR)`
+    /// (the cushion, less the furthest the price after every cover can move in a block,
+    /// less the most one clock step charges); 0 when nothing is left.
+    pub fn rounding_slack_ppm(&self) -> u64 {
+        let cushion = (self.maintenance_margin_ppm as u64).saturating_sub(PPM);
+        let free = PPM.saturating_sub(self.debt_limit_ppm as u64).max(1);
+        let band = (self.speed_ppm as u64 * PPM).div_ceil(free);
+        let step = (self.rate_ceiling_ppm as u64 * self.accrue_max as u64).div_ceil(YEAR);
+        cushion.saturating_sub(band).saturating_sub(step)
+    }
+
+    /// The floor of `min_position`: THE ATOMS ONE COVER STEP CAN LOSE TO ROUNDING,
+    /// `4 * cover_levels_max + 5`, against the slack: `ceil((4 * cover_levels_max + 5) *
+    /// 1,000,000 / rounding_slack_ppm)`. A step makes at most `cover_levels_max` level legs
+    /// and a pool leg before each and after the last (`2 * cover_levels_max + 1` legs); a
+    /// leg rounds twice against the position, each time by less than an atom (selling: the
+    /// proceeds down, the fee up; buying: the cost up, the fee up); the repayment rounds
+    /// twice (the shares burnt down, what they are worth down) and the debt itself is
+    /// counted up (M2): `2 * (2 * cover_levels_max + 1) + 3`. With at least the least on
+    /// each side an atom is at most `1 / min_position` of the position, so all of them
+    /// together are within the slack. None: no slack (no least is enough).
+    pub fn least_position_floor(&self) -> Option<u64> {
+        if self.debt_limit_ppm == 0 {
+            return Some(0);
+        }
+        let slack = self.rounding_slack_ppm();
+        (slack > 0).then(|| ((4 * self.cover_levels_max as u64 + 5) * PPM).div_ceil(slack))
+    }
+
     pub fn valid(&self, max_levels: u32, f: Faults) -> bool {
         let p = self;
         let million = PPM as u32;

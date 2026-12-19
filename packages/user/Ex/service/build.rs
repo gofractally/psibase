@@ -23,7 +23,11 @@ fn tests(folder: &str, prefix: &str, names: &str) -> String {
         .split(',')
         .filter(|n| !n.is_empty())
         .map(|n| {
-            let id: String = n.trim_end_matches(".vec.json").chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+            let id: String = n
+                .trim_end_matches(".vec.json")
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect();
             format!("#[test]\nfn {prefix}{id}() {{\n    play(\"{folder}\", \"{n}\");\n}}\n")
         })
         .collect()

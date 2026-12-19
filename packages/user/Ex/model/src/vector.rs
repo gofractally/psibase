@@ -134,6 +134,11 @@ pub fn action(name: &str, a: &Value) -> R<Action> {
             quote: big(a, "quote")?,
             at_least: big(a, "atLeast")?,
         },
+        "inProportion" => Action::InProportion {
+            market: small(a, "market")?,
+            token: small(a, "token")?,
+            amount: big(a, "amount")?,
+        },
         "exitPool" => {
             let least = field(a, "atLeast")?;
             Action::ExitPool {
@@ -230,6 +235,14 @@ pub fn action_json(a: &Action) -> (&'static str, Value) {
             "enterPool",
             json!({ "market": market, "base": s(base), "quote": s(quote), "atLeast": s(at_least) }),
         ),
+        Action::InProportion {
+            market,
+            token,
+            amount,
+        } => (
+            "inProportion",
+            json!({ "market": market, "token": token, "amount": s(amount) }),
+        ),
         Action::ExitPool {
             market,
             shares,
@@ -309,6 +322,7 @@ fn answer(a: &Answer) -> Value {
     match a {
         Answer::None => Value::Null,
         Answer::Number(n) => json!(n),
+        Answer::Amount(v) => s(v),
         Answer::Take(t) => {
             json!({ "base": s(t.base), "quote": s(t.quote), "fee": s(t.fee), "levels": t.levels })
         }
@@ -606,6 +620,7 @@ fn write_as(v: &Value, faults: Faults, checked: bool) -> Result<Value, Trouble> 
     let mut clock = 0u32;
     let stage2 = crate::vector2::is_stage2(v);
     let (mut block, mut block_time) = (0u32, None);
+    let mut tied = crate::check2::tied(&m);
     let steps = field(v, "steps")
         .map_err(fmt)?
         .as_array()
@@ -636,6 +651,12 @@ fn write_as(v: &Value, faults: Faults, checked: bool) -> Result<Value, Trouble> 
                 if checked {
                     check_invariants(&m, sender, &act, &next, &outcome)
                         .map_err(|t| Trouble::Invariant(i, t))?;
+                    // I16 (run 5): while the parameters keep the tie.
+                    tied = tied && crate::check2::tied(&next);
+                    if tied {
+                        crate::check2::held_as_written(&next, &outcome)
+                            .map_err(|t| Trouble::Invariant(i, t))?;
+                    }
                 }
                 m = next;
                 Ok(outcome)
@@ -788,7 +809,8 @@ fn pretty(v: &Value, depth: usize, out: &mut String) {
     }
 }
 
-/// Every refusal text of actions.md section 3.
+/// Every refusal text of actions.md section 3, and rule 4b's own (`not this
+/// market's token`: the text stage 2's margin actions refuse with).
 pub const TEXTS: &[&str] = &[
     "no market",
     "no token",
@@ -815,14 +837,17 @@ pub const TEXTS: &[&str] = &[
     "filled too little",
     "nothing done",
     "overflow",
+    "not this market's token",
 ];
 
-/// Every rule of actions.md a vector must name in its `rules`. (`fault: paid`
+/// Every rule of actions.md a vector must name in its `rules`, and 4b (the
+/// read `inProportion`, which this tree numbers). (`fault: paid`
 /// and `fault: due` cannot be reached by actions: E4 and rule 8's test are
 /// held by tests of the crate that plant a fault.)
 pub const RULES: &[&str] = &[
     "T0", "N1", "N2", "N3", "N4", "N5", "N6", "N7", "S1", "E2", "E4", "E5", "E6", "I1", "I2", "I3",
-    "I4", "I5", "I6", "0", "1", "2", "3", "4", "5", "6", "7", "7b", "8", "9", "11", "12", "M",
+    "I4", "I5", "I6", "0", "1", "2", "3", "4", "4b", "5", "6", "7", "7b", "8", "9", "11", "12",
+    "M",
 ];
 
 /// The rules and refusal texts no vector of the set covers.

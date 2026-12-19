@@ -41,7 +41,16 @@ impl World for Reader {
     }
 
     fn config(&mut self) -> ConfigRow {
-        self.config.clone().unwrap_or_else(|| ConfigTable::with_service(EX).get_index_pk().get(&()).unwrap_or(ConfigRow { next_market: 1, next_order: 1, max_levels: ex::math::DEFAULT_MAX_LEVELS }))
+        self.config.clone().unwrap_or_else(|| {
+            ConfigTable::with_service(EX)
+                .get_index_pk()
+                .get(&())
+                .unwrap_or(ConfigRow {
+                    next_market: 1,
+                    next_order: 1,
+                    max_levels: ex::math::DEFAULT_MAX_LEVELS,
+                })
+        })
     }
     fn put_config(&mut self, c: &ConfigRow) {
         self.config = Some(c.clone());
@@ -51,18 +60,27 @@ impl World for Reader {
     }
     fn put_market(&mut self, _: &MarketRow) {}
     fn market_of_pair(&mut self, lo: u32, hi: u32, fee_ppm: u32) -> bool {
-        MarketTable::with_service(EX).get_index::<(u32, u32, u32)>(1).get(&(lo, hi, fee_ppm)).is_some()
+        MarketTable::with_service(EX)
+            .get_index::<(u32, u32, u32)>(1)
+            .get(&(lo, hi, fee_ppm))
+            .is_some()
     }
     fn pool(&mut self, id: u32) -> Option<PoolRow> {
         PoolTable::with_service(EX).get_index_pk().get(&id)
     }
     fn put_pool(&mut self, _: &PoolRow) {}
     fn accepted(&mut self, token: u32) -> bool {
-        TokenTable::with_service(EX).get_index_pk().get(&token).is_some()
+        TokenTable::with_service(EX)
+            .get_index_pk()
+            .get(&token)
+            .is_some()
     }
     fn set_accepted(&mut self, _: u32, _: u32) {}
     fn share_of(&mut self, token: u32) -> u32 {
-        TokenTable::with_service(EX).get_index_pk().get(&token).map_or(0, |t| t.share_of)
+        TokenTable::with_service(EX)
+            .get_index_pk()
+            .get(&token)
+            .map_or(0, |t| t.share_of)
     }
     fn next_seq(&mut self) -> u64 {
         0
@@ -72,10 +90,13 @@ impl World for Reader {
         if let Some(h) = self.heads.get(&(market, side, rank)) {
             return h.clone();
         }
-        LevelTable::with_service(EX).get_index_pk().get(&(market, side, rank))
+        LevelTable::with_service(EX)
+            .get_index_pk()
+            .get(&(market, side, rank))
     }
     fn put_head(&mut self, h: &LevelRow) {
-        self.heads.insert((h.market, h.side, h.rank), Some(h.clone()));
+        self.heads
+            .insert((h.market, h.side, h.rank), Some(h.clone()));
     }
     fn del_head(&mut self, market: u32, side: u8, rank: u32) {
         self.heads.insert((market, side, rank), None);
@@ -84,10 +105,13 @@ impl World for Reader {
         if let Some(row) = self.gens.get(&(market, side, rank, g)) {
             return row.clone();
         }
-        GenTable::with_service(EX).get_index_pk().get(&(market, side, rank, g))
+        GenTable::with_service(EX)
+            .get_index_pk()
+            .get(&(market, side, rank, g))
     }
     fn put_gen(&mut self, g: &GenRow) {
-        self.gens.insert((g.market, g.side, g.rank, g.g), Some(g.clone()));
+        self.gens
+            .insert((g.market, g.side, g.rank, g.g), Some(g.clone()));
     }
     fn del_gen(&mut self, g: &GenRow) {
         self.gens.insert((g.market, g.side, g.rank, g.g), None);
@@ -103,7 +127,11 @@ impl World for Reader {
         let index = table.get_index_pk();
         let range = (market, side, 0)..=(market, side, u32::MAX);
         let gone = |rank: u32| self.book.get(&(market, side, rank)) == Some(&false);
-        let added = self.book.range(range.clone()).filter(|(_, on)| **on).map(|(k, _)| k.2);
+        let added = self
+            .book
+            .range(range.clone())
+            .filter(|(_, on)| **on)
+            .map(|(k, _)| k.2);
         if side == BID {
             let stored = index.range(range).rev().map(|r| r.rank).find(|r| !gone(*r));
             stored.max(added.max())
@@ -122,7 +150,11 @@ impl World for Reader {
     fn put_order(&mut self, _: &OrderRow) {}
     fn del_order(&mut self, _: &OrderRow) {}
     fn orders_of(&mut self, owner: AccountNumber, market: u32, limit: usize) -> Vec<OrderRow> {
-        OrderTable::with_service(EX).get_index::<(AccountNumber, u32, u64)>(1).range((owner, market, 0)..=(owner, market, u64::MAX)).take(limit).collect()
+        OrderTable::with_service(EX)
+            .get_index::<(AccountNumber, u32, u64)>(1)
+            .range((owner, market, 0)..=(owner, market, u64::MAX))
+            .take(limit)
+            .collect()
     }
 
     // Stage 2: the parts that are open, the market's parameters and its

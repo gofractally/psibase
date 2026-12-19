@@ -1133,7 +1133,9 @@ fn a_loss_on_a_state_set_by_hand(faults: Faults) -> (u64, u64, u64, u64, u64) {
     use ex_model::math::MIN_Y;
     use ex_model::stage2::Action2;
     use ex_model::Address;
-    let mut m = at("loss-pot-then-reserve", 8, faults);
+    // (Run 5: the vector is the by-hand market with the band off; its first seven steps
+    // end with carol's sale, in the block of time 1,006.)
+    let mut m = at("loss-pot-then-reserve", 7, faults);
     let bob = ("bob".to_string(), 1);
     let owed_by_bob = m.debt(1, 1, m.s2.positions[&bob].ds[1]);
     assert!(owed_by_bob > 500_000_000, "{owed_by_bob}");
@@ -1149,10 +1151,10 @@ fn a_loss_on_a_state_set_by_hand(faults: Faults) -> (u64, u64, u64, u64, u64) {
         mk.y = MIN_Y + 1_000;
     }
     m.s2.markets.get_mut(&1).unwrap().debt[1].owed = 700;
-    // In the block of the vector's last step taken (1007): no interest is added to the pot.
+    // In the block of the vector's last step taken (1006): no interest is added to the pot.
     let (next, out) = m
         .step(
-            1_007,
+            1_006,
             "dave",
             &Action::Two(Action2::Cover { market: 1, max: 1 }),
         )
@@ -1196,4 +1198,1396 @@ fn a_loss_takes_the_pot_then_the_reserve_to_its_floor_then_lost() {
         (500, loss - 1_000),
         "planted: the pot is passed over"
     );
+}
+
+/// Section 6 with run 5's (xi): what a lend order's `claim` and `cancel`
+/// send, and that the CHECKER holds it (I13), not only the file.
+///
+/// The level at 98.875 (791/8): the three orders offer
+/// ceil(4,000,007 * 791 / 8) = 395,500,693 and twice
+/// ceil(1,011,383 * 791 / 8) = 100,000,495: 595,501,683 quote. The level
+/// buys floor(595,501,683 * 8 / 791) = 6,022,773 base and pays
+/// floor(6,022,773 * 791 / 8) = 595,501,680: 3 atoms are left, less than
+/// the price of one base atom, and the generation closes with them.
+/// Of the 3 the large order has floor(3 * 395,500,693 / 595,501,683) = 1,
+/// the small ones floor(3 * 100,000,495 / 595,501,683) = 0: 2 are dust.
+/// Of the 6,022,773 base the large order has 4,000,006 and the small ones
+/// 1,011,383 each (rounded down): 1 is dust.
+#[test]
+fn a_lend_orders_claim_and_cancel_keep_their_bound() {
+    use vector::Trouble;
+    assert_eq!((4_000_007u64 * 791).div_ceil(8), 395_500_693);
+    assert_eq!((1_011_383u64 * 791).div_ceil(8), 100_000_495);
+    assert_eq!(595_501_683u64 * 8 / 791, 6_022_773);
+    assert_eq!(6_022_773u64 * 791 / 8, 595_501_680);
+    assert_eq!(3 * 395_500_693u64 / 595_501_683, 1);
+    assert_eq!(3 * 100_000_495u64 / 595_501_683, 0);
+    assert_eq!(6_022_773u128 * 395_500_693 / 595_501_683, 4_000_006);
+    assert_eq!(6_022_773u128 * 100_000_495 / 595_501_683, 1_011_383);
+
+    let v = run("bounds-lend-order");
+    let (level, paid, pool) = ("ex.ex.19.4298965783", "ex.ex.22.1", "ex.ex.18.1");
+    // A claim that is not the generation's last: the proceeds and the interest.
+    assert_eq!(transfers(&v, 13).len(), 2);
+    assert_eq!(transfers(&v, 13)[0], t(paid, "ex.carol.16.0", 1, "1011383"));
+    assert_eq!(transfers(&v, 14).len(), 2);
+    // The last order of the closed generation: FIVE.
+    let last = transfers(&v, 15);
+    assert_eq!(last.len(), 5, "{last:?}");
+    assert_eq!(
+        last[..4],
+        [
+            t(paid, "ex.dave.16.0", 1, "4000006"),
+            t(level, "ex.dave.16.0", 2, "1"),
+            t(level, pool, 2, "2"),
+            t(paid, pool, 1, "1"),
+        ]
+    );
+    assert_eq!(
+        (last[4].0.as_str(), last[4].1.as_str(), last[4].2),
+        (pool, "ex.dave.16.0", 2)
+    );
+    // The last order of an open generation, cancelled: four.
+    assert_eq!(transfers(&v, 16).len(), 4);
+
+    // The checker. With the interest in two transfers the claim of the
+    // closed generation's last order sends 6: I13 names the 5 it holds.
+    match vector::check(
+        &file("bounds-lend-order"),
+        Faults::one(Fault::InterestInTwo),
+    ) {
+        Err(Trouble::Invariant(15, text)) => {
+            assert!(text.contains("I13") && text.contains("at most 5"), "{text}")
+        }
+        other => panic!("{other:?}"),
+    }
+    // The same script without the three claims: the cancel of the open
+    // generation's last order is the first to pay interest, and I13 holds 4 there.
+    let mut short = file("bounds-lend-order");
+    short["steps"].as_array_mut().unwrap().drain(13..16);
+    vector::write(&short, Faults::NONE).expect("the script without the claims");
+    match vector::write(&short, Faults::one(Fault::InterestInTwo)) {
+        Err(Trouble::Invariant(13, text)) => {
+            assert!(text.contains("I13") && text.contains("at most 4"), "{text}")
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The level's figures as W reads them: counted sizes, and the row of the bid at 99.
+fn level_at(name: &str, steps: usize, faults: Faults) -> (Vec<u64>, [u128; 4], (u32, u32)) {
+    let m = at(name, steps, faults);
+    let counted = m.walk_w(1, 1).iter().map(|level| level.2).collect();
+    let row =
+        m.s2.lend
+            .iter()
+            .find(|((key, _), _)| key.2 == ex_model::Price { m: 792, x: -3 }.rank())
+            .map(|(_, lg)| ([lg.sl, lg.sn, lg.sn0, lg.due], (lg.base, lg.base0)))
+            .unwrap_or_default();
+    (counted, row.0, row.1)
+}
+
+/// Run 5, the coordinator's 19:40 line, on vector `notice-run-out`: two lend
+/// orders of 25,000,000 base at 99 on one level, 2,475,000,000 quote each.
+/// The first notice is given at 4,613, ends at 91,013 and is left un-ended.
+/// A notice that has run out takes nothing from the next one, and an order
+/// under notice earns nothing.
+#[test]
+fn a_run_out_notice_takes_nothing_from_the_next() {
+    const ORDER: u64 = 2_475_000_000;
+    assert_eq!(25_000_000u64 * 99, ORDER);
+    assert_eq!(4_613 + 86_400 + 3_600, 94_613);
+    let none = Faults::NONE;
+    // At 94,612 (the poke), 3,599 s past its end, the second order under no
+    // notice: the batch is clamped at 0 and the second order counts whole.
+    // Planted (no clamp): it loses ceil(2,475,000,000 * 3,599 / 86,400).
+    assert_eq!((ORDER * 3_599).div_ceil(86_400), 103_096_355);
+    assert_eq!(level_at("notice-run-out", 17, none).0, [ORDER]);
+    assert_eq!(
+        level_at("notice-run-out", 17, Faults::one(Fault::NoticeNotClamped)).0,
+        [ORDER - 103_096_355]
+    );
+    // At 94,613 the second notice is given. The batch's earliest end,
+    // 91,013, has passed: the first order's batch becomes the OLDER batch
+    // (run out: it counts 0), the second starts a batch that ends at
+    // 94,613 + 86,400, and counts whole. Rows: `[SL, SN, SN0, due]`.
+    assert_eq!(94_613 + 86_400, 181_013);
+    let o = ORDER as u128;
+    let (counted, row, base) = level_at("notice-run-out", 19, none);
+    assert_eq!(counted, [ORDER]);
+    assert_eq!((row, base), ([2 * o, o, o, 0], (181_013, 91_013)));
+    // Planted (no re-base): it joins, and `E - now * SN` is the order times
+    // (-3,600 + 86,400): 82,800 of 86,400 of ONE order.
+    assert_eq!(ORDER * 82_800 / 86_400, 2_371_875_000);
+    let (counted, row, base) = level_at("notice-run-out", 19, Faults::one(Fault::NoRebase));
+    assert_eq!(counted, [2_371_875_000], "planted: no re-base");
+    assert_eq!((row, base), ([2 * o, 2 * o, 0, 0], (91_013, 0)));
+    // Anybody ends the notice that ran out: its shares leave the older
+    // batch, the current one is untouched and the count does not move.
+    let (counted, row, base) = level_at("notice-run-out", 22, none);
+    assert_eq!(counted, [ORDER]);
+    assert_eq!((row, base), ([o, o, 0, 0], (181_013, 0)));
+    // Planted (the wrong side): the current batch is emptied and the older
+    // one keeps the order that left: the level counts nothing.
+    let (counted, row, base) = level_at("notice-run-out", 22, Faults::one(Fault::RebaseWrongSide));
+    assert_eq!(counted, [0], "planted: the wrong side");
+    assert_eq!((row, base), ([o, 0, o, 0], (0, 91_013)));
+    // Planted (endNotice keeps the weight): the older batch keeps shares that are gone.
+    let (_, row, _) = level_at(
+        "notice-run-out",
+        22,
+        Faults::one(Fault::EndNoticeKeepsWeight),
+    );
+    assert_eq!(row, [o, o, o, 0]);
+    // What the first order earned: the hour before its notice and no more.
+    // `A` stood at 79,022,870,319,798 (per 2^64 atoms of size) at its notice.
+    assert_eq!((ORDER as u128 * 79_022_870_319_798) >> 64, 10_602);
+    let interest =
+        |steps: usize, faults: Faults| at("notice-run-out", steps, faults).interest_of(2);
+    assert_eq!(interest(15, none), 10_602);
+    assert_eq!(interest(21, none), 10_602, "a day under notice later");
+    assert_eq!(
+        interest(15, Faults::one(Fault::NoticeNotSettled)),
+        0,
+        "planted: not fixed at giveNotice"
+    );
+    assert!(
+        interest(21, Faults::one(Fault::NoticedEarns)) > 10_602,
+        "planted: it went on earning"
+    );
+}
+
+/// The level's two batches of notices on vector `notice-rebase` (the
+/// coordinator's 20:00 line): five lend orders of 10,000,000 base at 99,
+/// 990,000,000 quote each; notices A (order 2) at 1,016, B at 61,496, C at
+/// 78,776, D at 104,696, E at 191,096. Rows: `[SL, SN, SN0, due]`, then
+/// `(base, base0)`. Nothing is dropped, and a third batch is never needed.
+#[test]
+fn a_levels_notices_stand_in_two_batches() {
+    const ORDER: u64 = 990_000_000;
+    const T: u64 = 86_400;
+    assert_eq!(10_000_000u64 * 99, ORDER);
+    // The ends of A, B, C, D.
+    assert_eq!(
+        (1_016 + T, 61_496 + T, 78_776 + T, 104_696 + T),
+        (87_416, 147_896, 165_176, 191_096)
+    );
+    let (none, o) = (Faults::NONE, ORDER as u128);
+    let one = Faults::one;
+    let counted = |steps: usize, faults: Faults| level_at("notice-rebase", steps, faults).0;
+    // After C's notice (78,776): two orders gave none; A has 8,640 s left,
+    // B 69,120, C all: one batch, 1.9 orders.
+    assert_eq!((87_416 - 78_776, 147_896 - 78_776), (8_640, 69_120));
+    assert_eq!(ORDER * (8_640 + 69_120 + T) / T, 1_881_000_000);
+    assert_eq!(counted(26, none), [2 * ORDER + 1_881_000_000]);
+    // Planted (a new batch at every giveNotice): at C's the older batch, A
+    // alone, is folded out with a tenth of its notice left.
+    assert_eq!(ORDER * 69_120 / T, 792_000_000);
+    assert_eq!(
+        counted(26, one(Fault::RebaseEarly)),
+        [3 * ORDER + 792_000_000]
+    );
+    // D's notice (104,696): A is 17,280 s over, B has 43,200 s left, C
+    // 60,480: the batch counts exactly one order, before the notice and,
+    // as the OLDER batch, after it; D counts whole beside it.
+    assert_eq!(-17_280 + 43_200 + 60_480, T as i64);
+    assert_eq!(counted(30, none), [3 * ORDER]);
+    let (now, row, base) = level_at("notice-rebase", 31, none);
+    assert_eq!(now, [3 * ORDER]);
+    assert_eq!((row, base), ([5 * o, o, 3 * o, 0], (191_096, 87_416)));
+    // Planted (one batch only): the old batch goes straight to `due`.
+    let (now, row, base) = level_at("notice-rebase", 31, one(Fault::OldBatchDropped));
+    assert_eq!(now, [2 * ORDER], "planted: the old batch dropped");
+    assert_eq!((row, base), ([5 * o, o, 0, 3 * o], (191_096, 0)));
+    // A quarter of a period on (126,296): the older batch counts
+    // (-38,880 + 21,600 + 38,880) / 86,400 of an order, D three quarters.
+    assert_eq!(
+        ORDER * (-38_880i64 + 21_600 + 38_880) as u64 / T,
+        247_500_000
+    );
+    assert_eq!(ORDER * (191_096 - 126_296) / T, 742_500_000);
+    assert_eq!(counted(37, none), [2 * ORDER]);
+    assert_eq!(
+        counted(37, one(Fault::OlderNotCounted)),
+        [ORDER + 742_500_000]
+    );
+    // At 147,896 the older batch is under 0 (-60,480 + 0 + 17,280) and D
+    // counts half an order, as if it stood alone.
+    assert_eq!(counted(40, none), [ORDER + ORDER / 2]);
+    // Planted (no new batch; a new batch only when the formula counts 0): D
+    // joined: -60,480 + 0 + 17,280 + 43,200 = 0 seconds of an order at
+    // 147,896. (Bob's two steps of that block are refused under the fault,
+    // so the model's clock stands at the poke, 147,895: 4 seconds of an order.)
+    assert_eq!(ORDER * 4 / T, 45_833);
+    assert_eq!(counted(40, one(Fault::NoRebase)), [ORDER + 45_833]);
+    assert_eq!(counted(40, one(Fault::RebaseWhenAllOut)), [ORDER + 45_833]);
+    // Anybody ends A's notice: it leaves the OLDER batch, which counts C's
+    // 17,280 s again.
+    assert_eq!(ORDER * 17_280 / T, 198_000_000);
+    let (now, row, base) = level_at("notice-rebase", 41, none);
+    assert_eq!(now, [ORDER + ORDER / 2 + 198_000_000]);
+    assert_eq!((row, base), ([4 * o, o, 2 * o, 0], (191_096, 87_416)));
+    // Planted (the wrong side): D's batch is emptied instead.
+    let (now, row, base) = level_at("notice-rebase", 41, one(Fault::RebaseWrongSide));
+    assert_eq!(now, [ORDER], "planted: the wrong side");
+    assert_eq!((row, base), ([4 * o, 0, 3 * o, 0], (0, 87_416)));
+    // Planted (endNotice keeps the weight): the older batch keeps A's shares.
+    assert_eq!(counted(41, one(Fault::EndNoticeKeepsWeight)), [ORDER / 2]);
+    // E's notice at 191,096, D's end: a third batch starts. B and C, run
+    // out since 147,896 and 165,176, are folded into `due`; D's batch is
+    // the older one and counts 0; E counts whole.
+    let (now, row, base) = level_at("notice-rebase", 47, none);
+    assert_eq!(now, [ORDER]);
+    assert_eq!(
+        (row, base),
+        ([4 * o, o, o, 2 * o], (191_096 + T as u32, 191_096))
+    );
+    // Planted (the older batch overwritten): B and C count as orders that gave no notice.
+    assert_eq!(counted(47, one(Fault::FoldNever)), [3 * ORDER]);
+    // B is cancelled: it leaves `due`.
+    let (now, row, _) = level_at("notice-rebase", 49, none);
+    assert_eq!((now, row), (vec![ORDER], [3 * o, o, o, o]));
+}
+
+/// What random notice schedules on one level showed: the most batches a run
+/// made, how often a new batch started while two earlier ones still had
+/// members (the fold into `due` with shares in it), the most the level was
+/// under the exact count (quote atoms), and the longest a batch counted
+/// nothing before its last notice ended (seconds).
+#[derive(Debug, Default)]
+struct Schedules {
+    batches: usize,
+    folds: u32,
+    under: u128,
+    early: u32,
+    notices: u32,
+}
+
+/// Random schedules of `giveNotice`, `endNotice`, `cancel` and new lend
+/// orders on the bid at 99 of `notice-rebase` (dave's orders, bob standing
+/// on the level). THE REFERENCE is kept here, apart from the engine, with
+/// as many batches as the schedule makes and no fold: a notice joins the
+/// latest batch while that batch's first end has not passed and a member of
+/// it is still noticed, else it starts a batch; a batch counts
+/// `clamp(floor(sum of sl * (ends - now) / notice_secs), 0, its shares)`.
+/// After every step the level's count is the reference's, to the atom: so
+/// the engine's two batches and `due` are enough, and a third is never needed.
+fn notice_schedules(faults: Faults, seeds: std::ops::Range<u64>) -> Schedules {
+    use serde_json::json;
+    const T: u128 = 86_400;
+    let rank = ex_model::Price { m: 792, x: -3 }.rank();
+    let order = |n: u64| json!({ "order": n.to_string() });
+    let amount = |n: u64| json!({ "market": 1, "token": 1, "amount": n.to_string() });
+    let start = at("notice-rebase", 16, faults);
+    let g0 = *start
+        .s2
+        .lend
+        .iter()
+        .find(|((key, _), lg)| key.2 == rank && lg.sl > 0)
+        .map(|((_, g), _)| g)
+        .expect("the level");
+    let mut seen = Schedules::default();
+    for seed in seeds {
+        let mut x = seed.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut rnd = move |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        let mut m = start.clone();
+        let mut now = 1_016u32;
+        let mut batches: Vec<(u32, Vec<u64>)> = vec![];
+        let noticed = |m: &Model, id: &u64| {
+            m.s2.lend_orders
+                .get(id)
+                .filter(|lo| lo.sl > 0 && lo.notice_ends != 0)
+                .cloned()
+        };
+        for step in 0..50 {
+            now +=
+                [600u32, 3_600, 14_400, 30_000, 50_000, 90_000][rnd(6) as usize] + rnd(500) as u32;
+            let go = |m: &mut Model, who: &str, name: &str, args: serde_json::Value| {
+                let act = vector::action(name, &args).unwrap();
+                match m.step(now, who, &act) {
+                    Ok((next, _)) => {
+                        *m = next;
+                        true
+                    }
+                    Err(_) => false,
+                }
+            };
+            go(&mut m, "carol", "poke", json!({ "market": 1 }));
+            let ids = |m: &Model, with_notice: bool| -> Vec<u64> {
+                m.s2.lend_orders
+                    .iter()
+                    .filter(|(_, lo)| {
+                        lo.sl > 0 && lo.g == g0 && (lo.notice_ends != 0) == with_notice
+                    })
+                    .map(|(id, _)| *id)
+                    .collect()
+            };
+            match rnd(8) {
+                0..=3 => {
+                    let free = ids(&m, false);
+                    if !free.is_empty() {
+                        let id = free[rnd(free.len() as u64) as usize];
+                        // Bob to 1,000 atoms inside his line, so the order is needed.
+                        let takes = |m: &Model, n: u64| {
+                            m.step(now, "bob", &vector::action("toSpot", &amount(n)).unwrap())
+                        };
+                        if takes(&m, 1_001).is_ok() {
+                            let (mut lo, mut hi) = (1_001u64, 600_000_000u64);
+                            while hi - lo > 1 {
+                                let mid = lo + (hi - lo) / 2;
+                                if takes(&m, mid).is_ok() {
+                                    lo = mid;
+                                } else {
+                                    hi = mid;
+                                }
+                            }
+                            m = takes(&m, lo - 1_000).expect("to the line").0;
+                        }
+                        if go(&mut m, "dave", "giveNotice", order(id)) {
+                            seen.notices += 1;
+                            let live = |members: &Vec<u64>| {
+                                members
+                                    .iter()
+                                    .filter(|o| **o != id && noticed(&m, o).is_some())
+                                    .count()
+                            };
+                            match batches.last_mut() {
+                                Some((first, members)) if now < *first && live(members) > 0 => {
+                                    members.push(id)
+                                }
+                                _ => {
+                                    if batches.iter().filter(|(_, b)| live(b) > 0).count() >= 2 {
+                                        seen.folds += 1;
+                                    }
+                                    batches.push((now + T as u32, vec![id]));
+                                }
+                            }
+                        }
+                        go(&mut m, "bob", "toMargin", amount(3_000_000));
+                    }
+                }
+                4 => {
+                    let all = ids(&m, true);
+                    if !all.is_empty() {
+                        go(
+                            &mut m,
+                            "alice",
+                            "endNotice",
+                            order(all[rnd(all.len() as u64) as usize]),
+                        );
+                    }
+                }
+                5 => {
+                    let all: Vec<u64> = ids(&m, true).into_iter().chain(ids(&m, false)).collect();
+                    if !all.is_empty() {
+                        go(
+                            &mut m,
+                            "dave",
+                            "cancel",
+                            order(all[rnd(all.len() as u64) as usize]),
+                        );
+                    }
+                }
+                6 => {
+                    go(
+                        &mut m,
+                        "dave",
+                        "placeLimit",
+                        json!({ "order": { "market": 1, "mode": 0, "side": 0, "amount": "10000000", "limit": { "quote": "792", "base": "8" }, "kind": 2 } }),
+                    );
+                }
+                _ => {}
+            }
+            // The level as the engine counts it, against the reference and the exact count.
+            let Some((key, _)) =
+                m.s2.lend
+                    .iter()
+                    .find(|((key, g), lg)| key.2 == rank && *g == g0 && lg.sl > 0)
+                    .map(|(k, lg)| (*k, lg.clone()))
+            else {
+                break;
+            };
+            let Some(gen) = m.levels[&key.0]
+                .gens
+                .get(&g0)
+                .filter(|gen| gen.open && gen.s > 0)
+            else {
+                break;
+            };
+            let t = m.s2.markets[&1].time as u128;
+            let free: u128 = ids(&m, false)
+                .iter()
+                .map(|id| m.s2.lend_orders[id].sl)
+                .sum();
+            let (mut counted, mut exact) = (free, free * T);
+            for (_, members) in &batches {
+                let (mut sn, mut e, mut last) = (0u128, 0u128, 0u32);
+                for lo in members.iter().filter_map(|id| noticed(&m, id)) {
+                    sn += lo.sl;
+                    e += lo.sl * lo.notice_ends as u128;
+                    exact += lo.sl * (lo.notice_ends as u128).saturating_sub(t);
+                    last = last.max(lo.notice_ends);
+                }
+                let left = if e > t * sn {
+                    ((e - t * sn) / T).min(sn)
+                } else {
+                    0
+                };
+                counted += left;
+                if left == 0 && last as u128 > t {
+                    seen.early = seen.early.max(last - t as u32);
+                }
+            }
+            let size = |shares: u128| shares * gen.r as u128 / gen.s;
+            let got: u128 = m
+                .walk_w(1, 1)
+                .iter()
+                .filter(|l| l.0 == key.0)
+                .map(|l| l.2 as u128)
+                .sum();
+            assert_eq!(
+                got,
+                size(counted),
+                "seed {seed}, step {step}, time {t}: the level's count against the reference with {} batches",
+                batches.len()
+            );
+            let exact = size(exact / T);
+            assert!(
+                got <= exact,
+                "seed {seed}, step {step}: the level counts {got}, its orders commit {exact}"
+            );
+            seen.under = seen.under.max(exact - got);
+            seen.batches = seen.batches.max(batches.len());
+        }
+    }
+    seen
+}
+
+/// The coordinator's 20:00 line: two batches side by side are enough.
+#[test]
+fn a_third_batch_of_notices_is_never_needed() {
+    let seen = notice_schedules(Faults::NONE, 0..150);
+    println!("notice-schedules: 150 schedules of 50 steps: {seen:?}");
+    // The schedules made what the sentence is about: runs of many batches,
+    // and new batches starting while two earlier ones still had members.
+    assert!(
+        seen.batches >= 5 && seen.folds >= 20 && seen.notices >= 500,
+        "{seen:?}"
+    );
+    // The error that remains is of notices that ran at the same time: a
+    // batch counts nothing at most one period before its last notice ends.
+    assert!(seen.early < 86_400 && seen.early > 0, "{seen:?}");
+    // Each planted rule breaks the equality with the reference (or counts
+    // more than the orders commit).
+    for fault in [
+        Fault::OldBatchDropped,
+        Fault::FoldNever,
+        Fault::OlderNotCounted,
+        Fault::NoRebase,
+        Fault::RebaseWhenAllOut,
+        Fault::RebaseEarly,
+        Fault::RebaseWrongSide,
+    ] {
+        assert!(
+            std::panic::catch_unwind(|| notice_schedules(Faults::one(fault), 0..150)).is_err(),
+            "{fault:?}: the schedules held with the fault planted"
+        );
+    }
+}
+
+/// `notice_secs` lowered while notices run (the order row does not keep when
+/// its notice began, so the side rule can take an order of the older batch
+/// for one of the current): what its own side cannot give is taken from the
+/// others, and the level's `SN + SN0 + due` stays the noticed shares of its orders.
+#[test]
+fn a_lowered_notice_period_leaves_no_shares_behind() {
+    const ORDER: u128 = 990_000_000;
+    let play = |faults: Faults| {
+        // `notice-rebase` after the poke at 61,495: A (order 2) runs to 87,416.
+        let mut m = at("notice-rebase", 19, faults);
+        let step = |m: &mut Model, time: u32, who: &str, name: &str, args: serde_json::Value| {
+            let act = vector::action(name, &args).unwrap();
+            *m = m
+                .step(time, who, &act)
+                .unwrap_or_else(|t| panic!("{name} {args}: {t}"))
+                .0;
+        };
+        let order = |n: u64| serde_json::json!({ "order": n.to_string() });
+        // Dave lends twice an order's size more on the level: order 7.
+        step(
+            &mut m,
+            61_496,
+            "dave",
+            "placeLimit",
+            serde_json::json!({ "order": { "market": 1, "mode": 0, "side": 0, "amount": "20000000", "limit": { "quote": "792", "base": "8" }, "kind": 2 } }),
+        );
+        assert_eq!(m.s2.lend_orders[&7].sl, 2 * ORDER);
+        // Bob to his line, so every order of the level is needed (the most
+        // he may take back, found by asking the model; no figure of the test).
+        let takes = |m: &Model, n: u64| {
+            let args = serde_json::json!({ "market": 1, "token": 1, "amount": n.to_string() });
+            m.step(61_496, "bob", &vector::action("toSpot", &args).unwrap())
+        };
+        let (mut lo, mut hi) = (1u64, 60_000_000u64);
+        assert!(takes(&m, lo).is_ok() && takes(&m, hi).is_err());
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if takes(&m, mid).is_ok() {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        m = takes(&m, lo).expect("to the line").0;
+        // Order 7 joins A's batch: it ends at 61,496 + 86,400 = 147,896.
+        step(&mut m, 61_496, "dave", "giveNotice", order(7));
+        // The period is lowered to an hour.
+        let mut p = m.s2.markets[&1].params;
+        p.notice_secs = 3_600;
+        m = m
+            .step(
+                61_497,
+                "ex",
+                &Action::Two(ex_model::stage2::Action2::SetParams {
+                    market: 1,
+                    params: p,
+                }),
+            )
+            .expect("setParams")
+            .0;
+        // At 104,696 A has run out: order 3's notice starts a new batch. It
+        // ends at 108,296, BEFORE order 7's notice, which is in the older batch.
+        step(&mut m, 104_696, "dave", "giveNotice", order(3));
+        let row = |m: &Model| {
+            let lg = m.s2.lend.values().find(|lg| lg.sl > 0).expect("the level");
+            ([lg.sl, lg.sn, lg.sn0, lg.due], (lg.base, lg.base0))
+        };
+        assert_eq!(
+            row(&m),
+            ([7 * ORDER, ORDER, 3 * ORDER, 0], (108_296, 87_416))
+        );
+        // At 147,896 anybody ends the three notices: 7 (taken for one of the
+        // current batch: it gives 1 order's shares, the older batch the other), 3, 2.
+        step(&mut m, 147_896, "alice", "endNotice", order(7));
+        let after_7 = row(&m);
+        step(&mut m, 147_896, "alice", "endNotice", order(3));
+        step(&mut m, 147_896, "alice", "endNotice", order(2));
+        (after_7, row(&m), m.walk_w(1, 1)[0].2)
+    };
+    let (after_7, end, counted) = play(Faults::NONE);
+    assert_eq!(after_7, ([5 * ORDER, 0, 2 * ORDER, 0], (0, 87_416)));
+    assert_eq!(end, ([3 * ORDER, 0, 0, 0], (0, 0)));
+    assert_eq!(
+        counted,
+        3 * ORDER as u64,
+        "the three orders that gave no notice"
+    );
+    // Planted (its own side only): the older batch keeps an order's shares
+    // that are gone, for good: an order that gave no notice is not free.
+    let (after_7, end, _) = play(Faults::one(Fault::NoticeSpillOff));
+    assert_eq!(after_7, ([5 * ORDER, 0, 3 * ORDER, 0], (0, 87_416)));
+    assert_eq!(end, ([3 * ORDER, 0, ORDER, 0], (0, 87_416)));
+}
+
+/// Run 5, the tie that keeps "no default" (I16; actions-2.md rule 21, the run 5 line), by typed
+/// figures, and rule 21 under candidate (D).
+#[test]
+fn the_tie_that_keeps_no_default() {
+    use ex_model::params::MarginParams;
+    use ex_model::stage2::Action2;
+    let d = MarginParams::default();
+    // The defaults meet it with equality: 55,000 * 500,000 * 10 = 25,000 * 11 * 1,000,000.
+    assert!(d.holds());
+    assert!(!MarginParams {
+        speed_ppm: 25_001,
+        ..d
+    }
+    .holds());
+    assert!(!MarginParams {
+        debt_limit_ppm: 500_001,
+        ..d
+    }
+    .holds());
+    assert!(!MarginParams {
+        maintenance_margin_ppm: 1_054_999,
+        ..d
+    }
+    .holds());
+    // The band off: only where nothing can be borrowed.
+    assert!(!MarginParams { speed_ppm: 0, ..d }.holds());
+    assert!(MarginParams {
+        speed_ppm: 0,
+        debt_limit_ppm: 0,
+        ..d
+    }
+    .holds());
+    // One clock step's interest at the ceiling: 5,000,000 * 34,689 * 10 <= 55,000 * 31,536,000 < 5,000,000 * 34,690 * 10.
+    // (Line (3) by itself: beside the default band line (4) leaves it no slack, below.)
+    let floor_off = Faults::one(Fault::LeastUnderFloor);
+    assert!(MarginParams {
+        accrue_max: 34_689,
+        ..d
+    }
+    .holds_but(floor_off));
+    assert!(!MarginParams {
+        accrue_max: 34_690,
+        ..d
+    }
+    .holds_but(floor_off));
+    // Line (4) (the coordinator's 21:00 decision, point 5), the floor of the least position:
+    // slack 55,000 - 50,000 - 571 = 4,429 ppm; a cover step loses at most 4 * 8 + 5 = 37
+    // atoms to rounding; ceil(37,000,000 / 4,429) = 8,355.
+    assert_eq!(d.rounding_slack_ppm(), 4_429);
+    assert_eq!(d.least_position_floor(), Some(8_355));
+    assert!(MarginParams {
+        min_position: 8_355,
+        ..d
+    }
+    .holds());
+    assert!(!MarginParams {
+        min_position: 8_354,
+        ..d
+    }
+    .holds());
+    // 32 levels a step: 133 atoms, ceil(133,000,000 / 4,429) = 30,030.
+    let deep = MarginParams {
+        cover_levels_max: 32,
+        ..d
+    };
+    assert_eq!(deep.least_position_floor(), Some(30_030));
+    assert!(!deep.holds());
+    // Where nothing can be borrowed no least is asked.
+    assert_eq!(
+        MarginParams {
+            debt_limit_ppm: 0,
+            ..d
+        }
+        .least_position_floor(),
+        Some(0)
+    );
+    // Lines (2) and (3) at equality together leave no slack: no least is enough.
+    let edge = MarginParams {
+        accrue_max: 34_689,
+        min_position: u32::MAX,
+        ..d
+    };
+    assert_eq!(
+        (edge.rounding_slack_ppm(), edge.least_position_floor()),
+        (0, None)
+    );
+    assert!(!edge.holds());
+    assert!(MarginParams {
+        speed_ppm: 20_000,
+        ..edge
+    }
+    .holds());
+    // Rule 21 (run 5, the tie adopted): a band of 5% beside the default cushion is
+    // `bad params` (planted `CushionNotTied`: taken).
+    let wide = Action::Two(Action2::SetParams {
+        market: 0,
+        params: MarginParams {
+            speed_ppm: 50_000,
+            ..d
+        },
+    });
+    let mut held = at("notice-run-out", 0, Faults::NONE);
+    assert_eq!(held.step(2_000, "ex", &wide).unwrap_err(), "bad params");
+    // (Line (4) refuses it as well: a band of 5% leaves no slack; planted off beside it.)
+    held.faults = Faults::one(Fault::CushionNotTied);
+    assert_eq!(held.step(2_000, "ex", &wide).unwrap_err(), "bad params");
+    held.faults = Faults::one(Fault::CushionNotTied).with(Fault::LeastUnderFloor);
+    assert!(held.step(2_000, "ex", &wide).is_ok());
+}
+
+/// Run 5, I16 in the vector runner: `ex-vec check` holds "no default" after every step of a
+/// vector whose parameters keep the tie. Seen red: with the slice of the exit queue held only
+/// to what is lent (`SliceIgnoresDebtLimit`, the rule before the coordinator's 22:30 decision,
+/// C) the tenth step of `lend-earn-pool-short` leaves a position the clock's K1 cannot cover
+/// in full: K6 books a loss. (Until the 22:30 decision, A, the red here was a notice that
+/// does not thin, `NoticeNotThinned` in `notice-thins`; it is red again below, since bob
+/// ends the notice himself there and the clock's K1 passes over the sender's own position.)
+#[test]
+fn the_vector_runner_holds_no_default() {
+    let v = file("lend-earn-pool-short");
+    assert!(vector::write(&v, Faults::NONE).is_ok());
+    match vector::write(&v, Faults::one(Fault::SliceIgnoresDebtLimit)) {
+        Err(vector::Trouble::Invariant(10, t)) => assert!(
+            t.starts_with("I16, no default: K6 booked a loss of 27110818 of token 1 of market 1"),
+            "{t}"
+        ),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    let v = file("notice-thins");
+    assert!(vector::write(&v, Faults::NONE).is_ok());
+    // A notice that does not thin (`NoticeNotThinned`): bob ends the notice himself, no K1
+    // passes his way, and at the notice's end the order's commitment is gone.
+    match vector::write(&v, Faults::one(Fault::NoticeNotThinned)) {
+        Err(vector::Trouble::Invariant(26, t)) => assert!(
+            t.starts_with("I16, no default: bob owes 501128495 of token 1 of market 1 with collateral 6122245"),
+            "{t}"
+        ),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    // A vector whose parameters do not keep the tie is not held to it: `loss-pot-then-reserve`
+    // (the band off beside a debt limit, put into the state by hand: `config.byHand`) books
+    // K6's loss and is checked for everything else.
+    assert!(vector::write(&file("loss-pot-then-reserve"), Faults::NONE).is_ok());
+}
+
+/// Run 5, the coordinator's 22:30 decision, C. The finding it answers: rule 18's slice of the
+/// exit queue took the reserve down to what is lent and no further (I8), and "no default"
+/// asks more: with the reserve at what is lent the step's interest left a position that
+/// could not be covered in full, under parameters that keep rule 21's tie. The slice now
+/// keeps what is lent within the debt limit, and the vector `lend-earn-pool-short` holds
+/// "no default" at every step with no mark. With the rule before planted the runner fails
+/// it, at the step and with the figures of the finding's kind.
+#[test]
+fn an_exit_slice_no_longer_leaves_a_position_short() {
+    let v = file("lend-earn-pool-short");
+    assert!(v.get("noDefaultWaits").is_none());
+    assert!(vector::write(&v, Faults::NONE).is_ok());
+    // The rule before, planted: `the_vector_runner_holds_no_default` has the step and the loss.
+    assert!(vector::write(&v, Faults::one(Fault::SliceIgnoresDebtLimit)).is_err());
+}
+
+/// K1c (run 5, the coordinator's 22:30 decision, A), the vector `clock-covers` by typed
+/// figures. The hour's interest of 501,086,551 at 50,000 ppm a year with 18,572,655,000,000
+/// carried: floor((501,086,551 * 50,000 * 3,600 + 18,572,655,000,000) / (31,536,000 *
+/// 1,000,000)) = 2,860. It is bob's own poke: K1 passes over him. Six seconds later, at
+/// 47,500 ppm with 21,191,835,000,000 carried: floor((501,089,411 * 47,500 * 6 +
+/// 21,191,835,000,000) / 31,536,000,000,000) = 5, and carol's poke is followed by K1: bob
+/// sells 226,637 base (K3's least amount, the model's search) and pays carol 113; what he
+/// owes falls by 22,562,470.
+#[test]
+fn a_poke_covers_after_the_interest() {
+    let debt = |m: &Model| m.s2.markets[&1].debt[1].sd;
+    let bob = |m: &Model| m.s2.positions[&("bob".to_string(), 1)].clone();
+    let own = at("clock-covers", 9, Faults::NONE);
+    assert_eq!(debt(&own), 501_086_551 + 2_860);
+    assert_eq!(bob(&own).held[0], 5_349_956);
+    assert!(!own.inside_position(1, &bob(&own)));
+    // Carol's poke in the same block: no clock step, nothing.
+    let same = at("clock-covers", 10, Faults::NONE);
+    assert_eq!((debt(&same), bob(&same).held[0]), (501_089_411, 5_349_956));
+    let covered = at("clock-covers", 11, Faults::NONE);
+    assert_eq!(bob(&covered).held[0], 5_349_956 - 226_637 - 113);
+    assert_eq!(debt(&covered), 501_089_411 + 5 - 22_562_470);
+    assert!(covered.inside_position(1, &bob(&covered)));
+    // PLANTED (ClockNoCover): the poke charges and sends nothing; bob stays outside.
+    let old = at("clock-covers", 11, Faults::one(Fault::ClockNoCover));
+    assert_eq!((debt(&old), bob(&old).held[0]), (501_089_416, 5_349_956));
+    assert!(!old.inside_position(1, &bob(&old)));
+}
+
+/// C4's bound (run 5, the coordinator's 22:30 decision, B), the vector `interest-bound` by
+/// typed figures. Before the eighth poke: `SD` 1,742,165,197 quote, `DS`
+/// 4,304,468,244,674,022,971, of which bob's 2,152,317,899,958,554,171 with 9,367,347 base;
+/// the reference reserves 999,375,585 and 100,062,480,402; no lend level; `FF0` = 1,000,000 +
+/// 1,000 + 1,000. C4 in full: floor(1,742,165,197 * 1,000,000 * 2,592,000 / (31,536,000 *
+/// 1,000,000)) = 143,191,660. Bob can be covered in full with `j` more charged when
+/// `z = 100,062,480,402 - (SD + j) > 0` and
+/// `9,367,347 * z^2 * 1,000,000 >= ceil(ds * (SD + j) / DS) * KR * 1,002,000`:
+/// true at 62,899,019, false at 62,899,020: I16's own test. THE BOUND ASKS A LITTLE MORE
+/// (the coordinator's 19 Dec 01:20 decision, shape (a)): `ceil(1,000,000 / (min_position -
+/// 1))` = ceil(1,000,000 / 9,999) = 101 ppm, so 1,002,101 in place of 1,002,000: true at
+/// 62,723,538, false at 62,723,539. The step charges 62,723,538: 175,481 less than I16's
+/// own test would let through (0.28% of that step's charge), the lenders' cost of the
+/// rounding of the positions beside the weakest.
+#[test]
+fn interest_stops_at_what_the_weakest_can_pay() {
+    let (rr0, rr1) = (999_375_585u128, 100_062_480_402u128);
+    let (sd, total, ds, c) = (
+        1_742_165_197u128,
+        4_304_468_244_674_022_971u128,
+        2_152_317_899_958_554_171u128,
+        9_367_347u128,
+    );
+    let before = at("interest-bound", 18, Faults::NONE);
+    let (mk, m2) = (&before.markets[&1], &before.s2.markets[&1]);
+    let bob = &before.s2.positions[&("bob".to_string(), 1)];
+    assert_eq!(
+        before.s2.reference_reserves(1, mk.x, mk.y),
+        [rr0 as u64, rr1 as u64]
+    );
+    assert_eq!((m2.debt[1].sd as u128, m2.debt[1].ds), (sd, total));
+    assert_eq!((bob.ds[1], bob.held[0] as u128), (ds, c));
+    let can = |j: u128, ff0: u128| {
+        let s = sd + j;
+        let d = (ds * s).div_ceil(total);
+        let z = rr1 - s;
+        c * z * z * 1_000_000 >= d * (rr0 * rr1) * ff0
+    };
+    assert!(can(62_899_019, 1_002_000) && !can(62_899_020, 1_002_000));
+    assert!(can(62_723_538, 1_002_101) && !can(62_723_539, 1_002_101));
+    assert!(!can(143_191_660, 1_002_000));
+    let debt =
+        |step: usize, faults: Faults| at("interest-bound", step, faults).s2.markets[&1].debt[1].sd;
+    assert_eq!(debt(19, Faults::NONE), 1_742_165_197 + 62_723_538);
+    // PLANTED (InterestBoundExact): I16's own test, nothing more: 62,899,019, and the
+    // checker, which works the bound out apart from the engine, names the step (I7).
+    assert_eq!(
+        debt(19, Faults::one(Fault::InterestBoundExact)),
+        1_742_165_197 + 62_899_019
+    );
+    match vector::write(
+        &file("interest-bound"),
+        Faults::one(Fault::InterestBoundExact),
+    ) {
+        Err(vector::Trouble::Invariant(18, t)) => assert_eq!(
+            t,
+            "I7: market 1 token 1: SD went from 1742165197 to 1805064216; interest 62723538, borrowed 0, repaid at most 0"
+        ),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    // The ninth poke: nothing is charged, and what was not charged is not carried.
+    assert_eq!(debt(20, Faults::NONE), 1_804_888_735);
+    // Carol's poke: interest is due, none is charged, K1 follows: bob is inside again.
+    let covered = at("interest-bound", 21, Faults::NONE);
+    let bob = &covered.s2.positions[&("bob".to_string(), 1)];
+    assert!(bob.held[0] < 9_367_347 && covered.inside_position(1, bob));
+    // PLANTED (InterestBoundOff): in full, and bob cannot be covered in full. The checker
+    // works the bound out apart from the engine (I7) and names the step.
+    match vector::write(
+        &file("interest-bound"),
+        Faults::one(Fault::InterestBoundOff),
+    ) {
+        Err(vector::Trouble::Invariant(18, t)) => assert_eq!(
+            t,
+            "I7: market 1 token 1: SD went from 1742165197 to 1885356857; interest 62723538, borrowed 0, repaid at most 0"
+        ),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    assert_eq!(
+        debt(19, Faults::one(Fault::InterestBoundOff)),
+        1_742_165_197 + 143_191_660
+    );
+    assert!(ex_model::check2::no_default(&at(
+        "interest-bound",
+        19,
+        Faults::one(Fault::InterestBoundOff)
+    ))
+    .is_err());
+    // PLANTED (InterestBoundOther): read from dave, who has five times the collateral: in full.
+    assert_eq!(
+        debt(19, Faults::one(Fault::InterestBoundOther)),
+        1_742_165_197 + 143_191_660
+    );
+    // PLANTED (InterestBoundAtLine): bob stands at his line when the first poke comes, and
+    // thirty days of interest (82,373,611 in full) are cut to what keeps him inside it.
+    assert_eq!(debt(12, Faults::NONE), 1_002_212_270 + 82_373_611);
+    assert!(debt(12, Faults::one(Fault::InterestBoundAtLine)) < 1_002_212_270 + 82_373_611);
+}
+
+/// The slice and the debt limit (run 5, the coordinator's 22:30 decision, C), the vector
+/// `exit-queue-debt-limit` by typed figures. At the first slice `SD` is 501,087,027 quote and
+/// the limit 1%: the quote reserve may fall to 100 * 501,087,027 = 50,108,702,700. A slice
+/// that retires `n` of `T` shares takes `floor(R * n / T)` of each reserve. Of T =
+/// 1,000,000,000 and Y = 100,062,480,414: n = 499,225,858 leaves 50,108,702,776; one share
+/// more would leave 50,108,702,676, under the bound. After bob's repayment `SD` is
+/// 201,087,221 at the second slice, the bound 20,108,722,100: of T = 500,774,142 and Y =
+/// 50,108,702,776, n = 299,812,482 leaves 20,108,722,168 and one more 20,108,722,068.
+#[test]
+fn a_slice_keeps_what_is_lent_within_the_debt_limit() {
+    let left = |y: u128, n: u128, t: u128| y - y * n / t;
+    assert_eq!(
+        left(100_062_480_414, 499_225_858, 1_000_000_000),
+        50_108_702_776
+    );
+    assert_eq!(
+        left(100_062_480_414, 499_225_859, 1_000_000_000),
+        50_108_702_676
+    );
+    assert_eq!(
+        left(50_108_702_776, 299_812_482, 500_774_142),
+        20_108_722_168
+    );
+    assert_eq!(
+        left(50_108_702_776, 299_812_483, 500_774_142),
+        20_108_722_068
+    );
+    let figures = |step: usize, faults: Faults| {
+        let m = at("exit-queue-debt-limit", step, faults);
+        let (mk, m2) = (&m.markets[&1], &m.s2.markets[&1]);
+        (mk.y, mk.t, m2.queue.waiting() as u64, m2.debt[1].sd)
+    };
+    assert_eq!(
+        figures(8, Faults::NONE),
+        (50_108_702_776, 500_774_142, 499_774_142, 501_087_027)
+    );
+    assert_eq!(
+        figures(11, Faults::NONE),
+        (20_108_722_168, 200_961_660, 199_961_660, 201_087_221)
+    );
+    // Bob has paid everything back: the last slice retires what waited.
+    assert_eq!(figures(13, Faults::NONE).2, 0);
+    // PLANTED (SliceIgnoresDebtLimit): the rule before, down to what is lent: 994,992,258
+    // shares go at once, the quote reserve stands at 501,087,086 beside 501,087,027 lent, and
+    // the cover that follows in the same step cannot pay it: K6 books 125,546,338.
+    match vector::write(
+        &file("exit-queue-debt-limit"),
+        Faults::one(Fault::SliceIgnoresDebtLimit),
+    ) {
+        Err(vector::Trouble::Invariant(7, t)) => assert!(
+            t.starts_with("I16, no default: K6 booked a loss of 125546338 of token 1 of market 1"),
+            "{t}"
+        ),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}
+
+/// 7L's `pool is lent out` (a lender's interest is paid out of the POOL row, and the row
+/// can be short of it). Under the rules of run 5's 22:30 decisions no vector reaches it: a
+/// slice keeps what is lent within the debt limit (C) and interest is not charged past what
+/// the weakest can pay (B). With the three rules planted off (the slice down to what is
+/// lent, the interest in full, no cover after it) `lend-earn-pool-short` is the case it was:
+/// thirty days of interest are owed to dave's order and the row holds little more than the
+/// pot. (Planted, `InterestPoolUnchecked`: not asked, and the transfer fails in Tokens.)
+#[test]
+fn the_pool_row_short_of_interest() {
+    let before = Faults::one(Fault::SliceIgnoresDebtLimit)
+        .with(Fault::InterestBoundOff)
+        .with(Fault::ClockNoCover);
+    let v = file("lend-earn-pool-short");
+    let step = &v["steps"][11];
+    assert_eq!(
+        (step["sender"].as_str(), step["action"].as_str()),
+        (Some("dave"), Some("claim"))
+    );
+    let claim = vector::action("claim", &step["args"]).unwrap();
+    let time = step["time"].as_u64().unwrap() as u32;
+    // Under the rules the claim is paid (the vector).
+    assert!(step["expect"]["refused"].is_null());
+    let short = at("lend-earn-pool-short", 11, before);
+    assert_eq!(
+        short.step(time, "dave", &claim).unwrap_err(),
+        "pool is lent out"
+    );
+    let mut unasked = short.clone();
+    unasked.faults = before.with(Fault::InterestPoolUnchecked);
+    let told = unasked.step(time, "dave", &claim).map(|_| ());
+    println!("not asked: {told:?}");
+    assert!(told.is_err() && told != Err("pool is lent out".to_string()));
+}
+
+/// K1b by typed figures (run 5; the coordinator's 21:00 decision, point 6, and his 19 Dec
+/// 00:10 decision, (b)): the vector `ahead-borrow`, carol's margin buy of 200,000,000 base
+/// (step 13). Before it: the pool 999,375,586 base and 100,062,480,414 quote, the base pot
+/// 0; bob holds 5,349,956 base and owes 501,086,557 quote, inside his line.
+/// THE TRIAL: her legs alone would borrow 20,042,950,254 quote of the pool and leave bob
+/// outside. THE ONE STEP MADE AHEAD, at the state before her legs, of the least amount
+/// after which her legs leave him inside: the search ends at a target of 454,373,272 quote
+/// (454,373,271 fails: 4,558,761 base raise exactly that, floor(100,062,480,414 *
+/// 4,558,761 / 1,003,934,347), one base atom less sold); the sale to raise it sells 4,558,762 base to the pool for
+/// floor(100,062,480,414 * 4,558,762 / (999,375,586 + 4,558,762)) = 454,373,370 quote; fee
+/// ceil(4,558,762 * 1,000 / 1,000,000) = 4,559; penalty floor(4,558,762 * 1,000 /
+/// 1,000,000) = 4,558. WHO IS PAID WHAT: bob's margin row pays 4,558,762 + 4,559 + 4,558 =
+/// 4,567,879 base to the pool's row and keeps 782,077; the 454,373,370 repay his debt; the
+/// fee and the WHOLE penalty are the base pot's, 9,117; carol, whose buy causes the cover,
+/// is paid nothing (a cover not made ahead would pay its sender floor(4,558 * 500,000 /
+/// 1,000,000) = 2,279).
+#[test]
+fn a_cover_made_ahead_pays_the_pot() {
+    let v = file("ahead-borrow");
+    let step = &v["steps"][13];
+    let play = |faults: Faults| {
+        // The state before the step is the rules' own; the fault is planted for the step.
+        let mut m = at("ahead-borrow", 13, Faults::NONE);
+        m.faults = faults;
+        let act = vector::action(step["action"].as_str().unwrap(), &step["args"]).unwrap();
+        m.step(step["time"].as_u64().unwrap() as u32, "carol", &act)
+            .expect("carol's take")
+    };
+    let bob = |m: &Model| m.s2.positions[&("bob".to_string(), 1)].clone();
+    let carols = |m: &Model| m.ledger.balance(&ex_model::Address::spot("carol"), 1);
+    let before = at("ahead-borrow", 13, Faults::NONE);
+    let mk = &before.markets[&1];
+    assert_eq!((mk.x, mk.y, mk.fx), (999_375_586, 100_062_480_414, 0));
+    assert_eq!(bob(&before).held[0], 5_349_956);
+    assert!(before.inside_position(1, &bob(&before)));
+    // The trial: her legs alone. PLANTED (NoCoverAhead): they run so, and bob is outside.
+    let (alone, o) = play(Faults::one(Fault::NoCoverAhead));
+    assert!(o.more.covers.is_empty());
+    assert_eq!(bob(&alone).held[0], 5_349_956);
+    assert!(!alone.inside_position(1, &bob(&alone)));
+    // The rule: one step ahead, of the least amount, the penalty whole to the pot.
+    let (m, o) = play(Faults::NONE);
+    assert_eq!(o.more.covers.len(), 1);
+    let c = &o.more.covers[0];
+    assert_eq!((c.account.as_str(), c.t), ("bob", 1));
+    assert_eq!(
+        (c.target, c.sold, c.raised, c.fee, c.penalty, c.reward),
+        (454_373_272, 4_558_762, 454_373_370, 4_559, 4_558, 0)
+    );
+    assert_eq!(bob(&m).held[0], 5_349_956 - 4_558_762 - 4_559 - 4_558);
+    assert_eq!(bob(&m).held[0], 782_077);
+    assert!(m.inside_position(1, &bob(&m)));
+    assert_eq!(m.markets[&1].fx, 4_559 + 4_558);
+    assert_eq!(carols(&m), carols(&before));
+    // The least: PLANTED (CoverOneShort): the amount before it, one base atom less sold,
+    // does not do: the trial still leaves him outside and a second step has to follow.
+    let (_, o) = play(Faults::one(Fault::CoverOneShort));
+    assert_eq!(
+        (o.more.covers[0].target, o.more.covers[0].sold),
+        (454_373_271, 4_558_761)
+    );
+    assert_eq!(o.more.covers.len(), 2);
+    // PLANTED (AheadPaysSender): carol is paid half the penalty of the cover she causes.
+    let (paid, o) = play(Faults::one(Fault::AheadPaysSender));
+    assert_eq!(o.more.covers[0].reward, 2_279);
+    assert_eq!(carols(&paid), carols(&before) + 2_279);
+    assert_eq!(paid.markets[&1].fx, 9_117 - 2_279);
+    // PLANTED (CoverAfterCause): the cover is made after her legs, at their prices: the
+    // typed step does not come out, and its sender is paid.
+    let (after, o) = play(Faults::one(Fault::CoverAfterCause));
+    assert_eq!(o.more.covers.len(), 1);
+    let c = &o.more.covers[0];
+    assert_ne!((c.sold, c.raised), (4_558_762, 454_373_370));
+    assert_ne!(bob(&after).held[0], 782_077);
+    assert!(c.reward > 0);
+}
+
+/// I12's fee-pot equation in a leaver's step whose clock step covered (run 5, 19 Dec; the
+/// checker passed such steps over). The vector `clock-covers` before its third poke: bob is
+/// outside his line and six seconds of interest are due. Alice, the pool's maker, asks to
+/// leave with 1,000,000 shares in that block instead: her action's clock step charges the
+/// interest and K1 covers bob (K1c), she is paid the reward, and the checker holds the base
+/// pot to: before + the cover's fee 227 + its penalty 226 - her reward 113.
+/// PLANTED (PenaltyToReserve): the 113 left of the penalty go to the reserve: I12 says so.
+#[test]
+fn the_fee_pot_is_held_where_a_leavers_clock_step_covered() {
+    let v = file("clock-covers");
+    let time = v["steps"][11]["time"].as_u64().unwrap() as u32;
+    let action = Action::ExitPool {
+        market: 1,
+        shares: 1_000_000,
+        at_least: ex_model::Pair::default(),
+    };
+    let play = |faults: Faults| {
+        let mut before = at("clock-covers", 10, Faults::NONE);
+        before.faults = faults;
+        let (after, out) = before
+            .step(time, "alice", &action)
+            .expect("alice's request");
+        let said = check_invariants(&before, "alice", &action, &after, &out);
+        (before, after, out, said)
+    };
+    let (before, after, out, said) = play(Faults::NONE);
+    assert_eq!((out.more.covers.len(), out.more.clock.1), (1, 1));
+    let c = &out.more.covers[0];
+    assert_eq!((c.fee, c.penalty, c.reward), (227, 226, 113));
+    assert_eq!(
+        after.markets[&1].fx,
+        before.markets[&1].fx + 227 + 226 - 113
+    );
+    assert_eq!(said, Ok(()));
+    let (_, _, _, said) = play(Faults::one(Fault::PenaltyToReserve));
+    let said = said.expect_err("the penalty in the reserve passed the checker");
+    assert!(
+        said.starts_with("I12: market 1 token 0: the fee pot went from"),
+        "{said}"
+    );
+}
+
+/// Section 6's row for the clock's K1 (K1c), counted to the transfer (run 5, 19 Dec; the
+/// bound had not been seen red). The vector `cover-step-levels` (`coverLevelsMax` 1): erin's
+/// `cover` a day later; her action's clock step charges and K1 covers bob in two steps
+/// (`coversPerAction` 2), each of one level: 1 transfer from the level, 1 to PAID, 1 to the
+/// pool's row and her reward: 4 a step, 8, the most two cover steps of one level that
+/// raised no more than the debt may send.
+/// PLANTED (RewardInTwo): each reward in two transfers, 10: I13 says so.
+#[test]
+fn the_clocks_cover_keeps_its_transfers_to_the_bound() {
+    let v = file("cover-step-levels");
+    let steps = v["steps"].as_array().unwrap();
+    let i = steps.iter().position(|s| s["action"] == "cover").unwrap();
+    let (time, sender) = (
+        steps[i]["time"].as_u64().unwrap() as u32,
+        steps[i]["sender"].as_str().unwrap(),
+    );
+    let action = vector::action("cover", &steps[i]["args"]).unwrap();
+    let play = |faults: Faults| {
+        let mut before = at("cover-step-levels", i, Faults::NONE);
+        before.faults = faults;
+        let (after, out) = before.step(time, sender, &action).expect("erin's cover");
+        let said = check_invariants(&before, sender, &action, &after, &out);
+        (out, said)
+    };
+    let (out, said) = play(Faults::NONE);
+    assert_eq!(out.more.clock, (8, 2));
+    assert_eq!(said, Ok(()));
+    let (out, said) = play(Faults::one(Fault::RewardInTwo));
+    assert_eq!(out.more.clock, (10, 2));
+    let said = said.expect_err("one transfer too many passed the checker");
+    assert!(
+        said.starts_with("I13: the clock's K1 sent 10 transfers"),
+        "{said}"
+    );
+}
+
+/// Run 5, the coordinator's word on rule 15 (19 Dec): A REPAYMENT NEVER WEAKENS THE POSITION, by
+/// typed figures, on the vector `payback-not-under-break-even` (the shape of the long run's seed
+/// 155, step 1332: a pool leg the band cuts short, then resting bids; the trace's own state and
+/// figures are pinned in tests/fuzz2.rs, `seed_155_step_1332_by_hand`).
+///
+/// Bob owes 501,086,550 quote against `C` = 5,369,071 base; the fee is 1,000 ppm. Dave's bids:
+/// 96 (768 / 8), 93.375 (747 / 8), 93 (744 / 8). The seconds since have charged interest: when
+/// the sale of step 11 begins he owes 501,086,554, at step 12 `D` = 501,086,555.
+#[test]
+fn a_repayment_sells_nothing_under_break_even() {
+    use ex_model::vector::Trouble;
+    let name = "payback-not-under-break-even";
+    let v = run(name);
+    let bob = |m: &Model| {
+        let p = &m.s2.positions[&("bob".to_string(), 1)];
+        (m.debt(1, 1, p.ds[1]), p.held[0])
+    };
+    // What he owes when a step's sale begins: the block's clock step first (a poke of carol's).
+    let begins = |steps: usize, time: u32| {
+        let mut m = state(name, steps);
+        m.at_block(time);
+        let poke = Action::Two(ex_model::stage2::Action2::Poke { market: 1 });
+        bob(&m.step(time, "carol", &poke).unwrap().0)
+    };
+    assert_eq!(bob(&state(name, 7)), (501_086_550, 5_369_071));
+    assert_eq!(begins(11, 1011), (501_086_554, 5_369_071));
+    assert_eq!(begins(12, 1012), (501_086_555, 5_369_071));
+    let (d, c) = (501_086_555u128, 5_369_071u128);
+    // The price test, `P * C * 1,000,000 >= D * (1,000,000 + fee_ppm)`, with `P` in eighths:
+    // 96:     768 * C * 1,000,000 = 4,123,446,528,000,000 >= 8 * D * 1,001,000 = 4,012,701,132,440,000.
+    // 93.375: 747 * C * 1,000,000 = 4,010,696,037,000,000 <  4,012,701,132,440,000: NOT taken,
+    //         though it is over the bare break-even: 747 * C = 4,010,696,037 >= 8 * D = 4,008,692,440.
+    // 93:     744 * C = 3,994,588,824 < 4,008,692,440: under it.
+    assert_eq!(768 * c * 1_000_000, 4_123_446_528_000_000);
+    assert_eq!(8 * d * 1_001_000, 4_012_701_132_440_000);
+    assert_eq!(747 * c * 1_000_000, 4_010_696_037_000_000);
+    assert_eq!(
+        (747 * c, 8 * d, 744 * c),
+        (4_010_696_037, 4_008_692_440, 3_994_588_824)
+    );
+    // (1) One atom: 1 base raises 97 quote and its fee is 1 base. `(C - 2) * D >= C * (D - 97)`
+    // asks 97 * C = 520,799,887 >= 2 * 501,086,554 = 1,002,173,108. It does not hold: nothing is sold.
+    assert_eq!((97 * c, 2 * 501_086_554u128), (520_799_887, 1_002_173_108));
+    assert_eq!(refused(&v, 11), "nothing done");
+    // (2) Everything: the pool leg the band lets (106,485 base for 10,381,239), the bid at 96
+    // whole (200,000 base for 19,200,000 = 200,000 * 96); fee ceil(106,485 / 1,000) + 200 = 307.
+    let take = |v: &serde_json::Value, step: usize| {
+        let r = result(v, step);
+        ["base", "quote", "fee", "levels", "repaid", "stopped"].map(|k| num(&r[k]))
+    };
+    assert_eq!(
+        (106_485 + 200_000, 10_381_239 + 19_200_000),
+        (306_485, 29_581_239)
+    );
+    assert_eq!(take(&v, 12), [306_485, 29_581_239, 307, 1, 29_581_239, 3]);
+    // He owes 501,086,555 - 29,581,239 = 471,505,316, and one atom of M2's rounding: 471,505,317,
+    // against 5,369,071 - 306,485 - 307 = 5,062,279. `C' * D` = 5,062,279 * 501,086,555 =
+    // 2,536,639,944,558,845 >= `C * D'` = 5,369,071 * 471,505,317 = 2,531,545,523,850,507.
+    assert_eq!(bob(&state(name, 13)), (471_505_317, 5_062_279));
+    assert_eq!(5_062_279 * d, 2_536_639_944_558_845);
+    assert_eq!(c * 471_505_317, 2_531_545_523_850_507);
+    // (3) Again, in the same block: 747 * 5,062,279 * 1,000,000 = 3,781,522,413,000,000 >=
+    // 8 * 471,505,317 * 1,001,000 = 3,775,814,578,536,000: the bid at 93.375 is over his
+    // break-even now and is filled whole, 500,000 base for 46,687,500; the bid at 93 is not:
+    // 744 * 5,062,279 * 1,000,000 = 3,766,335,576,000,000.
+    assert_eq!(begins(13, 1012), (471_505_317, 5_062_279));
+    assert_eq!(747u128 * 5_062_279 * 1_000_000, 3_781_522_413_000_000);
+    assert_eq!(8u128 * 471_505_317 * 1_001_000, 3_775_814_578_536_000);
+    assert_eq!(744u128 * 5_062_279 * 1_000_000, 3_766_335_576_000_000);
+    assert_eq!(take(&v, 13), [500_000, 46_687_500, 500, 1, 46_687_500, 3]);
+    assert_eq!(bob(&state(name, 14)), (424_817_818, 4_561_779));
+
+    // PLANTED, each seen red on this vector.
+    // The rule before (any price). The one atom of (1) is sold, and the checker names it.
+    match vector::write(&file(name), Faults::one(Fault::RepayAnyPrice)) {
+        Err(Trouble::Invariant(11, t)) => assert!(
+            t.starts_with("rule 15: a repayment left its sender weaker: bob in market 1, token 1: collateral 5369071 -> 5369069"),
+            "{t}"
+        ),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    // And in (2) all three bids are taken: he owes 145,817,819 against 1,558,778, WEAKER:
+    // 1,558,778 * 501,086,555 = 781,082,698,029,790 < 5,369,071 * 145,817,819 = 782,906,223,276,149.
+    let any = at(name, 13, Faults::one(Fault::RepayAnyPrice));
+    assert_eq!(bob(&any), (145_817_819, 1_558_778));
+    assert_eq!(1_558_778 * d, 781_082_698_029_790);
+    assert_eq!(c * 145_817_819, 782_906_223_276_149);
+    // The break-even without the fee: the bid at 93.375 is taken in (2) already.
+    let bare = at(name, 13, Faults::one(Fault::EvenWithoutFee));
+    assert_eq!(bob(&bare), (424_817_817, 4_561_779));
+    // The exact test not asked: the one atom is sold, two atoms of collateral for 97 of debt.
+    let dust = at(name, 12, Faults::one(Fault::EvenGuardOff));
+    assert_eq!(bob(&dust), (501_086_458, 5_369_069));
+}
+
+/// Rule 15's bound on a POOL leg, to the atom, on a state SET BY HAND (no action makes it: the
+/// rules cover a position long before the pool is this near its break-even). The state of
+/// `payback-not-under-break-even` before dave's bids, with the band taken off and the pool's
+/// reserves set to `X` = 1,000,000,000 base and `Y` = 93,600,000,000 quote (93.6) by hand. Bob
+/// owes `D` = 501,086,555 against `C` = 5,369,071: break-even with the fee 93.4216. He sends
+/// `payBack(400,000,000)`.
+///
+/// The leg is the largest `dx` with `(Y - dy) * C * 1,000,000 >= (X + dx) * D * 1,001,000`:
+/// `dx` = 953,918 pays `dy` = 89,201,633 and holds (502,066,115,699,107,057,000,000 >=
+/// 502,066,115,034,856,862,490,000); one atom more pays 89,201,727 and does not
+/// (502,066,115,194,414,383,000,000 < 502,066,115,536,444,504,045,000). Fee 954. He owes
+/// 411,884,923 against 4,414,199 and is not weaker; `stopped` 0, as when `worstPrice` ends a sale.
+#[test]
+fn a_repayments_pool_leg_ends_at_break_even_to_the_atom() {
+    use ex_model::stage2::Action2;
+    let by_hand = |faults: Faults| {
+        let mut m = at("payback-not-under-break-even", 8, Faults::NONE);
+        m.s2.markets.get_mut(&1).unwrap().params.speed_ppm = 0;
+        let pool = m.markets.get_mut(&1).unwrap();
+        (pool.x, pool.y) = (1_000_000_000, 93_600_000_000);
+        m.faults = faults;
+        m.at_block(1012);
+        let act = Action::Two(Action2::PayBack {
+            market: 1,
+            amount: 400_000_000,
+            worst_price: ANY_SELL,
+        });
+        let (next, out) = m.step(1012, "bob", &act).unwrap();
+        let p = &next.s2.positions[&("bob".to_string(), 1)];
+        let weaker = ex_model::check2::never_weaker(&m, "bob", &act, &next, &out).is_err();
+        (
+            (next.markets[&1].x, next.markets[&1].y),
+            (next.debt(1, 1, p.ds[1]), p.held[0]),
+            out.more.take.unwrap().stopped,
+            weaker,
+        )
+    };
+    let (c, d) = (5_369_071u128, 501_086_555u128);
+    let (x, y) = (1_000_000_000u128, 93_600_000_000u128);
+    let dy = |dx: u128| y * dx / (x + dx);
+    assert_eq!((dy(953_918), dy(953_919)), (89_201_633, 89_201_727));
+    assert_eq!(
+        (y - 89_201_633) * c * 1_000_000,
+        502_066_115_699_107_057_000_000
+    );
+    assert_eq!(
+        (x + 953_918) * d * 1_001_000,
+        502_066_115_034_856_862_490_000
+    );
+    assert_eq!(
+        (y - 89_201_727) * c * 1_000_000,
+        502_066_115_194_414_383_000_000
+    );
+    assert_eq!(
+        (x + 953_919) * d * 1_001_000,
+        502_066_115_536_444_504_045_000
+    );
+    assert_eq!(
+        by_hand(Faults::NONE),
+        (
+            (1_000_953_918, 93_510_798_367),
+            (411_884_923, 4_414_199),
+            0,
+            false
+        )
+    );
+    // Not weaker: 4,414,199 * 501,086,555 = 2,211,895,769,994,445 >= 5,369,071 * 411,884,923.
+    assert_eq!(4_414_199 * d, 2_211_895_769_994_445);
+    assert_eq!(c * 411_884_923, 2_211_439_395_416_533);
+    assert!(2_211_895_769_994_445u128 >= 2_211_439_395_416_533);
+    // PLANTED. Without the fee the leg runs on to the bare break-even: 1,454,270 base.
+    assert_eq!(
+        by_hand(Faults::one(Fault::EvenWithoutFee)).0,
+        (1_001_454_270, 93_464_077_996)
+    );
+    // The rule before: the leg raises all he asked, 4,291,846 base for 400,000,046, and he is
+    // left weaker: 1,072,933 * 501,086,555 < 5,369,071 * 101,086,510.
+    assert_eq!(
+        by_hand(Faults::one(Fault::RepayAnyPrice)),
+        (
+            (1_004_291_846, 93_199_999_954),
+            (101_086_510, 1_072_933),
+            0,
+            true
+        )
+    );
+    assert!(537_632_300_715_815u128 < 542_740_649_332_210);
+}
+
+/// I17 (run 5, the coordinator's word on rule 15, thing 2): no action leaves its sender's
+/// position weaker with no margin test passed after it. Seen red: `toSpot` with its line
+/// planted off (`ToSpotNoLine`) takes out the atom `m-move-line` refuses at its step 5, and
+/// the checker names the step by this invariant.
+#[test]
+fn collateral_taken_out_past_the_line_is_named() {
+    use ex_model::vector::Trouble;
+    assert!(vector::write(&file("m-move-line"), Faults::NONE).is_ok());
+    match vector::write(&file("m-move-line"), Faults::one(Fault::ToSpotNoLine)) {
+        Err(Trouble::Invariant(5, t)) => assert!(
+            t.starts_with("I17: ToSpot") && t.contains("left its sender weaker with no margin test passed after it: bob in market 1, token 1"),
+            "{t}"
+        ),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}
+
+/// Rule 15 and the interest of the action's own clock step (run 5; why the streams count a
+/// repayment "weaker by the raw figures alone"). After `payback-not-under-break-even` bob owes
+/// 424,817,818 quote against 4,561,779 base. An hour later he sends `payBack(30,000)`. The
+/// action's clock step charges the hour's interest first, 2,427: the shares he had are worth
+/// 424,820,245. The sale: 308 base into the pool for 30,023, fee 1. He owes 424,790,221 against
+/// 4,561,470.
+/// THE RULE'S READING, the debt before at the share price after: `C' * D` = 4,561,470 *
+/// 424,820,245 = 1,937,804,802,960,150 >= `C * D'` = 4,561,779 * 424,790,221 =
+/// 1,937,799,109,563,159: not weaker, the sale was over his break-even.
+/// THE RAW FIGURES, the debt before the action began: 4,561,470 * 424,817,818 =
+/// 1,937,793,732,272,460 < 1,937,799,109,563,159: lower, by the hour's interest alone (2,427,
+/// where the sale gained about 1,300 over his break-even); a `poke` would have charged it too.
+#[test]
+fn a_repayment_is_not_weakened_by_its_own_sale_though_interest_is_charged() {
+    use ex_model::model::TakeResult;
+    use ex_model::stage2::Action2;
+    let m = {
+        let mut m = at("payback-not-under-break-even", 14, Faults::NONE);
+        m.at_block(1012 + 3600);
+        m
+    };
+    let bob = |m: &Model| {
+        let p = &m.s2.positions[&("bob".to_string(), 1)];
+        (m.debt(1, 1, p.ds[1]), p.held[0])
+    };
+    let act = Action::Two(Action2::PayBack {
+        market: 1,
+        amount: 30_000,
+        worst_price: ANY_SELL,
+    });
+    let (next, out) = m.step(1012 + 3600, "bob", &act).unwrap();
+    assert_eq!(
+        out.result,
+        Answer::Take(TakeResult {
+            base: 308,
+            quote: 30_023,
+            fee: 1,
+            levels: 0
+        })
+    );
+    assert_eq!(bob(&m), (424_817_818, 4_561_779));
+    assert_eq!(bob(&next), (424_790_221, 4_561_470));
+    let debt = &next.s2.markets[&1].debt[1];
+    let had = m.s2.positions[&("bob".to_string(), 1)].ds[1];
+    assert_eq!(ex_model::debt::debt_of(had, debt.sd, debt.ds), 424_820_245);
+    assert_eq!(4_561_470u128 * 424_820_245, 1_937_804_802_960_150);
+    assert_eq!(4_561_779u128 * 424_790_221, 1_937_799_109_563_159);
+    assert_eq!(4_561_470u128 * 424_817_818, 1_937_793_732_272_460);
+    assert!(
+        1_937_804_802_960_150u128 >= 1_937_799_109_563_159
+            && 1_937_793_732_272_460u128 < 1_937_799_109_563_159
+    );
+    ex_model::check2::never_weaker(&m, "bob", &act, &next, &out).unwrap();
+    // PLANTED: with the pool's proceeds rounded up the typed figures no longer come out. (The
+    // rule before sells the same here, the pool being over his break-even; the rule's reading
+    // is seen red in `a_repayment_sells_nothing_under_break_even`.)
+    let mut bent = m.clone();
+    bent.faults = Faults::one(Fault::PoolSellRoundsUp);
+    let (bent, _) = bent.step(1012 + 3600, "bob", &act).unwrap();
+    assert_ne!(bob(&bent), (424_790_221, 4_561_470));
 }
