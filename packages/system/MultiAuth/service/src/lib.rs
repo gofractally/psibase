@@ -1354,9 +1354,12 @@ pub mod service {
             // The account itself stands behind the question (it accepted a
             // staged transaction, by a route that does not say with how
             // many approvals): that is enough for what `needed` may do, and
-            // for nothing else (gofractally/psibase#2666).
-            if authorizers.contains(&sender) {
-                return !matches!(&method, Some(m) if is_control(m.service, m.method));
+            // for nothing else (gofractally/psibase#2666). For anything
+            // else its members are counted as if it had not.
+            if authorizers.contains(&sender)
+                && !matches!(&method, Some(m) if is_control(m.service, m.method))
+            {
+                return true;
             }
             let set = read::set_of(&record);
             set.count_among(&authorizers) >= needed_for_method(&set, &method)
