@@ -214,9 +214,7 @@ pub fn made(number: u64, found: &Result<crate::Reviewed>) {
     let list = match found {
         Ok(found) => match &found.unread {
             None => Ok(live_list(&found.keys)),
-            Some(why) => Err(format!(
-                "the key roots directory could not be read: {why}"
-            )),
+            Some(why) => Err(format!("the key roots directory could not be read: {why}")),
         },
         Err(error) => Err(error.text().to_string()),
     };

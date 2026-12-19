@@ -27,9 +27,9 @@ use api::{
     key_state, state, AccountRead, ApiHandler, Changed, ChangedKeys, Entry, KeyOf, Remembered,
     RememberedApp,
 };
+use picture::Look;
 use psibase_client_plugin::page::Page;
 use psibase_client_plugin::table::Table;
-use picture::Look;
 use psibase_client_plugin::{host, kind, live::Live, Error, Result};
 use std::collections::BTreeSet;
 
@@ -460,15 +460,14 @@ pub async fn review(look: Look) -> Result<Reviewed> {
                     api::decide(&row.account, api::SERVICE, &read, held.as_ref()),
                     held,
                 ) {
-                    (Ok((answer, _)), Some(held)) if answer.state == key_state::CHANGED => {
-                        found.push(Changed {
+                    (Ok((answer, _)), Some(held)) if answer.state == key_state::CHANGED => found
+                        .push(Changed {
                             account: row.account.clone(),
                             app: String::new(),
                             was: api::fingerprint(&held.first_contact),
                             now: api::fingerprint(&read.first_contact),
                             answer: false,
-                        })
-                    }
+                        }),
                     // The chain holds the remembered key again (or it was adopted): no longer one that changed.
                     (Ok(_), _) => {
                         seen.erase(&key).await?;

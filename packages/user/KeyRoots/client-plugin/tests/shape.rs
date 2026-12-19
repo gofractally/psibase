@@ -35,7 +35,10 @@ fn the_services_event_is_the_bytes_stated_and_the_plugin_reads_the_same_members(
         // Its number, the service's whole set, and its bytes.
         assert_eq!((said.ui_event_bit(), key_roots::KeyRootsUi::MASK), (0, 0b1));
         assert_eq!(hex(&said.clone().into_data()), bytes);
-        assert_eq!(said.clone().into_data().len(), key_roots_core::KEY_PUBLISHED_DATA);
+        assert_eq!(
+            said.clone().into_data().len(),
+            key_roots_core::KEY_PUBLISHED_DATA
+        );
         // The plugin reads the body a subscriber is sent to the same members.
         match event(&body("key-roots", said.clone()), directory) {
             Some(key_roots_core::ui::KeyRootsUi::KeyPublished {

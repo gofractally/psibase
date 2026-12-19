@@ -45,7 +45,10 @@ fn an_account_is_answered_every_published_key_row_of_its_own_and_nobody_elses(
         .iter()
         .map(|(app, kind)| json!({"app": app.to_string(), "kind": kind}))
         .collect();
-    assert_eq!(own_rows(&chain, alice), json!({"rows": keys, "more": false}));
+    assert_eq!(
+        own_rows(&chain, alice),
+        json!({"rows": keys, "more": false})
+    );
 
     set(&chain, alice, 0, 1)?;
     let with = |own: Value| {

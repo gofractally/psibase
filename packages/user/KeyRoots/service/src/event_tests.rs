@@ -196,9 +196,7 @@ fn the_account_is_told_of_the_row_auth_sig_writes_for_it(chain: psibase::Chain) 
 // is told with another kind than the roots'; a `set` "from none" over a
 // pair that is there (which writes nothing) tells; a refused `set` tells.
 #[psibase::test_case(packages("KeyRoots"))]
-fn the_account_alone_is_told_when_its_roots_are_set_or_replaced(
-    chain: psibase::Chain,
-) -> Outcome {
+fn the_account_alone_is_told_when_its_roots_are_set_or_replaced(chain: psibase::Chain) -> Outcome {
     let [alice, bob, _] = people(&chain)?;
     told(&chain);
     set(&chain, alice, 0, 1)?;
@@ -222,9 +220,7 @@ fn the_account_alone_is_told_when_its_roots_are_set_or_replaced(
 // rows emits the event (an account made, a statement key filled into the
 // row that is there): it would pay for an event that says nothing.
 #[psibase::test_case(packages("KeyRoots"))]
-fn a_transaction_that_changes_no_published_key_row_tells_nobody(
-    chain: psibase::Chain,
-) -> Outcome {
+fn a_transaction_that_changes_no_published_key_row_tells_nobody(chain: psibase::Chain) -> Outcome {
     let [alice, _, _] = people(&chain)?;
     Wrapper::push_from(&chain, alice)
         .publishAccount(APP_KEYS_SUITE, first(1, alice))

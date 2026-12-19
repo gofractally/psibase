@@ -175,10 +175,7 @@ impl Host {
             return Err(failure.clone());
         }
         if query == OWN {
-            let (block, rows) = self
-                .behind
-                .take()
-                .unwrap_or((self.block, self.own.clone()));
+            let (block, rows) = self.behind.take().unwrap_or((self.block, self.own.clone()));
             return Ok(Stamped {
                 body: self.own_answer(&rows),
                 block: Some(Stamp {
@@ -194,8 +191,12 @@ impl Host {
         );
         let account = quoted[1];
         let body = match self.first_contact(account) {
-            Some(first) => json!({"data": {"keysOf": [{"account": account, "state": "first-contact", "kind": 0, "key": "", "firstContact": hex(&first)}]}}),
-            None => json!({"data": {"keysOf": [{"account": account, "state": "no-keys", "kind": 0, "key": "", "firstContact": ""}]}}),
+            Some(first) => {
+                json!({"data": {"keysOf": [{"account": account, "state": "first-contact", "kind": 0, "key": "", "firstContact": hex(&first)}]}})
+            }
+            None => {
+                json!({"data": {"keysOf": [{"account": account, "state": "no-keys", "kind": 0, "key": "", "firstContact": ""}]}})
+            }
         };
         Ok(Stamped {
             body: body.to_string().into_bytes(),
@@ -357,7 +358,10 @@ impl Host {
     /// as of `block` (the plugin is not told by this).
     pub fn node_has(&mut self, block: u32, own: &[(&str, u32)]) {
         self.block = block;
-        self.own = own.iter().map(|(app, kind)| (app.to_string(), *kind)).collect();
+        self.own = own
+            .iter()
+            .map(|(app, kind)| (app.to_string(), *kind))
+            .collect();
     }
 
     /// Delivers a request of `from`. Its number.

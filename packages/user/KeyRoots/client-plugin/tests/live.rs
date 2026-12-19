@@ -43,7 +43,13 @@ fn answer_to(ask: &[u8], fill: u8) -> Vec<u8> {
 }
 
 /// The press on a listed key in the panel.
-fn press(host: &mut Host, method: &str, account: &str, app: &str, now: &str) -> Result<bool, String> {
+fn press(
+    host: &mut Host,
+    method: &str,
+    account: &str,
+    app: &str,
+    now: &str,
+) -> Result<bool, String> {
     host.call(
         PANEL,
         method,
@@ -105,7 +111,10 @@ fn the_first_answers_are_the_devices_tables_and_the_directorys_rows_member_by_me
         both.field(&first.answer, "publishedKeys"),
         json!({"rows": [{"app": "", "kind": 3}, {"app": "", "kind": 4}, {"app": "chat", "kind": 2}, {"app": "notes", "kind": 1}], "more": false})
     );
-    assert_eq!((first.block, first.followed, first.pending), (40, true, false));
+    assert_eq!(
+        (first.block, first.followed, first.pending),
+        (40, true, false)
+    );
     // The word `key_of` found the key changed by is held: the node is not read for it.
     assert_eq!(host.words_read(), words);
     // The published keys are the subscription's own answer: one subscription, of the directory's query, no read.
@@ -145,7 +154,10 @@ fn a_key_that_key_of_finds_changed_answers_every_open_query_again_and_nothing_is
     host.chain.insert("bob".into(), b.clone());
     let reads = host.reads.len();
     // ANOTHER APP's plugin asks for bob's key in its own app.
-    assert_eq!(key_of(&mut host, "chat", "bob", "chat").state, key_state::CHANGED);
+    assert_eq!(
+        key_of(&mut host, "chat", "bob", "chat").state,
+        key_state::CHANGED
+    );
     // The one read `key_of` makes for itself, and none for the list.
     assert_eq!(host.reads.len(), reads + 1);
     for query in [one, two] {
@@ -156,7 +168,10 @@ fn a_key_that_key_of_finds_changed_answers_every_open_query_again_and_nothing_is
         );
     }
     // Found again, as it is: nothing is said again, and nothing but `key_of`'s own read is made.
-    assert_eq!(key_of(&mut host, "chat", "bob", "chat").state, key_state::CHANGED);
+    assert_eq!(
+        key_of(&mut host, "chat", "bob", "chat").state,
+        key_state::CHANGED
+    );
     assert_eq!(host.reads.len(), reads + 2);
     assert!(host.items(one).is_empty() && host.items(two).is_empty());
     // Nothing of this is the directory's events: no subscription, no read of the account's own keys, no pause.
@@ -179,7 +194,10 @@ fn an_answer_that_differs_is_listed_when_key_reply_keeps_it_and_gone_when_it_is_
     let changed = Prepared::new(CHANGED);
     let query = host.watch(&changed);
     let opened = host.item(query);
-    assert_eq!(changed.field(&opened.answer, "changedKeys"), list(json!([])));
+    assert_eq!(
+        changed.field(&opened.answer, "changedKeys"),
+        list(json!([]))
+    );
 
     // ANOTHER KEY than the one in use comes beside a message.
     host.opens_as = Some((key_kind::PLAIN, two.clone()));
@@ -190,12 +208,17 @@ fn an_answer_that_differs_is_listed_when_key_reply_keeps_it_and_gone_when_it_is_
     let next = host.item(query);
     assert_eq!(
         changed.field(&next.answer, "changedKeys"),
-        list(json!([{"account": "bob", "app": APP, "was": fingerprint(&one), "now": fingerprint(&two), "answer": true}]))
+        list(
+            json!([{"account": "bob", "app": APP, "was": fingerprint(&one), "now": fingerprint(&two), "answer": true}])
+        )
     );
 
     // DISMISS: answered again without it, from the tables alone.
     let reads = host.reads.len();
-    assert_eq!(press(&mut host, "dismiss_key", "bob", APP, &fingerprint(&two)), Ok(true));
+    assert_eq!(
+        press(&mut host, "dismiss_key", "bob", APP, &fingerprint(&two)),
+        Ok(true)
+    );
     assert_eq!(host.reads.len(), reads);
     let next = host.item(query);
     assert_eq!(changed.field(&next.answer, "changedKeys"), list(json!([])));
@@ -218,11 +241,17 @@ fn an_adopted_key_and_one_that_is_as_remembered_again_leave_the_list() {
     );
 
     // ADOPT, of another key than the one shown: nothing, and nothing is said.
-    assert_eq!(press(&mut host, "adopt_key", "bob", "", &fingerprint(&a)), Ok(false));
+    assert_eq!(
+        press(&mut host, "adopt_key", "bob", "", &fingerprint(&a)),
+        Ok(false)
+    );
     assert!(host.items(query).is_empty());
     // ADOPT: it reads the directory once (is it still the key that was shown?), and the list reads nothing.
     let reads = host.reads.len();
-    assert_eq!(press(&mut host, "adopt_key", "bob", "", &fingerprint(&b)), Ok(true));
+    assert_eq!(
+        press(&mut host, "adopt_key", "bob", "", &fingerprint(&b)),
+        Ok(true)
+    );
     assert_eq!(host.reads.len(), reads + 1);
     let next = host.item(query);
     assert_eq!(changed.field(&next.answer, "changedKeys"), list(json!([])));
@@ -238,7 +267,10 @@ fn an_adopted_key_and_one_that_is_as_remembered_again_leave_the_list() {
     // The directory holds the remembered key again, and a plugin reads that: no longer one that changed.
     host.chain.insert("bob".into(), b.clone());
     let reads = host.reads.len();
-    assert_eq!(key_of(&mut host, "chat", "bob", "chat").state, key_state::KEY);
+    assert_eq!(
+        key_of(&mut host, "chat", "bob", "chat").state,
+        key_state::KEY
+    );
     let next = host.item(query);
     assert_eq!(changed.field(&next.answer, "changedKeys"), list(json!([])));
     // (`key_of`'s own read, and none for the list.)
@@ -257,10 +289,16 @@ fn an_app_that_is_full_is_said_when_it_becomes_so() {
     let changed = Prepared::new(CHANGED);
     let query = host.watch(&changed);
     let opened = host.item(query);
-    assert_eq!(changed.field(&opened.answer, "changedKeys"), list(json!([])));
+    assert_eq!(
+        changed.field(&opened.answer, "changedKeys"),
+        list(json!([]))
+    );
     // Each account the app asks about: its published key and an ask, two of the app's count.
     for n in 0..(MAX_REMEMBERED_BY_APP / 2) as usize {
-        assert!(!key_of(&mut host, APP, &format!("u{n}"), APP).unremembered, "{n}");
+        assert!(
+            !key_of(&mut host, APP, &format!("u{n}"), APP).unremembered,
+            "{n}"
+        );
     }
     assert!(host.items(query).is_empty());
     let reads = host.reads.len();
@@ -279,7 +317,8 @@ fn an_app_that_is_full_is_said_when_it_becomes_so() {
 // said as "no keys changed" instead of the reason; the failure does not
 // heal on the press; the press reads with no query open.
 #[test]
-fn a_noted_key_whose_word_is_not_held_is_read_once_and_a_failed_read_is_the_fields_error_until_the_press() {
+fn a_noted_key_whose_word_is_not_held_is_read_once_and_a_failed_read_is_the_fields_error_until_the_press(
+) {
     let (a, b) = (published(0), published(1));
     // ONE INSTANCE notes the key and is gone, its memory with it; the device's tables stay.
     let store = {
@@ -333,7 +372,9 @@ fn a_noted_key_whose_word_is_not_held_is_read_once_and_a_failed_read_is_the_fiel
     // A query opened now reads the key once more, and says the same reason.
     let third = host.watch(&changed);
     let said = host.item(third);
-    assert!(changed.failure(&said.answer).is_some_and(|why| why.contains("the node went away")));
+    assert!(changed
+        .failure(&said.answer)
+        .is_some_and(|why| why.contains("the node went away")));
     assert_eq!(host.words_read(), reads + 3);
     assert!(host.items(query).is_empty());
 
@@ -391,7 +432,8 @@ fn the_press_and_the_one_shot_call_read_every_noted_key_and_the_open_query_says_
 // not said; an event of another account, or the same record from another
 // service, makes it be read; a block with no event does.
 #[test]
-fn an_event_that_names_the_account_is_one_read_at_its_block_and_one_new_answer_and_nothing_else_reads() {
+fn an_event_that_names_the_account_is_one_read_at_its_block_and_one_new_answer_and_nothing_else_reads(
+) {
     let mut host = Host::start();
     host.node_has(40, &[("notes", 1)]);
     let published = Prepared::new(PUBLISHED);
@@ -411,7 +453,10 @@ fn an_event_that_names_the_account_is_one_read_at_its_block_and_one_new_answer_a
     // Another account's key (an event this account would not be sent; if it were): nothing.
     host.block(45, vec![key_published("bob", "chat", 2, true)]);
     // The same record, emitted by another service: nothing.
-    host.block(46, vec![key_published_by("roles", "alice", "chat", 2, true)]);
+    host.block(
+        46,
+        vec![key_published_by("roles", "alice", "chat", 2, true)],
+    );
     assert_eq!(host.reads, vec![]);
     assert!(host.items(query).is_empty());
 
@@ -466,7 +511,10 @@ fn an_event_that_names_the_account_is_one_read_at_its_block_and_one_new_answer_a
     host.block(53, vec![own_row_published("bob", 3, false)]);
     assert!(host.items(query).is_empty());
     assert_eq!(host.own_reads(), vec![Some(47), Some(51), Some(52)]);
-    assert_eq!((host.subscriptions.len(), host.pauses, host.words_read()), (1, 0, 0));
+    assert_eq!(
+        (host.subscriptions.len(), host.pauses, host.words_read()),
+        (1, 0, 0)
+    );
 }
 
 // FAULT: an answer of an earlier block (a node that is behind) replaces
@@ -515,7 +563,10 @@ fn a_failed_read_is_the_fields_error_until_an_event_the_press_or_a_new_query_rea
     host.fail_reads = Some("lost: the node went away".into());
     host.block(42, vec![key_published("alice", "chat", 2, true)]);
     let failed = host.item(query);
-    assert_eq!(published.field(&failed.answer, "publishedKeys"), Value::Null);
+    assert_eq!(
+        published.field(&failed.answer, "publishedKeys"),
+        Value::Null
+    );
     let why = published.failure(&failed.answer).expect("a reason");
     assert!(why.contains("the node went away"), "{why}");
     // Not read again by itself.
@@ -652,9 +703,15 @@ fn only_the_directorys_own_view_opens_a_live_query_or_presses_refresh() {
         let query = host.open(from, &both);
         assert!(host.items(query).is_empty(), "{from}");
         let why = host.ended(query).expect("refused");
-        assert!(why.contains("only the account's own panel"), "{from}: {why}");
+        assert!(
+            why.contains("only the account's own panel"),
+            "{from}: {why}"
+        );
         let refused = host.press_refresh(from);
-        assert!(refused.is_err_and(|why| why.contains("only the account's own panel")), "{from}");
+        assert!(
+            refused.is_err_and(|why| why.contains("only the account's own panel")),
+            "{from}"
+        );
     }
     // Nothing was read or subscribed to for any of them.
     assert_eq!((host.reads.len(), host.subscriptions.len()), (reads, 0));
@@ -693,7 +750,10 @@ fn with_nobody_signed_in_both_fields_say_so_and_nothing_is_asked() {
 fn an_answer_that_is_not_the_directorys_is_a_failure_and_never_rows() {
     use key_roots_client_plugin::picture::rows_of;
     let said = |rows: &str, more: bool| {
-        rows_of(format!(r#"{{"data":{{"myPublishedKeys":{{"rows":{rows},"more":{more}}}}}}}"#).as_bytes())
+        rows_of(
+            format!(r#"{{"data":{{"myPublishedKeys":{{"rows":{rows},"more":{more}}}}}}}"#)
+                .as_bytes(),
+        )
     };
     let good = said(
         r#"[{"app":"","kind":3},{"app":"","kind":4},{"app":"chat","kind":2},{"app":"notes","kind":1}]"#,
