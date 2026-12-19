@@ -1,5 +1,5 @@
-//! The bars of the network's resources (gofractally/psibase#2445), kept
-//! as the exchange keeps its own: THE OPEN BAR of each resolution is
+//! The bars of the network's resources (gofractally/psibase#2445):
+//! THE OPEN BAR of each resolution is
 //! objective state (one row for all of them), brought up to date once a
 //! block where the figures change; A BAR THAT HAS CLOSED is a history
 //! event of its resolution (`candle2h`, `candle8h`, `candle1d`,

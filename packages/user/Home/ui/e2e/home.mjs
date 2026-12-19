@@ -556,10 +556,10 @@ await step(p, `"Your apps" of ${A}, who added nothing, has Favor, the App Store 
 // booted by demo-chain.sh pre-adds the Wallet, Files, Profile, Resources, Contacts and Favor, and its store lists
 // the apps whose packages carry a listing (the packages list themselves, at a boot and at an install:
 // packages/user/AppStore/STORE.md, "A package that lists itself"; nothing is uploaded or listed by hand). The
-// test's asking app is in no package (the walk lists it itself), and a new account has not added the Terminal,
-// the Exchange or Invite. The walk therefore PUTS WHAT IT OPENS IN THE NETWORK'S PRE-ADDED LIST for as long as it
+// test's asking app is in no package (the walk lists it itself), and a new account has not added the Terminal
+// or Invite. The walk therefore PUTS WHAT IT OPENS IN THE NETWORK'S PRE-ADDED LIST for as long as it
 // runs (the store's own `setPreAdded`, as the store's account), and puts the list back as it was when it ends.
-const NEEDED = ["cli", SHOP, "exchange", "favor", "invite"];
+const NEEDED = ["cli", SHOP, "favor", "invite"];
 await step(p, `the apps this walk opens are put on the chain's pre-added list (${NEEDED.join(", ")}; the test's asking app is made first), and ${A}'s dock has them the next time it is loaded, with no welcome started by it`, async () => {
     try {
         P(["create", "-i", SHOP]);
@@ -1285,25 +1285,8 @@ await step(p, `A HELLO MUST SAY THE PATH THE DOCK STARTED, AND A LOAD THE DOCK D
     return `covered ${tookSelf} ms after its own move's load and ${took} ms after the sign-in page's; ${controls ? `${controls} controls of the sign-in page and 9 more points tested` : "the sign-in page drew nothing there (no control, no text); 9 points over it tested"}, the cover on top at each; no word reached a page the dock did not load or a page of another origin`;
 });
 
-await step(p, `A SLOT IS STARTED AT THE PATH THE NODE SERVES: a folder of an app's site asked without its last slash (the exchange's /account, which the node answers with a redirect to /account/) is started by the dock at /account/ itself, so the page's hello says the path the dock started and the slot is shown, and the app's place and the tab's address say /account/; and a go to a folder without its slash is taken and started with it (a test folder of ${SHOP}'s, answered here)`, async () => {
-    // 1. THE NODE'S OWN FOLDER: the exchange's site holds account/index.html.
-    const asked = [];
-    const seen = (request) => { if (request.resourceType() === "document" && request.url().startsWith(`${originOf("exchange")}/account`)) asked.push(new URL(request.url()).pathname); };
-    context.on("request", seen);
-    await page.goto(`${HOME}/@exchange/account`);
-    await carryOn(p, A, atHome(A), 60000);
-    await page.waitForFunction(() => window.__home.slots.exchange?.loads >= 1, null, { timeout: T }).catch(() => undefined);
-    await shownSlot("exchange", 8000).catch(() => undefined);
-    context.off("request", seen);
-    const x = { slot: await slotOf("exchange"), place: (await dockState(page)).routes.exchange, tab: new URL(page.url()).pathname, frame: (await slotFrame("exchange")).url(), note: await page.evaluate(() => (document.getElementById("note").hidden ? "" : document.getElementById("note").innerText.replace(/\s+/g, " "))) };
-    // FAULT CAUGHT: the dock starts the path as it was written; the node redirects the frame, the page says the path it is at, and the slot is covered.
-    check(x.slot?.cover === "" && x.slot.path === "/account/", `the exchange's /account in the dock: the slot is ${JSON.stringify(x.slot)}, the frame at ${x.frame}, the dock says "${x.note}"; the documents asked for: ${asked.join(", ")}`);
-    // (As the dock's page starts, the node's word on the path can come after the frame was started as written:
-    // the dock then loads /account/ anew itself. Either way the LAST load is the dock's own, of /account/.)
-    check(asked.at(-1) === "/account/" && asked.filter((at) => at === "/account").length <= 1 && x.slot.loads === 1, `the frame asked the node for ${asked.join(", ") || "nothing"}: the last is to be the dock's own start of /account/`);
-    check(x.place === "/account/" && x.tab === "/@exchange/account/" && x.frame === `${originOf("exchange")}/account/`, `the place is ${x.place}, the tab at ${x.tab}, the frame at ${x.frame}`);
-
-    // 2. A GO TO A FOLDER WITHOUT ITS SLASH. (Answered here as the node answers: the path redirects to the one with
+await step(p, `A SLOT IS STARTED AT THE PATH THE NODE SERVES: a go to a folder of an app's site without its last slash (which the node answers with a redirect to the path with it) is taken and started with the slash, so the app's place and the tab's address say the path the dock started (a test folder of ${SHOP}'s, answered here)`, async () => {
+    // A GO TO A FOLDER WITHOUT ITS SLASH. (Answered here as the node answers: the path redirects to the one with
     // the slash, and through the dock's own host the first is "a redirect" and the second "a page". The page there
     // has no library: it says nothing of its place, so the place and the tab's address are the dock's own doing.)
     let f = await harnessIn(SHOP);
@@ -1337,7 +1320,7 @@ await step(p, `A SLOT IS STARTED AT THE PATH THE NODE SERVES: a folder of an app
     } finally {
         for (const [where, how] of routes) await context.unroute(where, how);
     }
-    return `the exchange's /account was started at /account/ (${asked.length === 1 ? "at once: one request, no redirect" : `after the node's late word: ${asked.join(", ")}`}) and shown; a go to /page/mutefolder?x=1#y was started at /page/mutefolder/?x=1#y, the place and the tab's address with it`;
+    return `a go to /page/mutefolder?x=1#y was started at /page/mutefolder/?x=1#y, the place and the tab's address with it`;
 });
 
 await step(p, `A PAGE THAT REWRITES ITS OWN ADDRESS AS IT STARTS IS GREETED: a page of ${SHOP}'s that the dock starts at /page/rewrite?funds=back and that turns its address into /page/rewritten as soon as its library is loaded (as an app's page does that drops a mark from its address on mount); its hello says the path it LOADED with, the one the dock started, and the slot is shown`, async () => {
@@ -1962,7 +1945,6 @@ await step(p, "a browser that does not say where a request comes from: the app's
 // are walked above.) An app that does not come up framed fails here.
 const LISTED = [
     { app: "ipfs", name: "Files", shows: /Your files/ },
-    { app: "exchange", name: "Exchange", shows: /Markets/ },
     { app: "contacts", name: "Contacts", shows: /Add a contact/ },
     { app: "profiles", name: "Profile", shows: /Display name/ },
     { app: "vserver", name: "Resources", shows: /fuel|disk|Resources/i },

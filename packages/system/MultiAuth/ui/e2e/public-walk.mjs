@@ -6,22 +6,36 @@
 //   2. Save's confirmation says it again, with the change, before anything is proposed;
 //   3. turning it off (a switch turned back, and an account that is public already) carries no warning;
 //   4. whoever is asked to approve reads the same words on the proposal (in the list and opened); a proposal
-//      that does not make the account public has none.
-// The words themselves come from the plugin (`cautions`), whose tests are in ../../plugin/tests.
+//      that does not make the account public has none;
+// and, of the page that takes the approval, what only a browser's layout can show:
+//   5. a proposal in the list has one control, Review, and the proposer's reason is set apart as theirs;
+//   6. opened, its approving controls are IN THE WINDOW, with what public opens in view above them, at 1280x800 and
+//      at 390x844, at the top of the page and scrolled to its end, with a description many times the window long.
+// The words themselves come from the plugin (`describe`), whose tests are in ../../plugin/tests.
 //
-//   cd <a directory with node_modules/playwright-core> && node <this file> [auth-multi's site-dir] [the account page's site-dir]
-//   SHOTS=<dir> for the pictures; CHROME=<path> for another browser.
+//   PLAYWRIGHT=<a directory that holds node_modules/playwright-core> [ENGINE=webkit] node <this file> [auth-multi's site-dir] [the account page's site-dir]
+//   SHOTS=<dir> for the pictures; CHROME=<path> for another Chromium; SCHEME=dark for the dark palette.
 //   PLANT=<name> serves the page with one fault, and the walk must then FAIL:
 //     no-warning        the switch says nothing when turned on
 //     no-confirm-words  Save's confirmation leaves the words out
 //     warns-off         turning public off warns as turning it on does
 //     no-caution        the opened proposal is drawn without what its service cautions
 //     no-caution-in-list   the same, in the list
+//     card-approves     a card in the list has an approving control again
+//     not-held          the controls are not held to the window (they follow the description, as they did)
+//     caution-scrolls   what public opens is above the description, and scrolls away from the controls
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright-core";
+
+if (!process.env.PLAYWRIGHT || !fs.existsSync(path.join(process.env.PLAYWRIGHT, "node_modules/playwright-core"))) {
+    console.error("not started: PLAYWRIGHT names a directory that holds node_modules/playwright-core (see the top of this file)");
+    process.exit(2);
+}
+const { chromium, webkit } = createRequire(path.join(process.env.PLAYWRIGHT, "/"))("playwright-core");
+const ENGINE = process.env.ENGINE === "webkit" ? "webkit" : "chromium";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const OWN = path.resolve(process.argv[2] ?? path.join(here, "../site"));
@@ -32,12 +46,16 @@ const APP = "https://auth-multi.publicwalk.localhost";
 const exe = process.env.CHROME ?? path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
 const MEANS = "Anyone signed in can see everything a member with View sees, in every app: balances, files, messages. It is meant for an audit. Whoever looks pays for their own reading.";
 
+// (A fault: the file it is planted in, the text taken out, the text put in.)
 const PLANTS = {
-    "no-warning": ["if (edit.public && !r.public) settings.append(", "if (false) settings.append("],
-    "no-confirm-words": ["${edit.public && !r.public ? `${PUBLIC_MEANS} ` : \"\"}", ""],
-    "warns-off": ["if (edit.public && !r.public) settings.append(", "if (edit.public !== r.public) settings.append("],
-    "no-caution": ["(told.cautions ?? [])", "([])"], // (the opened proposal)
-    "no-caution-in-list": ["(told.get(p.id).cautions ?? [])", "([])"],
+    "no-warning": ["/main.js", "if (edit.public && !r.public) settings.append(", "if (false) settings.append("],
+    "no-confirm-words": ["/main.js", "${edit.public && !r.public ? `${PUBLIC_MEANS} ` : \"\"}", ""],
+    "warns-off": ["/main.js", "if (edit.public && !r.public) settings.append(", "if (edit.public !== r.public) settings.append("],
+    "no-caution": ["/main.js", "cautionsOf(told), controlLine(p)), h(\"div\", { id: \"said-here\" })", "controlLine(p)), h(\"div\", { id: \"said-here\" })"], // (the opened proposal)
+    "no-caution-in-list": ["/main.js", "            cautionsOf(says),\n", ""],
+    "card-approves": ["/main.js", "h(\"div\", { class: \"acts one\" }, go(\"Review\", \"\", {", "h(\"div\", { class: \"acts\" }, go(\"Approve\", \"\", { data: { do: \"approve\" }, onclick: () => hooks.approve(p.id) }), go(\"Review\", \"\", {"],
+    "not-held": ["/page.css", ".decide { position: sticky; bottom: 0;", ".decide { position: static; bottom: 0;"],
+    "caution-scrolls": ["/main.js", "h(\"div\", { class: \"told\", data: { told: \"\" } },", "h(\"div\", { class: \"cautions\" }, cautionsOf(told)), h(\"div\", { class: \"told\", data: { told: \"\" } },"],
 };
 const plant = process.env.PLANT;
 if (plant && !PLANTS[plant]) throw new Error(`no plant named ${plant}: ${Object.keys(PLANTS).join(", ")}`);
@@ -46,6 +64,7 @@ const STUB = `export const account = { ready: Promise.resolve("carol"), current:
 export const ownsTab = () => true;
 `;
 let alreadyPublic = false; // the sample account, as an account that is public already
+let long = false; // the sample account, with forty more people in it: a description many windows long
 const serve = async (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== APP) return route.abort();
@@ -60,13 +79,15 @@ const serve = async (route) => {
         if (body.split(from).length !== 2) throw new Error(`${name}: "${from}" is there ${body.split(from).length - 1} times, wanted once`);
         body = body.replace(from, () => to);
     };
-    if (name === "/main.js" && plant) swap(...PLANTS[plant]);
+    if (plant && name === PLANTS[plant][0]) swap(...PLANTS[plant].slice(1));
+    if (plant === "caution-scrolls" && name === "/main.js") swap("h(\"div\", { class: \"cautions\" }, cautionsOf(told), controlLine(p))", "h(\"div\", { class: \"cautions\" }, controlLine(p))");
     if (name === "/hooks.js" && alreadyPublic) swap("approvalsNeeded: 2, approvers: 3, public: false", "approvalsNeeded: 2, approvers: 3, public: true");
+    if (name === "/hooks.js" && long) swap('line("carol", "Approve")];', 'line("carol", "Approve"), ...Array.from({ length: 40 }, (_, i) => line(`member${i + 1}`, "View"))];');
     return route.fulfill({ contentType: TYPES[path.extname(file)] ?? "text/plain", body });
 };
 
-const browser = await chromium.launch({ executablePath: exe, headless: true });
-const context = await browser.newContext({ viewport: { width: 1100, height: 1000 } });
+const browser = ENGINE === "webkit" ? await webkit.launch({ headless: true }) : await chromium.launch({ executablePath: exe, headless: true });
+const context = await browser.newContext({ viewport: { width: 1100, height: 1000 }, colorScheme: process.env.SCHEME === "dark" ? "dark" : "light" });
 await context.route("**/*", serve);
 const page = await context.newPage();
 const errors = [];
@@ -141,7 +162,66 @@ await step("whoever is asked to approve reads what public opens, on the proposal
     await open("waiting/53", ".says");
     check((await page.locator("[data-caution]").count()) === 0, `proposal 53 opened carries: ${await text("[data-caution]")}`);
 });
+await step("a proposal in the list has one control, Review, and the proposer's reason is set apart under their name", async () => {
+    await open("waiting", '[data-proposal="55"]');
+    const cards = await page.locator("[data-proposal]").evaluateAll((all) => all.map((card) => ({ id: card.dataset.proposal, controls: [...card.querySelectorAll("button, a, [role=button]")].map((control) => control.textContent.trim()) })));
+    check(cards.length >= 4, `the list shows ${cards.length} proposals`);
+    for (const card of cards) check(card.controls.length === 1 && card.controls[0] === "Review", `the card of proposal ${card.id} has [${card.controls.join(", ")}]`);
+    const quoted = page.locator('[data-proposal="55"] blockquote.said[data-said-by="bob"]');
+    check((await quoted.count()) === 1, "the reason of proposal 55 is not set apart as bob's");
+    check((await quoted.locator("q").innerText()) === "The auditors start on Monday" && /^bob\b/.test(await quoted.locator("cite").innerText()), `as quoted: ${await quoted.innerText()}`);
+    const title = await text('[data-proposal="55"] .title');
+    check(!title.includes("auditors"), `the card's title: ${title}`);
+    await page.click('[data-proposal="55"] [data-do="open"]');
+    await page.waitForSelector(".decide .finish [data-do=approve]", { timeout: 15000 });
+    check(new URL(page.url()).hash === "#/acme-treasury/waiting/55", `Review went to ${new URL(page.url()).hash}`);
+});
+// THE WINDOW: where the approving controls and what must be known before approving are, as a person's window has
+// them. `held` measures; a control that is on the page and not in the window is not in view.
+const held = () =>
+    page.evaluate(() => {
+        const box = (sel) => {
+            const e = document.querySelector(sel);
+            if (!e) return null;
+            const r = e.getBoundingClientRect();
+            // (In view: inside the window, and the topmost thing at its own middle: nothing lies over it.)
+            const on = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right), uncovered: Boolean(on && (on === e || e.contains(on))) };
+        };
+        const bar = document.querySelector("nav.sa-tabs");
+        return { window: [window.innerWidth, window.innerHeight], page: document.documentElement.scrollHeight, scrolled: Math.round(window.scrollY), approve: box(".decide [data-do=approve]"), reject: box(".decide [data-do=reject]"), caution: box(".decide [data-caution]"), anyCaution: box("[data-caution]"), tabs: bar && getComputedStyle(bar).display !== "none" ? Math.round(bar.getBoundingClientRect().top) : null, wide: document.documentElement.scrollWidth - window.innerWidth };
+    });
+const inWindow = (m, what) => {
+    const b = m[what], floor = m.tabs ?? m.window[1];
+    check(b !== null, `${what}: not on the page (${JSON.stringify(m)})`);
+    check(b.top >= 0 && b.bottom <= floor && b.left >= 0 && b.right <= m.window[0], `${what} is at y ${b.top} to ${b.bottom} in a window ${m.window.join("x")}${m.tabs === null ? "" : ` whose tab bar begins at ${m.tabs}`}, scrolled ${m.scrolled} of ${m.page}`);
+    check(b.uncovered, `${what} is in the window and something lies over it (${JSON.stringify(m)})`);
+};
+for (const [width, height] of [[1280, 800], [390, 844]]) {
+    await step(`opened, the approving controls are in the window (${width}x${height}) with what public opens in view above them, however long the description, at the top and scrolled to the end`, async () => {
+        long = true;
+        await page.setViewportSize({ width, height });
+        await open("waiting/55", ".decide .finish [data-do=approve]");
+        await page.waitForSelector(`body[data-width="${width <= 700 ? "narrow" : "wide"}"]`);
+        const lines = await page.locator(".told [data-line]").count();
+        check(lines >= 49, `the description has ${lines} lines: the long one was to be shown`);
+        for (const where of ["top", "middle", "end"]) {
+            await page.evaluate((to) => window.scrollTo(0, to === "top" ? 0 : to === "middle" ? document.documentElement.scrollHeight / 2 : document.documentElement.scrollHeight), where);
+            const m = await held();
+            check(m.page > 2 * m.window[1], `the page is ${m.page} high in a window of ${m.window[1]}: not long enough to say anything`);
+            if (where !== "top") check(m.scrolled > 0, `the page did not scroll (${JSON.stringify(m)})`);
+            for (const what of ["approve", "reject", "caution"]) inWindow(m, what);
+            check(m.caution.bottom <= m.approve.top, `what public opens ends at y ${m.caution.bottom}, the approving control begins at ${m.approve.top} (${where})`);
+            check(m.wide <= 0, `the page is ${m.wide} px wider than the window`);
+            // (The window as a person has it, not the whole page.)
+            await page.screenshot({ path: path.join(SHOTS, `window-${width}x${height}-${where}.png`) }).catch(() => {});
+        }
+        const words = await text(".decide [data-caution]");
+        check(words.includes("would be public") && words.includes(MEANS), `beside the controls: ${words}`);
+    });
+    long = false;
+}
 check(errors.length === 0 || (console.log(`page errors: ${errors.join(" | ").slice(0, 400)}`), failed++, true), "");
 await browser.close();
-console.log(`${n - Math.min(failed, n)} of ${n} steps passed${plant ? ` (PLANT=${plant})` : ""}`);
+console.log(`${n - Math.min(failed, n)} of ${n} steps passed (${ENGINE})${plant ? ` (PLANT=${plant})` : ""}`);
 process.exit(failed ? 1 : 0);

@@ -30,6 +30,7 @@ impl Plugin {
         driver.broker.add_plugin(service, Box::new(running));
         // Standing in for the app's view: its events come here.
         driver.broker.listen(service);
+        driver.stand_in(service);
         driver.settle();
         Ok(Plugin {
             service: service.to_string(),
@@ -45,6 +46,7 @@ impl Plugin {
         if !driver.broker.has(service) {
             return Plugin::start(driver, service);
         }
+        driver.stand_in(service);
         // (Only its schema is read from this instance; it is not added.)
         let schema = driver.apps.plugin(service)?.start()?.schema()?;
         let reflect = Reflect::of(service, schema.clone())?;
