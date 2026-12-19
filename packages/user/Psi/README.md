@@ -230,6 +230,14 @@ payment made on the page seen in the open terminal view and one made in
 the terminal seen on the open page with nothing pressed there, then Home's
 Appearance set to Dark and back to Light. Chromium by default;
 `WALK_BROWSER=webkit` for Playwright's WebKit, which is not Safari.
+With `WALK_LATER=1` it goes on to the page's other presses, which wait
+for closings and maturities (about half an hour where a moon is ten
+minutes; not for a network of real moons): the bonds taken as a token
+once the pool has closed, a budget line paid, the bond redeemed once it
+has matured with the terminal view open beside it, the psi taken out to
+the account's own balance, and a second pool's bonds redeemed straight
+from the pool. Those steps want the Wallet's `heldBy` current (PR 2658 at
+`f096df3ee5` or later under this package).
 
 ## Not here yet
 
