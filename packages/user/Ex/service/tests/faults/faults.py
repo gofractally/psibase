@@ -18,7 +18,8 @@ EVERY PLANT IS FOUND EXACTLY ONCE, OR NOTHING RUNS. Before the first fault the w
 (fault_list.FAULTS, also when only some are named, and the changes kept as EQUIVALENT): the text a fault names
 must be in its file exactly once, each edit in the file as the edits before it left it. A text that is not
 there, or is there twice, is a FAILURE of the run, never a fault passed over: its line says PLANT NOT FOUND or
-PLANT FOUND n TIMES, the last line says FAILED, the script exits 2 and no fault has been planted.
+PLANT FOUND n TIMES, the last line says FAILED, the script exits 2 and no fault has been planted. An id that
+two faults share fails the run the same way (ID GIVEN TWICE).
 
 THE TREE MUST BE COMMITTED where a fault writes: the script refuses a fault whose file differs from HEAD. Every
 file is put back as it was read, also when the script is stopped (SIGTERM, SIGINT), and the last line says
@@ -124,9 +125,14 @@ def planted_texts(edits):
 
 
 def unsound():
-    """The plants of the whole list that are not found exactly once: (id, why)."""
+    """The plants of the whole list that are not found exactly once, and the ids that two faults share (a
+    fault named by such an id would be only one of them): (id, why)."""
     bad = []
+    seen = set()
     for fault in list(fault_list.FAULTS) + list(fault_list.EQUIVALENT):
+        if fault[0] in seen:
+            bad.append((fault[0], 'ID GIVEN TWICE'))
+        seen.add(fault[0])
         _, planted, why = planted_texts(fault[2])
         if planted is None:
             bad.append((fault[0], why))
@@ -169,7 +175,7 @@ def main():
     if mode == '--check':
         for ident, why in bad:
             print(ident, why)
-        print(len(fault_list.FAULTS), 'faults and', len(fault_list.EQUIVALENT), 'equivalent changes;', len(bad), 'whose text is not there exactly once')
+        print(len(fault_list.FAULTS), 'faults and', len(fault_list.EQUIVALENT), 'equivalent changes;', len(bad), 'whose text is not there exactly once or whose id is given twice')
         sys.exit(2 if bad else 0)
 
     signal.signal(signal.SIGTERM, stopped)

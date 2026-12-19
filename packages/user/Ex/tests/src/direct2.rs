@@ -99,12 +99,56 @@ fn set_open_is_exs_alone_opens_only_what_is_built_and_never_clears_a_kept_part(
     Ok(())
 }
 
+/// Rule 20 for the part 2e brought: LEND opens only with BORROW. The
+/// vector that reaches rule 20's refusals (`open-bits-each`) was written
+/// for a build without LEND: its steps 1 and 7 (`setOpen(16)`,
+/// `setOpen(17)`) expect `not built` and are not played by this build
+/// (`driver2::other_build`). What this build answers there is held here.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn lend_opens_only_with_borrow(chain: Chain) -> Result<(), Error> {
+    let (b, _alice, _bob, _base, _quote) = world(chain);
+    super::events::taken2(&b.chain);
+    assert_eq!(
+        part::BUILT & part::LEND,
+        part::LEND,
+        "this test is of a build that has LEND"
+    );
+    // LEND alone; beside MARGIN; beside all that BORROW needs, without BORROW.
+    let needed = part::MARGIN | part::BAND | part::COVER | part::QUEUE;
+    for bits in [part::LEND, part::LEND | part::MARGIN, part::LEND | needed] {
+        assert_eq!(
+            set_open(&b, EX, bits),
+            refused("missing part"),
+            "setOpen({bits})"
+        );
+    }
+    assert_eq!(b.config2().open, 0, "a refused setOpen opened something");
+    // With BORROW it opens, and event 17 says what is open and what the build has.
+    let all = needed | part::BORROW | part::LEND;
+    let (refusal, said) = set_open(&b, EX, all);
+    assert_eq!(refusal, None, "setOpen({all})");
+    assert_eq!(
+        said.iter()
+            .map(|e| (e[0].clone(), e[1].clone()))
+            .collect::<Vec<_>>(),
+        vec![(json!(all), json!(part::BUILT))]
+    );
+    assert_eq!(b.config2().open, all);
+    // BORROW does not close under LEND; LEND itself closes again.
+    assert_eq!(
+        set_open(&b, EX, all & !part::BORROW),
+        refused("missing part")
+    );
+    assert_eq!(set_open(&b, EX, all & !part::LEND).0, None);
+    assert_eq!(b.config2().open, all & !part::LEND);
+    Ok(())
+}
+
 /// C1's own list of the actions that do NOT step a market's clock:
-/// `cancel`, `claim` and `cancelAll` (of orders that are not lendable:
-/// every order of this build), `open`, `openMargin`, `setMaxLevels`. Each
-/// is sent in a block later than the clock's and does its work; the clock
-/// stays, and no `clockChanged` is said. (No vector this build plays has
-/// a cancel or a claim.)
+/// `cancel`, `claim` and `cancelAll` (of orders that are not of kind
+/// LEND: 7L steps it for those), `open`, `openMargin`, `setMaxLevels`.
+/// Each is sent in a block later than the clock's and does its work; the
+/// clock stays, and no `clockChanged` is said.
 #[psibase::test_case(packages("Tokens", "Ex"))]
 fn the_actions_c1_leaves_out_do_not_step_the_clock(chain: Chain) -> Result<(), Error> {
     let (mut b, alice, bob, base, quote) = world(chain);

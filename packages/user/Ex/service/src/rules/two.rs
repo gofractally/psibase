@@ -122,6 +122,7 @@ pub fn moves<W: World>(w: &mut W, which: Move, market: u32, token: u32, amount: 
                     action: if which == Move::ToSpot { 1 } else { 2 },
                     token,
                     amount,
+                    order: 0,
                 });
                 return act.done();
             }

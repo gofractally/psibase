@@ -172,6 +172,143 @@ impl Line {
     }
 }
 
+impl Line {
+    /// Whether a position with collateral `c` owing `d` REACHES a level
+    /// of the lender side of `t` at the price `p` (M3): a bid (t = quote)
+    /// when `C * m * 2^x * PPM >= D * FF`, an ask (t = base) when
+    /// `C * PPM >= D * m * 2^x * FF`.
+    pub fn reaches(&self, c: u64, d: u64, p: Price) -> bool {
+        if self.t == 1 {
+            w(c).mul(scaled(p)).mul(w(PPM)) >= w(d).mul(w(self.ff)).shl(64)
+        } else {
+            w(c).mul(w(PPM)).shl(64) >= w(d).mul(scaled(p)).mul(w(self.ff))
+        }
+    }
+}
+
+// ----- lend orders (2e): C4's lenders' part, C6, W, L1 -------------------------
+
+/// The place of the token a side's lenders offer, and whose debt they
+/// stand behind: a bid offers quote (1), an ask base (0).
+pub fn lent_token(side: u8) -> usize {
+    if side == crate::math::BID {
+        1
+    } else {
+        0
+    }
+}
+
+/// The lender side of the token at `t`: bids for quote, asks for base.
+pub fn lender_side(t: usize) -> u8 {
+    if t == 1 {
+        crate::math::BID
+    } else {
+        crate::math::ASK
+    }
+}
+
+/// Whether a level of rank `rank` is NOT BEYOND the edge `edge` (0:
+/// none): at it, or between it and the market.
+pub fn not_beyond(side: u8, rank: u32, edge: u32) -> bool {
+    edge != 0
+        && if side == crate::math::BID {
+            rank >= edge
+        } else {
+            rank <= edge
+        }
+}
+
+/// C4: the lenders' part `IL` of an interest `i` charged on a debt that
+/// stood at `sd0`: `floor(floor(I * (PPM - equity_cut_ppm) / PPM) *
+/// min(LIN, SD) / SD)`; 0 when no lendable atom earns.
+pub fn lenders_part(i: u64, equity_cut_ppm: u32, lin: u64, sd0: u64) -> u64 {
+    if lin == 0 || sd0 == 0 {
+        return 0;
+    }
+    let rest = w(i)
+        .mul(w(PPM - (equity_cut_ppm as u64).min(PPM)))
+        .div_floor(w(PPM));
+    rest.mul(w(lin.min(sd0)))
+        .div_floor(w(sd0))
+        .to_u64()
+        .unwrap_or(i)
+}
+
+/// C6: the pool's part at a level of price `p`: `max(0, RR[t] -
+/// vlim(t, P))`, `vlim(quote, P) = ceil(sqrt(KR * P))`, `vlim(base, P) =
+/// ceil(sqrt(KR / P))`, exact: `vlim` is the least `v` whose square is
+/// not under the product. At most 64 trials.
+pub fn pool_part(t: usize, rr: u64, kr: W, p: Price) -> u64 {
+    let one = w(1u64).shl(64);
+    let ok = |v: u64| {
+        let sq = w(v).mul(w(v));
+        if t == 1 {
+            sq.mul(one) >= kr.mul(scaled(p))
+        } else {
+            sq.mul(scaled(p)) >= kr.mul(one)
+        }
+    };
+    if !ok(rr) {
+        return 0;
+    }
+    let (mut lo, mut hi) = (0u64, rr);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if ok(mid) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    rr - lo
+}
+
+/// A generation's size for `shares` of its `S`: `floor(shares * R / S)`
+/// (W's counted size with `SL`; the earning size with `SL - SN`).
+pub fn size_of(shares: u128, r: u64, s: u128) -> u64 {
+    if s == 0 {
+        return 0;
+    }
+    w(shares)
+        .mul(w(r))
+        .div_floor(w(s))
+        .to_u64()
+        .unwrap_or(u64::MAX)
+}
+
+/// L2 and rule 16b: what ONE order of `sl` shares counts in `B`,
+/// rounded up: `ceil(sl * R / S)`.
+pub fn size_up(sl: u128, r: u64, s: u128) -> u128 {
+    w(sl)
+        .mul(w(r))
+        .div_ceil(w(s.max(1)))
+        .to_u128()
+        .unwrap_or(u128::MAX)
+}
+
+/// L1: what a generation's `gacc` gains when it is settled: with `sf`
+/// the shares that gave no notice, `floor((A - snapA) * floor(sf * R /
+/// S) / sf)`; nothing while `sf = 0`, `S = 0` or `A` has not moved.
+pub fn l1_gain(a: u128, snap_a: u128, sf: u128, r: u64, s: u128) -> u128 {
+    if sf == 0 || s == 0 || a <= snap_a {
+        return 0;
+    }
+    w(a - snap_a)
+        .mul(w(sf).mul(w(r)).div_floor(w(s)))
+        .div_floor(w(sf))
+        .to_u128()
+        .unwrap_or(u128::MAX)
+}
+
+/// An order's interest since `gacc0`: `floor(sl * (gacc - gacc0) / 2^64)`.
+pub fn earned_q64(sl: u128, gacc: u128, gacc0: u128) -> u128 {
+    w(sl)
+        .mul(w(gacc.saturating_sub(gacc0)))
+        .shr(64)
+        .to_u128()
+        .unwrap_or(u128::MAX)
+}
+
 /// M4 (a): collateral worth `creation_margin_ppm` of the debt at the
 /// pool's price: `C * R[t] * PPM >= D * R[c] * creation_margin_ppm`.
 pub fn worth_creation(c: u64, d: u64, r_t: u64, r_c: u64, creation_margin_ppm: u32) -> bool {
@@ -486,6 +623,165 @@ mod tests {
         let l = mine(1_000, w(1_000_000u64), 1_000, 1_100_000);
         assert!(!l.inside(u64::MAX, 1, 0));
         assert!(l.inside(0, 0, 0));
+    }
+
+    /// 2e's figures (C4's lenders' part, C6's pool part, the edge, M3's
+    /// reach, L1, an order's interest), against the model's own functions
+    /// over a grid, and by hand.
+    #[test]
+    fn the_lend_figures_are_the_models() {
+        use crate::math::{ASK, BID};
+        use ex_model::lend as lend_model;
+        // A grid price is its rank: `(x + 64) << 16 | m`.
+        let rank = |m: u32, x: i32| ((x + 64) as u32) << 16 | m;
+        let ranks = [
+            rank(792, -3),
+            rank(800, -3),
+            rank(808, -3),
+            rank(512, 0),
+            rank(1023, 20),
+            rank(600, -40),
+        ];
+        for side in [BID, ASK] {
+            assert_eq!(lent_token(side), lend_model::lent_token(side));
+            assert_eq!(lender_side(lent_token(side)), side);
+            for r in ranks {
+                for edge in [0, r - 1, r, r + 1, u32::MAX] {
+                    assert_eq!(
+                        not_beyond(side, r, edge),
+                        lend_model::not_beyond(side, r, edge),
+                        "not_beyond({side}, {r}, {edge})"
+                    );
+                }
+            }
+        }
+        // A bid at the edge or nearer the market (a higher price) earns; no edge, nobody.
+        assert!(not_beyond(BID, 10, 10) && not_beyond(BID, 11, 10) && !not_beyond(BID, 9, 10));
+        assert!(not_beyond(ASK, 10, 10) && not_beyond(ASK, 9, 10) && !not_beyond(ASK, 11, 10));
+        assert!(!not_beyond(BID, 10, 0) && !not_beyond(ASK, 10, 0));
+
+        for i in AMOUNTS {
+            for cut in [0u32, 1, 100_000, 999_999, 1_000_000] {
+                for lin in AMOUNTS {
+                    for sd in AMOUNTS {
+                        assert_eq!(
+                            lenders_part(i, cut, lin, sd),
+                            model::lenders_part(i, cut, lin, sd),
+                            "lenders_part({i}, {cut}, {lin}, {sd})"
+                        );
+                    }
+                }
+            }
+        }
+        // By hand: of 1,000 a tenth is the pool's; a quarter of the debt
+        // is backed by lenders who earn: 225. All of it backed: 900.
+        assert_eq!(lenders_part(1_000, 100_000, 500, 2_000), 225);
+        assert_eq!(lenders_part(1_000, 100_000, 5_000, 2_000), 900);
+        assert_eq!(lenders_part(1_000, 100_000, 0, 2_000), 0);
+        // Both divisions round down: 7 less a tenth is 6, a quarter of it 1.
+        assert_eq!(lenders_part(7, 100_000, 1, 4), 1);
+
+        for t in 0..2 {
+            for rr in [1u64, 1_000, 100_000, 99_614_567_332, u64::MAX] {
+                for other in [1u64, 1_000, 1_003_869_240, u64::MAX] {
+                    let kr = w(rr).mul(w(other));
+                    for r in ranks {
+                        assert_eq!(
+                            pool_part(t, rr, kr, Price::from_rank(r)),
+                            lend_model::pool_part(t, rr, kr, ex_model::Price::from_rank(r)),
+                            "pool_part({t}, {rr}, {rr} * {other}, rank {r})"
+                        );
+                    }
+                }
+            }
+            for ff in [1_000_000u64, 1_057_000, 1_100_000] {
+                let (mine, theirs) = (
+                    Line {
+                        t,
+                        rr: 1,
+                        kr: w(1u64),
+                        sd: 0,
+                        ff,
+                    },
+                    model::Line {
+                        t,
+                        rr: 1,
+                        kr: w(1u64),
+                        sd: 0,
+                        ff,
+                        narrow: false,
+                    },
+                );
+                for c in AMOUNTS {
+                    for d in AMOUNTS {
+                        for r in ranks {
+                            assert_eq!(
+                                mine.reaches(c, d, Price::from_rank(r)),
+                                theirs.reaches(c, d, ex_model::Price::from_rank(r)),
+                                "reaches({c}, {d}, rank {r}), token {t}, FF {ff}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        // By hand, a pool of 1,000 base and 100,000 quote (price 100). The
+        // pool's part of quote at a bid of 99: 100,000 - ceil(sqrt(10^8 *
+        // 99)) = 100,000 - 99,499; at the pool's price: none. Of base at an
+        // ask of 101: 1,000 - ceil(sqrt(10^8 / 101)) = 1,000 - 996.
+        let kr = w(100_000_000u64);
+        assert_eq!(
+            pool_part(1, 100_000, kr, Price::from_rank(rank(792, -3))),
+            501
+        );
+        assert_eq!(
+            pool_part(1, 100_000, kr, Price::from_rank(rank(800, -3))),
+            0
+        );
+        assert_eq!(pool_part(0, 1_000, kr, Price::from_rank(rank(808, -3))), 4);
+        // M3's reach, FF 1,100,000. A long with 100 base reaches a bid at
+        // 99 while it owes at most 100 * 99 / 1.1 = 9,000 quote; a short
+        // owing 1,000 base reaches an ask at 99 with 1,000 * 99 * 1.1 quote.
+        let line = |t: usize| Line {
+            t,
+            rr: 1,
+            kr: w(1u64),
+            sd: 0,
+            ff: 1_100_000,
+        };
+        let at99 = Price::from_rank(rank(792, -3));
+        assert!(line(1).reaches(100, 9_000, at99) && !line(1).reaches(100, 9_001, at99));
+        assert!(line(0).reaches(108_900, 1_000, at99) && !line(0).reaches(108_899, 1_000, at99));
+
+        // W's counted size rounds down, what one order counts in `B` up.
+        assert_eq!(
+            (size_of(10, 7, 20), size_of(1, 7, 20), size_of(1, 7, 0)),
+            (3, 0, 0)
+        );
+        assert_eq!((size_up(10, 7, 20), size_up(1, 7, 20)), (4, 1));
+        // L1: `A` rose by 2 (Q64) an earning atom; 10 shares stand for
+        // floor(10 * 7 / 20) = 3 atoms: `gacc` gains floor(2 * 2^64 * 3 / 10)
+        // a share. Nothing where no share earns, or `A` has not moved.
+        let (a, snap) = (3u128 << 64, 1u128 << 64);
+        let gain = 11_068_046_444_225_730_969u128;
+        assert_eq!(l1_gain(a, snap, 10, 7, 20), gain);
+        assert_eq!(l1_gain(a, snap, 0, 7, 20), 0);
+        assert_eq!(l1_gain(a, snap, 10, 7, 0), 0);
+        assert_eq!(l1_gain(snap, a, 10, 7, 20), 0);
+        // An order of those 10 shares earned floor(10 * gain / 2^64) = 5
+        // (the 6 the three atoms earned, less the rounding).
+        assert_eq!(earned_q64(10, gain, 0), 5);
+        for sl in [0u128, 1, 10, 4_950_000_000, 1 << 100, u128::MAX] {
+            for gacc in [0u128, 1, gain, 1 << 64, 1 << 127, u128::MAX] {
+                for gacc0 in [0u128, 1, gain, u128::MAX] {
+                    assert_eq!(
+                        earned_q64(sl, gacc, gacc0),
+                        lend_model::earned_q64(sl, gacc, gacc0),
+                        "earned_q64({sl}, {gacc}, {gacc0})"
+                    );
+                }
+            }
+        }
     }
 
     /// Rule 15's break-even, by hand: a long holding 100 base and owing

@@ -30,6 +30,8 @@ pub struct Trial<'a> {
     clocks: BTreeMap<u32, ClockRow>,
     positions: BTreeMap<(u64, u32), Option<PositionRow>>,
     debts: BTreeMap<(u32, u8), DebtRow>,
+    lends: BTreeMap<(u32, u8, u32, u32), Option<LendGenRow>>,
+    lend_orders: BTreeMap<u64, Option<LendOrderRow>>,
     queues: BTreeMap<u32, QueueRow>,
     qgens: BTreeMap<(u32, u32), Option<QGenRow>>,
     exits: BTreeMap<(u64, u32), Option<ExitRow>>,
@@ -54,6 +56,8 @@ impl<'a> Trial<'a> {
             clocks: BTreeMap::new(),
             positions: BTreeMap::new(),
             debts: BTreeMap::new(),
+            lends: BTreeMap::new(),
+            lend_orders: BTreeMap::new(),
             queues: BTreeMap::new(),
             qgens: BTreeMap::new(),
             exits: BTreeMap::new(),
@@ -327,6 +331,77 @@ impl World for Trial<'_> {
     }
     fn put_debt(&mut self, d: &DebtRow) {
         self.debts.insert((d.market, d.t), d.clone());
+    }
+    fn lend_gen(&mut self, market: u32, side: u8, rank: u32, g: u32) -> Option<LendGenRow> {
+        match self.lends.get(&(market, side, rank, g)) {
+            Some(l) => l.clone(),
+            None => self.base.lend_gen(market, side, rank, g),
+        }
+    }
+    fn put_lend_gen(&mut self, l: &LendGenRow) {
+        self.lends
+            .insert((l.market, l.side, l.rank, l.g), Some(l.clone()));
+    }
+    fn del_lend_gen(&mut self, l: &LendGenRow) {
+        self.lends.insert((l.market, l.side, l.rank, l.g), None);
+    }
+    /// The index beneath, without the generations the trial has written,
+    /// and the trial's own with `SL > 0`, each in its place.
+    fn lend_levels(
+        &mut self,
+        market: u32,
+        side: u8,
+        lo: u32,
+        hi: u32,
+        best_first: bool,
+        limit: u32,
+    ) -> Vec<LendGenRow> {
+        if lo > hi {
+            return Vec::new();
+        }
+        let mine: Vec<LendGenRow> = self
+            .lends
+            .range((market, side, lo, 0)..=(market, side, hi, u32::MAX))
+            .filter_map(|(_, l)| l.clone())
+            .filter(|l| l.sl > 0)
+            .collect();
+        // What the trial has written of this side hides as many rows beneath, at most.
+        let written = self
+            .lends
+            .range((market, side, 0, 0)..=(market, side, u32::MAX, u32::MAX))
+            .count() as u32;
+        let mut all: Vec<LendGenRow> = self
+            .base
+            .lend_levels(
+                market,
+                side,
+                lo,
+                hi,
+                best_first,
+                limit.saturating_add(written),
+            )
+            .into_iter()
+            .filter(|l| !self.lends.contains_key(&(l.market, l.side, l.rank, l.g)))
+            .chain(mine)
+            .collect();
+        all.sort_by_key(|l| (l.rank, l.g));
+        if best_first == (side == math::BID) {
+            all.reverse();
+        }
+        all.truncate(limit as usize);
+        all
+    }
+    fn lend_order(&mut self, id: u64) -> Option<LendOrderRow> {
+        match self.lend_orders.get(&id) {
+            Some(o) => o.clone(),
+            None => self.base.lend_order(id),
+        }
+    }
+    fn put_lend_order(&mut self, o: &LendOrderRow) {
+        self.lend_orders.insert(o.id, Some(o.clone()));
+    }
+    fn del_lend_order(&mut self, o: &LendOrderRow) {
+        self.lend_orders.insert(o.id, None);
     }
 
     fn queue(&mut self, market: u32) -> Option<QueueRow> {

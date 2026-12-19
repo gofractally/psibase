@@ -20,25 +20,37 @@
 //!   queue), I13 (the transfers of section 6, a cover step's apart), I14
 //!   (the band), I16 (no default: at the average and at the pool as it
 //!   stands), I17 with rule 15 (no sender weaker by its own action
-//!   untested), C1 and C3 (the clock of the market named, and of no
-//!   other). I7, I8, I16 and I17 are worked from the rows and the
-//!   transfers with the model's pure figures (`ex_model::debt`), apart
-//!   from the service's own.
+//!   untested), I18 (a lend order's leaving leaves nobody outside), C1
+//!   and C3 (the clock of the market named, and of no other); I11 and
+//!   I15 are in the bench's audit of the rows. I7, I8, I16, I17 and I18
+//!   are worked from the rows and the transfers with the model's pure
+//!   figures (`ex_model::debt`), the walk W and the depth `B` with them
+//!   ([`walk_of`]), apart from the service's own.
 //! - Before step 0: `setParams(0, config.params over the defaults)`, then
 //!   `setOpen(config.open)`.
 //!
 //! A vector that needs a part this build does not have is NOT PLAYED, and
 //! says so ([`needs`]). A `modelOnly` vector is not played either, but
-//! one: `config.byHand` with `config.noBooking`, whose defaults the tester
+//! two kinds: one whose `config.built` is exactly this build's (it was
+//! written for a build with these parts: the lend vectors, `built` 63);
+//! and `config.byHand` with `config.noBooking`, whose defaults the tester
 //! writes by hand ([`defaults_by_hand`]); the model runs the service's own
 //! rule there (a position K1 cannot cover in full is left outside).
+//!
+//! A STEP OF ANOTHER BUILD IS NOT PLAYED, and the vector says how many:
+//! a `setOpen` expected to answer `not built` whose bits this build all
+//! has (`open-bits-each` was written for a build without LEND). The other
+//! steps of the vector are played and compared.
 //!
 //! NOT COMPARED, said once per vector: the final queries only the query
 //! service of stage 2 answers. Those that are a stored figure (`config {
 //! open }`, a market's `clock`, `params`, `queue` and `debt`, the defaults,
-//! `me.position`, `me.margin`, `me.exit`) are compared with the service's
+//! `me.position`, `me.margin`, `me.exit`, the `lendBook` of a side and the
+//! lend figures of a person's orders) are compared with the service's
 //! own rows instead; what `me.exit` computes (`waiting`, `claimable`) is
-//! the service's own `rules::queue::exit_figures`.
+//! the service's own `rules::queue::exit_figures`; what the lend queries
+//! compute (`lendable`, `earning`, `interest`, `free`) is worked here from
+//! the rows with the model's pure figures.
 
 use super::bench::*;
 use super::driver::{arg, fresh_chain, num, ratio_of, same, setup, Run, SHIFT, TEXTS};
@@ -46,6 +58,7 @@ use crate::params::part;
 use crate::rules::{margin_row, spot, KIND_LEVEL, KIND_POOL};
 use crate::rules::{KIND_MARGIN, KIND_SPOT, TERMS_MARGIN};
 use crate::tables::{ClockRow, ConfigTable, DebtRow, MarketRow, PoolRow, PositionRow};
+use crate::tables::{GenRow, LendOrderRow, OrderRow};
 use crate::{EnterResult, MarginParams, OrderInput, Pair, PlaceResult, TakeResult};
 use ex_model::debt::{debt_of, Line};
 use ex_model::wide::w;
@@ -277,6 +290,8 @@ fn actions_of(run: &Run, sender: AccountNumber, action: &str, args: &Value) -> (
         "cover" => one(ex.cover(market(), arg(args, "max") as u32), Out::Number),
         "claimExit" => one(ex.claimExit(market()), Out::Nothing),
         "cancelExit" => one(ex.cancelExit(market()), Out::Nothing),
+        "giveNotice" => one(ex.giveNotice(arg(args, "order")), Out::Nothing),
+        "endNotice" => one(ex.endNotice(arg(args, "order")), Out::Nothing),
         // "reject": strangers' deposits into the sender's own balance fail.
         "tokens.setReject" => {
             let t = tokens::Wrapper::pack_from(sender);
@@ -316,7 +331,10 @@ fn actions_of(run: &Run, sender: AccountNumber, action: &str, args: &Value) -> (
 }
 
 /// The actions that run C1 for the market they name (`actions-2.md` C1
-/// and its list of those that do not).
+/// and its list of those that do not). Beside them, by what they name
+/// ([`audit_step`]): `giveNotice`, `endNotice`, a `cancel` or `claim` of
+/// an order of kind LEND, and a `cancelAll` of a sender who has one in
+/// the market.
 const STEPS_CLOCK: &[&str] = &[
     "enterPool",
     "exitPool",
@@ -350,6 +368,10 @@ struct Before {
     positions: Vec<PositionRow>,
     /// What the two margin rows of every account held in every market.
     margins: BTreeMap<(AccountNumber, u32), [u64; 2]>,
+    /// The orders, their generations, and the lend figures of those of kind LEND.
+    orders: Vec<OrderRow>,
+    gens: Vec<GenRow>,
+    lend_orders: Vec<LendOrderRow>,
 }
 
 /// What the margin rows of every account hold in every market.
@@ -381,6 +403,9 @@ fn before(b: &Bench) -> Before {
         params: markets.iter().map(|m| b.params(m.id)).collect(),
         positions: b.positions(),
         margins: margins(b, &markets),
+        orders: b.orders(),
+        gens: b.gens(),
+        lend_orders: b.lend_orders(),
         pools,
     }
 }
@@ -396,8 +421,7 @@ fn shares_of(rows: &[PositionRow], account: AccountNumber, market: u32) -> [u128
 /// the rows as they stand: the reserves at the average (`stands`: the
 /// pool's own, as they are while the part BAND is closed too), what is
 /// lent, and `ff` (the maintenance margin with the fee and the penalty
-/// for M3; `PPM` with them for I16). No lender's level counts in a build
-/// without lend orders: the depth is 0.
+/// for M3; `PPM` with them for I16). The lenders' levels: [`depth_of`].
 fn line_of(b: &Bench, m: &MarketRow, t: usize, ff: u64, stands: bool) -> Line {
     let (pool, sd) = (b.pool(m.id), b.debts(m.id)[t].sd);
     let band = b.config2().open & part::BAND != 0;
@@ -415,11 +439,125 @@ fn line_of(b: &Bench, m: &MarketRow, t: usize, ff: u64, stands: bool) -> Line {
     }
 }
 
+/// W(t) FROM THE ROWS AS THEY STAND, apart from the service's own walk:
+/// the lend rows of the lender side of `t` (bids for quote, asks for
+/// base) with `SL > 0`, best price first, the first `edge_walk_max` of
+/// them, each OPEN generation at its counted size `floor(SL * R / S)`:
+/// (rank, generation, size).
+fn walk_of(b: &Bench, m: &MarketRow, t: usize) -> Vec<(u32, u32, u64)> {
+    let side = if t == 1 {
+        crate::math::BID
+    } else {
+        crate::math::ASK
+    };
+    let most = b.params(m.id).map_or(0, |p| p.edgeWalkMax) as usize;
+    let gens = b.gens();
+    let mut rows: Vec<_> = b
+        .lend_gens()
+        .into_iter()
+        .filter(|l| l.market == m.id && l.side == side && l.sl > 0)
+        .collect();
+    if side == crate::math::BID {
+        rows.reverse();
+    }
+    rows.into_iter()
+        .take(most)
+        .filter_map(|l| {
+            let g = gens
+                .iter()
+                .find(|g| (g.market, g.side, g.rank, g.g) == (l.market, l.side, l.rank, l.g))
+                .filter(|g| g.open && g.s > 0)?;
+            Some((l.rank, l.g, w(l.sl).mul(w(g.r)).div_floor(w(g.s)).to_u64()?))
+        })
+        .collect()
+}
+
+/// The levels of W a position `(c, d)` reaches by `line`: (rank,
+/// generation, counted size). M3's `B` is their sizes together.
+fn reached_of(b: &Bench, m: &MarketRow, line: &Line, c: u64, d: u64) -> Vec<(u32, u32, u64)> {
+    walk_of(b, m, line.t)
+        .into_iter()
+        .filter(|(rank, _, _)| line.reaches(c, d, ex_model::Price::from_rank(*rank)))
+        .collect()
+}
+
+/// M3 (and I16's test, by `ff`) of a position `(c, d)` owing the token
+/// at `t`, with the depth `B` of the levels it reaches.
+fn inside_of(b: &Bench, m: &MarketRow, t: usize, ff: u64, stands: bool, c: u64, d: u64) -> bool {
+    let line = line_of(b, m, t, ff, stands);
+    let depth: u128 = reached_of(b, m, &line, c, d)
+        .iter()
+        .map(|x| x.2 as u128)
+        .sum();
+    line.inside(c, d, depth)
+}
+
+/// `FF` of M3: the maintenance margin with the fee and the penalty.
+fn ff_of(b: &Bench, m: &MarketRow) -> u64 {
+    b.params(m.id).map_or(0, |p| {
+        p.maintenanceMarginPpm as u64 + m.fee_ppm as u64 + p.penaltyPpm as u64
+    })
+}
+
+/// The weakest position owing the token at `t` of a market, as the index
+/// has it: (its collateral, what it owes).
+fn weakest_of(b: &Bench, m: &MarketRow, t: usize) -> Option<(AccountNumber, u64, u64)> {
+    let p = b.weakest(m.id, t as u8)?;
+    let (c, ds) = if t == 0 {
+        (p.held_quote, p.ds_base)
+    } else {
+        (p.held_base, p.ds_quote)
+    };
+    let debts = b.debts(m.id);
+    Some((p.account, c, debt_of(ds, debts[t].sd, debts[t].ds)))
+}
+
+/// L2 FROM THE ROWS, apart from the service's own: whether an order of
+/// kind LEND may leave now. Free: not lendable; nothing owed of the token
+/// it offers, or its generation closed; its notice ended by the market's
+/// clock; and one without whose whole counted size, `ceil(sl * R / S)`,
+/// the weakest position owing that token is still inside its line.
+fn free_of(b: &Bench, o: &OrderRow, lo: &LendOrderRow) -> bool {
+    if lo.sl == 0 {
+        return true;
+    }
+    let m = b.market(o.market);
+    let t = if o.side == crate::math::BID { 1 } else { 0 };
+    let gen = b
+        .gens()
+        .into_iter()
+        .find(|g| (g.market, g.side, g.rank, g.g) == (o.market, o.side, o.rank, o.g))
+        .filter(|g| g.open);
+    let Some(gen) = gen.filter(|_| b.debts(m.id)[t].sd > 0) else {
+        return true;
+    };
+    if lo.notice_ends != 0 && b.clock(m.id).is_some_and(|c| c.time >= lo.notice_ends) {
+        return true;
+    }
+    let Some((_, c, d)) = weakest_of(b, &m, t) else {
+        return true;
+    };
+    let line = line_of(b, &m, t, ff_of(b, &m), false);
+    let reached = reached_of(b, &m, &line, c, d);
+    let depth: u128 = reached.iter().map(|x| x.2 as u128).sum();
+    let mine = if reached.iter().any(|x| (x.0, x.1) == (o.rank, o.g)) {
+        w(lo.sl)
+            .mul(w(gen.r))
+            .div_ceil(w(gen.s.max(1)))
+            .to_u128()
+            .unwrap_or(u128::MAX)
+    } else {
+        0
+    };
+    line.inside(c, d, depth.saturating_sub(mine))
+}
+
 /// I16, NO DEFAULT (`actions-2.md` I16), for one market: every position
 /// that owes `D > 0` of a token (after M1: by its margin rows as they
 /// stand) with collateral `C` can be covered in full: with
 /// `FF0 = PPM + fee_ppm + penalty_ppm` and `z = RR[t] - SD[t]`, `z > 0`
-/// and `C * z^2 * PPM >= D * KR * FF0`. Twice: with the reserves at the
+/// and `C * z^2 * PPM >= D * KR * FF0`; `z` with the lenders' levels the
+/// position reaches at that `FF0`. Twice: with the reserves at the
 /// average, and with the pool as it stands.
 fn no_default(
     b: &Bench,
@@ -440,7 +578,7 @@ fn no_default(
                 continue;
             }
             for stands in [false, true] {
-                if !line_of(b, m, t, ff0, stands).inside(has[1 - t], d, 0) {
+                if !inside_of(b, m, t, ff0, stands, has[1 - t], d) {
                     faults.push(format!(
                         "I16, no default: {} owes {d} of token {t} of market {} with collateral {}; covered at {} that does not repay it",
                         p.account,
@@ -468,7 +606,7 @@ fn creation(b: &Bench, m: &MarketRow, t: usize, c: u64, d: u64) -> bool {
     // (a) collateral worth the creation margin at the pool's price; (b) the pool alone, as it stands; (c) M3.
     w(c).mul(w(r[t])).mul(w(PPM)) >= w(d).mul(w(r[1 - t])).mul(w(par.creationMarginPpm))
         && line_of(b, m, t, ff, true).inside(c, d, 0)
-        && line_of(b, m, t, ff, false).inside(c, d, 0)
+        && inside_of(b, m, t, ff, false, c, d)
         // (d) the debt limit; (e) the least debt; (f) the cap on one position, when set.
         && sd as u128 * PPM as u128 <= par.debtLimitPpm as u128 * r[t] as u128
         && d as u128 * PPM as u128 >= r[t] as u128 * par.minDebtPpm as u128
@@ -537,9 +675,19 @@ fn audit_step(
     fn word(s: &Sent) -> &str {
         s.data.get("w").and_then(|w| w.as_str()).unwrap_or("")
     }
-    // The market the step named: an argument, or `createMarket`'s result.
+    // The order the step named, as it was before the step.
+    let order = match action {
+        "cancel" | "claim" | "giveNotice" | "endNotice" => {
+            let id = arg(args, "order");
+            was.orders.iter().find(|o| o.id == id)
+        }
+        _ => None,
+    };
+    let lend_order = order.filter(|o| o.kind == 2);
+    // The market the step named: an argument, that of the order it named, or `createMarket`'s result.
     let named = match action {
         "createMarket" => result.as_u64().map(|id| id as u32),
+        "cancel" | "claim" | "giveNotice" | "endNotice" => order.map(|o| o.market),
         "placeLimit" => args
             .get("order")
             .unwrap_or(args)
@@ -556,6 +704,14 @@ fn audit_step(
             && Some(a.tag.0 as u32) == named
             && shares_of(&was.positions, a.beneficiary, a.tag.0 as u32) != [0, 0]
     };
+    // C1 is run by the actions of the list, and for an order of kind LEND (7L, rules 16 and 16b).
+    let clocked = STEPS_CLOCK.contains(&action)
+        || lend_order.is_some()
+        || (action == "cancelAll"
+            && was
+                .orders
+                .iter()
+                .any(|o| o.owner == sender && Some(o.market) == named && o.kind == 2));
     let covered =
         |a: &tokens::Address| owed(a) && sent.iter().any(|s| s.from == *a && word(s) == "cover");
     let looked = |a: &tokens::Address| {
@@ -667,6 +823,32 @@ fn audit_step(
         if had == has || (a == sender && Some(id) == named) {
             continue;
         }
+        // 16b: anybody ends a notice that has ended: its owner's count of lendable orders falls by one, and
+        // nothing else of the position moves (a row that counted nothing else goes).
+        if action == "endNotice" && lend_order.is_some_and(|o| o.owner == a && o.market == id) {
+            let fell = had.as_ref().is_some_and(|h| {
+                let left = PositionRow {
+                    lend_orders: h.lend_orders.saturating_sub(1),
+                    ..h.clone()
+                };
+                h.lend_orders > 0
+                    && match &has {
+                        Some(n) => *n == left,
+                        None => {
+                            (
+                                left.held_base,
+                                left.held_quote,
+                                left.ds_base,
+                                left.ds_quote,
+                                left.lend_orders,
+                            ) == (0, 0, 0, 0, 0)
+                        }
+                    }
+            });
+            if fell {
+                continue;
+            }
+        }
         let (ds0, ds1) = (
             shares_of(&was.positions, a, id),
             shares_of(&positions, a, id),
@@ -707,6 +889,20 @@ fn audit_step(
         "payBack" => Some(was.max_levels as usize + 4),
         "toMargin" | "toSpot" | "withdrawMargin" | "credit" => Some(2),
         "poke" | "openMargin" | "setOpen" | "setParams" | "inProportion" | "cover" => Some(0),
+        // 7L: what remains, the proceeds, the dust of the proceeds, the interest; and stage 1's sweep sends
+        // two for the LAST order of a CLOSED generation that kept something of what it offered.
+        "cancel" | "claim" => lend_order.map(|o| {
+            let last_of_closed = was.gens.iter().any(|g| {
+                (g.market, g.side, g.rank, g.g) == (o.market, o.side, o.rank, o.g)
+                    && !g.open
+                    && g.n == 1
+            });
+            if last_of_closed {
+                5
+            } else {
+                4
+            }
+        }),
         // Rule 18: the shares; 18b: the two payments and the burn; 18c: and the shares that return.
         "exitPool" if config.open & part::QUEUE != 0 => Some(1),
         "claimExit" => Some(3),
@@ -724,7 +920,7 @@ fn audit_step(
     let steps = named
         .and_then(|id| was.pools.iter().position(|(m, _)| m.id == id))
         .and_then(|i| was.params[i])
-        .filter(|_| config.open & part::COVER != 0 && STEPS_CLOCK.contains(&action))
+        .filter(|_| config.open & part::COVER != 0 && clocked)
         .map_or((0, 0), |p| {
             let asked = if action == "cover" {
                 arg(args, "max") as usize
@@ -745,7 +941,7 @@ fn audit_step(
     for (i, (m, pool)) in was.pools.iter().enumerate() {
         let (clock, now) = (b.clock(m.id), b.pool(m.id));
         // C1: once per market and block time, by an action that names the market, and by no other.
-        if named == Some(m.id) && STEPS_CLOCK.contains(&action) {
+        if named == Some(m.id) && clocked {
             if clock.as_ref().map(|c| c.time) != Some(block_time) {
                 faults.push(format!(
                     "C1: {action} named market {} at {block_time} and left its clock at {:?}",
@@ -957,14 +1153,41 @@ fn audit_step(
                 ));
                 continue;
             }
-            let ff = b.params(m.id).map_or(0, |p| p.maintenanceMarginPpm) as u64
-                + m.fee_ppm as u64
-                + b.params(m.id).map_or(0, |p| p.penaltyPpm) as u64;
             let borrowed = ds1[t] > ds0[t] && creation(b, m, t, held[1 - t], d1);
-            if !borrowed && !line_of(b, m, t, ff, false).inside(held[1 - t], d1, 0) {
+            if !borrowed && !inside_of(b, m, t, ff_of(b, m), false, held[1 - t], d1) {
                 faults.push(format!(
                     "I17: {action} left its sender weaker with no margin test passed after it: {figures}"
                 ));
+            }
+        }
+    }
+    // I18: A LEND ORDER'S LEAVING LEAVES NOBODY OUTSIDE. Where the action took a lendable order of an OPEN
+    // generation out of the count (it is gone, or its `sl` is 0) while COVER is open, the weakest position
+    // owing the token the order offered is inside its line when the action ends. (An order whose generation
+    // closed was bought whole and keeps its `sl` until it is claimed: no leaving.)
+    if config.open & part::COVER != 0 {
+        let lend_now = b.lend_orders();
+        for lo in was.lend_orders.iter().filter(|lo| lo.sl > 0) {
+            if lend_now.iter().any(|n| n.id == lo.id && n.sl > 0) {
+                continue;
+            }
+            let Some(o) = was.orders.iter().find(|o| o.id == lo.id) else {
+                continue;
+            };
+            let open = was.gens.iter().any(|g| {
+                (g.market, g.side, g.rank, g.g) == (o.market, o.side, o.rank, o.g) && g.open
+            });
+            let Some((m, _)) = was.pools.iter().find(|(m, _)| m.id == o.market && open) else {
+                continue;
+            };
+            let t = if o.side == crate::math::BID { 1 } else { 0 };
+            if let Some((who, c, d)) = weakest_of(b, m, t) {
+                if !inside_of(b, m, t, ff_of(b, m), false, c, d) {
+                    faults.push(format!(
+                        "I18: lend order {} left the count of market {} and {who}, owing token {t}, is outside its line",
+                        lo.id, m.id
+                    ));
+                }
             }
         }
     }
@@ -1031,9 +1254,16 @@ fn unshifted(run: &Run, e: &Value, blocks: &[(u32, u64)]) -> Value {
             let t = &mut e["fields"][3];
             *t = json!(run.named(num(t) as u32));
         }
+        // 11: the end of the order's notice.
+        "lendOrderChanged" => time(&mut e["fields"][6]),
         "clockChanged" => time(&mut e["fields"][2]),
         "queueChanged" => time(&mut e["fields"][7]),
-        "openChanged" => time(&mut e["fields"][2]),
+        // `borrowSince`: BORROW opened by the setup (`config.open`, before the vector's first block) is
+        // open since the vector's time 0.
+        "openChanged" => {
+            let t = &mut e["fields"][2];
+            *t = json!(num(t).saturating_sub(SHIFT as u64));
+        }
         _ => {}
     }
     e
@@ -1054,6 +1284,8 @@ pub struct Tally {
     pub blocks: usize,
     /// The final queries only stage 2's query service answers.
     pub not_asked: Vec<String>,
+    /// The steps of another build ([`other_build`]): not played.
+    pub other_build: usize,
 }
 
 /// Plays one stage 2 vector on a fresh chain: the first difference, in words.
@@ -1100,6 +1332,15 @@ fn defaults_by_hand(b: &mut Bench, params: MarginParams) {
         params,
         "the defaults set by hand are not what the chain reads"
     );
+}
+
+/// Whether a step is of ANOTHER BUILD: a `setOpen` expected to answer
+/// `not built` whose bits this build all has (the vector was written for
+/// a build without one of them). This build's answer there is its own.
+fn other_build(step: &Value) -> bool {
+    step["action"] == "setOpen"
+        && step["expect"]["refused"] == "not built"
+        && arg(&step["args"], "bits") as u32 & !part::BUILT == 0
 }
 
 fn played(chain: Chain, vector: &Value) -> Result<Tally, String> {
@@ -1193,6 +1434,11 @@ fn played(chain: Chain, vector: &Value) -> Result<Tally, String> {
                 if let Some(e) = refusal(&trace) {
                     return Err(words(&format!("the marker before it was refused: {e}")));
                 }
+            }
+            if other_build(step) {
+                tally.other_build += 1;
+                accepted.push(false);
+                continue;
             }
             let was = before(&run.b);
             let (mut actions, out) = actions_of(&run, sender, action, args);
@@ -1433,6 +1679,36 @@ fn played(chain: Chain, vector: &Value) -> Result<Tally, String> {
             .map_err(|e| format!("final: the query {query}: {e}"))?,
         };
         let mut want = q["answer"].clone();
+        // STOP-GAP, NOT PLAYED AS WRITTEN (the coordinator's word, 19 Dec): the model at 4fc45d2d87 writes
+        // an order of kind LEND as `POST_ONLY` in `me { orders { kind } }` (model/src/vector.rs:565); the
+        // schema's `OrderKind` has `LEND` for the wire's 2. For an order whose ROW is of kind 2 the query
+        // must answer exactly `LEND`: the vector's `POST_ONLY` is read as `LEND` (so a query service that
+        // answered `POST_ONLY` for it fails here). The day a vector itself says `LEND` for such an order
+        // this fails and says so: the mapping has outlived its reason.
+        if let Some(edges) = want
+            .pointer_mut("/me/orders/edges")
+            .and_then(|e| e.as_array_mut())
+        {
+            for edge in edges {
+                let node = &mut edge["node"];
+                let lend = node
+                    .get("id")
+                    .is_some_and(|id| run.b.order(num(id)).is_some_and(|o| o.kind == 2));
+                if !lend {
+                    continue;
+                }
+                match node.get("kind").and_then(|k| k.as_str()) {
+                    Some("POST_ONLY") => node["kind"] = json!("LEND"),
+                    Some("LEND") => {
+                        return Err(format!(
+                            "final: the query {query}: the vector says LEND for the lend order {}: the model writes it now; REMOVE THE STOP-GAP that reads POST_ONLY as LEND (tests/src/driver2.rs)",
+                            node["id"]
+                        ))
+                    }
+                    _ => {}
+                }
+            }
+        }
         if query == "public { config { open built } }" {
             // `built` is each build's own.
             want["public"]["config"]["built"] = json!(part::BUILT);
@@ -1486,11 +1762,8 @@ fn stored(run: &Run, query: &str) -> Option<Result<Value, String>> {
         ));
     }
     if query == "public { config { borrowSince } }" {
-        let since = if config.borrow_since == 0 {
-            0
-        } else {
-            config.borrow_since - SHIFT
-        };
+        // (Opened by the setup, before the vector's first block: the vector's time 0.)
+        let since = config.borrow_since.saturating_sub(SHIFT);
         return Some(Ok(
             json!({ "public": { "config": { "borrowSince": since } } }),
         ));
@@ -1525,7 +1798,7 @@ fn stored(run: &Run, query: &str) -> Option<Result<Value, String>> {
         }
         if query.contains("debt { token debt shares ratePpm stepped noticeUntil acc lendIn owed lost earning { m x } weakest { collateral shares } }") {
             // The two rows, base then quote, and the first entry of the weakest index of each. (`lost`: the
-            // service books no loss; `earning`: nobody earns in a build without lend orders.)
+            // service books no loss; `earning`: the price of `earn_edge`, the last lend level that earns.)
             let m = b.market(id);
             let unshift = |t: u32| if t >= SHIFT { t - SHIFT } else { t };
             let rows: Vec<Value> = b.debts(id).iter().enumerate().map(|(t, d)| {
@@ -1533,10 +1806,16 @@ fn stored(run: &Run, query: &str) -> Option<Result<Value, String>> {
                     let (c, ds) = if t == 0 { (p.held_quote, p.ds_base) } else { (p.held_base, p.ds_quote) };
                     json!({ "collateral": c.to_string(), "shares": ds.to_string() })
                 });
+                let earning = if d.earn_edge == 0 {
+                    Value::Null
+                } else {
+                    let p = crate::math::Price::from_rank(d.earn_edge);
+                    json!({ "m": p.m, "x": p.x })
+                };
                 json!({
                     "token": run.named([m.base, m.quote][t]), "debt": d.sd.to_string(), "shares": d.ds.to_string(), "ratePpm": d.rate,
                     "stepped": unshift(d.stepped), "noticeUntil": unshift(d.notice_until), "acc": d.a.to_string(), "lendIn": d.lin.to_string(),
-                    "owed": d.owed.to_string(), "lost": "0", "earning": Value::Null, "weakest": weakest
+                    "owed": d.owed.to_string(), "lost": "0", "earning": earning, "weakest": weakest
                 })
             }).collect();
             return Some(Ok(json!({ "public": { "market": { "debt": rows } } })));
@@ -1555,6 +1834,67 @@ fn stored(run: &Run, query: &str) -> Option<Result<Value, String>> {
             let paid_at = if paid_at >= SHIFT { paid_at - SHIFT } else { paid_at };
             return Some(Ok(json!({ "public": { "market": { "queue": { "generation": generation, "waiting": waiting.to_string(), "retired": retired.to_string(), "paidAt": paid_at, "live": live } } } })));
         }
+    }
+    // THE LEND INDEX of a side, best first: the service's own index is read; `lendable` is the level's
+    // counted size in W (0: beyond `edge_walk_max`), `earning` whether it is not beyond the token's edge.
+    if let (Some(id), true) = (
+        number_after(query, "lendBook(market: "),
+        query.contains("{ edges { node { price { m x } generation lendShares noticedShares interestAcc snap lendable earning } } }"),
+    ) {
+        let bid = query.contains("side: BID");
+        let (side, t) = if bid { (crate::math::BID, 1) } else { (crate::math::ASK, 0) };
+        let m = b.market(id);
+        let (walked, edge) = (walk_of(b, &m, t), b.debts(id)[t].earn_edge);
+        let mut index = b.lend_index(id, side);
+        if bid {
+            index.reverse();
+        }
+        let edges: Vec<Value> = index.iter().map(|l| {
+            let p = crate::math::Price::from_rank(l.rank);
+            let lendable = walked.iter().find(|x| (x.0, x.1) == (l.rank, l.g)).map_or(0, |x| x.2);
+            json!({ "node": {
+                "price": { "m": p.m, "x": p.x }, "generation": l.g, "lendShares": l.sl.to_string(), "noticedShares": l.sn.to_string(),
+                "interestAcc": l.gacc.to_string(), "snap": l.snap_a.to_string(), "lendable": lendable.to_string(),
+                "earning": ex_model::lend::not_beyond(side, l.rank, edge)
+            } })
+        }).collect();
+        return Some(Ok(json!({ "public": { "lendBook": { "edges": edges } } })));
+    }
+    // EVERY ORDER OF A PERSON, by id, with its lend figures (one that is not of kind LEND: zeros).
+    // `interest`: `ifix + floor(sl * (gacc - gacc0) / 2^64) - itaken` with its generation as it was last
+    // settled (under a notice: `ifix - itaken`); `earning`: lendable, in a generation of the lend index
+    // whose earning size is over 0 and that is not beyond the edge; `free`: L2 ([`free_of`]).
+    if let (Some(user), true) = (
+        super::queries::user_of(query),
+        query.contains("{ orders { edges { node { id lendShares interestAcc0 interestFixed interestTaken noticeEnds interest earning free } } } }"),
+    ) {
+        let (gens, rows) = (b.gens(), b.lend_gens());
+        let edges: Vec<Value> = b.orders().iter().filter(|o| o.owner == user).map(|o| {
+            let Some(lo) = b.lend_order(o.id) else {
+                return json!({ "node": { "id": o.id.to_string(), "lendShares": "0", "interestAcc0": "0", "interestFixed": "0", "interestTaken": "0", "noticeEnds": Value::Null, "interest": "0", "earning": false, "free": true } });
+            };
+            let key = (o.market, o.side, o.rank, o.g);
+            let row = rows.iter().find(|l| (l.market, l.side, l.rank, l.g) == key);
+            let gen = gens.iter().find(|g| (g.market, g.side, g.rank, g.g) == key).filter(|g| g.open && g.s > 0);
+            let accrued = if lo.notice_ends == 0 {
+                ex_model::lend::earned_q64(lo.sl, row.map_or(lo.gacc0, |l| l.gacc), lo.gacc0)
+            } else {
+                0
+            };
+            let interest = (lo.ifix as u128 + accrued).saturating_sub(lo.itaken as u128);
+            let t = ex_model::lend::lent_token(o.side);
+            let size = match (row, gen) {
+                (Some(l), Some(g)) if l.sl > 0 => w(l.sl - l.sn).mul(w(g.r)).div_floor(w(g.s)).to_u64().unwrap_or(u64::MAX),
+                _ => 0,
+            };
+            let earning = lo.sl > 0 && size > 0 && ex_model::lend::not_beyond(o.side, o.rank, b.debts(o.market)[t].earn_edge);
+            let ends = if lo.notice_ends == 0 { Value::Null } else { json!(lo.notice_ends.saturating_sub(SHIFT)) };
+            json!({ "node": {
+                "id": o.id.to_string(), "lendShares": lo.sl.to_string(), "interestAcc0": lo.gacc0.to_string(), "interestFixed": lo.ifix.to_string(),
+                "interestTaken": lo.itaken.to_string(), "noticeEnds": ends, "interest": interest.to_string(), "earning": earning, "free": free_of(b, o, &lo)
+            } })
+        }).collect();
+        return Some(Ok(json!({ "me": { "orders": { "edges": edges } } })));
     }
     if let (Some(user), Some(id)) = (
         super::queries::user_of(query),
@@ -1601,10 +1941,12 @@ pub fn play(name: &str, vector: &Value) {
     // outside what it cannot cover in full, event 19), and the tester writes the defaults as the model's
     // script did.
     let by_hand = flag(&vector["config"], "byHand") && flag(&vector["config"], "noBooking");
+    // A vector written for a build with exactly this build's parts is played as it stands.
+    let this_build = vector["config"].get("built").map(num) == Some(part::BUILT as u64);
     if let Some(why) = vector
         .get("modelOnly")
         .and_then(|w| w.as_str())
-        .filter(|_| !by_hand)
+        .filter(|_| !by_hand && !this_build)
     {
         println!("vector {name}: NOT PLAYED, model only: {why}");
         return;
@@ -1618,7 +1960,17 @@ pub fn play(name: &str, vector: &Value) {
         return;
     }
     match run(fresh_chain(), vector) {
-        Ok(tally) => println!("vector {name}: played, {} steps in {} blocks; {} final queries not asked (stage 2's query service)", tally.steps, tally.blocks, tally.not_asked.len()),
+        Ok(tally) => println!(
+            "vector {name}: played, {} steps in {} blocks; {} final queries not asked (stage 2's query service){}",
+            tally.steps,
+            tally.blocks,
+            tally.not_asked.len(),
+            if tally.other_build == 0 {
+                String::new()
+            } else {
+                format!("; {} steps NOT PLAYED, of a build without a part this build has", tally.other_build)
+            }
+        ),
         Err(why) => panic!("vector {name}: {why}"),
     }
 }

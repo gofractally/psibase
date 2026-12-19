@@ -201,6 +201,22 @@ impl World for Reader {
         DebtTable::with_service(EX).get_index_pk().get(&(market, t))
     }
     fn put_debt(&mut self, _: &DebtRow) {}
+    // The lend rows are not read: a dry run covers nobody (no weakest
+    // position, so K2 ends none of its legs), and it settles and says
+    // nothing. Its answer is what the legs would do with the book.
+    fn lend_gen(&mut self, _: u32, _: u8, _: u32, _: u32) -> Option<LendGenRow> {
+        None
+    }
+    fn put_lend_gen(&mut self, _: &LendGenRow) {}
+    fn del_lend_gen(&mut self, _: &LendGenRow) {}
+    fn lend_levels(&mut self, _: u32, _: u8, _: u32, _: u32, _: bool, _: u32) -> Vec<LendGenRow> {
+        Vec::new()
+    }
+    fn lend_order(&mut self, _: u64) -> Option<LendOrderRow> {
+        None
+    }
+    fn put_lend_order(&mut self, _: &LendOrderRow) {}
+    fn del_lend_order(&mut self, _: &LendOrderRow) {}
 
     // THE EXIT QUEUE IS NOT READ HERE: a dry run steps no clock, so it
     // makes no slice (18s); 4n's slice comes after everything a dry

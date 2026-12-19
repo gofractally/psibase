@@ -14,10 +14,11 @@
 //! step (and, ahead of an action, the legs after it), and the service's
 //! own rule at K5 and K6 tries the step it is about to make.
 //!
-//! NOT HERE: K2 and K2a, M3's depth `B` and C4's lenders' part are of
-//! lend orders (2e); a build without them has no lendable level, so `B`
-//! is 0 and K2 never ends a leg. K6 is not built at all (the 22:30
-//! decision, H): see [`Act::cover_of`].
+//! LEND ORDERS (2e) are in [`super::lend`]: M3's depth `B` (the levels
+//! of W a position reaches), K2 and K2a, C6 and the leaving of a lend
+//! order; here are C4's lenders' part ([`Act::charge`]) and the places
+//! that ask them. K6 is not built at all (the 22:30 decision, H): see
+//! [`Act::cover_of`].
 
 use super::trial::Trial;
 use super::*;
@@ -48,6 +49,19 @@ pub fn no_debt(market: u32, t: u8) -> DebtRow {
         lin: 0,
         earn_edge: 0,
     }
+}
+
+/// WHAT A COVER STEP IS MADE AHEAD OF ([`Act::cover_of`]). A step made
+/// ahead pays no reward (its penalty goes whole to the pool), and K3's
+/// search asks what is left AFTER what it is ahead of.
+#[derive(Clone, Copy)]
+pub(super) enum Ahead<'o> {
+    /// K1, K1c, rule 14: of nothing.
+    No,
+    /// K1b: of the action's own legs.
+    Legs,
+    /// Rule C: of the leaving of a lend order (its row, and its lendable shares).
+    Leaving(&'o OrderRow, u128),
 }
 
 /// What the legs are told before their first leg ([`Act::first_leg`]).
@@ -178,6 +192,7 @@ impl<'a, W: World> Act<'a, W> {
     pub(super) fn read_debt(&mut self) {
         let id = self.m.id;
         self.debt_stored = true;
+        self.debt_read = true;
         for t in 0..2 {
             let row = match self.w.debt(id, t as u8) {
                 Some(row) => row,
@@ -194,6 +209,21 @@ impl<'a, W: World> Act<'a, W> {
             self.debt[t] = row;
         }
         self.weak0 = [self.weak_figures(0), self.weak_figures(1)];
+    }
+
+    /// A QUIET ACTION (`cancel`, `claim`, `cancelAll` of orders that are
+    /// not of kind LEND) met a generation that has lend figures: it reads
+    /// what is owed, for L1 and `LIN`, and the market's clock, whose time
+    /// event 7 says. It makes no clock step. (Such a market has its rows:
+    /// a lend order was placed in it, after a clock step.)
+    pub(super) fn need_debt(&mut self) {
+        if self.debt_read {
+            return;
+        }
+        if let Some(clock) = self.w.clock(self.m.id) {
+            self.clock = clock;
+        }
+        self.read_debt();
     }
 
     /// THE ACTION IS DONE: the rows of what is owed, and event 7 once per
@@ -219,11 +249,12 @@ impl<'a, W: World> Act<'a, W> {
             let weak = self.weak_figures(t);
             if said(&self.debt[t]) != said(&self.debt0[t]) || weak != self.weak0[t] {
                 let token = [self.m.base, self.m.quote][t];
+                // (The time is the market's clock's: a quiet action steps none.)
                 self.w.emit(Event::DebtChanged(
                     self.debt[t].clone(),
                     token,
                     weak,
-                    self.now,
+                    self.clock.time,
                 ));
             }
         }
@@ -297,7 +328,7 @@ impl<'a, W: World> Act<'a, W> {
     }
 
     /// `debt(t)` of `ds` debt shares.
-    fn owes(&self, t: usize, ds: u128) -> u64 {
+    pub(super) fn owes(&self, t: usize, ds: u128) -> u64 {
         fig::debt_of(ds, self.debt[t].sd, self.debt[t].ds)
     }
 
@@ -399,7 +430,7 @@ impl<'a, W: World> Act<'a, W> {
 
     /// C2: the reference reserves `[base, quote]`: the pool's own while
     /// the part BAND is closed.
-    fn rr(&self) -> [u64; 2] {
+    pub(super) fn rr(&self) -> [u64; 2] {
         if self.open & part::BAND != 0 {
             let (b, q) = math::ref_reserves(self.p.x, self.p.y, self.clock.slow);
             [b, q]
@@ -410,7 +441,7 @@ impl<'a, W: World> Act<'a, W> {
 
     /// M3's reading of the market for the token at `t`: the reference
     /// reserves from the pool as it stands and the clock's average.
-    fn line(&self, t: usize) -> Line {
+    pub(super) fn line(&self, t: usize) -> Line {
         let rr = self.rr();
         Line {
             t,
@@ -423,21 +454,35 @@ impl<'a, W: World> Act<'a, W> {
         }
     }
 
-    /// M3: whether a position is inside its line, for the token it owes.
-    pub(super) fn inside(&self, p: &Position) -> bool {
-        (0..2).all(|t| p.ds[t] == 0 || self.line(t).inside(p.held[1 - t], self.owes(t, p.ds[t]), 0))
+    /// M3: whether a position is inside its line, for the token it owes,
+    /// with the depth `B` of the levels of W it reaches.
+    pub(super) fn inside(&mut self, p: &Position) -> bool {
+        for t in 0..2 {
+            if p.ds[t] == 0 {
+                continue;
+            }
+            let (c, d) = (p.held[1 - t], self.owes(t, p.ds[t]));
+            let line = self.line(t);
+            let b = self.depth(&line, c, d);
+            if !line.inside(c, d, b) {
+                return false;
+            }
+        }
+        true
     }
 
     /// C4b's test: whether a position owing the token at `t` could be
     /// covered IN FULL once `extra` more interest of it is charged: M3
     /// with the maintenance margin read as 1 (`FF0 = 1,000,000 + fee_ppm
     /// + penalty_ppm`), `SD + extra` for `SD`, and THE EXACT MARGIN:
-    /// `ceil(FF0 / (min_position - 1))` ppm more than that.
-    fn payable_with(&self, t: usize, p: &Position, extra: u64) -> bool {
+    /// `ceil(FF0 / (min_position - 1))` ppm more than that; the levels of
+    /// W it reaches by that line at their counted sizes.
+    fn payable_with(&mut self, t: usize, p: &Position, extra: u64) -> bool {
         let d = &self.debt[t];
         let Some(sd) = d.sd.checked_add(extra) else {
             return false;
         };
+        let (c, owed) = (p.held[1 - t], fig::debt_of(p.ds[t], sd, d.ds));
         let ff0 = PPM + self.m.fee_ppm as u64 + self.params.penaltyPpm as u64;
         let atoms = (self.params.minPosition as u64).max(2) - 1;
         let line = Line {
@@ -445,13 +490,14 @@ impl<'a, W: World> Act<'a, W> {
             ff: ff0 + ff0.div_ceil(atoms),
             ..self.line(t)
         };
-        line.inside(p.held[1 - t], fig::debt_of(p.ds[t], sd, d.ds), 0)
+        let b = self.depth(&line, c, owed);
+        line.inside(c, owed, b)
     }
 
     /// THE LEAST POSITION: a position that owes a token is OF SIZE when
     /// it owes at least `min_position` atoms of it and holds at least
     /// `min_position` atoms of its collateral. One that owes nothing is.
-    fn of_size(&self, p: &Position) -> bool {
+    pub(super) fn of_size(&self, p: &Position) -> bool {
         let least = self.params.minPosition as u64;
         (0..2).all(|t| p.ds[t] == 0 || (p.held[1 - t] >= least && self.owes(t, p.ds[t]) >= least))
     }
@@ -522,7 +568,7 @@ impl<'a, W: World> Act<'a, W> {
     /// at `t`; `pass_own`: the first that is not the sender's. None:
     /// nobody (else) owes it. (No position owes a token of which no debt
     /// share exists: then the index is not read.)
-    fn weakest(&mut self, t: usize, pass_own: bool) -> Option<PositionRow> {
+    pub(super) fn weakest(&mut self, t: usize, pass_own: bool) -> Option<PositionRow> {
         if self.debt[t].ds == 0 {
             return None;
         }
@@ -651,14 +697,23 @@ impl<'a, W: World> Act<'a, W> {
             let i = charged[t];
             if i > 0 {
                 if let Some(sd) = self.debt[t].sd.checked_add(i) {
-                    self.debt[t].sd = sd;
-                    // (The lenders' part of it is 2e's: nothing is lent by orders.)
+                    // C4, THE LENDERS' PART `IL` of the interest, by `LIN`
+                    // and `SD` as the step found them: it raises `A`, the
+                    // interest per lendable atom that earns (Q64), and
+                    // `OWED`; the rest goes to the fee pot.
+                    let d = &mut self.debt[t];
+                    let il = fig::lenders_part(i, par.equityCutPpm, d.lin, d.sd);
+                    d.sd = sd;
+                    if il > 0 {
+                        d.a = d.a.saturating_add(((il as u128) << 64) / d.lin as u128);
+                        d.owed = d.owed.saturating_add(il);
+                    }
                     let pot = if t == 0 {
                         &mut self.p.fx
                     } else {
                         &mut self.p.fy
                     };
-                    *pot = add(*pot, i)?;
+                    *pot = add(*pot, i - il)?;
                 }
             }
             if borrow {
@@ -694,7 +749,7 @@ impl<'a, W: World> Act<'a, W> {
             let p = self.count_of(who)?;
             let mut covered = p.ds[t] > 0 && !self.inside(&p);
             if covered {
-                covered = self.cover_of(who, t, p, false)?;
+                covered = self.cover_of(who, t, p, Ahead::No)?;
             }
             self.covering = None;
             if covered {
@@ -737,11 +792,14 @@ impl<'a, W: World> Act<'a, W> {
     }
 
     /// Rule 9's legs ask this before each leg they are about to make.
-    /// Before the first: the covers ([`Act::before_legs`]), after which
-    /// the market is read again. After that: K1a.
-    pub(super) fn first_leg(&mut self, l: &mut Legs) -> R<First> {
+    /// Before the first: the covers ([`Act::before_legs`]), then K2's
+    /// reading of the weakest of the side the legs take from (`buy`: the
+    /// asks; also in a trial of the legs), after which the market is read
+    /// again. After that: K1a.
+    pub(super) fn first_leg(&mut self, l: &mut Legs, buy: bool) -> R<First> {
         if !self.k1_done {
             l.covers = self.before_legs()?;
+            self.k2_start(buy);
             if self.open & part::COVER != 0 && !self.dry && !self.trial {
                 return Ok(First::Again);
             }
@@ -794,7 +852,7 @@ impl<'a, W: World> Act<'a, W> {
             // M1 first, as K1 does.
             self.covering = Some(who);
             let p = self.count_of(who)?;
-            let covered = p.ds[t] > 0 && self.cover_of(who, t, p, true)?;
+            let covered = p.ds[t] > 0 && self.cover_of(who, t, p, Ahead::Legs)?;
             self.covering = None;
             if !covered {
                 // Nothing of it can be covered.
@@ -809,7 +867,8 @@ impl<'a, W: World> Act<'a, W> {
 
     /// ONE COVER STEP of the position of `who`, which owes the token at
     /// `t` and is not inside its line (`ahead`: K1b's, before the legs of
-    /// the action that causes it). K3 finds the amount; then THE
+    /// the action that causes it; or rule C's, before the leaving of a
+    /// lend order). K3 finds the amount; then THE
     /// SERVICE'S RULE AT K5 AND K6 (the 22:30 decision, H): the step is
     /// TRIED first, and if the sale of the collateral would not pay the
     /// debt it is to pay, or not the whole penalty, NO STEP IS MADE: the
@@ -817,13 +876,28 @@ impl<'a, W: World> Act<'a, W> {
     /// says what the sale would leave unpaid, once per action and token.
     /// (The service books no loss and caps no penalty.) Answers whether
     /// a step was made.
-    fn cover_of(&mut self, who: AccountNumber, t: usize, p: Position, ahead: bool) -> R<bool> {
+    pub(super) fn cover_of(
+        &mut self,
+        who: AccountNumber,
+        t: usize,
+        p: Position,
+        ahead: Ahead,
+    ) -> R<bool> {
         let d = self.owes(t, p.ds[t]);
         let reserve = [self.p.x, self.p.y][t];
         let least = math::mul_div_ceil64(reserve, self.params.minDebtPpm as u64, PPM) as u64;
-        let action = self.tried.filter(|_| ahead);
-        let target = self.least_cover(who, t, d, least, ahead, action.as_ref());
-        if let Some(step) = self.try_step(who, t, target, ahead, None).step {
+        // A step made ahead pays no reward.
+        let to_pot = !matches!(ahead, Ahead::No);
+        let action = match ahead {
+            Ahead::Legs => self.tried,
+            _ => None,
+        };
+        let leaving = match ahead {
+            Ahead::Leaving(o, sl) => Some((o, sl)),
+            _ => None,
+        };
+        let target = self.least_cover(who, t, d, least, to_pot, action.as_ref(), leaving);
+        if let Some(step) = self.try_step(who, t, target, to_pot, None, None).step {
             if step.cannot {
                 if !self.shorts.iter().any(|s| s.0 == t) {
                     self.shorts.push((t, step.loss));
@@ -831,14 +905,15 @@ impl<'a, W: World> Act<'a, W> {
                 return Ok(false);
             }
         }
-        self.step(who, t, p, target, ahead)?;
+        self.step(who, t, p, target, to_pot)?;
         Ok(true)
     }
 
     /// A TRIAL OF ONE COVER STEP of `target` on a copy of the state as it
     /// stands, then (K1b) of the action whose legs follow it; what it
-    /// leaves of the position. A step or an action that is refused there:
-    /// not inside.
+    /// leaves of the position (`leaving`, rule C: inside its line also
+    /// WITHOUT the lend order that is to leave). A step or an action
+    /// that is refused there: not inside.
     fn try_step(
         &mut self,
         who: AccountNumber,
@@ -846,26 +921,34 @@ impl<'a, W: World> Act<'a, W> {
         target: u64,
         to_pot: bool,
         ahead: Option<&Tried>,
+        leaving: Option<(&OrderRow, u128)>,
     ) -> Seen {
         let market = self.m.id;
         let mut copy = self.copy();
         let tried = |w: &mut Trial| -> R<Seen> {
-            let step = {
+            let (step, touched) = {
                 let mut act = Act::new(w, market)?;
                 act.trial = true;
+                // A step is no action: the lend rows stay as it leaves them.
+                act.keep_lend = true;
                 act.covering = Some(who);
                 let p = act.pos(who);
                 let step = act.step(who, t, p, target, to_pot)?;
+                let touched = act.lend_keys();
                 act.done()?;
-                step
+                (step, touched)
             };
             if let Some(action) = ahead {
                 action.run(w)?;
+                super::lend::end_closed(w, market, &touched);
             }
             let mut end = Act::new(w, market)?;
             let after = end.pos(who);
+            let inside = after.ds[t] == 0
+                || (end.inside(&after)
+                    && leaving.is_none_or(|(o, sl)| end.inside_without(&after, o, sl)));
             Ok(Seen {
-                inside: after.ds[t] == 0 || end.inside(&after),
+                inside,
                 sized: end.of_size(&after),
                 step: Some(step),
             })
@@ -881,7 +964,8 @@ impl<'a, W: World> Act<'a, W> {
     /// search, to the atom. `fit(a) = D if D - a < least else a`;
     /// `ok(a)`: the step K4 to K5 made with the amount `fit(a)` on the
     /// state as it stands (and, ahead of an action, that action's legs
-    /// after it) leaves the position with no debt or inside its line.
+    /// after it) leaves the position with no debt or inside its line
+    /// (ahead of a lend order's leaving: inside also without the order).
     /// `lo = min(least, D)`: if `ok(lo)` the amount is `fit(lo)`; else
     /// `hi = D` and while `hi - lo > 1`: `mid = lo + floor((hi - lo) /
     /// 2)`, `ok(mid)` moves `hi`, else `lo`; the amount is `fit(hi)`: the
@@ -896,10 +980,11 @@ impl<'a, W: World> Act<'a, W> {
         least: u64,
         to_pot: bool,
         ahead: Option<&Tried>,
+        leaving: Option<(&OrderRow, u128)>,
     ) -> u64 {
         let fit = |target: u64| if d - target < least { d } else { target };
         let (mut lo, mut hi) = (least.min(d), d);
-        let first = self.try_step(who, t, fit(lo), to_pot, ahead);
+        let first = self.try_step(who, t, fit(lo), to_pot, ahead, leaving);
         // The amount, and whether the trial that passed with it left the
         // position of size (no amount passed: the whole debt).
         let (target, sized) = if first.inside {
@@ -908,7 +993,7 @@ impl<'a, W: World> Act<'a, W> {
             let mut sized = true;
             while hi - lo > 1 {
                 let mid = lo + (hi - lo) / 2;
-                let seen = self.try_step(who, t, fit(mid), to_pot, ahead);
+                let seen = self.try_step(who, t, fit(mid), to_pot, ahead, leaving);
                 if seen.inside {
                     hi = mid;
                     sized = seen.sized;
@@ -945,6 +1030,10 @@ impl<'a, W: World> Act<'a, W> {
         let mut s = Sale::default();
         let mut left = held_c;
         let mut used = 0u32;
+        if o.bounded {
+            // Rule 15: K2 reads the weakest of the side the sale takes from.
+            self.k2_start(!sell);
+        }
         loop {
             let need = target - s.raised.min(target);
             if need == 0 {
@@ -1154,7 +1243,11 @@ impl<'a, W: World> Act<'a, W> {
                 even_ends(&mut s);
                 break;
             }
-            // (K2 and K2a are of lendable levels, 2e: this build has none.)
+            // Rule 15: K2 and K2a. (A cover step's sale is not held by them.)
+            if o.bounded && self.k2_ends(&g, delivers) {
+                s.stopped = 2;
+                break;
+            }
             if sell {
                 self.p.fx = add(self.p.fx, fe)?;
             } else {

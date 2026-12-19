@@ -499,8 +499,8 @@ What the service adds to that:
 Built: the margin account (rules 12, 22, 23, M1), the wall (S2, I10), the clock and the average (C1,
 C2), the band (9b's price bound), a margin take that borrows nothing (9m), 6m, rule 19 (`poke`), rule
 20 (`setOpen`), rule 21 (`setParams`), events 8, 10, 16, 17. With these two sub-stages alone `BUILT`
-was MARGIN | BAND = 3; with 2f (below) it is 35, with 2c and 2d (further below) 47
-(`service/src/params.rs`).
+was MARGIN | BAND = 3; with 2f (below) it is 35, with 2c and 2d (further below) 47, with 2e (the
+last section) 63 (`service/src/params.rs`).
 
 - STATE. Everything stage 2 stores is in NEW tables (9 `Config2Table`, 10 `ParamsTable`, 11
   `ClockTable`, 12 `PositionTable`); no table, row or index of stage 1 is changed. The chain's upgrade
@@ -722,7 +722,7 @@ on an Apple-silicon workstation, release build.
   nothing. A margin take costs what a spot take costs (one more read).
 - NOT MEASURED HERE: a cover step, `cover`, C1 with rate steps, a take with cover steps in front,
   5,000 positions in the weakest index (built with 2c and 2d, and not measured yet); C1 with lend
-  levels (2e, not built).
+  levels, W and C6 (built with 2e, and not measured yet).
 
 ## Stage 2, sub-stages 2c and 2d: what is owed and the covers (C3, C4, C4b, M1 to M4, K1, K3 to K5, rules 9m, 14, 15; events 7, 13, 18, 19)
 
@@ -735,9 +735,9 @@ out waiting for the covers (event 18), events 7, 13 and 19, and the exit slice w
 limit. `BUILT` = MARGIN | BAND | BORROW | COVER | QUEUE = 47. The figures are
 `service/src/debt.rs` (pure), the steps `service/src/rules/debt.rs`, a trial
 `service/src/rules/trial.rs`, the actions of rules 12, 14 and 15 `service/src/rules/two.rs`.
-NOT BUILT: lend orders (2e: M3's depth `B`, K2 and K2a, C4's lenders' part, events 9 and 11), 2g,
-the stage 2 query service. A build without lend orders has no lendable level: `B` is 0, K2 never
-ends a leg, the pool keeps all the interest.
+NOT BUILT WITH THESE TWO: lend orders (2e: M3's depth `B`, K2 and K2a, C4's lenders' part, events 9
+and 11), which the last section of this file builds; 2g; the stage 2 query service. Without a lend
+order a market has no lendable level: `B` is 0, K2 never ends a leg, the pool keeps all the interest.
 
 - STATE. One NEW table, 16 `DebtTable`, key `(market, t)`: two rows a market (`t`: 0 base, 1
   quote), with the figures of event 7 that are 2e's kept at 0 so that the row and the event have
@@ -865,3 +865,138 @@ ends a leg, the pool keeps all the interest.
   looks of one action made (each is of a position that owed, which S2's audit holds).
 - NOT MEASURED: a cover step, `cover`, a take with cover steps in front, the weakest index with
   many positions (`measure2` still says so).
+
+## Stage 2, sub-stage 2e: lend orders (C4's lenders' part, C6, W and M3's depth, L1, L2, 6L, 7L, rules 16 and 16b, K2 and K2a, rule C, I11, I15; events 9 and 11)
+
+Built, with the model at 4fc45d2d87, exactly what that model plays: an order of kind LEND (6L), the
+lenders' part of the interest (C4), who earns (C6), the walk W and the depth `B` behind a position
+(M3), L1, when a lend order may leave (L2) and what `cancel`, `claim` and `cancelAll` do with one
+(7L), `giveNotice` and `endNotice` (rules 16 and 16b: an order under notice counts whole until it
+has left, earns nothing from the notice on, its end is fixed when notice is given), the covers a
+leaving causes made first (rule C; where they do not fit the action it is accepted with nothing of
+the order moved, event 18), K2 and K2a, I11 and I15, events 9 and 11. `BUILT` = MARGIN | BAND |
+BORROW | COVER | LEND | QUEUE = 63. The rules are `service/src/rules/lend.rs`, their figures
+`service/src/debt.rs` (pure).
+NOT BUILT: RULE 17 (`moveLendOrder`): the model has none. And nothing here assumes an answer to the
+two questions that are open: whether a due leaving is moved along by every action of the market
+(here it leaves only by a press: `cancel`, `cancelAll`, `endNotice`), and the pool leaver's wait.
+2g and the stage 2 query service are not built either.
+
+- STATE. TWO NEW TABLES, and no row of stage 1 or of 2a to 2f gains a field: 17 `LendGenTable`, key
+  `(market, side, rank, g)`: a generation's `sl`, `sn`, `gacc`, `snap_a` and `n`, the number of
+  orders of kind LEND it still has (the row goes with the last); 18 `LendOrderTable`, key the order's
+  id: `sl`, `gacc0`, `ifix`, `itaken`, `notice_ends`. An order of kind LEND is `OrderRow.kind` 2, a
+  new value of stage 1's field. The figures of the debt row that 2c kept at 0 are live (`a`, `lin`,
+  `owed`, `earn_edge`, `notice_until`), and a position's `lend_orders`. TWO EVENTS: 9 `lendChanged`
+  (public), 11 `lendOrderChanged` (to the account alone). TWO ACTIONS: `giveNotice(order)`,
+  `endNotice(order)`.
+- THE LEND INDEX is the second key of table 17, worked out from the row: `(market, side, SL > 0,
+  rank, g)`. W, C6 and L2 read the entries with `SL > 0` of one side by a bounded range; nothing
+  walks a table. ITS COST: one index entry a lend row, written with the row and written again only
+  when a generation gains its first or loses its last lendable share. THE READS: W(t) is one range
+  read of at most `edge_walk_max` entries and one read of each entry's generation, kept for the
+  action until a level or a lend row changes (each action of a trial reads it again); C6 is, for a
+  token whose edge moves, one range read of at most `earn_step + 1` entries and one read of each
+  generation passed; L2 is W and one read of the weakest index.
+- WHERE NOBODY LENDS an action pays ONE read for each generation it changes (that it has no lend
+  row) and nothing when it is done; M3 pays one range read that finds nothing for each token asked.
+- THE ROWS ARE WRITTEN AT ONCE, like the positions (W is read from them in the middle of an
+  action, and a trial reads what the action has made of them). What the action FOUND of a
+  generation is kept in hand: L1 settles a generation at the size the action found, before its first
+  change; `LIN` follows when the action is done by what each generation in hand earned on before
+  and earns on now; events 9 and 11 say what is not as it was found, 9 after the levels, 11 after
+  the orders.
+- A GENERATION THAT CLOSES IN THE MIDDLE OF AN ACTION keeps its `SL`, and its place in the lend
+  index, until the action is done, as the model's does: for the rest of that action it takes one of
+  W's `edge_walk_max` places and counts for nothing.
+- A TRIAL's cover step is no action: it leaves the lend rows as it made them, and the action that
+  follows it in the trial ends the generations the step closed (`lend::end_closed`). The query
+  service's dry runs read NO lend row (`query-service/src/reader.rs` answers none, as it answers no
+  queue): a quoted take counts no depth and is not ended by K2. The stage 2 query service is to
+  read them.
+- A QUIET ACTION (`cancel`, `claim`, `cancelAll` of orders that are not of kind LEND) that meets a
+  generation with lend figures reads what is owed and the market's clock, and settles the generation
+  (L1 and `LIN`); it makes no clock step, and the event 7 it may say carries the clock's time, not
+  the block's.
+- 7L's CLOCK STEP: `cancel` and `claim` make one for an order of kind LEND, lendable or not;
+  `cancelAll` where the sender has any order of kind LEND in the market, as the model.
+- K1a FOR A LEND ORDER IS RULE C's FOR A LENDABLE ONE. Where somebody is outside after K1 the action
+  has no cover step left, or the weakest cannot be covered in full, and the covers the leaving
+  causes fail for the same reason. K1a's hold shows by itself only for an order of kind LEND that
+  is NO LONGER LENDABLE (after `endNotice`) resting in an open generation: it is held too, as the
+  model holds it (`held2` asks for the order's lend figures, not for `sl > 0`). The package's own
+  vector `lend-kind-held-after-leaving` is that case.
+
+### Where the model and the text differ, and what the service does (2e)
+
+- K2a. The text ends the legs before a level "whose open generation has `SL > 0`"; the model ends
+  them before a generation that HAS LEND FIGURES, which includes one whose lend orders are no longer
+  lendable. The service does as the model. FINDING, not decided here.
+- `cancelAll` reads the sender's first 32 orders of the market, and ALL of them when those 32 are
+  there: a lend order that is not free is passed over without being counted, and whether any of
+  them is of kind LEND decides the clock step. The read is bounded by the sender's own orders in the
+  market, by nothing else. QUESTION: a bound on the orders `cancelAll` looks at. The same read is
+  made on ONE refusal's path: 9m's `lender cannot borrow` or `claim filled lend orders first` is
+  chosen by looking at the sender's orders of the market (the action is refused either way).
+- `A` and `OWED` saturate at the type's end where the model would stop; no figure of a market
+  reaches it.
+- `pool is lent out` (7L) is kept. NO VECTOR REACHES IT (the note of `lend-earn-pool-short` says the
+  same of the model), and no test here shows it.
+
+### NOT PLAYED AS WRITTEN (2e), each to go when the model's vectors say what this build does
+
+1. THE KIND OF A LEND ORDER IN THE FINAL QUERY. The model's vectors write `"kind": "POST_ONLY"` for
+   an order of kind 2 (its writer knows two words); the query service answers `LEND`, as stage 1's
+   schema declares. The driver expects EXACTLY `LEND` for an order whose row is of kind 2 (a
+   service that answered `POST_ONLY` is red: planted fault LE54) and FAILS, with the words "remove
+   the stop-gap", the day a vector itself says `LEND` there. Nothing of the service or of the query
+   service was changed for it.
+2. `open-bits-each`, STEPS 1 AND 7 (`setOpen(16)`, `setOpen(17)`), expect `not built`: the vector
+   was written for a build without LEND. This build has it and answers `missing part` (LEND without
+   BORROW). The two steps are not played, the line of the run says so ("2 steps NOT PLAYED, of a
+   build without a part this build has"), and `direct2::lend_opens_only_with_borrow` holds what
+   this build answers.
+3. Stage 1's `place-refusals`, STEP 5, places an order of kind 2 and expects `bad kind`. Kind 2 is
+   a lend order now: the step is played with kind 3, the first kind nobody knows.
+
+### The driver and the package's own vectors, for 2e
+
+- All 17 vectors that place a lend order play whole (they are `modelOnly` with `config.built` 63,
+  which is this build): 123 of the 128 at the model's 4fc45d2d87; four are by hand, one needs every
+  part, and `open-bits-each` plays without its two steps above.
+- THE AUDIT after every accepted step gains, from the rows and apart from the service's own
+  figures: an order is of kind 2 exactly when it has lend figures; a lend row counts the orders of
+  kind LEND that rest in its generation and goes with the last; an open generation's `SL` and `SN`
+  are its orders' and no more than its shares, a closed one has neither; THE LEND INDEX against a
+  walk over every row; `LIN` (I11); a snapshot is not ahead of `A`, no `gacc0` ahead of its
+  generation's, nothing taken that was not earned, and what is unclaimed is within `OWED`; I15 (a
+  position's count is its lendable orders, nobody both owes and lends); I1' with `OWED`; I13's
+  bound for a lend order (`cancel` and `claim` 4 own transfers, 5 for the last order of a closed
+  generation); 16b's exception to "another's position changes only if it owed" (the owner's count
+  falls by one in anybody's `endNotice`); I18 (after a lend order's leaving the weakest is inside);
+  the clock step of 7L. M3 in I16, I17 and the creation check counts `B` from the rows.
+- THE FINAL QUERIES `lendBook` and a person's `orders { .. lendShares interest earning free
+  noticeEnds }` are answered from the rows with the model's pure figures (`free` is L2).
+- THIS PACKAGE'S OWN STAGE 2 VECTORS (`tests/vectors-b/stage2/`, tests `stage2_b_<name>`), for what
+  no shared vector reaches. THEIR EXPECTATIONS ARE THE MODEL'S, never written by hand: a shared
+  vector is copied, its steps changed, and `ex-vec write <file>` (the model's tool, built from this
+  tree's `model/`) writes every `expect` and the final queries; `ex-vec check` holds them. An amount
+  that must sit at a line (the most a position can move out) is found by asking the model. Six:
+  - `cancel-all-lend-stays`: 7b with 7L where a lend order stays (K1a's hold and rule C's, event 18
+    with `action` 4, accepted with 0 where nothing left, then the leaving as by `cancel`).
+  - `cancel-all-lend-one-by-one`: `cancelAll`'s orders one by one, each judged with those before it
+    out of the count (two lend orders on a level, the position inside without either and not
+    without both: one leaves, the answer is 1).
+  - `lend-level-ordinary-orders`: an ordinary order's quiet `cancel` and `claim` in a generation
+    with lend orders (L1 and `LIN` without a clock step; event 7 with the clock's time); a lend
+    order that leaves an open generation another stays in.
+  - `lend-kind-held-after-leaving`: K1a for an order of kind LEND that is no longer lendable.
+  - `lend-closed-generation-leaves`: a lendable order of a CLOSED generation is free and is not
+    held while somebody is outside.
+  - `notice-earns-nothing-beside-earning`: an order under notice beside one that earns on (in
+    the shared vectors a level's orders are all under notice at once, and its `gacc` stands still).
+  They carry the shared lend vectors' `modelOnly` and `config.built` 63, and are to be written
+  again by the model whose vectors say `LEND` (`ex-vec write packages/user/Ex/tests/vectors-b/stage2`
+  keeps the steps and writes what that model answers; a step that is then refused where the note
+  says it is taken means the scenario has to be made again).
+- NOT MEASURED: any action in a market with lend levels (W, C6, L1, a leaving with its covers).

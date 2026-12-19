@@ -1,4 +1,4 @@
-"""THE PLANTED FAULTS of the Ex service, stage 2 (sub-stages 2a to 2d and 2f): the data of faults.py.
+"""THE PLANTED FAULTS of the Ex service, stage 2 (sub-stages 2a to 2f): the data of faults.py.
 
 A fault is (id, what it is, [(file under packages/user/Ex, the text that is there, the text planted)], the
 filter of tests/run.sh that must go red).
@@ -17,6 +17,7 @@ M, P = 'service/src/math.rs', 'service/src/params.rs'
 C, L = 'service/src/chain.rs', 'service/src/lib.rs'
 Q, PL = 'query-service/src/lib.rs', 'client-plugin/src/wire.rs'
 D, FG = 'service/src/rules/debt.rs', 'service/src/debt.rs'
+LN, TR = 'service/src/rules/lend.rs', 'service/src/rules/trial.rs'
 # The rig (a fault of the rig is planted like one of the service: its test must go red).
 PE, RIG = 'tests/src/people.rs', 'tests/src/join/rig.rs'
 
@@ -60,7 +61,7 @@ FAULTS_2AB = [
  ('CK4', 'createMarket: the average starts at zero, not at the pool\'s price', [(R, '        slow: math::slow_at(p.x, p.y),\n', '        slow: 0,\n')], 'stage2_clock_average'),
  ('CK5', 'clockChanged is not said', [(R, '        if self.stepped {\n', '        if false {\n')], 'stage2_clock_average'),
  ('CK6', 'cancel, claim and cancelAll step the clock', [
-     (R, '    // lendable order is 2e.)\n    let mut act = Act::quiet(w, market)?;\n', '    // lendable order is 2e.)\n    let mut act = Act::new(w, market)?;\n'),
+     (R, '    } else {\n        Act::quiet(w, market)?\n    };\n    act.cancel_or_claim(order, claim)?;\n', '    } else {\n        Act::new(w, market)?\n    };\n    act.cancel_or_claim(order, claim)?;\n'),
      (R, 'pub fn cancel_all<W: World>(w: &mut W, market: u32) -> R<u32> {\n    let mut act = Act::quiet(w, market)?;\n', 'pub fn cancel_all<W: World>(w: &mut W, market: u32) -> R<u32> {\n    let mut act = Act::new(w, market)?;\n')], 'the_actions_c1_leaves_out'),
  # ---- the fixed order of events, and who is sent them
  ('EV1', 'events: an action says clockChanged before paramsChanged', [
@@ -227,7 +228,7 @@ FAULTS_2CD = [
  ('MV15', 'rule 12: a move out makes no cover step first', [(TW, '            act.k1_steps(false)?;\n            let mut p = act.count()?;\n', '            let mut p = act.count()?;\n')], 'stage2_'),
  # ---- interest and the rate (C3, C4, C4b)
  ('IN1', 'C4: twice the interest is charged (the audit: I7)', [(D, '            wanted[t] = i;\n', '            wanted[t] = i.saturating_mul(2);\n')], 'stage2_interest_pin'),
- ('IN2', "C4: the interest is not counted into the fee pot (the audit: I1')", [(D, '                    *pot = add(*pot, i)?;\n                }\n            }\n            if borrow {\n', '                    let _ = pot;\n                }\n            }\n            if borrow {\n')], 'stage2_interest_pin'),
+ ('IN2', "C4: the interest is not counted into the fee pot (the audit: I1')", [(D, '                    *pot = add(*pot, i - il)?;\n', '                    let _ = pot;\n')], 'stage2_interest_pin'),
  ('IN3', 'C4: what the division leaves is not carried', [(D, '            d.icarry = carry;\n', '            let _ = carry;\n')], 'stage2_'),
  ('IN4', 'C4b: the interest is charged whole (the audit: I16)', [(D, '        let charged = [\n            self.interest_bound(0, wanted[0]),\n            self.interest_bound(1, wanted[1]),\n        ];\n', '        let charged = wanted;\n')], 'stage2_interest_bound'),
  ('IN5', 'C4b: the test without the exact margin of the positions beside the weakest', [(D, '            ff: ff0 + ff0.div_ceil(atoms),\n', '            ff: ff0 + 0 * atoms,\n')], 'stage2_interest_bound'),
@@ -245,7 +246,7 @@ FAULTS_2CD = [
  ('PB7', 'rule 15: `stopped` says 0 where the amount was not raised', [(D, '            stopped: if s.raised >= target { 0 } else { s.stopped },\n', '            stopped: 0,\n')], 'stage2_payback_short'),
  # ---- the weakest index, K3 to K5
  ('CV1', 'the weakest index: keyed by what is held of the token owed, not by the collateral (the audit: every owing position is in the index at the model\'s key; the first entry alone agrees here, the tie going the same way)', [(FG, '        (1, rkey(held[0], ds[1]))\n', '        (1, rkey(held[1], ds[1]))\n')], 'stage2_line_weakest_order'),
- ('CV2', 'K3: a cover step always covers the whole debt', [(D, '        let target = self.least_cover(who, t, d, least, ahead, action.as_ref());\n', '        let target = d.max(least.min(0)).max(action.map_or(0, |_| 0));\n')], 'stage2_least_cover_partial'),
+ ('CV2', 'K3: a cover step always covers the whole debt', [(D, '        let target = self.least_cover(who, t, d, least, to_pot, action.as_ref(), leaving);\n', '        let target = d\n            .max(least.min(0))\n            .max(action.map_or(0, |_| 0))\n            .max(leaving.map_or(0, |_| 0));\n')], 'stage2_least_cover_partial'),
  ('CV3', 'K3: a remainder that is not of size is left', [(D, '        if target < d && !sized {\n            d\n        } else {\n            target\n        }\n', '        let _ = sized;\n        target\n')], 'stage2_least_cover'),
  ('CV4', "K4: a cover's sale passes cover_levels_max (the audit: I13)", [(D, '                levels: par.coverLevelsMax,\n', '                levels: u32::MAX,\n')], 'stage2_cover_step_levels'),
  ('CV5', 'K5: no penalty', [(D, '        let due = math::mul_div_floor64(s.sold, par.penaltyPpm as u64, PPM) as u64;\n', '        let due = 0 * math::mul_div_floor64(s.sold, par.penaltyPpm as u64, PPM) as u64;\n')], 'stage2_cover_step_tenth'),
@@ -272,7 +273,7 @@ FAULTS_2CD = [
  ('K10', 'event 19 is not said', [(R, '            self.w.emit(Event::CoverShort {\n                market: self.m.id,\n                token,\n                short,\n                time: self.now,\n            });\n', '            let _ = (token, short);\n')], 'stage2_hold_cannot_cover'),
  ('K11', "a spot take says only the covers made before its legs, not the clock step's", [(R, '        } else {\n            self.k1_covers\n        };\n', '        } else {\n            l.covers\n        };\n')], 'stage2_'),
  # ---- 9b's second bound; events 7 and 18; S2 with a cover
- ('B7', '9b: a pool leg may pay out what is lent (the audit: I8)', [(R, '        let lent = (self.debt[0].sd, self.debt[1].sd);\n', '        let lent = (0 * self.debt[0].sd, 0 * self.debt[1].sd);\n')], 'stage2_'),
+ ('B11', '9b: a pool leg may pay out what is lent (the audit: I8)', [(R, '        let lent = (self.debt[0].sd, self.debt[1].sd);\n', '        let lent = (0 * self.debt[0].sd, 0 * self.debt[1].sd);\n')], 'stage2_'),
  ('E7a', 'event 7 is not said where only the weakest position changed', [(D, '            if said(&self.debt[t]) != said(&self.debt0[t]) || weak != self.weak0[t] {\n', '            if said(&self.debt[t]) != said(&self.debt0[t]) || (weak != self.weak0[t] && false) {\n')], 'stage2_cover_step_whole'),
  ('E7b', 'event 7 is said for what the division left alone', [(D, '            if said(&self.debt[t]) != said(&self.debt0[t]) || weak != self.weak0[t] {\n', '            if self.debt[t] != self.debt0[t] || weak != self.weak0[t] {\n')], 'stage2_'),
  ('E18', 'event 18 is sent to everybody', [(C, '                stream(\n                    &Audience::of(&[account.value]),\n                    ui::COVERS_FIRST,\n', '                stream(\n                    &Audience::Public,\n                    ui::COVERS_FIRST,\n')], 'stage2_hold_read_answers'),
@@ -280,7 +281,128 @@ FAULTS_2CD = [
  ('Q14b', '18s: the slice is not cut to the debt limit', [(QU, '                && sd[0] * 1_000_000 <= limit * xr as u128\n                && sd[1] * 1_000_000 <= limit * yr as u128\n', '                && (sd[0] + sd[1] + limit) as u128 * 0 == 0\n')], 'stage2_exit_queue_debt_limit'),
 ]
 
-FAULTS = FAULTS_2F + FAULTS_2AB + FAULTS_2CD
+# ---- SUB-STAGE 2e (lend orders: C4's lenders' part, C6, W and M3's depth, L1, L2, 6L, 7L, rules 16 and 16b,
+# ---- K2 and K2a, rule C, I11, I15; events 9 and 11). Rule 17 is not built (the model has none).
+FAULTS_2E = [
+ # ---- the figures (service/src/debt.rs), each against the model's and against numbers worked by hand
+ ('LF1', "C4: the pool's cut of the interest is forgotten", [(FG, '        .mul(w(PPM - (equity_cut_ppm as u64).min(PPM)))\n', '        .mul(w(PPM - (equity_cut_ppm as u64).min(0)))\n')], 'the_lend_figures'),
+ ('LF2', 'C4: LIN over SD pays the lenders more than the whole', [(FG, '    rest.mul(w(lin.min(sd0)))\n', '    rest.mul(w(lin))\n')], 'the_lend_figures'),
+ ('LF3', "C6: the pool's part, vlim one too low", [(FG, '    rr - lo\n}\n', '    rr - lo.saturating_sub(1)\n}\n')], 'the_lend_figures'),
+ ('LF4', "L2: an order's counted size rounded down", [(FG, '        .div_ceil(w(s.max(1)))\n', '        .div_floor(w(s.max(1)))\n')], 'the_lend_figures'),
+ ('LF5', "L1: the gain divided by the generation's shares, not by those that gave no notice", [(FG, '        .div_floor(w(sf))\n', '        .div_floor(w(s))\n')], 'the_lend_figures'),
+ ('LF6', "an order's interest: Q63", [(FG, '        .mul(w(gacc.saturating_sub(gacc0)))\n        .shr(64)\n', '        .mul(w(gacc.saturating_sub(gacc0)))\n        .shr(63)\n')], 'the_lend_figures'),
+ ('LF7', 'C6: the level AT the edge does not earn (bids)', [(FG, '            rank >= edge\n', '            rank > edge\n')], 'the_lend_figures'),
+ ('LF8', 'M3: a bid is reached without the cover factor FF', [(FG, '            w(c).mul(scaled(p)).mul(w(PPM)) >= w(d).mul(w(self.ff)).shl(64)\n', '            w(c).mul(scaled(p)).mul(w(PPM)) >= w(d).mul(w(PPM)).shl(64)\n')], 'the_lend_figures'),
+ # ---- C4, the lenders' part
+ ('LE1', "C4: OWED is not raised by the lenders' part", [(D, '                        d.owed = d.owed.saturating_add(il);\n', '                        d.owed = d.owed.saturating_add(0);\n')], 'stage2_lend_earn_settle'),
+ ('LE2', "C4: the fee pot takes the whole interest, the lenders' part too", [(D, '                    *pot = add(*pot, i - il)?;\n', '                    *pot = add(*pot, i)?;\n')], 'stage2_lend_earn_settle'),
+ ('LE2b', 'C4: A is not raised', [(D, '                        d.a = d.a.saturating_add(((il as u128) << 64) / d.lin as u128);\n', '                        d.a = d.a.saturating_add(0);\n')], 'stage2_lend_earn_settle'),
+ # ---- C6, who earns
+ ('LE3', 'C6 is not run in the clock step', [(R, '        // C6: who earns.\n        self.c6();\n', '        // C6: who earns.\n        if self.now == 0 {\n            self.c6();\n        }\n')], 'stage2_threshold_walk'),
+ ('LE4', 'C6: the edge moves the whole way in one clock step (earn_step ignored)', [(LN, '            let step = self.params.earnStep;\n', '            let step = self.params.earnStep.max(1000);\n')], 'stage2_threshold_walk'),
+ ('LE5', 'C6: a level is passed without L1', [(LN, '        if let Some(g) = self.w.gen(l.market, l.side, l.rank, l.g) {\n            let i = self.lend_at(&g);\n            self.l1(i);\n', '        if let Some(g) = self.w.gen(l.market, l.side, l.rank, l.g) {\n            let _ = self.lend_at(&g);\n')], 'stage2_threshold_walk'),
+ ('LE6', "C6: the threshold from the pool's reserves as they stand, not with what is lent back in", [(LN, '        let rr = self.rr();\n        let kr = w(rr[0]).mul(w(rr[1]));\n        let (mut cum, mut edge) = (0u128, 0);\n', '        let rr = [self.p.x, self.p.y];\n        let kr = w(rr[0]).mul(w(rr[1]));\n        let (mut cum, mut edge) = (0u128, 0);\n')], 'stage2_threshold_walk'),
+ ('LE6b', 'C6: the threshold counts no level before the one it looks at (cum stays 0)', [(LN, '            edge = rank;\n            cum += counted as u128;\n', '            edge = rank;\n            cum += counted as u128 * 0;\n')], 'stage2_threshold_walk'),
+ ('LE6c', 'C6: inward, the edge jumps to the threshold whatever earn_step leaves', [(LN, '                    Some(l) => l.rank,\n                    None => e_true,\n', '                    Some(_) => e_true,\n                    None => e_true,\n')], 'stage2_threshold_walk'),
+ # ---- L1
+ ('LE7', 'L1: a generation a trade changed is not settled when the action is done', [(LN, '            if was.is_some() && was != now {\n', '            if was.is_some() && was != now && h.g == u32::MAX {\n')], 'stage2_lend_earn_settle'),
+ ('LE63', 'L1: an order joins a generation that is not settled first (it takes what was earned before it)', [(LN, '        let mut row = self.settled(i, row);\n        row.sl = row.sl.checked_add(o.s).ok_or(OVERFLOW)?;\n', '        let mut row = if i == usize::MAX {\n            self.settled(i, row)\n        } else {\n            row\n        };\n        row.sl = row.sl.checked_add(o.s).ok_or(OVERFLOW)?;\n')], 'stage2_lend_earn_settle'),
+ ('LE64', 'L1 does not move the snapshot: the same interest is earned again', [(LN, '    row.snap_a = d.a;\n    row\n', '    row.snap_a = row.snap_a.min(d.a);\n    row\n')], 'stage2_lend_earn_settle'),
+ ('LE65', 'L1: a level beyond the edge earns', [(LN, '        if found.sl > 0 && fig::not_beyond(h.side, h.rank, d.earn_edge) {\n', '        if found.sl > 0 && (fig::not_beyond(h.side, h.rank, d.earn_edge) || d.earn_edge != 0) {\n')], 'stage2_threshold_walk'),
+ ('LE80', 'a quiet action (cancel, claim of an order that is not of kind LEND) at a generation with lend figures does not read what is owed', [(LN, '            self.lend.any = true;\n            self.need_debt();\n', '            self.lend.any = true;\n')], 'stage2_b_lend_level_ordinary_orders'),
+ ('LE81', "the first lend order of a market: the action's end does nothing of 2e (no event 9, no event 11, LIN stays)", [(LN, '        self.w.put_lend_gen(l);\n        self.lend.any = true;\n', '        self.w.put_lend_gen(l);\n')], 'stage2_lend_earn_settle'),
+ # ---- W and M3's depth
+ ('LE8', 'W: the shares under notice are not counted', [(LN, '                walked.push((l.rank, l.g, fig::size_of(l.sl, g.r, g.s)));\n', '                walked.push((l.rank, l.g, fig::size_of(l.sl - l.sn, g.r, g.s)));\n')], 'stage2_notice_whole'),
+ ('LE9', 'W: the walk is not read again after a lend row changed', [(LN, '        self.w.put_lend_gen(l);\n        self.lend.any = true;\n        self.lend.stale();\n', '        self.w.put_lend_gen(l);\n        self.lend.any = true;\n')], 'stage2_b_cancel_all_lend_one_by_one'),
+ ('LE10', "M3: the depth B behind a position is not counted", [(LN, '        self.reached(line, c, d).1\n', '        self.reached(line, c, d).1.min(0)\n')], 'stage2_line_levels'),
+ ('LE11', 'M3: every level of W counts, reached or not', [(LN, '            .filter(|(rank, _, _)| line.reaches(c, d, Price::from_rank(*rank)))\n', '            .filter(|(rank, _, _)| *rank != 0 || line.reaches(c, d, Price::from_rank(*rank)))\n')], 'stage2_line_levels'),
+ ('LW1', 'the lend index is read worst first', [(C, '        if best_first == (side == crate::math::BID) {\n            levels.rev().take(limit as usize).collect()\n', '        if best_first != (side == crate::math::BID) {\n            levels.rev().take(limit as usize).collect()\n')], 'stage2_threshold_walk'),
+ ('LW2', "the lend index's range read forgets its far bound", [(C, '        let levels = index.range((market, side, 1, lo, 0)..=(market, side, 1, hi, u32::MAX));\n', '        let levels = index.range((market, side, 1, lo, 0)..=(market, side, 1, hi.max(u32::MAX), u32::MAX));\n')], 'stage2_threshold_walk'),
+ ('LW3', "a trial's walk does not see the lend rows the trial wrote", [(TR, '            .chain(mine)\n', '            .chain(mine.into_iter().take(0))\n')], 'stage2_cover_before'),
+ ('LE56', 'the lend index holds every lend row, lendable or not', [(L, '                (self.sl > 0) as u8,\n', '                (self.sl > 0 || self.n > 0) as u8,\n')], 'stage2_notice_whole'),
+ # ---- 6L
+ ('LE12', '6L: a lend order rests while LEND is closed', [(LN, '        if self.open & part::LEND == 0 {\n', '        if self.open & part::LEND == 0 && self.open == u32::MAX {\n')], 'stage2_lend_place_refusals'),
+ ('LE13', '6L, I15: a borrower may lend', [(LN, '        if self.pos(self.sender).ds != [0, 0] {\n', '        if self.pos(self.sender).ds != [0, 0] && self.open == u32::MAX {\n')], 'stage2_lend_place_refusals'),
+ ('LE14', '6L: no least amount', [(LN, '        if (offered as u128) < least {\n', '        if (offered as u128) < least && least == 0 {\n')], 'stage2_lend_place_refusals'),
+ ('LE15', "6L: the least amount is measured on the OTHER token's reserve", [(LN, '        let r = if side == BID { self.p.y } else { self.p.x };\n', '        let r = if side == BID { self.p.x } else { self.p.y };\n')], 'stage2_lend_place_refusals'),
+ ('LE16', "6L: the owner's count of lend orders is not raised", [(LN, '        p.lend_orders = p.lend_orders.checked_add(1).ok_or(OVERFLOW)?;\n', '        p.lend_orders = p.lend_orders.checked_add(0).ok_or(OVERFLOW)?;\n')], 'stage2_role_one_at_a_time'),
+ ('LE17', "6L: the order's gacc0 is 0, not the generation's gacc", [(LN, '                gacc0: row.gacc,\n', '                gacc0: 0,\n')], 'stage2_lend'),
+ ('LE82', '6L: SL is not raised by the order that joins', [(LN, '        row.sl = row.sl.checked_add(o.s).ok_or(OVERFLOW)?;\n        row.n = row.n.checked_add(1).ok_or(OVERFLOW)?;\n', '        row.sl = row.sl.checked_add(0).ok_or(OVERFLOW)?.max(1);\n        row.n = row.n.checked_add(1).ok_or(OVERFLOW)?;\n')], 'stage2_lend_earn_settle'),
+ ('LE53', 'rule 6: a kind nobody knows is accepted', [(R, '    if o.kind > lend::KIND_LEND {\n', '    if o.kind > lend::KIND_LEND + 1 {\n')], 'vector_place_refusals'),
+ ('LE55', 'rule 20: LEND opens without BORROW', [(TW, '        || (has(part::LEND) && !has(part::BORROW))\n', '        || (has(part::LEND) && !has(part::BORROW) && has(part::MARGIN))\n')], 'lend_opens_only_with_borrow'),
+ # ---- 9m and I15
+ ('LE18', '9m: a lender borrows (I15)', [(R, '                if p.lend_orders > 0 {\n                    return Err(self.lender_text());\n', '                if p.lend_orders > 1000 {\n                    return Err(self.lender_text());\n')], 'stage2_role_one_at_a_time'),
+ ('LE19', "9m: `claim filled lend orders first` is never said", [(LN, '        "claim filled lend orders first"\n', '        "lender cannot borrow"\n')], 'stage2_role_filled_lender'),
+ ('LE19b', '9m: a lender whose order rests in an open generation is told to claim', [(LN, '                return "lender cannot borrow";\n', '                return "claim filled lend orders first";\n')], 'stage2_role_one_at_a_time'),
+ # ---- L2 and 7L
+ ('LE20', '7L: a lend order that is not free leaves by `cancel`', [(LN, '        if !self.free(o) {\n            return Err("notice needed");\n', '        if !self.free(o) && o.id == 0 {\n            return Err("notice needed");\n')], 'stage2_lend_leave_free'),
+ ('LE21', '7L: L2 is read BEFORE K1 (from the state the covers have not changed yet)', [(LN, '        self.k1_steps(false)?;\n        if !self.free(o) {\n            return Err("notice needed");\n', '        let free = self.free(o);\n        self.k1_steps(false)?;\n        if !free {\n            return Err("notice needed");\n')], 'stage2_lend_leave_after_covers'),
+ ('LE21b', 'L2: an order whose notice has ended is not free', [(LN, '        if lo.notice_ends != 0 && self.clock.time >= lo.notice_ends {\n            return true;\n', '        if lo.notice_ends != 0 && self.clock.time >= lo.notice_ends && lo.sl == 0 {\n            return true;\n')], 'stage2_notice_leave_waits'),
+ ('LE21c', 'L2: an order is free while anybody owes its token only if nobody does (the weakest is not looked at)', [(LN, '        self.inside_without(&Position::of(Some(weak)), o, lo.sl)\n    }\n', '        self.inside_without(&Position::of(Some(weak)), o, lo.sl) && lo.sl == 0\n    }\n')], 'stage2_lend_leave_free'),
+ ('LE21d', "L2: the order's counted size is not taken out of B (every lend order is free while the weakest is inside)", [(LN, '        line.inside(c, d, b.saturating_sub(mine))\n', '        line.inside(c, d, b.saturating_sub(mine.min(0)))\n')], 'stage2_lend_leave_free'),
+ ('LE21e', 'L2: an order of a closed generation is not free', [(LN, '        if self.debt[t].sd == 0 || !open {\n            return true;\n', '        if self.debt[t].sd == 0 {\n            return true;\n')], 'stage2_b_lend_closed_generation_leaves'),
+ ('LE22', 'K1a: an order of kind LEND leaves while somebody is outside (a lendable order is held by rule C too: K1a alone holds one that is no longer lendable)', [(LN, '            Some(weak) => !self.inside(&Position::of(Some(weak))),\n', '            Some(weak) => weak.account.value == 0 && !self.inside(&Position::of(Some(weak))),\n')], 'stage2_b_lend_kind_held_after_leaving'),
+ ('LE22c', 'K1a: a lend order of a CLOSED generation is held while somebody is outside', [(LN, '        if !open {\n            return false;\n        }\n        match self.weakest(fig::lent_token(o.side), false) {\n', '        if !open && o.id == 0 {\n            return false;\n        }\n        match self.weakest(fig::lent_token(o.side), false) {\n')], 'stage2_b_lend_closed_generation_leaves'),
+ ('LE23', "rule C: the covers a leaving causes are not made (the order leaves at once)", [(LN, '        let t = fig::lent_token(o.side);\n        let most = self.params.coversPerAction;\n', '        let t = fig::lent_token(o.side);\n        let most = self.params.coversPerAction;\n        if lo.sl > 0 {\n            return Ok(true);\n        }\n')], 'stage2_notice_leave_waits'),
+ ('LE24', "rule C: with no cover step left the order leaves all the same", [(LN, '            if self.k1_covers >= most {\n                return Ok(false);\n', '            if self.k1_covers >= most {\n                return Ok(true);\n')], 'stage2_hold_take_out'),
+ ('LE24b', "rule C: the covers a leaving causes are not counted in the action's cover steps", [(LN, '            if !covered {\n                return Ok(false);\n            }\n            self.k1_covers += 1;\n', '            if !covered {\n                return Ok(false);\n            }\n            self.k1_covers += 0;\n')], 'stage2_hold_take_out'),
+ ('LE25', '7L: event 18 is not said for a `cancel` that leaves the order', [(LN, '            self.stays(3, o.id);\n', '            let _ = o.id;\n')], 'stage2_hold_take_out'),
+ ('LE25b', "16b: event 18 says `cancel`'s number for an `endNotice`", [(LN, '            self.stays(5, o.id);\n', '            self.stays(3, o.id);\n')], 'stage2_hold_take_out'),
+ ('LE50', "rule C: the cover's trial does not look at the position WITHOUT the leaving order", [(D, '                    && leaving.is_none_or(|(o, sl)| end.inside_without(&after, o, sl)));\n', '                    && leaving.is_none_or(|(o, sl)| end.inside_without(&after, o, sl.min(0))));\n')], 'stage2_notice_leave_waits'),
+ ('LE51', "rule C: a cover made ahead of a leaving pays a reward", [(D, '        let to_pot = !matches!(ahead, Ahead::No);\n', '        let to_pot = matches!(ahead, Ahead::Legs);\n')], 'stage2_notice_leave_waits'),
+ ('LE26', '7L: the interest is paid in two transfers', [(LN, '        pay_person(self.w, token, &from, o.owner, interest, &leg);\n', '        pay_person(self.w, token, &from, o.owner, interest - interest / 2, &leg);\n        pay_person(self.w, token, &from, o.owner, interest / 2, &leg);\n')], 'stage2_bounds_lend_order'),
+ ('LE27', '7L: the interest an order took is not counted (a second claim pays it again)', [(LN, '        lo.itaken = add(lo.itaken, interest)?;\n', '        lo.itaken = add(lo.itaken, 0)?;\n')], 'stage2_lend_earn_settle'),
+ ('LE28', '7L: OWED does not fall by the interest paid', [(LN, '        d.owed = d.owed.checked_sub(interest).ok_or("fault: owed")?;\n', '        d.owed = d.owed.checked_sub(interest / u64::MAX).ok_or("fault: owed")?;\n')], 'stage2_lend_earn_settle'),
+ ('LE29', '7L: the interest is paid BEFORE what stage 1 pays', [(LN, '        let interest = self.interest_due(o)?;\n        self.remove(o.clone())?;\n        self.pay_interest(o, interest)?;\n', '        let interest = self.interest_due(o)?;\n        self.pay_interest(o, interest)?;\n        self.remove(o.clone())?;\n')], 'stage2_lend'),
+ ('LE47', '7L: `claim` of a lend order with interest alone says `nothing done`', [(LN, '            Err(text) if text == NOTHING && interest > 0 => false,\n', '            Err(text) if text == NOTHING && interest > u64::MAX / 2 => false,\n')], 'stage2_b_notice_earns_nothing_beside_earning'),
+ ('LE48', '7L: `cancel` and `claim` of a lend order make no clock step', [(R, '    let mut act = if lend {\n        Act::new(w, market)?\n', '    let mut act = if lend && market == 0 {\n        Act::new(w, market)?\n')], 'stage2_lend_earn_settle'),
+ ('LE38', "a lend order went: its owner's count does not fall", [(LN, '            p.lend_orders = p.lend_orders.saturating_sub(1);\n            self.put_pos(o.owner, p);\n        }\n        self.w.del_lend_order(&lo);\n', '            p.lend_orders = p.lend_orders.saturating_sub(0);\n            self.put_pos(o.owner, p);\n        }\n        self.w.del_lend_order(&lo);\n')], 'stage2_lend_leave_free'),
+ ('LE67', "a lend order went: its lend figures stay", [(LN, '        self.w.del_lend_order(&lo);\n', '        let _ = &lo;\n')], 'stage2_lend_leave_free'),
+ ('LE69', "a lend order went: its generation's count of lend orders does not fall", [(LN, '            row.n = row.n.checked_sub(1).ok_or("fault: lend")?;\n', '            row.n = row.n.checked_sub(0).ok_or("fault: lend")?;\n')], 'stage2_lend_leave_free'),
+ ('LE70', "a lend order went: its shares stay in SL", [(LN, '                row.sl = row.sl.checked_sub(lo.sl).ok_or("fault: lend")?;\n                if lo.notice_ends != 0 {\n', '                row.sl = row.sl.checked_sub(0).ok_or("fault: lend")?;\n                if lo.notice_ends != 0 {\n')], 'stage2_notice_end_fixed'),
+ ('LE71', "a lend order under notice went: its shares stay in SN", [(LN, '                    row.sn = row.sn.saturating_sub(lo.sl);\n', '                    row.sn = row.sn.saturating_sub(0);\n')], 'stage2_notice_end_fixed'),
+ ('LE73', "event 11 of an order that went says it is still lendable", [(LN, '            if h.gone {\n                last.sl = 0;\n', '            if h.gone && h.id == 0 {\n                last.sl = 0;\n')], 'stage2_lend_leave_free'),
+ # ---- 7b with 7L
+ ('LE45', '7b: `cancelAll` takes a lend order that is not free', [(LN, '                if !self.free(o) {\n                    continue;\n', '                if !self.free(o) && o.id == 0 {\n                    continue;\n')], 'stage2_lend_leave_free'),
+ ('LE46', '7b: `cancelAll` of a sender with a lend order makes no clock step', [(R, '    if lends {\n        act.clock_step()?;\n', '    if lends && market == 0 {\n        act.clock_step()?;\n')], 'stage2_lend_leave_free'),
+ ('LE45b', "7b: event 18 says `cancel`'s number for a `cancelAll`", [(LN, '                    self.stays(4, o.id);\n', '                    self.stays(3, o.id);\n')], 'stage2_b_cancel_all_lend_stays'),
+ ('LE45c', '7b: a `cancelAll` that only left a lend order where it is says `nothing done`', [(LN, '        if done == 0 && stayed == 0 {\n', '        if done == 0 && stayed < usize::MAX {\n')], 'stage2_b_cancel_all_lend_stays'),
+ ('LE45d', '7b: `cancelAll` of a sender with a lend order does not run K1 first', [(LN, '        if lends {\n            self.k1_steps(false)?;\n', '        if lends && mine.is_empty() {\n            self.k1_steps(false)?;\n')], 'stage2_b_cancel_all_lend_stays'),
+ ('LE45e', "7b: `cancelAll` takes a lend order whose notice has ended without the covers its leaving causes", [(LN, '                if self.held(o) || (self.notice_ended(o) && !self.covers_before_leaving(o)?) {\n                    self.stays(4, o.id);\n', '                if self.held(o) {\n                    self.stays(4, o.id);\n')], 'stage2_b_cancel_all_lend_stays'),
+ ('LE83', "a quiet action's event 7 says the block's time, not the market's clock's", [(D, '                    weak,\n                    self.clock.time,\n', '                    weak,\n                    self.now,\n')], 'stage2_b_lend_level_ordinary_orders'),
+ # ---- rules 16 and 16b
+ ('LE30', '16: an order under notice goes on earning', [(LN, '        let accrued = if lo.notice_ends == 0 {\n', '        let accrued = if lo.notice_ends == 0 || lo.sl > 0 {\n')], 'stage2_b_notice_earns_nothing_beside_earning'),
+ ('LE31', '16: what the order earned before its notice is dropped', [(LN, '            .saturating_add(fixed)\n', '            .saturating_add(fixed / u128::MAX)\n')], 'stage2_notice'),
+ ('LE32', "16: the generation's SN is not raised", [(LN, '        row.sn = row.sn.checked_add(lo.sl).ok_or(OVERFLOW)?;\n', '        row.sn = row.sn.checked_add(0).ok_or(OVERFLOW)?;\n')], 'stage2_notice_whole'),
+ ('LE33', "16: the token's notice_until does not follow", [(LN, '        d.notice_until = d.notice_until.max(ends);\n', '        d.notice_until = d.notice_until.max(0);\n')], 'stage2_notice_end_fixed'),
+ ('LE33b', '16: the notice ends at once', [(LN, '            .checked_add(self.params.noticeSecs)\n', '            .checked_add(self.params.noticeSecs / u32::MAX)\n')], 'stage2_notice_end_fixed'),
+ ('LE34', '16: notice is taken for an order that is free', [(LN, '        if self.free(o) {\n            return Err("not needed");\n', '        if self.free(o) && o.id == 0 {\n            return Err("not needed");\n')], 'stage2_notice_whole'),
+ ('LE34b', '16: a second notice is taken', [(LN, '    if lo.notice_ends != 0 {\n        return Err("notice given");\n', '    if lo.notice_ends != 0 && lo.sl == 0 {\n        return Err("notice given");\n')], 'stage2_notice_whole'),
+ ('LE34c', '16: notice by somebody else', [(LN, '    let o = w.order(order).ok_or("no order")?;\n    if o.owner != w.sender() {\n        return Err("not owner");\n    }\n    let lo = match w.lend_order(order) {\n', '    let o = w.order(order).ok_or("no order")?;\n    if o.owner != w.sender() && o.id == 0 {\n        return Err("not owner");\n    }\n    let lo = match w.lend_order(order) {\n')], 'stage2_notice_whole'),
+ ('LE35', '16b: `endNotice` before the notice has ended', [(LN, '    if w.now() < lo.notice_ends {\n        return Err("no notice");\n', '    if w.now() < lo.notice_ends && lo.sl == 0 {\n        return Err("no notice");\n')], 'stage2_notice'),
+ ('LE36', "16b: the owner's count of lend orders does not fall", [(LN, '        self.put_lo(o, lo);\n        let mut p = self.pos(o.owner);\n        p.lend_orders = p.lend_orders.saturating_sub(1);\n', '        self.put_lo(o, lo);\n        let mut p = self.pos(o.owner);\n        p.lend_orders = p.lend_orders.saturating_sub(0);\n')], 'stage2_notice'),
+ ('LE37', "16b: the order's shares stay in SN", [(LN, '            row.sl = row.sl.checked_sub(lo.sl).ok_or("fault: lend")?;\n            row.sn = row.sn.saturating_sub(lo.sl);\n', '            row.sl = row.sl.checked_sub(lo.sl).ok_or("fault: lend")?;\n            row.sn = row.sn.saturating_sub(0);\n')], 'stage2_notice'),
+ ('LE37b', '16b: the order stays lendable', [(LN, '        lo.sl = 0;\n        lo.notice_ends = 0;\n        self.put_lo(o, lo);\n', '        lo.notice_ends = 0;\n        self.put_lo(o, lo);\n')], 'stage2_notice'),
+ ('LE37c', '16b: K1 is not run first', [(LN, '        self.k1_steps(false)?;\n        if self.held(o) || !self.covers_before_leaving(o)? {\n', '        if self.held(o) || !self.covers_before_leaving(o)? {\n')], 'stage2_hold_take_out'),
+ # ---- K2 and K2a
+ ('LE39', "K2: a trade takes what the weakest position needs of a lend level", [(LN, '        if !k.line.inside(k.c, k.d, less) {\n            return true;\n', '        if !k.line.inside(k.c, k.d, less) && k.c == u64::MAX {\n            return true;\n')], 'stage2_cover_before'),
+ ('LE39b', "K2: the cut of a level's counted size rounded to nothing", [(LN, '        let less = k.b.saturating_sub(cut);\n', '        let less = k.b.saturating_sub(cut.min(1));\n')], 'stage2_cover_before'),
+ ('LE40', 'K2a: the legs take a lend level while the weakest was outside when they began', [(LN, '        if k.backlog && self.w.lend_gen(g.market, g.side, g.rank, g.g).is_some() {\n', '        if k.backlog && k.c == u64::MAX && self.w.lend_gen(g.market, g.side, g.rank, g.g).is_some() {\n')], 'stage2_payback_lend_level_held'),
+ ('LE40b', "K2 does not hold `payBack`'s bounded sale", [(D, '            if o.bounded && self.k2_ends(&g, delivers) {\n', '            if o.bounded && delivers == 0 && self.k2_ends(&g, delivers) {\n')], 'stage2_payback_lend_level_held'),
+ # ---- when the action is done: closed generations, LIN, the rows, events 9 and 11
+ ('LE41', 'a generation that closed keeps its SL and its place in the lend index', [(LN, '            if now.is_none() && row.sl > 0 {\n', '            if now.is_none() && row.sl > 0 && row.n == 0 {\n')], 'stage2_role_filled_lender'),
+ ('LE42', 'I11: LIN does not follow what a generation earns on', [(LN, '                .and_then(|lin| lin.checked_add(size1))\n', '                .and_then(|lin| lin.checked_add(size0))\n')], 'stage2_lend_earn_settle'),
+ ('LE42b', 'I11: LIN counts the shares under notice', [(LN, '                    fig::size_of(row.sl.saturating_sub(row.sn), g.r, g.s)\n', '                    fig::size_of(row.sl, g.r, g.s)\n')], 'stage2_notice_whole'),
+ ('LE43', 'a lend row outlives its last lend order', [(LN, '            let last = if row.n == 0 {\n', '            let last = if row.n == 0 && row.g == u32::MAX {\n')], 'stage2_lend_leave_free'),
+ ('LE68', 'a lend row is removed while a lend order rests in it', [(LN, '            let last = if row.n == 0 {\n', '            let last = if row.n == 0 || row.sl == 0 {\n')], 'stage2_notice'),
+ ('LE44', 'event 11 is sent to everybody', [(C, '                stream(\n                    &Audience::of(&[account.value]),\n                    ui::LEND_ORDER_CHANGED,\n', '                stream(\n                    &Audience::Public,\n                    ui::LEND_ORDER_CHANGED,\n')], 'stage2_lend_earn_settle'),
+ ('LE58', 'event 9 is said before the levels (event 2)', [(R, '        for g in core::mem::take(&mut self.levels) {\n            self.w.emit(Event::LevelChanged(g));\n        }\n        // 9, after the levels.\n        for e in core::mem::take(&mut self.lend.said9) {\n            self.w.emit(e);\n        }\n', '        for e in core::mem::take(&mut self.lend.said9) {\n            self.w.emit(e);\n        }\n        for g in core::mem::take(&mut self.levels) {\n            self.w.emit(Event::LevelChanged(g));\n        }\n')], 'stage2_lend_earn_settle'),
+ ('LE74', 'events 9 of an action are said furthest generation first', [(LN, '        gens.sort_by_key(|h| (h.side, h.rank, h.g));\n', '        gens.sort_by_key(|h| core::cmp::Reverse((h.side, h.rank, h.g)));\n')], 'stage2_bounds_lend_order'),
+ # ---- the query service
+ ('LE54', 'the query service says POST_ONLY for an order of kind LEND', [(Q, '            _ => OrderKind::Lend,\n', '            _ => OrderKind::PostOnly,\n')], 'stage2_lend_leave_after_covers'),
+]
+
+FAULTS = FAULTS_2F + FAULTS_2AB + FAULTS_2CD + FAULTS_2E
 
 # NOT FAULTS: changes of the code that no input can tell from the code as it is. They are kept with the reason,
 # so that nobody plants them again and reads a green run as a missing test. faults.py does not run them.
@@ -321,7 +443,8 @@ EQUIVALENT = [
 # a weak test and none by a fault of the service (their lines say what was weak); with the tests mended
 # (c6024b30c9, on the merge of the model at 4fc45d2d87) the three are red there.
 # NOT PLANTED ANYWHERE YET, 26: K1 K2 K3 K4 K6 K6b K6c K6e K7 K9 K10 E7a E18 Q14b, and the twelve whose
-# filter is the whole stage 2 set (BW5 BW10 MV12 MV15 IN3 PB6 K5 K6d K8 K11 B7 E7b). The whole list is to run
+# filter is the whole stage 2 set (BW5 BW10 MV12 MV15 IN3 PB6 K5 K6d K8 K11 B11 E7b; B11 was listed as a
+# second B7 until 2e, and a run that named B7 before then planted this one). The whole list is to run
 # on the second machine at the tip.
 RED_WITH_2F = ['Q%d' % i for i in range(1, 17)]
 RED_BEFORE_2F = ['W1', 'W2', 'W3', 'W4', 'O1', 'O2', 'O3', 'CR1', 'CR2', 'CR3', 'T1', 'T2', 'T4', 'T5']

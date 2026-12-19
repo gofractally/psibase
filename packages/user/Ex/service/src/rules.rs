@@ -21,9 +21,14 @@
 //! - 18, the exit queue, is in [`queue`]. Its slice is a step of C1
 //!   (18s) and of `enterPool` (4n); behind the bit QUEUE `exitPool` joins
 //!   the queue in place of rule 5.
+//! - 2e, lend orders, is in [`lend`]: what stage 1's own code does for
+//!   it is to take a generation in hand before it changes it
+//!   ([`Act::lend_at`]), to ask K2 before a level leg, and to send an
+//!   order of kind LEND through 6L and 7L.
 //! Stage 2's own actions are in [`two`].
 
 pub mod debt;
+pub mod lend;
 pub mod queue;
 pub mod trial;
 pub mod two;
@@ -168,6 +173,7 @@ impl Leg {
             "repay" => "Margin repayment",
             "cover" => "Margin cover",
             "reward" => "Cover reward",
+            "interest" => "Lending interest",
             _ => "",
         }
     }
@@ -237,14 +243,22 @@ pub enum Event {
         penalty: u64,
         time: u32,
     },
-    /// 18, to the sender only: `action` 1 `toSpot`, 2 `withdrawMargin`.
+    /// 18, to the sender only: `action` 1 `toSpot`, 2 `withdrawMargin`
+    /// (`token`, `amount`); 3 `cancel`, 4 `cancelAll`, 5 `endNotice` of
+    /// the lend order `order`.
     CoversFirst {
         account: AccountNumber,
         market: u32,
         action: u8,
         token: u32,
         amount: u64,
+        order: u64,
     },
+    /// 9: the lend figures of a generation as the action left them (one
+    /// that went: `sl` and `sn` 0).
+    LendChanged(LendGenRow),
+    /// 11, to the account only: the lend figures of one of its orders.
+    LendOrderChanged(AccountNumber, LendOrderRow),
     /// 19.
     CoverShort {
         market: u32,
@@ -317,6 +331,27 @@ pub trait World {
     /// What is owed of the token at place `t` of a market.
     fn debt(&mut self, market: u32, t: u8) -> Option<DebtRow>;
     fn put_debt(&mut self, d: &DebtRow);
+    /// 2e: the lend figures of a generation of a level.
+    fn lend_gen(&mut self, market: u32, side: u8, rank: u32, g: u32) -> Option<LendGenRow>;
+    fn put_lend_gen(&mut self, l: &LendGenRow);
+    fn del_lend_gen(&mut self, l: &LendGenRow);
+    /// THE LEND INDEX: the generations of a side with `SL > 0` whose rank
+    /// is within `lo..=hi`, at most `limit` of them, from the BEST price
+    /// (the highest bid, the lowest ask) when `best_first`, else from the
+    /// worst. One range read of the index, never more than `limit` rows.
+    fn lend_levels(
+        &mut self,
+        market: u32,
+        side: u8,
+        lo: u32,
+        hi: u32,
+        best_first: bool,
+        limit: u32,
+    ) -> Vec<LendGenRow>;
+    /// 2e: the lend figures of an order of kind LEND.
+    fn lend_order(&mut self, id: u64) -> Option<LendOrderRow>;
+    fn put_lend_order(&mut self, o: &LendOrderRow);
+    fn del_lend_order(&mut self, o: &LendOrderRow);
     /// The exit queue of a market; None: nobody ever asked to leave it.
     fn queue(&mut self, market: u32) -> Option<QueueRow>;
     fn put_queue(&mut self, q: &QueueRow);
@@ -636,7 +671,9 @@ pub struct Legs {
     /// 9b: the pool leg last worked out was cut short by the band.
     pub band_cut: bool,
     /// K1a: after the covers that come before the first leg somebody was
-    /// still outside, so the legs ended before their first (`stopped` 2).
+    /// still outside, so the legs ended before their first; or K2: a
+    /// level leg would have taken what the weakest position needs
+    /// (`stopped` 2).
     pub held: bool,
     /// The cover steps made before the first leg (K1 and K1b; not the
     /// clock's).
@@ -835,6 +872,18 @@ pub struct Act<'a, W: World> {
     trial: bool,
     /// What K1b tries: the action itself.
     tried: Option<debt::Tried>,
+
+    // LEND ORDERS ([`lend`]).
+    /// The generations and the orders of kind LEND the action touched, as
+    /// it found them; W as last read; K2's reading of the weakest.
+    lend: lend::Held,
+    /// The rows of what is owed are read ([`Act::read_debt`]). A quiet
+    /// action reads them only when it meets a generation that has lend
+    /// figures ([`Act::need_debt`]).
+    debt_read: bool,
+    /// A TRIAL'S COVER STEP: the lend rows stay as the step left them (a
+    /// step is no action: the action that follows it ends them).
+    keep_lend: bool,
 }
 
 impl<'a, W: World> Act<'a, W> {
@@ -895,6 +944,9 @@ impl<'a, W: World> Act<'a, W> {
             covering: None,
             trial: false,
             tried: None,
+            lend: lend::Held::default(),
+            debt_read: false,
+            keep_lend: false,
         })
     }
 
@@ -953,13 +1005,15 @@ impl<'a, W: World> Act<'a, W> {
                 0
             }
         };
-        // For each token C4, then C3. (C6 is 2e.)
+        // For each token C4, then C3.
         let due = self.charge(dt, config.borrow_since)?;
         self.w.put_clock(&self.clock);
         self.stepped = true;
         // C5: the exit queue's slice of this clock step (18s). Figures
         // only; the average above was taken from the pool before it.
         self.slice(None)?;
+        // C6: who earns.
+        self.c6();
         // K1c: K1 follows the interest in every clock step in which
         // interest was DUE, whatever the action. Its steps count toward
         // the action's `covers_per_action`, and it covers the weakest
@@ -1054,6 +1108,8 @@ impl<'a, W: World> Act<'a, W> {
     }
 
     fn note(&mut self, g: &GenRow) {
+        // W reads the levels: it is read again when it is next asked.
+        self.lend.stale();
         match self
             .levels
             .iter_mut()
@@ -1119,6 +1175,7 @@ impl<'a, W: World> Act<'a, W> {
     /// Takes a level's open generation out of the book as it is: it is
     /// closed, frozen (TS A5) and kept while an order of it exists.
     fn close(&mut self, mut g: GenRow) -> R<()> {
+        self.lend_at(&g);
         g.open = false;
         g.r0 = g.r;
         self.w.book_del(g.market, g.side, g.rank);
@@ -1181,8 +1238,8 @@ impl<'a, W: World> Act<'a, W> {
 
     /// The action is done: the pool's row and `poolChanged` if it
     /// changed, the levels' events, and E4. With stage 2's events in the
-    /// fixed order (`actions-2.md` section 5): 16, 8, 12, then 1, 2, 4,
-    /// the action's 3, then 10, 14.
+    /// fixed order (`actions-2.md` section 5): 16, 8, 12, then 1, 7, 2,
+    /// 9, 13 with its 3, 19, 4, 11, the action's 3, then 10, 14, 18.
     pub fn done(mut self) -> R<()> {
         if self.params_said {
             self.w.emit(Event::ParamsChanged(self.m.id, self.params));
@@ -1225,11 +1282,19 @@ impl<'a, W: World> Act<'a, W> {
                 self.w.emit(Event::PoolChanged(self.p.clone(), now));
             }
         }
+        // 2e: the lend rows as the action leaves them, and `LIN`.
+        if !self.keep_lend {
+            self.lend_done()?;
+        }
         // 7: the debt rows, and each token whose figures or whose weakest
         // position changed.
         self.debt_done();
         for g in core::mem::take(&mut self.levels) {
             self.w.emit(Event::LevelChanged(g));
+        }
+        // 9, after the levels.
+        for e in core::mem::take(&mut self.lend.said9) {
+            self.w.emit(e);
         }
         // 13 with its 3, each cover step in the order made; then 19.
         for e in core::mem::take(&mut self.cover_events) {
@@ -1246,6 +1311,10 @@ impl<'a, W: World> Act<'a, W> {
         }
         for (o, open) in core::mem::take(&mut self.orders) {
             self.w.emit(Event::OrderChanged(o, open));
+        }
+        // 11, after the orders.
+        for e in core::mem::take(&mut self.lend.said11) {
+            self.w.emit(e);
         }
         if let Some(Event::Traded {
             market,
@@ -1383,6 +1452,7 @@ impl<'a, W: World> Act<'a, W> {
     /// A fill of a level: `out` of what it offers leaves it and it is
     /// paid `paid`. Closed when it can offer no more.
     fn fill(&mut self, mut g: GenRow, p: Price, out: u64, paid: u64) -> R<()> {
+        self.lend_at(&g);
         g.r -= out;
         g.acc = g
             .acc
@@ -1452,7 +1522,7 @@ impl<'a, W: World> Act<'a, W> {
                     let dx = band.buy_leg(x, y, free);
                     l.band_cut = dx < free;
                     if dx > 0 {
-                        match self.first_leg(&mut l)? {
+                        match self.first_leg(&mut l, buy)? {
                             debt::First::Again => continue,
                             debt::First::End => break,
                             debt::First::Go => {}
@@ -1478,7 +1548,7 @@ impl<'a, W: World> Act<'a, W> {
                     // N1): the take goes on with the level.
                     let dy = math::sell_proceeds(x, y, dx);
                     if dx > 0 && dy > 0 {
-                        match self.first_leg(&mut l)? {
+                        match self.first_leg(&mut l, buy)? {
                             debt::First::Again => continue,
                             debt::First::End => break,
                             debt::First::Go => {}
@@ -1505,10 +1575,15 @@ impl<'a, W: World> Act<'a, W> {
                 if d == 0 {
                     break;
                 }
-                match self.first_leg(&mut l)? {
+                match self.first_leg(&mut l, buy)? {
                     debt::First::Again => continue,
                     debt::First::End => break,
                     debt::First::Go => {}
+                }
+                // K2: a trade does not take what the weakest position needs.
+                if self.k2_ends(&g, d) {
+                    l.held = true;
+                    break;
                 }
                 let q = math::quote_ceil(d, p).ok_or(OVERFLOW)?;
                 let fee = self.fee(q);
@@ -1527,10 +1602,14 @@ impl<'a, W: World> Act<'a, W> {
                     // the take ends here (TS H2).
                     break;
                 }
-                match self.first_leg(&mut l)? {
+                match self.first_leg(&mut l, buy)? {
                     debt::First::Again => continue,
                     debt::First::End => break,
                     debt::First::Go => {}
+                }
+                if self.k2_ends(&g, q) {
+                    l.held = true;
+                    break;
                 }
                 let fee = self.fee(d);
                 self.p.fx = add(self.p.fx, fee)?;
@@ -1724,6 +1803,10 @@ impl<'a, W: World> Act<'a, W> {
                 if self.open & part::BORROW == 0 {
                     return Err(BORROWING);
                 }
+                // I15: nobody both lends and borrows in a market.
+                if p.lend_orders > 0 {
+                    return Err(self.lender_text());
+                }
                 borrowed = pay - p.held[pays];
                 self.borrow(pays, &mut p, borrowed)?;
             }
@@ -1847,6 +1930,7 @@ impl<'a, W: World> Act<'a, W> {
         c.next_order += 1;
         self.w.put_config(&c);
         let mut g = r.gen;
+        self.lend_at(&g);
         if g.n == 0 {
             // A new generation: its number is used, never again (list 13).
             self.p.next_g = g.g + 1;
@@ -1912,16 +1996,25 @@ impl<'a, W: World> Act<'a, W> {
             return Err(TOO_SMALL);
         }
         let pays = if buy { self.m.quote } else { self.m.base };
-        if o.kind == 1 {
-            // Post only: it rests at `g` or is refused.
+        if o.kind >= 1 {
+            // Post only, and an order of kind LEND (6L): it rests at `g`
+            // or is refused.
             let offered = if buy {
                 math::quote_ceil(o.amount, g).ok_or(OVERFLOW)?
             } else {
                 o.amount
             };
             self.need(pays, offered)?;
+            let lend = o.kind == lend::KIND_LEND;
+            if lend {
+                // 6L's checks, before `would cross`. (A buy rests as a bid.)
+                self.lend_checks(if buy { BID } else { ASK }, offered)?;
+            }
             let plan = self.plan(o.side, g, o.amount)?;
             let id = self.rest(plan, o.kind)?;
+            if lend {
+                self.lent(id)?;
+            }
             return Ok(PlaceOut {
                 order: id,
                 rests_at: Some(g),
@@ -1985,6 +2078,7 @@ impl<'a, W: World> Act<'a, W> {
     /// is left of it and what it earned are paid.
     fn remove(&mut self, mut o: OrderRow) -> R<()> {
         let mut g = self.gen_of(&o)?;
+        self.lend_at(&g);
         let (left, claimable) = Self::figures(&o, &g)?;
         g.r -= left;
         if g.open {
@@ -2014,16 +2108,22 @@ impl<'a, W: World> Act<'a, W> {
         self.settle(g)
     }
 
-    /// Rules 7 and 8 after `no order` and `not owner`.
-    /// `claim`: false for `cancel`.
+    /// Rules 7 and 8 after `no order` and `not owner`, with 7L for an
+    /// order of kind LEND. `claim`: false for `cancel`.
     pub fn cancel_or_claim(&mut self, id: u64, claim: bool) -> R<()> {
-        let Some(mut o) = self.w.order(id) else {
+        let Some(o) = self.w.order(id) else {
             return Err("no order");
         };
-        if !claim {
-            return self.remove(o);
+        if claim {
+            self.claim_one(o)
+        } else {
+            self.cancel_one(&o).map(|_| ())
         }
-        // TS 8 with A5, A6.
+    }
+
+    /// Rule 8 as stage 1 wrote it (TS 8 with A5, A6). Answers whether
+    /// the order went (its generation is closed).
+    fn claim(&mut self, mut o: OrderRow) -> R<bool> {
         let mut g = self.gen_of(&o)?;
         let (left, claimable) = Self::figures(&o, &g)?;
         if g.open && claimable == 0 {
@@ -2050,7 +2150,7 @@ impl<'a, W: World> Act<'a, W> {
             self.w.put_order(&o);
             self.w.put_gen(&g);
             self.orders.push((o, true));
-            return Ok(());
+            return Ok(false);
         }
         // A closed generation: what is left of the order is paid too and
         // the order is gone.
@@ -2060,21 +2160,24 @@ impl<'a, W: World> Act<'a, W> {
         g.n -= 1;
         self.w.del_order(&o);
         self.orders.push((o, false));
-        self.settle(g)
+        self.settle(g)?;
+        Ok(true)
     }
 
-    /// Rule 7b.
-    pub fn cancel_all(&mut self) -> R<u32> {
-        let mine = self
+    /// Rule 7b's orders: the sender's of the market, lowest id first. As
+    /// many as `cancelAll` may take; where the sender has more, all of
+    /// them: a lend order that is not free is passed over without being
+    /// counted, and whether the sender has an order of kind LEND in the
+    /// market decides the action's clock step. One range read of the
+    /// index by owner and market.
+    fn mine(&mut self) -> Vec<OrderRow> {
+        let first = self
             .w
             .orders_of(self.sender, self.id(), math::CANCEL_ALL_MAX);
-        for o in &mine {
-            self.remove(o.clone())?;
+        if first.len() < math::CANCEL_ALL_MAX {
+            return first;
         }
-        if mine.is_empty() {
-            return Err(NOTHING);
-        }
-        Ok(mine.len() as u32)
+        self.w.orders_of(self.sender, self.id(), usize::MAX)
     }
 
     /// Rule 4, after `zero amount`.
@@ -2106,10 +2209,16 @@ impl<'a, W: World> Act<'a, W> {
             }
         };
         let mut selling = direction(&self.p);
-        if selling.is_some() && self.before_legs()? > 0 {
-            // K1 and K1b before a conversion's legs: the covers moved the
-            // pool, and the conversion is of the pool as they left it.
-            selling = direction(&self.p);
+        if let Some(sells) = selling {
+            if self.before_legs()? > 0 {
+                // K1 and K1b before a conversion's legs: the covers moved
+                // the pool, and the conversion is of the pool as they left it.
+                selling = direction(&self.p);
+            }
+            // K2 reads the weakest of the side the conversion was to take
+            // from when its covers began (too much base: it sells, into
+            // the bids).
+            self.k2_start(!sells);
         }
         // K1a: somebody is still outside: no conversion.
         if let Some(selling) = selling.filter(|_| !self.hold) {
@@ -2244,6 +2353,11 @@ impl<'a, W: World> Act<'a, W> {
                         out.whole = d != 0;
                         break;
                     }
+                    // K2: the conversion does not take what the weakest position needs.
+                    if self.k2_ends(&g, q) {
+                        out.whole = false;
+                        break;
+                    }
                     let f = self.fee(d);
                     a -= d as u128 + f as u128;
                     b += q as u128;
@@ -2272,6 +2386,10 @@ impl<'a, W: World> Act<'a, W> {
                         s <= b && math::cmp_mul(b - s, rx, a + d as u128, ry + f) != Ordering::Less
                     });
                     if d == 0 {
+                        break;
+                    }
+                    if self.k2_ends(&g, d) {
+                        out.whole = false;
                         break;
                     }
                     let q = math::quote_ceil(d, p).ok_or(OVERFLOW)?;
@@ -2605,7 +2723,8 @@ pub fn place_checks(o: &OrderIn) -> R<()> {
     if o.side > 1 {
         return Err("bad side");
     }
-    if o.kind > 1 {
+    // 0 takes and rests, 1 only rests, 2 is an order of kind LEND (6L).
+    if o.kind > lend::KIND_LEND {
         return Err("bad kind");
     }
     if o.amount == 0 {
@@ -2708,28 +2827,38 @@ pub(crate) fn take_as<W: World>(
     Ok(out)
 }
 
-fn own_order<W: World>(w: &mut W, order: u64) -> R<u32> {
+/// `no order`, `not owner`; the order's market, and whether it is of
+/// kind LEND.
+fn own_order<W: World>(w: &mut W, order: u64) -> R<(u32, bool)> {
     let o = w.order(order).ok_or("no order")?;
     if o.owner != w.sender() {
         return Err("not owner");
     }
-    Ok(o.market)
+    Ok((o.market, o.kind == lend::KIND_LEND))
 }
 
-/// Rules 7 and 8.
+/// Rules 7 and 8. C1's list: no clock step for an order that is not of
+/// kind LEND; 7L: C1 first for one that is.
 pub fn cancel_or_claim<W: World>(w: &mut W, order: u64, claim: bool) -> R<()> {
-    let market = own_order(w, order)?;
-    // (C1's list: no clock step for an order that is not lendable; a
-    // lendable order is 2e.)
-    let mut act = Act::quiet(w, market)?;
+    let (market, lend) = own_order(w, order)?;
+    let mut act = if lend {
+        Act::new(w, market)?
+    } else {
+        Act::quiet(w, market)?
+    };
     act.cancel_or_claim(order, claim)?;
     act.done()
 }
 
-/// Rule 7b.
+/// Rule 7b. 7L: C1 when the sender has an order of kind LEND in the market.
 pub fn cancel_all<W: World>(w: &mut W, market: u32) -> R<u32> {
     let mut act = Act::quiet(w, market)?;
-    let n = act.cancel_all()?;
+    let mine = act.mine();
+    let lends = mine.iter().any(|o| o.kind == lend::KIND_LEND);
+    if lends {
+        act.clock_step()?;
+    }
+    let n = act.cancel_all(&mine, lends)?;
     act.done()?;
     Ok(n)
 }
@@ -2790,6 +2919,13 @@ mod tests {
         fn weak(&mut self, _: u32, _: u8, _: u32) -> Option<PositionRow> { unimplemented!() }
         fn debt(&mut self, _: u32, _: u8) -> Option<DebtRow> { unimplemented!() }
         fn put_debt(&mut self, _: &DebtRow) { unimplemented!() }
+        fn lend_gen(&mut self, _: u32, _: u8, _: u32, _: u32) -> Option<LendGenRow> { unimplemented!() }
+        fn put_lend_gen(&mut self, _: &LendGenRow) { unimplemented!() }
+        fn del_lend_gen(&mut self, _: &LendGenRow) { unimplemented!() }
+        fn lend_levels(&mut self, _: u32, _: u8, _: u32, _: u32, _: bool, _: u32) -> Vec<LendGenRow> { unimplemented!() }
+        fn lend_order(&mut self, _: u64) -> Option<LendOrderRow> { unimplemented!() }
+        fn put_lend_order(&mut self, _: &LendOrderRow) { unimplemented!() }
+        fn del_lend_order(&mut self, _: &LendOrderRow) { unimplemented!() }
         fn queue(&mut self, _: u32) -> Option<QueueRow> { unimplemented!() }
         fn put_queue(&mut self, _: &QueueRow) { unimplemented!() }
         fn qgen(&mut self, _: u32, _: u32) -> Option<QGenRow> { unimplemented!() }

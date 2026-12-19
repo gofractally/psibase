@@ -112,6 +112,13 @@ impl World for Asked {
     fn weak(&mut self, _: u32, _: u8, _: u32) -> Option<PositionRow> { self.say("weak"); None }
     fn debt(&mut self, market: u32, _: u8) -> Option<DebtRow> { self.say(&format!("debt {market}")); None }
     fn put_debt(&mut self, _: &DebtRow) { self.say("WRITES debt") }
+    fn lend_gen(&mut self, _: u32, _: u8, _: u32, _: u32) -> Option<LendGenRow> { self.say("lend_gen"); None }
+    fn put_lend_gen(&mut self, _: &LendGenRow) { self.say("WRITES lend_gen") }
+    fn del_lend_gen(&mut self, _: &LendGenRow) { self.say("WRITES lend_gen") }
+    fn lend_levels(&mut self, _: u32, _: u8, _: u32, _: u32, _: bool, _: u32) -> Vec<LendGenRow> { self.say("lend_levels"); Vec::new() }
+    fn lend_order(&mut self, _: u64) -> Option<LendOrderRow> { self.say("lend_order"); None }
+    fn put_lend_order(&mut self, _: &LendOrderRow) { self.say("WRITES lend_order") }
+    fn del_lend_order(&mut self, _: &LendOrderRow) { self.say("WRITES lend_order") }
     fn queue(&mut self, market: u32) -> Option<QueueRow> { self.say(&format!("queue {market}")); None }
     fn put_queue(&mut self, _: &QueueRow) { self.say("WRITES queue") }
     fn qgen(&mut self, _: u32, _: u32) -> Option<QGenRow> { self.say("qgen"); None }

@@ -41,11 +41,15 @@ fn main() {
     // `vectors/stage2`: the stage 2 vectors (`config.open`), played by
     // the stage 2 driver; one that needs a part the build does not have
     // says so and is not played.
+    // `tests/vectors-b/stage2`: this package's own stage 2 vectors, for
+    // what no shared vector reaches; their expectations are the model's
+    // (`ex-vec write`), never written by hand.
     let sets = [
         ("vectors", "vector_"),
         ("vectors/found", "vector_"),
         ("vectors/stage2", "stage2_"),
         ("tests/vectors-b", "vector_b_"),
+        ("tests/vectors-b/stage2", "stage2_b_"),
         ("tests/vectors-stress", "stress_"),
     ];
     let text: String = sets

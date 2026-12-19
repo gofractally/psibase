@@ -5,9 +5,9 @@
 //! STAGE 2 (`mocks/trade/build2/actions-2.md`), the sub-stages this build
 //! has ([`params::part::BUILT`]): 2a, the margin account, 2b, the clock
 //! and the band, 2c, borrowing with its interest and repayment, 2d, the
-//! cover step and K1, and 2f, the exit queue. Each is behind its bit of
-//! rule 20. Lend orders (2e) are not built: nobody earns, and no level
-//! counts as depth.
+//! cover step and K1, 2e, lend orders (all of it but rule 17,
+//! `moveLendOrder`), and 2f, the exit queue. Each is behind its bit of
+//! rule 20.
 //!
 //! - [`math`]: the numbers, exact, with every rounding direction.
 //! - [`debt`]: the figures of what is owed (interest, the rate, a debt
@@ -241,11 +241,13 @@ pub mod ui {
     /// balance is the token service's to say, and the wallet's plugin says
     /// it live. The number is not given to another event.)
     pub const CONFIG_CHANGED: u8 = 6;
-    // Stage 2 (`actions-2.md` section 5). 9 and 11 are 2e's. 15 is never
-    // sent: the service books no loss (K6 is not built; 19 says what it met).
+    // Stage 2 (`actions-2.md` section 5). 15 is never sent: the service
+    // books no loss (K6 is not built; 19 says what it met).
     pub const DEBT_CHANGED: u8 = 7;
     pub const CLOCK_CHANGED: u8 = 8;
+    pub const LEND_CHANGED: u8 = 9;
     pub const POSITION_CHANGED: u8 = 10;
+    pub const LEND_ORDER_CHANGED: u8 = 11;
     pub const QUEUE_CHANGED: u8 = 12;
     pub const COVERED: u8 = 13;
     pub const EXIT_CHANGED: u8 = 14;
@@ -288,6 +290,62 @@ pub mod ui {
         pub time: u32,
     }
 
+    /// 9: the lend figures of one generation of a level, once per
+    /// generation whose figures changed: `SL`, the shares of its lendable
+    /// orders; `SN`, of those, the shares under notice; `gacc`, interest
+    /// per lendable share (Q64); `snapA`. A generation that closed or
+    /// lost its last order of kind LEND: `SL` and `SN` 0, the other two
+    /// as they last were. No account.
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct LendChanged {
+        pub market: u32,
+        pub side: u8,
+        pub m: u16,
+        pub x: i8,
+        pub generation: u32,
+        pub SL: u128,
+        pub SN: u128,
+        pub gacc: u128,
+        pub snapA: u128,
+    }
+
+    /// 11, to the account only: the lend figures of one of its orders of
+    /// kind LEND. `sl`: its lendable shares (0: not lendable, or gone);
+    /// `noticeEnds`: its notice's end, fixed when the notice was given
+    /// (0: none).
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct LendOrderChanged {
+        pub account: AccountNumber,
+        pub order: u64,
+        pub sl: u128,
+        pub gacc0: u128,
+        pub ifix: u64,
+        pub itaken: u64,
+        pub noticeEnds: u32,
+    }
+
     /// 13: one cover step: the collateral sold, what it raised of the
     /// token owed, the penalty. No account. Its trade follows as a 3.
     #[derive(
@@ -314,7 +372,11 @@ pub mod ui {
     /// 18, to the account only: what the sender asked to take out was NOT
     /// moved, because somebody is still outside after this action's cover
     /// steps (K1a); the covers stand. `action`: 1 `toSpot`, 2
-    /// `withdrawMargin` (3 and 4 are a lend order's, 2e).
+    /// `withdrawMargin` (`token`, `amount`: what was asked); 3 `cancel`
+    /// of a lend order, 4 `cancelAll` (one event per lend order that
+    /// stayed), 5 `endNotice` (`order`: the lend order that stayed; for
+    /// these also where the covers its leaving causes did not fit the
+    /// action's cover steps).
     #[derive(
         Debug,
         Clone,
@@ -909,7 +971,8 @@ pub mod tables {
         pub market: u32,
         /// 0 bid, 1 ask.
         pub side: u8,
-        /// 0 standard, 1 post only.
+        /// 0 standard, 1 post only, 2 LEND (2e: its lend figures are in
+        /// [`LendOrderRow`]).
         pub kind: u8,
         pub rank: u32,
         pub g: u32,
@@ -1221,6 +1284,94 @@ pub mod tables {
             (self.account, self.market)
         }
     }
+
+    /// THE LEND FIGURES OF ONE GENERATION of a level (2e; `actions-2.md`
+    /// section 2, L1, W): `sl`, the shares of its lendable orders; `sn`,
+    /// of those, the shares under notice (they count whole in W and earn
+    /// nothing); `gacc`, interest per lendable share (Q64); `snap_a`, `A`
+    /// when it was last settled; `n`, how many orders of kind LEND the
+    /// generation still has, lendable or not: the row goes with the last.
+    /// A generation that closed has `sl = sn = 0` and keeps `gacc` for
+    /// the orders left in it. A row of its own: stage 1's generation
+    /// gains no field.
+    #[table(name = "LendGenTable", index = 17)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct LendGenRow {
+        pub market: u32,
+        pub side: u8,
+        pub rank: u32,
+        pub g: u32,
+        pub sl: u128,
+        pub sn: u128,
+        pub gacc: u128,
+        pub snap_a: u128,
+        pub n: u32,
+    }
+    impl LendGenRow {
+        #[primary_key]
+        fn pk(&self) -> (u32, u8, u32, u32) {
+            (self.market, self.side, self.rank, self.g)
+        }
+        /// THE LEND INDEX (`actions-2.md` section 2): the generations of
+        /// a side with `SL > 0` (1; the others 0), in price order. Only an
+        /// OPEN generation has `SL > 0`, and a level has one open
+        /// generation, so the entries under 1 are the levels W walks, C6
+        /// passes and L2 reads: a bounded range read, never a scan. The
+        /// key changes only when a generation gains its first or loses
+        /// its last lendable share. (A key worked out from the row.)
+        #[computed_key]
+        #[secondary_key(1)]
+        fn by_lendable(&self) -> (u32, u8, u8, u32, u32) {
+            (
+                self.market,
+                self.side,
+                (self.sl > 0) as u8,
+                self.rank,
+                self.g,
+            )
+        }
+    }
+
+    /// THE LEND FIGURES OF ONE ORDER of kind LEND (2e; L1, rule 16): `sl`,
+    /// its lendable shares (its `s`, or 0 once it stopped being lendable);
+    /// `gacc0`, its generation's `gacc` when it joined or was last fixed;
+    /// `ifix`, interest fixed when it gave notice; `itaken`, interest
+    /// paid; `notice_ends`, its notice's end, fixed when the notice was
+    /// given (0: none). The order itself is stage 1's row; this row goes
+    /// with it.
+    #[table(name = "LendOrderTable", index = 18)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct LendOrderRow {
+        #[primary_key]
+        pub id: u64,
+        pub sl: u128,
+        pub gacc0: u128,
+        pub ifix: u64,
+        pub itaken: u64,
+        pub notice_ends: u32,
+    }
 }
 
 #[psibase::service(name = "ex", tables = "tables")]
@@ -1363,20 +1514,24 @@ pub mod service {
         }
     }
 
-    /// Rule 7. Owner only.
+    /// Rule 7. Owner only. 7L: an order of kind LEND leaves only when it
+    /// is free (L2) and after the covers its leaving causes; it is paid
+    /// its interest with what stage 1 pays.
     #[action]
     fn cancel(order: u64) {
         done(rules::cancel_or_claim(&mut OnChain::new(), order, false))
     }
 
     /// Rule 7b. The sender's orders of the market, lowest id first, at
-    /// most 32; answers how many.
+    /// most 32; answers how many. 7L: a lend order that is not free is
+    /// passed over; one that somebody outside may need stays (event 18).
     #[action]
     fn cancelAll(market: u32) -> u32 {
         done(rules::cancel_all(&mut OnChain::new(), market))
     }
 
-    /// Rule 8. Owner only.
+    /// Rule 8. Owner only. 7L: an order of kind LEND is paid its
+    /// interest too.
     #[action]
     fn claim(order: u64) {
         done(rules::cancel_or_claim(&mut OnChain::new(), order, true))
@@ -1498,6 +1653,23 @@ pub mod service {
     #[action]
     fn cover(market: u32, max: u32) -> u32 {
         done(two::cover(&mut OnChain::new(), market, max))
+    }
+
+    /// Rule 16. The owner of a lendable order that may not leave now
+    /// (L2) gives notice: from here it earns nothing, it counts whole
+    /// until it has left, and its end is fixed: now and `notice_secs`.
+    #[action]
+    fn giveNotice(order: u64) {
+        done(rules::lend::give_notice(&mut OnChain::new(), order))
+    }
+
+    /// Rule 16b. Anybody, at or after the end of an order's notice: the
+    /// order stops being lendable (it rests on as an ordinary order),
+    /// after the covers its leaving causes. Where they do not fit the
+    /// action, nothing of the order moves and event 18 says so.
+    #[action]
+    fn endNotice(order: u64) {
+        done(rules::lend::end_notice(&mut OnChain::new(), order))
     }
 
     /// Rule 18b. Pays the sender what its request to leave has earned and

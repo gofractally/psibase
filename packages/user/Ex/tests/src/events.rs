@@ -288,6 +288,50 @@ pub fn taken2(chain: &Chain) -> Vec<(u32, u8, Value)> {
                     ],
                 )
             }
+            ui::LEND_CHANGED => {
+                let e: ui::LendChanged = psio::from_pssz(data).unwrap();
+                assert_eq!(
+                    audience,
+                    event_wire::Audience::Public,
+                    "lendChanged names no account and is public"
+                );
+                (
+                    "lendChanged",
+                    vec![
+                        json!(e.market),
+                        json!(e.side),
+                        json!(e.m),
+                        json!(e.x),
+                        json!(e.generation),
+                        s(e.SL),
+                        s(e.SN),
+                        s(e.gacc),
+                        s(e.snapA),
+                    ],
+                )
+            }
+            ui::LEND_ORDER_CHANGED => {
+                let e: ui::LendOrderChanged = psio::from_pssz(data).unwrap();
+                // A PERSONAL event goes to its account only.
+                assert_eq!(
+                    audience,
+                    event_wire::Audience::of(&[e.account.value]),
+                    "lendOrderChanged of {} is sent to {audience:?}",
+                    e.account
+                );
+                (
+                    "lendOrderChanged",
+                    vec![
+                        s(e.account),
+                        s(e.order),
+                        s(e.sl),
+                        s(e.gacc0),
+                        s(e.ifix),
+                        s(e.itaken),
+                        json!(e.noticeEnds),
+                    ],
+                )
+            }
             ui::COVER_SHORT => {
                 let e: ui::CoverShort = psio::from_pssz(data).unwrap();
                 (

@@ -707,6 +707,38 @@ impl Bench {
                 .unwrap_or(crate::rules::debt::no_debt(market, t))
         })
     }
+    /// 2e: every generation's lend figures, by market, side, rank, generation.
+    pub fn lend_gens(&self) -> Vec<LendGenRow> {
+        self.chain
+            .open::<LendGenRow, LendGenTable>()
+            .get_index_pk()
+            .iter()
+            .collect()
+    }
+    /// 2e: the lend figures of every order of kind LEND, by order.
+    pub fn lend_orders(&self) -> Vec<LendOrderRow> {
+        self.chain
+            .open::<LendOrderRow, LendOrderTable>()
+            .get_index_pk()
+            .iter()
+            .collect()
+    }
+    pub fn lend_order(&self, id: u64) -> Option<LendOrderRow> {
+        self.chain
+            .open::<LendOrderRow, LendOrderTable>()
+            .get_index_pk()
+            .get(&id)
+    }
+    /// THE LEND INDEX of a side as the service reads it (its entries with
+    /// `SL > 0`, by rank then generation): the index is read, no row is
+    /// scanned.
+    pub fn lend_index(&self, market: u32, side: u8) -> Vec<LendGenRow> {
+        self.chain
+            .open::<LendGenRow, LendGenTable>()
+            .get_index::<(u32, u8, u8, u32, u32)>(1)
+            .range((market, side, 1, 0, 0)..=(market, side, 1, u32::MAX, u32::MAX))
+            .collect()
+    }
     /// The first entry of the weakest index for a market and the place of
     /// a token (0 base, 1 quote): what the service reads as `weakest(t)`.
     pub fn weakest(&self, market: u32, t: u8) -> Option<PositionRow> {
@@ -739,8 +771,7 @@ impl Bench {
     /// counted of it. D14: a margin row that exists is on 0x25. I7: the
     /// debt shares of a market's positions against its debt rows, one
     /// token owed at most, none of it held; and the weakest index against
-    /// a walk over every position. I15 in a build without lending: no
-    /// position has lend orders.
+    /// a walk over every position. I15 and I11 ([`Bench::audit_lend`]).
     pub fn audit2(&self) -> Vec<String> {
         let mut faults = Vec::new();
         let markets: BTreeMap<u32, MarketRow> =
@@ -755,11 +786,6 @@ impl Bench {
                 faults.push(format!(
                     "I9 {} in market {}: the margin rows hold {has:?}, counted ({}, {})",
                     p.account, p.market, p.held_base, p.held_quote
-                ));
-            }
-            if p.lend_orders != 0 {
-                faults.push(format!(
-                    "a build without lending has a position with lend orders: {p:?}"
                 ));
             }
             // I7: a position owes one token at most, and holds none of the token it owes (M2).
@@ -871,6 +897,7 @@ impl Bench {
                 }
             }
         }
+        faults.extend(self.audit_lend(&markets, &positions));
         // THE EXIT QUEUE: I5' for QUEUE(M), the queue's own counts, and I12 as rule 18 holds it, exactly.
         let exits = self.exits();
         for m in markets.values() {
@@ -973,6 +1000,232 @@ impl Bench {
         faults
     }
 
+    /// THE AUDIT OF 2e's ROWS, written apart from the service's rules
+    /// (`actions-2.md` I11, I15), from the orders and the generations:
+    /// - every order of kind LEND has its lend figures, and no other has;
+    /// - a generation's lend row counts its orders of kind LEND (`n`), and
+    ///   there is none without one; an OPEN generation's `SL` is the `sl`
+    ///   of those orders and `SN` those of them under notice, `SL` no more
+    ///   than its shares; a CLOSED one has neither;
+    /// - THE LEND INDEX of a side is exactly the rows with `SL > 0`, by rank;
+    /// - `LIN[t]` is the earning sizes, `floor((SL - SN) * R / S)`, of the
+    ///   generations not beyond `earn_edge`; no snapshot is ahead of `A`;
+    ///   no order's `gacc0` ahead of its generation's `gacc` settled at
+    ///   `A`; no order has taken more than it earned; what the orders may
+    ///   still claim is no more than `OWED`;
+    /// - I15: a position counts its owner's lendable orders of the market
+    ///   (`sl > 0`), and nobody both owes and lends in a market.
+    fn audit_lend(
+        &self,
+        markets: &BTreeMap<u32, MarketRow>,
+        positions: &[PositionRow],
+    ) -> Vec<String> {
+        let mut faults = Vec::new();
+        let orders: BTreeMap<u64, OrderRow> =
+            self.orders().into_iter().map(|o| (o.id, o)).collect();
+        let lend_orders: BTreeMap<u64, LendOrderRow> =
+            self.lend_orders().into_iter().map(|l| (l.id, l)).collect();
+        let gens: BTreeMap<(u32, u8, u32, u32), GenRow> = self
+            .gens()
+            .into_iter()
+            .map(|g| ((g.market, g.side, g.rank, g.g), g))
+            .collect();
+        let rows = self.lend_gens();
+        for o in orders.values() {
+            if (o.kind == 2) != lend_orders.contains_key(&o.id) {
+                faults.push(format!(
+                    "order {} is of kind {} and has {} lend figures",
+                    o.id,
+                    o.kind,
+                    if o.kind == 2 { "no" } else { "its own" }
+                ));
+            }
+        }
+        for id in lend_orders.keys().filter(|id| !orders.contains_key(id)) {
+            faults.push(format!(
+                "the lend figures of order {id} have no order of kind LEND"
+            ));
+        }
+        // The lend orders of a generation, with their figures.
+        let of = |key: (u32, u8, u32, u32)| -> Vec<&LendOrderRow> {
+            orders
+                .values()
+                .filter(|o| (o.market, o.side, o.rank, o.g) == key)
+                .filter_map(|o| lend_orders.get(&o.id))
+                .collect()
+        };
+        for o in orders.values().filter(|o| o.kind == 2) {
+            let key = (o.market, o.side, o.rank, o.g);
+            if !rows.iter().any(|l| (l.market, l.side, l.rank, l.g) == key) {
+                faults.push(format!(
+                    "I11: the lend order {} rests in the generation {key:?}, which has no lend figures",
+                    o.id
+                ));
+            }
+        }
+        for m in markets.values() {
+            let debts = self.debts(m.id);
+            for t in 0..2usize {
+                let side = if t == 1 { math::BID } else { math::ASK };
+                let d = &debts[t];
+                let (mut lin, mut unclaimed) = (0u128, 0u128);
+                let mine: Vec<&LendGenRow> = rows
+                    .iter()
+                    .filter(|l| l.market == m.id && l.side == side)
+                    .collect();
+                // The index against a walk over every row.
+                let walked: Vec<(u32, u32)> = mine
+                    .iter()
+                    .filter(|l| l.sl > 0)
+                    .map(|l| (l.rank, l.g))
+                    .collect();
+                let indexed: Vec<(u32, u32)> = self
+                    .lend_index(m.id, side)
+                    .iter()
+                    .map(|l| (l.rank, l.g))
+                    .collect();
+                if walked != indexed {
+                    faults.push(format!(
+                        "the lend index, market {} side {side}: it has {indexed:?}; the rows with SL > 0 are {walked:?}",
+                        m.id
+                    ));
+                }
+                for l in mine {
+                    let key = (l.market, l.side, l.rank, l.g);
+                    let at = format!("I11: market {} level {key:?}", m.id);
+                    let its = of(key);
+                    if its.is_empty() || its.len() != l.n as usize {
+                        faults.push(format!(
+                            "{at}: lend figures that count {} orders of kind LEND; {} rest in it",
+                            l.n,
+                            its.len()
+                        ));
+                    }
+                    let gen = gens.get(&key).filter(|g| g.open);
+                    let (mut size, mut free) = (0u128, 0u128);
+                    match gen {
+                        Some(g) => {
+                            let sl: u128 = its.iter().map(|lo| lo.sl).sum();
+                            let sn: u128 = its
+                                .iter()
+                                .filter(|lo| lo.notice_ends != 0)
+                                .map(|lo| lo.sl)
+                                .sum();
+                            if (sl, sn) != (l.sl, l.sn) || l.sl > g.s {
+                                faults.push(format!(
+                                    "{at}: SL {} SN {}, its orders say {sl}, {sn}; the generation has {} shares",
+                                    l.sl, l.sn, g.s
+                                ));
+                                continue;
+                            }
+                            free = sl - sn;
+                            if free > 0 {
+                                size = w(free).mul(w(g.r)).div_floor(w(g.s)).to_u128().unwrap();
+                            }
+                        }
+                        None if (l.sl, l.sn) != (0, 0) => {
+                            faults.push(format!(
+                                "{at}: closed, and still in the lend index (SL {})",
+                                l.sl
+                            ));
+                            continue;
+                        }
+                        None => {}
+                    }
+                    let earns = d.earn_edge != 0
+                        && if t == 1 {
+                            l.rank >= d.earn_edge
+                        } else {
+                            l.rank <= d.earn_edge
+                        };
+                    if earns {
+                        lin += size;
+                    }
+                    if l.snap_a > d.a {
+                        faults.push(format!(
+                            "{at}: its snapshot {} is ahead of A {}",
+                            l.snap_a, d.a
+                        ));
+                        continue;
+                    }
+                    // What its orders may claim once it is settled at `A` as it stands.
+                    let mut gacc = l.gacc;
+                    if earns && free > 0 {
+                        gacc += w(d.a - l.snap_a)
+                            .mul(w(size))
+                            .div_floor(w(free))
+                            .to_u128()
+                            .unwrap();
+                    }
+                    for lo in its {
+                        if lo.gacc0 > gacc {
+                            faults.push(format!(
+                                "{at}: order {} has gacc0 {} ahead of its generation's {gacc}",
+                                lo.id, lo.gacc0
+                            ));
+                            continue;
+                        }
+                        // (Under a notice it has what `giveNotice` fixed.)
+                        let accrued = if lo.notice_ends == 0 {
+                            w(lo.sl).mul(w(gacc - lo.gacc0)).shr(64).to_u128().unwrap()
+                        } else {
+                            0
+                        };
+                        let earned = lo.ifix as u128 + accrued;
+                        if earned < lo.itaken as u128 {
+                            faults.push(format!(
+                                "{at}: order {} has taken {} of interest and earned {earned}",
+                                lo.id, lo.itaken
+                            ));
+                            continue;
+                        }
+                        unclaimed += earned - lo.itaken as u128;
+                    }
+                }
+                if lin != d.lin as u128 {
+                    faults.push(format!(
+                        "I11: market {} token {t}: LIN is {}, the earning levels hold {lin}",
+                        m.id, d.lin
+                    ));
+                }
+                if unclaimed > d.owed as u128 {
+                    faults.push(format!(
+                        "I11: market {} token {t}: the lend orders may claim {unclaimed} of interest, OWED is {}",
+                        m.id, d.owed
+                    ));
+                }
+            }
+        }
+        // I15, from the orders: who lends in which market.
+        let mut lends: BTreeMap<(AccountNumber, u32), u32> = BTreeMap::new();
+        for o in orders.values() {
+            if lend_orders.get(&o.id).is_some_and(|lo| lo.sl > 0) {
+                *lends.entry((o.owner, o.market)).or_default() += 1;
+            }
+        }
+        for p in positions {
+            let counted = lends.remove(&(p.account, p.market)).unwrap_or(0);
+            if counted != p.lend_orders as u32 {
+                faults.push(format!(
+                    "I15: {} has {counted} lendable orders in market {}, counted {}",
+                    p.account, p.market, p.lend_orders
+                ));
+            }
+            if (p.ds_base, p.ds_quote) != (0, 0) && p.lend_orders > 0 {
+                faults.push(format!(
+                    "I15: {} both owes and lends in market {}",
+                    p.account, p.market
+                ));
+            }
+        }
+        for ((account, market), n) in lends {
+            faults.push(format!(
+                "I15: {account} has {n} lendable orders in market {market} and no position row"
+            ));
+        }
+        faults
+    }
+
     /// Everything a refused action, and a read, must leave as it was:
     /// `ex`'s rows, stage 2's with them (the parts, each market's
     /// parameters, clock and exit queue, every position and exit), and
@@ -1002,6 +1255,7 @@ impl Bench {
             self.positions(),
             self.exits()
         );
+        out += &format!("{:?}\n{:?}\n", self.lend_gens(), self.lend_orders());
         for t in &self.tokens {
             for a in &self.accounts {
                 out += &format!("{t} {a} {} {}\n", self.spot(*a, *t), self.wallet(*a, *t));
@@ -1026,15 +1280,15 @@ impl Bench {
                 self.at(m.base, pool_row(EX, m.id)),
                 self.at(m.quote, pool_row(EX, m.id)),
             );
-            // What is lent is not in the row: `R + F - SD + EXITDUE` (OWED and LOST are 0 in this build).
-            let lent = self.debts(m.id).map(|d| d.sd);
-            if has_base + lent[0] != p.x + p.fx + due.0 || has_quote + lent[1] != p.y + p.fy + due.1
-            {
+            // What is lent is not in the row, and the lenders' interest not yet taken is:
+            // `R + F - SD + OWED + EXITDUE` (the service books no loss: no LOST).
+            let debts = self.debts(m.id);
+            let (lent, owed) = (debts.clone().map(|d| d.sd), debts.map(|d| d.owed));
+            let says = (p.x + p.fx + due.0 + owed[0], p.y + p.fy + due.1 + owed[1]);
+            if (has_base + lent[0], has_quote + lent[1]) != says {
                 faults.push(format!(
-                    "I1' market {}: POOL holds ({has_base}, {has_quote}) and has lent {lent:?}; the figures say ({}, {})",
-                    m.id,
-                    p.x + p.fx + due.0,
-                    p.y + p.fy + due.1
+                    "I1' market {}: POOL holds ({has_base}, {has_quote}) and has lent {lent:?}; the figures say {says:?} (of them OWED to lenders {owed:?})",
+                    m.id
                 ));
             }
             // I3: PAID holds what is unclaimed, which is the sum of `due`.

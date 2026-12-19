@@ -310,6 +310,49 @@ impl World for OnChain {
     fn put_debt(&mut self, d: &DebtRow) {
         DebtTable::new().put(d).unwrap();
     }
+    fn lend_gen(&mut self, market: u32, side: u8, rank: u32, g: u32) -> Option<LendGenRow> {
+        LendGenTable::new()
+            .get_index_pk()
+            .get(&(market, side, rank, g))
+    }
+    fn put_lend_gen(&mut self, l: &LendGenRow) {
+        LendGenTable::new().put(l).unwrap();
+    }
+    fn del_lend_gen(&mut self, l: &LendGenRow) {
+        LendGenTable::new().remove(l);
+    }
+    fn lend_levels(
+        &mut self,
+        market: u32,
+        side: u8,
+        lo: u32,
+        hi: u32,
+        best_first: bool,
+        limit: u32,
+    ) -> Vec<LendGenRow> {
+        if lo > hi {
+            return Vec::new();
+        }
+        // The entries under 1: the generations with `SL > 0`, by rank.
+        let table = LendGenTable::new();
+        let index = table.get_index::<(u32, u8, u8, u32, u32)>(1);
+        let levels = index.range((market, side, 1, lo, 0)..=(market, side, 1, hi, u32::MAX));
+        // The best bid is the highest rank, the best ask the lowest.
+        if best_first == (side == crate::math::BID) {
+            levels.rev().take(limit as usize).collect()
+        } else {
+            levels.take(limit as usize).collect()
+        }
+    }
+    fn lend_order(&mut self, id: u64) -> Option<LendOrderRow> {
+        LendOrderTable::new().get_index_pk().get(&id)
+    }
+    fn put_lend_order(&mut self, o: &LendOrderRow) {
+        LendOrderTable::new().put(o).unwrap();
+    }
+    fn del_lend_order(&mut self, o: &LendOrderRow) {
+        LendOrderTable::new().remove(o);
+    }
 
     fn queue(&mut self, market: u32) -> Option<QueueRow> {
         QueueTable::new().get_index_pk().get(&market)
@@ -580,6 +623,7 @@ impl World for OnChain {
                 action,
                 token,
                 amount,
+                order,
             } => {
                 let e = ui::CoversFirst {
                     account,
@@ -587,12 +631,44 @@ impl World for OnChain {
                     action,
                     token,
                     amount,
-                    order: 0,
+                    order,
                 };
                 // To the sender only.
                 stream(
                     &Audience::of(&[account.value]),
                     ui::COVERS_FIRST,
+                    &psio::to_pssz(&e),
+                );
+            }
+            Event::LendChanged(l) => {
+                let p = crate::math::Price::from_rank(l.rank);
+                let e = ui::LendChanged {
+                    market: l.market,
+                    side: l.side,
+                    m: p.m,
+                    x: p.x,
+                    generation: l.g,
+                    SL: l.sl,
+                    SN: l.sn,
+                    gacc: l.gacc,
+                    snapA: l.snap_a,
+                };
+                stream(&Audience::Public, ui::LEND_CHANGED, &psio::to_pssz(&e));
+            }
+            Event::LendOrderChanged(account, o) => {
+                let e = ui::LendOrderChanged {
+                    account,
+                    order: o.id,
+                    sl: o.sl,
+                    gacc0: o.gacc0,
+                    ifix: o.ifix,
+                    itaken: o.itaken,
+                    noticeEnds: o.notice_ends,
+                };
+                // To the account only.
+                stream(
+                    &Audience::of(&[account.value]),
+                    ui::LEND_ORDER_CHANGED,
                     &psio::to_pssz(&e),
                 );
             }

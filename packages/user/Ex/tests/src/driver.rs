@@ -421,7 +421,24 @@ fn played(chain: Chain, vector: &Value) -> Result<(), String> {
             .map(|m| (m.id, run.b.pool(m.id)))
             .map(|(id, p)| (id, p.x as u128 * p.y as u128))
             .collect();
-        let done = run.play(sender, action, &step["args"]);
+        // A STEP OF ANOTHER BUILD: a `placeLimit` expected to answer `bad
+        // kind` names a kind its vector's build does not know (stage 1's
+        // `place-refusals` names 2). This build knows the kinds up to
+        // LEND (2e), so the step is played with the least kind it does
+        // not know: the refusal and its place among the others stand.
+        let mut args = step["args"].clone();
+        if action == "placeLimit" && expect["refused"] == "bad kind" {
+            let unknown = crate::rules::lend::KIND_LEND as u64 + 1;
+            let o = if args.get("order").is_some() {
+                &mut args["order"]
+            } else {
+                &mut args
+            };
+            if arg(o, "kind") < unknown {
+                o["kind"] = json!(unknown);
+            }
+        }
+        let done = run.play(sender, action, &args);
         match (
             expect.get("refused").and_then(|r| r.as_str()),
             &done.refused,
@@ -637,7 +654,7 @@ fn play(dir: &str, name: &str) {
     let path = format!("{}/{name}", folder(dir));
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
     let vector: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
-    if dir == "vectors/stage2" {
+    if dir.ends_with("/stage2") {
         // A stage 2 vector (`config.open`): its own driver, exact block times. (It says itself which
         // `modelOnly` vector it does not play: one of them it plays by hand.)
         return super::driver2::play(name, &vector);
@@ -652,5 +669,6 @@ fn play(dir: &str, name: &str) {
 }
 
 // One test per vector file: `vector_<name>` for the shared vectors of
-// `packages/user/Ex/vectors`, `vector_b_<name>` for this package's own.
+// `packages/user/Ex/vectors`, `vector_b_<name>` for this package's own
+// (`stage2_<name>` and `stage2_b_<name>` for the stage 2 vectors of each).
 include!(concat!(env!("OUT_DIR"), "/vector_tests.rs"));

@@ -21,10 +21,10 @@ pub mod part {
     /// Never cleared once set.
     pub const KEPT: u32 = MARGIN | BAND | COVER | QUEUE;
     /// WHAT THIS BUILD CONTAINS: 2a (the margin account), 2b (the clock
-    /// and the band), 2c (the debt), 2d (the covers) and 2f (the exit
-    /// queue). Any other bit is `not built`: lend orders (2e) and what
-    /// comes after the queue are not here.
-    pub const BUILT: u32 = MARGIN | BAND | BORROW | COVER | QUEUE;
+    /// and the band), 2c (the debt), 2d (the covers), 2e (lend orders)
+    /// and 2f (the exit queue). Any other bit is `not built`: what comes
+    /// after the queue is not here.
+    pub const BUILT: u32 = MARGIN | BAND | BORROW | COVER | LEND | QUEUE;
 }
 
 pub const PPM: u32 = 1_000_000;
