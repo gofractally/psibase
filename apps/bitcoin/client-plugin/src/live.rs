@@ -395,8 +395,12 @@ pub fn took(user: &str, block: u32, type_bits: u64, data: &[u8]) -> bool {
         if k.user != user {
             return false;
         }
-        // (Sent to the account alone: another's is nobody's here.)
-        let own = |owner: psibase::AccountNumber| owner.to_string() == user;
+        // (Sent to the account alone: another's is nobody's here. Told
+        // apart BY NUMBER: a number turned to text is not always the
+        // account's name, a long name is written "#…" until it is looked
+        // up.)
+        let me = psibase::AccountNumber::from_exact(user).ok();
+        let own = |owner: psibase::AccountNumber| me == Some(owner);
         // What is the account's own, where it is kept and was read
         // BEFORE this event's block: the event changes it.
         let wallet_says = k.wallet_held().is_some();
