@@ -177,6 +177,19 @@ closes the window, and reads the screen back through a small terminal of its own
 waits for what the screen shows, never for time. It takes the same variables as
 `wallet_test.py` (its own port, 8778, and chain) and is not wired into ctest either.
 
+Its last phase, P11, is the only run of "Background transactions" on a chain
+(packages/user/Supervisor/BACKGROUND-SEND.md, "In the terminal host"). A test app
+(`tests/echo-plugin` with `tests/background-view`, given with `--dev` as the app `nft`)
+has its plugin send a transaction of its own accord when its view opens, and ask. The
+phase reads the screen for clpsi's question (the app's reason set apart under `nft
+says:`), answers "Not now", switches it on and off with `clpsi background on|off nft`,
+and signs a second person of the same home in, who is asked afresh. Whether a
+transaction was applied is asked of the chain (the NFT it minted, and whose it is), two
+blocks later where none should be; what the person is told is read from both bars. It
+prints the keys pressed in each step. It has a home and two people of its own, so it
+also runs alone: `pty_test.py --only p11` on a chain it boots, `--from p11` on the
+chain a run with `--keep` left.
+
 Known, found with it and NOT fixed: a key typed in the same instant as the window's size
 changes is held back until the next key. crossterm's reader (0.28, its default event
 source) returns at the SIGWINCH and does not read the tty it was told of by the same

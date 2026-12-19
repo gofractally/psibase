@@ -567,13 +567,49 @@ question, the sign-in screen and a presented view; let go only by the person), a
 `src/main.rs` `clpsi_background_shows_the_apps_that_asked_and_switches_only_those` (the
 command).
 
+The terminal host ON A CHAIN, in a real terminal: `rust/clpsi/tests/pty_test.py`, phase
+P11 (a live driver: `tools/landing/clpsi-drivers.sh` runs it with the others, `pty_test.py
+--only p11` alone; in no default test pattern). The real `clpsi open` in a pseudo-terminal,
+a real plugin module and view (`rust/clpsi/tests/echo-plugin` with
+`rust/clpsi/tests/background-view`, given with `--dev` as the app `nft`: the plugin sends
+`nft.mint` from a wake, with no request of a view at its root, and asks), a real key in a
+real vault, a real push to a node. By what the screen shows and what the chain answers:
+
+- A. the app opens and asks: what it sent before any answer is refused; clpsi's question
+  is on the screen in the fixed sentences, the app's reason under `nft says:` with every
+  row behind `│`; nothing reached the chain, and `clpsi background` has no row yet.
+- B. "Not now": the plugin is answered no, its next send is refused, nothing reached the
+  chain, and `clpsi background` lists the app as off.
+- C. `clpsi background on nft` (after a no the app's asking again is answered no with no
+  question, so the command is the way), the app opened again: one transaction, with no
+  key pressed and no question, APPLIED ON THE CHAIN (the NFT it minted is the person's,
+  and the next id is nobody's), by the broker process that refused before; the person is
+  told on both bars, clpsi's sentence and `nft says: <the plugin's words>`, until F1.
+- D. `clpsi background off nft`, the app opened again: refused, nothing more on the chain,
+  the person told of nothing.
+- E. a second person of the same home: no row, refused, asked afresh, "Allow", one
+  transaction applied as that person and told; each person's answers in a file of their
+  own (mode 0600), and the first person's stand.
+
+It prints the keys pressed in each step (none for a transaction), and checks that nothing
+after the sign-in asked for a passphrase or a key. Whether something was applied is asked
+of the chain (Nft's query service), two blocks later where nothing should be. Each of
+these was seen to fail from a fault planted in `src/background.rs` or `src/driver.rs`: the
+switch on when never asked, "Not now" kept as on, `background off` not written, the
+switch read once by a running process, what is told not shown, the answers kept by app
+and not by person, the app's reason inside clpsi's own sentence, a background transaction
+put to the person as a question, and "applied" said of one that was never pushed.
+
 NOT tested: a browser (real windows, IndexedDB, BroadcastChannel; the store runs on an
-in-memory IndexedDB in the tests), Safari, Home's side, a node. Of the terminal host: a
-real terminal and screen, a real plugin module (the tests' plugins are fakes that say
-what a plugin would), a real push (the tests hand the node's answer in), and the lines of
-`main.rs` and `reflect.rs` that need a plugin from a node: that `clpsi <app> <command>`,
-`call` and `session` stand in for the app's view, and that they call `run_ended` when the
-run is over.
+in-memory IndexedDB in the tests), Safari, Home's side, and for the browser's host a node.
+Of the terminal host ON A NODE, only what P11 runs is: one applied transaction of an app
+that a screen's person is told of. Not on a node: an outcome other than applied (not
+applied, no answer), a wake for a later time (P11's is for now), a key that is locked, a
+terminal that left before the answer, two terminals, a run nobody sits at, the bars'
+colour (the driver reads text), a plugin fetched from the node (P11's modules are given
+with `--dev`), and the lines of `main.rs` and `reflect.rs` that need a plugin from a
+node: that `clpsi <app> <command>`, `call` and `session` stand in for the app's view, and
+that they call `run_ended` when the run is over.
 
 ## Open
 
