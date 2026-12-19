@@ -1,6 +1,9 @@
 use custom_error::custom_error;
 use psibase_names::{account_number_from_str, account_number_to_string};
-pub use psibase_names::{MAX_ACCOUNT_NAME_LENGTH, MIN_ACCOUNT_NAME_LENGTH};
+pub use psibase_names::{
+    is_account_name, pack_account_name, unpack_account_name, MAX_ACCOUNT_NAME_LENGTH,
+    MIN_ACCOUNT_NAME_LENGTH,
+};
 use std::{num::ParseIntError, str::FromStr};
 
 custom_error! { pub AccountNumberError
@@ -45,13 +48,11 @@ pub struct AccountNumber {
     pub value: u64,
 }
 
-/// The text of an account is its name. Exactly one text names each account,
-/// the one [`Display`](std::fmt::Display) writes; any other text is not a
-/// value. This is the account's text wherever PSIO reads or writes it: JSON
-/// (also through serde), GraphQL, schema-driven JSON. [`FromStr`] is the
-/// lenient conversion services use (text that names no account is the null
-/// account); where text typed by a person must name an account, use
-/// [`AccountNumber::from_exact`].
+/// Text accepts a canonical account spelling or a tagged diagnostic ID.
+/// Hashed IDs print as `#` and sixteen lowercase hex digits plus any numbered
+/// suffix. Resolve their full spelling from Accounts for user-facing output.
+/// [`FromStr`] maps malformed text to the null account. Use
+/// [`AccountNumber::from_exact`] to reject malformed input.
 impl psio::json::TextForm for AccountNumber {
     fn to_text(&self, out: &mut String) {
         out.push_str(&account_number_to_string(self.value));
@@ -68,6 +69,12 @@ psio::async_graphql_scalar!(AccountNumber, "AccountNumber", pql);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Subaccount(pub u8);
 
+impl std::fmt::Display for Subaccount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 impl From<u8> for Subaccount {
     fn from(value: u8) -> Self {
         Subaccount(value)
@@ -83,32 +90,35 @@ impl AccountNumber {
     }
 
     pub fn from_exact(s: &str) -> Result<Self, AccountNumberError> {
-        let result: Self = s
-            .parse()
-            .map_err(|_| AccountNumberError::Invalid { s: s.into() })?;
-        if result.to_string() != s {
+        let result = Self::new(account_number_from_str(s));
+        if result.value == 0 && !s.is_empty() {
             return Err(AccountNumberError::Invalid { s: s.into() });
         }
         Ok(result)
     }
 
-    pub fn with_subaccount(&self, sub: Subaccount) -> AccountNumber {
+    /// Whether resolving the name requires its full spelling in Accounts.
+    pub const fn is_hashed(&self) -> bool {
+        self.value & (1 << 63) != 0
+    }
+
+    pub const fn with_subaccount(&self, sub: Subaccount) -> AccountNumber {
         AccountNumber::new(self.base().value + sub.0 as u64)
     }
 
-    pub fn subaccount(&self) -> Subaccount {
+    pub const fn subaccount(&self) -> Subaccount {
         Subaccount((self.value & 0xff) as u8)
     }
 
-    pub fn is_subaccount(&self) -> bool {
+    pub const fn is_subaccount(&self) -> bool {
         self.subaccount().0 != 0
     }
 
-    pub fn base(&self) -> AccountNumber {
+    pub const fn base(&self) -> AccountNumber {
         AccountNumber::new(self.value & !0xff)
     }
 
-    pub fn split(&self) -> (AccountNumber, Subaccount) {
+    pub const fn split(&self) -> (AccountNumber, Subaccount) {
         (self.base(), self.subaccount())
     }
 }
@@ -116,6 +126,77 @@ impl AccountNumber {
 impl From<u64> for AccountNumber {
     fn from(n: u64) -> Self {
         AccountNumber { value: n }
+    }
+}
+
+/// An account being registered. Keep the exact base spelling until Accounts
+/// stores it. Numbered accounts inherit the primary spelling on chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccountName {
+    number: AccountNumber,
+    full_name: u128,
+}
+
+impl FromStr for AccountName {
+    type Err = AccountNumberError;
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let number = AccountNumber::from_exact(text)?;
+        if text.is_empty() || text.starts_with('#') {
+            return Err(AccountNumberError::Invalid { s: text.into() });
+        }
+        let base = text.split_once('+').map_or(text, |(base, _)| base);
+        Ok(Self {
+            number,
+            full_name: if number.is_hashed() {
+                pack_account_name(base)
+            } else {
+                0
+            },
+        })
+    }
+}
+
+impl AccountName {
+    pub fn primary_name(&self) -> String {
+        if self.full_name == 0 {
+            self.number.base().to_string()
+        } else {
+            unpack_account_name(self.full_name)
+        }
+    }
+
+    pub fn number(&self) -> AccountNumber {
+        self.number
+    }
+
+    /// Only a hashed primary needs a string argument to create it.
+    pub(crate) fn registration_spelling(&self) -> Option<String> {
+        (self.full_name != 0 && !self.number.is_subaccount()).then(|| self.primary_name())
+    }
+}
+
+impl From<AccountNumber> for AccountName {
+    fn from(number: AccountNumber) -> Self {
+        Self {
+            number,
+            full_name: 0,
+        }
+    }
+}
+
+impl From<AccountName> for AccountNumber {
+    fn from(name: AccountName) -> Self {
+        name.number
+    }
+}
+
+impl std::fmt::Display for AccountName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.primary_name())?;
+        if self.number.is_subaccount() {
+            write!(f, "+{}", self.number.subaccount())?;
+        }
+        Ok(())
     }
 }
 
@@ -145,7 +226,7 @@ mod tests {
     }
 
     #[test]
-    fn name_longer_than_limit_of_10_is_zero() {
+    fn name_longer_than_limit_of_24_is_zero() {
         assert_eq!(
             AccountNumber::from_str("abcdefghijklmnopqrstuvwxyz").unwrap(),
             AccountNumber::new(0)
@@ -174,90 +255,41 @@ mod tests {
     }
 
     #[test]
-    fn returns_proper_numbers_from_str() {
-        assert_eq!(
-            AccountNumber::from_str("a").unwrap(),
-            AccountNumber::new(331048532879956736)
-        );
-        assert_eq!(
-            AccountNumber::from_str("b").unwrap(),
-            AccountNumber::new(364153386167952384)
-        );
-        assert_eq!(
-            AccountNumber::from_str("c").unwrap(),
-            AccountNumber::new(397258239455948032)
-        );
-        assert_eq!(
-            AccountNumber::from_str("abc123").unwrap(),
-            AccountNumber::new(342084831226198272)
-        );
-        assert_eq!(
-            AccountNumber::from_str("spiderman").unwrap(),
-            AccountNumber::new(950660654012764416)
-        );
-        assert_eq!(
-            AccountNumber::from_str("brucewayne").unwrap(),
-            AccountNumber::new(389958816282596608)
-        );
-        assert_eq!(
-            AccountNumber::from_str("a+0").unwrap(),
-            AccountNumber::new(331048532879956736)
-        );
-        assert_eq!(
-            AccountNumber::from_str("a+42").unwrap(),
-            AccountNumber::new(331048532879956736 + 42)
-        );
-        assert_eq!(
-            AccountNumber::from_str("a+9").unwrap(),
-            AccountNumber::new(331048532879956736 + 9)
-        );
-        assert_eq!(
-            AccountNumber::from_str("a+90").unwrap(),
-            AccountNumber::new(331048532879956736 + 90)
-        );
-        assert_eq!(
-            AccountNumber::from_str("spiderman+255").unwrap(),
-            AccountNumber::new(950660654012764416 + 255)
-        );
+    fn primary_and_subaccount_round_trip() {
+        for (base, number) in [
+            ("a", 0x0300_0000_0000_0000),
+            ("b", 0x59c0_0000_0000_0000),
+            ("c", 0x4a40_0000_0000_0000),
+            ("abc123", 0x0c13_9484_0000_0000),
+            ("spiderman", 0x2c99_8346_a400_0000),
+            ("brucewayne", 0x5cd9_ac23_6552_0000),
+            ("#ozfpdizuzqoya", 0xec95_e346_6998_3b00),
+        ] {
+            let account = AccountNumber::from_exact(base).unwrap();
+            assert_eq!(account.value, number);
+            assert_eq!(account.to_string(), base);
+            for i in 1..=u8::MAX {
+                let name = format!("{base}+{i}");
+                let sub = account.with_subaccount(Subaccount(i));
+                assert_eq!(sub.value, number | u64::from(i));
+                assert_eq!(sub.split(), (account, Subaccount(i)));
+                assert_eq!(AccountNumber::from_exact(&name).unwrap(), sub);
+                assert_eq!(sub.to_string(), name);
+            }
+        }
     }
 
     #[test]
-    fn name_number_value_to_string_is_converted_successfully() {
-        let name = AccountNumber::from_str("a").unwrap();
-        assert_eq!(name.value, 331048532879956736);
-        assert_eq!(name.to_string(), "a");
-
-        let name = AccountNumber::from_str("b").unwrap();
-        assert_eq!(name.to_string(), "b");
-        let name = AccountNumber::from(364153386167952384);
-        assert_eq!(name.to_string(), "b");
-
-        let name = AccountNumber::from_str("c").unwrap();
-        assert_eq!(name.to_string(), "c");
-        let name = AccountNumber::from(397258239455948032);
-        assert_eq!(name.to_string(), "c");
-
-        let name = AccountNumber::from_str("abc123").unwrap();
-        assert_eq!(name.to_string(), "abc123");
-        let name = AccountNumber::from(342084831226198272);
-        assert_eq!(name.to_string(), "abc123");
-
-        let name = AccountNumber::from_str("spiderman").unwrap();
-        assert_eq!(name.to_string(), "spiderman");
-        let name = AccountNumber::from(950660654012764416);
-        assert_eq!(name.to_string(), "spiderman");
-
-        let name = AccountNumber::from(0);
-        assert_eq!(name.to_string(), "");
-
-        let name = AccountNumber::from(331048532879956736 + 42);
-        assert_eq!(name.to_string(), "a+42");
-
-        let name = AccountNumber::from(331048532879956736 + 9);
-        assert_eq!(name.to_string(), "a+9");
-        let name = AccountNumber::from(331048532879956736 + 90);
-        assert_eq!(name.to_string(), "a+90");
-        let name = AccountNumber::from(950660654012764416 + 255);
-        assert_eq!(name.to_string(), "spiderman+255");
+    fn strict_parser_accepts_a_hashed_spelling_and_its_literal() {
+        let name = "abcdefghijklmnopqrstuvwx+255";
+        let id = AccountNumber::from_exact(name).unwrap();
+        assert!(id.is_hashed());
+        assert_eq!(id.to_string(), "#ozfpdizuzqoya+255");
+        assert_eq!(AccountNumber::from_exact(&id.to_string()).unwrap(), id);
+        assert_eq!(id.value, 0xec95_e346_6998_3bff);
+        assert!(AccountNumber::from_exact("a+0").is_err());
+        assert!(AccountNumber::from_exact("a+00").is_err());
+        assert!(AccountNumber::from_exact("a+01").is_err());
+        assert!(!AccountNumber::from_exact("a").unwrap().is_hashed());
     }
 }

@@ -2087,14 +2087,7 @@ pub mod vault {
 
 /// An account's or an app's number; None for what is not a name.
 pub fn number_of(name: &str) -> Option<u64> {
-    if name.is_empty()
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    {
-        return None;
-    }
-    Some(psibase_names::account_number_from_str(name)).filter(|n| *n != 0)
+    psibase_names::is_account_name(name).then(|| psibase_names::account_number_from_str(name))
 }
 
 /// THE CLIENT'S CHECK OF A CHALLENGE'S ANSWER. `host`, `key`: the account

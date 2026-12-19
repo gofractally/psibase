@@ -108,7 +108,7 @@ pub fn process_action_callers(
     invoke_args: &proc_macro2::TokenStream,
 ) {
     let name = &f.sig.ident;
-    let name_str = name.to_string();
+    let name_str = super::method_name(name);
     let method_number =
         quote! {#psibase_mod::MethodNumber::new(#psibase_mod::method_raw!(#name_str))};
     let inputs = caller_inputs(f);
@@ -161,7 +161,7 @@ pub fn process_action_schema(
     insertions: &mut proc_macro2::TokenStream,
 ) {
     let name = &f.sig.ident;
-    let name_str = name.to_string();
+    let name_str = super::method_name(name);
 
     *insertions = quote! {
         #insertions

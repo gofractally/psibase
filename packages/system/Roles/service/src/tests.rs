@@ -987,10 +987,10 @@ fn hex(bytes: &[u8]) -> String {
 
 /// `Set { alice, larimerllc, auth-multi, level 2, owned }`: the record's
 /// size, the three accounts, the level, owned.
-const SET: &str = "1a00b82a1b83aedf04004f49376936cb0900bb52027b44fd040201";
+const SET: &str = "1a00000000008f170900003af1f356a22f009868cb4d843c0b0201";
 /// `Removed { alice, larimerllc, auth-delg }`: the record's size, the three
 /// accounts.
-const REMOVED: &str = "1800b82a1b83aedf04004f49376936cb090066f2f47944fd04";
+const REMOVED: &str = "1800000000008f170900003af1f356a22f000028db30843c0b";
 
 // FAULT: an event's number is changed, or a member of its record is moved,
 // added, removed or retyped. A client plugin that is already on people's
