@@ -149,9 +149,7 @@ fn headers(chain: &Chain, world: &World, headers: &[Header]) -> Result<(), psiba
 /// service with three providers whose keys the bridge owns, and the bridge
 /// set up on a policy made of those keys.
 fn world(chain: &Chain) -> Result<World, psibase::Error> {
-    chain.start_block_at(
-        psibase::BlockTime::from_ticks(NOW as u32),
-    );
+    chain.start_block_at(psibase::BlockTime::from_ticks(NOW as u32));
     let (alice, treasury, publisher) = (
         account!("alice"),
         account!("treasury"),
