@@ -580,6 +580,12 @@ fn failure(kind: &str, text: &str) -> Vec<u8> {
 /// `rust/clpsi/src/events.rs`, `Command::Subscribe`). The played hosts do the same.
 pub const REPLACED: &str = "replaced by a newer subscription";
 
+/// An account's NUMBER, from its name: what the plugin holds of an account
+/// (`ex_client_plugin::names`).
+pub fn number(name: &str) -> u64 {
+    ex_client_plugin::names::number(name)
+}
+
 /// THE WORDS OF A RUN OF A QUERY THAT THE NODE COULD NOT FINISH, for the
 /// tests of a list that could not be read (`MockTokens::ends`: the node
 /// answers 500 with them). The tests' own words: no service says them.
@@ -709,6 +715,11 @@ pub fn wallet_answer(
         "my_permission" => (OK, psio::to_pssz(&None::<wallet::StandingPermission>)),
         "request_payment" => {
             let a: w::request_payment = psio::from_pssz(&envelope.body).unwrap();
+            // AN ADDRESS AN APP GIVES NAMES ITS ACCOUNTS BY SPELLING: the `#` text of a number is refused
+            // (the real plugin's `place_name`: a hash literal is not a spelling a user can approve).
+            if [&a.from.trustee, &a.from.beneficiary, &a.to.trustee, &a.to.beneficiary].iter().any(|name| name.starts_with('#')) {
+                return refused("Use the account's full name.");
+            }
             let now = psibase_client_plugin::now_ms() / 1000;
             let Some(facts) = chain.tokens.token(&chain.model.ledger, a.token) else { return refused("no token") };
             let amount = units(&a.amount, facts.precision);

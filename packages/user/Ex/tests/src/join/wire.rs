@@ -192,8 +192,9 @@ fn ask_all(w: &mut World) -> usize {
     );
 
     for person in PEOPLE {
-        let (mine, _) = read(rig, "mine", Some(person), &wire::mine_query(person), |b| {
-            wire::mine(b, block, person)
+        let number = played::number(person);
+        let (mine, _) = read(rig, "mine", Some(person), &wire::mine_query(number), |b| {
+            wire::mine(b, block, number)
         });
         // THE ONE SUBSCRIPTION'S TEXT (list (17)(ii)): every part under its own name in one query. Both
         // answer it, and each part read out of the answer is what the part's own query is answered with.
@@ -201,7 +202,7 @@ fn ask_all(w: &mut World) -> usize {
             ("base", wire::base_query()),
             ("m1", wire::open_query(1, 100)),
             ("m2", wire::open_query(2, 100)),
-            ("mine", wire::mine_query(person)),
+            ("mine", wire::mine_query(number)),
         ]
         .map(|(name, text)| (name.to_string(), text));
         let together = read(
@@ -215,7 +216,7 @@ fn ask_all(w: &mut World) -> usize {
                     wire::base(&all.body("base", "public")?, block)?,
                     wire::open(&all.body("m1", "public")?, block)?,
                     wire::open(&all.body("m2", "public")?, block)?,
-                    wire::mine(&all.body("mine", "me")?, block, person)?.0,
+                    wire::mine(&all.body("mine", "me")?, block, number)?.0,
                 ))
             },
         );
@@ -241,7 +242,7 @@ fn ask_all(w: &mut World) -> usize {
                 rig,
                 "orders page",
                 Some(person),
-                &wire::orders_query(person, &first.to_string()),
+                &wire::orders_query(number, &first.to_string()),
                 wire::orders_page,
             ));
         }
@@ -256,24 +257,32 @@ fn asked_and_refused(w: &mut World) {
     rig.both(
         "mine, asked by another",
         Some(BOB),
-        &wire::mine_query(ALICE),
+        &wire::mine_query(played::number(ALICE)),
     );
-    rig.both("mine, asked by nobody", None, &wire::mine_query(ALICE));
+    rig.both(
+        "mine, asked by nobody",
+        None,
+        &wire::mine_query(played::number(ALICE)),
+    );
     // The person's transfers with the exchange are the person's too: the same refusal, before the token
     // service is asked anything.
     rig.both(
         "transfers, asked by another",
         Some(BOB),
-        &wire::transfers_query(ALICE, None),
+        &wire::transfers_query(played::number(ALICE), None),
     );
     rig.both(
         "transfers, asked by nobody",
         None,
-        &wire::transfers_query(ALICE, None),
+        &wire::transfers_query(played::number(ALICE), None),
     );
     // Asked by the person: both ANSWER, and answer NO ROW (`PAIR_READS_EMPTY`), newest and before a time.
     for (what, before) in [("transfers", None), ("transfers before", Some(7 << 32))] {
-        let (service, mock) = rig.both(what, Some(ALICE), &wire::transfers_query(ALICE, before));
+        let (service, mock) = rig.both(
+            what,
+            Some(ALICE),
+            &wire::transfers_query(played::number(ALICE), before),
+        );
         for (who, body) in [("the service", service), ("the mock", mock)] {
             let said: serde_json::Value = serde_json::from_str(&body).unwrap();
             assert_eq!(
@@ -383,8 +392,8 @@ fn the_token_services_log_is_the_mocks(w: &mut World) -> usize {
         assert_eq!(row.flags, mocked.flags, "{row:?} != {mocked:?}");
         for person in PEOPLE {
             assert_eq!(
-                memo::decode(&service, person, "ex"),
-                memo::decode(&other, person, "ex"),
+                memo::decode(&service, played::number(person), played::number("ex")),
+                memo::decode(&other, played::number(person), played::number("ex")),
                 "for {person}: the token service's {row:?} != the mock's {mocked:?}"
             );
         }

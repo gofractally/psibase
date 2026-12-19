@@ -38,9 +38,10 @@ fn fresh(rig: &mut Rig) -> Picture {
         .unwrap()
         .unwrap();
     let (mine, _) = wire::mine(
-        rig.ask(Some(ALICE), &wire::mine_query(ALICE)).as_bytes(),
+        rig.ask(Some(ALICE), &wire::mine_query(played::number(ALICE)))
+            .as_bytes(),
         block,
-        ALICE,
+        played::number(ALICE),
     )
     .unwrap();
     Picture {

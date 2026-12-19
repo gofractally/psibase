@@ -156,8 +156,8 @@ pub struct World {
     pub failed: BTreeMap<Want, String>,
     /// Intents sent whose transaction the chain has not yet said.
     pub pending: u32,
-    /// Whose world this is.
-    pub user: String,
+    /// Whose world this is: the account's NUMBER; 0: nobody's.
+    pub user: u64,
     pub held: Held,
     /// The cursor of a further page of the person's orders, to be read.
     pub orders_after: Option<String>,
@@ -181,8 +181,8 @@ pub struct Touched {
 }
 
 pub struct Root {
-    /// The signed-in account; empty: nobody.
-    pub user: String,
+    /// The signed-in account's NUMBER; 0: nobody.
+    pub user: u64,
     /// The device's clock, seconds.
     pub now: u32,
     pub world: Rc<RefCell<World>>,
@@ -223,7 +223,7 @@ pub fn kind_word(kind: u8) -> &'static str {
 }
 
 impl Root {
-    pub fn new(user: String, now: u32, world: Rc<RefCell<World>>) -> Root {
+    pub fn new(user: u64, now: u32, world: Rc<RefCell<World>>) -> Root {
         Root {
             user,
             now,
@@ -242,7 +242,7 @@ impl Root {
     }
 
     fn signed_in(&self) -> Result<(), String> {
-        match self.user.is_empty() {
+        match self.user == 0 {
             true => Err(live::NOT_SIGNED_IN.to_string()),
             false => Ok(()),
         }
@@ -376,7 +376,7 @@ impl Root {
         w.picture
             .mine
             .as_ref()
-            .filter(|m| m.user == self.user && !self.user.is_empty())?;
+            .filter(|m| m.user == self.user && self.user != 0)?;
         let of = |token: u32| self.spot(w, token).ok().flatten();
         let (base, quote) = (of(open.market.base), of(open.market.quote));
         Some((base?, quote?))
