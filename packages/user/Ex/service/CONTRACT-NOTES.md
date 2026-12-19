@@ -116,13 +116,15 @@ and what `ex` does with it:
   `r_tokens::transfersIn(party = ex, token_id, counterparty = Some(the person), before, limit)`
   (`query-service/src/lib.rs`, `transfers`), its `last` and `more` handed on as `upTo` and
   `more`. Nothing of `ex` or `ex+2` stands in for it and no row is filtered here: finding one
-  pair's transfers is the token service's index to keep. THE TOKEN SERVICE REFUSES IT TODAY,
-  for every party: a call that names a counterparty aborts with "<party> has not turned on its
-  counterparty index" (`Tokens/query-service/src/lib.rs:1484-1486`), the links per pair are not
-  built and no action turns anything on. So on a chain `me.transfers` fails, in those words
-  (the node answers the request 500; tested: `tests/src/join`, `fold` and `walk`).
-  A pair with no transfers would answer an empty page once the read exists; that is held on
-  the mock only (`mock-backends`, a party in `counterparty_index`).
+  pair's transfers is the token service's index to keep. THE TOKEN SERVICE ANSWERS IT FROM THE
+  PAIR'S CHAIN (since its step 3, merged here 2026-12-19): only the transfers of rows opened
+  with `Terms::LINKS` are on a chain, a pair with no chain is answered an EMPTY page, and
+  nothing is refused (`Tokens/query-service/src/lib.rs`, `transfersIn`; the refusal "<party>
+  has not turned on its counterparty index" is gone). `ex` opens its rows without the bit, so
+  on a chain `me.transfers` answers no row for a person who has transfers with the exchange
+  (tested: `tests/src/join`, `fold`, `wire` and `walk`; OPEN, see LINKS below). The mock's
+  token service does the same (`mock-backends`, `MockTokens::links`: a trustee named there is
+  answered as if its rows were linked).
   A `limit` above 100 is 100 (Tokens' own clamp; `ex+1` passes the caller's).
 - **WHAT THE HISTORY READ COSTS, with and without a pair index.** Without one, the only read
   of Tokens that answers is the party's own (`transfersIn(ex, token?, None, ..)`, by Tokens'
@@ -131,15 +133,15 @@ and what `ex` does with it:
   a scan, and it is not done (the owner's rule). With a pair index a page is one walk of that
   pair's records, at most 100 a call, whoever else trades; its price is Tokens' to state (the
   contract's estimate was 8 more billed bytes a leg and a head row a pair, never measured).
-- **NO COUNTERPARTY TERMS BIT EXISTS, so none is set (3b is NOT DONE).** The terms of step 3 are
-  0x01, 0x02, 0x04, 0x10, 0x20 and 0x40 (`Tokens/core/src/lib.rs:102-141`); none of them is
-  about a counterparty, a pair or the history, and no call of the service or its query service
-  takes such a setting. `ex` opens SPOT 0x23, POOL and PAID 0x21, LEVEL 0x01 as before (and
-  MARGIN, stage 2, is not opened by this build at all). If Tokens later adds a bit that must be
-  stated when a row OPENS, the rows opened before it cannot get it: terms are fixed at the
+- **THE COUNTERPARTY TERMS BIT EXISTS NOW AND IS NOT SET (3b is NOT DONE; OPEN, see LINKS
+  below).** Tokens' terms have `LINKS` (0x08, `Tokens/core/src/lib.rs`, `terms`) beside 0x01,
+  0x02, 0x04, 0x10, 0x20 and 0x40. `ex` opens SPOT 0x23, POOL and PAID 0x21, LEVEL 0x01 as
+  before (and MARGIN, stage 2, is not opened by this build at all): none has the bit. It is
+  stated when a row OPENS, and the rows opened before it cannot get it: terms are fixed at the
   opening. The places a row is opened, for whoever adds it: `rules::open` through `chain.rs`
   `open_row` (SPOT, by `setOrder`), and the first transfer into POOL, PAID and a LEVEL
-  (`rules.rs`: `TERMS_POOL`, `TERMS_PAID`, `TERMS_LEVEL`, the terms each transfer states).
+  (`rules.rs`: `TERMS_POOL`, `TERMS_PAID`, `TERMS_LEVEL`, the terms each transfer states). The
+  vectors state the rows' terms too (`"terms": 35`).
 - **`open` still makes two calls** (`setOrder` on, then off: tokens-contract B3). Step 3 has
   the one-call form (B4: `setOrder(.., on = false, terms)` opens a row empty); the switch was
   not in this round and the two calls are accepted by the real service.
@@ -157,21 +159,31 @@ and what `ex` does with it:
 - A deposit and a withdrawal are the wallet's transfers, signed by the person: no action of
   `ex` but `open` is in them, and a withdrawal has none.
 
-### LINKS, owed when Tokens step 3 is merged (H3, 2026-12-18; told by Tokens' owner through the coordinator)
+### LINKS: step 3 is merged, the bit is NOT set, and whether it is set is OPEN, with the owner (H6, 2026-12-19)
 
-- Today the token service refuses the read of one pair's transfers where the trustee has not turned on
-  its counterparty index (`Tokens/query-service/src/lib.rs:1484`), and the history says so ("Not
-  available", never "none": ui `components/account.tsx`, cli-view `model.rs`).
-- With Tokens step 3 that refusal goes: a pair that is not linked answers an EMPTY page. The pair read is
-  switched on by a terms bit `LINKS` (8), which the trustee (`ex`) puts in the terms it already sets when a
-  row opens (`setOffer` terms, the opening transfer's `terms`, `setOrder` terms). That bit is NOT in this
-  tree: it is not set here, and not guessed.
-- SO, WHEN STEP 3 IS MERGED, `ex` must set LINKS on every row it is trustee of FROM ITS FIRST INSTALLED
-  VERSION. A row opened without it would have a history that answers empty, and the views would then say
-  a false "none": an empty answer is, and stays, "none" (the views tell the two apart by whether the read
-  failed, never by its words).
-- Its cost, as Tokens' owner told it (billed bytes per transfer leg; `ex` pays): 316 unlinked, 339 with one
-  link on an existing pair, 443 with two, +51 for a new pair.
+- Until Tokens' step 3 the token service refused the read of one pair's transfers ("<party> has not
+  turned on its counterparty index"), and the history said so ("Not available", never "none": ui
+  `components/account.tsx`, cli-view `model.rs`).
+- With step 3 (merged here 2026-12-19) that refusal is gone: a pair that is not linked answers an EMPTY
+  page. The pair read is switched on by a terms bit `LINKS` (8), which the trustee (`ex`) puts in the
+  terms it already sets when a row opens (`setOrder` terms, the opening transfer's `terms`).
+- `ex` DOES NOT SET IT. So today a person's history answers empty on a chain and the views say a false
+  "none": an empty answer is, and stays, "none" (the views tell the two apart by whether the read
+  failed, never by its words). The tests hold exactly this to the chain (`tests/src/join`: `fold`,
+  `wire`, `walk`) and are red the day the rows are linked.
+- What deciding it touches: the terms in `rules.rs` (and the model's), which every vector that names a
+  row states; a row opened without the bit keeps a history that answers empty, so the bit is wanted from
+  the first installed version of `ex` on a chain that is to live.
+- Which transfers a chain would hold (read from `rules.rs` and Tokens' `link`, `core/src/actions.rs`):
+  every transfer `ex` makes has the exchange and at most ONE person among its accounts, and whatever
+  it pays to or takes from a person goes through that person's SPOT row (E6, S1). With the SPOT rows
+  linked every such transfer is on the chain of (ex, that person), with ONE link; linking the rows `ex`
+  holds for itself (POOL, LEVEL, PAID) adds no link and no line. The transfers between two rows of the
+  exchange's own (a level's dust and the paid row's to the pool, a level's delivery to the pool in an
+  entry) name no person and are on no chain either way.
+- Its cost, as Tokens' owner told it on 2026-12-18 (billed bytes per transfer leg; `ex` pays): 316
+  unlinked, 339 with one link on an existing pair, 443 with two, +51 for a new pair. (Being measured
+  again, 2026-12-19.)
 
 ## The vector driver (`tests/src/driver.rs`)
 
