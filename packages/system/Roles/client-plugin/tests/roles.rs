@@ -75,3 +75,90 @@ fn only_an_account_name_goes_into_the_query() {
         assert!(roles_query(bad).is_err(), "{bad:?} went into a query");
     }
 }
+
+// ---------------------------------------------------------------------------
+// A SERVICE'S OWN SUB-ACCOUNTS. Installing a package makes a service's
+// sub-accounts (`ex+1`) owned by the service, so the registry answers them to
+// the person who owns the service. They are not roles a person acts as, and their
+// names are account names: the one-shot call leaves them out, as the live
+// answer does (`query::is_sub_account`), and does not refuse the answer.
+
+mod common;
+
+use common::{row, with, Host};
+use roles_client_plugin::api::Role;
+use serde_json::{json, Value};
+
+/// What the registry answers a person who has a role and owns the service
+/// `ex`, which has two sub-accounts.
+fn owner_of_a_service(cut: bool) -> Vec<Value> {
+    let owned = |name: &str| {
+        with(
+            row(name, "auth-delg", "approve"),
+            json!({"owned": true}),
+        )
+    };
+    vec![
+        row("larimerllc", "auth-multi", "approve"),
+        with(owned("ex"), json!({"deeper": true})),
+        with(owned("ex+1"), json!({"via": "ex"})),
+        with(
+            owned("ex+2"),
+            json!({"via": "ex", "more": if cut { json!(true) } else { Value::Null }}),
+        ),
+    ]
+}
+
+fn answer_of(rows: &[Value]) -> String {
+    json!({"data": {"rolesOf": rows}}).to_string()
+}
+
+fn accounts(roles: &[Role]) -> Vec<(&str, bool)> {
+    roles
+        .iter()
+        .map(|role| (role.account.as_str(), role.more))
+        .collect()
+}
+
+#[test]
+fn an_answer_with_a_services_sub_accounts_is_read_and_they_are_left_out() {
+    // Not cut: the person's role and the service; no row says more.
+    let roles = read_roles(&answer_of(&owner_of_a_service(false)))
+        .expect("an answer with sub-account rows is an answer");
+    assert_eq!(accounts(&roles), [("larimerllc", false), ("ex", false)]);
+    let ex = &roles[1];
+    assert_eq!(
+        (ex.auth_service.as_str(), ex.level.as_str(), ex.owned, ex.deeper),
+        ("auth-delg", "approve", true, true)
+    );
+    // CUT, and the registry said so on a sub-account's row, its last: the
+    // last row that is answered says it.
+    let roles = read_roles(&answer_of(&owner_of_a_service(true))).unwrap();
+    assert_eq!(accounts(&roles), [("larimerllc", false), ("ex", true)]);
+    // A name with a `+` that is no sub-account's name is still no account,
+    // and a sub-account's row that is not a role is still not one: the
+    // answer is refused, never read as fewer roles.
+    for bad in ["ex+", "ex+x", "ex+256", "ex+01", "+1", "Ex+1"] {
+        let mut rows = owner_of_a_service(false);
+        rows[2]["account"] = json!(bad);
+        assert!(read_roles(&answer_of(&rows)).is_err(), "{bad:?} was read");
+    }
+    let mut rows = owner_of_a_service(false);
+    rows[2]["level"] = json!("owner");
+    assert!(read_roles(&answer_of(&rows)).is_err());
+}
+
+#[test]
+fn roles_of_answers_the_owner_of_a_service_without_its_sub_accounts() {
+    // The one call, as Home's dock makes it, with the node played.
+    let mut host = Host::start();
+    host.node.rows = owner_of_a_service(true);
+    let said: Vec<Role> = psio::from_pssz(
+        &host
+            .view("roles_of", psio::to_pssz(&("alice".to_string(),)))
+            .expect("the owner of a service is answered"),
+    )
+    .unwrap();
+    assert_eq!(accounts(&said), [("larimerllc", false), ("ex", true)]);
+    assert_eq!(host.queries.len(), 1);
+}
