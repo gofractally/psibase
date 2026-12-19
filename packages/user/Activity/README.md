@@ -29,6 +29,9 @@ supervisor hands it only to an app the person gave leave
   list and not in the four figures. Only its id and block are known. It
   is there for what was applied while a page of the network was open
   (`packages/user/Supervisor/SIGNED-LOG.md`, "No surprises").
+- A transaction an app sent **in the background** (no page asked for it;
+  the person's switch "Background transactions" let it) says so in the
+  list and on its own screen, with the words the app gave for it.
 - The four figures count **the rows that are loaded** (50 at a time), not
   the whole log.
 - Not run on a chain yet. What was run is below.

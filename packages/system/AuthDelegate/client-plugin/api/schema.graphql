@@ -1,0 +1,16 @@
+type Query {
+  """
+  The signed-in account and the account that owns it; null if it has
+  no owner under this service. It fails with `not-signed-in` if
+  nobody is signed in.
+  """
+  owner: Owner
+}
+
+"An account and the account that owns it."
+type Owner {
+  "The account that is owned."
+  account: String!
+  "The account that owns it: whoever may act as that account may act as this one."
+  owner: String!
+}

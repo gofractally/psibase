@@ -1452,6 +1452,36 @@ export class Supervisor implements AppInterface {
         return next;
     }
 
+    // For host/sign-out.ts only, AND ONLY FOR THE DOCK'S SIGN-OUT (the person's): the app at `appOrigin`, another
+    // app than the calling page's, is logged out as `hostSignOut` logs the calling page's out (the same plugin
+    // call: the account's token for the app retired at the node, the app's host told to drop its session cookie,
+    // the record of who the app is entered as removed), IF THE KEY STORE SAYS IT IS ENTERED AS `account`, AND
+    // ONLY THEN. An app the key store has entered as another account is that account's: it is not touched, and
+    // the caller is told whose it is. Nothing is taken up first (`seedFromVault`): a sign-in this frame's store
+    // never heard of has no token here to retire. `appOrigin` and `account` are the caller's to establish (the
+    // origin of an app of this network, made by this frame; the account that is leaving, by the key store's own
+    // word or the sign-in pages' record): neither is ever a page's word. A failure of any part rejects.
+    /** Logs the app at `appOrigin` out if the key store has it entered as `account`. Answers who it was entered as; nobody: undefined. */
+    hostSignOutAs(appOrigin: string, account: string): Promise<string | undefined> {
+        const run = async (): Promise<string | undefined> => {
+            try {
+                await networkNamePromise;
+                this.setParentOrigination(appOrigin);
+                await this.preload([pluginId("host", "auth"), pluginId("host", "accounts")]);
+                const user = this.supervisorCall(getCallArgs("host", "accounts", "api", "get-current-user", []));
+                const was = typeof user === "string" && user ? user : undefined;
+                if (was === account) this.supervisorCall(getCallArgs("host", "accounts", "active-app", "logout", []));
+                return was;
+            } finally {
+                this.plugins.disposeAll();
+                this.cleanupSessionState();
+            }
+        };
+        const next = this.entryQueue.then(run, run);
+        this.entryQueue = next.catch(() => undefined);
+        return next;
+    }
+
     // The client plugin's transaction being signed, if one is: what the check
     // allowed, and how many transactions have left for it (one may).
     // `seen`: pushes that reached the door; `passed`: those let through.
@@ -1471,13 +1501,17 @@ export class Supervisor implements AppInterface {
               block: number;
               floor: number;
               left: boolean;
-              /** The app it is for and, where that is not the page's own, the page that shows it (Home, the terminal): for the log of what is sent. */
-              sentFor: { app: string; shell?: string };
+              /**
+               * The app it is for and, where that is not the page's own, the page that shows it (Home, the terminal); and,
+               * for a transaction no page asked for (`HostTransaction.background`), that it is one, with the words its
+               * host gave for it: for the log of what is sent.
+               */
+              sentFor: { app: string; shell?: string; background?: true; words?: string };
           }
         | undefined;
 
     /** The app the client plugin's transaction being signed is for, if one is being signed: what the log of what is sent files a push under (host/signed-log.ts). */
-    sendingFor(): { app: string; shell?: string } | undefined {
+    sendingFor(): { app: string; shell?: string; background?: true; words?: string } | undefined {
         return this.hostTx?.sentFor;
     }
 
@@ -1779,7 +1813,10 @@ export class Supervisor implements AppInterface {
                     block: 0,
                     floor: 0,
                     left: false,
-                    sentFor: shell !== undefined && shell !== app ? { app, shell } : { app },
+                    sentFor: {
+                        ...(shell !== undefined && shell !== app ? { app, shell } : { app }),
+                        ...(transaction.background ? { background: true as const, words: transaction.background.words } : {}),
+                    },
                     made: [],
                     why: (signed, made) => {
                         const NOT_CHECKED = "the transaction about to be sent is not the one that was checked";

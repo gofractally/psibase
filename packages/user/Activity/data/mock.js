@@ -37,7 +37,7 @@
         // (Applied as alice, and not sent from this device: only its id and the block are known.)
         { name: hex(12, 40), at: now - 31 * min, path: "elsewhere", app: "", account: "alice", to: "", id: hex(32, 47), actions: [], actionCount: 0, claims: 0, proofs: 0, size: 0, applied: { block: 4813720, at: now - 31 * min }, state: "in-block", differs: false },
         row(3, 54 * min, "wallet", [["tokens", "credit", 61]], ok(54 * min, 4812345, "final"), { state: "final" }),
-        row(4, 69 * min, "mining", [["mining", "claim", 9]], ok(69 * min, 4811430), { state: "in-block" }),
+        row(4, 69 * min, "mining", [["mining", "claim", 9]], ok(69 * min, 4811430), { state: "in-block", shell: "home", background: true, words: "Claim what was mined" }),
         row(5, 161 * min, "wallet", [["tokens", "credit", 61]], { at: now - 161 * min + 9000, status: 200, level: "block", outcome: "expired", error: "the transaction expired" }, { state: "not-in" }),
         row(6, 178 * min, "wallet", [["tokens", "credit", 61], ["tokens", "debit", 40], ["vserver", "refill", 12]], ok(178 * min, 4804611), { state: "in-block" }),
         row(7, 26 * 60 * min, "teams", [["teams", "post", 320]], { at: now - 26 * 60 * min + 400, status: 500, error: "you are not a member of this team", cause: "service", action: { index: 0, service: "teams", method: "post" } }, { state: "not-in" }),
@@ -48,7 +48,7 @@
     // What a node, or a page that sent a transaction, could put where the page shows words.
     const MARKUP = '<img src=x onerror="document.title=\'owned\'"><script>document.title="owned"</script>';
     const hostile = [
-        row(20, 3 * min, MARKUP, [[MARKUP, MARKUP, 5]], { at: now - 3 * min + 500, status: 500, outcome: MARKUP, level: MARKUP, error: MARKUP, block: { number: 7, id: MARKUP }, id: MARKUP, action: { index: 0, service: MARKUP, method: MARKUP } }, { state: "not-in", differs: true, to: MARKUP, id: MARKUP, unread: MARKUP, as: MARKUP, name: "abc" }),
+        row(20, 3 * min, MARKUP, [[MARKUP, MARKUP, 5]], { at: now - 3 * min + 500, status: 500, outcome: MARKUP, level: MARKUP, error: MARKUP, block: { number: 7, id: MARKUP }, id: MARKUP, action: { index: 0, service: MARKUP, method: MARKUP } }, { state: "not-in", differs: true, to: MARKUP, id: MARKUP, unread: MARKUP, as: MARKUP, background: true, words: MARKUP, name: "abc" }),
     ];
     const refuse = (code, message) => Promise.reject(Object.assign(new Error(message), { shown: ways.refusal(code, message) }));
     let asked = false;

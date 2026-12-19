@@ -94,6 +94,19 @@ test("what a row is of: its first action, how many more, the block and the page 
     assert.equal(ways.underOf(row({ actions: [], app: "ex" })), "no block · from ex");
 });
 
+test("a transaction no page asked for says so, in the list and on its own screen, with the app's own words; one a page asked for says nothing", () => {
+    const unasked = row({ app: "mining", shell: "home", background: true, words: "Claim what was mined", answer: { status: 200, outcome: "ok", level: "block", block: { number: 12, id: "ab" } } });
+    // (The helper's row is an action of another service than the app: the list says which app it came from, then this.)
+    assert.equal(ways.underOf(unasked), `${ways.underOf({ ...unasked, background: undefined })} · in the background`);
+    assert.equal(ways.underOf(unasked).startsWith("block 12"), true);
+    assert.equal(ways.backgroundOf(unasked), "no page asked for it · the app says: Claim what was mined");
+    assert.equal(ways.backgroundOf(row({ app: "mining", background: true })), "no page asked for it");
+    assert.equal(ways.backgroundOf(row({ app: "mining" })), "");
+    // (Words without the mark are not a background transaction's: nothing is said.)
+    assert.equal(ways.backgroundOf(row({ app: "mining", words: "anything" })), "");
+    assert.equal(ways.underOf(row({ app: "tokens" })).includes("background"), false);
+});
+
 test("whose page sent it: the app, and where it was shown when that was not its own address", () => {
     assert.equal(ways.pageOf(row({ app: "wallet" })), "wallet");
     assert.equal(ways.pageOf(row({ app: "appstore", shell: "home" })), "appstore, shown in Home");

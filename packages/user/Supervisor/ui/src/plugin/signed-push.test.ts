@@ -31,7 +31,7 @@ describe("a plugin's push is written down before it leaves, with what the node a
     let notedWhenSent: number;
     let host: { sendRequest(req: unknown): { status: number } };
     /** The app the signer says the transaction being signed is for (supervisor.ts `sendingFor`); undefined: none is being signed. */
-    let sendingFor: { app: string; shell?: string } | undefined;
+    let sendingFor: { app: string; shell?: string; background?: true; words?: string } | undefined;
     const supervisor = {
         checkOutgoing: () => undefined,
         pushAnswered: () => undefined,
@@ -108,6 +108,18 @@ describe("a plugin's push is written down before it leaves, with what the node a
         } finally {
             (supervisor as unknown as { parentOrigination: { app: string } }).parentOrigination.app = "wallet";
         }
+    });
+    it("A TRANSACTION NO PAGE ASKED FOR (sent in the background): the note says so, with the words its host gave for it; one a page asked for says neither", () => {
+        sendingFor = { app: "tokens", shell: "home", background: true, words: "burn what expired" };
+        host.sendRequest(push());
+        expect(theNote()).toMatchObject({ path: "plugin", app: "tokens", shell: "home", background: true, words: "burn what expired" });
+        for (const [name] of heldNotes()) dropHeld(name);
+        localStorage.clear();
+        sendingFor = { app: "tokens" };
+        host.sendRequest(push());
+        const plain = theNote() as { background?: unknown; words?: unknown };
+        expect(plain.background).toBeUndefined();
+        expect(plain.words).toBeUndefined();
     });
     it("A REFUSED PUSH IS IN THE LOG: the plugin is given the refusal as before, and the note holds it", () => {
         vi.spyOn(console, "error").mockImplementation(() => undefined);
