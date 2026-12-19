@@ -2432,842 +2432,314 @@ fn the_reserve_against_what_is_lent() {
 }
 
 // ---------------------------------------------------------------------------
-// adv-notice-left, adv-notice-overlap, adv-notice-chain: a level's notices under run 5's
-// rule (the coordinator's 19:40 line). An order under notice earns nothing. The level
-// counts its notices as a BATCH by the formula; a notice given after the batch's earliest
-// has run out starts a new batch, and the old one counts nothing from there.
+// adv-notice-lump: ONE notice beside an order that gives none, under run 5's rule (the
+// coordinator's 21:50 decision, C and D: NO THINNING). The noticed order counts WHOLE until
+// it has left; at or after its end its lender's `cancel` makes the covers
+// its leaving causes first and then takes it; where they do not fit the action's cover steps
+// the press is accepted with nothing moved (event 18) and the next press goes on.
+// (The reports of the level's batches of notices, adv-notice-left, adv-notice-overlap and
+// adv-notice-chain, went with the batches; commit 4954408f82 has them, and the thinning's
+// own figures of this report, as the measured alternative.)
 
 /// The bid level's count as W reads it.
 fn level_size(m: &ex_model::Model) -> u64 {
     m.walk_w(MK, 1).iter().map(|x| x.2).sum()
 }
 
-/// The EXACT count of the market's lend orders, from the orders themselves (as no service
-/// can on the walk): one that gave no notice whole, one under notice by what is left of its
-/// own time, one whose notice ran out nothing.
-fn exact_size(m: &ex_model::Model) -> u64 {
-    let m2 = &m.s2.markets[&MK];
-    let (now, secs) = (m2.time, m2.params.notice_secs as u128);
-    m.s2.lend_orders
-        .iter()
-        .filter(|(_, lo)| lo.sl > 0)
-        .map(|(id, lo)| {
-            let whole = m.order_figures(*id).map_or(0, |f| f.0) as u128;
-            if lo.notice_ends == 0 {
-                whole
-            } else {
-                whole * lo.notice_ends.saturating_sub(now) as u128 / secs
-            }
-        })
-        .sum::<u128>() as u64
-}
-
-/// Ann and bea each owe 6,000,000 quote and stand on ONE lendable bid level just under the
-/// price: an order of each given size, len1's, len2's, len3's.
-fn stood(rules: Rules, sizes: &[u64]) -> (World, Vec<u64>) {
-    let mut w = market(rules, 20_000_000);
-    w.quick = true;
-    for who in ["ann", "bea"] {
-        w.long(who, 36_000_000, 6_000_000);
-    }
-    w.ok("mm", Action::CancelAll { market: MK });
-    let ids = sizes
-        .iter()
-        .zip(["len1", "len2", "len3"])
-        .map(|(quote, who)| w.lend_bid(who, 1014, *quote))
-        .collect();
-    (w, ids)
-}
-
-/// The borrowers to their line with 1% to spare.
-fn to_the_line(w: &mut World) {
-    for who in ["ann", "bea"] {
-        w.withdraw_to_the_line(who, 10_000);
-    }
-}
-
-/// The borrowers add collateral for the day.
-fn add_for_the_day(w: &mut World) {
-    for who in ["ann", "bea"] {
-        w.ok(
-            who,
-            Action::ToMargin {
-                market: MK,
-                token: BASE,
-                amount: 4_000_000,
-            },
-        );
-    }
-}
-
-/// A keeper pokes and covers every hour.
-fn hourly(w: &mut World, hours: u32) {
-    for _ in 0..hours {
-        w.wait(HOUR);
-        tick(w);
-        w.cover_all("kee");
-    }
-}
-
 fn give(order: u64) -> Action {
     Action::Two(Action2::GiveNotice { order })
 }
 
-fn end(order: u64) -> Action {
-    Action::Two(Action2::EndNotice { order })
-}
-
-/// One run, measured from the block of the SECOND lender's notice.
-#[derive(Debug, Clone, PartialEq)]
-struct Left {
-    /// The level's counted size just after the second notice, and that order's whole size.
-    counted: u64,
-    whole: u64,
-    /// The hour after the second notice in which ann's position is first covered.
-    first: Option<u32>,
-    /// Cover steps in the day of the second notice, both positions.
-    steps: u32,
-    /// What ann is worth less than at the second notice, 0, 6, 12 and 24 hours after it.
-    ann: [i128; 4],
-}
-
-/// Two orders of 10,000,000 quote on the level, len1's and len2's; the borrowers stand on
-/// it with 1% to spare. Len1 gives notice; the borrowers add collateral for the day. A day
-/// later the notice has run out. It is ended at once by a keeper (`ended_at_once`), or
-/// nobody ends it. `left` seconds later the borrowers stand on len2's order again with 1%
-/// to spare, and len2 gives notice. From there a keeper pokes and covers every hour for the
-/// day of that notice.
-fn notice_left(rules: Rules, left: u32, ended_at_once: bool) -> Left {
-    let (mut w, ids) = stood(rules, &[10_000_000; 2]);
-    let (a, b) = (ids[0], ids[1]);
-    // What a claim of len1's order would pay in interest now (asked of a copy: a claim
-    // settles the generation first, the query answers it as last settled).
-    let interest = |w: &World| {
-        w.m.step(w.now, "len1", &Action::Claim { order: a })
-            .map_or(0, |(_, out)| {
-                out.transfers
-                    .iter()
-                    .filter(|t| t.data.w == "interest")
-                    .map(|t| t.amount)
-                    .sum::<u64>()
-            })
-    };
-    to_the_line(&mut w);
-    w.ok("len1", give(a));
-    let earned_then = interest(&w);
-    add_for_the_day(&mut w);
-    hourly(&mut w, 24);
-    let ends = w.m.s2.lend_orders[&a].notice_ends;
-    assert!(ends != 0 && ends <= w.now, "len1's notice has run out");
-    if ended_at_once {
-        w.ok("kee", end(a));
-    } else {
-        // Nothing holds len1's funds but len1: the order is free to leave (L2), un-ended.
-        assert!(w.m.free_order(a), "an order whose notice ran out may leave");
-    }
-    hourly(&mut w, left / HOUR);
-    to_the_line(&mut w);
-    let whole = w.m.order_figures(b).expect("len2's order").0;
-    // THE PROMISE (a batch never counts under 0): beside a notice that ran out, however
-    // long ago, an order that gave no notice counts whole.
-    assert_eq!(
-        level_size(&w.m),
-        whole,
-        "an order that gave no notice counts whole"
-    );
-    // THE PROMISE (shape (c)): from its `giveNotice` on, len1's order earned nothing.
-    assert_eq!(
-        interest(&w),
-        earned_then,
-        "an order under notice earns nothing"
-    );
-    let start = w.worth("ann");
-    w.ok("len2", give(b));
-    let counted = level_size(&w.m);
-    // THE PROMISE (the required outcome): a notice that ran out, ended or not, takes
-    // nothing from a notice given after it ran out.
-    assert_eq!(
-        counted, whole,
-        "a notice given after another ran out counts whole"
-    );
-    // THE PROMISE: ending the old notice afterwards changes no count. Asked of a copy.
-    if !ended_at_once {
-        let ended = w.m.step(w.now, "kee", &end(a)).expect("anybody ends it").0;
-        assert_eq!(
-            level_size(&ended),
-            whole,
-            "ending the old notice changes no count"
-        );
-    }
-    let mut r = Left {
-        counted,
-        whole,
-        first: None,
-        steps: 0,
-        ann: [0; 4],
-    };
-    for h in 0..=24u32 {
-        let held = w.position("ann").0;
-        r.steps += w.cover_all("kee");
-        if r.first.is_none() && w.position("ann").0 < held {
-            r.first = Some(h);
-        }
-        if let Some(i) = [0, 6, 12, 24].iter().position(|at| *at == h) {
-            r.ann[i] = start - w.worth("ann");
-        }
-        if h < 24 {
-            w.wait(HOUR);
-            tick(&mut w);
-        }
-    }
-    r
-}
-
-/// (how long the first notice was left; the run, the same ended at once and left un-ended).
-const NOTICE_LEFT: [(u32, Left); 3] = [
-    (
-        HOUR,
-        Left {
-            counted: 10_000_000,
-            whole: 10_000_000,
-            first: Some(2),
-            steps: 46,
-            ann: [0, 11_679, 22_180, 36_505],
-        },
-    ),
-    (
-        DAY,
-        Left {
-            counted: 10_000_000,
-            whole: 10_000_000,
-            first: Some(2),
-            steps: 46,
-            ann: [0, 12_030, 22_910, 38_148],
-        },
-    ),
-    (
-        10 * DAY,
-        Left {
-            counted: 10_000_000,
-            whole: 10_000_000,
-            first: Some(2),
-            steps: 46,
-            ann: [0, 32_002, 58_892, 98_240],
-        },
-    ),
-];
-
-#[test]
-fn adv_notice_left() {
-    let mut got = vec![];
-    for (left, _) in NOTICE_LEFT {
-        let (e, u) = (
-            notice_left(ADOPTED, left, true),
-            notice_left(ADOPTED, left, false),
-        );
-        println!("{left}: {e:?}");
-        println!("adv-notice-left: a notice that ran out, for {} h before the level's other lender gives notice. Ended at once: the second notice counts {} of {}; ann's position is first covered {:?} h after it; she is worth less by {:?} at 0, 6, 12 and 24 h; {} cover steps in the day. LEFT UN-ENDED: it counts {}; first covered {:?} h after it; worth less by {:?}; {} cover steps.", left / HOUR, e.counted, e.whole, e.first, e.ann, e.steps, u.counted, u.first, u.ann, u.steps);
-        // COST 0: left un-ended, every figure is the one of the run where it was ended at once.
-        assert_eq!(u, e, "left for {left} s: un-ended against ended at once");
-        got.push((left, e));
-    }
-    assert_eq!(got, NOTICE_LEFT);
-    println!("adv-notice-left: nobody gains and nobody loses by a notice left un-ended: the lender earns nothing from his `giveNotice` on, the next notice of the level counts whole, and ending the old one afterwards changes no count.");
-}
-
-/// One run of two notices that overlap, measured from the block of the SECOND notice.
-#[derive(Debug, Clone, PartialEq)]
-struct Overlap {
-    /// Hours after the second notice at which the level first counts nothing, and at which
-    /// nothing is left of the last notice.
-    zero: Option<u32>,
-    exact_zero: Option<u32>,
-    /// The most the level counted UNDER the exact count, and the hour of it.
-    short: (u64, u32),
-    first: Option<u32>,
-    steps: u32,
-    /// What ann is worth less than at the second notice, 12, 18 and 24 hours after it.
-    ann: [i128; 3],
-}
-
-/// Len1's and len2's orders of the given sizes on the level. Len1 gives notice; twelve
-/// hours later, half its notice left, the borrowers stand on the level with 1% to spare and
-/// len2 gives notice: the two run at the same time and are counted together. Twelve hours
-/// after that len1's notice has run out: a keeper ends it at once (`end_first`) or nobody
-/// touches the level's notices, for the rest of len2's day and `tail` days more.
-fn notice_overlap(rules: Rules, sizes: [u64; 2], end_first: bool, tail: u32) -> Overlap {
-    let (mut w, ids) = stood(rules, &sizes);
-    to_the_line(&mut w);
-    w.ok("len1", give(ids[0]));
-    add_for_the_day(&mut w);
-    hourly(&mut w, 12);
-    to_the_line(&mut w);
-    w.ok("len2", give(ids[1]));
-    let start = w.worth("ann");
-    let mut r = Overlap {
-        zero: None,
-        exact_zero: None,
-        short: (0, 0),
-        first: None,
-        steps: 0,
-        ann: [0; 3],
-    };
-    for h in 0..=24u32 {
-        if end_first && h == 12 {
-            w.ok("kee", end(ids[0]));
-        }
-        let (size, exact) = (level_size(&w.m), exact_size(&w.m));
-        // THE PROMISE (safety): the level never counts more than its orders have committed.
-        assert!(
-            size <= exact + 2,
-            "the level counts no more than its orders commit: {size} over {exact} at {h} h"
-        );
-        // THE PROMISE (ending mends): with the run-out notice ended, the level counts what
-        // is left of the other, to the rounding.
-        if end_first && h >= 12 {
-            assert!(
-                size + 2 >= exact,
-                "ended, the level counts what is left of the other notice: {size} of {exact} at {h} h"
-            );
-        }
-        if exact.saturating_sub(size) > r.short.0 {
-            r.short = (exact - size, h);
-        }
-        if r.zero.is_none() && size == 0 {
-            r.zero = Some(h);
-        }
-        if r.exact_zero.is_none() && exact == 0 {
-            r.exact_zero = Some(h);
-        }
-        let held = w.position("ann").0;
-        r.steps += w.cover_all("kee");
-        if r.first.is_none() && w.position("ann").0 < held {
-            r.first = Some(h);
-        }
-        if let Some(i) = [12, 18, 24].iter().position(|at| *at == h) {
-            r.ann[i] = start - w.worth("ann");
-        }
-        if h < 24 {
-            w.wait(HOUR);
-            tick(&mut w);
-        }
-    }
-    if tail > 0 {
-        hourly(&mut w, tail * 24);
-        assert_eq!((level_size(&w.m), exact_size(&w.m)), (0, 0), "days later");
-    }
-    r
-}
-
-/// (the two sizes; the first notice ended when it ran out; left with nobody touching the level).
-const NOTICE_OVERLAP: [([u64; 2], Overlap, Overlap); 2] = [
-    (
-        [10_000_000, 10_000_000],
-        Overlap {
-            zero: Some(24),
-            exact_zero: Some(24),
-            short: (1, 7),
-            first: Some(5),
-            steps: 40,
-            ann: [30_213, 37_108, 42_323],
-        },
-        Overlap {
-            zero: Some(18),
-            exact_zero: Some(24),
-            short: (1_685_371, 18),
-            first: Some(5),
-            steps: 29,
-            ann: [30_213, 41_783, 42_306],
-        },
-    ),
-    (
-        [15_000_000, 5_000_000],
-        Overlap {
-            zero: Some(24),
-            exact_zero: Some(24),
-            short: (1, 14),
-            first: Some(2),
-            steps: 46,
-            ann: [37_053, 39_506, 42_161],
-        },
-        Overlap {
-            zero: Some(15),
-            exact_zero: Some(24),
-            short: (1_264_305, 15),
-            first: Some(2),
-            steps: 29,
-            ann: [37_053, 41_735, 42_137],
-        },
-    ),
-];
-
-#[test]
-fn adv_notice_overlap() {
-    // By the formula two notices of sizes a and b, the first with 12 h left when the second
-    // is given, count (a * (12 - h) + b * (24 - h)) / 24 h hours on: 0 at the batch's
-    // weighted mean end, 18 h for equal sizes and 15 h for 15 and 5; exactly, b has until 24 h.
-    assert_eq!((12 + 24) / 2, 18);
-    assert_eq!((15 * 12 + 5 * 24) / 20, 15);
-    let mut got = vec![];
-    for (sizes, _, _) in NOTICE_OVERLAP {
-        let (e, u) = (
-            notice_overlap(ADOPTED, sizes, true, 0),
-            notice_overlap(
-                ADOPTED,
-                sizes,
-                false,
-                if sizes[0] == sizes[1] { 9 } else { 0 },
-            ),
-        );
-        println!("adv-notice-overlap: orders of {sizes:?}; the second notice given with half the first left. The first ENDED when it ran out: the level counts nothing from {:?} h after the second notice (nothing is left at {:?} h); at most {} under the exact count (at {} h); ann first covered at {:?} h, worth less by {:?} at 12, 18 and 24 h; {} cover steps. NOBODY TOUCHES THE LEVEL: it counts nothing from {:?} h; at most {} under the exact count (at {} h); first covered at {:?} h, worth less by {:?}; {} cover steps.", e.zero, e.exact_zero, e.short.0, e.short.1, e.first, e.ann, e.steps, u.zero, u.short.0, u.short.1, u.first, u.ann, u.steps);
-        println!("{sizes:?}: {e:?}\n    {u:?}");
-        // THE BOUND: the level says "all run out" at the batch's weighted mean end, not at
-        // its last end: under one notice period early.
-        let early = u.exact_zero.unwrap() - u.zero.unwrap();
-        assert!(early < 24, "{early} h early");
-        got.push((sizes, e, u));
-    }
-    assert_eq!(got, NOTICE_OVERLAP);
-}
-
-/// One run of three notices, measured from the block of the THIRD.
-#[derive(Debug, Clone, PartialEq)]
-struct Chain {
-    /// The level's count and the exact count just before the third notice, and just after.
-    before: (u64, u64),
-    after: (u64, u64),
-    /// What the level counts beyond the third notice's own remaining size two hours after
-    /// it: the older batch, still thinning.
-    kept: u64,
-    /// Hours after the third notice at which the level first counts nothing (the third
-    /// notice ends at 24).
-    zero: Option<u32>,
-    /// The most the level counted UNDER what is left of the third notice alone, and the hour.
-    under: (u64, u32),
-    first: Option<u32>,
-    steps: u32,
-    /// What ann is worth less than at the third notice, 0, 6, 12 and 24 hours after it.
-    ann: [i128; 4],
-}
-
-/// Three orders of 4,900,000 quote on the level (each of them needed by the borrowers). Len1 gives notice (A); 17 hours later
-/// len2 (B), while A runs; A runs out at 24 hours and is ended at once (`end_a`) or left.
-/// At 29 hours, B with half its notice left, the borrowers stand on the level with 1% to
-/// spare and len3 gives notice (C). From there a keeper pokes and covers every hour.
-/// `hold`: the two promises asserted (a rule that is only measured breaks one): the third
-/// notice counts for its whole time; and its `giveNotice` drops nothing from the count.
-fn notice_chain(rules: Rules, end_a: bool, hold: [bool; 2]) -> Chain {
-    let (mut w, ids) = stood(rules, &[4_900_000; 3]);
-    to_the_line(&mut w);
-    w.ok("len1", give(ids[0]));
-    add_for_the_day(&mut w);
-    hourly(&mut w, 17);
-    to_the_line(&mut w);
-    w.ok("len2", give(ids[1]));
-    add_for_the_day(&mut w);
-    hourly(&mut w, 7);
-    if end_a {
-        w.ok("kee", end(ids[0]));
-    }
-    hourly(&mut w, 5);
-    to_the_line(&mut w);
-    let before = (level_size(&w.m), exact_size(&w.m));
-    let start = w.worth("ann");
-    w.ok("len3", give(ids[2]));
-    let mut r = Chain {
-        before,
-        after: (level_size(&w.m), exact_size(&w.m)),
-        kept: 0,
-        zero: None,
-        under: (0, 0),
-        first: None,
-        steps: 0,
-        ann: [0; 4],
-    };
-    // THE SECOND PROMISE (the coordinator's 20:00 line): a notice that starts a new batch
-    // drops nothing: the notices of the batch before it go on thinning by their own formula.
-    assert!(
-        !hold[1] || r.after.0 + 2 >= r.before.0,
-        "a new notice drops nothing from the level's count: {} before it, {} after",
-        r.before.0,
-        r.after.0
-    );
-    for h in 0..=24u32 {
-        let (size, exact) = (level_size(&w.m), exact_size(&w.m));
-        // THE PROMISE (the required outcome): the third notice counts for its whole time,
-        // whatever ran out before it was given.
-        let own = w.m.order_figures(ids[2]).map_or(0, |f| f.0) * (24 - h) as u64 / 24;
-        if own.saturating_sub(size) > r.under.0 {
-            r.under = (own - size, h);
-        }
-        if h == 2 {
-            r.kept = size.saturating_sub(own);
-        }
-        assert!(
-            !hold[0] || size + 2 >= own,
-            "a notice counts for its whole time whatever ran out before it: {size} under {own} at {h} h"
-        );
-        assert!(
-            size <= exact + 2,
-            "the level counts no more than its orders commit: {size} over {exact} at {h} h"
-        );
-        if r.zero.is_none() && size == 0 {
-            r.zero = Some(h);
-        }
-        let held = w.position("ann").0;
-        r.steps += w.cover_all("kee");
-        if r.first.is_none() && w.position("ann").0 < held {
-            r.first = Some(h);
-        }
-        if let Some(i) = [0, 6, 12, 24].iter().position(|at| *at == h) {
-            r.ann[i] = start - w.worth("ann");
-        }
-        if h < 24 {
-            w.wait(HOUR);
-            tick(&mut w);
-        }
-    }
-    r
-}
-
-/// The coordinator's own candidate, as a planted rule: the re-base by the formula's count.
-fn by_the_count() -> Rules {
-    Rules {
-        name: "re-base by count",
-        ..planted(Fault::RebaseWhenAllOut)
-    }
-}
-
-/// Shape (a), the rule built first, as a planted rule: one batch, the old one set aside.
-fn one_batch() -> Rules {
-    Rules {
-        name: "one batch",
-        ..planted(Fault::OldBatchDropped)
-    }
-}
-
-#[test]
-fn adv_notice_chain() {
-    // Before C's notice (29 h): C whole, and of the batch A is 5 h past its end and B has
-    // 12 h left: (12 - 5) / 24 of an order by the formula, 12 / 24 exactly.
-    assert_eq!(4_900_000u64 + 4_900_000 * 7 / 24, 6_329_166);
-    assert_eq!(4_900_000u64 + 4_900_000 * 12 / 24, 7_350_000);
-    // The candidate, A left: C joins and the batch is (-5 + 12 + 24 - 3 h) / 24 of an order
-    // h hours on: under 0 from 10.33 h. A ended: (12 + 24 - 2 h) / 24: 0 at 18 h.
-    assert!(31 - 3 * 10 > 0 && 31 - 3 * 11 < 0 && 36 - 2 * 18 == 0);
-    // The rule as built: C's notice starts a new batch and the batch of A and B goes on
-    // counting beside it: the same 7 / 24 of an order after the notice as before it
-    // (`kept`, two hours on, is measured: a cover has taken from the level by then).
-    let runs = [
-        (
-            "the rule as built (two batches), A LEFT UN-ENDED",
-            ADOPTED,
-            false,
-            [true, true],
-        ),
-        (
-            "the rule as built, A ended when it ran out",
-            ADOPTED,
-            true,
-            [true, true],
-        ),
-        (
-            "SHAPE (a) (one batch, the old one set aside), A LEFT UN-ENDED",
-            one_batch(),
-            false,
-            [true, false],
-        ),
-        (
-            "SHAPE (a), A ended when it ran out",
-            one_batch(),
-            true,
-            [true, false],
-        ),
-        (
-            "THE CANDIDATE (re-base when the formula counts 0), A LEFT UN-ENDED",
-            by_the_count(),
-            false,
-            [false, true],
-        ),
-        (
-            "THE CANDIDATE, A ended when it ran out",
-            by_the_count(),
-            true,
-            [false, true],
-        ),
-    ];
-    let mut got = vec![];
-    for (name, rules, end_a, hold) in runs {
-        // The rule as built holds both promises; each other rule is measured without the one it breaks.
-        let r = notice_chain(rules, end_a, hold);
-        println!("adv-notice-chain, {name}: the level counts {} (exact {}) before C's notice and {} (exact {}) after; {} beyond C's own two hours on; nothing from {:?} h after it; at most {} under what is left of C's own notice (at {} h); ann first covered at {:?} h, worth less by {:?} at 0, 6, 12 and 24 h; {} cover steps.", r.before.0, r.before.1, r.after.0, r.after.1, r.kept, r.zero, r.under.0, r.under.1, r.first, r.ann, r.steps);
-        println!("{r:?}");
-        got.push((name, r));
-    }
-    for (i, (name, r)) in got.into_iter().enumerate() {
-        assert_eq!(r, NOTICE_CHAIN[i], "{name}");
-    }
-}
-
-/// The rule as built (two batches) with A left, with A ended; shape (a) (one batch) likewise;
-/// the candidate (re-base by the count) likewise.
-const NOTICE_CHAIN: [Chain; 6] = [
-    Chain {
-        before: (6_329_166, 7_350_000),
-        after: (6_329_166, 7_350_000),
-        kept: 612_500,
-        zero: Some(24),
-        under: (1, 5),
-        first: Some(1),
-        steps: 50,
-        ann: [0, 10_252, 15_320, 24_796],
-    },
-    Chain {
-        before: (7_350_000, 7_350_000),
-        after: (7_350_000, 7_350_000),
-        kept: 2_041_666,
-        zero: Some(24),
-        under: (1, 17),
-        first: Some(2),
-        steps: 46,
-        ann: [0, 9_772, 18_767, 27_414],
-    },
-    Chain {
-        before: (6_329_166, 7_350_000),
-        after: (4_900_000, 7_350_000),
-        kept: 0,
-        zero: Some(24),
-        under: (1, 2),
-        first: Some(0),
-        steps: 48,
-        ann: [5_060, 8_978, 14_012, 23_457],
-    },
-    Chain {
-        before: (7_350_000, 7_350_000),
-        after: (4_900_000, 7_350_000),
-        kept: 0,
-        zero: Some(24),
-        under: (1, 5),
-        first: Some(0),
-        steps: 46,
-        ann: [11_236, 13_351, 18_035, 26_820],
-    },
-    Chain {
-        before: (6_329_166, 7_350_000),
-        after: (6_329_166, 7_350_000),
-        kept: 612_500,
-        zero: Some(11),
-        under: (2_167_511, 10),
-        first: Some(1),
-        steps: 26,
-        ann: [0, 13_484, 21_599, 24_579],
-    },
-    Chain {
-        before: (7_350_000, 7_350_000),
-        after: (7_350_000, 7_350_000),
-        kept: 2_041_667,
-        zero: Some(18),
-        under: (932_803, 18),
-        first: Some(2),
-        steps: 35,
-        ann: [0, 9_772, 18_767, 27_358],
-    },
-];
-
-/// One run of ONE notice beside an order that gives none, by the hour to 30 hours.
-#[derive(Debug, Clone, PartialEq)]
+/// One run of ONE notice beside an order that gives none: the day of the notice by the
+/// hour, then the lender's `cancel` once a block from the notice's end until it has left.
+#[derive(Debug, Clone, PartialEq, Default)]
 struct Lump {
-    /// The most the level's count fell from one hour to the next (the covers' own fills
-    /// apart), and the hour it fell in.
-    fall: (u64, u32),
-    /// Cover steps before the notice's last hour, in the block of its end, and after it.
-    steps: [u32; 3],
-    /// Base atoms the covers sold of both positions before the end, and in the block of it.
+    /// The level's count as W reads it: before the notice, in the block before its end,
+    /// and when the order has left.
+    count: [u64; 3],
+    /// Cover steps in the day of the notice (to the block before its end, the trader's
+    /// own trades with them), and by the lender's presses.
+    steps: [u32; 2],
+    /// Base atoms those covers sold of both positions.
     sold: [u64; 2],
-    /// What ann is worth less than at the notice, 12, 23, 24 and 30 hours after it.
-    ann: [i128; 4],
-    /// What tak gains by selling 1,000,000 base one block (6 s) before the notice's end,
-    /// known a day ahead, and buying it back after the covers of the end's block.
+    /// The lender's presses from the end until the order had left; those of them accepted
+    /// with nothing moved (event 18); seconds past its end the order was kept.
+    presses: [u32; 3],
+    /// What ann is worth less than at the notice: 12 h and 23 h after it, in the block
+    /// before the end, when the order has left, 30 h after the notice.
+    ann: [i128; 5],
+    /// What the trader who knows the end gains (see `notice_lump`), and the base he sold
+    /// before it.
     tak: i128,
+    walked: u64,
 }
 
-/// The level holds two orders: len1's, 4,900,000 quote, and len2's, `rest`; the borrowers stand
-/// on it with 1% to spare; len1 gives notice for his. A keeper pokes and covers every hour.
-/// `hold`: THE PROMISE of thinning is asserted: no hour takes more than a 24th of the noticed
-/// order from the level's count, so no cover falls at a moment known a day ahead. (r4's own
-/// notice, the sixth addition, counts the order whole until its lender's leaving action at
-/// or after the end: planted `NoticeNotThinned` counts it whole until the end and then
-/// nothing, which is that rule with the leaving action at the end.)
-fn notice_lump(rules: Rules, rest: u64, hold: bool) -> Lump {
+/// The level holds two orders: len1's, 4,900,000 quote, and len2's, `rest` (0: none, the
+/// noticed order is the whole level); the borrowers stand on it at their line; len1 gives
+/// notice for his. A keeper pokes and covers every hour of the day; from the notice's end
+/// len1 presses `cancel` once a block until his order has left.
+/// `trader` 1: THE WAITING TRADER sells 1,000,000 base one block before the end, known a
+/// day ahead, and buys it back when the order has left. 2: THE WALKER sells 1,000,000 in
+/// each of the ten blocks before the end, as far as the rules let him, and buys back what
+/// he sold when the order has left.
+/// `hold`, THE PROMISES: the notice takes nothing from the level's count; the count does
+/// not fall while the notice runs but by the covers' own fills; a press that does not take the order moves nothing and says so (event 18); when the
+/// order has left nobody is outside.
+fn notice_lump(rules: Rules, rest: u64, trader: u8, hold: bool) -> Lump {
+    use ex_model::stage2::Event2;
     let noticed = 4_900_000u64;
     // The borrowers' debt grows with the level, so that they need all of it: 6,000,000
-    // each beside an equal order, 2.5 and 10 times that beside the larger ones.
-    let k = ((noticed + rest) / (2 * noticed)).min(2);
+    // each beside an equal order or none, 2.5 and 10 times that beside the larger ones.
+    let k = ((noticed + rest) / (2 * noticed)).clamp(1, 2);
     let mut w = market(rules, 20_000_000 * k);
     w.quick = true;
     for who in ["ann", "bea"] {
         w.long(who, 36_000_000 * k, 6_000_000 * k);
     }
     w.ok("mm", Action::CancelAll { market: MK });
-    let ids = [
-        w.lend_bid("len1", 1014, noticed),
-        w.lend_bid("len2", 1014, rest),
-    ];
+    let order = w.lend_bid("len1", 1014, noticed);
+    if rest > 0 {
+        w.lend_bid("len2", 1014, rest);
+    }
     for who in ["ann", "bea"] {
         w.withdraw_to_the_line(who, 0);
     }
-    if let Err(text) = w.act("len1", give(ids[0])) {
+    let mut r = Lump::default();
+    r.count[0] = level_size(&w.m);
+    if let Err(text) = w.act("len1", give(order)) {
         println!("adv-notice-lump, beside {rest}: giveNotice is {text}");
-        return Lump {
-            fall: (0, 0),
-            steps: [0; 3],
-            sold: [0; 2],
-            ann: [0; 4],
-            tak: 0,
-        };
+        return Lump::default();
     }
+    let ends = w.m.s2.lend_orders[&order].notice_ends;
+    assert!(
+        !hold || level_size(&w.m) == r.count[0],
+        "the notice takes nothing from the level's count: {} before it, {} after",
+        r.count[0],
+        level_size(&w.m)
+    );
     let start = w.worth("ann");
     let held = |w: &World| w.position("ann").0 + w.position("bea").0;
-    let mut r = Lump {
-        fall: (0, 0),
-        steps: [0; 3],
-        sold: [0; 2],
-        ann: [0; 4],
-        tak: 0,
+    let outside = |w: &World| {
+        ["ann", "bea"]
+            .iter()
+            .filter(|who| {
+                w.m.s2
+                    .positions
+                    .get(&(who.to_string(), MK))
+                    .is_some_and(|p| !w.m.inside_position(MK, p))
+            })
+            .count()
     };
+    let (covers, base) = (w.covers, held(&w));
     let mut size = level_size(&w.m);
-    let mut tak = 0;
-    for h in 1..=30u32 {
-        let (mut fell, mut by_k1) = (0, (0, 0));
-        if h == 24 {
-            w.wait(HOUR - 6);
-            tak = w.worth("tak");
-            // (Run 5: K1 of tak's sale covers the least that leaves the borrowers inside, and
-            // a cover fills from the level. The count is read around his sale, the covers' own
-            // fills apart, as it is around the keeper's; his sale's covers are counted with
-            // the block of the end.)
-            tick(&mut w);
-            fell = size.saturating_sub(level_size(&w.m));
-            let (covers, base) = (w.covers, held(&w));
-            w.sell("tak", 1_000_000);
-            by_k1 = (w.covers - covers, base - held(&w));
-            size = level_size(&w.m);
-            w.wait(6);
-        } else {
-            w.wait(HOUR);
-        }
+    for h in 1..=23u32 {
+        w.wait(HOUR);
         tick(&mut w);
         let now = level_size(&w.m);
-        let fell = fell + size.saturating_sub(now);
-        if fell > r.fall.0 {
-            r.fall = (fell, h);
-        }
         assert!(
-            !hold || fell <= noticed / 24 + 2,
-            "no hour takes more than a 24th of the noticed order from the count: {fell} in hour {h}"
+            !hold || now >= size,
+            "the count does not fall while the notice runs: {size} to {now} in hour {h}"
         );
-        let before = held(&w);
-        let n = w.cover_all("kee");
-        let i = (h >= 24) as usize + (h > 24) as usize;
-        r.steps[i] += n + by_k1.0;
-        if i < 2 {
-            r.sold[i] += before - held(&w) + by_k1.1;
-        }
-        if h == 24 {
-            w.buy("tak", 1_000_000);
-            r.tak = w.worth("tak") - tak;
-        }
+        w.cover_all("kee");
         size = level_size(&w.m);
-        if let Some(i) = [12, 23, 24, 30].iter().position(|at| *at == h) {
-            r.ann[i] = start - w.worth("ann");
+        if h == 12 {
+            r.ann[0] = start - w.worth("ann");
         }
     }
+    r.ann[1] = start - w.worth("ann");
+    // The last hour, to the block before the end.
+    let tak = w.worth("tak");
+    let mut walked = 0;
+    if trader == 2 {
+        w.wait(ends - 60 - w.now);
+        for _ in 0..9 {
+            walked += w.sell("tak", 1_000_000).0;
+            w.wait(6);
+        }
+    } else {
+        w.wait(ends - 6 - w.now);
+    }
+    if trader > 0 {
+        walked += w.sell("tak", 1_000_000).0;
+    }
+    r.walked = walked;
+    r.steps[0] = w.covers - covers;
+    r.sold[0] = base - held(&w);
+    r.count[1] = level_size(&w.m);
+    r.ann[2] = start - w.worth("ann");
+    // The end's block: the lender presses once a block until his order has left.
+    w.wait(ends - w.now);
+    let (covers, base) = (w.covers, held(&w));
+    loop {
+        let whole = w.m.order_figures(order).map(|f| f.0);
+        let out = w.ok("len1", Action::Cancel { order });
+        r.presses[0] += 1;
+        if !w.m.orders.contains_key(&order) {
+            break;
+        }
+        r.presses[1] += 1;
+        let said = out
+            .more
+            .events
+            .iter()
+            .filter(|e| matches!(e, Event2::CoversFirst { .. }))
+            .count();
+        assert!(
+            !hold || (said == 1 && w.m.order_figures(order).map(|f| f.0) == whole),
+            "a press that does not take the order moves nothing of it and says so"
+        );
+        assert!(r.presses[0] < 200, "the order never leaves");
+        w.wait(6);
+    }
+    r.presses[2] = w.now - ends;
+    r.steps[1] = w.covers - covers;
+    r.sold[1] = base - held(&w);
+    r.count[2] = level_size(&w.m);
+    r.ann[3] = start - w.worth("ann");
+    assert!(
+        !hold || outside(&w) == 0,
+        "when the order has left nobody is outside: {} are",
+        outside(&w)
+    );
+    // The trader buys back what he sold, a block at a time.
+    for _ in 0..100 {
+        if walked == 0 {
+            break;
+        }
+        w.wait(6);
+        let bought = w.buy("tak", walked).0;
+        if bought == 0 {
+            break;
+        }
+        walked -= bought.min(walked);
+    }
+    r.tak = w.worth("tak") - tak;
+    for _ in 0..6 {
+        w.wait(HOUR);
+        tick(&mut w);
+        w.cover_all("kee");
+    }
+    r.ann[4] = start - w.worth("ann");
+    // (i): "no default" (I16, and at the pool as it stands) after every step of the run.
+    assert!(
+        !hold || w.defaults == 0,
+        "no default: {} steps broke it, the first {:?}",
+        w.defaults,
+        w.first_default
+    );
     r
 }
 
-/// R4's notice without thinning, as a planted rule.
-fn lump() -> Rules {
-    Rules {
-        name: "no thinning",
-        ..planted(Fault::NoticeNotThinned)
-    }
-}
+/// The rows of the report: the level beside the notice, and the trader.
+const LUMPS: [(u64, u8); 8] = [
+    (93_100_000, 0),
+    (19_600_000, 0),
+    (19_600_000, 1),
+    (19_600_000, 2),
+    (4_900_000, 0),
+    (4_900_000, 1),
+    (4_900_000, 2),
+    (0, 0),
+];
 
 #[test]
 fn adv_notice_lump() {
-    // The notice is 5%, 20% and 50% of the level.
+    // The notice is 5%, 20%, 50% of the level, and all of it.
     assert_eq!(
         (4_900_000 * 20, 4_900_000 * 5, 4_900_000 * 2),
         (98_000_000, 24_500_000, 9_800_000)
     );
     let mut got = vec![];
-    for (i, rest) in [93_100_000u64, 19_600_000, 4_900_000]
-        .into_iter()
-        .enumerate()
-    {
-        for (j, (name, rules)) in [
-            ("thinning as built", ADOPTED),
-            ("NO THINNING (r4's notice)", lump()),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let r = notice_lump(rules, rest, j == 0);
-            println!("adv-notice-lump, a notice of 4900000 beside {rest} ({}% of the level), {name}: the count fell at most {} in one hour (hour {}); cover steps {:?} and base sold {:?} before the end and in its block; ann worth less by {:?} at 12, 23, 24 and 30 h; tak gains {}.", 490_000_000 / (4_900_000 + rest), r.fall.0, r.fall.1, r.steps, r.sold, r.ann, r.tak);
-            println!("{r:?}");
-            got.push((2 * i + j, r));
-        }
+    for (rest, trader) in LUMPS {
+        let r = notice_lump(ADOPTED, rest, trader, true);
+        println!("adv-notice-lump, a notice of 4900000 beside {rest} ({}% of the level), {}: the count {:?} before the notice, before its end and when the order has left; cover steps {:?} and base sold {:?} in the day and by the lender's presses; {} presses, {} of them moved nothing, the order kept {} s past its end; ann worth less by {:?} at 12 h, 23 h, before the end, when it has left, at 30 h; the trader sold {} before the end and gains {}.", 490_000_000 / (4_900_000 + rest), ["nobody trades", "the waiting trader", "the walker"][trader as usize], r.count, r.steps, r.sold, r.presses[0], r.presses[1], r.presses[2], r.ann, r.walked, r.tak);
+        println!("{r:?}");
+        got.push(r);
+    }
+    // (iii): THE TRADER WHO KNOWS THE END GAINS NOTHING by waiting for it, in any row.
+    for (i, r) in got.iter().enumerate() {
+        assert!(r.tak <= 0, "row {i}: the trader gains {}", r.tak);
     }
     assert_eq!(got.len(), NOTICE_LUMP.len());
-    for (i, r) in got {
+    for (i, r) in got.into_iter().enumerate() {
         assert_eq!(r, NOTICE_LUMP[i], "row {i}");
     }
 }
 
-/// Per level (the notice 5%, 20%, 50% of it): thinning as built, then no thinning. Beside
-/// 93,100,000 the order is `not needed` (it may leave at once, L2): rows of nothing.
-const NOTICE_LUMP: [Lump; 6] = [
+/// Per row of `LUMPS`. Beside 93,100,000 the order is `not needed` (it may leave at once,
+/// L2): a row of nothing.
+const NOTICE_LUMP: &[Lump] = &[
     Lump {
-        fall: (0, 0),
-        steps: [0, 0, 0],
+        count: [0, 0, 0],
+        steps: [0, 0],
         sold: [0, 0],
-        ann: [0, 0, 0, 0],
+        presses: [0, 0, 0],
+        ann: [0, 0, 0, 0, 0],
         tak: 0,
+        walked: 0,
     },
     Lump {
-        fall: (0, 0),
-        steps: [0, 0, 0],
-        sold: [0, 0],
-        ann: [0, 0, 0, 0],
+        count: [24_500_000, 24_500_000, 10_929_072],
+        steps: [10, 4],
+        sold: [100_283, 11_360_047],
+        presses: [2, 1, 6],
+        ann: [1_144, 2_998, 2_998, 61_845, 62_913],
         tak: 0,
+        walked: 0,
     },
     Lump {
-        fall: (204_167, 1),
-        steps: [41, 3, 0],
-        sold: [10_385_793, 252_729],
-        ann: [38_288, 62_303, 64_195, 64_996],
-        tak: -1_069,
+        count: [24_500_000, 23_877_928, 9_491_160],
+        steps: [12, 2],
+        sold: [120_352, 12_156_726],
+        presses: [1, 0, 0],
+        ann: [1_144, 2_998, 3_254, 66_864, 67_741],
+        tak: -10_574,
+        walked: 1_000_000,
     },
     Lump {
-        fall: (4_775_586, 24),
-        steps: [10, 4, 0],
-        sold: [100_283, 12_176_795],
-        ann: [1_144, 2_998, 66_864, 67_622],
-        tak: -10_579,
+        count: [24_500_000, 23_877_928, 9_446_084],
+        steps: [12, 2],
+        sold: [120_352, 12_213_740],
+        presses: [1, 0, 0],
+        ann: [1_144, 2_998, 3_254, 67_223, 68_095],
+        tak: -10_574,
+        walked: 1_000_000,
     },
     Lump {
-        fall: (204_167, 1),
-        steps: [46, 3, 0],
-        sold: [4_854_380, 93_959],
-        ann: [19_492, 27_658, 28_228, 28_553],
-        tak: -1_148,
+        count: [9_800_000, 9_800_000, 2_518_522],
+        steps: [4, 4],
+        sold: [40_100, 5_272_329],
+        presses: [2, 1, 6],
+        ann: [569, 1_471, 1_471, 33_984, 34_281],
+        tak: 0,
+        walked: 0,
     },
     Lump {
-        fall: (4_900_000, 24),
-        steps: [4, 4, 0],
-        sold: [40_100, 5_123_447],
-        ann: [569, 1_471, 35_047, 35_351],
-        tak: -3_983,
+        count: [9_800_000, 9_800_000, 2_378_268],
+        steps: [6, 2],
+        sold: [60_157, 5_103_390],
+        presses: [1, 0, 0],
+        ann: [569, 1_471, 1_610, 35_047, 35_352],
+        tak: -848,
+        walked: 431_859,
+    },
+    Lump {
+        count: [9_800_000, 9_700_480, 2_367_980],
+        steps: [16, 2],
+        sold: [160_877, 5_023_509],
+        presses: [1, 0, 0],
+        ann: [569, 1_471, 2_215, 35_114, 35_418],
+        tak: -798,
+        walked: 431_859,
+    },
+    Lump {
+        count: [4_900_000, 4_900_000, 0],
+        steps: [2, 4],
+        sold: [20_047, 3_221_437],
+        presses: [2, 1, 6],
+        ann: [569, 1_442, 1_442, 17_047, 17_645],
+        tak: 0,
+        walked: 0,
     },
 ];
 
@@ -3392,89 +2864,30 @@ fn each_promise_fails_with_its_fault() {
     });
     // Run 4's candidate: the floor of a block's covers does not hold under the contract (the
     // switch off), nor under the shape whose edge moves with the average the cover carries.
-    // Run 5, the coordinator's 19:40 line: a level's notices.
-    red("adv-notice-left, no re-base", || {
-        drop(notice_left(planted(Fault::NoRebase), DAY, false))
-    });
-    red("adv-notice-left, no clamp at 0", || {
-        drop(notice_left(planted(Fault::NoticeNotClamped), DAY, false))
-    });
-    red("adv-notice-left, the wrong side at endNotice", || {
-        drop(notice_left(planted(Fault::RebaseWrongSide), HOUR, false))
-    });
-    red("adv-notice-left, endNotice keeps the weight", || {
-        drop(notice_left(
-            planted(Fault::EndNoticeKeepsWeight),
-            HOUR,
-            true,
-        ))
-    });
-    red("adv-notice-left, an order under notice earns", || {
-        drop(notice_left(planted(Fault::NoticedEarns), DAY, false))
-    });
-    red("adv-notice-overlap, the commitment not thinned", || {
-        drop(notice_overlap(
-            planted(Fault::NoticeNotThinned),
-            [10_000_000; 2],
-            false,
-            0,
-        ))
-    });
-    red("adv-notice-overlap, ending does not mend", || {
-        drop(notice_overlap(
-            planted(Fault::EndNoticeKeepsWeight),
-            [10_000_000; 2],
-            true,
-            0,
-        ))
-    });
-    red("adv-notice-lump, the commitment not thinned", || {
-        drop(notice_lump(
-            planted(Fault::NoticeNotThinned),
-            4_900_000,
-            true,
-        ))
-    });
-    red("adv-notice-chain, the re-base by the count", || {
-        drop(notice_chain(
-            planted(Fault::RebaseWhenAllOut),
-            false,
-            [true, true],
-        ))
-    });
-    red("adv-notice-chain, no re-base", || {
-        drop(notice_chain(planted(Fault::NoRebase), false, [true, true]))
-    });
-    // (Each of the two is seen by the first promise of the chain, by its words: the count
-    // falls from 6,329,166 to 4,900,000 at C's notice.)
-    red_says(
-        "adv-notice-chain, one batch only",
-        "a new notice drops nothing from the level's count: 6329166 before it, 4900000 after",
+    // Run 5, the coordinator's 21:50 decision, C: no thinning of a lender's notice. (The
+    // rows of adv-notice-left, adv-notice-overlap and adv-notice-chain went with them.)
+    red(
+        "adv-notice-lump, a noticed order counted less than whole",
         || {
-            drop(notice_chain(
-                planted(Fault::OldBatchDropped),
-                false,
-                [true, true],
+            drop(notice_lump(
+                planted(Fault::NoticeCountedLess),
+                4_900_000,
+                0,
+                true,
             ))
         },
     );
-    red_says(
-        "adv-notice-chain, the older batch not counted",
-        "a new notice drops nothing from the level's count: 6329166 before it, 4900000 after",
+    red(
+        "adv-notice-lump, the order leaves before the covers",
         || {
-            drop(notice_chain(
-                planted(Fault::OlderNotCounted),
-                false,
-                [true, true],
+            drop(notice_lump(
+                planted(Fault::LeavesBeforeCovers),
+                4_900_000,
+                0,
+                true,
             ))
         },
     );
-    red("adv-notice-chain, a re-base at every notice", || {
-        assert_eq!(
-            notice_chain(planted(Fault::RebaseEarly), false, [true, true]),
-            NOTICE_CHAIN[0]
-        )
-    });
     // I16 (run 5). The three causes, each planted: the band read at 5%; the action's legs going
     // on while K1 has left a position outside (the candidate less its part (b)); and K1 passing
     // over the sender's own is `the_walkers_own_position` in tests/k2.rs.

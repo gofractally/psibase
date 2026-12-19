@@ -59,6 +59,16 @@ struct Tally {
     /// interest not charged.
     cut: u32,
     forgone: u64,
+    /// Run 5, C of 21:50 (no thinning). `waited`: leavings of an order whose notice had
+    /// ended that were accepted with nothing moved (event 18 for the order). Of the orders
+    /// so kept: `left_late` left later, the longest kept `kept_most` seconds from its first
+    /// such press, the most presses one took `presses_most`; `pending` were still kept at
+    /// their stream's end.
+    waited: u32,
+    left_late: u32,
+    kept_most: u32,
+    presses_most: u32,
+    pending: u32,
 }
 
 /// One stream. `Err`: the first step the invariants or the picture refuse.
@@ -73,6 +83,8 @@ fn stream(seed: u64, faults: Faults) -> Result<Tally, String> {
     w.checked = false;
     let mut pic = Picture2::read(&w.m);
     let mut t = Tally::default();
+    // The orders kept past their notice's end: the time of the first press, the presses.
+    let mut kept: std::collections::BTreeMap<u64, (u32, u32)> = Default::default();
     // Mostly lenders, mostly borrowers: a few are asked to be both (I15).
     let lenders = ["len1", "len2", "len3"];
     let borrowers = ["ann", "bea", "cyd"];
@@ -316,6 +328,23 @@ fn stream(seed: u64, faults: Faults) -> Result<Tally, String> {
                 t.borrowed += out.more.take.is_some_and(|x| x.borrowed > 0) as u32;
                 t.cut += !out.more.forgone.is_empty() as u32;
                 t.forgone += out.more.forgone.iter().map(|f| f.2).sum::<u64>();
+                for e in &out.more.events {
+                    if let ex_model::stage2::Event2::CoversFirst { action, order, .. } = e {
+                        if *action >= 3 && next.notice_ended(*order) {
+                            t.waited += 1;
+                            kept.entry(*order).or_insert((w.now, 0)).1 += 1;
+                        }
+                    }
+                }
+                kept.retain(|order, (since, presses)| {
+                    if next.s2.lend_orders.get(order).is_some_and(|lo| lo.sl > 0) {
+                        return true;
+                    }
+                    t.left_late += 1;
+                    t.kept_most = t.kept_most.max(w.now - *since);
+                    t.presses_most = t.presses_most.max(*presses);
+                    false
+                });
                 w.m = next;
                 t.closed += (w.m.s2.lend.len() < lend0) as u32;
                 t.edge_moves += (edge(&w) != edge0) as u32;
@@ -323,6 +352,7 @@ fn stream(seed: u64, faults: Faults) -> Result<Tally, String> {
         }
         w.wait(1);
     }
+    t.pending = kept.len() as u32;
     Ok(t)
 }
 
@@ -358,6 +388,11 @@ fn streams_of_lenders() {
         all.forgone += t.forgone;
         all.closed += t.closed;
         all.edge_moves += t.edge_moves;
+        all.waited += t.waited;
+        all.left_late += t.left_late;
+        all.kept_most = all.kept_most.max(t.kept_most);
+        all.presses_most = all.presses_most.max(t.presses_most);
+        all.pending += t.pending;
     }
     println!("{} streams of lenders: {all:?}", seeds());
     // The streams reached what they are for: a walk through nothing is not a pass.
@@ -385,11 +420,11 @@ fn the_streams_find_what_is_planted() {
         (Fault::LendCountKept, "I15"),
         (Fault::LenderBorrows, "I15"),
         (Fault::LendEventsMissing, "picture"),
-        // Run 5: the level's notice figures against its orders (the side rule). (The
-        // streams do not reach a second or third batch on one level: those are held by
-        // `a_third_batch_of_notices_is_never_needed` in tests/hand2.rs and by `notice-rebase`.)
-        (Fault::RebaseWrongSide, "I11"),
+        // Run 5, C of 21:50: the level's one notice figure against its orders.
         (Fault::EndNoticeKeepsWeight, "I11"),
+        // A noticed order counted less than whole: the engine's thinner count forgoes
+        // interest (C4b) that the checker, with its own count from the orders, sees due.
+        (Fault::NoticeCountedLess, "I7"),
     ] {
         let found = (1..=seeds())
             .filter_map(|seed| stream(seed, Faults::one(fault)).err())

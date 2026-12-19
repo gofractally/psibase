@@ -292,7 +292,7 @@
           },
           {
             "name": "lendChanged",
-            "fields": [1, 0, 792, -3, 0, "101010195", "0", "0", "0", 0, "0", "0", 0, "0", "0"]
+            "fields": [1, 0, 792, -3, 0, "101010195", "0", "0", "0"]
           },
           {
             "name": "orderChanged",
@@ -329,7 +329,7 @@
           },
           {
             "name": "lendChanged",
-            "fields": [1, 0, 792, -3, 0, "202020390", "0", "0", "0", 0, "0", "0", 0, "0", "0"]
+            "fields": [1, 0, 792, -3, 0, "202020390", "0", "0", "0"]
           },
           {
             "name": "orderChanged",
@@ -387,7 +387,7 @@
           },
           {
             "name": "lendChanged",
-            "fields": [1, 1, 840, -3, 1, "990000", "0", "0", "0", 0, "0", "0", 0, "0", "0"]
+            "fields": [1, 1, 840, -3, 1, "990000", "0", "0", "0"]
           },
           {
             "name": "orderChanged",
@@ -554,13 +554,13 @@
         }
       },
       {
-        "query": "public { lendBook(market: 1, side: BID) { edges { node { price { m x } generation lendShares noticedShares noticeWeight dueShares noticeBase olderNoticedShares olderNoticeWeight olderNoticeBase interestAcc snap lendable earning } } } }",
+        "query": "public { lendBook(market: 1, side: BID) { edges { node { price { m x } generation lendShares noticedShares interestAcc snap lendable earning } } } }",
         "answer": {
           "public": {
             "lendBook": {
               "edges": [
                 {
-                  "node": { "price": { "m": 792, "x": -3 }, "generation": 0, "lendShares": "202020390", "noticedShares": "0", "noticeWeight": "0", "dueShares": "0", "noticeBase": 0, "olderNoticedShares": "0", "olderNoticeWeight": "0", "olderNoticeBase": 0, "interestAcc": "0", "snap": "0", "lendable": "202020390", "earning": true }
+                  "node": { "price": { "m": 792, "x": -3 }, "generation": 0, "lendShares": "202020390", "noticedShares": "0", "interestAcc": "0", "snap": "0", "lendable": "202020390", "earning": true }
                 }
               ]
             }
@@ -568,13 +568,13 @@
         }
       },
       {
-        "query": "public { lendBook(market: 1, side: ASK) { edges { node { price { m x } generation lendShares noticedShares noticeWeight dueShares noticeBase olderNoticedShares olderNoticeWeight olderNoticeBase interestAcc snap lendable earning } } } }",
+        "query": "public { lendBook(market: 1, side: ASK) { edges { node { price { m x } generation lendShares noticedShares interestAcc snap lendable earning } } } }",
         "answer": {
           "public": {
             "lendBook": {
               "edges": [
                 {
-                  "node": { "price": { "m": 840, "x": -3 }, "generation": 1, "lendShares": "990000", "noticedShares": "0", "noticeWeight": "0", "dueShares": "0", "noticeBase": 0, "olderNoticedShares": "0", "olderNoticeWeight": "0", "olderNoticeBase": 0, "interestAcc": "0", "snap": "0", "lendable": "990000", "earning": false }
+                  "node": { "price": { "m": 840, "x": -3 }, "generation": 1, "lendShares": "990000", "noticedShares": "0", "interestAcc": "0", "snap": "0", "lendable": "990000", "earning": false }
                 }
               ]
             }

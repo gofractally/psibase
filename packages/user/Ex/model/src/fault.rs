@@ -237,26 +237,23 @@ faults! {
     LeaveNotFree = "lend-leave", "a cancel accepted when not free";
     CancelKeepsInterest = "lend-leave", "a cancel does not pay the order's interest";
     CancelAllTakesLocked = "lend-leave", "cancelAll cancels lendable orders that are not free";
-    NoticeNotThinned = "notice", "the whole commitment kept until the notice's end and dropped at once";
+    // Run 5, the coordinator's 21:50 decision, C and D: NO THINNING. RETIRED with the two
+    // batches of notices (commit 4954408f82, the measured alternative): NoticeNotThinned
+    // (it is the rule now), NoRebase, RebaseWhenAllOut, RebaseEarly, RebaseWrongSide,
+    // OldBatchDropped, OlderNotCounted, FoldNever, NoticeSpillOff, NoticeNotClamped.
+    NoticeCountedLess = "notice", "a level leaves its shares under notice out of its count before they have left: a position that stands on a noticed order is covered before the notice's end";
+    LeavesBeforeCovers = "notice", "a noticed order leaves at its end without the covers its leaving causes: a position that stood on it is left outside its line";
+    LeavePastBound = "notice", "a noticed order leaves although the covers its leaving causes did not fit the action's cover steps: a position that needed it is left outside";
+    NoticeEndFollows = "notice", "a change of notice_secs moves the ends of the notices that run (a notice's end is fixed when it is given)";
     NoticeRateOff = "notice", "notice_until not kept: the rate does not climb under a notice";
     EndNoticeEarly = "notice", "endNotice accepted before the notice has ended";
     LendEventsMissing = "lend-place", "events 9 and 11 not sent";
     // Stage 2, run 5: the coordinator's (xi) to (xv); (xii) withdrawn, W as written.
     RepayForNothing = "repay", "a repayment the action itself brought that lowers the debt by nothing is accepted (the rule before run 5: the atom goes to the pot)";
-    // Run 5, the 19:40 line: a noticed order earns nothing, and the level's notices re-base.
-    NoRebase = "notice", "a notice always joins the level's notices: one that ran out and was left takes from the warning of the next (the rule before the re-base)";
-    RebaseWhenAllOut = "notice", "the level's notices re-base only when the formula counts them at 0, not when the earliest has run out: a run-out notice hidden by one that still runs shortens the next";
-    RebaseEarly = "notice", "the level's notices re-base at every giveNotice, also while the earliest still runs: a running notice loses its count at once";
-    RebaseWrongSide = "notice", "an order's own end or cancel takes its shares from the wrong side of the level's notice figures";
+    // Run 5, the 19:40 line: a noticed order earns nothing.
     NoticedEarns = "notice", "an order goes on earning under its notice (the rule before run 5's shape (c))";
     NoticeNotSettled = "notice", "giveNotice does not fix what the order earned so far: it is lost";
-    // Run 5, the 20:00 line: two batches of notices side by side.
-    OldBatchDropped = "notice", "when a new batch of notices starts, the batch before it goes straight out of the count (one batch only, the shape built first): its notices that still run lose their count at once";
-    OlderNotCounted = "notice", "the level's count leaves its older batch of notices out";
-    FoldNever = "notice", "when a new batch starts, the older batch is overwritten and its shares are not kept as run out: they come back as shares that gave no notice";
-    NoticeSpillOff = "", "a noticed order's leaving takes from its own side only: after notice_secs was lowered the level's notice figures keep shares that are gone";
-    NoticeNotClamped = "notice", "the noticed part of a level is not clamped at 0: a notice that has run out takes from the orders of its level that gave no notice";
-    EndNoticeKeepsWeight = "notice", "endNotice does not take the order out of its level's SN and E: ending a run-out notice does not mend the level's count";
+    EndNoticeKeepsWeight = "notice", "endNotice does not take the order's shares out of its level's SN: the level's earning size stays short of its orders";
     FilledLenderNotTold = "role", "a lender whose lend orders were all filled is refused `lender cannot borrow`, not told to claim";
     // Run 5, the coordinator's 22:30 decisions A, B, C.
     ClockNoCover = "clock", "a clock step that charged interest is not followed by K1 (the rule before run 5's 22:30 decision): a position the interest put outside waits for an action that takes";

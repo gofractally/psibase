@@ -3735,3 +3735,86 @@ the two steps with turns.
   633; [429, 324, .., 22, 0, 255] -> 322 and 21.
 - No walk and no report figure moved (tests/adv.rs, tests/adversarial.rs: their pins passed
   unchanged).
+
+### 19 Dec: no thinning of a lender's notice (the coordinator's 21:50 decision, C and D)
+
+Dated lines in actions-2.md at W, L2, rule 16 (the rule, the three conditions, the five
+things the text did not decide), K1a, I11, I18 (new), events 9 and 18, section 6;
+service-2.schema (the level), live-2.md, vectors-2.md.
+
+**The rule.** Each noticed order counts WHOLE until it has left; its end is fixed when the
+notice is given; from `giveNotice` on it earns nothing. At or after its end it leaves by
+anybody's `endNotice` (kept, a leaving now), its owner's `cancel` or `cancelAll` (one order
+at a time). The leaving: C1, K1, K1a's test, then THE COVERS ITS LEAVING CAUSES, at the state
+before it leaves: while the weakest position owing the token the order offers would not be
+inside its line without the order, one cover step of the least amount after which it is
+(penalty to the pool's fee pot, nobody rewarded), counted in the action's
+`covers_per_action` with K1's; then it leaves. Steps run out: accepted with nothing of the
+order moved, event 18 (`action` 3, 4, 5), the next press goes on.
+
+**(i) No default at every step.** `notice-whole`: row SL 4,950,000,000, SN 4,950,000,000,
+count whole from the notice (1,018) to its end (87,418); no cover in the day; at 87,422 the
+leaving covers bob first (2,183,982 base for 218,194,367 quote, penalty 2,183), then the
+row is 0, 0 and nobody is outside. The vector runner holds I16 after every step of the four
+vectors; `adv_notice_lump` asserts it over its eight rows; the 24 lender streams hold it
+(17 notices, 14 `endNotice`). New checker rule I18: a leaving leaves nobody outside.
+
+**(ii) One action's bound, and how long an order is kept.** A leaving's covers are the
+action's own cover steps; I13 and `most_transfers` are unchanged. Presses until the order
+had left:
+
+| case | positions | steps an action | presses | kept past its end |
+|---|---|---|---|---|
+| `adv_notice_lump`, notice 20%, 50%, 100% of the level, nobody trades | 2 at their line | 2 | 2 (4 cover steps) | 6 s (one block a press) |
+| the same, a trade one block before the end | 2 | 2 | 1 | 0 s |
+| `notice-leave-waits` | 3 need it | 2 | 2 | same block |
+| `hold-take-out` | 3 outside and needing it | 1 | 6 leaving presses | same block |
+| 24 lender streams | | 2 | 1 waited, left at the next press | 86,408 s (nobody pressed) |
+
+The 100% row is the lump larger than the lend levels can buy: 3,221,437 base sold, the
+level's count 4,900,000 -> 0. Bound: `ceil((O + P) / covers_per_action)` presses for O
+positions outside and P needing the order, one step each; no bound under D20's 5,000
+borrowers a side, and a second step for one position is possible (not seen). While kept the
+lender earns nothing, is charged nothing, and his order may still be filled at its price.
+
+**(iii) The trader who knows the end** (`adv_notice_lump`): the waiting trader -10,574
+(20%, 1,000,000 base sold) and -848 (50%, 431,859 sold); the walker -10,574 and -798, selling
+no more than the one sale. Ann, with nobody trading: 61,845 less when the 20% order has left
+(2,998 before the end; thinning: 62,303 by hour 23, 64,195 at 24 h), 33,984 at 50%, 17,047
+at 100%.
+
+**What left.** The level row: `E`, `due`, `base`, `SN0`, `E0`, `base0` (it is `SL`, `SN`,
+`gacc`, `snapA`; `SN` stays for the earning size, W does not read it). Event 9: 15 -> 9
+fields. `lendBook`: `noticeWeight`, `dueShares`, `noticeBase` and the three `older…` fields.
+"N leaves at T" for one's own order: event 11's `noticeEnds`; no level figure.
+Vectors retired: `notice-thins`, `notice-run-out`, `notice-rebase`; new: `notice-whole`,
+`notice-leave-waits`, `notice-end-fixed`; re-pinned: `hold-take-out` (29 -> 32 steps).
+Tests retired (tests/hand2.rs): the four tests of the batches and `notice_schedules`; new:
+`the_noticed_order_counts_whole_until_it_has_left`,
+`a_leaving_waits_for_its_covers_and_the_next_press_goes_on`,
+`a_notices_end_is_fixed_when_it_is_given`. Reports retired (tests/adv.rs):
+`adv_notice_left`, `adv_notice_overlap`, `adv_notice_chain`; `adv_notice_lump` rewritten.
+Commit 4954408f82 stays in history as the measured alternative. The pool's exit queue keeps
+its thinning (not touched).
+
+| planted | seen |
+|---|---|
+| `NoticeCountedLess` (new) | red: `notice-whole` (I7 at step 22: the engine's thinner count forgoes interest the checker sees due; typed: the count 0 and bob outside at the notice); the report's "the notice takes nothing from the level's count: 9800000 before it, 4900000 after"; the lender streams (I7) |
+| `LeavesBeforeCovers` (new) | red: I18 in `notice-whole` (step 27, bob), `notice-leave-waits` (27, frank), `notice-end-fixed` (19), `hold-take-out` (25); the report's "when the order has left nobody is outside" |
+| `LeavePastBound` (new) | red: I18 in `notice-leave-waits` (27, bob); typed in `hold-take-out` (step 25: all three outside) |
+| `NoticeEndFollows` (new) | red: `notice-end-fixed` (order 2's end 4,614 where 87,414; its `cancel` at 4,714 is taken) |
+| `NoticedEarns` (kept) | red: I11 at the notice (`notice-whole` step 18: "LIN is 4950000000, the earning levels hold 0") |
+| `EndNoticeKeepsWeight` (kept, reworded) | red: I11 at `notice-whole` step 27; the lender streams |
+| retired with the batches | `NoticeNotThinned`, `NoRebase`, `RebaseWhenAllOut`, `RebaseEarly`, `RebaseWrongSide`, `OldBatchDropped`, `OlderNotCounted`, `FoldNever`, `NoticeSpillOff`, `NoticeNotClamped` |
+
+**Suspected, not shown, not built.** 7L reads L2 before the action's clock step; the step's
+interest could make a free order needed. A re-read after C1 was tried with a planted fault
+for it; no vector and none of the 24 lender streams saw the fault red, so both were taken
+out again.
+
+**Long runs for the other machine** (not run here):
+`EX_SEEDS=1000 cargo test --test fuzz2 the_streams_hold_no_default_long -- --ignored --nocapture`
+(about 2 s a seed: 35 minutes);
+`LEND_SEEDS=1000 cargo test --test lend streams_of_lenders -- --nocapture` (24 seeds take
+under 20 s here: about 12 minutes; it prints the tally with `waited`, `left_late`,
+`kept_most`, `presses_most`, `pending`).
