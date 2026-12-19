@@ -217,6 +217,18 @@ add_test(
     COMMAND env PSIBASE_DATADIR=${CMAKE_BINARY_DIR}/share/psibase ${rs_tests_softhsm} cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase -p psibase-cli -p cargo-psibase -p psibase-macros-lib -p psibase-macros-derive -p psibase_plugin
 )
 
+# The terminal's own tests (clpsi: its driver, vault process, hand-over, views' host) and the crates the keys
+# and names come from: the vault module, the app keys, the account names, the reserved names, the load tool.
+# NONE of these had an entry: `rs-tests` names six crates and not these, so the gate knew the terminal and the
+# key code by the drivers (clpsi-drivers) and the walks alone. In the same target folder as `rs-tests`.
+# clpsi's tests/vault_peer.rs runs the real vault process and needs the vault module the tree builds (the
+# `rust` step of the top CMakeLists.txt). On Linux that one test is red today: gofractally/psibase#2716.
+add_test(
+    NAME rs-test-terminal
+    COMMAND env CLPSI_VAULT_WASM=${CMAKE_CURRENT_BINARY_DIR}/wasm32-unknown-unknown/release/psibase_vault.wasm cargo test -r --no-fail-fast --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p clpsi -p psibase_vault -p psibase_app_keys -p psibase_names -p reserved-names -p psibase-load
+)
+set_tests_properties(rs-test-terminal PROPERTIES TIMEOUT 1800)
+
 # The signer module of the verify-384 key type (gofractally/psibase#2554)
 # and the loader of signer modules outside a browser:
 # - the module's code against its published vectors, natively;
@@ -395,6 +407,10 @@ add_test(
 )
 set_tests_properties(Home-ui-tests PROPERTIES TIMEOUT 600)
 
+# Every other page's unit tests (22 folders): rust/page-unit-tests.cmake.
+set(PAGE_UNIT_TESTS_PACKAGES ${CMAKE_CURRENT_SOURCE_DIR}/../packages)
+include(${CMAKE_CURRENT_SOURCE_DIR}/page-unit-tests.cmake)
+
 # A page's live query through the `supervisor.wasm` this build ships and a real client plugin of contract 2
 # (packages/user/Supervisor/ui/src/host/live-wasm.test.ts). That test skips itself where its modules are not
 # built, and no build of the tree makes its plugin (rust/psibase_broker/tests/live-plugin, a workspace of its
@@ -423,31 +439,11 @@ set_tests_properties(Supervisor-live-wasm-build-plugin Supervisor-live-wasm-buil
     FIXTURES_SETUP live-wasm-plugin TIMEOUT 1200)
 set_tests_properties(Supervisor-live-wasm-test PROPERTIES FIXTURES_REQUIRED live-wasm-plugin TIMEOUT 600)
 
-# The exchange's tests that need no chain, run natively: the service's
-# arithmetic, planner and fuzz tests, its query service's, and the crate the
-# service and the client plugin share (Exchange-host-tests); the client
-# plugin with a scripted host, and the terminal view (Exchange-client-tests).
-# Its chain tests are rs-test-Exchange (packages/CMakeLists.txt).
+# The machine's own target, for the tests below that need no chain and
+# run natively (none is added where rustc does not say it).
 execute_process(COMMAND rustc -vV OUTPUT_VARIABLE RUSTC_VERSION_VERBOSE ERROR_QUIET)
 string(REGEX MATCH "host: ([^\n]+)" _rust_host "${RUSTC_VERSION_VERBOSE}")
 set(RUST_HOST_TRIPLE "${CMAKE_MATCH_1}")
-set(exchange_tests)
-if(RUST_HOST_TRIPLE)
-    set(EXCHANGE_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Exchange)
-    add_test(
-        NAME Exchange-host-tests
-        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/exchange-tests --target ${RUST_HOST_TRIPLE} -p exchange -p r-exchange -p exchange-core
-    )
-    add_test(
-        NAME Exchange-client-plugin-tests
-        COMMAND cargo test -r --manifest-path ${EXCHANGE_SOURCE}/client-plugin/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/exchange-tests/client --target ${RUST_HOST_TRIPLE} --workspace
-    )
-    add_test(
-        NAME Exchange-cli-view-tests
-        COMMAND cargo test -r --manifest-path ${EXCHANGE_SOURCE}/cli-view/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/exchange-tests/client --target ${RUST_HOST_TRIPLE}
-    )
-    set(exchange_tests Exchange-host-tests Exchange-client-plugin-tests Exchange-cli-view-tests)
-endif()
 
 # The file store's tests that need no chain, run natively: its format
 # against the IPFS tools' vectors (ipfs-core), its client plugin with a
@@ -475,8 +471,122 @@ endif()
 include(ProcessorCount)
 ProcessorCount(NPROC)
 if(NPROC)
-    set_tests_properties(rs-tests rs-reproducible-wasm plugin-web-crypto-tests ${exchange_tests} ${ipfs_tests} ${www_tests} PROPERTIES PROCESSORS ${NPROC})
+    set_tests_properties(rs-tests rs-test-terminal rs-reproducible-wasm plugin-web-crypto-tests ${ipfs_tests} ${www_tests} PROPERTIES PROCESSORS ${NPROC})
 endif()
+
+# NATIVE TESTS THAT HAD NO ENTRY. A count on head 0e403fc8e2 found 195 Rust crates with tests and 86 of them with
+# no ctest entry: no gate ran them; the gate ran a service's chain tests (rs-test-<Package>) and not its client
+# plugin's, terminal view's or pure crate's own, and a change that broke one was seen only by a hand run.
+#   add_user_workspace_tests(<test name> <crate>...)  crates of the workspace packages/user, in one invocation
+#   add_client_plugin_tests(<Name> <crate>...)        the same, named <Name>-client-tests
+#   add_own_workspace_client_plugin_tests(<Name> <folder under packages/>)
+#                                                     <Name>-client-tests, a crate that is its own workspace
+# The first two build into the cargo target folder the entries above already use for this workspace
+# (auth-delg-client-tests) and hold its lock, so the workspace's dependencies are built ONCE for all of them
+# and ctest never runs two cargo processes in that folder. A run after the build is seconds; the build is the cost.
+# (--no-fail-fast: one crate's red test does not keep the crates after it from running.)
+function(add_user_workspace_tests name)
+    set(crates)
+    foreach(crate IN LISTS ARGN)
+        list(APPEND crates -p ${crate})
+    endforeach()
+    add_test(
+        NAME ${name}
+        COMMAND cargo test -r --no-fail-fast --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests ${crates}
+    )
+    set_tests_properties(${name} PROPERTIES TIMEOUT 1800 RESOURCE_LOCK auth-delg-client-tests-target)
+    if(NPROC)
+        set_tests_properties(${name} PROPERTIES PROCESSORS ${NPROC})
+    endif()
+endfunction()
+function(add_client_plugin_tests name)
+    add_user_workspace_tests(${name}-client-tests ${ARGN})
+endfunction()
+function(add_own_workspace_client_plugin_tests name folder)
+    add_test(
+        NAME ${name}-client-tests
+        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/${folder}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/client-plugin-tests-${name} --target ${RUST_HOST_TRIPLE}
+    )
+    set_tests_properties(${name}-client-tests PROPERTIES TIMEOUT 1800)
+    if(NPROC)
+        set_tests_properties(${name}-client-tests PROPERTIES PROCESSORS ${NPROC})
+    endif()
+endfunction()
+
+# The client plugins' own tests, each with a played host.
+add_client_plugin_tests(KeyRoots key-roots-client-plugin)
+add_client_plugin_tests(Roles roles-client-plugin)
+add_client_plugin_tests(AppStore appstore-client-plugin)
+add_client_plugin_tests(Chat chat-client-plugin)
+add_client_plugin_tests(Favor favor-client-plugin)
+add_client_plugin_tests(Forum forum-client-plugin)
+add_client_plugin_tests(Home home-client-plugin)
+add_client_plugin_tests(Invite invite-client-plugin)
+add_client_plugin_tests(Mail mail-client-plugin)
+add_client_plugin_tests(Mining mining-client-plugin)
+add_client_plugin_tests(Nft nft-client-plugin)
+add_client_plugin_tests(Relay relay-client-plugin)
+add_client_plugin_tests(Teams teams-client-plugin teams-client-api)
+add_client_plugin_tests(UnionVote union-vote-client-plugin)
+if(RUST_HOST_TRIPLE)
+    add_own_workspace_client_plugin_tests(VirtualServer system/VirtualServer/client-plugin)
+    add_own_workspace_client_plugin_tests(EthBridge deprecated/EthBridge/client-plugin)
+    # Two more crates that are their own workspace: VirtualServer's terminal view (in its client plugin's
+    # folder, one at a time there) and the x-admin page's wasm crate.
+    add_test(
+        NAME VirtualServer-cli-view-tests
+        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/VirtualServer/cli-view/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/client-plugin-tests-VirtualServer --target ${RUST_HOST_TRIPLE}
+    )
+    set_tests_properties(VirtualServer-client-tests VirtualServer-cli-view-tests PROPERTIES RESOURCE_LOCK client-plugin-tests-VirtualServer-target)
+    add_test(
+        NAME XAdmin-wasm-tests
+        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/local/XAdmin/ui/wasm/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/xadmin-wasm-tests --target ${RUST_HOST_TRIPLE}
+    )
+    set_tests_properties(VirtualServer-cli-view-tests XAdmin-wasm-tests PROPERTIES TIMEOUT 1800)
+endif()
+# NOT YET: auth-sig-client-plugin (AuthSig), bridge-client-plugin (Bridge), hosts-client-plugin (Hosts) and
+# mailbox-client-plugin (Mailbox) each have ONE test that the long account names turned red (a name's
+# length the test took for too long). Their entries are added with the fix of those four tests.
+
+# The terminal views' own tests (each view with a played client and plugin), in one invocation.
+# NOT bridge-cli-view: one red test, gofractally/psibase#2733 (tests/screen.rs:757, the address of the bridge's page).
+add_user_workspace_tests(TerminalViews-tests
+    auth-multi-cli-view auth-sig-cli-view favor-cli-view forum-cli-view hosts-cli-view invite-cli-view
+    key-notes-cli-view mail-cli-view mailbox-cli-view teams-cli-view union-vote-cli-view www-cli-view)
+# The crates that hold an app's rules apart from its service and its plugin, and the wire formats.
+add_user_workspace_tests(UserCores-tests
+    bridge-core chat-core chat-wire cli-host escrow-core event-wire forum-core merkle-core mining-core
+    relay-core tokens-core tokens-terms xfiles-client xfiles-wire)
+# The query services' tests that need no chain (their chain tests are the service's rs-test-<Package>).
+add_user_workspace_tests(QueryServices-host-tests r-appstore r-escrow r-favor r-forum r-invite-pql r-nft r-tokens)
+# The plugins of the older kind and the miner: their tests that need no host.
+add_user_workspace_tests(OlderPlugins-host-tests escrow-plugin evaluations-plugin mining-miner tokens-plugin)
+
+# The same for the workspace packages/system (in the target folder of rs-test-p384-signer-vectors): the
+# shared account's rules and the two verify services' published vectors.
+if(SIGNER_HOST_TRIPLE)
+    add_test(
+        NAME SystemCores-tests
+        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/Cargo.toml --target-dir ${CMAKE_BINARY_DIR}/packages/system/target --target ${SIGNER_HOST_TRIPLE} --no-fail-fast -p auth-multi-core -p verify-falcon-core -p verify-mldsa-core
+    )
+    # (The folder is also where the system suites' build step works: not beside it.)
+    set_tests_properties(SystemCores-tests PROPERTIES TIMEOUT 1800 RESOURCE_LOCK cargo-psibase-system-target)
+endif()
+
+# The plugins built as components (workspace packages), their own tests linked for the host, in the target
+# folder of plugin-web-crypto-tests. `aes` is named with the workspace's version: `-p aes` alone is ambiguous
+# there (a crate of the registry has the name).
+# NOT permissions: it does not build for the host, gofractally/psibase#2733.
+file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml packages_workspace_version REGEX "^version *= *\"[^\"]+\"" LIMIT_COUNT 1)
+string(REGEX REPLACE "^version *= *\"([^\"]+)\".*" "\\1" packages_workspace_version "${packages_workspace_version}")
+if(NOT packages_workspace_version)
+    message(FATAL_ERROR "no workspace version in packages/Cargo.toml")
+endif()
+add_test(
+    NAME plugin-components-tests
+    COMMAND cargo test -r --no-fail-fast --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p aes@${packages_workspace_version} -p auth-sig -p host-db -p host-http -p host-prompt -p transact -p transact-admin -p workshop
+)
+set_tests_properties(plugin-components-tests PROPERTIES TIMEOUT 1800)
 
 # ---------------------------------------------------------------------------
 # The Rust node (the workspace rust/node) against the C++ build of this
@@ -1197,7 +1307,7 @@ set_tests_properties(rust-node-live-admin-config PROPERTIES
 )
 
 # The terminal client's live drivers, whole (tools/landing/clpsi-drivers.sh:
-# wallet_test.py, pty_test.py, exchange_test.py, landing_many_apps.py), each on
+# wallet_test.py, pty_test.py, landing_many_apps.py), each on
 # a chain it boots from this build with psinode-rs, over https and a unix
 # socket, with homes of its own under a new directory the script makes in
 # TMPDIR (/tmp if that is not set) and the run leaves (logs, chains, homes:

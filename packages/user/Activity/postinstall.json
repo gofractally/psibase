@@ -1,0 +1,21 @@
+[
+    {
+        "sender": "activity",
+        "service": "http",
+        "method": "setPublic",
+        "data": {
+            "isPublic": true
+        }
+    },
+    {
+        "sender": "activity",
+        "service": "appstore",
+        "method": "listIfReady",
+        "data": {
+            "folder": "/site",
+            "name": "Activity",
+            "line": "Every transaction this device sent as you, and what the network answered.",
+            "category": "tools"
+        }
+    }
+]

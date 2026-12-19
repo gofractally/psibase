@@ -98,7 +98,7 @@ Packages with Rust code that calls the service, uses its types or calls its clie
 | Genesis | Creates the network's token as `psi`, holds and releases it (above) |
 | Invite | Paying for an invited account |
 | Favor | Its invite tests |
-| Exchange, Escrow | Deposits and withdrawals; holding a deal's funds |
+| Escrow | Holding a deal's funds |
 | Bridge | Tokens between chains: a wrapped token is named `<network>-<home name>` by the bridge, its issuer |
 | Hosts, Mining | Prices and payments in a token |
 | Config, Explorer | Showing the billing token and balances |

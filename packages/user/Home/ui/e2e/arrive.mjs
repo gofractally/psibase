@@ -41,7 +41,7 @@
 //   the line at 1280, 700 and 390 px, both schemes: sizes, and the stage starting under it
 //
 //   node arrive.mjs <port> [app that is listed and not pre-added] [another such app] [a third]
-//                                    (default: exchange favor contacts; and `tokens` listed, not pre-added, for the row)
+//                                    (default: forum favor contacts; and `tokens` listed, not pre-added, for the row)
 //
 // THE CHAIN IT NEEDS IS NOT QUITE WHAT demo-chain.sh BOOTS (that chain pre-adds the wallet, Contacts and Favor;
 // this walk then breaks at "the store's page of contacts is in front…"). It needs:
@@ -79,7 +79,7 @@ if (!/^\d+$/.test(port ?? "")) {
     console.error("usage: node arrive.mjs <port> [app] [another app]   (there is no default port)");
     process.exit(2);
 }
-const APP = process.argv[3] ?? "exchange";
+const APP = process.argv[3] ?? "forum";
 const HOST = process.env.PSIBASE_HOST ?? "psibase.localhost";
 const SCHEME = process.env.PSIBASE_SCHEME ?? "https";
 const root = `${HOST}:${port}`;

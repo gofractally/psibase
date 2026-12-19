@@ -17,6 +17,7 @@
 mod across;
 mod appkeys;
 mod apps;
+mod background;
 mod brokerd;
 
 mod config;
@@ -35,6 +36,7 @@ mod reflect;
 mod refusal;
 mod screen;
 mod signin;
+mod told;
 mod tui;
 mod vaultd;
 mod views;
@@ -187,6 +189,11 @@ enum Command {
         #[command(subcommand)]
         command: Option<OutsideCommand>,
     },
+    /// Background transactions: the apps that asked to send with no press from you, and your switch for each on this network
+    Background {
+        #[command(subcommand)]
+        command: Option<BackgroundCommand>,
+    },
     /// Forget who is signed in
     Logout {
         /// On another network this terminal is signed in on: its address
@@ -322,6 +329,22 @@ enum OutsideCommand {
         host: String,
         #[arg(long)]
         via: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum BackgroundCommand {
+    /// Show the apps that asked, whether it is on for each, and what each said it is for (the default)
+    List,
+    /// Switch it on for an app that asked: it sends its own transactions with no press from you, while it is open, and you are told of each
+    On {
+        /// The app
+        app: String,
+    },
+    /// Take that back: the app sends only what you ask it for
+    Off {
+        /// The app
+        app: String,
     },
 }
 
@@ -895,6 +918,18 @@ async fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
+        Command::Background { command } => {
+            let home = Home::locate()?;
+            let session = Session::load(&home);
+            let (Some(chain), Some(user)) = (&session.chain, &session.user) else {
+                bail!("sign in first: the switches are an account's on a network")
+            };
+            let switches = background::Switches::of(&home, chain, user);
+            for line in background_command(&switches, command, driver::now_ms())? {
+                println!("{line}");
+            }
+            Ok(())
+        }
         Command::Logout {
             network: Some(network),
         } if Session::load(&Home::locate()?)
@@ -972,6 +1007,8 @@ async fn run(cli: Cli) -> Result<()> {
             // the error stream, so that the result alone is on the output).
             // A later call reads its write with `--at-least-block <number>`.
             said_applied(&context, &driver);
+            // (One sent in the background that the network has not answered: said, not waited for.)
+            driver.run_ended();
             println!("{result}");
             Ok(())
         }
@@ -981,7 +1018,9 @@ async fn run(cli: Cli) -> Result<()> {
             driver.terminal(0).unattended = Some(Unattended { approve: yes });
             driver.terminal(0).kept = own_kept(&context.home);
             let plugin = reflect::Plugin::start(&mut driver, &service)?;
-            reflect::session(&mut driver, &plugin).await
+            let result = reflect::session(&mut driver, &plugin).await;
+            driver.run_ended();
+            result
         }
         Command::Broker { command } => {
             let mut context = context(&cli.node)?;
@@ -1169,6 +1208,7 @@ async fn run(cli: Cli) -> Result<()> {
                 driver.terminal(0).kept = own_kept(&context.home);
                 let result = reflect::command(&mut driver, &plugin, line).await;
                 said_applied(&context, &driver);
+                driver.run_ended();
                 return result;
             }
             let args = OpenArgs {
@@ -1182,6 +1222,58 @@ async fn run(cli: Cli) -> Result<()> {
             open(&cli.node, args).await
         }
     }
+}
+
+/// `clpsi background [list | on <app> | off <app>]` on one account's
+/// switches on one network: what it prints. The setting is named as it is
+/// everywhere a person reads it ([`background::NAME`]).
+///   - with nothing, or `list`: the name, then each app that ASKED, whether
+///     it is on for it, and under it the app's own words for why, as text
+///     and as the app's;
+///   - `on`, `off`: the switch of an app that asked, and of no other (an app
+///     asks with its reason, from its own open view; the person is asked
+///     there the first time). The reason it gave stays as it gave it. `on`
+///     says what the question says of it: that it may use the person's
+///     fuel, and that they are told each time the app acts.
+fn background_command(
+    switches: &background::Switches,
+    command: Option<BackgroundCommand>,
+    now_ms: u64,
+) -> Result<Vec<String>> {
+    let (app, on) = match command {
+        None | Some(BackgroundCommand::List) => {
+            let rows = switches.list();
+            if rows.is_empty() {
+                return Ok(vec![format!("{}: no app has asked", background::NAME)]);
+            }
+            return Ok(std::iter::once(format!("{}:", background::NAME))
+                .chain(rows.iter().flat_map(|row| {
+                    [
+                        format!("  {}: {}", row.app, if row.on { "on" } else { "off" }),
+                        format!("      {} says: {}", row.app, row.reason),
+                    ]
+                }))
+                .collect());
+        }
+        Some(BackgroundCommand::On { app }) => (app, true),
+        Some(BackgroundCommand::Off { app }) => (app, false),
+    };
+    if switches.get(&app).is_none() {
+        bail!(
+            "{app} has not asked for background transactions: open it, and it asks when it needs to"
+        );
+    }
+    switches.set(&app, on, None, now_ms)?;
+    Ok(vec![if on {
+        format!(
+            "{}: on for {app}. {} {}",
+            background::NAME,
+            background::MAY_USE_FUEL,
+            background::TOLD_EACH_TIME
+        )
+    } else {
+        format!("{}: off for {app}.", background::NAME)
+    }])
 }
 
 /// Signs in: the node gives a token for a signed `loginSys`; remembered.
@@ -1950,6 +2042,96 @@ mod tests {
             panic!()
         };
         assert_eq!(name.as_deref(), Some("-k_1"));
+    }
+
+    #[test]
+    fn clpsi_background_shows_the_apps_that_asked_and_switches_only_those() {
+        // (A home of this test's own, removed when the test ends, however it ends.)
+        struct OwnDir(PathBuf);
+        impl Drop for OwnDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir =
+            std::env::temp_dir().join(format!("clpsi-background-command-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _own = OwnDir(dir.clone());
+        let switches = background::Switches::of(&Home(dir), "c0ffee", "alice7");
+        // What the words typed after `clpsi` print, or are refused with, at the time `now_ms`.
+        let typed = |words: &[&str], now_ms: u64| {
+            let all: Vec<&str> = ["clpsi"].iter().chain(words).copied().collect();
+            let Some(Command::Background { command }) = Cli::try_parse_from(all)
+                .map_err(|error| error.to_string())?
+                .command
+            else {
+                panic!("not `clpsi background`");
+            };
+            background_command(&switches, command, now_ms).map_err(|error| error.to_string())
+        };
+        // (The setting is named as it is everywhere a person reads it.)
+        let none = vec!["Background transactions: no app has asked".to_string()];
+        assert_eq!(typed(&["background"], 1), Ok(none.clone()));
+        assert_eq!(typed(&["background", "list"], 1), Ok(none));
+        // An app that never asked is not switched by the command, on or off.
+        for word in ["on", "off"] {
+            assert_eq!(
+                typed(&["background", word, "exchange1"], 5),
+                Err("exchange1 has not asked for background transactions: open it, and it asks when it needs to".to_string())
+            );
+        }
+        // It asked, and the person said "Not now" (the question's answer is kept so): the command turns
+        // it on, and off again. Its reason is shown as the app gave it, as the app's, under whether it is on.
+        // Switched on, the command says what the question says of it: the fuel, and that each one is told.
+        switches
+            .set(
+                "exchange1",
+                false,
+                Some("Cancel your orders <b>when</b> they expire"),
+                1,
+            )
+            .unwrap();
+        switches
+            .set("chat2", true, Some("Send what you wrote"), 1)
+            .unwrap();
+        assert_eq!(
+            typed(&["background", "on", "exchange1"], 5),
+            Ok(vec![
+                "Background transactions: on for exchange1. These may use your fuel. You will be notified each time it acts.".to_string()
+            ])
+        );
+        assert_eq!(
+            typed(&["background"], 6),
+            Ok(vec![
+                "Background transactions:".to_string(),
+                "  chat2: on".to_string(),
+                "      chat2 says: Send what you wrote".to_string(),
+                "  exchange1: on".to_string(),
+                "      exchange1 says: Cancel your orders <b>when</b> they expire".to_string(),
+            ])
+        );
+        assert_eq!(
+            switches.get("exchange1").map(|row| (row.on, row.at)),
+            Some((true, 5))
+        );
+        assert_eq!(
+            typed(&["background", "off", "exchange1"], 7),
+            Ok(vec![
+                "Background transactions: off for exchange1.".to_string()
+            ])
+        );
+        assert_eq!(
+            typed(&["background", "list"], 8).unwrap()[3..],
+            [
+                "  exchange1: off",
+                "      exchange1 says: Cancel your orders <b>when</b> they expire",
+            ]
+        );
+        assert_eq!(
+            switches.get("chat2").map(|row| (row.on, row.at)),
+            Some((true, 1)),
+            "the other app's switch is as it was"
+        );
     }
 }
 

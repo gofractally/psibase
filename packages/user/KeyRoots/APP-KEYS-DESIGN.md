@@ -448,7 +448,7 @@ M. `wallet_test.py` RUNS TO ITS END with the locked vault (one run on a fresh ch
    sentence cut there. The driver's own two rules are checked in its vault phase, each by a planted fault: the
    test-home guard (a guard that does not follow a link out of the temporary directory starts a vault there:
    caught, with the homes named) and the stop by the vault's own pid (a stop that only asks leaves the process:
-   caught). `pty_test.py` and `exchange_test.py`: see the landing note.
+   caught). `pty_test.py`: see the landing note.
 
 TESTS, each by a planted fault (the owner's rule: a test that no fault of the implementation can fail shows
 nothing). Each fault below was put into the code with the operations unchanged, the named test seen to fail,
