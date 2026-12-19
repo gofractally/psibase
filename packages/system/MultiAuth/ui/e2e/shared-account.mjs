@@ -16,11 +16,15 @@
 //   4  TWO, in a browser of their own, finds the invitation on the same page: the account, who is in it, who asked,
 //      "Accept" and "Decline". ONE press of "Accept" is ONE transaction. TWO is then one of its people, and it
 //      needs "2 of 2": ON TWO'S PAGE, IN THE RECORD, AND ON ONE'S PAGE, WHICH NOBODY TOUCHED (it is watched)
-//   5  A CHANGE THAT BOTH MUST APPROVE IS NOT WALKED, and the walk says so (a note, no line): no page that a person
-//      reaches by pressing offers a proposal. "New shared account" lists what waits with "Approve" and makes none; the
-//      account's own page (People: a change is proposed there; Waiting) is opened by Home for the account in use
-//      ("Sign-in & security") and asks "Which account?", because Home tells an account's own auth service the person,
-//      not the account. What stands for it here is the record read in step 4: two members, two approvals in force
+//   5  A CHANGE THAT BOTH MUST APPROVE: ONE proposes that the account's proposals stay open an hour longer. NO PAGE
+//      REACHED BY PRESSING MAKES A PROPOSAL (that comes with acting as a shared account): it is asked of the plugin
+//      from ONE's page's own document, one transaction of ONE's. It waits on TWO's page BY ITSELF, in the window,
+//      with who proposed it and "1 of 2 approved"; ONE's own row offers no "Approve" (a proposal carries its maker's
+//      approval). ONE press of "Approve" by TWO is ONE transaction; both pages say "2 of 2 approved"; the chain says
+//      the proposal has the approvals it needs, and the record is as it was: approving sends nothing.
+//      THE SEND IS NOT WALKED: this page offers none, and the account's own send (`sendPreApproved`: unsigned, paid
+//      by the account) pushed from the command line was refused on this chain: an account just made "has
+//      insufficient resource balance", and nothing in these pages gives it any
 //   6  A NAME THAT IS TAKEN is refused in the page's words and the form stays
 //   7  AN INVITATION DECLINED: ONE makes a second shared account and invites TWO; TWO's page shows it by itself;
 //      "Decline", one transaction; it is gone from TWO's page and TWO is no longer "Invited" on ONE's; the account
@@ -42,7 +46,7 @@
 import { ROOT, handOff, pushAsProducer } from "./chain-lib.mjs";
 import {
     ENGINE, T, accountMenu, addApp, askPlugin, check, closeBrowser, costs, counted, counts, frameOf, freeName, inView, note, notes, onePrimary, person, plainWords, press, reads, red, reds, refusedNames, shot,
-    signUp, step, type, until, words,
+    signUp, step, tally, type, until, words,
 } from "./walk-lib.mjs"; // prettier-ignore
 
 const APP = "auth-multi";
@@ -175,8 +179,48 @@ try {
             return `"Add app": ${opened.cost}; the invitation: ${shown.account} ${shown.rule}, from ${shown.by}; Accept: ${cost}; both pages: ${mine.rule}, in it ${mine.in.join(", ")}; the record: needs ${record.needed} of ${record.approvers}, a change of its people ${record.control}`;
         });
 
-    // STEP 5 (a change that both must approve) IS NOT WALKED: see the head of this file. Said once, with the other notes.
-    if (stopAt >= 5) note(`[${ENGINE}]`, `step 5 not walked: no page reached by pressing offers a proposal as ${A} ("New shared account" only approves; the account's own page, opened by Home for the account in use, asks "Which account?")`);
+    if (stopAt >= 5)
+        await step(two, `5. a change both must approve: ${ONE} proposes one for ${A} (asked of the plugin: no page reached by pressing proposes); it waits on ${TWO}'s page by itself; ONE press of "Approve": one transaction; both pages and the chain say it has its 2 of 2; nothing is sent by approving`, async () => {
+            const REASON = "One more hour to approve";
+            const now = await askPlugin(page1, "record", { account: A });
+            check(now.ok && now.value && now.value.lifetime > 0, `the record of ${A} before the change: ${JSON.stringify(now)}`);
+            const proposing = counted(one);
+            const proposed = await askPlugin(page1, "propose_set_record", { account: A, members: now.value.members.map((m) => ({ account: m.account, key_service: m.key_service ?? "", key: m.key ?? "", level: m.level, label: m.label ?? "" })), needed: now.value.approvals_needed, control: now.value.control_needed, public: now.value.public, lifetime: now.value.lifetime + 3600, reason: REASON }, ONE); // prettier-ignore
+            check(proposed.ok, `the proposal was not taken: ${proposed.error}`);
+            const id = Number(proposed.value);
+            const proposal = await costs(one, proposing, { pushes: 1 }, "the proposal");
+            // TWO'S PAGE, WHICH NOBODY TOUCHED: what waits for them comes by itself.
+            const row = page2.locator(`#shared [data-group="${A}"] [data-waiting="${id}"]`);
+            await row.waitFor({ state: "visible", timeout: T });
+            check(!page2.isDetached() && frameOf(two.page, APP) === page2, `${TWO}'s page was loaded again`);
+            const state = async (r) => ({ what: await text(r, ".what"), by: await text(r, ".line small .account-name"), said: words(await r.locator(".line small").first().innerText()).replace(/^.* · /, ""), offers: await r.locator("button").evaluateAll((all) => all.map((b) => b.textContent.trim())) });
+            const waits = await state(row);
+            check(same(waits, { what: REASON, by: `@${ONE}`, said: "1 of 2 approved", offers: ["Approve"] }), `${TWO}'s page says of what waits: ${JSON.stringify(waits)}`);
+            // (ONE made it: their approval is in it, and their row asks nothing of them.)
+            const mine = page1.locator(`#shared [data-group="${A}"] [data-waiting="${id}"]`);
+            await mine.waitFor({ state: "visible", timeout: T });
+            await until(`${ONE}'s own row asking nothing of them`, async () => same((await state(mine)).offers, []));
+            const approve = row.locator("button", { hasText: /^Approve$/ });
+            await inView(two.page, approve, "Approve");
+            await plainWords(two, page2, "New shared account, with something waiting");
+            await shot(two, two.page, "5-waiting");
+            const before = counted(two);
+            await press(two, two.page, page2, approve, `Your shared accounts: Approve "${REASON}"`);
+            await until(`"2 of 2 approved" on both pages`, async () => (await row.getAttribute("data-pending")) === "false" && (await state(row)).said === "2 of 2 approved" && (await state(mine)).said === "2 of 2 approved");
+            const cost = await costs(two, before, { pushes: 1 }, "Approve");
+            check(same((await state(row)).offers, []), `after approving, ${TWO}'s row still offers ${JSON.stringify((await state(row)).offers)}`);
+            // THE CHAIN, asked beside the pages: the proposal has what it needs, both approved it, nobody is left to.
+            const read = await askPlugin(page1, "proposal", { id });
+            check(read.ok && read.value, `proposal ${id} could not be read: ${JSON.stringify(read)}`);
+            const has = { complete: read.value.complete, approvals: Number(read.value.approvals), needed: Number(read.value.approvals_needed), by: read.value.approved.map((a) => a.member).sort(), left: read.value.can_still_approve };
+            check(same(has, { complete: true, approvals: 2, needed: 2, by: [ONE, TWO].sort(), left: [] }), `the chain says of proposal ${id}: ${JSON.stringify(has)}`);
+            // APPROVING SENDS NOTHING: the account is as it was until its send goes out.
+            const after = await askPlugin(page1, "record", { account: A });
+            check(after.ok && after.value.lifetime === now.value.lifetime && Number(after.value.changes) === Number(now.value.changes), `the record of ${A} changed with nothing sent: ${JSON.stringify(after)}`);
+            note(`[${ENGINE}]`, `step 5, THE SEND IS NOT WALKED: "New shared account" offers none, and the account's own send, from the command line, is refused on this chain ("${A} has insufficient resource balance": an account just made has nothing to pay for it)`);
+            await shot(two, two.page, "5-approved");
+            return `proposed by ${ONE}: ${proposal}; on ${TWO}'s page: "${waits.what}", ${waits.by}, ${waits.said}; Approve: ${cost}; both pages then: 2 of 2 approved; the chain: complete, approved by ${has.by.join(" and ")}; the record as it was`;
+        });
 
     if (stopAt >= 6)
         await step(one, `6. a name that is taken (${A}) is refused in the page's words; the form stays with what was typed; nothing was made`, async () => {
@@ -291,12 +335,15 @@ try {
     }
 } finally {
     for (const p of [one, two]) if (p?.outside.length) red(p.tag, `REQUESTS TO A NAME THAT IS NOT THE CHAIN'S: ${[...new Set(p.outside)].slice(0, 5).join(", ")}`);
+    const cost = [];
+    for (const p of [one, two]) if (p) cost.push(await tally(p).catch((e) => `${p.label}: not counted: ${e?.message ?? e}`));
     await closeBrowser();
     const refused = await refusedNames();
     if (refused.length) red(`[${ENGINE}]`, `the keeper's proxy refused ${refused.length} request(s) to other names: ${refused.slice(0, 3).join(" | ")}`);
     console.log(`${reds.length ? "FAIL" : "ok  "} [${ENGINE}] 10. every press was made where the thing is drawn, in the window, with nothing over it; no request left for another name${reds.length ? ` — ${reds.length} red` : ""}`);
     for (const n of notes) console.log(`note ${n}`);
     for (const r of reds) console.log(`red  ${r}`);
+    for (const c of cost) console.log(`cost [${ENGINE}] ${c}`);
     console.log(`shared-account walk ${ENGINE}: ${counts.ok + (reds.length ? 0 : 1)} passed, ${counts.fail + (reds.length ? 1 : 0)} failed, ${((Date.now() - from) / 1000).toFixed(0)} s`);
     process.exitCode = counts.fail || reds.length ? 1 : 0;
 }

@@ -105,7 +105,7 @@ const giveDevice = async (p, page) => {
 export const person = async (label, { width, height, scheme = "light" }) => {
     const context = await (await launch()).newContext({ viewport: { width, height }, colorScheme: scheme, ...(ENGINE === "webkit" ? { ignoreHTTPSErrors: true, proxy: { server: PROXY } } : {}) });
     await firstContact(context, ENGINE);
-    const p = { label, context, view: `${width}x${height}`, tag: `[${ENGINE} ${width}x${height} ${label}]`, log: [], all: [], pushes: [], outside: [], asked: [], devices: [], mark: 0 };
+    const p = { label, context, view: `${width}x${height}`, tag: `[${ENGINE} ${width}x${height} ${label}]`, log: [], all: [], pushes: [], outside: [], asked: [], devices: [], mark: 0, presses: 0 };
     if (ENGINE === "webkit") {
         const soft = await softPasskeys(context, { prf: true });
         p.soft = soft;
@@ -255,6 +255,7 @@ export const press = async (p, page, scope, selector, what) => {
     const frameThere = !framed || (await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.tagName === "IFRAME", [x, y]));
     if (over || !frameThere) red(p.tag, `SOMETHING ELSE IS DRAWN OVER IT: ${what}: "${label}" (on top: ${over || "not the app's frame"})`);
     await page.mouse.click(x, y);
+    p.presses += 1;
     return label;
 };
 /** Typed where the field is drawn: a press on it, then the keys. */
@@ -307,6 +308,17 @@ export const homeState = (page) =>
 export const frameOf = (page, app) => page.frames().find((f) => f.parentFrame() === page.mainFrame() && new URL(f.url() || "about:blank").host === `${app}.${ROOT}`);
 /** Who the page in `frame` is told is in use, by the network's own library (not by anything Home draws). */
 export const toldTo = (frame) => Promise.race([frame.evaluate(async () => (await import("/common/common-lib.js")).account.ready), new Promise((r) => setTimeout(() => r("(no answer in 30 s)"), 30000))]);
+
+/**
+ * WHAT A PERSON'S WHOLE WALK COST: the presses made (each where the thing is drawn; a field pressed to type in it is
+ * one), the transactions their browser pushed, and every request made of their passkey. Asked before the browser closes.
+ */
+export const tally = async (p) => {
+    await Promise.all(p.pushes.map((x) => x.read));
+    const refused = p.pushes.filter((x) => outcomeOf(x) !== "ok").length;
+    const asked = p.asked.map((a) => `${a.op}@${a.at}`);
+    return `${p.label}: ${p.presses} presses, ${p.pushes.length} transactions pushed${refused ? ` (${refused} refused by the chain)` : ""}, ${asked.length} passkey prompt${asked.length === 1 ? "" : "s"}${asked.length ? ` (${asked.join(", ")})` : ""}`;
+};
 
 // ------------------------------------------------------------------ steps
 export const step = async (p, label, fn, { fatal = process.env.GO_ON !== "1" } = {}) => {

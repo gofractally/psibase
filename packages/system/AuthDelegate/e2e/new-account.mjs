@@ -31,7 +31,7 @@
 //   [ENGINE=webkit] [STOP=<step number>] node new-account.mjs
 import { ROOT } from "../../MultiAuth/ui/e2e/chain-lib.mjs";
 import {
-    ENGINE, T, accountMenu, check, closeBrowser, costs, counted, counts, frameOf, freeName, fromAccountMenu, fromNetworkPanel, homeState, inView, notes, onePrimary, person, plainWords, press, reads, red, reds,
+    ENGINE, T, accountMenu, check, closeBrowser, costs, counted, counts, frameOf, freeName, fromAccountMenu, fromNetworkPanel, homeState, inView, notes, onePrimary, person, plainWords, press, reads, red, reds, tally,
     refusedNames, shot, signUp, step, toldTo, type, until, words,
 } from "../../MultiAuth/ui/e2e/walk-lib.mjs"; // prettier-ignore
 
@@ -205,12 +205,14 @@ try {
     }
 } finally {
     if (one?.outside.length) red(one.tag, `REQUESTS TO A NAME THAT IS NOT THE CHAIN'S: ${[...new Set(one.outside)].slice(0, 5).join(", ")}`);
+    const cost = one ? await tally(one).catch((e) => `not counted: ${e?.message ?? e}`) : "";
     await closeBrowser();
     const refused = await refusedNames();
     if (refused.length) red(`[${ENGINE}]`, `the keeper's proxy refused ${refused.length} request(s) to other names: ${refused.slice(0, 3).join(" | ")}`);
     console.log(`${reds.length ? "FAIL" : "ok  "} [${ENGINE}] 8. every press was made where the thing is drawn, in the window, with nothing over it; no request left for another name${reds.length ? ` — ${reds.length} red` : ""}`);
     for (const n of notes) console.log(`note ${n}`);
     for (const r of reds) console.log(`red  ${r}`);
+    console.log(`cost [${ENGINE}] ${cost}`);
     console.log(`new-account walk ${ENGINE}: ${counts.ok + (reds.length ? 0 : 1)} passed, ${counts.fail + (reds.length ? 1 : 0)} failed, ${((Date.now() - from) / 1000).toFixed(0)} s`);
     process.exitCode = counts.fail || reds.length ? 1 : 0;
 }
