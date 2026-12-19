@@ -1,0 +1,243 @@
+// What the page says and when (site/js/ways.js), and the data layer acting on it (site/js/data.js, run here
+// against a library that records what was asked of it).
+//   node --test tests/        (from packages/user/Activity)
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
+const vm = require("node:vm");
+const ways = require("../site/js/ways.js");
+
+const NOW = new Date(2026, 11, 19, 14, 30, 0).getTime();
+const row = (more) => Object.assign({ name: "aa", at: NOW - 1000, actions: [{ sender: "alice", service: "tokens", method: "credit", size: 61 }], actionCount: 1, state: "sent", differs: false }, more || {});
+
+test("only in Home's frame, with Home carrying, is anything asked", () => {
+    assert.deepEqual(ways.where(true, { account: "alice", supervisor: true }), { go: true });
+    assert.deepEqual(ways.where(false, { account: "alice", supervisor: true }), { ask: true, account: "alice" });
+    for (const hello of [null, { account: null, supervisor: false }, { account: "alice", supervisor: false }, { account: "alice" }]) {
+        const at = ways.where(false, hello);
+        assert.equal(at.ask, undefined, JSON.stringify(hello));
+        assert.equal(at.go, undefined, JSON.stringify(hello));
+        assert.ok(at.sentence.endsWith("."), JSON.stringify(hello));
+    }
+    assert.equal(ways.where(false, null).sentence, "Activity opens inside Home.");
+    assert.equal(ways.where(false, { account: null, supervisor: true }).sentence, "Sign in to Home to see what you sent.");
+});
+
+test("a refusal is a sentence; no leave says where leave is given", () => {
+    const none = ways.refusal("no-leave", "This app has not been given leave");
+    assert.equal(none.leave, true);
+    assert.equal(none.sentence, "Activity has not been given leave to read what you sent.");
+    assert.equal(none.more, "You give it in Home, under Settings, Apps.");
+    assert.equal(ways.refusal("another-account", "x").sentence, "Sign in to Home to see what you sent.");
+    // A supervisor from before the log: said in the library's own words, which this page reads.
+    const library = readFileSync(join(__dirname, "../../CommonApi/common/packages/common-lib/src/client-plugin.ts"), "utf8");
+    const old = (library.match(/"(this supervisor has no call that reads the log[^"]*)"/) || [])[1];
+    assert.ok(old, "the library's sentence for a supervisor that keeps no log");
+    assert.equal(ways.refusal("unavailable", old).sentence, "Home does not pass the log to apps yet.");
+    const down = ways.refusal("unavailable", "the supervisor did not answer");
+    assert.equal(down.sentence, "The log could not be read just now.");
+    assert.equal(down.detail, "the supervisor did not answer");
+    assert.equal(ways.refusal(undefined, undefined).sentence, "The log was not read.");
+    for (const said of [none, down, ways.refusal("refused", "no")]) assert.equal(said.leave === true, said === none);
+});
+
+test("a row's state is the network's word, and says so", () => {
+    const of = (more) => ways.stateOf(row(more), NOW);
+    assert.deepEqual(of({ state: "final" }), { key: "final", label: "Final", note: "the network's word", mark: "ok" });
+    assert.deepEqual(of({ state: "in-block" }), { key: "in-block", label: "In a block", note: "the network's word", mark: "ok" });
+    assert.equal(of({ state: "accepted" }).label, "Accepted");
+    assert.equal(of({ state: "unknown" }).label, "Not known");
+    // No answer recorded: "Sent" while one may still come, then "No answer".
+    assert.equal(of({ state: "sent" }).label, "Sent");
+    assert.equal(of({ state: "sent", at: NOW - ways.WAITED_MS - 1 }).label, "No answer");
+    assert.equal(of({ state: "sent", at: NOW - ways.WAITED_MS - 1 }).key, "sent");
+    // A state this page does not know is not read as good news.
+    assert.equal(of({ state: "proven" }).mark, "wait");
+});
+
+test("why a transaction is not in: the network's words, else its outcome, else its status", () => {
+    const note = (answer) => ways.stateOf(row({ state: "not-in", answer }), NOW).note;
+    assert.equal(note({ status: 500, error: "you are not a member of this team" }), "you are not a member of this team");
+    assert.equal(note({ status: 200, outcome: "expired" }), "expired");
+    assert.equal(note({ status: 200, outcome: "failed" }), "failed in its block");
+    assert.equal(note({ status: 200, outcome: "trial_failed" }), "refused");
+    assert.equal(note({ status: 502 }), "the network answered 502");
+    assert.equal(note(undefined), "refused");
+    const long = note({ status: 500, error: `one\n two   ${"x".repeat(200)}` });
+    assert.equal(long.length, 60);
+    assert.ok(long.startsWith("one two x") && long.endsWith("…"));
+});
+
+test("another id than the one sent is said before anything else, whatever the state", () => {
+    for (const state of ["final", "in-block", "accepted", "not-in", "unknown", "sent"]) {
+        const said = ways.stateOf(row({ state, differs: true, answer: { status: 200, outcome: "ok", block: { number: 5, id: "ab" } } }), NOW);
+        assert.deepEqual([said.key, said.label, said.mark], ["differs", "Another id", "alert"], state);
+    }
+    // And it is not counted as in a block.
+    assert.deepEqual(ways.tally([row({ state: "in-block", differs: true })], NOW), { sent: 1, in: 0, notIn: 0, open: 1 });
+});
+
+test("what a row is of: its first action, how many more, the block and the page that sent it", () => {
+    assert.deepEqual(ways.titleOf(row()), { title: "tokens · credit", more: "" });
+    assert.deepEqual(ways.titleOf(row({ actionCount: 3 })), { title: "tokens · credit", more: "+2 more" });
+    // (More actions than are listed: the count is the transaction's, not the list's.)
+    assert.deepEqual(ways.titleOf(row({ actionCount: 70 })).more, "+69 more");
+    assert.deepEqual(ways.titleOf(row({ actions: [], actionCount: 0 })), { title: "Not a transaction", more: "" });
+    assert.equal(ways.underOf(row({ app: "wallet", answer: { block: { number: 4812345, id: "ab" } } })), "block 4,812,345 · from wallet");
+    assert.equal(ways.underOf(row({ app: "tokens" })), "no block");
+    assert.equal(ways.underOf(row({ app: "home", as: "team-treasury" })), "no block · from home · as team-treasury");
+    assert.equal(ways.underOf(row({ actions: [], app: "ex" })), "no block · from ex");
+});
+
+test("the four figures count the rows that are loaded, each once", () => {
+    const rows = [row({ state: "final" }), row({ state: "in-block" }), row({ state: "not-in" }), row({ state: "accepted" }), row({ state: "unknown" }), row({ state: "sent" })];
+    const t = ways.tally(rows, NOW);
+    assert.deepEqual(t, { sent: 6, in: 2, notIn: 1, open: 3 });
+    assert.equal(t.in + t.notIn + t.open, t.sent);
+    assert.deepEqual(ways.tally([], NOW), { sent: 0, in: 0, notIn: 0, open: 0 });
+});
+
+test("an earlier reading is added without repeating a row, and without losing one of the same millisecond", () => {
+    const a = { at: 30, name: "a" };
+    const b = { at: 20, name: "b" };
+    const c = { at: 20, name: "c" };
+    const d = { at: 10, name: "d" };
+    // The reading starts AT the last row's time: it brings that row again, and its twin of the same millisecond.
+    assert.deepEqual(ways.earlier([a, b], [c, b, d]), [a, b, c, d]);
+    assert.deepEqual(ways.earlier([a], []), [a]);
+    assert.deepEqual(ways.earlier([], [a]), [a]);
+    // (The page asks from the last row's time + 1: site/js/app.js.)
+    const page = readFileSync(join(__dirname, "../site/js/app.js"), "utf8");
+    assert.match(page, /rows\[rows\.length - 1\]\.at \+ 1/);
+    assert.match(page, /ways\.earlier\(rows, said\.rows\)/);
+});
+
+test("a time: today the clock, this year the day and the clock, earlier the day and the year", () => {
+    assert.equal(ways.timeOf(new Date(2026, 11, 19, 9, 5).getTime(), NOW), "09:05");
+    assert.equal(ways.timeOf(new Date(2026, 11, 3, 14, 2).getTime(), NOW), "3 Dec 14:02");
+    assert.equal(ways.timeOf(new Date(2025, 0, 31, 23, 59).getTime(), NOW), "31 Jan 2025");
+});
+
+test("what it was signed with: the block it named, and a time or a sequence", () => {
+    assert.deepEqual(ways.signedWith(row()), []);
+    assert.deepEqual(ways.signedWith(row({ tapos: { expiration: 1797602408, refBlockIndex: 37, refBlockSuffix: 0x9a3c0001, flags: 0 } })), [
+        ["Names block", "slot 37, ending 9a3c0001"],
+        ["Good until", "2026-12-18T14:00:08Z"],
+    ]);
+    // (A suffix with its top bit set read as a signed number is still eight hex digits.)
+    assert.equal(ways.signedWith(row({ tapos: { expiration: 1, refBlockIndex: 0, refBlockSuffix: -1, flags: 0 } }))[0][1], "slot 0, ending ffffffff");
+    // A sequenced transaction carries its sequence where the time would be: the flag is the library's.
+    const tapos = readFileSync(join(__dirname, "../../CommonApi/common/packages/common-lib/src/tapos.ts"), "utf8");
+    assert.match(tapos, /SEQUENCED_FLAG = 1 << 1;/);
+    assert.deepEqual(ways.signedWith(row({ tapos: { expiration: 1234567, refBlockIndex: 1, refBlockSuffix: 16, flags: 2 } }))[1], ["Sequence", "1,234,567"]);
+});
+
+test("a count has separators and is never a word", () => {
+    assert.equal(ways.count(4812345), "4,812,345");
+    assert.equal(ways.count(999), "999");
+    assert.equal(ways.count(undefined), "0");
+    assert.equal(ways.count("12.9"), "12");
+});
+
+test("every i links to a part of the write-up that is there, and the write-up's numbers are the supervisor's", () => {
+    const page = readFileSync(join(__dirname, "../site/js/app.js"), "utf8");
+    const parts = [...page.matchAll(/\["(how-[a-z]+)", "/g)].map((m) => m[1]);
+    assert.ok(parts.length >= 4);
+    for (const [key, said] of Object.entries(ways.TIPS)) {
+        assert.ok(parts.includes(said.to), `${key} -> ${said.to}`);
+        assert.ok(said.text.length <= 100 && said.text.endsWith("."), key);
+    }
+    for (const link of [...page.matchAll(/#\/how\/(how-[a-z]+)/g)].map((m) => m[1])) assert.ok(parts.includes(link), link);
+    // "The newest 5,000 rows are kept.": what the supervisor keeps.
+    const kept = readFileSync(join(__dirname, "../../Supervisor/ui/src/host/signed-rows.ts"), "utf8");
+    const most = Number((kept.match(/export const MOST_ROWS = (\d+);/) || [])[1]);
+    assert.ok(most > 0);
+    assert.ok(page.includes(`The newest ${ways.count(most)} rows are kept.`));
+});
+
+// THE DATA LAYER, run as the page runs it, with a library that records what was asked.
+const layer = readFileSync(join(__dirname, "../site/js/data.js"), "utf8");
+const run = async ({ top = false, hello = { account: "alice", supervisor: true }, answer } = {}) => {
+    const asked = [];
+    const made = { plugin: 0, ready: 0 };
+    const window = { ActivityWays: ways, dispatchEvent: (event) => made.events.push(event.type) };
+    made.events = [];
+    const library = {
+        onlyInHome: () => top,
+        account: {
+            get ready() {
+                ++made.ready;
+                return Promise.resolve();
+            },
+        },
+        dock: { ready: Promise.resolve(hello) },
+        clientPlugin: () => {
+            ++made.plugin;
+            return {
+                signedLog: (account, query) => {
+                    asked.push([account, query]);
+                    return answer ? answer(query) : Promise.resolve({ rows: [], more: false });
+                },
+            };
+        },
+    };
+    const context = vm.createContext({ window, __library: library, Event: class { constructor(type) { this.type = type; } }, Promise, Object, Error });
+    const source = layer.replace(/^import (\{[^}]+\}) from "\/common\/common-lib\.js";$/m, "const $1 = __library;");
+    assert.notEqual(source, layer, "the layer imports the network's library, and nothing else");
+    assert.equal((layer.match(/^import /gm) || []).length, 1);
+    vm.runInContext(`(() => {${source}\n})()`, context);
+    return { data: window.ActivityData, asked, made };
+};
+// (What the layer makes is made in its own realm: compared here by what it says, as plain data.)
+const plain = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
+const shownOf = (promise) => promise.then(() => assert.fail("it was read"), (error) => plain(error.shown));
+
+test("in Home and signed in: the log is asked of the supervisor for that account, fifty rows at a time", async () => {
+    const { data, asked, made } = await run({ answer: (query) => Promise.resolve(query.name ? { rows: [{ at: 5, name: "ab", bytes: "00" }], more: false } : { rows: [{ at: 9, name: "x" }], more: true }) });
+    assert.deepEqual(made.events, ["activity-data"]);
+    assert.equal(await data.who(), "alice");
+    assert.deepEqual(plain(await data.rows()), { rows: [{ at: 9, name: "x" }], more: true });
+    await data.rows(1234);
+    assert.deepEqual(plain(await data.row(5, "ab")), { at: 5, name: "ab", bytes: "00" });
+    assert.deepEqual(plain(asked), [["alice", { limit: 50 }], ["alice", { limit: 50, before: 1234 }], ["alice", { at: 5, name: "ab" }]]);
+    assert.equal(made.plugin, 1);
+});
+
+test("one row that is not there is null, not a fault", async () => {
+    const { data } = await run();
+    assert.equal(await data.row(5, "ab"), null);
+});
+
+test("a refusal reaches the page as what it shows", async () => {
+    const refuse = (code, message) => () => Promise.reject(Object.assign(new Error(message), { code }));
+    const none = await shownOf((await run({ answer: refuse("no-leave", "no") })).data.rows());
+    assert.equal(none.leave, true);
+    const down = await shownOf((await run({ answer: refuse("unavailable", "the supervisor did not answer") })).data.rows());
+    assert.deepEqual(down, { sentence: "The log could not be read just now.", detail: "the supervisor did not answer" });
+    // (Something thrown that is no error at all is still a sentence.)
+    const odd = await shownOf((await run({ answer: () => Promise.reject(undefined) })).data.rows());
+    assert.equal(odd.sentence, "The log was not read.");
+});
+
+test("not signed in, or Home not carrying: the supervisor is not asked, and the page has its sentence", async () => {
+    for (const [hello, sentence] of [
+        [{ account: null, supervisor: true }, "Sign in to Home to see what you sent."],
+        [{ account: "alice", supervisor: false }, "Home does not pass this app's requests on this page."],
+        [null, "Activity opens inside Home."],
+    ]) {
+        const { data, asked, made } = await run({ hello });
+        assert.equal(await data.who(), null);
+        assert.deepEqual(await shownOf(data.rows()), { sentence });
+        assert.deepEqual(asked, []);
+        assert.equal(made.plugin, 0);
+    }
+});
+
+test("at its own address nothing is asked of anybody: the tab is on its way to Home", async () => {
+    const { asked, made } = await run({ top: true });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(asked, []);
+    assert.equal(made.plugin, 0);
+    assert.equal(made.ready, 0);
+});

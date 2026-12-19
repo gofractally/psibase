@@ -1,0 +1,38 @@
+// THE DATA LAYER, ANSWERED BY THE SUPERVISOR. The page (app.js) asks the same two calls as of data/mock.js (the
+// preview's made-up rows); this file turns each into the supervisor's `signed` (the network's page library,
+// `clientPlugin().signedLog`, asked through Home's frame). It holds no key, makes no frame and keeps nothing.
+//
+// Activity has no service and no plugin of its own: the log is the supervisor's, on this device, and the supervisor
+// hands it only to an app the person gave leave (packages/user/Supervisor/ui/src/host/signed-reader.ts).
+import { account, clientPlugin, dock, onlyInHome } from "/common/common-lib.js";
+
+const ways = window.ActivityWays;
+
+// At its own address there is nothing to use: the tab goes to Home with Activity open (the library's `onlyInHome`).
+const top = onlyInHome();
+// (In Home the account is Home's: the library's account part tells the dock this page's height, route and title.)
+if (!top) void account.ready;
+const started = top ? new Promise(() => {}) : dock.ready.then((hello) => ways.where(false, hello));
+const plugin = started.then((at) => (at.ask ? clientPlugin() : null));
+
+/** One reading. A refusal is thrown as what the page shows (`ways.refusal`). */
+const read = async (query) => {
+    const [at, p] = await Promise.all([started, plugin]);
+    if (!p) throw Object.assign(new Error(at.sentence), { shown: { sentence: at.sentence } });
+    try {
+        return await p.signedLog(at.account, query);
+    } catch (error) {
+        const shown = ways.refusal(error && error.code, error && error.message);
+        throw Object.assign(new Error(shown.sentence), { shown });
+    }
+};
+
+window.ActivityData = {
+    /** Who the rows are of: the account Home is signed in as. */
+    who: () => started.then((at) => (at.ask ? at.account : null)),
+    /** Rows, newest first: `{ rows, more }`. `before` (ms): only those sent earlier. */
+    rows: (before) => read(before === undefined ? { limit: 50 } : { limit: 50, before }),
+    /** One row with the bytes that were sent (hex), or null. */
+    row: (at, name) => read({ at, name }).then((said) => said.rows[0] || null),
+};
+window.dispatchEvent(new Event("activity-data"));
