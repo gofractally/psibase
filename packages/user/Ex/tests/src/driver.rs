@@ -15,7 +15,7 @@ use psibase::*;
 use serde_json::{json, Value};
 
 /// A value as it is compared: every integer its digits.
-fn norm(v: &Value) -> Value {
+pub(super) fn norm(v: &Value) -> Value {
     match v {
         Value::Number(n) => Value::String(n.to_string()),
         Value::Array(a) => Value::Array(a.iter().map(norm).collect()),
@@ -26,7 +26,7 @@ fn norm(v: &Value) -> Value {
 
 /// An object's members in key order, so that two objects with the same
 /// members are equal whatever order they were written in.
-fn sorted(v: &Value) -> Value {
+pub(super) fn sorted(v: &Value) -> Value {
     match v {
         Value::Array(a) => Value::Array(a.iter().map(sorted).collect()),
         Value::Object(o) => {
@@ -38,11 +38,11 @@ fn sorted(v: &Value) -> Value {
     }
 }
 
-fn same(a: &Value, b: &Value) -> bool {
+pub(super) fn same(a: &Value, b: &Value) -> bool {
     sorted(&norm(a)) == sorted(&norm(b))
 }
 
-fn num(v: &Value) -> u64 {
+pub(super) fn num(v: &Value) -> u64 {
     match v {
         Value::Number(n) => n.as_u64().expect("a number"),
         Value::String(s) => s.parse().unwrap_or_else(|_| panic!("not a number: {s}")),
@@ -50,11 +50,11 @@ fn num(v: &Value) -> u64 {
     }
 }
 
-fn arg(args: &Value, name: &str) -> u64 {
+pub(super) fn arg(args: &Value, name: &str) -> u64 {
     num(args.get(name).unwrap_or_else(|| panic!("the argument {name} is missing in {args}")))
 }
 
-fn ratio_of(v: &Value) -> Ratio {
+pub(super) fn ratio_of(v: &Value) -> Ratio {
     Ratio { quote: arg(v, "quote"), base: arg(v, "base") }
 }
 
@@ -62,7 +62,7 @@ fn ratio_of(v: &Value) -> Ratio {
 /// little later. The tester starts a new block, a second on, after every
 /// push, reads included, so two steps of one vector second get blocks a
 /// few seconds apart; a step's `traded.time` must be its own block's.
-const SHIFT: u32 = 1_000_000_000;
+pub(super) const SHIFT: u32 = 1_000_000_000;
 
 /// `ex`'s own refusals (`actions.md` section 6). Any other expected text
 /// is the token service's, whose wording the model does not have: for
@@ -73,22 +73,22 @@ pub(super) const TEXTS: &[&str] = &[
     "too few shares", "too little", "filled too little", "nothing done", "overflow", "bad number", "fault: paid", "fault: due",
 ];
 
-struct Run {
-    b: Bench,
+pub(super) struct Run {
+    pub(super) b: Bench,
     /// A vector's token number plus this is the chain's.
-    names: Vec<(u64, u32)>,
+    pub(super) names: Vec<(u64, u32)>,
 }
 
 impl Run {
     /// The chain's number of a vector's token. The chain numbers tokens
     /// as they are made, a vector as its writer chose; one the vector
     /// never made is a number the chain has no token of.
-    fn token(&self, vector_id: u64) -> u32 {
+    pub(super) fn token(&self, vector_id: u64) -> u32 {
         self.names.iter().find(|n| n.0 == vector_id).map_or(4_000_000_000 + vector_id as u32, |n| n.1)
     }
 
     /// The vector's number of a chain's token (0: the vector has none).
-    fn named(&self, chain_id: u32) -> u64 {
+    pub(super) fn named(&self, chain_id: u32) -> u64 {
         self.names.iter().find(|n| n.1 == chain_id).map_or(0, |n| n.0)
     }
 
@@ -146,7 +146,7 @@ impl Run {
         }
     }
 
-    fn row(&self, address: &Address, token: u32) -> u64 {
+    pub(super) fn row(&self, address: &Address, token: u32) -> u64 {
         if address.kind.0 == 0 {
             self.b.wallet(address.trustee, token)
         } else {
@@ -155,8 +155,9 @@ impl Run {
     }
 }
 
-/// Plays one vector on a fresh chain: the first difference, in words.
-pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
+/// A vector's world on a fresh chain, before its first step: its tokens,
+/// its accounts, the level limit, the funds.
+pub(super) fn setup(chain: Chain, vector: &Value) -> Result<Run, String> {
     let mut b = Bench::new(chain);
     if num(&vector["v"]) != 1 {
         return Err("not a version 1 vector".into());
@@ -230,6 +231,12 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
             return Err(format!("setup: the token could not give freezing up: {e}"));
         }
     }
+    Ok(run)
+}
+
+/// Plays one vector on a fresh chain: the first difference, in words.
+pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
+    let mut run = setup(chain, vector)?;
     let mut clock = 0u64;
     run.b.chain.start_block();
     super::events::taken(&run.b.chain);
@@ -392,7 +399,7 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
 }
 
 /// A folder of the package (the service crate's folder is one below it).
-fn folder(name: &str) -> String {
+pub(super) fn folder(name: &str) -> String {
     let package = env!("CARGO_MANIFEST_DIR").trim_end_matches("/service");
     format!("{package}/{name}")
 }
@@ -415,6 +422,10 @@ fn play(dir: &str, name: &str) {
     if let Some(why) = vector.get("modelOnly").and_then(|w| w.as_str()) {
         println!("vector {name}: NOT PLAYED, model only: {why}");
         return;
+    }
+    if dir == "vectors/stage2" {
+        // A stage 2 vector (`config.open`): its own driver, exact block times.
+        return super::driver2::play(name, &vector);
     }
     if let Err(why) = run(fresh_chain(), &vector) {
         panic!("vector {name}: {why}");

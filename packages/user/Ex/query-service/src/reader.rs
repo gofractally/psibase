@@ -125,6 +125,51 @@ impl World for Reader {
         OrderTable::with_service(EX).get_index::<(AccountNumber, u32, u64)>(1).range((owner, market, 0)..=(owner, market, u64::MAX)).take(limit).collect()
     }
 
+    // Stage 2: the parts that are open, the market's parameters and its
+    // clock as they are stored, so that a dry run is bounded by the band
+    // as the action would be. A dry run steps no clock (`now` is 0) and
+    // reads no position.
+    fn config2(&mut self) -> Config2Row {
+        Config2Table::with_service(EX).get_index_pk().get(&()).unwrap_or(Config2Row { open: 0, borrow_since: 0, defaults: ex::MarginParams::DEFAULTS })
+    }
+    fn put_config2(&mut self, _: &Config2Row) {}
+    fn params(&mut self, market: u32) -> Option<ex::MarginParams> {
+        ParamsTable::with_service(EX).get_index_pk().get(&market).map(|r| r.params)
+    }
+    fn put_params(&mut self, _: u32, _: &ex::MarginParams) {}
+    fn clock(&mut self, market: u32) -> Option<ClockRow> {
+        ClockTable::with_service(EX).get_index_pk().get(&market)
+    }
+    fn put_clock(&mut self, _: &ClockRow) {}
+    fn position(&mut self, _: AccountNumber, _: u32) -> Option<PositionRow> {
+        None
+    }
+    fn put_position(&mut self, _: &PositionRow) {}
+    fn del_position(&mut self, _: AccountNumber, _: u32) {}
+
+    // THE EXIT QUEUE IS NOT READ HERE: a dry run steps no clock, so it
+    // makes no slice (18s); 4n's slice comes after everything a dry
+    // `enterPool` answers; and no dry run is of rule 18. A query that
+    // answers the queue reads `QueueTable`, `QGenTable` and `ExitTable`
+    // itself.
+    fn queue(&mut self, _: u32) -> Option<QueueRow> {
+        None
+    }
+    fn put_queue(&mut self, _: &QueueRow) {}
+    fn qgen(&mut self, _: u32, _: u32) -> Option<QGenRow> {
+        None
+    }
+    fn put_qgen(&mut self, _: &QGenRow) {}
+    fn del_qgen(&mut self, _: &QGenRow) {}
+    fn newest_qgen(&mut self, _: u32) -> Option<u32> {
+        None
+    }
+    fn exit(&mut self, _: AccountNumber, _: u32) -> Option<ExitRow> {
+        None
+    }
+    fn put_exit(&mut self, _: &ExitRow) {}
+    fn del_exit(&mut self, _: &ExitRow) {}
+
     // The token service is not asked: a dry run reads no funds and sends nothing.
     fn token(&mut self, _: u32) -> Option<TokenInfo> {
         None

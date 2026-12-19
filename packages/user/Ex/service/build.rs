@@ -34,7 +34,10 @@ fn main() {
     // The shared vectors, those the stress driver found, this package's
     // own, and traces the stress driver exported for a replay (the folder
     // is there only when a replay is being made).
-    let sets = [("vectors", "vector_"), ("vectors/found", "vector_"), ("tests/vectors-b", "vector_b_"), ("tests/vectors-stress", "stress_")];
+    // `vectors/stage2`: the stage 2 vectors (`config.open`), played by
+    // the stage 2 driver; one that needs a part the build does not have
+    // says so and is not played.
+    let sets = [("vectors", "vector_"), ("vectors/found", "vector_"), ("vectors/stage2", "stage2_"), ("tests/vectors-b", "vector_b_"), ("tests/vectors-stress", "stress_")];
     let text: String = sets.iter().map(|(folder, prefix)| tests(folder, prefix, &names(&format!("../{folder}")))).collect();
     let out = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("vector_tests.rs");
     std::fs::write(out, text).unwrap();

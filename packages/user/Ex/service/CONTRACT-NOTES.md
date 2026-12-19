@@ -427,3 +427,173 @@ in 8kb circular buffer in a single row in the DB".
   service only. `service/build.rs` lists the vector files (the tester has no folder listing).
 - `tests/run.sh [filter]` after `build/env.sh`. There is one generated test per vector file:
   `vector_<name>` (dashes as underscores), so a vector runs alone.
+
+## Stage 2 (package B2), sub-stages 2a and 2b: what `actions-2.md` did not decide, and what the service does
+
+Built: the margin account (rules 12, 22, 23, M1), the wall (S2, I10), the clock and the average (C1,
+C2), the band (9b's price bound), a margin take that borrows nothing (9m), 6m, rule 19 (`poke`), rule
+20 (`setOpen`), rule 21 (`setParams`), events 8, 10, 16, 17. With these two sub-stages alone `BUILT`
+was MARGIN | BAND = 3; with 2f (below) it is 35 (`service/src/params.rs`).
+
+- STATE. Everything stage 2 stores is in NEW tables (9 `Config2Table`, 10 `ParamsTable`, 11
+  `ClockTable`, 12 `PositionTable`); no table, row or index of stage 1 is changed. The chain's upgrade
+  check (`Packages::setSchema`) refuses a removed table, a row that does not evolve and any change of
+  an index; it does not look at actions or UI events, which `tests/src/upgrade.rs` covers by sending
+  stage 1's actions packed by stage 1's schema.
+- A MARKET MADE BEFORE STAGE 2 has no parameters and no clock. At its FIRST clock step it gets the
+  defaults AS THEY STAND THEN (written; event 16) and its clock starts at the pool's price with
+  `time = now` (event 8), as a new market's does at `createMarket`. A market nobody names is not
+  touched.
+- C1 IS ONE FUNCTION (`Act::clock_step`), called by `Act::new` right after `no market`, so before the
+  action's other checks. A refusal undoes it, so the order cannot be observed. `cancel`, `claim` and
+  `cancelAll` make their `Act` with `Act::quiet` (no clock step, nothing of stage 2 read); `open`,
+  `openMargin` and `setMaxLevels` make no `Act`.
+- S2 IS ONE FUNCTION (`rules::debit_margin`): the only code that names a margin row as `from`. Its
+  callers in this build: rule 12's two moves out, and the sender's own payments in a margin take. The
+  cover step (2d) is to be added inside it.
+- `MarginParams` is ONE STRUCT, read once per action by the clock step (`Act::params`); no constant of
+  stage 2 is in the rules. The P table's defaults are `MarginParams::DEFAULTS`, which the service's
+  `Config2Row.defaults` starts as and `setParams(0, ..)` replaces.
+- THE KERNEL (`log2_q32`, `exp2_int`, `decay`, `pow_q64`, `ema`) is the model crate's
+  (`ex_model::clock`), one copy for the model, the service and the plugin, like `px_of_pool`. What C2
+  and 9b make of it (`math::slow_after`, `math::ref_reserves`, `math::Band`) is written in the service
+  from the text, not taken from the model.
+- `built` IS EACH BUILD'S OWN. Event 17 says this build's. The vectors were written by a model whose
+  `built` is larger: the driver checks that the event says this build's `BUILT` and does not compare it
+  with the vector's.
+- RULE 20's ORDER (`not owner`; `not built`; `missing part`) makes a part this build lacks answer `not
+  built`, also where the same bits would miss a needed part.
+- DECLARED NOW, BUILT LATER: `payBack` and `cover` are actions of this build so that their shapes are
+  fixed, and answer what the rules give while their part is closed or nothing is owed (`margin not
+  open`, `bad price`, `nothing owed`). `TakeResult` has its four new fields (`borrowed`, `repaid`,
+  `covers`, `stopped`); the first three are 0 in this build. (`claimExit` and `cancelExit` were of
+  this kind until 2f built them.)
+- A margin take that needs more than the account holds answers `borrowing not open` (9m step 3): BORROW
+  is not a part of this build, so it cannot be opened.
+- THE QUERY SERVICE is package C2's. Changed here: `config.marginOpen` reads bit 1 of `open` (it was
+  the constant `false`), and the dry runs (`quote`, `entry`) read the stored parameters and clock and
+  step nothing (their `now` is 0): with BAND open they bound a pool leg by the average as it was
+  stored, which an action of a later block first moves.
+- STAGE 1's JOIN (`tests/src/join/rig.rs`) compares the chain's events with stage 1's mock byte for
+  byte: the events stage 2 adds (16 and 8 at `createMarket`, 8 whenever a clock advances, whatever is
+  open) are left out of that comparison and still sent to the plugin, which passes over a number it
+  does not know (`client-plugin/src/wire.rs`, `event`).
+- A STAGE 1 PAGE ON A STAGE 2 CHAIN is sent events 8, 16 and 17 (10 for its own account), and with the
+  exit queue open 12 (14 for its own account), and passes over them: its picture is what it would be
+  without them. Held by `tests/src/join/fold.rs`,
+  `a_stage_1_picture_passes_over_the_events_stage_2_adds`, which first shows that all six numbers
+  reached the plugin and then compares the picture kept with a fresh read. Its planted fault: the
+  plugin's `event` reading an unknown number as `configChanged` instead of nothing.
+
+### The stage 2 vector driver (`tests/src/driver2.rs`)
+
+- One block per distinct `time` of a vector, at exactly that time (C1 reads it); steps of one time are
+  transactions of one block, with a marker (`setOpen` of the value that stands) between them so that
+  the block's events can be cut per step and compared IN ORDER.
+- A vector is NOT PLAYED, and says so, when it is `modelOnly` or needs a part this build lacks: the
+  test then passes having compared nothing. The line "played, N steps" is the only evidence of a run.
+- The final queries only stage 2's query service answers are not asked; those that are a stored
+  figure (`config { open built borrowSince defaults }`, a market's `clock`, `params` and `queue`,
+  `me.position`, `me.margin`, `me.exit`) are compared with the service's own rows.
+- Not checked: that a refused step changed nothing (a refused action cannot keep a change, so no
+  fault in the service could make that check fail); S2 on the transfers (no action of this build takes
+  from another account's margin row at all: S2's function has a unit test instead).
+- THE PLANTED FAULTS of stage 2 are `service/tests/faults/` (`faults.py`, its list `fault_list.py`): one
+  fault a build, each with the test that must go red from it and no change of the interface.
+  `faults.py --check` names the faults whose text a change of the code removed. A table moved to an
+  index no table has cannot be planted: the table macro refuses a gap, so the upgrade's fault of that
+  kind is two tables changing places, which the chain's check refuses.
+
+## Stage 2, sub-stage 2f: the exit queue (rules 18, 18s, 18b, 18c, 4n; events 12, 14)
+
+Built: `exitPool` behind QUEUE (rule 18), the slice at every clock step (18s) and the net entry (4n),
+`claimExit` (18b), `cancelExit` (18c), the QUEUE custody row, events 12 and 14, I1', I5', I12, I13's
+three bounds. `BUILT` = MARGIN | BAND | QUEUE = 35. The code is `service/src/rules/queue.rs`.
+
+- STATE. Three NEW tables: 13 `QueueTable` (one row a market: `qg`, `retired`, `paid_at`, `qcarry`,
+  the count of exit rows, EXITDUE, and the list of live generations), 14 `QGenTable` (key `(market,
+  g)`), 15 `ExitTable` (key `(account, market)`). These are the keys `service-2.schema` gives and no
+  other index is made. No table of past exits: a row is erased when its last atom is claimed.
+- A MARKET NOBODY ASKED TO LEAVE has no queue row; its clock step then costs one read (the missing
+  row) for the whole queue.
+- THE LIVE GENERATIONS are a list in the market's queue row (4 bytes each; never more than
+  `exit_generations_max`, 8 at the defaults, and by rule 18 (g)'s argument never more than 6).
+  A slice reads exactly those generations by key, so it never walks the table. The list is the
+  generations with `QR > 0`; a generation with `QR = 0` whose leavers have not all claimed keeps its
+  row and is not in the list.
+- EXITDUE (per token) is kept in the queue row and, per generation, in its row. The text counts it
+  with the pool's debt figures; 2c's table does not exist yet and the queue row is read by the same
+  code that changes it.
+- u256 is `psio::pssz::Uint256`. `accBase`, `accQuote`, `acc0Base`, `acc0Quote` are that (A2 of
+  2026-12-18, run 2). The widths 2^160 (`qacc`), 2^112 (`QS`) and 2^32 (units a share at a new
+  generation) are constants of `queue.rs`: the text fixes them and P does not hold them.
+- THE WIDE ARITHMETIC is the model crate's (`ex_model::wide`), one copy, like the clock's kernel.
+- `exitPool` BEHIND QUEUE does not read `atLeast` (nothing is paid by the action) and answers `(0, 0)`.
+  Its signature is stage 1's.
+- THE ORDER OF C1 AND `insufficient shares`: the clock step runs in `Act::new`, so before the check;
+  the model checks first. A refusal undoes the step, so the order cannot be observed.
+- `setParams` that changes `exitDay` drops the market's carry (`qcarry`), as the model does
+  (`exit-queue-carry-after-params`).
+- EVENT 12 is one per generation the action changed, in the generation's order. When only `retired` or
+  `paidAt` changed it is carried by the newest generation that has a row.
+- THE QUERY SERVICE's dry runs make no slice (`query-service/src/reader.rs` answers no queue): a
+  quoted entry does not net against the queue. `rules::queue::exit_figures` gives a leaver's waiting
+  shares and claimable amounts from the two rows, for the queries when they are built.
+- GUARDS THAT NO ACTION OF THIS BUILD REACHES, and so no test shows: `pool is lent out` (needs LEND),
+  `fault: exit`, `overflow`. 18s's cut of a slice to `R[t] >= SD[t]` is 2c's: nothing is lent here.
+- I12 IS CHECKED EXACTLY, and it walks a market's exit rows. The service never does (every action
+  reads the sender's own row by key); the test bench reads the whole table. If a query ever needs a
+  market's leavers it needs an index `(market, account)`, which the chain's upgrade check may refuse to
+  add to a table that exists: decide it before a chain is meant to live.
+
+### The driver, for 2f
+
+- I13: `exitPool` with QUEUE open makes 1 transfer, `claimExit` at most 3, `cancelExit` at most 4.
+- `audit2` after every step: I1' and I5' on the Tokens rows; the stored list of live generations
+  against the rows; the count of exit rows; EXITDUE against the generations' sum; each generation's
+  `n`, `QS` and `QS < 2^112` against its leavers; I12 with no rounding allowed.
+
+### Measured at 2a, 2b and 2f (`tests/src/measure2.rs`; `tests/run.sh measure_` prints the lines)
+
+How: a psitest chain that bills as a network does (`VirtualServer` enabled, a billing token of the
+test's), every measured action one transaction of its own block, paid by its sender. TIME is
+`total_time` of the `ex` action in the trace (the action with all it calls), the least of the runs
+(15 where the action repeats, else 3; the median is up to twice that on a machine that is building
+besides); BYTES are the billed bytes the transaction's actions stored, as `transact` settled them;
+FUEL is the billing event's cost in the billing token's smallest unit at a NEW chain's prices (about
+26.3 a billed byte, 1 for the time, the transaction's own bytes for the network). Taken on 2026-12-18
+on an Apple-silicon workstation, release build.
+
+| action | time | billed bytes stored | fuel | asks of `tokens` |
+|---|---|---|---|---|
+| `poke`: C1, 0 lend levels, no queue | 53 us | 0 | 69 | none |
+| `poke`: C1 and a slice over 1 live generation | 92 us | 0 | 69 | none |
+| the same over 2, 3, 4, 6, 8 generations (rows set by hand) | 110, 128, 147, 173, 202 us | 0 | 69 | none |
+| the same over 16, 32 | 304, 568 us | 0 | 69 to 70 | none |
+| the same over 3 generations MADE BY ACTIONS (`exit-queue-three-generations`' set-up) | 130 us | 0 | 69 | none |
+| `take` from the spot row, the pool alone (stage 1, for comparison) | 223 us | 948 | 25,042 | 2 transfers, 1 read |
+| `take` in margin mode, the pool alone | 234 us | 948 | 25,042 | 2 transfers, 2 reads |
+| the same, the first (it makes the margin row of what it buys) | 221 us | 1,065 | 28,119 | 2 transfers, 2 reads |
+| `take` in margin mode, the pool and one level leg | 540 us | +2,041 -213 | 48,189 | 4 transfers, 4 reads |
+| `toMargin` (the first makes the row and the position) | 153 us (130) | 390 (633) | 10,340 (16,732) | 1 transfer, 3 reads |
+| `toSpot` | 170 us | 390 | 10,340 | 1 transfer, 2 reads |
+| `credit` | 112 us | 0 | 69 | 2 reads |
+| `exitPool` behind QUEUE, the market's first | 164 us | 1,229 | 32,423 | 1 transfer, 1 read |
+| `exitPool` behind QUEUE, a further request | 191 us | 378 | 10,038 | 1 transfer, 1 read |
+| `claimExit`, a part (the row stays) | 257 us | 1,385 | 36,500 | 3 transfers, 1 burn, 2 reads |
+| `cancelExit` (the row and its generation go) | 289 us | +1,813 -632 | 31,134 | 4 transfers, 1 burn, 2 reads |
+| `enterPool` with 4n's net | 334 us | 1,715 | 45,205 | 3 transfers, 1 mint, 2 reads |
+
+- A SLICE costs about 78 us and 16 us a live generation (the two divisions of 256 bits and the row),
+  and stores nothing: every row is rewritten at its size. Each generation paid adds one event 12 of
+  169 bytes. Rule 18 (g)'s figure, a slice over 8 generations: 202 us, 0 billed bytes, 10 events
+  (1,536 bytes). EIGHT LIVE GENERATIONS CANNOT BE MADE BY ACTIONS (18 (g): never more than 6, 3 in a
+  pool under 2^48 shares), so the rows of 2 to 32 were written by the tester between blocks (one
+  generation's waiting shares spread over `k`); three made by actions cost the same as three set by
+  hand (130 and 128 us).
+- WHAT AN ACTION STORES IS THE TOKEN SERVICE'S LOG: one row a transfer, with the memo and the `data`
+  `ex` gives it (about 390 billed bytes for a move, 474 for a leg of a take), kept by the token
+  service for its retention. `ex`'s own rows are rewritten in place: C1, `credit` and a slice store
+  nothing. A margin take costs what a spot take costs (one more read).
+- NOT MEASURED HERE, because the parts are not built: a cover step, `cover`, C1 with lend levels and
+  rate steps, a take with cover steps in front, 5,000 positions in the weakest index.

@@ -455,6 +455,110 @@ pub fn ask_crosses_pool(x: u64, y: u64, p: Price) -> bool {
     x < u64::MAX && sell_fits(x, y, 1, Bound::Grid(p))
 }
 
+// ---------------------------------------------------------------------
+// STAGE 2 (`actions-2.md` C2, 9b): the clock's average and the band.
+//
+// The logarithm, the power and the average themselves (`log2_q32`,
+// `exp2_int`, `decay`, `pow_q64`, `ema`) are the model's: a port, bit for
+// bit, of the paper model's integer functions, held to the paper model's
+// own outputs by the model's tests (`vectors/stage2/clock-functions.txt`).
+// ONE copy for the model, the service and the plugin, like `px_of_pool`.
+// What C2 and 9b make of them is written here, from the text.
+
+use ex_model::clock;
+
+pub const PPM: u128 = 1_000_000;
+
+/// `lq` of a pool: log2 of its price `Y / X`, Q32. Neither is 0 (N6).
+pub fn lq(x: u64, y: u64) -> i64 {
+    clock::log2_q32(y as u128) - clock::log2_q32(x as u128)
+}
+
+/// C2 at `createMarket`: the average starts at the pool's price. Q48.
+pub fn slow_at(x: u64, y: u64) -> i64 {
+    lq(x, y) << 16
+}
+
+/// C2: the average after `dt` seconds in which the pool stood at `(x, y)`:
+/// `ema(slow, lq << 16, pow_q64(decay(slow_window), dt))`.
+pub fn slow_after(slow: i64, x: u64, y: u64, slow_window: u32, dt: u32) -> i64 {
+    clock::ema(slow, lq(x, y) << 16, clock::pow_q64(clock::decay(slow_window as u64), dt as u64))
+}
+
+/// C2, THE REFERENCE RESERVES `(base, quote)` of a pool `(x, y)` whose
+/// average is `slow`: what a pool of the same product would hold at the
+/// reference price. `lk = log2_q32(X * Y)`, `s = slow >> 16`,
+/// `RR[base] = exp2_int((lk - s) >> 1)`, `RR[quote] = exp2_int((lk + s) >> 1)`,
+/// each at most `2^64 - 1` (an amount is a u64). Not stored: read from the
+/// pool as it stands.
+pub fn ref_reserves(x: u64, y: u64, slow: i64) -> (u64, u64) {
+    let lk = clock::log2_q32(x as u128 * y as u128) as i128;
+    let s = (slow >> 16) as i128;
+    let max = u64::MAX as u128;
+    (clock::exp2_int((lk - s) >> 1, max) as u64, clock::exp2_int((lk + s) >> 1, max) as u64)
+}
+
+/// 9b, THE BAND: one more bound on a pool leg, beside rule 9's own. The
+/// reference reserves are read from the pool as it stands BEFORE the leg.
+/// `None`: no price bound (the part BAND is closed, or `speed_ppm` is 0).
+/// (9b's second bound, `R[t] >= SD[t]`, comes with the debt, 2c.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Band {
+    rr: Option<(u64, u64)>,
+    speed: u32,
+}
+
+impl Band {
+    pub const NONE: Band = Band { rr: None, speed: 0 };
+
+    /// The band of a pool standing at `(x, y)` with the average `slow`.
+    pub fn of(x: u64, y: u64, slow: i64, speed_ppm: u32) -> Band {
+        Band { rr: Some(ref_reserves(x, y, slow)), speed: speed_ppm }
+    }
+
+    /// Whether it can cut a leg at all.
+    pub fn bounds(&self) -> bool {
+        self.rr.is_some()
+    }
+
+    /// After a BUY of `dx` (`dx < x`) the pool is not dearer than the
+    /// band's upper edge:
+    /// `(Y + dy) * RR[base] * PPM <= (X - dx) * RR[quote] * (PPM + speed)`.
+    pub fn buy_fits(&self, x: u64, y: u64, dx: u64) -> bool {
+        let Some((rb, rq)) = self.rr else { return true };
+        let after = y as u128 + buy_cost(x, y, dx);
+        cmp_mul(after, rb as u128 * PPM, (x - dx) as u128, rq as u128 * (PPM + self.speed as u128)) != Ordering::Greater
+    }
+
+    /// After a SELL of `dx` the pool is not cheaper than the band's lower
+    /// edge: `(Y - dy) * RR[base] * PPM >= (X + dx) * RR[quote] * (PPM - speed)`
+    /// (a speed of the whole price or more: no lower edge).
+    pub fn sell_fits(&self, x: u64, y: u64, dx: u64) -> bool {
+        let Some((rb, rq)) = self.rr else { return true };
+        let rest = (y - sell_proceeds(x, y, dx)) as u128;
+        cmp_mul(rest, rb as u128 * PPM, x as u128 + dx as u128, rq as u128 * PPM.saturating_sub(self.speed as u128)) != Ordering::Less
+    }
+
+    /// The most of a buy leg of `hi` the band lets through: `dx` is the
+    /// largest value meeting all bounds, and a pool already past its
+    /// bound on that side trades nothing.
+    pub fn buy_leg(&self, x: u64, y: u64, hi: u64) -> u64 {
+        if self.bounds() {
+            largest(hi, |dx| self.buy_fits(x, y, dx))
+        } else {
+            hi
+        }
+    }
+
+    pub fn sell_leg(&self, x: u64, y: u64, hi: u64) -> u64 {
+        if self.bounds() {
+            largest(hi, |dx| self.sell_fits(x, y, dx))
+        } else {
+            hi
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
