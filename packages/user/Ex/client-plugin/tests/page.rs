@@ -161,7 +161,7 @@ fn every_query_of_the_page_is_answered_and_the_answers_are_the_pages_fixture() {
         json!({ "answer": hex(&item.answer), "data": read["data"] }),
     );
     let mut refused = Host::with_market();
-    refused.chain.tokens.counterparty_index.clear();
+    refused.chain.tokens.ends = Some(ENDED.into());
     let watch = refused.watch(request);
     let item = refused
         .watched(watch)

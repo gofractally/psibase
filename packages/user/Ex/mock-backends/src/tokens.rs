@@ -3,7 +3,7 @@
 //! with its limits), and what the wallet's plugin answers an app (W1, W3,
 //! W6). The balances themselves are the model's ledger.
 
-use ex_model::ledger::{flags, Address, Ledger, MAX_PRECISION};
+use ex_model::ledger::{flags, kind, Address, Ledger, MAX_PRECISION};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// `TransferRecord` (R3): no block number; the time is the seq's high half.
@@ -36,6 +36,13 @@ impl TransferRecord {
         .iter()
         .any(|a| *a == account)
     }
+    /// One of the two rows is held by `trustee` for somebody (an own
+    /// balance is no such row: it has no trustee's terms).
+    fn held_by(&self, trustee: &str) -> bool {
+        [&self.from, &self.to]
+            .iter()
+            .any(|a| a.trustee == trustee && a.kind != kind::OWN)
+    }
 }
 
 /// `TransferPage { transfers, last, more }`.
@@ -60,15 +67,30 @@ pub struct MockTokens {
     /// Ascending by seq.
     pub log: Vec<TransferRecord>,
     in_second: (u32, u32),
-    /// The parties for which a read with a counterparty is ANSWERED.
-    /// EMPTY IS THE TOKEN SERVICE OF TODAY: it refuses every read that
-    /// names a counterparty, for every party ("<party> has not turned on
-    /// its counterparty index"), its links per pair being not built, and
-    /// it has no action that turns anything on. A party named here is
-    /// answered as its `transfersIn` says it will be once they are: only
-    /// the plugin's own tests name one (the history reader has nothing
-    /// else to read); the join names none, and holds this to the chain.
-    pub counterparty_index: BTreeSet<String>,
+    /// THE TRUSTEES WHOSE ROWS LINK THEIR TRANSFERS BY COUNTERPARTY (the
+    /// token service's `terms::LINKS`, bit 8 of a row's terms, fixed when
+    /// the row opens). A read with a counterparty walks the PAIR'S CHAIN,
+    /// which holds the transfers that touched a linked row whose trustee
+    /// is one of the two, the other being another account of the transfer
+    /// (`Tokens/query-service`, `transfersIn`). A PAIR WITH NO CHAIN IS
+    /// ANSWERED AN EMPTY PAGE: nothing is refused.
+    /// EMPTY IS THE EXCHANGE OF TODAY: `ex` opens its rows without the
+    /// bit (`service/src/rules.rs`, `TERMS_SPOT`), so no pair of `ex` and
+    /// a person has a chain and a person's transfers with it read EMPTY
+    /// on a chain. A trustee named here is answered as if every row of
+    /// its had the bit: only the plugin's own tests name one (the history
+    /// reader has nothing else to read); the join names none, and holds
+    /// this to the chain.
+    pub links: BTreeSet<String>,
+    /// A READ THAT DOES NOT COME BACK: the call ends the request in these
+    /// words, as a service's abort does (the node answers 500 with them).
+    /// NO TOKEN SERVICE OF TODAY ENDS `transfersIn` FOR A PARTY'S OWN
+    /// SERVICE (it did before its pairs' chains: "<party> has not turned
+    /// on its counterparty index"). What a node still answers 500 for is
+    /// a run of a query that it could not finish. Set, with words of
+    /// their own, by the tests of what a plugin and a view do with a list
+    /// that could not be read.
+    pub ends: Option<String>,
     /// How many records of a chain ONE call walks at most (the real one:
     /// 512 entries): a page may come short, or empty, with `more` true.
     pub walk_cap: usize,
@@ -127,7 +149,9 @@ impl MockTokens {
 
     /// `transfersIn(party, token_id?, counterparty?, before, limit)`:
     /// DESCENDING from `before` (0: from the newest); a `limit` above
-    /// [`PAGE_MAX`] is [`PAGE_MAX`], as the service has it.
+    /// [`PAGE_MAX`] is [`PAGE_MAX`], as the service has it. With a
+    /// counterparty: the pair's chain ([`MockTokens::links`]), an empty
+    /// page where the pair has none. `Err`: only [`MockTokens::ends`].
     pub fn transfers_in(
         &mut self,
         party: &str,
@@ -138,14 +162,24 @@ impl MockTokens {
     ) -> Result<TransferPage, String> {
         self.calls += 1;
         let limit = limit.min(PAGE_MAX);
-        if counterparty.is_some() && !self.counterparty_index.contains(party) {
-            return Err(format!("{party} has not turned on its counterparty index"));
+        if let Some(why) = &self.ends {
+            return Err(why.clone());
         }
+        // (A pair's chain: a linked row of one of the two is at an end of
+        // the transfer, and the other is an account of it.)
+        let links = &self.links;
+        let chained = |r: &TransferRecord, other: &str| {
+            [(party, other), (other, party)]
+                .iter()
+                .any(|(trustee, with)| {
+                    links.contains(*trustee) && r.held_by(trustee) && r.party(with)
+                })
+        };
         let chain = self
             .log
             .iter()
             .rev()
-            .filter(|r| r.party(party) && counterparty.is_none_or(|c| r.party(c)))
+            .filter(|r| r.party(party) && counterparty.is_none_or(|c| chained(r, c)))
             .filter(|r| before == 0 || r.seq < before);
         let mut page = TransferPage::default();
         let mut walked = 0;
@@ -315,15 +349,88 @@ mod tests {
         assert_eq!(t.log[4].time(), 101);
     }
 
+    /// The token service of today (`Tokens/query-service`, `transfersIn`
+    /// with a counterparty): a pair with no chain is answered an EMPTY
+    /// page and nothing is refused; a trustee whose rows link their
+    /// transfers is answered the pair's chain, from either end of it.
     #[test]
-    fn a_counterparty_is_refused_for_a_party_that_did_not_turn_its_index_on() {
+    fn a_pair_whose_rows_are_not_linked_reads_empty_and_a_linked_pair_reads_its_chain() {
         let mut t = filled(3);
-        assert_eq!(
-            t.transfers_in("ex", None, Some("alice"), 0, 10)
-                .unwrap_err(),
-            "ex has not turned on its counterparty index"
+        // (bob and the exchange: a transfer that alice has no part in.)
+        t.record(
+            200,
+            1,
+            &Address::wallet("bob"),
+            &Address::spot("bob"),
+            9,
+            "bob",
+            "deposit",
+            "",
         );
-        t.counterparty_index.insert("ex".into());
+        assert_eq!(
+            t.transfers_in("ex", None, Some("alice"), 0, 10),
+            Ok(TransferPage::default()),
+            "no row of the exchange is linked: an empty page, no refusal"
+        );
+        t.links.insert("ex".into());
+        let seqs = |page: TransferPage| page.transfers.iter().map(|r| r.seq).collect::<Vec<u64>>();
+        let alices: Vec<u64> = t.log[..3].iter().rev().map(|r| r.seq).collect();
+        assert_eq!(
+            seqs(t.transfers_in("ex", None, Some("alice"), 0, 10).unwrap()),
+            alices
+        );
+        // One chain serves both accounts of the pair.
+        assert_eq!(
+            seqs(t.transfers_in("alice", None, Some("ex"), 0, 10).unwrap()),
+            alices
+        );
+        assert_eq!(
+            seqs(t.transfers_in("ex", None, Some("bob"), 0, 10).unwrap()),
+            [t.log[3].seq]
+        );
+        // A transfer between a person's own balances touches no row of the exchange: on no chain of its.
+        t.record(
+            201,
+            1,
+            &Address::wallet("alice"),
+            &Address::wallet("bob"),
+            4,
+            "alice",
+            "",
+            "",
+        );
+        assert_eq!(
+            seqs(t.transfers_in("ex", None, Some("alice"), 0, 10).unwrap()),
+            alices
+        );
+        assert_eq!(
+            seqs(t.transfers_in("alice", None, Some("ex"), 0, 10).unwrap()),
+            alices,
+            "read from alice's end too: her own transfer to bob is not hers with the exchange"
+        );
+        // A linked trustee the two never met through: no chain, an empty page.
+        assert_eq!(
+            t.transfers_in("ex", None, Some("carol"), 0, 10),
+            Ok(TransferPage::default())
+        );
+    }
+
+    /// A read that does not come back ends in the words set, whatever is asked.
+    #[test]
+    fn a_read_that_ends_the_request_says_the_words_set_and_gives_no_page() {
+        let mut t = filled(3);
+        t.links.insert("ex".into());
+        t.ends = Some("the run was ended".into());
+        assert_eq!(
+            t.transfers_in("ex", None, Some("alice"), 0, 10),
+            Err("the run was ended".to_string())
+        );
+        assert_eq!(
+            t.transfers_in("ex", None, None, 0, 10),
+            Err("the run was ended".to_string())
+        );
+        assert_eq!(t.calls, 2, "a call that ended is a call");
+        t.ends = None;
         assert_eq!(
             t.transfers_in("ex", None, Some("alice"), 0, 10)
                 .unwrap()
@@ -331,11 +438,6 @@ mod tests {
                 .len(),
             3
         );
-        assert!(t
-            .transfers_in("ex", None, Some("bob"), 0, 10)
-            .unwrap()
-            .transfers
-            .is_empty());
     }
 
     #[test]

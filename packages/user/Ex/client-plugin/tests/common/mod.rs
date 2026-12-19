@@ -492,6 +492,11 @@ pub struct Host {
     pub follows: bool,
     /// The node refuses every subscription with these words (kind `refused`): nothing is answered.
     pub refuse_subscriptions: Option<String>,
+    /// THE NODE NO LONGER KNOWS THE PERSON'S SESSION (it ran out there; the plugin was told nothing): what
+    /// the plugin asks is asked by nobody, and the query service answers a personal root to its own
+    /// account only (`ex+1`, `me`: "permission denied: this is answered to '<account>' only, signed in to
+    /// ex", in the body of an answer the node gives 200).
+    pub no_session: bool,
     subs: BTreeMap<u64, Sub>,
     held_subs: Vec<(u64, String)>,
     /// Every subscription asked for, by its query's text.
@@ -574,6 +579,11 @@ fn failure(kind: &str, text: &str) -> Vec<u8> {
 /// ends with the failure `host` and these words (`Supervisor/ui/src/host/events.ts`, `subscribe`;
 /// `rust/clpsi/src/events.rs`, `Command::Subscribe`). The played hosts do the same.
 pub const REPLACED: &str = "replaced by a newer subscription";
+
+/// THE WORDS OF A RUN OF A QUERY THAT THE NODE COULD NOT FINISH, for the
+/// tests of a list that could not be read (`MockTokens::ends`: the node
+/// answers 500 with them). The tests' own words: no service says them.
+pub const ENDED: &str = "the run of the query was ended";
 
 /// A QUERY THE NODE DID NOT ANSWER (a status other than 200), AS A REAL HOST
 /// TELLS A PLUGIN: the call fails, kind `refused`, "the node refused the
@@ -800,7 +810,10 @@ impl Host {
     /// The same over tokens and balances of a test's own (tokens of other places than `ledger`'s).
     pub fn on(ledger: Ledger) -> Host {
         let mut chain = MockEx::new(ledger);
-        chain.tokens.counterparty_index.insert("ex".into());
+        // (The exchange's rows link their transfers by counterparty: the pair's read has the history to
+        // give. NOT THE EXCHANGE OF TODAY, whose rows are not linked and whose pair reads empty on a chain:
+        // `MockTokens::links`.)
+        chain.tokens.links.insert("ex".into());
         chain.next_block(T0);
         let mut host = Host {
             store: Store::default(),
@@ -813,6 +826,7 @@ impl Host {
             },
             follows: true,
             refuse_subscriptions: None,
+            no_session: false,
             subs: BTreeMap::new(),
             held_subs: Vec::new(),
             subscribed: Vec::new(),
@@ -910,7 +924,7 @@ impl Host {
     }
 
     fn reader(&self) -> Option<&str> {
-        (!self.user.is_empty()).then_some(self.user.as_str())
+        (!self.user.is_empty() && !self.no_session).then_some(self.user.as_str())
     }
 
     fn stamp(&self) -> Stamp {
