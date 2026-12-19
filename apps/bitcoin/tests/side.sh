@@ -24,27 +24,27 @@ mine)
     ;;
 deposit)
     $BTC proof "$($BTC txid "$2")" > "$W/proof.json" || exit 1
-    push "[{\"sender\":\"publisher\",\"service\":\"bitcoin\",\"method\":\"deposit\",\"data\":{\"raw\":\"$2\",\"block\":\"$3\",\"siblings\":$(siblings "$W/proof.json"),\"position\":1,\"vout\":$4}}]" >&2 || exit 1
+    push "[{\"sender\":\"publisher\",\"service\":\"btc\",\"method\":\"deposit\",\"data\":{\"raw\":\"$2\",\"block\":\"$3\",\"siblings\":$(siblings "$W/proof.json"),\"position\":1,\"vout\":$4}}]" >&2 || exit 1
     echo '{"ok":true}'
     ;;
 batch)
-    BATCH=$(answer publisher bitcoin makeBatch '{}') || exit 1
+    BATCH=$(answer publisher btc makeBatch '{}') || exit 1
     echo "$BATCH" > "$W/batch"
     for s in 0 1; do
-        push "[{\"sender\":\"publisher\",\"service\":\"bitcoin\",\"method\":\"requestSigs\",\"data\":{\"batch\":$BATCH,\"rev\":0,\"signer\":$s,\"max_requests\":16}}]" >&2 || exit 1
+        push "[{\"sender\":\"publisher\",\"service\":\"btc\",\"method\":\"requestSigs\",\"data\":{\"batch\":$BATCH,\"rev\":0,\"signer\":$s,\"max_requests\":16}}]" >&2 || exit 1
     done
     echo "{\"batch\":$BATCH}"
     ;;
 gather)
     BATCH=$(cat "$W/batch")
-    gathered() { local s; for s in 0 1; do push "[{\"sender\":\"publisher\",\"service\":\"bitcoin\",\"method\":\"gather\",\"data\":{\"batch\":$BATCH,\"rev\":0,\"signer\":$s}}]" >&2 || return 1; done; }
+    gathered() { local s; for s in 0 1; do push "[{\"sender\":\"publisher\",\"service\":\"btc\",\"method\":\"gather\",\"data\":{\"batch\":$BATCH,\"rev\":0,\"signer\":$s}}]" >&2 || return 1; done; }
     until_true 20 gathered >&2 || exit 1
-    RAW=$(answer publisher bitcoin findRevision "{\"batch\":$BATCH,\"rev\":0}" | field raw) || exit 1
+    RAW=$(answer publisher btc findRevision "{\"batch\":$BATCH,\"rev\":0}" | field raw) || exit 1
     echo "{\"raw\":\"$RAW\"}"
     ;;
 complete)
     $BTC proof "$($BTC txid "$2")" > "$W/proof.json" || exit 1
-    push "[{\"sender\":\"publisher\",\"service\":\"bitcoin\",\"method\":\"complete\",\"data\":{\"raw\":\"$2\",\"block\":\"$3\",\"siblings\":$(siblings "$W/proof.json"),\"position\":1}}]" >&2 || exit 1
+    push "[{\"sender\":\"publisher\",\"service\":\"btc\",\"method\":\"complete\",\"data\":{\"raw\":\"$2\",\"block\":\"$3\",\"siblings\":$(siblings "$W/proof.json"),\"position\":1}}]" >&2 || exit 1
     echo '{"ok":true}'
     ;;
 *) echo "side.sh: unknown step '${1:-}'" >&2; exit 2 ;;

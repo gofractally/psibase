@@ -70,10 +70,10 @@ pub struct Views {
     next_instance: u64,
     asked: HashMap<u64, Asked>,
     /// What a view told a plugin without wanting an answer (the broker's
-    /// number of it), and whose view: until the broker's answer, which is
-    /// nobody's, has come out. A transaction such a message leads to is
-    /// still that terminal's.
-    told: HashMap<u64, SeatId>,
+    /// number of it), and whose view (the terminal, the app): until the
+    /// broker's answer, which is nobody's, has come out. A transaction
+    /// such a message leads to is still that terminal's.
+    told: HashMap<u64, (SeatId, String)>,
     /// What views sent and nobody has routed yet.
     queue: VecDeque<(SeatId, String, Envelope)>,
     /// Requests of views (the app, the broker's number) that are nobody's
@@ -157,17 +157,28 @@ impl Views {
     pub fn end_seat(&mut self, seat: SeatId) {
         self.running.retain(|(s, _), _| *s != seat);
         self.let_go_of(|asked| asked.seat == seat);
-        self.told.retain(|_, s| *s != seat);
+        self.told.retain(|_, (s, _)| *s != seat);
         self.queue.retain(|(s, _, _)| *s != seat);
     }
 
     /// The terminal whose view made the outside request `root` (a host
     /// call's `root`), if it is still there.
     pub fn seat_of(&self, root: u64) -> Option<SeatId> {
+        self.asked_by(root).map(|(seat, _)| seat)
+    }
+
+    /// WHOSE VIEW made the outside request `root`, and of which app, by
+    /// this file's own record of what each view sent: none once that
+    /// request was answered or let go of, or its view or terminal ended.
+    pub fn asked_by(&self, root: u64) -> Option<(SeatId, &str)> {
         self.asked
             .get(&root)
-            .map(|asked| asked.seat)
-            .or_else(|| self.told.get(&root).copied())
+            .map(|asked| (asked.seat, asked.app.as_str()))
+            .or_else(|| {
+                self.told
+                    .get(&root)
+                    .map(|(seat, app)| (*seat, app.as_str()))
+            })
     }
 
     /// Delivers to a view and queues what it sends in turn.
@@ -416,7 +427,7 @@ impl Views {
             // (A notification is delivered as a request whose answer is nobody's.)
             match envelope.request {
                 0 => {
-                    self.told.insert(id, seat);
+                    self.told.insert(id, (seat, app));
                 }
                 local => {
                     self.asked.insert(

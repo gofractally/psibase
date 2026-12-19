@@ -10,7 +10,7 @@
 //! what comes back is public keys and signatures. What the BRIDGE holds
 //! for the account is on this chain, and everything of it goes through
 //! this plugin: one read (`overview`), and three commands, each ONE
-//! transaction of the bridge's own service (`bitcoin`), which the host
+//! transaction of the bridge's own service (`btc`), which the host
 //! signs as the signed-in account. The plugin never sees a key.
 //!
 //! It holds nothing between requests and follows nothing: a view asks

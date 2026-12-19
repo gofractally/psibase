@@ -142,6 +142,14 @@ pub mod service {
         }
     }
 
+    /// Sends `action` through `transact::runAs`: what a service does with
+    /// a consent the action's sender gave it (the `allowedActions` of the
+    /// runAs that called this).
+    #[action]
+    fn sendAs(action: Action) {
+        psibase::services::transact::Wrapper::call().runAs(action, Vec::new());
+    }
+
     /// Opens the matter `id`. Anybody may: a test service.
     #[action]
     fn open(id: u64) {

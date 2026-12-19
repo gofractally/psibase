@@ -590,6 +590,10 @@ pub struct Broker {
     /// For a transaction with evidence on its way to the driver, by its
     /// call: who attached each piece ([`Submit::evidence_by`]).
     evidence_by: HashMap<u64, Vec<String>>,
+    /// For a transaction a plugin sent by `submit_under`, by its call: the
+    /// words it said it is sent under ([`Broker::permission_of`]). Kept
+    /// while the call is open.
+    permissions: HashMap<u64, String>,
     /// The sign-in's signature was asked for ([`Broker::sign_in`]).
     signed_in: bool,
     loader: Option<Loader>,
@@ -630,6 +634,7 @@ impl Broker {
             host_lists_verifiers: false,
             verifier_parked: Vec::new(),
             evidence_by: HashMap::new(),
+            permissions: HashMap::new(),
             signed_in: false,
             loader: None,
             counters: Counters::default(),
@@ -2097,6 +2102,11 @@ impl Broker {
                 ));
                 let actions =
                     stamp(&call.app, a.actions).inspect_err(|_| self.counters.refused += 1)?;
+                // The words, for the host ([`Broker::permission_of`]): the
+                // plugin's text, by the call the transaction is handed out
+                // as. Nothing here decides by them. (Those of a transaction
+                // that is refused here go with its call: `pump`.)
+                self.permissions.insert(call.id, a.permission);
                 self.hand_to_driver(call, actions, true, Vec::new())
             }
             "tx_open" => {
@@ -3048,9 +3058,25 @@ impl Broker {
         self.sweep_transactions();
         let pending = &self.pending;
         self.submits.retain(|id, _| pending.contains_key(id));
+        self.permissions.retain(|id, _| pending.contains_key(id));
         self.app_key_calls.retain(|id, _| pending.contains_key(id));
         self.app_seal_calls.retain(|id, _| pending.contains_key(id));
         std::mem::take(&mut self.host_calls)
+    }
+
+    /// For the [`SUBMIT`] host call `call` of a transaction a plugin sent
+    /// by `submit_under`: the words it said it is sent under (its
+    /// `permission` argument), while that call is open. None for every
+    /// other transaction and every other call.
+    ///
+    /// THE PLUGIN'S TEXT, and nothing a host may decide by: it says, for a
+    /// person's eyes and for a log, what the transaction is. A host that
+    /// sends a transaction no view asked for (`root` 0) requires it to be
+    /// there (packages/user/Supervisor/BACKGROUND-SEND.md); whether the
+    /// transaction is signed rests on the broker's own fields of the call
+    /// ([`HostCall::under`], `confirm`, `joined`) and on the actions.
+    pub fn permission_of(&self, call: u64) -> Option<&str> {
+        self.permissions.get(&call).map(String::as_str)
     }
 
     /// Transactions that are open (for tests and for the curious).
@@ -9216,6 +9242,195 @@ mod tests {
         assert_eq!(
             (out[0].in_reply_to, out[0].body.as_slice()),
             (Some(other), &b"y"[..])
+        );
+    }
+
+    // ---- the words of a `submit_under`, for the host (`permission_of`):
+    // packages/user/Supervisor/BACKGROUND-SEND.md ----
+
+    /// `ex`'s plugin, started and serving nobody, sends `method` of its
+    /// own accord. The host calls that came up.
+    fn of_its_own_accord(
+        broker: &mut Broker,
+        ex: &Fake,
+        method: &str,
+        local: u64,
+        body: Vec<u8>,
+    ) -> Vec<HostCall> {
+        ex.send_next(host_request(method, local, body, 0));
+        poke(broker, "ex")
+    }
+
+    #[test]
+    fn a_submit_under_a_plugin_sends_of_its_own_accord_is_handed_out_as_its_own_alone_with_its_words(
+    ) {
+        let mut broker = Broker::new("alice", "c");
+        let ex = Fake::default();
+        broker.add_plugin("ex", Box::new(ex.clone()));
+        let words = "cancel order 7 at its time";
+        let body = psio::to_pssz(&(action("cancel"), words.to_string()));
+        let calls = of_its_own_accord(&mut broker, &ex, "submit_under", 7, body);
+        assert_eq!(calls.len(), 1);
+        let call = &calls[0];
+        // What a host goes by: no view's request at its root, nobody to be
+        // asked, the plugin's own app as whose it is, nothing joined; the
+        // plugin itself asked, on a chain its own app began, for no view.
+        assert_eq!(
+            (
+                call.method.as_str(),
+                call.root,
+                call.confirm,
+                call.under.as_deref(),
+                call.joined.len(),
+                call.fuel
+            ),
+            (SUBMIT, 0, false, Some("ex"), 0, 0)
+        );
+        assert_eq!(
+            (call.from.as_str(), call.app.as_str(), call.origin.as_str()),
+            ("ex", "ex", "ex")
+        );
+        assert_ne!(call.asker, Asker::OwnView);
+        let submit: Submit = psio::from_pssz(&call.body).unwrap();
+        assert_eq!(submitted(call), ["ex.cancel"]);
+        assert_eq!((submit.evidence, submit.evidence_by), (None, None));
+        // And the words, by the call: the plugin's text as it wrote it.
+        assert_eq!(broker.permission_of(call.id), Some(words));
+    }
+
+    #[test]
+    fn the_words_are_each_calls_own_and_are_kept_while_that_call_is_open() {
+        let mut broker = Broker::new("alice", "c");
+        let ex = Fake::default();
+        broker.add_plugin("ex", Box::new(ex.clone()));
+        let first = of_its_own_accord(
+            &mut broker,
+            &ex,
+            "submit_under",
+            7,
+            psio::to_pssz(&(action("cancel"), "one".to_string())),
+        );
+        let second = of_its_own_accord(
+            &mut broker,
+            &ex,
+            "submit_under",
+            8,
+            psio::to_pssz(&(action("stop"), "two".to_string())),
+        );
+        let (a, b) = (first[0].id, second[0].id);
+        assert_eq!(
+            (broker.permission_of(a), broker.permission_of(b)),
+            (Some("one"), Some("two"))
+        );
+        // A call that is not a `submit_under`'s has none.
+        assert_eq!(broker.permission_of(a + b + 1), None);
+        // The host answers the first (refused, here): its words go; the other's stay.
+        broker.host_fail(
+            a,
+            "host: no page asked for this transaction: no page of ex is open",
+        );
+        broker.pump();
+        assert_eq!(
+            (broker.permission_of(a), broker.permission_of(b)),
+            (None, Some("two"))
+        );
+        assert_eq!(answer_to(&ex, 7).method, ERROR);
+        broker.host_fail(b, "no");
+        broker.pump();
+        assert_eq!(broker.permission_of(b), None);
+        assert!(broker.permissions.is_empty());
+    }
+
+    #[test]
+    fn a_plain_submit_has_no_words_and_one_from_the_apps_own_view_has_its_own() {
+        // Of its own accord, by `submit`: to be confirmed, under nothing, no words.
+        let mut broker = Broker::new("alice", "c");
+        let ex = Fake::default();
+        broker.add_plugin("ex", Box::new(ex.clone()));
+        let calls = of_its_own_accord(
+            &mut broker,
+            &ex,
+            "submit",
+            7,
+            psio::to_pssz(&(action("cancel"),)),
+        );
+        assert_eq!(
+            (calls[0].root, calls[0].confirm, calls[0].under.as_deref()),
+            (0, true, None)
+        );
+        assert_eq!(broker.permission_of(calls[0].id), None);
+        // `submit_under` inside the app's own view's request: an own
+        // transaction to the host (under nothing), with a view at its
+        // root; the words are there all the same, and decide nothing.
+        let mut broker = Broker::new("alice", "c");
+        let (view, tokens) = (Fake::default(), Fake::default());
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        view.send_next(request("tokens", "send", 1));
+        broker.add_view("tokens", Box::new(view.clone()));
+        broker.pump();
+        let body = psio::to_pssz(&(action("transfer"), "mine".to_string()));
+        tokens.send_next(host_request("submit_under", 4, body, tokens.last().request));
+        let calls = poke(&mut broker, "tokens");
+        assert_eq!((calls[0].confirm, calls[0].under.as_deref()), (false, None));
+        assert_ne!(calls[0].root, 0);
+        assert_eq!(broker.permission_of(calls[0].id), Some("mine"));
+    }
+
+    #[test]
+    fn a_submit_under_that_is_refused_leaves_no_words_behind() {
+        let mut broker = Broker::new("alice", "c");
+        let ex = Fake::default();
+        broker.add_plugin("ex", Box::new(ex.clone()));
+        // (A transaction has actions: one with none is refused by the broker itself.)
+        let body = psio::to_pssz(&(Vec::<Action>::new(), "of its own accord".to_string()));
+        let calls = of_its_own_accord(&mut broker, &ex, "submit_under", 7, body);
+        assert!(calls.is_empty());
+        assert_eq!(
+            said(&ex, 7),
+            (ERROR.to_string(), "a transaction has actions".to_string())
+        );
+        assert!(broker.permissions.is_empty());
+    }
+
+    #[test]
+    fn the_words_wait_with_the_transaction_while_the_fuel_app_is_asked() {
+        let mut broker = Broker::new("alice", "c");
+        broker.set_fuel_app("vserver");
+        let (vserver, ex) = (Fake::default(), Fake::default());
+        broker.add_plugin("vserver", Box::new(vserver.clone()));
+        broker.add_plugin("ex", Box::new(ex.clone()));
+        let body = psio::to_pssz(&(action("cancel"), "cancel order 7 at its time".to_string()));
+        assert!(
+            of_its_own_accord(&mut broker, &ex, "submit_under", 7, body).is_empty(),
+            "the fuel app is asked first"
+        );
+        let asked = vserver.last();
+        let (handle,): (u64,) = psio::from_pssz(&asked.body).unwrap();
+        vserver.send_next(host_request(
+            "tx_add",
+            3,
+            psio::to_pssz(&(handle, action("refresh_res"))),
+            asked.request,
+        ));
+        vserver.send_next(Envelope {
+            in_reply_to: Some(asked.request),
+            method: "ok".into(),
+            ..Envelope::default()
+        });
+        let calls = poke(&mut broker, "vserver");
+        assert_eq!(submitted(&calls[0]), ["vserver.refresh_res", "ex.cancel"]);
+        assert_eq!(
+            (
+                calls[0].root,
+                calls[0].fuel,
+                calls[0].under.as_deref(),
+                calls[0].confirm
+            ),
+            (0, 1, Some("ex"), false)
+        );
+        assert_eq!(
+            broker.permission_of(calls[0].id),
+            Some("cancel order 7 at its time")
         );
     }
 }
