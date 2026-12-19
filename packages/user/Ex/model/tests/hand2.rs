@@ -1133,7 +1133,9 @@ fn a_loss_on_a_state_set_by_hand(faults: Faults) -> (u64, u64, u64, u64, u64) {
     use ex_model::math::MIN_Y;
     use ex_model::stage2::Action2;
     use ex_model::Address;
-    let mut m = at("loss-pot-then-reserve", 8, faults);
+    // (Run 5: the vector is the by-hand market with the band off; its first seven steps
+    // end with carol's sale, in the block of time 1,006.)
+    let mut m = at("loss-pot-then-reserve", 7, faults);
     let bob = ("bob".to_string(), 1);
     let owed_by_bob = m.debt(1, 1, m.s2.positions[&bob].ds[1]);
     assert!(owed_by_bob > 500_000_000, "{owed_by_bob}");
@@ -1149,10 +1151,10 @@ fn a_loss_on_a_state_set_by_hand(faults: Faults) -> (u64, u64, u64, u64, u64) {
         mk.y = MIN_Y + 1_000;
     }
     m.s2.markets.get_mut(&1).unwrap().debt[1].owed = 700;
-    // In the block of the vector's last step taken (1007): no interest is added to the pot.
+    // In the block of the vector's last step taken (1006): no interest is added to the pot.
     let (next, out) = m
         .step(
-            1_007,
+            1_006,
             "dave",
             &Action::Two(Action2::Cover { market: 1, max: 1 }),
         )
@@ -1835,8 +1837,8 @@ fn the_tie_that_keeps_no_default() {
         ..d
     }
     .holds());
-    // Rule 21 as written takes a band of 5%; under the candidate it is `bad params`
-    // (planted `CushionNotTied`: taken again).
+    // Rule 21 (run 5, the tie adopted): a band of 5% beside the default cushion is
+    // `bad params` (planted `CushionNotTied`: taken).
     let wide = Action::Two(Action2::SetParams {
         market: 0,
         params: MarginParams {
@@ -1844,10 +1846,7 @@ fn the_tie_that_keeps_no_default() {
             ..d
         },
     });
-    let m = at("notice-run-out", 0, Faults::NONE);
-    assert!(m.step(2_000, "ex", &wide).is_ok());
-    let mut held = m.clone();
-    held.s2.hold = true;
+    let mut held = at("notice-run-out", 0, Faults::NONE);
     assert_eq!(held.step(2_000, "ex", &wide).unwrap_err(), "bad params");
     held.faults = Faults::one(Fault::CushionNotTied);
     assert!(held.step(2_000, "ex", &wide).is_ok());
@@ -1869,6 +1868,29 @@ fn the_vector_runner_holds_no_default() {
         other => panic!("{:?}", other.map(|_| ())),
     }
     // A vector whose parameters do not keep the tie is not held to it: `loss-pot-then-reserve`
-    // (a band of 5%) books K6's loss and is checked for everything else.
+    // (the band off beside a debt limit, put into the state by hand: `config.byHand`) books
+    // K6's loss and is checked for everything else.
     assert!(vector::write(&file("loss-pot-then-reserve"), Faults::NONE).is_ok());
+}
+
+/// Run 5, a finding that WAITS for a decision (it is not in the coordinator's 21:00 list): rule
+/// 18's slice of the exit queue takes the reserve down to what is lent and no further (I8),
+/// and "no default" asks more: with the reserve at what is lent the step's interest leaves a
+/// position that cannot be covered in full, under parameters that keep rule 21's tie. The
+/// vector `lend-earn-pool-short` carries `noDefaultWaits`; without the mark the runner fails
+/// it at step 10 with these figures. (A mend, offered at actions-2.md C5 and not built: a
+/// slice retires no more than leaves the weakest position of each token inside.)
+#[test]
+fn an_exit_slice_leaves_a_position_short() {
+    let mut v = file("lend-earn-pool-short");
+    assert!(v.get("noDefaultWaits").is_some());
+    assert!(vector::write(&v, Faults::NONE).is_ok());
+    v.as_object_mut().unwrap().remove("noDefaultWaits");
+    match vector::write(&v, Faults::NONE) {
+        Err(vector::Trouble::Invariant(10, t)) => assert!(
+            t.starts_with("I16, no default: bob owes 1754731693 of token 1 of market 1 with collateral 312270403"),
+            "{t}"
+        ),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
 }

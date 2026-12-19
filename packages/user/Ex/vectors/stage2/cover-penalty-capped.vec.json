@@ -2,8 +2,8 @@
   "v": 1,
   "name": "cover-penalty-capped",
   "rules": ["K5", "K3", "K4", "14"],
-  "note": "K5's cap: the penalty is `penalty_ppm` of the collateral sold, but never more than is left. A market whose penalty is 30% and whose cover step is the whole debt (`penaltyPpm` 300,000, `coverStepPpm` 1,000,000 in this vector's config; a penalty that large so that one fall of the band's 5% is enough). Bob is outside his line. Dave's `cover` sells what raises the whole debt; three tenths of what was sold is more than the base left, so the penalty is ALL that is left (event 13's `penalty`; event 10: bob holds no base and owes nothing), half of it dave's reward. Nothing is lost (no event 15): the debt was paid. Bob's `toSpot` of one base atom is `insufficient funds`. (Planted: the whole three tenths are asked of bob's margin row, which does not hold them.) (`speedPpm` 50,000 in this vector's config, a band of 5% a block: one trade of this script needs it. The default is 25,000. Run 5: 5% beside a cushion of 5.5% and a debt limit of a half is PAST THE TIE that keeps \"no default\" (I16; actions-2.md rule 21, the run 5 line): rule 21 as written takes it, and I16 is not promised in this vector.)",
-  "config": { "max_levels": 32, "open": 47, "params": { "penaltyPpm": 300000, "coverStepPpm": 1000000, "speedPpm": 50000 } },
+  "note": "K5's cap: the penalty is `penalty_ppm` of the collateral sold, but never more than is left. A market whose penalty is 30% and whose cover step is the whole debt (`penaltyPpm` 300,000, `coverStepPpm` 1,000,000 in this vector's config; a penalty that large so that one fall of the band's 5% is enough). Bob is outside his line. Dave's `cover` sells what raises the whole debt; three tenths of what was sold is more than the base left, so the penalty is ALL that is left (event 13's `penalty`; event 10: bob holds no base and owes nothing), half of it dave's reward. Nothing is lost (no event 15): the debt was paid. Bob's `toSpot` of one base atom is `insufficient funds`. (Planted: the whole three tenths are asked of bob's margin row, which does not hold them.) RUN 5: K3 takes the least that leaves bob inside; with a penalty of three tenths no amount under the whole debt does (each atom repaid costs more collateral than it is worth), so the step still covers all of it, as `coverStepPpm` once said. K5's cap is reached only by a position that I16 (no default) would not let exist: this vector's parameters are past rule 21's tie, by hand. (`speedPpm` 50,000 in this vector's config beside the default cushion of 5.5%: a band of 5% a block, PAST rule 21's tie; put into the state by hand (`config.byHand`), and no default (I16) is not promised in this vector.)",
+  "config": { "max_levels": 32, "open": 47, "params": { "penaltyPpm": 300000, "coverStepPpm": 1000000, "speedPpm": 50000 }, "byHand": true },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -352,6 +352,7 @@
     },
     { "time": 87408, "sender": "bob", "action": "toSpot", "args": { "market": 1, "token": 1, "amount": "1" }, "expect": { "refused": "insufficient funds" } }
   ],
+  "modelOnly": "`config.byHand` (run 5): the parameters of `config.params` are past rule 21's tie; they are put into the state by hand, which no action can do.",
   "final": {
     "rows": [
       { "address": "ex.alice.16.0", "token": 1, "amount": "9998900000000", "terms": 35 },

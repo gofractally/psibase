@@ -3,7 +3,7 @@
   "name": "loss-reaches-lost",
   "rules": ["K6", "K3", "K4", "14", "I1'", "9b"],
   "note": "BROKEN PARAMETER, set by hand (run 5; actions-2.md I16 \"no default\" and rule 21's run 5 line): the band is OFF (`speedPpm` 0) on a market without a fee. Rule 21 as written takes it; no default is not promised in this vector, and what it shows is the books' accounting, not a cost the rules let anybody carry. K6 to its end: the pot, the reserve down to its floor, the rest to LOST; `lost` in the query and `toLost` in event 15 (run 4, run 5). A market WITHOUT a fee (`feePpm` 0: with a fee, the pot of the token lent holds the fee of the borrow itself, far more than a loss can be short of), the band off and the cover step whole (`speedPpm` 0, `coverStepPpm` 1,000,000 in this vector's config). Bob owes 40,049,960,963 quote against 1,400,000,000 base. Carol sells base until the quote reserve stands at what is lent (`stopped = 3`); the price is a sixteenth of what it was. A day later dave covers bob whole: all his base raises 14,388,414,908, and the 25,661,774,715 still owed is the loss. It takes the pot (the interest charged, 228,660), the reserve down to its floor of 2,048, and the last 1,982 go to LOST: event 15's last figure (what of THIS loss went to LOST) and the query's `debt.lost`, the total (run 5, the coordinator's (xv): the event no longer carries the total). The POOL row of quote then holds 66 = 2,048 - 1,982 (I1'). (Planted: the event says nothing of LOST; the query answers 0.)",
-  "config": { "max_levels": 32, "open": 47, "params": { "speedPpm": 0, "coverStepPpm": 1000000 } },
+  "config": { "max_levels": 32, "open": 47, "byHand": true, "params": { "speedPpm": 0, "coverStepPpm": 1000000 } },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -276,16 +276,17 @@
         "refused": null,
         "result": 1,
         "transfers": [
-          { "token": 1, "from": "ex.bob.17.1", "to": "ex.ex.18.1", "amount": "1400000000", "memo": "Margin cover", "data": { "v": 1, "w": "cover", "mk": 1, "b": "1400000000", "q": "14388414908", "f": "0" } }
+          { "token": 1, "from": "ex.bob.17.1", "to": "ex.ex.18.1", "amount": "1399300700", "memo": "Margin cover", "data": { "v": 1, "w": "cover", "mk": 1, "b": "1398601399", "q": "14379201605", "f": "0" } },
+          { "token": 1, "from": "ex.bob.17.1", "to": "ex.dave.16.0", "amount": "699300", "memo": "Cover reward", "data": { "v": 1, "w": "reward", "mk": 1, "b": "1398601399", "q": "14379201605" } }
         ],
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "765391314419712", 87406]
+            "fields": [1, "765682854854656", 87406]
           },
           {
             "name": "poolChanged",
-            "fields": [1, "3896881331", "2048", "1000000000", "0", "0", 87406]
+            "fields": [1, "3895482730", "2048", "1000000000", "699301", "0", 87406]
           },
           {
             "name": "debtChanged",
@@ -297,26 +298,26 @@
           },
           {
             "name": "covered",
-            "fields": [1, 2, "1400000000", "14388414908", "0", 87406]
+            "fields": [1, 2, "1398601399", "14379201605", "1398601", 87406]
           },
           {
             "name": "traded",
             "fields": [
               1,
               1,
-              "1400000000",
-              "14388414908",
+              "1398601399",
+              "14379201605",
               "0",
-              "1400000000",
+              "1398601399",
               0,
-              { "m": 2366859869, "x": -52 },
+              { "m": 2367709646, "x": -52 },
               87406,
               "34359738368"
             ]
           },
           {
             "name": "lossBooked",
-            "fields": [1, 2, "25661774715", "1982"]
+            "fields": [1, 2, "25670988018", "1982"]
           },
           {
             "name": "positionChanged",
@@ -326,6 +327,7 @@
       }
     }
   ],
+  "modelOnly": "`config.byHand` (run 5): the parameters of `config.params` are past rule 21's tie; they are put into the state by hand, which no action can do.",
   "final": {
     "rows": [
       { "address": "ex.alice.16.0", "token": 1, "amount": "9998600000000", "terms": 35 },
@@ -337,9 +339,9 @@
       { "address": "ex.bob.17.1", "token": 2, "amount": "0", "terms": 37 },
       { "address": "ex.carol.16.0", "token": 1, "amount": "9998502494255", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 2, "amount": "10060012519385", "terms": 35 },
-      { "address": "ex.dave.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
+      { "address": "ex.dave.16.0", "token": 1, "amount": "10000000699300", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
-      { "address": "ex.ex.18.1", "token": 1, "amount": "3896881331", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 1, "amount": "3896182031", "terms": 33 },
       { "address": "ex.ex.18.1", "token": 2, "amount": "66", "terms": 33 },
       { "address": "ex.ex.19.4315743009", "token": 1, "amount": "624414", "terms": 1 },
       { "address": "ex.ex.22.1", "token": 2, "amount": "39987480549", "terms": 33 }
@@ -349,7 +351,7 @@
         "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "3896881331", "quote": "2048", "feeBase": "0", "feeQuote": "0", "shares": "1000000000" } }
+            "market": { "pool": { "base": "3895482730", "quote": "2048", "feeBase": "699301", "feeQuote": "0", "shares": "1000000000" } }
           }
         }
       },
@@ -357,7 +359,7 @@
         "query": "public { market(id: 1) { last { m x } } }",
         "answer": {
           "public": {
-            "market": { "last": { "m": 2366859869, "x": -52 } }
+            "market": { "last": { "m": 2367709646, "x": -52 } }
           }
         }
       },
@@ -504,7 +506,7 @@
         "answer": {
           "public": {
             "market": {
-              "clock": { "time": 87406, "slow": "765391314419712", "referenceReserves": { "base": "1100881", "quote": "7249472" } }
+              "clock": { "time": 87406, "slow": "765682854854656", "referenceReserves": { "base": "1100289", "quote": "7250773" } }
             }
           }
         }

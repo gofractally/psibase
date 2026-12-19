@@ -686,7 +686,7 @@ impl Run {
         } else {
             self.par(mk).covers_per_action
         };
-        let mut n = 0;
+        let mut n = 0u32;
         // PLANTED (K1PassesOwn): the rule before run 4, the sender's own position
         // passed over before a take. PLANTED (PayBackCoversOwn): `payBack` covers it too.
         let pass_own = if taking {
@@ -694,7 +694,14 @@ impl Run {
         } else {
             !self.f().has(Fault::PayBackCoversOwn)
         };
-        while n < most && self.cover_one(mk, pass_own)? {
+        // (The measure `clock_covers`, not the contract: the covers a clock step of this
+        // action made count toward the action's bound.)
+        let done = if self.m.s2.clock_covers {
+            self.x2.k1_covers
+        } else {
+            0
+        };
+        while n.saturating_add(done) < most && self.cover_one(mk, pass_own)? {
             n += 1;
         }
         self.x2.k1_covers += n;
@@ -716,18 +723,23 @@ impl Run {
         Ok(true)
     }
 
-    /// (Candidate D, (b).) After K1: while a weakest position of either
-    /// token, the sender's own or not, is not inside its line, the action's
-    /// own legs END before their first (`stopped = 2`); the covers stand.
+    /// K1a (run 5, the coordinator's 21:00 decision, point 2): whether a
+    /// weakest position of either token, the sender's own or not, is not
+    /// inside its line (M3) as the state stands.
+    pub(crate) fn somebody_outside(&self, mk: u32) -> bool {
+        [1usize, 0].iter().any(|t| {
+            self.m
+                .s2
+                .weakest(mk, *t, None)
+                .is_some_and(|(_, p)| !self.m.inside_position(mk, p))
+        })
+    }
+
+    /// K1a for a trade: after K1, while somebody is outside, the action's own
+    /// legs END before their first (`stopped = 2`); the covers stand.
+    /// PLANTED (LegsPastBacklog): the legs go on.
     fn hold_after_k1(&mut self, mk: u32) {
-        self.x2.hold_ends = self.m.s2.hold
-            && !self.f().has(Fault::LegsPastBacklog)
-            && [1usize, 0].iter().any(|t| {
-                self.m
-                    .s2
-                    .weakest(mk, *t, None)
-                    .is_some_and(|(_, p)| !self.m.inside_position(mk, p))
-            });
+        self.x2.hold_ends = !self.f().has(Fault::LegsPastBacklog) && self.somebody_outside(mk);
     }
 
     /// Rule 4: K1 and K2 before a conversion's legs (an entry whose amounts
@@ -1091,13 +1103,20 @@ impl Run {
         }
     }
 
-    /// Answers whether a step was made: always, as the contract stands. (Under the candidate a
-    /// step that could sell nothing within its worst price is not made and waits.)
-    /// (Candidate D, (a).) The least amount a cover step of this position
-    /// can raise that leaves it inside its line (M3), found by trying the
-    /// step itself on a copy: the whole debt if no less does, never under
-    /// K3's least amount, never leaving less than it. (The model bisects on
-    /// the sale's own arithmetic; a closed form is not derived here.)
+    /// K3 (run 5, the coordinator's 21:00 decision, point 1; r4 section 5
+    /// "minimum cover"): the least amount a cover step of this position can
+    /// raise that leaves it with no debt or inside its line (M3). THE RULE
+    /// IS THIS SEARCH, to the atom (actions-2.md K3, the run 5 line):
+    /// `fit(a) = D if D - a < least else a`; `ok(a)`: the step K4 to K6 made
+    /// with the amount `fit(a)` on the state as it stands leaves the position
+    /// with no debt or inside; `lo = min(least, D)`: if `ok(lo)` the amount
+    /// is `fit(lo)`; else `hi = D` and while `hi - lo > 1`: `mid = lo +
+    /// floor((hi - lo) / 2)`, `ok(mid)` moves `hi` to `mid`, else `lo`; the
+    /// amount is `fit(hi)`, the least tried amount that passed (toward
+    /// inside), the whole debt if none did. At most 64 trials, each the
+    /// arithmetic of one sale over at most `cover_levels_max` levels and the
+    /// pool; a trial writes nothing and reads no row the first did not.
+    /// PLANTED (CoverOneShort): `fit(lo)`, the last amount that failed.
     fn least_cover(&self, who: &str, mk: u32, t: usize, p: &Position, d: u64, least: u64) -> u64 {
         let ok = |target: u64| {
             let mut trial = self.m.run(self.time, &self.sender);
@@ -1126,8 +1145,14 @@ impl Run {
                 lo = mid;
             }
         }
+        if self.f().has(Fault::CoverOneShort) {
+            return fit(lo);
+        }
         fit(hi)
     }
+
+    /// Answers whether a step was made: always, as the contract stands. (Under the candidate a
+    /// step that could sell nothing within its worst price is not made and waits.)
 
     fn cover_step(&mut self, who: &str, mk: u32, t: usize, mut p: Position) -> R<bool> {
         let f = self.f();
@@ -1142,10 +1167,11 @@ impl Run {
         if d - target < least {
             target = d;
         }
-        // (Candidate D, (a); r4 section 5 "how much".) What brings it back inside.
+        // Run 5: the least that leaves it inside (`least_cover`).
+        // PLANTED (CoverNotToInside): the amount above, a tenth of the debt.
         if let Some(set) = self.x2.cover_target.take() {
             target = set;
-        } else if self.m.s2.hold && !f.has(Fault::CoverNotToInside) {
+        } else if !f.has(Fault::CoverNotToInside) {
             target = self.least_cover(who, mk, t, &p, d, least);
         }
         // K4.
@@ -1393,6 +1419,10 @@ impl Run {
             return no("nothing owed");
         };
         let covers = self.k1(mk, false)?;
+        // K1a: `payBack` is never stopped. PLANTED (PayBackHeld): it is, like a take out.
+        if self.f().has(Fault::PayBackHeld) && self.somebody_outside(mk) {
+            return no("covers come first");
+        }
         let mut p = self.position_of(&who, mk);
         let c = 1 - t;
         let m = self.m.markets[&mk].clone();
@@ -1531,10 +1561,10 @@ impl Model {
                     continue;
                 }
                 let mut run = self.run(m2.time, crate::ledger::EX);
-                run.m.faults = crate::Faults::NONE;
-                // The measure is the contract's cover, whatever shape is being measured.
+                // The measure covers WHOLE debts (`cover_step_ppm` at 1,000,000 below, read
+                // by the rule before run 5's K3), whatever shape is being measured.
+                run.m.faults = crate::Faults::one(Fault::CoverNotToInside);
                 run.m.s2.cover_worst = CoverWorst::Off;
-                run.m.s2.hold = false;
                 {
                     let par = &mut run.m.s2.markets.get_mut(&mk).expect("market").params;
                     par.cover_step_ppm = PPM as u32;

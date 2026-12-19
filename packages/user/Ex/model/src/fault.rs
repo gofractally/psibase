@@ -93,7 +93,9 @@ faults! {
     SweepToFirstMarket = "", "E5's sweep added to the fee pot of market 1 whatever the market";
     // Stage 2 (vectors-2.md): the fault each family names, for the sub-stages built (2a to 2d, 2f).
     BorrowOpensWithoutQueue = "open-bits", "BORROW opening without QUEUE";
-    CushionNotTied = "params", "accepting a maintenance cushion under 1.1 times the speed limit";
+    CushionNotTied = "tie", "rule 21's tie: accepting a cushion that, at the debt limit, is under 1.1 times the speed limit";
+    TieBandOff = "tie", "rule 21's tie: accepting the band off where borrowing is possible";
+    TieInterest = "tie", "rule 21's tie: accepting a clock step whose interest at the ceiling is over a tenth of the cushion";
     MarginOtherTerms = "m-open", "a margin row opened on 0x21";
     MarginBeneficiaryTerms = "m-open", "a margin row opened on 0x23";
     HeldByAmountNamed = "m-credit", "held raised by the amount named instead of by reading the row";
@@ -164,11 +166,13 @@ faults! {
     SharesAfterDebt = "borrow", "a borrow's shares worked out after SD was raised";
     CoverOldestFirst = "cover-order", "a cover chooses the position that has owed longest instead of the weakest index's first entry";
     CoverWithoutCount = "cover-order", "a cover does not count the rows first (M1)";
-    K1Unbounded = "cover-before", "K1 without its limit";
-    // Run 5, candidate (D) "no default by construction": seen by crate tests only (the candidate is no rule yet).
-    InterestPastWeakest = "", "(candidate D) the clock step charges interest past what the weakest can pay";
-    CoverNotToInside = "", "(candidate D) a cover step takes a tenth, not what brings the position back inside";
-    LegsPastBacklog = "", "(candidate D) an action's own legs go on while a weakest position is not inside after K1";
+    K1Unbounded = "hold", "K1 without its limit";
+    // Run 5, the coordinator's 21:00 decisions, points 1 and 2 (K3's least cover; K1a).
+    CoverNotToInside = "cover", "K3: a cover step takes a tenth of the debt (`cover_step_ppm`), not the least that leaves the position inside";
+    CoverOneShort = "cover", "K3: the search's last failing amount is taken, not the least that passed (rounded away from inside)";
+    LegsPastBacklog = "hold", "K1a: a trade's own legs go on while a weakest position is not inside after K1";
+    TakeOutPastBacklog = "hold", "K1a: money leaves a margin row, or a lend order leaves, while a weakest position is not inside";
+    PayBackHeld = "hold", "K1a: `payBack` is stopped while a weakest position is not inside";
     BandTwice = "", "9b reads the band twice as wide as speed_ppm says (the band at 5%)";
     CoversAfterLegs = "cover-before", "cover steps not made before the action's own legs";
     EndedTradeRefused = "cover-before", "a trade K2 ends before its first leg is refused (`nothing done`), and K1's covers and the clock step go with it";

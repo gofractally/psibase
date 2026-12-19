@@ -463,10 +463,10 @@
         "refused": null,
         "result": { "base": "0", "quote": "0", "fee": "0", "levels": 0, "borrowed": "0", "repaid": "0", "covers": 1, "stopped": 2 },
         "transfers": [
-          { "token": 2, "from": "ex.ex.19.4298965784", "to": "ex.ex.18.1", "amount": "50112909", "memo": "Margin repayment", "data": { "v": 1, "w": "repay", "mk": 1, "m": 792, "x": -3, "b": "506191", "q": "50112909" } },
-          { "token": 1, "from": "ex.bob.17.1", "to": "ex.ex.22.1", "amount": "506191", "memo": "Margin cover", "data": { "v": 1, "w": "cover", "mk": 1, "b": "506191", "q": "50112909" } },
-          { "token": 1, "from": "ex.bob.17.1", "to": "ex.ex.18.1", "amount": "760", "memo": "Margin cover", "data": { "v": 1, "w": "cover", "mk": 1, "b": "506191", "q": "50112909", "f": "507" } },
-          { "token": 1, "from": "ex.bob.17.1", "to": "ex.alice.16.0", "amount": "253", "memo": "Cover reward", "data": { "v": 1, "w": "reward", "mk": 1, "b": "506191", "q": "50112909" } }
+          { "token": 2, "from": "ex.ex.19.4298965784", "to": "ex.ex.18.1", "amount": "38263104", "memo": "Margin repayment", "data": { "v": 1, "w": "repay", "mk": 1, "m": 792, "x": -3, "b": "386496", "q": "38263104" } },
+          { "token": 1, "from": "ex.bob.17.1", "to": "ex.ex.22.1", "amount": "386496", "memo": "Margin cover", "data": { "v": 1, "w": "cover", "mk": 1, "b": "386496", "q": "38263104" } },
+          { "token": 1, "from": "ex.bob.17.1", "to": "ex.ex.18.1", "amount": "580", "memo": "Margin cover", "data": { "v": 1, "w": "cover", "mk": 1, "b": "386496", "q": "38263104", "f": "387" } },
+          { "token": 1, "from": "ex.bob.17.1", "to": "ex.alice.16.0", "amount": "193", "memo": "Cover reward", "data": { "v": 1, "w": "reward", "mk": 1, "b": "386496", "q": "38263104" } }
         ],
         "events": [
           {
@@ -475,7 +475,7 @@
           },
           {
             "name": "poolChanged",
-            "fields": [1, "1005037815", "99498743737", "1000000000", "6423", "9545065", 4612]
+            "fields": [1, "1005037815", "99498743737", "1000000000", "6243", "9545065", 4612]
           },
           {
             "name": "debtChanged",
@@ -483,11 +483,11 @@
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "9471289324", "40678645326559535847", 49416, 4600, 0, "79022870319798", "4899887091", "21205", 792, -3, "5309264", "1937086082280547047", 4612]
+            "fields": [1, 2, "9483139129", "40729539560512666481", 49416, 4600, 0, "79022870319798", "4911736896", "21205", 792, -3, "5429199", "1987980316233677681", 4612]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 792, -3, 1, "4899887091", "4950000000", "1886378955437396", true]
+            "fields": [1, 0, 792, -3, 1, "4911736896", "4950000000", "1440321777275241", true]
           },
           {
             "name": "lendChanged",
@@ -495,16 +495,16 @@
           },
           {
             "name": "covered",
-            "fields": [1, 2, "506191", "50112909", "506", 4612]
+            "fields": [1, 2, "386496", "38263104", "386", 4612]
           },
           {
             "name": "traded",
             "fields": [
               1,
               1,
-              "506191",
-              "50112909",
-              "507",
+              "386496",
+              "38263104",
+              "387",
               "0",
               1,
               { "m": 3321888768, "x": -25 },
@@ -514,7 +514,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "5309264", "0", "0", "1937086082280547047", 0]
+            "fields": ["bob", 1, "5429199", "0", "0", "1987980316233677681", 0]
           }
         ]
       }
@@ -561,12 +561,12 @@
   "modelOnly": "`config.built` is 63: this vector places a lend order, which needs LEND (2e); a build that has 2e plays it as it stands.",
   "final": {
     "rows": [
-      { "address": "ex.alice.16.0", "token": 1, "amount": "9998894332361", "terms": 35 },
+      { "address": "ex.alice.16.0", "token": 1, "amount": "9998894332301", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 2, "amount": "9900563736677", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 3, "amount": "1000000000", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 1, "amount": "9999999183532", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
-      { "address": "ex.bob.17.1", "token": 1, "amount": "5309264", "terms": 37 },
+      { "address": "ex.bob.17.1", "token": 1, "amount": "5429199", "terms": 37 },
       { "address": "ex.bob.17.1", "token": 2, "amount": "0", "terms": 37 },
       { "address": "ex.carol.16.0", "token": 1, "amount": "9999500000000", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
@@ -574,11 +574,11 @@
       { "address": "ex.carol.17.1", "token": 2, "amount": "0", "terms": 37 },
       { "address": "ex.dave.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 2, "amount": "9995050000000", "terms": 35 },
-      { "address": "ex.ex.18.1", "token": 1, "amount": "1005044238", "terms": 33 },
-      { "address": "ex.ex.18.1", "token": 2, "amount": "90037020683", "terms": 33 },
-      { "address": "ex.ex.19.4298965784", "token": 2, "amount": "4899887091", "terms": 1 },
+      { "address": "ex.ex.18.1", "token": 1, "amount": "1005044058", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 2, "amount": "90025170878", "terms": 33 },
+      { "address": "ex.ex.19.4298965784", "token": 2, "amount": "4911736896", "terms": 1 },
       { "address": "ex.ex.19.4315743009", "token": 1, "amount": "5624414", "terms": 1 },
-      { "address": "ex.ex.22.1", "token": 1, "amount": "506191", "terms": 33 },
+      { "address": "ex.ex.22.1", "token": 1, "amount": "386496", "terms": 33 },
       { "address": "ex.ex.22.1", "token": 2, "amount": "9449355549", "terms": 33 }
     ],
     "queries": [
@@ -586,7 +586,7 @@
         "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "1005037815", "quote": "99498743737", "feeBase": "6423", "feeQuote": "9545065", "shares": "1000000000" } }
+            "market": { "pool": { "base": "1005037815", "quote": "99498743737", "feeBase": "6243", "feeQuote": "9545065", "shares": "1000000000" } }
           }
         }
       },
@@ -605,7 +605,7 @@
             "book": {
               "edges": [
                 {
-                  "node": { "side": "BUY", "price": { "m": 792, "x": -3 }, "generation": 1, "remaining": "4899887091", "shares": "4950000000", "acc": "1886378955437396" }
+                  "node": { "side": "BUY", "price": { "m": 792, "x": -3 }, "generation": 1, "remaining": "4911736896", "shares": "4950000000", "acc": "1440321777275241" }
                 }
               ]
             }
@@ -630,7 +630,7 @@
         "query": "public { audit(market: 1) { summed { base quote } unclaimed { base quote } held { base quote } complete } }",
         "answer": {
           "public": {
-            "audit": { "summed": { "base": "506191", "quote": "9449355549" }, "unclaimed": { "base": "506191", "quote": "9449355549" }, "held": { "base": "506191", "quote": "9449355549" }, "complete": true }
+            "audit": { "summed": { "base": "386496", "quote": "9449355549" }, "unclaimed": { "base": "386496", "quote": "9449355549" }, "held": { "base": "386496", "quote": "9449355549" }, "complete": true }
           }
         }
       },
@@ -655,7 +655,7 @@
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 792, "x": -3 }, "generation": 1, "shares": "4950000000", "acc0": "0", "taken": "0", "remaining": "4899887091", "claimable": "506190", "open": true }
+                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 792, "x": -3 }, "generation": 1, "shares": "4950000000", "acc0": "0", "taken": "0", "remaining": "4911736896", "claimable": "386495", "open": true }
                 }
               ]
             }
@@ -685,7 +685,7 @@
             "market": {
               "debt": [
                 { "token": 1, "debt": "0", "shares": "0", "ratePpm": 47500, "stepped": 4600, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": null },
-                { "token": 2, "debt": "9471289324", "shares": "40678645326559535847", "ratePpm": 49416, "stepped": 4600, "noticeUntil": 0, "acc": "79022870319798", "lendIn": "4899887091", "owed": "21205", "lost": "0", "earning": { "m": 792, "x": -3 }, "weakest": { "collateral": "5309264", "shares": "1937086082280547047" } }
+                { "token": 2, "debt": "9483139129", "shares": "40729539560512666481", "ratePpm": 49416, "stepped": 4600, "noticeUntil": 0, "acc": "79022870319798", "lendIn": "4911736896", "owed": "21205", "lost": "0", "earning": { "m": 792, "x": -3 }, "weakest": { "collateral": "5429199", "shares": "1987980316233677681" } }
               ]
             }
           }
@@ -714,7 +714,7 @@
             "lendBook": {
               "edges": [
                 {
-                  "node": { "price": { "m": 792, "x": -3 }, "generation": 1, "lendShares": "4950000000", "noticedShares": "0", "noticeWeight": "0", "dueShares": "0", "noticeBase": 0, "olderNoticedShares": "0", "olderNoticeWeight": "0", "olderNoticeBase": 0, "interestAcc": "79022870319798", "snap": "79022870319798", "lendable": "4899887091", "earning": true }
+                  "node": { "price": { "m": 792, "x": -3 }, "generation": 1, "lendShares": "4950000000", "noticedShares": "0", "noticeWeight": "0", "dueShares": "0", "noticeBase": 0, "olderNoticedShares": "0", "olderNoticeWeight": "0", "olderNoticeBase": 0, "interestAcc": "79022870319798", "snap": "79022870319798", "lendable": "4911736896", "earning": true }
                 }
               ]
             }
@@ -738,8 +738,8 @@
         "answer": {
           "me": {
             "position": {
-              "held": { "base": "5309264", "quote": "0" },
-              "debtShares": ["0", "1937086082280547047"],
+              "held": { "base": "5429199", "quote": "0" },
+              "debtShares": ["0", "1987980316233677681"],
               "lendOrders": 0
             }
           }
@@ -773,7 +773,7 @@
         "query": "me(user: \"bob\") { margin(market: 1) }",
         "answer": {
           "me": {
-            "margin": ["5309264", "0"]
+            "margin": ["5429199", "0"]
           }
         }
       },

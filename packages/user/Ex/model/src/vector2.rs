@@ -92,7 +92,22 @@ pub fn setup(v: &Value, m: &mut Model) -> R<()> {
             .and_then(|n| u32::try_from(n).ok())
             .ok_or("`config.built`")?;
     }
-    if let Some(p) = c.get("params") {
+    // `config.byHand` (run 5): the defaults are put into the state BY HAND, past rule 21's
+    // tie (they must still be valid otherwise). No action can make such a state; only a
+    // vector marked `modelOnly` may ask for it (K6's accounting needs a default to book).
+    if c.get("byHand").and_then(Value::as_bool) == Some(true) {
+        if v.get("modelOnly").is_none() {
+            return Err("`config.byHand` is for a vector marked `modelOnly`: rule 21 refuses such parameters".into());
+        }
+        let p = c
+            .get("params")
+            .ok_or("`config.byHand` without `config.params`")?;
+        let params = params(p, MarginParams::default(), false)?;
+        if !params.valid(m.max_levels, crate::Faults::NONE) {
+            return Err("`config.params`: bad params".into());
+        }
+        m.s2.defaults = params;
+    } else if let Some(p) = c.get("params") {
         let params = params(p, MarginParams::default(), false)?;
         m.apply(
             0,
@@ -656,6 +671,9 @@ pub const REFUSALS2: &[(&str, &str)] = &[
     ("take(margin)", "too little to repay"),
     ("payBack", "too little to repay"),
     ("cancel", "notice needed"),
+    ("cancel", "covers come first"),
+    ("toSpot", "covers come first"),
+    ("withdrawMargin", "covers come first"),
     ("claim", "pool is lent out"),
     ("giveNotice", "no order"),
     ("giveNotice", "not owner"),

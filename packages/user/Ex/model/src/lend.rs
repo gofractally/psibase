@@ -565,7 +565,34 @@ impl Run {
         if !self.free2(id) && !self.f().has(Fault::LeaveNotFree) {
             return no("notice needed");
         }
+        if self.held2(id) {
+            return no("covers come first");
+        }
         Ok(())
+    }
+
+    /// K1a (run 5, the coordinator's 21:00 decision, point 2): an order of
+    /// kind LEND resting in an open generation does not leave while the
+    /// weakest position owing the token it offers is not inside its line
+    /// (its notice ended or not; `endNotice` itself moves nothing and is not
+    /// stopped). PLANTED (TakeOutPastBacklog): it leaves.
+    pub(crate) fn held2(&self, id: u64) -> bool {
+        let Some(lo) = self.m.s2.lend_orders.get(&id) else {
+            return false;
+        };
+        let open = self
+            .m
+            .levels
+            .get(&lo.key)
+            .and_then(|l| l.gens.get(&lo.g))
+            .is_some_and(|gen| gen.open);
+        open && self.m.s2.is_open(bit::COVER)
+            && !self.f().has(Fault::TakeOutPastBacklog)
+            && self
+                .m
+                .s2
+                .weakest(lo.key.0, lent_token(lo.key.1), None)
+                .is_some_and(|(_, p)| !self.m.inside_position(lo.key.0, p))
     }
 
     /// 7L: `cancelAll` does C1 when the sender has an order of kind LEND in the market.

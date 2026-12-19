@@ -3,7 +3,7 @@
   "name": "band-reserve-lent",
   "rules": ["9b", "I8", "C4", "9"],
   "note": "BROKEN PARAMETER, set by hand (run 5; actions-2.md I16 \"no default\" and rule 21's run 5 line): the band is OFF (`speedPpm` 0). Rule 21 as written takes it; no default is not promised in this vector, and what it shows is the books' accounting, not a cost the rules let anybody carry. 9b's second bound to the atom, and what interest then does to I8. `speedPpm` is 0 in this vector's config (no price band: only `R[t] >= SD[t]` bounds a pool leg). Bob owes 40,090,010,925 quote, two fifths of the reserve. Carol sells base: 1,495,011,358 is the most the pool takes in full (the quote reserve ends at 40,090,010,991, three atoms over what is lent after a second's interest, 40,090,010,988); one base atom more is `filled too little`. Ten minutes later a poke: C4 charges 38,137 quote of interest, and what is lent, 40,090,049,125, is now 38,134 OVER the reserve. I8's `R[t] >= SD[t]` after every action does not hold as written (actions-2.md, I8, the run 4 line). While it is so the pool pays out no quote: carol's sale of 1,000,000 base is `nothing done`. (Planted: a pool leg may pay out what the pool has lent.)",
-  "config": { "max_levels": 32, "open": 47, "params": { "speedPpm": 0, "coverStepPpm": 1000000 } },
+  "config": { "max_levels": 32, "open": 47, "byHand": true, "params": { "speedPpm": 0, "coverStepPpm": 1000000 } },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -307,6 +307,7 @@
       "expect": { "refused": "nothing done" }
     }
   ],
+  "modelOnly": "`config.byHand` (run 5): the parameters of `config.params` are past rule 21's tie; they are put into the state by hand, which no action can do.",
   "final": {
     "rows": [
       { "address": "ex.alice.16.0", "token": 1, "amount": "9998600000000", "terms": 35 },

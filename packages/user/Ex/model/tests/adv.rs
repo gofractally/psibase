@@ -35,7 +35,7 @@ fn planted(f: Fault) -> Rules {
         name: "planted        ",
         faults: Faults::one(f),
         worst: CoverWorst::Off,
-        hold: false,
+        clock_covers: false,
     }
 }
 
@@ -72,6 +72,15 @@ fn set(w: &mut World, f: &dyn Fn(&mut MarginParams)) {
             params: p,
         }),
     );
+}
+
+/// Parameters written into the market's row BY HAND, past rule 21: the tie (run 5, the
+/// coordinator's 21:00 decision, point 4) refuses them, and what the state then shows (K6's
+/// books, the reserve taken to what is lent) no action reaches under parameters that hold.
+/// Such a world is not held to "no default".
+fn by_hand(w: &mut World, f: &dyn Fn(&mut MarginParams)) {
+    f(&mut w.m.s2.markets.get_mut(&MK).expect("the market").params);
+    w.held = false;
 }
 
 fn poke(w: &mut World) {
@@ -142,6 +151,9 @@ struct Gap {
     quiet: u64,
     hourly: u64,
 }
+// (Run 5: the three worlds of a gap are held to "no default" by `World` itself: a month of
+// one poke an hour, the interest charged in full, never leaves ann short. She holds twice
+// what she owes.)
 
 fn gap(rules: Rules, buy: u64) -> Gap {
     let run = |every: u32, total: u32| {
@@ -575,6 +587,10 @@ struct Weakest {
     pool: i128,
     arbitrageur: i128,
     unpaid_inside: u64,
+    /// I16 (run 5): the steps after which "no default" did not hold, and the first; K6's books.
+    defaults: u32,
+    first_default: Option<(usize, String)>,
+    booked: u64,
 }
 
 /// Ann is long at her line with a thousandth to spare. Mal borrows 25%
@@ -586,6 +602,11 @@ fn weakest(rules: Rules, protect: bool, alone: bool, holder: bool, rounds: u32) 
     let mut w = market(rules, 60_000_000);
     if protect {
         set(&mut w, &|p| p.protect_weakest = true);
+    } else {
+        // WAITS FOR THE 21:00 DECISION'S POINT 6 (covers before the action that causes them):
+        // with `protect_weakest` off a borrow above the weakest leaves a position that cannot
+        // be covered in full. Not held; what it shows is pinned in `adv_weakest`.
+        w.held = false;
     }
     w.long("ann", 40_000_000, 20_000_000);
     w.withdraw_to_the_line("ann", 1_000);
@@ -648,6 +669,12 @@ fn weakest(rules: Rules, protect: bool, alone: bool, holder: bool, rounds: u32) 
         pool: after.2 - before.2,
         arbitrageur: after.3 - before.3,
         unpaid_inside: w.worst_inside,
+        defaults: w.defaults,
+        first_default: w
+            .first_default
+            .as_ref()
+            .map(|f| (f.0, f.2.chars().take(88).collect())),
+        booked: w.booked,
     }
 }
 
@@ -711,8 +738,21 @@ fn parked(rules: Rules) -> Parked {
     }
 }
 
+/// `adv_weakest` with `protect_weakest` off, pinned, a row a case (nobody else trades; an
+/// arbitrageur; the attacker holds the pool's shares): under the rules as they stand the steps
+/// after which I16 did not hold, the cover steps of ann, K6's books, ann's worth and the
+/// attacker's; then ann's and the attacker's under the rules before 21:00 (tenth steps).
+/// WAITS FOR THE 21:00 DECISION'S POINT 6.
+type WeakestRow = (u32, u32, u64, i128, i128, i128, i128);
+const WEAKEST: [WeakestRow; 3] = [
+    (1, 1, 0, -3_097_743, 3_012_405, -3_217_774, 3_131_517),
+    (1, 1, 0, -3_097_743, -16_024, -3_217_774, -15_850),
+    (1, 1, 0, -3_097_743, 3_097_742, -3_217_774, 3_217_773),
+];
+
 #[test]
 fn adv_weakest() {
+    let mut got = vec![];
     for (protect, alone, holder) in [
         (false, true, false),
         (false, false, false),
@@ -720,6 +760,32 @@ fn adv_weakest() {
         (true, true, false),
     ] {
         let r = weakest(ADOPTED, protect, alone, holder, 1);
+        if protect {
+            // (g) on: the borrow is refused, and the world was held to "no default".
+            assert_eq!((r.defaults, r.booked), (0, 0));
+        } else {
+            // (g) off: the borrow above her is taken, and the step leaves ann a position that
+            // cannot be covered in full: mal's 25,025,000 is counted before hers.
+            let was = weakest(before_2100(), protect, alone, holder, 1);
+            let first = r.first_default.clone().expect("I16 broken");
+            println!(
+                "adv-weakest, protect_weakest off, WAITS FOR POINT 6: I16 broken after {} step(s), first at step {}: {}; K6 booked {}. Before 21:00 (tenth steps): {} cover steps, ann {:+}, the attacker {:+}.",
+                r.defaults, first.0, first.1, r.booked, was.covers, was.ann, was.attacker
+            );
+            assert!(
+                first.1.starts_with("I16, no default: ann owes 20020000 of token 1 of market 1 with collateral 33113900"),
+                "{first:?}"
+            );
+            got.push((
+                r.defaults,
+                r.covers,
+                r.booked,
+                r.ann,
+                r.attacker,
+                was.ann,
+                was.attacker,
+            ));
+        }
         println!(
             "adv-weakest, protect_weakest {}, {}{}: the borrow of 25,000,000 above ann is {}; {} cover steps of her; ann {:+}, the attacker {:+}, the pool's other members {:+}, the arbitrageur {:+}; unpaid with everybody inside: {}.",
             if protect { "on" } else { "off" },
@@ -734,6 +800,8 @@ fn adv_weakest() {
             r.unpaid_inside
         );
     }
+    println!("{got:?}");
+    assert_eq!(got, WEAKEST);
     let p = parked(ADOPTED);
     println!(
         "adv-weakest, protect_weakest on, a position of the least debt (12,012 quote) parked at its line: a well covered borrow of 10,000,000 by another account is {}, and so is a borrow of the least debt ({}); with a poke an hour the first is accepted {} hours later, when interest has put the parked position outside (the borrow's own K1 then covers it); the parker {:+}.",
@@ -996,6 +1064,9 @@ struct Backlog {
     backlog_most: u32,
     /// The longest any position stood outside its line, seconds.
     oldest: u32,
+    /// Of the walker's sales, those ended before their first leg (since run 5, K1a: somebody
+    /// was outside after K1).
+    ended: u32,
     first_loss_at: Option<u32>,
     booked: u64,
     lost: u64,
@@ -1094,6 +1165,7 @@ fn backlog(
                     w.toward_outside("tak");
                 }
                 let sold = w.sell("mal", POOL);
+                r.ended += (sold.2 == 2 && sold.0 == 0) as u32;
                 if sold.2 == 9 && rules.worst != CoverWorst::Off {
                     // Under a bound on covers (run 4's candidate) K1's covers can leave his own
                     // sale no room: it is refused and the covers go with it. He covers instead.
@@ -1298,6 +1370,9 @@ fn walk_as_written(rules: Rules, n: u32, owed: u64, gap: u32) -> Backlog {
     r
 }
 
+/// (Run 5: on `run4()`, the rules of its time; its candidates are a cover step's size and a
+/// band of 5% at the default margin, both closed by the 21:00 decisions. The nine settings
+/// under the rules as they stand: `adv_no_default_walk`.)
 /// The residual of run 3's K2a tables, measured: positions with no lend
 /// level in reach while a seller walks the pool to the band's edge in
 /// every block. As written, and under each candidate.
@@ -1328,10 +1403,10 @@ fn adv_walk_residual() {
             for (i, (name, tweak)) in candidates.into_iter().enumerate() {
                 let r = if i == 0 {
                     // The rules as they are: K6 books nothing in the end (asserted).
-                    walk_as_written(ADOPTED, n, owed, gap)
+                    walk_as_written(run4(), n, owed, gap)
                 } else {
                     backlog(
-                        ADOPTED,
+                        run4(),
                         &tweak,
                         n,
                         owed,
@@ -1346,7 +1421,7 @@ fn adv_walk_residual() {
                 println!("{}", line_of(&format!("  {name}"), &r));
             }
             let kept = backlog(
-                ADOPTED,
+                run4(),
                 &as_written,
                 n,
                 owed,
@@ -1359,7 +1434,7 @@ fn adv_walk_residual() {
             );
             println!("{}", line_of("  as written, with one keeper", &kept));
             let arbed = backlog(
-                ADOPTED,
+                run4(),
                 &as_written,
                 n,
                 owed,
@@ -1391,11 +1466,13 @@ const SHAPES: [(&str, CoverWorst); 4] = [
     ("like a trade, no carry    ", CoverWorst::Plain),
 ];
 
+// A2c 2026-12-18 (run 5): the tables of this candidate, and `adv_walk_residual` before them,
+// were measured on tenth steps and legs that went on; the 21:00 decisions closed both. They
+// stand on `run4()` (the rules of their time, planted), pinned as they were.
 fn shaped(shape: CoverWorst) -> Rules {
     Rules {
         worst: shape,
-        hold: false,
-        ..ADOPTED
+        ..run4()
     }
 }
 
@@ -1717,7 +1794,8 @@ type Lent = ((u8, (u64, u64)), (u64, u64), (u64, u64, u8), (u64, u64));
 
 fn lent_whole(rules: Rules) -> Lent {
     let mut w = market(rules, 60_000_000);
-    set(&mut w, &|p| p.speed_ppm = 0);
+    // (Run 5: the band off beside a debt limit is `bad params` now, rule 21's tie.)
+    by_hand(&mut w, &|p| p.speed_ppm = 0);
     w.long("ann", 150_000_000, 40_000_000);
     let figures = |w: &World| (w.m.markets[&MK].y, w.m.s2.markets[&MK].debt[1].sd);
     let sold = (w.sell("mal", 1_000_000_000).2, figures(&w));
@@ -1982,8 +2060,8 @@ const NOTICE_LEFT: [(u32, Left); 3] = [
             counted: 10_000_000,
             whole: 10_000_000,
             first: Some(2),
-            steps: 14,
-            ann: [0, 11_820, 23_546, 38_022],
+            steps: 46,
+            ann: [0, 11_679, 22_180, 36_505],
         },
     ),
     (
@@ -1992,8 +2070,8 @@ const NOTICE_LEFT: [(u32, Left); 3] = [
             counted: 10_000_000,
             whole: 10_000_000,
             first: Some(2),
-            steps: 14,
-            ann: [0, 12_154, 24_242, 39_586],
+            steps: 46,
+            ann: [0, 12_030, 22_910, 38_148],
         },
     ),
     (
@@ -2002,24 +2080,27 @@ const NOTICE_LEFT: [(u32, Left); 3] = [
             counted: 10_000_000,
             whole: 10_000_000,
             first: Some(2),
-            steps: 14,
-            ann: [0, 31_979, 59_941, 98_928],
+            steps: 46,
+            ann: [0, 32_002, 58_892, 98_240],
         },
     ),
 ];
 
 #[test]
 fn adv_notice_left() {
-    for (left, pinned) in NOTICE_LEFT {
+    let mut got = vec![];
+    for (left, _) in NOTICE_LEFT {
         let (e, u) = (
             notice_left(ADOPTED, left, true),
             notice_left(ADOPTED, left, false),
         );
+        println!("{left}: {e:?}");
         println!("adv-notice-left: a notice that ran out, for {} h before the level's other lender gives notice. Ended at once: the second notice counts {} of {}; ann's position is first covered {:?} h after it; she is worth less by {:?} at 0, 6, 12 and 24 h; {} cover steps in the day. LEFT UN-ENDED: it counts {}; first covered {:?} h after it; worth less by {:?}; {} cover steps.", left / HOUR, e.counted, e.whole, e.first, e.ann, e.steps, u.counted, u.first, u.ann, u.steps);
         // COST 0: left un-ended, every figure is the one of the run where it was ended at once.
         assert_eq!(u, e, "left for {left} s: un-ended against ended at once");
-        assert_eq!(e, pinned, "left for {left} s");
+        got.push((left, e));
     }
+    assert_eq!(got, NOTICE_LEFT);
     println!("adv-notice-left: nobody gains and nobody loses by a notice left un-ended: the lender earns nothing from his `giveNotice` on, the next notice of the level counts whole, and ending the old one afterwards changes no count.");
 }
 
@@ -2114,18 +2195,18 @@ const NOTICE_OVERLAP: [([u64; 2], Overlap, Overlap); 2] = [
         Overlap {
             zero: Some(24),
             exact_zero: Some(24),
-            short: (1, 19),
+            short: (1, 7),
             first: Some(5),
-            steps: 18,
-            ann: [31_827, 39_418, 42_911],
+            steps: 40,
+            ann: [30_213, 37_108, 42_323],
         },
         Overlap {
             zero: Some(18),
             exact_zero: Some(24),
-            short: (1_641_195, 18),
+            short: (1_685_371, 18),
             first: Some(5),
-            steps: 18,
-            ann: [31_827, 42_460, 42_850],
+            steps: 29,
+            ann: [30_213, 41_783, 42_306],
         },
     ),
     (
@@ -2133,18 +2214,18 @@ const NOTICE_OVERLAP: [([u64; 2], Overlap, Overlap); 2] = [
         Overlap {
             zero: Some(24),
             exact_zero: Some(24),
-            short: (1, 4),
+            short: (1, 14),
             first: Some(2),
-            steps: 18,
-            ann: [38_916, 39_240, 42_719],
+            steps: 46,
+            ann: [37_053, 39_506, 42_161],
         },
         Overlap {
             zero: Some(15),
             exact_zero: Some(24),
-            short: (1_230_927, 15),
+            short: (1_264_305, 15),
             first: Some(2),
-            steps: 18,
-            ann: [38_916, 42_292, 42_683],
+            steps: 29,
+            ann: [37_053, 41_735, 42_137],
         },
     ),
 ];
@@ -2156,7 +2237,8 @@ fn adv_notice_overlap() {
     // weighted mean end, 18 h for equal sizes and 15 h for 15 and 5; exactly, b has until 24 h.
     assert_eq!((12 + 24) / 2, 18);
     assert_eq!((15 * 12 + 5 * 24) / 20, 15);
-    for (sizes, ended, un) in NOTICE_OVERLAP {
+    let mut got = vec![];
+    for (sizes, _, _) in NOTICE_OVERLAP {
         let (e, u) = (
             notice_overlap(ADOPTED, sizes, true, 0),
             notice_overlap(
@@ -2167,12 +2249,14 @@ fn adv_notice_overlap() {
             ),
         );
         println!("adv-notice-overlap: orders of {sizes:?}; the second notice given with half the first left. The first ENDED when it ran out: the level counts nothing from {:?} h after the second notice (nothing is left at {:?} h); at most {} under the exact count (at {} h); ann first covered at {:?} h, worth less by {:?} at 12, 18 and 24 h; {} cover steps. NOBODY TOUCHES THE LEVEL: it counts nothing from {:?} h; at most {} under the exact count (at {} h); first covered at {:?} h, worth less by {:?}; {} cover steps.", e.zero, e.exact_zero, e.short.0, e.short.1, e.first, e.ann, e.steps, u.zero, u.short.0, u.short.1, u.first, u.ann, u.steps);
-        assert_eq!((&e, &u), (&ended, &un), "sizes {sizes:?}");
+        println!("{sizes:?}: {e:?}\n    {u:?}");
         // THE BOUND: the level says "all run out" at the batch's weighted mean end, not at
         // its last end: under one notice period early.
         let early = u.exact_zero.unwrap() - u.zero.unwrap();
         assert!(early < 24, "{early} h early");
+        got.push((sizes, e, u));
     }
+    assert_eq!(got, NOTICE_OVERLAP);
 }
 
 /// One run of three notices, measured from the block of the THIRD.
@@ -2346,6 +2430,7 @@ fn adv_notice_chain() {
         // The rule as built holds both promises; each other rule is measured without the one it breaks.
         let r = notice_chain(rules, end_a, hold);
         println!("adv-notice-chain, {name}: the level counts {} (exact {}) before C's notice and {} (exact {}) after; {} beyond C's own two hours on; nothing from {:?} h after it; at most {} under what is left of C's own notice (at {} h); ann first covered at {:?} h, worth less by {:?} at 0, 6, 12 and 24 h; {} cover steps.", r.before.0, r.before.1, r.after.0, r.after.1, r.kept, r.zero, r.under.0, r.under.1, r.first, r.ann, r.steps);
+        println!("{r:?}");
         got.push((name, r));
     }
     for (i, (name, r)) in got.into_iter().enumerate() {
@@ -2359,12 +2444,12 @@ const NOTICE_CHAIN: [Chain; 6] = [
     Chain {
         before: (6_329_166, 7_350_000),
         after: (6_329_166, 7_350_000),
-        kept: 582_826,
+        kept: 612_500,
         zero: Some(24),
-        under: (1, 8),
+        under: (1, 5),
         first: Some(1),
-        steps: 8,
-        ann: [0, 11_991, 13_034, 26_993],
+        steps: 50,
+        ann: [0, 10_252, 15_320, 24_796],
     },
     Chain {
         before: (7_350_000, 7_350_000),
@@ -2373,48 +2458,48 @@ const NOTICE_CHAIN: [Chain; 6] = [
         zero: Some(24),
         under: (1, 17),
         first: Some(2),
-        steps: 9,
-        ann: [0, 12_022, 18_811, 26_748],
+        steps: 46,
+        ann: [0, 9_772, 18_767, 27_414],
     },
     Chain {
         before: (6_329_166, 7_350_000),
         after: (4_900_000, 7_350_000),
         kept: 0,
         zero: Some(24),
-        under: (1, 1),
+        under: (1, 2),
         first: Some(0),
-        steps: 8,
-        ann: [4_716, 11_976, 13_019, 26_978],
+        steps: 48,
+        ann: [5_060, 8_978, 14_012, 23_457],
     },
     Chain {
         before: (7_350_000, 7_350_000),
         after: (4_900_000, 7_350_000),
         kept: 0,
         zero: Some(24),
-        under: (1, 14),
+        under: (1, 5),
         first: Some(0),
-        steps: 9,
-        ann: [11_143, 11_921, 18_659, 26_596],
+        steps: 46,
+        ann: [11_236, 13_351, 18_035, 26_820],
     },
     Chain {
         before: (6_329_166, 7_350_000),
         after: (6_329_166, 7_350_000),
-        kept: 582_826,
+        kept: 612_500,
         zero: Some(11),
-        under: (2_154_528, 10),
+        under: (2_167_511, 10),
         first: Some(1),
-        steps: 8,
-        ann: [0, 11_992, 23_919, 26_568],
+        steps: 26,
+        ann: [0, 13_484, 21_599, 24_579],
     },
     Chain {
         before: (7_350_000, 7_350_000),
         after: (7_350_000, 7_350_000),
         kept: 2_041_667,
         zero: Some(18),
-        under: (921_354, 18),
+        under: (932_803, 18),
         first: Some(2),
-        steps: 9,
-        ann: [0, 12_022, 18_811, 26_706],
+        steps: 35,
+        ann: [0, 9_772, 18_767, 27_358],
     },
 ];
 
@@ -2482,17 +2567,27 @@ fn notice_lump(rules: Rules, rest: u64, hold: bool) -> Lump {
     let mut size = level_size(&w.m);
     let mut tak = 0;
     for h in 1..=30u32 {
+        let (mut fell, mut by_k1) = (0, (0, 0));
         if h == 24 {
             w.wait(HOUR - 6);
             tak = w.worth("tak");
+            // (Run 5: K1 of tak's sale covers the least that leaves the borrowers inside, and
+            // a cover fills from the level. The count is read around his sale, the covers' own
+            // fills apart, as it is around the keeper's; his sale's covers are counted with
+            // the block of the end.)
+            poke(&mut w);
+            fell = size.saturating_sub(level_size(&w.m));
+            let (covers, base) = (w.covers, held(&w));
             w.sell("tak", 1_000_000);
+            by_k1 = (w.covers - covers, base - held(&w));
+            size = level_size(&w.m);
             w.wait(6);
         } else {
             w.wait(HOUR);
         }
         poke(&mut w);
         let now = level_size(&w.m);
-        let fell = size.saturating_sub(now);
+        let fell = fell + size.saturating_sub(now);
         if fell > r.fall.0 {
             r.fall = (fell, h);
         }
@@ -2503,9 +2598,9 @@ fn notice_lump(rules: Rules, rest: u64, hold: bool) -> Lump {
         let before = held(&w);
         let n = w.cover_all("kee");
         let i = (h >= 24) as usize + (h > 24) as usize;
-        r.steps[i] += n;
+        r.steps[i] += n + by_k1.0;
         if i < 2 {
-            r.sold[i] += before - held(&w);
+            r.sold[i] += before - held(&w) + by_k1.1;
         }
         if h == 24 {
             w.buy("tak", 1_000_000);
@@ -2548,6 +2643,7 @@ fn adv_notice_lump() {
         {
             let r = notice_lump(rules, rest, j == 0);
             println!("adv-notice-lump, a notice of 4900000 beside {rest} ({}% of the level), {name}: the count fell at most {} in one hour (hour {}); cover steps {:?} and base sold {:?} before the end and in its block; ann worth less by {:?} at 12, 23, 24 and 30 h; tak gains {}.", 490_000_000 / (4_900_000 + rest), r.fall.0, r.fall.1, r.steps, r.sold, r.ann, r.tak);
+            println!("{r:?}");
             got.push((2 * i + j, r));
         }
     }
@@ -2576,31 +2672,31 @@ const NOTICE_LUMP: [Lump; 6] = [
     },
     Lump {
         fall: (204_167, 1),
-        steps: [12, 0, 0],
-        sold: [11_389_026, 0],
-        ann: [37_191, 66_504, 66_616, 67_351],
-        tak: -1_189,
+        steps: [41, 3, 0],
+        sold: [10_385_793, 252_729],
+        ann: [38_288, 62_303, 64_195, 64_996],
+        tak: -1_069,
     },
     Lump {
-        fall: (5_309_601, 24),
-        steps: [2, 12, 0],
-        sold: [2_428_537, 10_253_989],
-        ann: [12_839, 14_413, 74_816, 75_467],
-        tak: -11_955,
+        fall: (4_775_586, 24),
+        steps: [10, 4, 0],
+        sold: [100_283, 12_176_795],
+        ann: [1_144, 2_998, 66_864, 67_622],
+        tak: -10_579,
     },
     Lump {
         fall: (204_167, 1),
-        steps: [10, 0, 0],
-        sold: [4_975_334, 0],
-        ann: [22_558, 27_787, 27_849, 28_172],
-        tak: -1_189,
+        steps: [46, 3, 0],
+        sold: [4_854_380, 93_959],
+        ann: [19_492, 27_658, 28_228, 28_553],
+        tak: -1_148,
     },
     Lump {
-        fall: (4_544_136, 24),
-        steps: [2, 8, 0],
-        sold: [1_213_058, 3_762_978],
-        ann: [5_209, 5_996, 28_193, 28_530],
-        tak: -1_189,
+        fall: (4_900_000, 24),
+        steps: [4, 4, 0],
+        sold: [40_100, 5_123_447],
+        ann: [569, 1_471, 35_047, 35_351],
+        tak: -3_983,
     },
 ];
 
@@ -2612,6 +2708,19 @@ fn red(name: &str, f: impl FnOnce() + std::panic::UnwindSafe) {
         std::panic::catch_unwind(f).is_err(),
         "{name}: the promise held with its fault planted"
     );
+}
+
+/// As `red`, and the promise that failed is the one meant: the panic says `says`.
+fn red_says(name: &str, says: &str, f: impl FnOnce() + std::panic::UnwindSafe) {
+    let said = match std::panic::catch_unwind(f) {
+        Ok(()) => panic!("{name}: the promise held with its fault planted"),
+        Err(e) => e
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| e.downcast_ref::<&str>().map(|t| t.to_string()))
+            .unwrap_or_default(),
+    };
+    assert!(said.contains(says), "{name}: it failed, but said: {said}");
 }
 
 #[test]
@@ -2728,20 +2837,30 @@ fn each_promise_fails_with_its_fault() {
     red("adv-notice-chain, no re-base", || {
         drop(notice_chain(planted(Fault::NoRebase), false, [true, true]))
     });
-    red("adv-notice-chain, one batch only", || {
-        drop(notice_chain(
-            planted(Fault::OldBatchDropped),
-            false,
-            [true, true],
-        ))
-    });
-    red("adv-notice-chain, the older batch not counted", || {
-        drop(notice_chain(
-            planted(Fault::OlderNotCounted),
-            false,
-            [true, true],
-        ))
-    });
+    // (Each of the two is seen by the first promise of the chain, by its words: the count
+    // falls from 6,329,166 to 4,900,000 at C's notice.)
+    red_says(
+        "adv-notice-chain, one batch only",
+        "a new notice drops nothing from the level's count: 6329166 before it, 4900000 after",
+        || {
+            drop(notice_chain(
+                planted(Fault::OldBatchDropped),
+                false,
+                [true, true],
+            ))
+        },
+    );
+    red_says(
+        "adv-notice-chain, the older batch not counted",
+        "a new notice drops nothing from the level's count: 6329166 before it, 4900000 after",
+        || {
+            drop(notice_chain(
+                planted(Fault::OlderNotCounted),
+                false,
+                [true, true],
+            ))
+        },
+    );
     red("adv-notice-chain, a re-base at every notice", || {
         assert_eq!(
             notice_chain(planted(Fault::RebaseEarly), false, [true, true]),
@@ -2751,18 +2870,14 @@ fn each_promise_fails_with_its_fault() {
     // I16 (run 5). The three causes, each planted: the band read at 5%; the action's legs going
     // on while K1 has left a position outside (the candidate less its part (b)); and K1 passing
     // over the sender's own is `the_walkers_own_position` in tests/k2.rs.
-    red("adv-interest-at-the-line, all the interest charged", || {
-        drop(interest_stops_at_the_line(held_less(
-            "D, all interest",
-            Fault::InterestPastWeakest,
-        )))
-    });
+    // (Run 5, after the 21:00 decisions: with the least cover and legs that end, the band read
+    // at 5% breaks I16 in one of the nine settings only, 20 longs and blocks of 6 s.)
     red("adv-no-default, the band at 5%", || {
         drop(holds_no_default(
             planted(Fault::BandTwice),
-            1,
-            10_000_000,
-            600,
+            20,
+            40_000_000,
+            6,
         ))
     });
     red(
@@ -2777,14 +2892,14 @@ fn each_promise_fails_with_its_fault() {
         },
     );
     red("cover-worst, the switch off", || {
-        cover_legs_keep_the_opening_edge(ADOPTED)
+        cover_legs_keep_the_opening_edge(run4())
     });
     red("cover-worst, the edge of the carried average", || {
         cover_legs_keep_the_opening_edge(shaped(CoverWorst::Edge))
     });
 }
 
-/// I16, "no default" (run 5), in the nine walk settings: the rules as written beside candidate (D).
+/// I16, "no default" (run 5), in the nine walk settings.
 fn no_default_walk(rules: Rules, n: u32, owed: u64, gap: u32) -> Backlog {
     backlog(
         rules,
@@ -2800,14 +2915,9 @@ fn no_default_walk(rules: Rules, n: u32, owed: u64, gap: u32) -> Backlog {
     )
 }
 
-/// Candidate (D) with one of its parts planted off.
+/// The rules with one part of run 5's 21:00 decisions planted off.
 fn held_less(name: &'static str, f: Fault) -> Rules {
-    Rules {
-        name,
-        faults: Faults::one(f),
-        worst: CoverWorst::Off,
-        hold: true,
-    }
+    less(name, f)
 }
 
 /// The promise of a walk setting that holds I16: no step leaves a position that cannot be
@@ -2824,68 +2934,49 @@ fn holds_no_default(rules: Rules, n: u32, owed: u64, gap: u32) -> Backlog {
     r
 }
 
-/// Candidate (D), part (c): ann is long at her line and nobody trades; a day of hourly pokes.
-/// (Whether she is inside her line at the end, what she owes then.)
-fn interest_at_the_line(rules: Rules) -> (bool, u64) {
-    let mut w = market(rules, 20_000_000);
-    w.quick = true;
-    w.long("ann", 30_000_000, 10_000_000);
-    w.withdraw_to_the_line("ann", 0);
-    for _ in 0..24 {
-        w.wait(3_600);
-        poke(&mut w);
-    }
-    (inside(&w, "ann"), w.position("ann").1)
-}
-
-/// The promise of (c): interest alone never takes the weakest outside its line.
-fn interest_stops_at_the_line(rules: Rules) -> u64 {
-    let (still_inside, owed) = interest_at_the_line(rules);
-    assert!(
-        still_inside,
-        "{}: a day's interest took ann outside her line",
-        rules.name
-    );
-    owed
-}
-
-#[test]
-fn adv_interest_at_the_line() {
-    let (written_inside, written) = interest_at_the_line(ADOPTED);
-    let held = interest_stops_at_the_line(HELD);
-    println!("adv-interest-at-the-line: ann at her line, a day of hourly pokes: as written she owes {written} and is {} her line; under candidate D she owes {held} and is inside", if written_inside { "inside" } else { "outside" });
-    assert!(!written_inside && held < written);
-    assert_eq!((written, held), INTEREST_AT_THE_LINE);
-}
-
-/// `adv_interest_at_the_line`, pinned: what ann owes after the day, as written and under (D).
-const INTEREST_AT_THE_LINE: (u64, u64) = (10_011_274, 10_010_000);
-
-/// `adv_no_default_walk`, pinned, a row a setting: what the borrowers lose under the rules as
-/// written, under candidate (D), and under (D) with K3's tenth steps; the longest any position
-/// stood outside its line under (D).
-const NO_DEFAULT_WALK: [(i128, i128, i128, u32); 9] = [
-    (-38_275, -38_160, -38_275, 0),
-    (-196_340, -144_892, -196_329, 0),
-    (-1_484_143, -1_626_813, -1_505_115, 0),
-    (-285_001, -97_046, -285_001, 0),
-    (-175_672, -392_090, -978_415, 0),
-    (-5_366_573, -5_475_231, -5_495_986, 0),
-    (-21_663, -20_400, -63_145, 0),
-    (-108_806, -19_739, -237_824, 300),
-    (-5_845_050, -103_230, -590_512, 2_400),
+/// `adv_no_default_walk`, pinned, a row a setting: what the borrowers lose under the rules
+/// before run 5's 21:00 decisions, under the rules as they stand, and under those with K3's
+/// tenth steps planted; then, under the rules as they stand, the longest any position stood
+/// outside its line in seconds (while it does, every take ends before its first leg), and how
+/// many of the walker's twelve sales were so ended.
+const NO_DEFAULT_WALK: [(i128, i128, i128, u32, u32); 9] = [
+    (-38_275, -38_177, -38_275, 0, 0),
+    (-196_340, -144_939, -196_340, 60, 0),
+    (-1_484_143, -1_626_680, -1_484_143, 0, 0),
+    (-285_001, -97_110, -285_001, 0, 0),
+    (-175_672, -391_916, -175_672, 0, 0),
+    (-5_366_573, -5_476_005, -5_366_573, 0, 0),
+    (-21_663, -20_746, -63_265, 0, 0),
+    (-108_806, -31_654, -232_682, 360, 8),
+    (-5_845_050, -103_552, -551_253, 2_400, 10),
 ];
 
-/// I16 in the nine walk settings (run 5): the rules as written beside candidate (D).
+/// `adv_no_default_walk`, pinned: with the band read at twice the speed limit (`BandTwice`:
+/// a band of 5% beside the default margin, what rule 21's tie refuses), the steps after which
+/// I16 did not hold, the worst unpaid on the way and K6's books, a row a setting.
+const BAND_TWICE: [(u32, u64, u64); 9] = [
+    (0, 0, 0),
+    (0, 0, 0),
+    (0, 0, 0),
+    (0, 0, 0),
+    (0, 0, 0),
+    (0, 0, 0),
+    (1, 0, 0),
+    (0, 0, 0),
+    (0, 0, 0),
+];
+
+/// I16 in the nine walk settings (run 5): the rules before the 21:00 decisions beside the
+/// rules as they stand (interest charged in full).
 #[test]
 fn adv_no_default_walk() {
-    let tenth = held_less("D, tenth steps ", Fault::CoverNotToInside);
-    let mut got = vec![];
+    let tenth = held_less("tenth steps    ", Fault::CoverNotToInside);
+    let (mut got, mut twice) = (vec![], vec![]);
     for (n, owed) in [(1u32, 10_000_000u64), (1, 40_000_000), (20, 40_000_000)] {
         for gap in [6u32, 60, 600] {
-            // As written: eight settings hold it; the ninth does not (pinned: the first failure).
+            // Before 21:00: eight settings hold it; the ninth does not (pinned: the first failure).
             let written = if (n, gap) == (20, 600) {
-                let r = no_default_walk(ADOPTED, n, owed, gap);
+                let r = no_default_walk(before_2100(), n, owed, gap);
                 let first = r.first_default.as_ref().map(|f| (f.0, f.1));
                 assert_eq!(
                     (r.defaults, first, r.unpaid_worst, r.booked),
@@ -2895,23 +2986,139 @@ fn adv_no_default_walk() {
                 );
                 r
             } else {
-                holds_no_default(ADOPTED, n, owed, gap)
+                holds_no_default(before_2100(), n, owed, gap)
             };
-            // Under the candidate all nine hold it, with K3's tenth steps too.
-            let held = holds_no_default(HELD, n, owed, gap);
+            // Under the rules all nine hold it, with K3's tenth steps planted too.
+            let held = holds_no_default(ADOPTED, n, owed, gap);
             let steps = holds_no_default(tenth, n, owed, gap);
             println!(
-                "adv-no-default: {n:>2} long(s) owing {owed}, blocks {gap:>3} s: as written broke I16 after {:>2} steps, unpaid on the way {:>6}, {:>2} covers, borrowers {:>+9}, walker {:>+9} | candidate D: {:>2} covers, longest outside {:>4} s, borrowers {:>+9}, walker {:>+9}, pool {:>+6} | D with tenth steps: borrowers {:>+9}",
+                "adv-no-default: {n:>2} long(s) owing {owed}, blocks {gap:>3} s: before 21:00 broke I16 after {:>2} steps, unpaid on the way {:>6}, {:>2} covers, borrowers {:>+9}, walker {:>+9} | the rules: {:>2} covers, longest outside {:>4} s, {:>2} of 12 sales ended, borrowers {:>+9}, walker {:>+9}, pool {:>+6} | with tenth steps: borrowers {:>+9}",
                 written.defaults, written.unpaid_worst, written.covers, written.borrowers_worth, written.driver,
-                held.covers, held.oldest, held.borrowers_worth, held.driver, held.pool, steps.borrowers_worth
+                held.covers, held.oldest, held.ended, held.borrowers_worth, held.driver, held.pool, steps.borrowers_worth
             );
             got.push((
                 written.borrowers_worth,
                 held.borrowers_worth,
                 steps.borrowers_worth,
                 held.oldest,
+                held.ended,
             ));
+            let wide = no_default_walk(planted(Fault::BandTwice), n, owed, gap);
+            println!(
+                "    the band read at 5%: I16 broken after {} steps, unpaid on the way {}, K6 booked {}, borrowers {:+}",
+                wide.defaults, wide.unpaid_worst, wide.booked, wide.borrowers_worth
+            );
+            twice.push((wide.defaults, wide.unpaid_worst, wide.booked));
         }
     }
+    println!("{got:?}\n{twice:?}");
     assert_eq!(got, NO_DEFAULT_WALK);
+    assert_eq!(twice, BAND_TWICE);
+}
+
+// ---------------------------------------------------------------------------
+// Run 5, the coordinator's 21:00 decision, point 3: interest charged in full, and where the
+// cover after it comes from. MEASURED.
+
+/// What hours of pokes came to for a long at its line.
+#[derive(Debug, PartialEq)]
+struct Pokes {
+    /// The hour after whose poke "no default" first did not hold (None: it held throughout).
+    broke: Option<u32>,
+    /// Hours that ended with her outside her line; cover steps; K6's books; the worst that
+    /// covering everything whole would have left unpaid; what she owed first and last.
+    outside: u32,
+    covers: u32,
+    booked: u64,
+    unpaid: u64,
+    owed: [u64; 2],
+}
+
+/// Ann is long `buy` quote at her line. Nobody trades: one poke an hour for `hours` hours,
+/// the interest charged in full (C4). Then a taker buys 1,000 base.
+fn pokes_at_the_line(rules: Rules, buy: u64, hours: u32) -> Pokes {
+    let mut w = market(rules, 30_000_000);
+    // WAITS FOR THE COORDINATOR'S READING OF THE 21:00 DECISION'S POINT 3 (where the cover
+    // after a clock step's interest comes from). Not held by `World`: what breaks under the
+    // rules as they stand is counted and pinned in `POKES`.
+    w.held = false;
+    w.long("ann", 2 * buy, buy);
+    w.withdraw_to_the_line("ann", 0);
+    let first = owes(&w, "ann");
+    let (mut broke, mut outside) = (None, 0);
+    for h in 1..=hours {
+        w.wait(HOUR);
+        poke(&mut w);
+        outside += !inside(&w, "ann") as u32;
+        if broke.is_none() && w.defaults > 0 {
+            broke = Some(h);
+        }
+    }
+    w.wait(6);
+    w.buy("tak", 1_000);
+    Pokes {
+        broke,
+        outside,
+        covers: w.covers,
+        booked: w.booked,
+        unpaid: w.worst.1,
+        owed: [first, owes(&w, "ann")],
+    }
+}
+
+/// `adv_interest_in_full`, pinned: 5,000,000 owed (under the target: the rate falls to its
+/// floor) and 20,000,000 (over it: the rate climbs to its ceiling in four days), thirty days
+/// of one poke an hour; the rules as they stand, then the measure "K1 follows the interest in
+/// every clock step" (`clock_covers`).
+type PokesRow = (Option<u32>, u32, u32, u64, u64, [u64; 2]);
+const POKES: [[PokesRow; 2]; 2] = [
+    [
+        (None, 720, 1, 0, 0, [5_005_000, 4_988_740]),
+        (None, 0, 2, 0, 0, [5_005_000, 4_987_439]),
+    ],
+    [
+        (Some(137), 720, 1, 4_113_408, 4_094_744, [20_020_000, 0]),
+        (None, 0, 593, 0, 0, [20_020_000, 7_238_581]),
+    ],
+];
+
+/// Point 3 of the 21:00 decision, measured. Interest is charged in full. Under the rules as
+/// they stand the cover that follows a clock step's interest is K1 of an action that TAKES
+/// (rule 9, 9m, 4n) or of `payBack`, or rule 14's `cover`: in the nine walks, the walker's own
+/// position and the streams one of these always comes (`adv_no_default_walk`,
+/// `the_walkers_own_position_now`, `the_streams_hold_no_default`). Where NO such action comes
+/// (pokes alone, hour after hour) nothing covers. Owing 5,005,000 (the rate at its floor) ann
+/// stands outside her line for all 720 hours and can still be covered in full. Owing
+/// 20,020,000 (the rate climbs to its ceiling) she cannot from hour 137, and the cover that
+/// a taker's buy brings after the month books 4,113,408 (K6): THE SMALLEST CASE in which
+/// interest charged in full breaks "no default" under the rules as they stand. Under the
+/// measure (K1 in every clock step, the poke's too) she is never outside at an hour's end,
+/// 593 cover steps are made in the month, and nothing is unpaid or booked.
+#[test]
+fn adv_interest_in_full() {
+    let follows = Rules {
+        name: "K1 every step  ",
+        clock_covers: true,
+        ..ADOPTED
+    };
+    let mut got = vec![];
+    for buy in [5_000_000u64, 20_000_000] {
+        let now = pokes_at_the_line(ADOPTED, buy, 30 * 24);
+        let with = pokes_at_the_line(follows, buy, 30 * 24);
+        for (name, r) in [("the rules      ", &now), (follows.name, &with)] {
+            println!(
+                "adv-interest-in-full, {name}: ann owes {} at her line; 720 hours of one poke an hour: I16 first broken after hour {:?}; {} hours ended with her outside; {} cover steps; K6 booked {}; worst unpaid {}; she owes {} in the end.",
+                r.owed[0], r.broke, r.outside, r.covers, r.booked, r.unpaid, r.owed[1]
+            );
+        }
+        // The measure keeps it, whatever the rate.
+        assert_eq!(
+            (with.broke, with.booked, with.unpaid),
+            (None, 0, 0),
+            "{with:?}"
+        );
+        got.push([now, with].map(|r| (r.broke, r.outside, r.covers, r.booked, r.unpaid, r.owed)));
+    }
+    println!("{got:?}");
+    assert_eq!(got, POKES);
 }

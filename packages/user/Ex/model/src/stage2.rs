@@ -202,14 +202,11 @@ pub struct State {
     /// left it.
     pub cover_worst: CoverWorst,
     pub opening: BTreeMap<u32, i64>,
-    /// (Model only; not the contract.) CANDIDATE (D), run 5: "no default by
-    /// construction" (actions-2.md I16 and the run 5 lines at K1, K3, C4,
-    /// rule 21). Off: the rules as written. On: a cover takes what brings
-    /// the position back inside; an action's own legs end while a weakest
-    /// position is not inside after K1; a clock step charges no interest
-    /// past what the weakest can pay; rule 21 asks the tie with the debt
-    /// limit in it. (The drivers hold I16 with it: `check2::no_default`.)
-    pub hold: bool,
+    /// (Model only; not the contract.) A MEASURE of run 5 (the coordinator's 21:00
+    /// decision, point 3): K1 follows the interest in EVERY clock step that charged, whatever
+    /// the action (passing over the sender's own position, as `payBack` does). Off: the
+    /// rules, where K1 comes before an action's taking legs and in `payBack` only.
+    pub clock_covers: bool,
 }
 
 /// What a level's OPEN generation gains (section 2). Kept while an order of
@@ -303,7 +300,7 @@ impl State {
             borrows: 0,
             cover_worst: CoverWorst::Off,
             opening: BTreeMap::new(),
-            hold: false,
+            clock_covers: false,
         }
     }
 
@@ -705,9 +702,9 @@ pub struct Scratch {
     pub(crate) covering: Option<(String, u32)>,
     /// K1's cover steps of this action.
     pub(crate) k1_covers: u32,
-    /// (Candidate D.) A cover step's amount, set for a trial of `least_cover`.
+    /// K3 (run 5): a cover step's amount, set for a trial of `least_cover`.
     pub(crate) cover_target: Option<u64>,
-    /// (Candidate D.) A weakest position was not inside after K1: the action's own legs end.
+    /// K1a (run 5): a weakest position was not inside after K1: the action's own legs end.
     pub(crate) hold_ends: bool,
     pub(crate) covers: Vec<CoverLeg>,
     pub(crate) looked: Vec<(String, u32)>,
@@ -1071,23 +1068,6 @@ impl Run {
         let (x, y) = (self.m.markets[&mk].x, self.m.markets[&mk].y);
         let borrow = self.m.s2.is_open(bit::BORROW) && !f.has(Fault::RateBeforeBorrow);
         let since = self.m.s2.borrow_since;
-        // (Candidate D, (c).) The weakest of each token as the step finds it: its
-        // collateral, debt shares and the depth it reaches.
-        let band_open = self.m.s2.is_open(bit::BAND);
-        let mut weak: [Option<(u64, u128, u128)>; 2] = [None, None];
-        if self.m.s2.hold
-            && !f.has(Fault::InterestPastWeakest)
-            && self.m.s2.markets.contains_key(&mk)
-        {
-            for (t, slot) in weak.iter_mut().enumerate() {
-                if let Some((_, p)) = self.m.s2.weakest(mk, t, None) {
-                    let (c, d) = (p.held[1 - t], self.m.debt(mk, t, p.ds[t]));
-                    let line = self.m.line(mk, t);
-                    let (_, b) = self.m.reached(&line, mk, c, d);
-                    *slot = Some((c, p.ds[t], b));
-                }
-            }
-        }
         let Some(m2) = self.m.s2.markets.get_mut(&mk) else {
             return Ok(());
         };
@@ -1136,57 +1116,6 @@ impl Run {
                 d.icarry,
             );
             d.icarry = carry;
-            // (Candidate D, (c); r4 section 4.) No interest past what the weakest can
-            // pay: the most with which it is still inside its line (M3), at the average
-            // as this step left it; nothing while it is not inside.
-            let i = match weak[t] {
-                Some((c, ds_w, b)) if i > 0 => {
-                    let rr = if band_open {
-                        clock::ref_reserves(x, y, m2.slow)
-                    } else {
-                        [x, y]
-                    };
-                    let ff = p.maintenance_margin_ppm as u64
-                        + pool.fee_ppm as u64
-                        + p.penalty_ppm as u64;
-                    let (sd0, total) = (d.sd, d.ds);
-                    let ok = |i: u64| {
-                        let Some(sd) = sd0.checked_add(i) else {
-                            return false;
-                        };
-                        crate::debt::Line {
-                            t,
-                            rr: rr[t],
-                            kr: w(rr[0]).mul(w(rr[1])),
-                            sd,
-                            ff,
-                            narrow: false,
-                        }
-                        .inside(
-                            c,
-                            crate::debt::debt_of(ds_w, sd, total),
-                            b,
-                        )
-                    };
-                    if ok(i) {
-                        i
-                    } else if !ok(0) {
-                        0
-                    } else {
-                        let (mut lo, mut hi) = (0u64, i);
-                        while hi - lo > 1 {
-                            let mid = lo + (hi - lo) / 2;
-                            if ok(mid) {
-                                lo = mid;
-                            } else {
-                                hi = mid;
-                            }
-                        }
-                        lo
-                    }
-                }
-                _ => i,
-            };
             if i > 0 {
                 if let Some(sd) = d.sd.checked_add(i) {
                     // PLANTED (EquityCutOff): the pool takes no cut.
@@ -1228,6 +1157,10 @@ impl Run {
         self.slice(mk, None)?;
         // C6.
         self.c6(mk);
+        // (The measure of run 5's point 3, not the contract: K1 follows the interest.)
+        if self.m.s2.clock_covers && self.m.s2.is_open(bit::COVER) {
+            self.k1(mk, false)?;
+        }
         Ok(())
     }
 
@@ -1666,6 +1599,15 @@ impl Run {
                 after.held[t] -= amount;
                 if !self.m.inside_position(mk, &after) {
                     return no("over the margin limit");
+                }
+                // K1a (run 5, the coordinator's 21:00 decision, point 2): nothing is taken
+                // out of a margin row while a weakest position is not inside its line.
+                // PLANTED (TakeOutPastBacklog): it is.
+                if self.m.s2.is_open(bit::COVER)
+                    && !self.f().has(Fault::TakeOutPastBacklog)
+                    && self.somebody_outside(mk)
+                {
+                    return no("covers come first");
                 }
                 // PLANTED (ToSpotByCreation): the creation test (M4) instead of the line.
                 if self.f().has(Fault::ToSpotByCreation) {
@@ -2141,8 +2083,10 @@ impl Run {
         if !params.valid(self.m.max_levels, f) {
             return no("bad params");
         }
-        // (Candidate D.) The tie with the debt limit in it, and a band that is never off.
-        if self.m.s2.hold && !params.holds() && !f.has(Fault::CushionNotTied) {
+        // Run 5 (the coordinator's 21:00 decision, point 4): the tie that keeps "no
+        // default" (I16): the band on where borrowing is possible, the cushion against the
+        // speed limit at the debt limit, one clock step's interest against the cushion.
+        if !params.holds_but(f) {
             return no("bad params");
         }
         if mk == 0 {

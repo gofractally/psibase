@@ -1788,6 +1788,8 @@ impl Run {
                 o.market == mk
                     && o.owner == self.sender
                     && (self.free2(**id) || self.f().has(Fault::CancelAllTakesLocked))
+                    // K1a: a lend order somebody outside may need stays (7L, run 5).
+                    && !self.held2(**id)
             })
             .map(|(id, _)| *id)
             .take(most)
@@ -1847,7 +1849,7 @@ impl Run {
         let excess = w(a).mul(w(ry0)).cmp(&w(b).mul(w(rx0)));
         let max = self.m.max_levels;
         let mut used = 0;
-        // (Candidate D, (b).) A weakest position not inside after K1: no conversion.
+        // K1a (run 5): a weakest position not inside after K1: no conversion.
         while used < max && excess.is_ne() && !self.x2.hold_ends {
             let sell = excess.is_gt();
             let m = self.m.markets[&mk].clone();

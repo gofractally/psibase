@@ -606,7 +606,10 @@ fn write_as(v: &Value, faults: Faults, checked: bool) -> Result<Value, Trouble> 
     let mut clock = 0u32;
     let stage2 = crate::vector2::is_stage2(v);
     let (mut block, mut block_time) = (0u32, None);
-    let mut tied = crate::check2::tied(&m);
+    // `noDefaultWaits` (run 5): a vector whose parameters keep the tie and one of whose
+    // steps still breaks "no default" (I16); it says why, and `tests/hand2.rs` pins the
+    // step and the figure with the mark taken off.
+    let mut tied = crate::check2::tied(&m) && v.get("noDefaultWaits").is_none();
     let steps = field(v, "steps")
         .map_err(fmt)?
         .as_array()

@@ -2,8 +2,8 @@
   "v": 1,
   "name": "cover-step-whole",
   "rules": ["14", "K3", "K4"],
-  "note": "K3's remainder: bob owes about 15,000,000 quote; after the minimum step less than the minimum would be left, so the step covers ALL of it (`T = D`): his debt shares go, what is left of his collateral stays in his margin row, and he may take it to spot. (`speedPpm` 50,000 in this vector's config, a band of 5% a block: one trade of this script needs it. The default is 25,000. Run 5: 5% beside a cushion of 5.5% and a debt limit of a half is PAST THE TIE that keeps \"no default\" (I16; actions-2.md rule 21, the run 5 line): rule 21 as written takes it, and I16 is not promised in this vector.)",
-  "config": { "max_levels": 32, "open": 47, "params": { "speedPpm": 50000 } },
+  "note": "K3's remainder: bob owes about 15,000,000 quote; after the minimum step less than the minimum would be left, so the step covers ALL of it (`T = D`): his debt shares go, what is left of his collateral stays in his margin row, and he may take it to spot. RUN 5 (K3 is the least that leaves the position inside): unchanged in its story: any amount under the whole debt would leave less than the least amount, so the one step covers all of it and the second `cover` is `nothing to cover`. (`speedPpm` 50,000 and `maintenanceMarginPpm` 1,110,000 in this vector's config: a band of 5% a block, which one trade of this script needs, with the cushion of 11% that rule 21's tie asks beside it at a debt limit of a half (run 5). The defaults are 25,000 and 1,055,000.)",
+  "config": { "max_levels": 32, "open": 47, "params": { "speedPpm": 50000, "maintenanceMarginPpm": 1110000 } },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -44,7 +44,7 @@
               1,
               {
                 "creationMarginPpm": 1250000,
-                "maintenanceMarginPpm": 1055000,
+                "maintenanceMarginPpm": 1110000,
                 "speedPpm": 50000,
                 "slowWindow": 600,
                 "utilTargetPpm": 105573,
@@ -222,12 +222,12 @@
       "time": 1006,
       "sender": "bob",
       "action": "toSpot",
-      "args": { "market": 1, "token": 1, "amount": "9991220" },
+      "args": { "market": 1, "token": 1, "amount": "9982958" },
       "expect": {
         "refused": null,
         "result": null,
         "transfers": [
-          { "token": 1, "from": "ex.bob.17.1", "to": "ex.bob.16.0", "amount": "9991220", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } }
+          { "token": 1, "from": "ex.bob.17.1", "to": "ex.bob.16.0", "amount": "9982958", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } }
         ],
         "events": [
           {
@@ -236,11 +236,11 @@
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "15017254", "64498614805725184", 50000, 1000, 0, "0", "0", "0", 0, 0, "158780", "64498614805725184", 1006]
+            "fields": [1, 2, "15017254", "64498614805725184", 50000, 1000, 0, "0", "0", "0", 0, 0, "167042", "64498614805725184", 1006]
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "158780", "0", "0", "64498614805725184", 0]
+            "fields": ["bob", 1, "167042", "0", "0", "64498614805725184", 0]
           }
         ]
       }
@@ -335,7 +335,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "2248", "60", "0", "0", 0]
+            "fields": ["bob", 1, "10510", "60", "0", "0", 0]
           }
         ]
       }
@@ -359,7 +359,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "1248", "60", "0", "0", 0]
+            "fields": ["bob", 1, "9510", "60", "0", "0", 0]
           }
         ]
       }
@@ -370,9 +370,9 @@
       { "address": "ex.alice.16.0", "token": 1, "amount": "9998900000000", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 2, "amount": "9900000000000", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 3, "amount": "1000000000", "terms": 35 },
-      { "address": "ex.bob.16.0", "token": 1, "amount": "9999999992220", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 1, "amount": "9999999983958", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
-      { "address": "ex.bob.17.1", "token": 1, "amount": "1248", "terms": 37 },
+      { "address": "ex.bob.17.1", "token": 1, "amount": "9510", "terms": 37 },
       { "address": "ex.bob.17.1", "token": 2, "amount": "60", "terms": 37 },
       { "address": "ex.carol.16.0", "token": 1, "amount": "9999979980000", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 2, "amount": "10001961366911", "terms": 35 },
@@ -448,7 +448,7 @@
             "config": {
               "defaults": {
                 "creationMarginPpm": 1250000,
-                "maintenanceMarginPpm": 1055000,
+                "maintenanceMarginPpm": 1110000,
                 "speedPpm": 50000,
                 "slowWindow": 600,
                 "utilTargetPpm": 105573,
@@ -496,7 +496,7 @@
             "market": {
               "params": {
                 "creationMarginPpm": 1250000,
-                "maintenanceMarginPpm": 1055000,
+                "maintenanceMarginPpm": 1110000,
                 "speedPpm": 50000,
                 "slowWindow": 600,
                 "utilTargetPpm": 105573,
@@ -581,7 +581,7 @@
         "answer": {
           "me": {
             "position": {
-              "held": { "base": "1248", "quote": "60" },
+              "held": { "base": "9510", "quote": "60" },
               "debtShares": ["0", "0"],
               "lendOrders": 0
             }
@@ -592,7 +592,7 @@
         "query": "me(user: \"bob\") { margin(market: 1) }",
         "answer": {
           "me": {
-            "margin": ["1248", "60"]
+            "margin": ["9510", "60"]
           }
         }
       }

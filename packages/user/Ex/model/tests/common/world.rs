@@ -34,61 +34,81 @@ pub struct Rules {
     /// The model's switch for run 4's candidate "a cover step has a worst price" (MEASURED,
     /// NOT ADOPTED). `Off` is the contract.
     pub worst: CoverWorst,
-    /// The model's switch for run 5's candidate (D), "no default by construction" (MEASURED,
-    /// NOT ADOPTED). `false` is the contract.
-    pub hold: bool,
+    /// The model's switch for a MEASURE of run 5 (the coordinator's 21:00 decision, point 3):
+    /// K1 follows the interest in every clock step that charged. `false` is the contract.
+    pub clock_covers: bool,
 }
-/// actions-2.md as adopted in run 4: K2, K2a (candidate A), and K1 does
-/// not pass over the sender's own position (candidate B).
+/// actions-2.md as it stands after run 5's 21:00 decisions: K2, K2a, B (K1 does not pass over
+/// the sender's own position), a cover takes the least that leaves the position inside (K3),
+/// a taking action's legs end while somebody is outside after K1 (K1a), rule 21 asks the tie.
 pub const ADOPTED: Rules = Rules {
-    name: "K2, K2a and B  ",
+    name: "the rules      ",
     faults: Faults::NONE,
     worst: CoverWorst::Off,
-    hold: false,
+    clock_covers: false,
 };
-/// Run 5's candidate (D) on the adopted rules.
-pub const HELD: Rules = Rules {
-    name: "candidate D    ",
-    faults: Faults::NONE,
-    worst: CoverWorst::Off,
-    hold: true,
-};
-/// B planted off (run 3's rules, "A alone"): K1 passes over the sender's own position.
-pub fn a_alone() -> Rules {
+/// The rules BEFORE run 5's 21:00 decisions, planted: a cover step takes a tenth of the debt,
+/// an action's legs go on while somebody is outside, money leaves a margin row whoever is.
+pub fn before_2100() -> Rules {
     Rules {
-        name: "B planted off  ",
-        faults: Faults::one(Fault::K1PassesOwn),
+        name: "before 21:00   ",
+        faults: Faults::one(Fault::CoverNotToInside)
+            .with(Fault::LegsPastBacklog)
+            .with(Fault::TakeOutPastBacklog),
         worst: CoverWorst::Off,
-        hold: false,
+        clock_covers: false,
     }
+}
+/// The rules of runs 2 to 4, planted, for the reports of those runs whose subject is a choice
+/// the 21:00 decisions closed (a cover step's size, a band of 5% at the default margin, K2 and
+/// K2a beside each other): `before_2100` and rule 21 without the tie. Their pins are the pins
+/// of their time, to the atom; what the rules do NOW is asserted where `ADOPTED` is named.
+pub fn run4() -> Rules {
+    Rules {
+        name: "run 4's rules  ",
+        faults: before_2100()
+            .faults
+            .with(Fault::CushionNotTied)
+            .with(Fault::TieBandOff)
+            .with(Fault::TieInterest),
+        worst: CoverWorst::Off,
+        clock_covers: false,
+    }
+}
+/// A set of run 4's rules with more planted off.
+fn run4_less(name: &'static str, off: &[Fault]) -> Rules {
+    Rules {
+        name,
+        faults: off.iter().fold(run4().faults, |s, f| s.with(*f)),
+        ..run4()
+    }
+}
+/// B planted off (run 3's rules, "A alone"): K1 passes over the sender's own position.
+/// (This and the three sets after it stand on `run4`: they are that run's comparisons.)
+pub fn a_alone() -> Rules {
+    run4_less("B planted off  ", &[Fault::K1PassesOwn])
 }
 /// A planted off, B stays ("B alone"): K2a not applied.
 pub fn b_alone() -> Rules {
-    Rules {
-        name: "K2a planted off",
-        faults: Faults::one(Fault::K2aOff),
-        worst: CoverWorst::Off,
-        hold: false,
-    }
+    run4_less("K2a planted off", &[Fault::K2aOff])
 }
 /// K2 alone (run 2's "as written"): K2a and B planted off.
 pub fn no_k2a() -> Rules {
-    Rules {
-        name: "K2a, B off     ",
-        faults: Faults::one(Fault::K2aOff).with(Fault::K1PassesOwn),
-        worst: CoverWorst::Off,
-        hold: false,
-    }
+    run4_less("K2a, B off     ", &[Fault::K2aOff, Fault::K1PassesOwn])
 }
 /// None of the three: any trade takes any lend level, K1 passes over the sender's own.
 pub fn off() -> Rules {
+    run4_less(
+        "K2, K2a, B off ",
+        &[Fault::K2Off, Fault::K2aOff, Fault::K1PassesOwn],
+    )
+}
+/// The rules as they stand with one fault planted.
+pub fn less(name: &'static str, f: Fault) -> Rules {
     Rules {
-        name: "K2, K2a, B off ",
-        faults: Faults::one(Fault::K2Off)
-            .with(Fault::K2aOff)
-            .with(Fault::K1PassesOwn),
-        worst: CoverWorst::Off,
-        hold: false,
+        name,
+        faults: Faults::one(f),
+        ..ADOPTED
     }
 }
 
@@ -123,6 +143,12 @@ pub struct World {
     /// I16, no default (run 5): the steps after which it did not hold, and the first of them.
     pub defaults: u32,
     pub first_default: Option<(usize, u32, String)>,
+    /// Run 5, after the coordinator's 21:00 decisions: a world under the rules as they stand
+    /// (no fault planted, no candidate switched on) is HELD to "no default": a step after
+    /// which I16 does not hold, or in which K6 books a loss, panics. A world that is not held
+    /// says why where it sets this to `false` (a state set by hand past rule 21's tie; a case
+    /// that waits for the 21:00 decision's points 5 and 6) and pins what it shows instead.
+    pub held: bool,
 }
 
 /// `EX_I16=1`: a measuring aid (run 5). Every world that ends having broken "no default" (I16)
@@ -167,8 +193,9 @@ impl World {
         let mut m = Model::new(ledger);
         m.faults = faults;
         m.s2.cover_worst = rules.worst;
-        // `EX_HOLD=1`: a measuring aid (run 5): every world of a test binary under candidate (D).
-        m.s2.hold = rules.hold || std::env::var_os("EX_HOLD").is_some();
+        // `EX_CLOCK_COVERS=1`: a measuring aid (run 5): every world of a test binary with K1
+        // following the interest in every clock step.
+        m.s2.clock_covers = rules.clock_covers || std::env::var_os("EX_CLOCK_COVERS").is_some();
         // The parts 2c, 2d and what a trade needs of 2e, for this question only.
         m.s2.built = PARTS;
         m.apply(
@@ -196,10 +223,12 @@ impl World {
             worst_inside: 0,
             unprotected: 0,
             steps: 0,
-            checked: faults == Faults::NONE,
+            // (Nor under the measure `clock_covers`: section 6's bounds give a poke no transfer.)
+            checked: faults == Faults::NONE && !rules.clock_covers,
             quick: false,
             defaults: 0,
             first_default: None,
+            held: faults == Faults::NONE && rules.worst == CoverWorst::Off,
         };
         for who in PEOPLE {
             for token in [BASE, QUOTE] {
@@ -231,9 +260,23 @@ impl World {
         self.steps += 1;
         self.booked += out.more.losses.iter().map(|l| l.2).sum::<u64>();
         if let Err(t) = ex_model::check2::no_default(&self.m) {
+            assert!(
+                !self.held,
+                "step {} at {} ({who} {a:?}): {t}\n{}",
+                self.steps,
+                self.now,
+                lines(&self.m)
+            );
             self.defaults += 1;
             self.first_default.get_or_insert((self.steps, self.now, t));
         }
+        assert!(
+            !self.held || out.more.losses.is_empty(),
+            "step {} at {} ({who} {a:?}): K6 booked {:?}",
+            self.steps,
+            self.now,
+            out.more.losses
+        );
         self.covers += out.more.covers.len() as u32;
         self.ended += out.more.take.is_some_and(|t| t.stopped == 2) as u32;
         let short = if self.quick { 0 } else { self.short() };

@@ -207,10 +207,11 @@ pub fn no_default(m: &Model) -> Result<(), String> {
 }
 
 /// Whether every market's parameters, and the defaults, keep the tie that
-/// "no default" needs (`MarginParams::holds`). Rule 21 as written accepts
-/// parameters that do not (the band off; a band of 5% beside a cushion of
-/// 5.5% and a debt limit of a half; thirty days of interest in one clock
-/// step): in a state made with those I16 is promised by nobody.
+/// "no default" needs (`MarginParams::holds`). Since run 5's 21:00 decision
+/// rule 21 refuses parameters that do not (the band off; a band of 5%
+/// beside a cushion of 5.5% and a debt limit of a half; thirty days of
+/// interest in one clock step), so only a state made BY HAND is not tied
+/// (a vector's `config.byHand`): in such a state I16 is promised by nobody.
 pub fn tied(m: &Model) -> bool {
     m.s2.defaults.holds() && m.s2.markets.values().all(|m2| m2.params.holds())
 }
@@ -227,25 +228,10 @@ pub fn held_as_written(after: &Model, out: &Outcome) -> Result<(), String> {
     no_default(after)
 }
 
-/// The interest a clock step at `time` charges of token `t`. As written:
-/// C4's figure. Under candidate (D) no interest is charged past what the
-/// weakest can pay: never more than C4's figure, and what it is is read
-/// off the clock step alone (a `poke` of the state before).
-fn charged(before: &Model, id: u32, t: usize, time: u32, as_written: u64) -> u64 {
-    if !before.s2.hold {
-        return as_written;
-    }
-    let poke = Action::Two(Action2::Poke { market: id });
-    match (
-        before.step(time, crate::ledger::EX, &poke),
-        before.s2.markets.get(&id),
-    ) {
-        (Ok((poked, _)), Some(b)) => poked.s2.markets[&id].debt[t]
-            .sd
-            .saturating_sub(b.debt[t].sd)
-            .min(as_written),
-        _ => as_written,
-    }
+/// The interest a clock step at `time` charges of token `t`: C4's figure, in full (run 5:
+/// candidate (D)'s part (c), no interest past what the weakest can pay, is dropped).
+fn charged(_before: &Model, _id: u32, _t: usize, _time: u32, as_written: u64) -> u64 {
+    as_written
 }
 
 /// What must hold of any state.

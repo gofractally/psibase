@@ -2,8 +2,8 @@
   "v": 1,
   "name": "cover-step-levels",
   "rules": ["K4", "K3", "14", "21"],
-  "note": "K4's bound `Lc`: a cover step takes from at most `cover_levels_max` levels (1 in this vector's config; the default is 8), and ends there even if `T` is not raised. Bob owes about 2,000,000,000 quote and is outside his line. Dave rests three bids of 100,000 base on the three grid prices just under the pool's. Erin's `cover` makes one step: `T` is a tenth of the debt, about 200,000,000; the sale runs the pool down to the first bid, takes it, and STOPS: one level (`levels` 1 in the cover's event 3), far less than `T` raised (event 13). The next step starts where it ended and stops at the second bid. (Planted: the step goes on through the pool and the next bid until `T` is raised.) (`speedPpm` 50,000 in this vector's config, a band of 5% a block: one trade of this script needs it. The default is 25,000. Run 5: 5% beside a cushion of 5.5% and a debt limit of a half is PAST THE TIE that keeps \"no default\" (I16; actions-2.md rule 21, the run 5 line): rule 21 as written takes it, and I16 is not promised in this vector.)",
-  "config": { "max_levels": 32, "open": 47, "params": { "coverLevelsMax": 1, "speedPpm": 50000 } },
+  "note": "K4's bound `Lc`: a cover step takes from at most `cover_levels_max` levels (1 in this vector's config; the default is 8), and ends there even if `T` is not raised. Bob owes about 2,000,000,000 quote and is outside his line. Dave rests three bids of 100,000 base on the three grid prices just under the pool's. Erin's `cover` makes one step: `T` is a tenth of the debt, about 200,000,000; the sale runs the pool down to the first bid, takes it, and STOPS: one level (`levels` 1 in the cover's event 3), far less than `T` raised (event 13). The next step starts where it ended and stops at the second bid. (Planted: the step goes on through the pool and the next bid until `T` is raised.) RUN 5 (K3 is the least that leaves the position inside): `T` is that least amount, no longer a tenth; `Lc` ends each step before it is raised, so bob is still outside after the first step and the second goes on, one level a step. (`speedPpm` 50,000 and `maintenanceMarginPpm` 1,110,000 in this vector's config: a band of 5% a block, which one trade of this script needs, with the cushion of 11% that rule 21's tie asks beside it at a debt limit of a half (run 5). The defaults are 25,000 and 1,055,000.)",
+  "config": { "max_levels": 32, "open": 47, "params": { "coverLevelsMax": 1, "speedPpm": 50000, "maintenanceMarginPpm": 1110000 } },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -44,7 +44,7 @@
               1,
               {
                 "creationMarginPpm": 1250000,
-                "maintenanceMarginPpm": 1055000,
+                "maintenanceMarginPpm": 1110000,
                 "speedPpm": 50000,
                 "slowWindow": 600,
                 "utilTargetPpm": 105573,
@@ -228,12 +228,12 @@
       "time": 1006,
       "sender": "bob",
       "action": "toSpot",
-      "args": { "market": 1, "token": 1, "amount": "7937251" },
+      "args": { "market": 1, "token": 1, "amount": "6789237" },
       "expect": {
         "refused": null,
         "result": null,
         "transfers": [
-          { "token": 1, "from": "ex.bob.17.1", "to": "ex.bob.16.0", "amount": "7937251", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } }
+          { "token": 1, "from": "ex.bob.17.1", "to": "ex.bob.16.0", "amount": "6789237", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } }
         ],
         "events": [
           {
@@ -246,11 +246,11 @@
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "2004463428", "8609104856403148800", 50000, 1000, 0, "0", "0", "0", 0, 0, "22062749", "8609104856403148800", 1006]
+            "fields": [1, 2, "2004463428", "8609104856403148800", 50000, 1000, 0, "0", "0", "0", 0, 0, "23210763", "8609104856403148800", 1006]
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "22062749", "0", "0", "8609104856403148800", 0]
+            "fields": ["bob", 1, "23210763", "0", "0", "8609104856403148800", 0]
           }
         ]
       }
@@ -278,7 +278,7 @@
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "2004463431", "8609104856403148800", 50000, 1000, 0, "0", "0", "0", 0, 0, "22062749", "8609104856403148800", 1007]
+            "fields": [1, 2, "2004463431", "8609104856403148800", 50000, 1000, 0, "0", "0", "0", 0, 0, "23210763", "8609104856403148800", 1007]
           },
           {
             "name": "traded",
@@ -326,7 +326,7 @@
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "2004474872", "8609104856403148800", 14606, 87400, 0, "0", "0", "0", 0, 0, "22062749", "8609104856403148800", 87407]
+            "fields": [1, 2, "2004474872", "8609104856403148800", 14606, 87400, 0, "0", "0", "0", 0, 0, "23210763", "8609104856403148800", 87407]
           },
           {
             "name": "levelChanged",
@@ -414,7 +414,7 @@
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "1938951027", "8327683683697873940", 14606, 87400, 0, "0", "0", "0", 0, 0, "21380065", "8327683683697873940", 87408]
+            "fields": [1, 2, "1938951027", "8327683683697873940", 14606, 87400, 0, "0", "0", "0", 0, 0, "22528079", "8327683683697873940", 87408]
           },
           {
             "name": "levelChanged",
@@ -441,7 +441,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "21380065", "0", "0", "8327683683697873940", 0]
+            "fields": ["bob", 1, "22528079", "0", "0", "8327683683697873940", 0]
           }
         ]
       }
@@ -471,7 +471,7 @@
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "1865582930", "8012571897931704347", 14606, 87400, 0, "0", "0", "0", 0, 0, "20614719", "8012571897931704347", 87409]
+            "fields": [1, 2, "1865582930", "8012571897931704347", 14606, 87400, 0, "0", "0", "0", 0, 0, "21762733", "8012571897931704347", 87409]
           },
           {
             "name": "levelChanged",
@@ -498,7 +498,7 @@
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "20614719", "0", "0", "8012571897931704347", 0]
+            "fields": ["bob", 1, "21762733", "0", "0", "8012571897931704347", 0]
           }
         ]
       }
@@ -509,9 +509,9 @@
       { "address": "ex.alice.16.0", "token": 1, "amount": "9998900000000", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 2, "amount": "9900000000000", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 3, "amount": "1000000000", "terms": 35 },
-      { "address": "ex.bob.16.0", "token": 1, "amount": "9999997937251", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 1, "amount": "9999996789237", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
-      { "address": "ex.bob.17.1", "token": 1, "amount": "20614719", "terms": 37 },
+      { "address": "ex.bob.17.1", "token": 1, "amount": "21762733", "terms": 37 },
       { "address": "ex.bob.17.1", "token": 2, "amount": "0", "terms": 37 },
       { "address": "ex.carol.16.0", "token": 1, "amount": "9999979980000", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 2, "amount": "10001963211240", "terms": 35 },
@@ -625,7 +625,7 @@
             "config": {
               "defaults": {
                 "creationMarginPpm": 1250000,
-                "maintenanceMarginPpm": 1055000,
+                "maintenanceMarginPpm": 1110000,
                 "speedPpm": 50000,
                 "slowWindow": 600,
                 "utilTargetPpm": 105573,
@@ -673,7 +673,7 @@
             "market": {
               "params": {
                 "creationMarginPpm": 1250000,
-                "maintenanceMarginPpm": 1055000,
+                "maintenanceMarginPpm": 1110000,
                 "speedPpm": 50000,
                 "slowWindow": 600,
                 "utilTargetPpm": 105573,
@@ -731,7 +731,7 @@
             "market": {
               "debt": [
                 { "token": 1, "debt": "0", "shares": "0", "ratePpm": 14606, "stepped": 87400, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": null },
-                { "token": 2, "debt": "1865582930", "shares": "8012571897931704347", "ratePpm": 14606, "stepped": 87400, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": { "collateral": "20614719", "shares": "8012571897931704347" } }
+                { "token": 2, "debt": "1865582930", "shares": "8012571897931704347", "ratePpm": 14606, "stepped": 87400, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": { "collateral": "21762733", "shares": "8012571897931704347" } }
               ]
             }
           }
@@ -758,7 +758,7 @@
         "answer": {
           "me": {
             "position": {
-              "held": { "base": "20614719", "quote": "0" },
+              "held": { "base": "21762733", "quote": "0" },
               "debtShares": ["0", "8012571897931704347"],
               "lendOrders": 0
             }
@@ -769,7 +769,7 @@
         "query": "me(user: \"bob\") { margin(market: 1) }",
         "answer": {
           "me": {
-            "margin": ["20614719", "0"]
+            "margin": ["21762733", "0"]
           }
         }
       }

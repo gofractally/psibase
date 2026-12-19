@@ -107,6 +107,8 @@ fn start(faults: Faults, bits: u32) -> Model {
     }
     let mut m = Model::new(ledger);
     m.faults = faults;
+    // `EX_CLOCK_COVERS=1`: a measuring aid (run 5, point 3): K1 follows every clock step.
+    m.s2.clock_covers = std::env::var_os("EX_CLOCK_COVERS").is_some();
     for (base, quote, x, y, fee) in [
         (1u32, 2u32, 1_000_000_000u64, 100_000_000_000u64, 1000u32),
         (3, 2, 50_000, 7_000_000, 3000),
@@ -339,7 +341,22 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
                     .get(&market)
                     .map_or(m.s2.defaults, |k| k.params);
             match rng.below(5) {
-                0 => p.speed_ppm = *rng.pick(&[0, 10_000, 30_000, 50_000, 60_000]),
+                0 => {
+                    p.speed_ppm = *rng.pick(&[0, 10_000, 30_000, 50_000, 60_000]);
+                    // Rule 21's tie (run 5): the operator moves the margin with the band and
+                    // ends borrowing where the band is off; one time in four it does not, and
+                    // of the five bands only 1% is then taken.
+                    if rng.below(4) != 0 {
+                        if p.speed_ppm == 0 {
+                            p.debt_limit_ppm = 0;
+                        } else {
+                            p.debt_limit_ppm = 500_000;
+                            p.maintenance_margin_ppm = p
+                                .maintenance_margin_ppm
+                                .max(1_000_000 + p.speed_ppm / 10 * 22);
+                        }
+                    }
+                }
                 1 => p.slow_window = *rng.pick(&[1, 60, 600, 3600, 0]),
                 2 => {
                     p.exit_rate_ppm = *rng.pick(&[0, 1_000, 50_000, 400_000, 1_000_000, 1_000_001])
@@ -825,12 +842,24 @@ fn stream_under(
     steps: u32,
     faults: Faults,
     shadow_only: bool,
-    hold: bool,
+    before: bool,
 ) -> Result<Seen, String> {
+    // `before`: the rules before run 5's 21:00 decisions, planted (a tenth a cover step, legs
+    // that go on while somebody is outside, rule 21 without the tie).
+    let faults = if before {
+        faults
+            .with(Fault::CoverNotToInside)
+            .with(Fault::LegsPastBacklog)
+            .with(Fault::TakeOutPastBacklog)
+            .with(Fault::CushionNotTied)
+            .with(Fault::TieBandOff)
+            .with(Fault::TieInterest)
+    } else {
+        faults
+    };
     let mut rng = Rng(seed ^ (flavour as u64) << 32);
     // Flavour 5 has BORROW and COVER open; the others run the parts of 2a, 2b and 2f alone.
     let mut m = start(faults, if flavour == 5 { 47 } else { 35 });
-    m.s2.hold = hold;
     check_state(&m)?;
     let mut seen = Seen::default();
     let mut shadow = Shadow::default();
@@ -981,15 +1010,14 @@ const STEPS: u32 = 1500;
 /// and the fee's) is no longer small against the cushion.
 const DUST: u64 = 10_000;
 
-/// Run 5, I16 in the streams that borrow and cover (flavour 5, 20 seeds): the rules as written
-/// beside candidate (D). The streams set the band to 0, 1%, 3% and 5% at random: as written
-/// rule 21 takes all of them, under the candidate only 1% (the tie with the debt limit in it).
-/// (takes that borrowed, cover steps, K6's losses, the largest, steps that broke I16 for a
-/// position that is not dust, and for dust), and the first of the fifth.
-fn held_streams(hold: bool, faults: Faults) -> ([u64; 6], Option<String>) {
+/// Run 5, I16 in the streams that borrow and cover (flavour 5): the rules before the 21:00
+/// decisions (`before`: planted) beside the rules as they stand. (takes that borrowed, cover
+/// steps, K6's losses, the largest, steps that broke I16 for a position that is not dust, and
+/// for dust), and the first of the fifth.
+fn held_streams(before: bool, faults: Faults) -> ([u64; 6], Option<String>) {
     let (mut row, mut first) = ([0u64; 6], None);
     for seed in 11..=22u64 {
-        let seen = stream_under(seed, 5, STEPS, faults, faults != Faults::NONE, hold)
+        let seen = stream_under(seed, 5, STEPS, faults, faults != Faults::NONE, before)
             .unwrap_or_else(|t| panic!("{t}"));
         row[0] += seen.borrows as u64;
         row[1] += seen.covers as u64;
@@ -1003,14 +1031,15 @@ fn held_streams(hold: bool, faults: Faults) -> ([u64; 6], Option<String>) {
 }
 
 /// Run 5, I16 in the streams that borrow and cover (flavour 5, 12 seeds of 1,500 steps): the
-/// rules as written beside candidate (D). MEASURED and pinned. (These streams leave the band
-/// at its default: what breaks as written breaks with parameters that keep the tie.)
+/// rules before the coordinator's 21:00 decisions beside the rules as they stand (K3's least
+/// cover, K1a, the tie; interest charged in full). MEASURED and pinned. (These streams leave
+/// the band at its default.)
 #[test]
-fn the_streams_hold_no_default_under_the_candidate() {
-    // As written: K6 books 40 times, the most 497,399; six steps leave a position of 10,000
+fn the_streams_hold_no_default() {
+    // Before 21:00: K6 books 40 times, the most 497,399; six steps leave a position of 10,000
     // atoms of collateral or more that cannot be covered in full. The first, pinned.
-    let (written, first) = held_streams(false, Faults::NONE);
-    println!("streams as written: {written:?}; first: {first:?}");
+    let (written, first) = held_streams(true, Faults::NONE);
+    println!("streams before 21:00: {written:?}; first: {first:?}");
     assert_eq!(written, [332, 1_013, 40, 497_399, 6, 897]);
     let first = first.expect("a first failure");
     assert!(
@@ -1018,16 +1047,44 @@ fn the_streams_hold_no_default_under_the_candidate() {
             && first.contains("seed 15, flavour 5, step 957"),
         "{first}"
     );
-    // Under the candidate: no such step, and what K6 still books is dust (148 atoms at most);
-    // the streams go on borrowing and covering.
-    let (held, none) = held_streams(true, Faults::NONE);
-    println!("streams under candidate D: {held:?}");
+    // Under the rules: no such step. WAITS FOR THE 21:00 DECISION'S POINT 5 (dust): thirty
+    // steps leave a position of under 10,000 atoms of collateral that cannot be covered in
+    // full, and K6 books 18 times, 148 atoms at most. The streams go on borrowing and covering.
+    let (held, none) = held_streams(false, Faults::NONE);
+    println!("streams under the rules: {held:?}");
     assert_eq!(none, None);
-    assert_eq!(held, [320, 403, 21, 148, 0, 31]);
-    // Its part (a) planted off (K3's tenth steps): K6 books a loss that is no dust.
-    let (tenth, _) = held_streams(true, Faults::one(Fault::CoverNotToInside));
-    println!("streams under candidate D with tenth steps: {tenth:?}");
+    assert_eq!(held, [324, 411, 18, 148, 0, 30]);
+    // K3's least cover planted off (tenth steps): K6 books a loss that is no dust.
+    let (tenth, _) = held_streams(false, Faults::one(Fault::CoverNotToInside));
+    println!("streams under the rules with tenth steps: {tenth:?}");
     assert!(tenth[3] >= DUST, "{tenth:?}");
+}
+
+/// THE LONG RUN of `the_streams_hold_no_default`, for another machine (not part of the suite):
+/// `EX_SEEDS` seeds from 11 (default 1,000; about 1.3 s a seed) under the rules as they stand.
+/// No step may leave a position that is not dust short, and K6 may book nothing but dust.
+/// `cargo test --test fuzz2 the_streams_hold_no_default_long -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn the_streams_hold_no_default_long() {
+    let seeds: u64 = std::env::var("EX_SEEDS")
+        .ok()
+        .and_then(|t| t.parse().ok())
+        .unwrap_or(1_000);
+    let (mut row, mut first) = ([0u64; 6], None);
+    for seed in 11..11 + seeds {
+        let seen = stream_under(seed, 5, STEPS, Faults::NONE, false, false)
+            .unwrap_or_else(|t| panic!("{t}"));
+        row[0] += seen.borrows as u64;
+        row[1] += seen.covers as u64;
+        row[2] += seen.losses as u64;
+        row[3] = row[3].max(seen.loss_most);
+        row[4] += seen.broke_real as u64;
+        row[5] += seen.broke_dust as u64;
+        first = first.or(seen.first_real);
+    }
+    println!("{seeds} seeds under the rules: (borrows, cover steps, K6 losses, the largest, steps short that are not dust, of dust) {row:?}; first: {first:?}");
+    assert!(row[4] == 0 && row[3] < DUST, "{row:?}: {first:?}");
 }
 
 #[test]
@@ -1046,6 +1103,7 @@ fn the_streams_keep_every_invariant() {
             all.borrows += seen.borrows;
             all.covers += seen.covers;
             all.losses += seen.losses;
+            all.loss_most = all.loss_most.max(seen.loss_most);
             all.paid_back += seen.paid_back;
             all.strangers += seen.strangers;
             all.by_rate += seen.by_rate;
@@ -1118,7 +1176,9 @@ fn the_streams_keep_every_invariant() {
                 ("toSpot", 150),
                 ("take(margin)", 200),
                 ("payBack", 20),
-                ("cover", 20),
+                // (Run 5: K1 before every take covers to inside and leaves rule 14 little:
+                // 6 of the 197 `cover`s sent find something. The cover steps are counted below.)
+                ("cover", 5),
                 ("poke", 200),
             ],
             _ => &[
@@ -1149,18 +1209,19 @@ fn the_streams_keep_every_invariant() {
                 all.band_stops
             ),
             5 => {
-                println!("flavour 5: takes that borrowed {}, cover steps {}, K6 losses {}, payBacks that repaid {}", all.borrows, all.covers, all.losses, all.paid_back);
+                println!("flavour 5: takes that borrowed {}, cover steps {}, K6 losses {} (the largest {}), payBacks that repaid {}", all.borrows, all.covers, all.losses, all.loss_most, all.paid_back);
+                // (Run 5: K6 is not asked to be worked any more: under the rules it books
+                // nothing but dust, pinned in `the_streams_hold_no_default`, and its accounting
+                // is held by the vectors made by hand.)
                 assert!(
-                    all.borrows >= 50
-                        && all.covers >= 150
-                        && all.losses >= 3
-                        && all.paid_back >= 20,
+                    all.borrows >= 50 && all.covers >= 80 && all.paid_back >= 20,
                     "2c and 2d were not worked: {} borrows, {} covers, {} losses, {} payBacks",
                     all.borrows,
                     all.covers,
                     all.losses,
                     all.paid_back
                 );
+                assert!(all.loss_most < DUST, "K6 booked {}", all.loss_most);
             }
             3 => assert!(
                 all.by_rate > 0
@@ -1300,7 +1361,10 @@ fn the_streams_find_each_planted_fault() {
         (&[Fault::CoverFromSpot], &["fault: spot"]),
         (&[Fault::RewardFromPool], &["I10"]),
         (&[Fault::CoverWithoutCount], &["I9"]),
-        (&[Fault::CoversAfterLegs], &["I14"]),
+        // (Run 5: with K1a an entry's conversion is not made while somebody is outside; covers
+        // made after it change the pool under an entry already worked out, and I1 sees that
+        // before I14 sees a band.)
+        (&[Fault::CoversAfterLegs], &["I14", "I1"]),
         (&[Fault::AverageNotCarried], &["C2"]),
     ];
     for (faults, expected) in cases {
@@ -1333,13 +1397,18 @@ fn the_streams_find_each_planted_fault() {
         } else {
             0
         };
-        let found = (0..6).map(|i| (first + i) % 6).find_map(|flavour| {
-            SEEDS
-                .iter()
-                .find_map(|seed| fuzz(*seed, flavour, STEPS, set).err())
-        });
+        let search = |seeds: &[u64]| {
+            (0..6).map(|i| (first + i) % 6).find_map(|flavour| {
+                seeds
+                    .iter()
+                    .find_map(|seed| fuzz(*seed, flavour, STEPS, set).err())
+            })
+        };
+        // (Run 5: rule 21's tie refuses some of the operator's settings, and a fault whose
+        // state three seeds no longer reach is looked for in six more.)
+        let found = search(&SEEDS).or_else(|| search(&[14, 15, 16, 17, 18, 19]));
         let text =
-            found.unwrap_or_else(|| panic!("{faults:?}: 27,000 actions and no invariant failed"));
+            found.unwrap_or_else(|| panic!("{faults:?}: 81,000 actions and no invariant failed"));
         println!("{faults:?}: {}", &text[..text.len().min(130)]);
         assert!(
             expected.iter().any(|e| text.starts_with(e)),
