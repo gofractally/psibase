@@ -8,7 +8,8 @@
         "mock": "vite build --config vite.mock.config.mts",
         "lint": "eslint .",
         "preview": "vite preview",
-        "test": "vitest run"
+        "test": "vitest run",
+        "test:account-page": "vitest run --config vitest.account.config.mts"
     },
     "devDependencies": {
         "@types/node": "^22.15.0",

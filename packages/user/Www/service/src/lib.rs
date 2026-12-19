@@ -35,7 +35,7 @@ pub mod service {
                 return true;
             }
             // A site kept in Files (a package with `site-store = "files"`:
-            // the wallet, the exchange, the resource service): the folder
+            // the wallet, the resource service): the folder
             // `site` of the account's files, asked of `r-ipfs` where that
             // is installed, as the app's own server asks it. A site's
             // files are stored compressed and sent as stored: the question

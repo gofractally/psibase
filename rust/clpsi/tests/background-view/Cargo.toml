@@ -1,0 +1,22 @@
+[package]
+name = "background-view"
+description = "A terminal view for the echo test plugin as an app that sends in the background: when it opens, with no key pressed, its plugin tries to send a transaction of its own accord, has the person asked, and tries again; what the host answered each time is shown, so that clpsi's live driver sees the rule kept on a real chain"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+psio = { path = "../../../../external/psio/rust/psio" }
+psibase_client_plugin = { path = "../../../psibase_client_plugin", features = ["view"] }
+ratatui = { version = "0.29", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+
+# Not a member of rust/'s workspace: it is built for wasm32-unknown-unknown.
+[workspace]

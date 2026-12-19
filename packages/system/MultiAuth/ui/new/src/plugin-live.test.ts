@@ -58,7 +58,7 @@ vi.mock("@psibase/common-lib", () => ({
 
 import { hooks } from "./hooks-live";
 import { createArgs } from "./plugin-live";
-import { openWaiting, waitingPage } from "./review";
+import { openProposal, proposalPage } from "./review";
 import { askSwitch } from "./switch-ask";
 
 const fixture = (name: string) => new Uint8Array(fs.readFileSync(path.resolve(__dirname, "fixtures", `${name}.bin`)));
@@ -161,22 +161,22 @@ describe("the live hooks", () => {
         expect(lib.opened.length).toBe(4);
     });
 
-    it("take no approval: Review asks the dock for the account's own page at what waits in it, and the plugin for nothing", async () => {
+    it("take no approval: Review asks the dock for the proposal's own page on the account's page, and the plugin for nothing", async () => {
         hooks.watchShared!(() => {});
         const went: string[] = [];
-        await openWaiting("famtrust", async (to) => void went.push(to));
-        expect(went).toEqual(["/#/famtrust/waiting"]);
-        expect(waitingPage("famtrust")).toBe("/#/famtrust/waiting");
+        await openProposal("famtrust", 9, async (to) => void went.push(to));
+        expect(went).toEqual(["/#/famtrust/waiting/9"]);
+        expect(proposalPage("famtrust", 9)).toBe("/#/famtrust/waiting/9");
         // The hook is that and no more: the dock is asked for that address (a framed page loads none by itself), no
         // call of the plugin's is made, nothing is read again.
-        await hooks.review!("larimerllc");
-        expect(lib.went).toEqual(["/#/larimerllc/waiting"]);
+        await hooks.review!("larimerllc", 34);
+        expect(lib.went).toEqual(["/#/larimerllc/waiting/34"]);
         expect(lib.calls).toEqual([]);
         expect(lib.opened.length).toBe(1);
         expect(Object.keys(hooks).filter((name) => /approve$/i.test(name))).toEqual([]);
         // A refusal of the dock's is handed on as it is said: the page shows its sentence.
         lib.refuses = "That page was not opened here.";
-        await expect(hooks.review!("larimerllc")).rejects.toThrow("That page was not opened here.");
+        await expect(hooks.review!("larimerllc", 34)).rejects.toThrow("That page was not opened here.");
     });
 
     it("read what the person is invited to from the same answer: an account they are not in, with who is", () => {
