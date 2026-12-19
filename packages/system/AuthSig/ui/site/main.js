@@ -9,6 +9,13 @@
 //
 // WORDS. On the screen: account, key, people, View / Propose / Approve. The plumbing's own words (verifier, sequence)
 // are said only inside a card's Details.
+//
+// WHAT IS APPROVED (Waiting). An approval is taken on a proposal's own page and nowhere else, and that page says, in
+// the page's own words, what is approved: `hooks.describe` works it out from each action itself, in full, and this
+// file only draws it (it reads no packed data). Words somebody wrote (the proposer's reason, a label, another
+// service's line about its own action) are shown set apart, in quotes, under the name of whoever wrote them
+// (`theirs`), and are never a title. The approving controls stay in the window however long the description is
+// (`.decide`); what must be known before approving is in view beside them.
 import { account, ownsTab } from "/common/common-lib.js";
 import { SAMPLE, hooks } from "/hooks.js";
 // WHICH PAGE THIS IS (page-config.js, each service's own): its tabs, and whether the page is about the person signed
@@ -112,14 +119,32 @@ const shell = (body, sample) => {
     page.replaceChildren(h("div", { class: "acct-top" }, face(subject(), config.shared ? "lg sq" : "lg"), h("div", {}, h("h1", { text: subject(), data: { account: subject() } }), h("p", { class: "dim", text: config.shared ? "Shared account" : "Your account" }))), top, h("div", { id: "tab", data: { tab } }, body, dataNote(sample)), bottom);
 };
 
-/** The place for what just happened (a refusal, "nothing was sent"). */
+/**
+ * The place for what just happened (a refusal, "nothing was sent"): the top of the tab, or, on a proposal's own
+ * page, beside its controls, which stay in the window (`#said-here`).
+ */
 let said;
-const say = (text, bad = false) => {
+let sayNext; // what to say once the page it leads to is drawn
+const say = (text, bad = false, kind) => {
     said = text ? { text, bad } : undefined;
     document.getElementById("said")?.remove();
-    if (said) document.getElementById("tab")?.prepend(h("p", { id: "said", class: `said-line${bad ? " bad" : ""}`, role: "status", text }));
+    if (said) (document.getElementById("said-here") ?? document.getElementById("tab"))?.prepend(h("p", { id: "said", class: `said-line${bad ? " bad" : ""}`, role: "status", data: kind ? { kind } : {}, text }));
 };
 const reasonOf = (e) => (e && typeof e === "object" && "message" in e ? String(e.message) : String(e));
+/**
+ * WHY SOMETHING WAS REFUSED, IN PLAIN WORDS. A refusal travels as `kind: words` (the client plugin's kinds, and the
+ * host's for a role's send: "node-refused: …"); the kind is a program's and is never shown. An account that cannot
+ * pay for its send is "out of fuel", the word Home has for it. (Only a kind is taken off: words that begin with an
+ * account's name and a colon stay whole.)
+ */
+const KIND = /^(?:(?:declined|chain|unknown-outcome|instance-ended|not-signed-in|host|needs-user|no-place|lost|too-slow|reset|refused|key-replaced|out-of-fuel|not-allowed|vault-locked|vault-apart|other-passkey|not-auth-service|one-action|sender|service|claims|outside-call|rate|node-refused|not-built): )+/;
+const NO_FUEL = /^(\S+) has insufficient resource balance\b/;
+const why = (e) => {
+    const words = reasonOf(e).replace(KIND, "").trim();
+    const broke = NO_FUEL.exec(words);
+    if (broke) return `${hooks.nameOf(broke[1])} is out of fuel.`;
+    return /[.!?…]$/.test(words) ? words : `${words}.`;
+};
 /**
  * A send that did not go through, said. In a role the host turns a send into a PROPOSAL and answers it as not sent,
  * with the kind `proposed` ("proposed: Proposed for <name> — waiting for approval"): that is said as it is, calmly
@@ -128,9 +153,8 @@ const reasonOf = (e) => (e && typeof e === "object" && "message" in e ? String(e
 const PROPOSED = "proposed: ";
 const sayNot = (lead, e) => {
     const reason = reasonOf(e);
-    if (!reason.startsWith(PROPOSED)) return say(`${lead}: ${reason}`, true);
-    say(reason.slice(PROPOSED.length).trim() || "Proposed — waiting for approval");
-    document.getElementById("said")?.setAttribute("data-kind", "proposed");
+    if (!reason.startsWith(PROPOSED)) return say(`${lead}: ${why(e)}`, true, "refused");
+    say(reason.slice(PROPOSED.length).trim() || "Proposed — waiting for approval", false, "proposed");
 };
 
 // ------------------------------------------------------ Sign-in & security
@@ -175,7 +199,7 @@ const drawSecurity = async ({ quiet = false } = {}) => {
     } catch (e) {
         if (quiet) return;
         securityRead = undefined;
-        return shell(h("div", { class: "alert", data: { card: "unread" } }, h("span", { text: "⚠" }), h("div", {}, h("b", { text: "This account could not be read. " }), reasonOf(e))), false);
+        return shell(h("div", { class: "alert", data: { card: "unread" } }, h("span", { text: "⚠" }), h("div", {}, h("b", { text: "This account could not be read. " }), why(e))), false);
     }
     if (who !== me || tabNow().tab !== "security") return;
     const read = JSON.stringify([who, r, partnerOf, help]);
@@ -441,6 +465,53 @@ const left = (expires) => {
     return ms <= 0 ? "expired" : ms >= 86400e3 ? `${count(Math.floor(ms / 86400e3), "day")} left` : `${count(Math.max(1, Math.floor(ms / 3600e3)), "hour")} left`;
 };
 const forWhom = (p) => (p.onBehalfOf.length ? `${hooks.nameOf(p.account)}, for ${p.onBehalfOf.map(hooks.nameOf).join(", for ")}` : hooks.nameOf(p.account));
+
+/**
+ * WORDS SOMEBODY WROTE, shown as THEIRS: in quotes, set apart, under the name of whoever wrote them. A proposer's
+ * reason, and what another service says of its own action (`as`: "app"). Never a title, and never in the place of
+ * what this page itself says an action does.
+ */
+const theirs = (by, words, as = "person") => h("blockquote", { class: "said", data: { saidBy: by, saidAs: as } }, h("cite", { text: as === "app" ? `${by} says` : `${by} wrote` }), h("q", { text: words }));
+/** The one line a proposal goes by in a list: what `describe` says of its action; of several, how many and each. */
+const titleOf = (told) => (told.length === 1 ? told[0].title : `${count(told.length, "action")}: ${told.map((t) => t.title).join("; ")}`);
+/** What must be known before approving, as the actions' own service says it (`cautions`): each once. */
+const cautionsOf = (told) => [...new Set(told.flatMap((t) => t.cautions ?? []))].map((text) => h("div", { class: "banner warn", data: { caution: "" } }, h("span", { class: "ico", text: "!" }), h("div", {}, h("small", { text }))));
+const controlLine = (p) => p.control && h("p", { class: "ctl", text: "⚠ Changes who controls this account" });
+
+const TAG = { added: "Added", removed: "Removed", changed: "Changed" };
+/** One line of a description: what it would be; where that differs from now, what it is now and how it differs. A label is somebody's word: quoted. */
+const lineOf = (l) =>
+    h(
+        "div",
+        { class: `dl${l.change ? ` ${l.change}` : ""}`, data: { line: l.name, change: l.change || "same" } },
+        h("div", { class: "k" }, h("b", { text: l.name }), l.label && h("q", { class: "lbl", data: { label: "" }, text: l.label }), l.labelNow != null && h("small", { data: { labelNow: "" } }, "Label now: ", l.labelNow ? h("q", { text: l.labelNow }) : "none")),
+        h("div", { class: "v" }, h("span", { data: { value: "" }, text: l.value }), l.now != null && h("small", { data: { now: "" }, text: `Now: ${l.now}` })),
+        h("span", { class: `tag${l.change ? ` ${l.change}` : ""}`, text: l.change ? (TAG[l.change] ?? l.change) : "" }),
+    );
+/**
+ * WHAT ONE ACTION WOULD DO, as `hooks.describe` worked it out from the action itself. Where it could not (an action
+ * of another service, or one it cannot read), the page says so in plain words and shows the service and the method
+ * by name: nothing is made up, and no packed data is shown.
+ */
+const CANNOT_SAY = "This page cannot say what this does.";
+const NOT_COMPARED = "What it is now could not be read, so this does not say what would change.";
+const described = (t, a, i, n) =>
+    h(
+        "div",
+        { class: "says", data: { action: String(i), known: String(!t.unknown) } },
+        h("div", { class: "says-head" }, mark(a.service), h("span", { text: n > 1 ? `Action ${i + 1} of ${n}` : "What this would do" })),
+        h(
+            "div",
+            { class: "says-body" },
+            h("div", { class: "big-title", text: t.title }),
+            t.unknown && h("p", { class: "cannot", data: { cannotSay: "" }, text: CANNOT_SAY }),
+            t.says && theirs(a.service, t.says, "app"),
+            t.quoted && theirs(a.sender, t.quoted),
+            !t.unknown && t.sections.length > 0 && !t.compared && h("p", { class: "cannot", data: { notCompared: "" }, text: NOT_COMPARED }),
+            t.sections.map((sec) => h("div", { class: "sec", data: { section: sec.title } }, h("h3", { text: sec.title }), sec.lines.map(lineOf))),
+        ),
+    );
+
 const sent = new Set(); // proposals approved and sent from this page: their page shows how it ended
 const drawWaiting = async () => {
     const asked = me, role = subject();
@@ -456,36 +527,38 @@ const drawWaiting = async () => {
     const fresh = (list) => list.filter((p) => !ready.some((x) => x.id === p.id));
     const all = fresh(awaiting.filter(here)), mine = fresh(proposed.filter(here));
     const others = fresh(atRole).filter((p) => ![...all, ...mine].some((x) => x.id === p.id));
-    const told = new Map(await Promise.all([...ready, ...all, ...mine, ...others, ...(one ? [one] : [])].map(async (p) => [p.id, await hooks.describe(p.actions[0])])));
+    // EVERY action of a proposal is described, not the first alone (of the open proposal alone, where one is open).
+    const told = new Map(await Promise.all((one ? [one] : [...ready, ...all, ...mine, ...others]).map(async (p) => [p.id, await Promise.all(p.actions.map((a) => hooks.describe(a)))])));
     if (asked !== me || role !== subject() || tabNow().tab !== "waiting") return;
     waitingCount = SAMPLE ? 0 : all.length;
     if (one) return shell(openProposal(one, told.get(one.id), who), SAMPLE);
 
     const row = (p) => {
-        const own = p.proposer === who, last = p.approvalsNeeded - p.approvals <= 1;
+        const own = p.proposer === who;
         const yes = p.approved.map((a) => a.member);
+        const says = told.get(p.id);
         return h(
             "div",
             { class: "card", data: { proposal: String(p.id) } },
-            h("button", { class: "plain card-top", type: "button", onclick: () => (location.hash = at("waiting", p.id)) }, mark(p.actions[0].service), h("div", { class: "words" }, h("div", { class: "title", text: `${p.onBehalfOf.length ? `${forWhom(p)}: ` : ""}${told.get(p.id).title}` }), h("div", { class: "sub2", text: `${hooks.nameOf(p.account)} · proposed by ${own ? "you" : p.proposer} · ${when(p.proposed)}` })), h("span", { class: "left", text: `◷ ${left(p.expires)}` })),
-            // (What the action's own service says an approver must know before approving: read above the buttons.)
-            (told.get(p.id).cautions ?? []).map((text) => h("div", { class: "banner warn", data: { caution: "" } }, h("span", { class: "ico", text: "!" }), h("div", {}, h("small", { text })))),
-            p.control && h("p", { class: "ctl", text: "⚠ Changes who controls this account" }),
-            p.reason && h("p", { class: "why", text: p.reason }),
+            h("div", { class: "card-top" }, mark(p.actions[0].service), h("div", { class: "words" }, h("div", { class: "title", text: `${p.onBehalfOf.length ? `${forWhom(p)}: ` : ""}${titleOf(says)}` }), h("div", { class: "sub2", text: `${hooks.nameOf(p.account)} · proposed by ${own ? "you" : p.proposer} · ${when(p.proposed)}` })), h("span", { class: "left", text: `◷ ${left(p.expires)}` })),
+            cautionsOf(says),
+            controlLine(p),
+            p.reason && theirs(p.proposer, p.reason),
             h("div", { class: "prog" }, h("span", { class: "faces" }, yes.map((m) => face(m, "", h("span", { class: "tick", text: "✓" }))), p.canStillApprove.map((m) => face(m, "wait"))), h("div", { class: "meter" }, h("div", { class: "bar" }, Array.from({ length: p.approvalsNeeded }, (_, i) => h("i", { class: i < p.approvals ? "y" : "" }))), h("small", {}, h("b", { text: `${p.approvals} of ${p.approvalsNeeded}` }), p.complete ? " approved · ready to send" : ` approved · ${orList(p.canStillApprove.map((m) => (m === who ? "you" : m)))} can approve`))),
-            // Approved by enough and not sent yet (the send is a step of its own: anybody may make it).
-            p.complete && !p.expired
-                ? h("div", { class: "acts" }, own && go("Withdraw", "quiet", { data: { do: "withdraw" }, onclick: () => answer(p, "withdraw") }), go("Send now", "", { data: { do: "open" }, onclick: () => (location.hash = at("waiting", p.id)) }))
-                : own
-                  ? h("div", { class: "acts one" }, go("Withdraw", "quiet", { data: { do: "withdraw" }, onclick: () => answer(p, "withdraw") }))
-                  : p.canStillApprove.includes(who) && !p.expired
-                    ? h("div", { class: "acts" }, go("Reject", "danger", { data: { do: "reject" }, onclick: () => answer(p, "reject") }), go(last ? "Approve and send" : "Approve", "", { data: { do: "open" }, onclick: () => (location.hash = at("waiting", p.id)) }))
-                    : null,
+            // ONE CONTROL. A card takes no approval, no rejection and no send: what is approved is read first, in
+            // full, on the proposal's own page, which this opens.
+            h("div", { class: "acts one" }, go("Review", "", { data: { do: "open" }, onclick: () => (location.hash = at("waiting", p.id)) })),
         );
     };
     const ENDED = { executed: "Sent", rejected: "Rejected", expired: "Expired", withdrawn: "Withdrawn" };
+    // (How it ended is the row's line. The proposer's reason, and what whoever closed it said, are theirs.)
     const ended = (c) =>
-        h("div", { class: "prow", data: { closed: String(c.id), outcome: c.outcome } }, h("span", { class: `pc-ico${c.outcome === "executed" ? " ok" : ""}`, text: c.outcome === "executed" ? "✓" : "–" }), h("div", { class: "nm" }, h("b", { text: c.reason || c.methods.map((m) => `${m.service}: ${m.method}`).join(", ") }), h("small", { text: `${ENDED[c.outcome] ?? c.outcome} ${when(c.when)} · proposed by ${c.proposer === who ? "you" : c.proposer}${c.closeReason ? ` · “${c.closeReason}”` : ""}` })));
+        h(
+            "div",
+            { class: "prow", data: { closed: String(c.id), outcome: c.outcome } },
+            h("span", { class: `pc-ico${c.outcome === "executed" ? " ok" : ""}`, text: c.outcome === "executed" ? "✓" : "–" }),
+            h("div", { class: "nm" }, h("b", { text: `${ENDED[c.outcome] ?? c.outcome} ${when(c.when)}` }), h("small", { text: `${c.methods.map((m) => `${m.service}: ${m.method}`).join(", ")} · proposed by ${c.proposer === who ? "you" : c.proposer}` }), c.reason && theirs(c.proposer, c.reason), c.closeReason && c.by && theirs(c.by, c.closeReason)),
+        );
     const body = [];
     const section = (name, title, list) => list.length && body.push(h("h2", { class: body.length ? "" : "first", text: title, data: { section: name } }), list.map(row));
     section("ready", "Ready to send", ready);
@@ -497,12 +570,20 @@ const drawWaiting = async () => {
     shell(body, SAMPLE);
 };
 
+const NOTHING_SENT = "Sample data: nothing was sent.";
 const answer = async (p, what) => {
-    if (what === "reject") await hooks.reject(p.id, "");
-    else await hooks.withdraw(p.id);
-    if (tabNow().id !== undefined) location.hash = at("waiting");
-    else await drawWaiting();
-    say(SAMPLE ? "Sample data: nothing was sent." : what === "reject" ? "Rejected." : "Withdrawn.");
+    try {
+        if (what === "reject") await hooks.reject(p.id, "");
+        else await hooks.withdraw(p.id);
+    } catch (e) {
+        await drawWaiting();
+        return sayNot(what === "reject" ? "Not rejected" : "Not withdrawn", e);
+    }
+    const words = SAMPLE ? NOTHING_SENT : what === "reject" ? "Rejected." : "Withdrawn.";
+    // (From the proposal's own page it is back to the list, which is drawn anew: said once that is drawn.)
+    if (tabNow().id !== undefined) return (sayNext = words), void (location.hash = at("waiting"));
+    await drawWaiting();
+    say(words);
 };
 
 const openProposal = (p, told, who) => {
@@ -514,15 +595,18 @@ const openProposal = (p, told, who) => {
     const dot = (yes, n) => h("span", { class: `d${yes ? " y" : ""}`, text: yes ? "✓" : String(n) });
     const twoStep = h("div", { class: "two-step" }, dot(done, 1), h("span", {}, h("b", { text: "Your approval" })), h("span", { class: `ln${done ? " y" : ""}` }), dot(done, 2), h("span", { text: `Sent as ${hooks.nameOf(p.sentAs)}` }));
     const finish = h("div", { class: "finish" });
+    const busy = (event, text) => {
+        for (const b of finish.children) b.disabled = true;
+        event.currentTarget.textContent = text;
+    };
     const send = go("Send now", "lg", {
         data: { do: "send" },
         onclick: async (event) => {
-            event.currentTarget.disabled = true;
-            event.currentTarget.textContent = "Sending…";
+            busy(event, "Sending…");
             try {
                 await hooks.sendPreApproved(p.id), sent.add(p.id);
                 await drawWaiting();
-                say(SAMPLE ? "Sample data: nothing was sent." : "Sent.");
+                say(SAMPLE ? NOTHING_SENT : "Sent.");
             } catch (e) {
                 await drawWaiting();
                 sayNot("Not sent", e);
@@ -538,45 +622,58 @@ const openProposal = (p, told, who) => {
             go(last ? "Approve and send" : "Approve", "lg", {
                 data: { do: "approve" },
                 onclick: async (event) => {
-                    for (const b of finish.children) b.disabled = true;
-                    event.currentTarget.textContent = last ? "Sending…" : "Approving…";
-                    // ONE BUTTON, TWO SENDS: the person's approval (their own transaction), then, when that made it
-                    // complete, the send itself: unsigned, charged to the account.
+                    busy(event, "Approving…");
+                    // ONE BUTTON, AT MOST TWO SENDS: the person's approval (their own transaction), then, when that
+                    // made it complete, the send itself: unsigned, paid by the account. WHAT IS SAID AFTER keeps the
+                    // two apart: an approval that was taken is said as taken, whatever became of the send.
+                    let complete;
                     try {
-                        const complete = await hooks.approve(p.id);
-                        if (complete) await hooks.sendPreApproved(p.id), sent.add(p.id);
-                        await drawWaiting();
-                        say(SAMPLE ? "Sample data: nothing was sent." : complete ? "Approved and sent." : "Approved.");
+                        complete = await hooks.approve(p.id);
                     } catch (e) {
                         await drawWaiting();
-                        sayNot("Not done", e);
+                        return sayNot("Not approved", e);
                     }
+                    const now = await hooks.proposal(p.id).catch(() => null);
+                    const approved = `Approved.${now ? ` ${now.approvals} of ${now.approvalsNeeded} have approved.` : ""}`;
+                    if (!complete) {
+                        await drawWaiting();
+                        return say(SAMPLE ? NOTHING_SENT : approved, false, "approved");
+                    }
+                    try {
+                        await hooks.sendPreApproved(p.id), sent.add(p.id);
+                    } catch (e) {
+                        // (The proposal is drawn again as it is: approved by enough, with "Send now".)
+                        await drawWaiting();
+                        return say(`${approved} Not sent: ${why(e)}`, true, "approved-not-sent");
+                    }
+                    await drawWaiting();
+                    say(SAMPLE ? NOTHING_SENT : "Approved and sent.", false, "approved-and-sent");
                 },
             }),
         );
+    if (finish.children.length === 1) finish.classList.add("one");
     // THE LADDER: one step per account that must agree on the way, then the send.
     const ladder = h("div", { class: "chain" }, p.steps.flatMap((st, i) => [h("div", { class: `st${st.have < st.needed ? " now" : ""}` }, face(st.account, "sq sm"), h("div", {}, h("b", { text: hooks.nameOf(st.account) }), h("small", { text: `${st.have + (done && i === 0 ? 1 : 0)} of ${st.needed} approved` }))), h("span", { class: "arrow", text: "→" })]), h("div", { class: "st" }, h("div", {}, h("b", { text: done ? "Sent" : "Send" }), h("small", { text: `as ${hooks.nameOf(p.sentAs)}` }))));
     return [
         h("button", { class: "back plain", type: "button", text: "‹ Waiting", onclick: () => (location.hash = at("waiting")) }),
         h("div", { class: "acct-head" }, face(p.account, "sq"), h("div", { class: "grow2" }, h("b", { text: forWhom(p) }), h("div", { class: "sub2", text: `${p.approvalsNeeded} must approve` })), h("span", { class: "left", text: `◷ ${left(p.expires)}` })),
-        h("div", { class: "says" }, h("div", { class: "says-head" }, mark(p.actions[0].service), h("span", {}, h("b", { text: told.app }), " describes this")), h("div", { class: "says-body" }, h("div", { class: "big-title", text: told.title }), h("table", {}, told.lines.map(([k, v]) => h("tr", {}, h("td", { class: "dim", text: k }), h("td", { text: v })))))),
-        // (What the action's own service says an approver must know before approving: read above the buttons.)
-        (told.cautions ?? []).map((text) => h("div", { class: "banner warn", data: { caution: "" } }, h("span", { class: "ico", text: "!" }), h("div", {}, h("small", { text })))),
-        p.control && h("p", { class: "ctl", text: "⚠ Changes who controls this account" }),
+        // WHAT IS APPROVED: every action, in full, in the page's own words.
+        h("div", { class: "told", data: { told: "" } }, told.map((t, i) => described(t, p.actions[i], i, told.length))),
         (p.steps.length > 1 || p.onBehalfOf.length > 0) && [h("h2", { text: "Steps" }), ladder],
         h(
             "div",
             { class: "facts" },
-            h("div", { class: "fact" }, h("span", { class: "k", text: "Proposed by" }), h("div", { class: "v" }, h("div", { class: "who-row" }, face(p.proposer), h("div", {}, h("b", { text: p.proposer }), h("small", { text: when(p.proposed) }))))),
-            p.reason && h("div", { class: "fact" }, h("span", { class: "k", text: "Why" }), h("div", { class: "v", text: `“${p.reason}”` })),
+            // (The reason is the proposer's own: quoted, under their name.)
+            h("div", { class: "fact" }, h("span", { class: "k", text: "Proposed by" }), h("div", { class: "v" }, h("div", { class: "who-row" }, face(p.proposer), h("div", {}, h("b", { text: p.proposer }), h("small", { text: when(p.proposed) }))), p.reason && theirs(p.proposer, p.reason))),
             h("div", { class: "fact" }, h("span", { class: "k", text: "Approved" }), h("div", { class: "v" }, p.approved.map((x) => h("div", { class: "who-row" }, face(x.member), h("div", {}, h("b", { text: x.member }), x.member === who && h("span", { class: "you", text: "you" })), h("span", { class: "st y", text: `✓ ${when(x.when)}` }))), done && h("div", { class: "who-row" }, face(who), h("div", {}, h("b", { text: who }), h("span", { class: "you", text: "you" })), h("span", { class: "st y", text: "✓ just now" })))),
             !done && h("div", { class: "fact" }, h("span", { class: "k", text: "Can approve" }), h("div", { class: "v" }, p.canStillApprove.map((m) => h("div", { class: "who-row" }, face(m, "wait"), h("div", {}, h("b", { text: m }), m === who && h("span", { class: "you", text: "you" })), h("span", { class: "st", text: "Not yet" }))))),
             h("div", { class: "fact" }, h("span", { class: "k", text: "Expires" }), h("div", { class: "v" }, when(p.expires), h("small", { text: "After that nothing is sent." }))),
         ),
         details(`proposal-${p.id}`, [["Number", String(p.id)], ...p.actions.map((a) => ["Action", `${a.service} · ${a.method}, sent by ${a.sender}`])]),
-        h("p", { class: "pays", text: `Approving uses your network allowance; sending is charged to ${hooks.nameOf(p.sentAs)}.` }),
-        finish,
-        mayApprove && last && twoStep,
+        h("p", { class: "pays", text: `Approving uses your fuel. Sending uses the fuel of ${hooks.nameOf(p.sentAs)}.` }),
+        // THE CONTROLS STAY IN THE WINDOW (`.decide`: it holds to the bottom while what is above it scrolls), with
+        // what must be known before approving in view beside them, and what just happened.
+        h("div", { class: "decide", id: "decide" }, h("div", { class: "cautions" }, cautionsOf(told), controlLine(p)), h("div", { id: "said-here" }), finish.children.length > 0 && finish, mayApprove && last && twoStep),
     ];
 };
 
@@ -584,6 +681,8 @@ const openProposal = (p, told, who) => {
 
 const draw = async () => {
     said = undefined;
+    const next = sayNext;
+    sayNext = undefined;
     if (!me) {
         document.title = "Account";
         return page.replaceChildren(h("div", { class: "pcard", data: { card: "nobody" } }, h("div", { class: "pc-head" }, h("span", { class: "pc-ico", text: "?" }), h("div", { class: "pc-words" }, h("h3", { text: "Sign in to see your account" }), h("p", { class: "sub2", text: "Your sign-in key, your recovery partner and what waits for you are shown to you alone." }))), h("div", { class: "pc-acts" }, go("Sign in", "", { onclick: () => void account.signIn() }))));
@@ -603,8 +702,9 @@ const draw = async () => {
     document.title = `${config.shared ? subject() : "Account"} · ${TABS.find(([k]) => k === tab)[1]}`;
     try {
         await (tab === "security" ? drawSecurity() : tab === "people" ? drawPeople() : drawWaiting());
+        if (next) say(next);
     } catch (e) {
-        shell(h("div", { class: "alert" }, h("span", { text: "⚠" }), h("div", {}, h("b", { text: "This could not be shown. " }), reasonOf(e))), tab !== "security" && SAMPLE);
+        shell(h("div", { class: "alert" }, h("span", { text: "⚠" }), h("div", {}, h("b", { text: "This could not be shown. " }), why(e))), tab !== "security" && SAMPLE);
     }
 };
 
