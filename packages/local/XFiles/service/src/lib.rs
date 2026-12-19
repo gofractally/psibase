@@ -3041,7 +3041,7 @@ pub mod service {
         }
         // (What the account owes, for an order that pins by id: the bound of `POST /block`.)
         let owes = owed_read(who, now);
-        let mut taken = Taken::Stale("not taken");
+        let mut taken;
         let host_name = account_name(config.account);
         let owner_name = account_name(who.account);
         let app_name = account_name(who.app);
