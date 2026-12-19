@@ -127,6 +127,56 @@ pub struct Pool {
     pub yearly: Option<u64>,
 }
 
+/// What a payment into an open pool would come to as the pool stands.
+/// Derived: nothing is sent, and the pool stays open to others until it
+/// closes, so the price can only rise from there.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
+)]
+pub struct Quote {
+    /// The closing the payment would be for.
+    pub closing: u32,
+    /// The term in moons.
+    pub term: u8,
+    /// The payment asked about, in the smallest unit of psi.
+    pub amount: u64,
+    /// What the pool can take before it is full, at one psi a bond: its
+    /// `bonds` less its `paid`.
+    pub room: u64,
+    /// Whether the pool takes the payment: more than nothing, and no
+    /// more than `room`. Where it does not, `price` and `bonds` are 0
+    /// and `yearly` nothing.
+    pub fits: bool,
+    /// What one bond would cost with the payment in the pool, as
+    /// `Pool.price` says it. Everyone in the pool pays it.
+    pub price: u64,
+    /// What a bond earns a year at that price, as `Pool.yearly` says it.
+    pub yearly: Option<u64>,
+    /// The bonds the payment would buy at that price: its share of the
+    /// pool's bonds, rounded down.
+    pub bonds: u64,
+}
+
+/// What a payment of btc into a day's pool would come to as the day
+/// stands. Derived: nothing is sent, and the pool stays open to others
+/// until the day is over, so the price can only rise from there.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
+)]
+pub struct BtcQuote {
+    /// The day the payment would be for.
+    pub day: u32,
+    /// The payment asked about, in the smallest unit of btc.
+    pub amount: u64,
+    /// What one psi would cost with the payment in the pool, as
+    /// `Day.price` says it. Everyone in the pool pays it. 0 where the
+    /// payment is nothing.
+    pub price: u64,
+    /// The psi the payment would buy at that price: its share of the
+    /// day's psi, rounded down.
+    pub psi: u64,
+}
+
 /// A day's btc pool: `psi` is sold for `btc`. From the service, but `ends_at`.
 #[derive(
     Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,

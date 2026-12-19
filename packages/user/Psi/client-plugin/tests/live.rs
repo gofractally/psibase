@@ -248,6 +248,156 @@ fn a_pool_and_a_day_say_their_price_as_they_stand() {
     );
 }
 
+const QUOTE: &str = "query($now: UInt64!, $term: Int!, $amount: UInt64!) { quote(at: $now, term: $term, amount: $amount) { closing term amount room fits price yearly bonds } }";
+
+/// What the plugin says a payment of `amount` into the pool of `term` at 10,500 would come to.
+fn quoted(host: &mut Host, term: u8, amount: u64) -> serde_json::Value {
+    let query = Prepared::new(QUOTE);
+    let page = host.open_with(
+        &query,
+        &format!(r#"{{"now": 10500, "term": {term}, "amount": {amount}}}"#),
+    );
+    let said = query.data(&host.shown(page))["quote"].clone();
+    host.withdraw(page);
+    said
+}
+
+#[test]
+fn what_a_payment_would_buy_is_said_as_the_pool_stands_and_nothing_is_sent() {
+    let mut host = two_pools();
+    // The pool of one moon at the open closing holds 50 psi for its 1,000 bonds. 50 more: a tenth of a
+    // psi a bond, and the payment's half of the pool's bonds.
+    assert_eq!(
+        quoted(&mut host, 1, 50 * UNIT),
+        json!({ "closing": 1, "term": 1, "amount": 50 * UNIT, "room": 950 * UNIT, "fits": true, "price": UNIT / 10, "yearly": 100_000_000, "bonds": 500 * UNIT })
+    );
+    // All the pool has room for: one psi a bond, which earns nothing, and a bond for each psi.
+    assert_eq!(
+        quoted(&mut host, 1, 950 * UNIT),
+        json!({ "closing": 1, "term": 1, "amount": 950 * UNIT, "room": 950 * UNIT, "fits": true, "price": UNIT, "yearly": 0, "bonds": 950 * UNIT })
+    );
+    // The least more than that, and nothing: the pool takes neither, and no price is said.
+    for amount in [950 * UNIT + 1, 0] {
+        assert_eq!(
+            quoted(&mut host, 1, amount),
+            json!({ "closing": 1, "term": 1, "amount": amount, "room": 950 * UNIT, "fits": false, "price": 0, "yearly": null, "bonds": 0 })
+        );
+    }
+    // A pool nobody paid into: the payment buys all its bonds. 999.9 psi for 1,000 psi 60,000 seconds
+    // later is 5.40% a year.
+    assert_eq!(
+        quoted(&mut host, 60, 9_999 * UNIT / 10),
+        json!({ "closing": 1, "term": 60, "amount": 9_999 * UNIT / 10, "room": 1_000 * UNIT, "fits": true, "price": 9_999 * UNIT / 10_000, "yearly": 540, "bonds": 1_000 * UNIT })
+    );
+    // No such term.
+    assert_eq!(quoted(&mut host, 2, UNIT), json!(null));
+    // Nothing was sent, and the open closing was read of the node once for all of it.
+    assert!(host.submitted.is_empty() && host.wallet.payments.is_empty());
+    assert_eq!(
+        host.reads
+            .iter()
+            .filter(|read| read.contains("pools("))
+            .count(),
+        1,
+        "{:?}",
+        host.reads
+    );
+
+    // It is live: somebody pays 100 psi into the pool, and the open question is answered again.
+    let query = Prepared::new(QUOTE);
+    let page = host.open_with(&query, r#"{"now": 10500, "term": 1, "amount": 500000}"#);
+    assert_eq!(
+        query.data(&host.shown(page))["quote"]["price"],
+        json!(UNIT / 10)
+    );
+    let reads = host.reads.len();
+    host.next_block(vec![PsiUi::Pool {
+        closing: 1,
+        term: 1,
+        paid: 150 * UNIT,
+        bonds: FOR_SALE,
+    }]);
+    assert_eq!(
+        query.data(&host.shown(page))["quote"],
+        json!({ "closing": 1, "term": 1, "amount": 50 * UNIT, "room": 850 * UNIT, "fits": true, "price": UNIT / 5, "yearly": 100_000_000, "bonds": 250 * UNIT })
+    );
+    assert_eq!(host.reads.len(), reads);
+
+    // Psi not started: no pool to say anything of.
+    let mut host = Host::start();
+    host.node.started = false;
+    assert_eq!(quoted(&mut host, 1, UNIT), json!(null));
+}
+
+const BTC_QUOTE: &str = "query($now: UInt64!, $amount: UInt64!) { quoteBtc(at: $now, amount: $amount) { day amount price psi } }";
+
+#[test]
+fn what_btc_would_buy_is_said_as_the_day_stands() {
+    let mut host = Host::start();
+    // 0.07 btc in day 105's pool for its 700 psi: 10,000 of btc's smallest unit a psi.
+    host.node.days.insert(105, (7_000_000, BTC_RATE));
+    let query = Prepared::new(BTC_QUOTE);
+    let quoted = |host: &mut Host, amount: u64| {
+        let page = host.open_with(&query, &format!(r#"{{"now": 10500, "amount": {amount}}}"#));
+        let said = query.data(&host.shown(page))["quoteBtc"].clone();
+        host.withdraw(page);
+        said
+    };
+    // As much again: twice the price, and half the day's psi.
+    assert_eq!(
+        quoted(&mut host, 7_000_000),
+        json!({ "day": 105, "amount": 7_000_000, "price": 20_000, "psi": 350 * UNIT })
+    );
+    // The least there is: the price as it stood, rounded down, and less than the least psi there is.
+    assert_eq!(
+        quoted(&mut host, 1),
+        json!({ "day": 105, "amount": 1, "price": 10_000, "psi": 0 })
+    );
+    // Nothing buys nothing, and no price is said.
+    assert_eq!(
+        quoted(&mut host, 0),
+        json!({ "day": 105, "amount": 0, "price": 0, "psi": 0 })
+    );
+    assert!(host.submitted.is_empty() && host.wallet.payments.is_empty());
+    // The day was read of the node once for all of it.
+    assert_eq!(
+        host.reads
+            .iter()
+            .filter(|read| read.contains("days("))
+            .count(),
+        1,
+        "{:?}",
+        host.reads
+    );
+
+    // It is live: somebody pays 0.07 btc more into the day, and the open question is answered again.
+    let page = host.open_with(&query, r#"{"now": 10500, "amount": 7000000}"#);
+    host.shown(page);
+    let reads = host.reads.len();
+    host.next_block(vec![PsiUi::Day {
+        day: 105,
+        btc: 14_000_000,
+        psi: BTC_RATE,
+    }]);
+    // 0.21 btc for 700 psi: 30,000 a psi, and a third of the day's psi, rounded down.
+    assert_eq!(
+        query.data(&host.shown(page))["quoteBtc"],
+        json!({ "day": 105, "amount": 7_000_000, "price": 30_000, "psi": BTC_RATE / 3 })
+    );
+    assert_eq!(host.reads.len(), reads);
+
+    // A day nobody paid into: the payment buys all the day sells.
+    let mut host = Host::start();
+    assert_eq!(
+        quoted(&mut host, 7_000_000),
+        json!({ "day": 105, "amount": 7_000_000, "price": 10_000, "psi": BTC_RATE })
+    );
+    // Psi sells nothing for btc: no day to say anything of.
+    let mut host = Host::start();
+    host.node.btc = 0;
+    assert_eq!(quoted(&mut host, 7_000_000), json!(null));
+}
+
 #[test]
 fn nothing_is_open_before_psi_is_started_and_no_btc_pool_before_there_is_btc() {
     let mut host = Host::start();
@@ -852,6 +1002,10 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
         Prepared::new(include_str!("../../ui/src/queries/days.graphql")),
         Prepared::new(include_str!("../../ui/src/queries/pools.graphql")),
     );
+    let (quote, btc_quote) = (
+        Prepared::new(include_str!("../../ui/src/queries/quote.graphql")),
+        Prepared::new(include_str!("../../ui/src/queries/btcQuote.graphql")),
+    );
     // Psi not started: what the page is told then.
     let mut host = Host::start();
     host.node.started = false;
@@ -970,10 +1124,69 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     // (Closing 2's pool of 60 moons closed at 0.999 psi a bond.)
     assert_eq!(data["pools"][3]["yearly"], json!(6_925), "{data}");
 
+    // What she types into the panel of the pool of 1 moon (250 psi are in it): 25 psi, and then more
+    // than the pool has room for; and 0.004 btc into the day's pool (0.00004 btc are in it).
+    let typed = r#"{"now": 12350, "term": 1, "amount": 250000}"#;
+    let much = r#"{"now": 12350, "term": 1, "amount": 7500001}"#;
+    let sats = r#"{"now": 12350, "amount": 400000}"#;
+    // (And 33.3333 psi into the pool of 12 moons, 400 psi in it: an amount whose bonds are not the
+    // amount over the price as it is said.)
+    let odd = r#"{"now": 12350, "term": 12, "amount": 333333}"#;
+    kept("quote.odd.request", &quote.request(odd));
+    kept("quote.request", &quote.request(typed));
+    kept("quote.much.request", &quote.request(much));
+    kept("btcQuote.request", &btc_quote.request(sats));
+    let (q, w, b) = (
+        host.open_with(&quote, typed),
+        host.open_with(&quote, much),
+        host.open_with(&btc_quote, sats),
+    );
+    let reads = host.reads.len();
+    let (data, _) = said(&mut host, &quote, q, "quote.answer");
+    // 275 psi for 1,000 bonds: 0.275 psi a bond, and 25 of 275 parts of them.
+    assert_eq!(
+        data["quote"],
+        json!({ "closing": 3, "room": 750 * UNIT, "fits": true, "price": 2_750, "yearly": 100_000_000, "bonds": 909_090 })
+    );
+    let (data, _) = said(&mut host, &quote, w, "quote.much.answer");
+    assert_eq!(
+        data["quote"],
+        json!({ "closing": 3, "room": 750 * UNIT, "fits": false, "price": 0, "yearly": null, "bonds": 0 })
+    );
+    // 433.3333 psi for 1,000 bonds: 0.4333 psi a bond said, and 333,333 of 4,333,333 parts of the bonds
+    // (the amount over the price said would be 76.9289).
+    let o = host.open_with(&quote, odd);
+    let (data, _) = said(&mut host, &quote, o, "quote.odd.answer");
+    assert_eq!(
+        data["quote"],
+        json!({ "closing": 3, "room": 600 * UNIT, "fits": true, "price": 4_333, "yearly": 100_000_000, "bonds": 769_230 })
+    );
+    host.withdraw(o);
+    // 0.00404 btc for 700 psi: 577 of btc's smallest a psi, and 400,000 of 404,000 parts of the psi.
+    let (data, _) = said(&mut host, &btc_quote, b, "btcQuote.answer");
+    assert_eq!(
+        data["quoteBtc"],
+        json!({ "day": 123, "price": 577, "psi": 6_930_693 })
+    );
+    // (All of it from what the page's other queries had the plugin hold.)
+    assert_eq!(host.reads.len(), reads);
+    host.withdraw(w);
+    host.withdraw(b);
+
     // She pays 25 psi into the pool of 1 moon, and the chain has not said so yet: both answers
     // carry it, marked.
     host.hold_transactions = true;
     host.intent("bid", &(1u8, 25 * UNIT));
+    // (What 25 more would buy is said of the pool as it then stands: 300 psi, 0.3 psi a bond.)
+    let (data, pending) = said(&mut host, &quote, q, "quote.paid.answer");
+    assert_eq!(
+        (&data["quote"], pending),
+        (
+            &json!({ "closing": 3, "room": 725 * UNIT, "fits": true, "price": 3_000, "yearly": 100_000_000, "bonds": 833_333 }),
+            true
+        )
+    );
+    host.withdraw(q);
     let (data, pending) = said(&mut host, &public, p, "public.paid.answer");
     assert_eq!(
         (&data["open"]["pools"][0]["paid"], pending),
@@ -991,5 +1204,15 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     assert_eq!(
         (&data["open"]["closing"], &data["open"]["day"]),
         (&json!(4), &json!(130))
+    );
+    // And what the amount in an open panel would buy is asked of that time: of the fourth closing's
+    // pool, which nobody paid into, so the 25 psi buy all its bonds.
+    let typed = r#"{"now": 13001, "term": 1, "amount": 250000}"#;
+    kept("quote.later.request", &quote.request(typed));
+    let q = host.open_with(&quote, typed);
+    let (data, _) = said(&mut host, &quote, q, "quote.later.answer");
+    assert_eq!(
+        data["quote"],
+        json!({ "closing": 4, "room": 1_000 * UNIT, "fits": true, "price": 250, "yearly": 100_000_000, "bonds": 1_000 * UNIT })
     );
 }

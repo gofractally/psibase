@@ -2,7 +2,8 @@
 //
 // EVERYTHING SHOWN IS A WATCHED ANSWER. Five live queries (queries/): what
 // everybody sees at the time the page means, what the budget's lines are due
-// then, the signed-in person's own, and the past days and closings. After a
+// then, the signed-in person's own, and the past days and closings; and, while
+// a person types an amount into a pool's panel, what it would buy. After a
 // payment, a claim or a redemption the page reads nothing: the plugin hands
 // it the changed answers (marked pending until the chain has said so), and
 // they are drawn. A second open view of the same account, this page or the
@@ -19,14 +20,16 @@
 import { type Column, columnChart } from "./chart";
 import { type Child, account, closeInfo, h, head, info, svg, token } from "./dom";
 import { amount, dayIn, dayOf, left, moons, percent, typedAmount, u64, when } from "./format";
+import { btcQuoteQuery } from "./generated/btcQuote.pql";
 import { daysQuery } from "./generated/days.pql";
 import { dueQuery } from "./generated/due.pql";
 import { mineQuery } from "./generated/mine.pql";
 import { poolsQuery } from "./generated/pools.pql";
 import { publicQuery } from "./generated/public.pql";
+import { quoteQuery } from "./generated/quote.pql";
 import { type Block, TERMS, guide } from "./guide";
 import { WAITING, watch } from "./live";
-import { type Ask, DONE, NOT_FOLLOWED, NOT_STARTED, SIGN_IN, askAgain, bidState, closingsShown, cover, daysShown, dueAgain, phase, start } from "./model";
+import { type Ask, type Asked, DONE, NOT_FOLLOWED, NOT_STARTED, SIGN_IN, askAgain, bidState, closingsShown, cover, daysShown, dueAgain, phase, quoteOf, sameAsked, samePayment, start } from "./model";
 import type { PsiPlugin } from "./plugin";
 
 export type Hooks = {
@@ -110,9 +113,13 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
     const ui = { paying: null as number | "btc" | null, typed: "", busy: false };
     /** What to take down before the view is drawn again (a chart's observer). */
     let undo: (() => void)[] = [];
-    const stops: { pub?: () => void; due?: () => void; mine?: () => void; days?: () => void; pools?: () => void } = {};
+    const stops: { pub?: () => void; due?: () => void; mine?: () => void; days?: () => void; pools?: () => void; quote?: () => void } = {};
     let daysOf = "";
     let poolsOf = "";
+    /** The payment the open quote is of. */
+    let asked: Asked | undefined;
+    /** Says the open panel's button and its line anew; undefined: no panel is drawn. */
+    let tellPanel: (() => void) | undefined;
 
     // ------------------------------------------------------------------ where the page is
     const place = (): { id: SectionId; part?: string } => {
@@ -177,24 +184,72 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
     const press = (words: Child, ask: Ask, quiet = false) => h("button", { class: quiet ? "quiet" : "primary", disabled: ui.busy || !m.user, onclick: () => void send(ask) }, words);
 
     // ------------------------------------------------------------------ Auctions
+    /** The amount typed into the open panel, in the smallest unit of what its pool takes; null: no panel is open, or what is typed is no amount. */
+    const typedUnits = () => (ui.paying === null ? null : typedAmount(ui.typed.trim(), ui.paying === "btc" ? btcPlaces() : places()));
+    /**
+     * WHAT THE TYPED PAYMENT WOULD BUY IS THE PLUGIN'S TO SAY. The page asks it about the amount as it is typed (one
+     * live query, open while the panel is open on an amount; another when the amount, the pool or the time meant is
+     * another) and draws what it answers, again whenever the pool is paid into meanwhile.
+     */
+    const askQuote = () => {
+        const want = place().id === "auctions" ? quoteOf(m, ui.paying, typedUnits()) : undefined;
+        if (sameAsked(want, asked)) return;
+        // (The same payment asked about a later time: what was said of it stands until that is answered.)
+        if (!samePayment(want, asked)) m.quote = m.btcQuote = WAITING;
+        asked = want;
+        stops.quote?.();
+        stops.quote = undefined;
+        if (!want) return;
+        // (An answer to a question the page no longer means is not drawn.)
+        const mine = <T>(keep: (answer: T) => void) => (answer: T) => {
+            if (asked !== want) return;
+            keep(answer);
+            tellPanel?.();
+        };
+        stops.quote =
+            want.pool === "btc"
+                ? watch(plugin, btcQuoteQuery, { now: want.at, amount: want.amount }, mine((answer) => (m.btcQuote = answer)))
+                : watch(plugin, quoteQuery, { now: want.at, term: want.pool, amount: want.amount }, mine((answer) => (m.quote = answer)));
+    };
+    /**
+     * The line under the amount, and whether the pool takes it: of the plugin's answer, where that is of the closing
+     * (or the day) the panel's pool is of; nothing while there is none.
+     */
+    const quoted = (): { words: string; refused: boolean } => {
+        const open = m.pub.data?.open;
+        if (ui.paying === "btc") {
+            const q = m.btcQuote.data?.quoteBtc;
+            return { words: q ? (q.day === open?.today?.day ? `As the pool stands: ≈ ${psi(q.psi)} psi at ${btc(q.price)} btc a psi.` : "") : (m.btcQuote.error ?? ""), refused: false };
+        }
+        const q = m.quote.data?.quote;
+        if (!q) return { words: m.quote.error ?? "", refused: false };
+        if (q.closing !== open?.closing) return { words: "", refused: false };
+        if (!q.fits) return { words: q.room > 0n ? `The pool has room for ${psi(q.room)} psi.` : "The pool is full.", refused: true };
+        return { words: `As the pool stands: ≈ ${psi(q.bonds)} bonds at ${psi(q.price)} psi a bond${q.yearly === null ? "" : `, ${percent(q.yearly)} a year`}.`, refused: false };
+    };
     const payPanel = (label: string, unit: string, unitPlaces: number, ask: (units: bigint) => Ask) => {
         const input = h("input", { id: "pay-amount", type: "text", inputmode: "decimal", autocomplete: "off", placeholder: "0", value: ui.typed });
         const button = h("button", { class: "primary" }, "Pay in");
         const note = h("p", { class: "estimate", "aria-live": "polite" });
         const tell = () => {
-            ui.typed = input.value;
             const units = typedAmount(input.value.trim(), unitPlaces);
-            button.disabled = units === null || ui.busy;
+            const { words, refused } = units === null ? { words: "", refused: false } : quoted();
+            button.disabled = units === null || refused || ui.busy;
             // The press is final, so the button says what it will pay.
             button.textContent = units === null ? "Pay in" : `Pay ${amount(units, unitPlaces)} ${unit}`;
-            note.textContent = input.value.trim() === "" || units !== null ? "" : `An amount of ${unit}, to ${unitPlaces} decimal places at most.`;
+            note.textContent = units !== null ? words : input.value.trim() === "" ? "" : `An amount of ${unit}, to ${unitPlaces} decimal places at most.`;
         };
-        input.addEventListener("input", tell);
+        input.addEventListener("input", () => {
+            ui.typed = input.value;
+            askQuote();
+            tell();
+        });
         button.addEventListener("click", () => {
             const units = typedAmount(input.value.trim(), unitPlaces);
             if (units !== null) void send(ask(units));
         });
         tell();
+        tellPanel = tell;
         return h(
             "div",
             { class: "panel" },
@@ -633,6 +688,8 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
         undo.forEach((fn) => fn());
         undo = [];
         closeInfo();
+        tellPanel = undefined;
+        askQuote();
         const now = place().id;
         $("tabs").replaceChildren(...SECTIONS.map(([id, name]) => h("a", { href: `#${id}`, class: id === now ? "tab on" : "tab", "aria-current": id === now ? "page" : null }, tabIcon(id), h("span", { class: "tab-label" }, name))));
         doc.title = `${now === "how" ? "How psi works" : SECTIONS.find(([id]) => id === now)![1]} · psi`;

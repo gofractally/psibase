@@ -10,7 +10,8 @@
 //! the answer then says so ([`Root::pending`]).
 
 use crate::api::live::{
-    self, Bid, Bond, BtcBid, Config, Day, Held, HeldBond, Line, Mine, Open, Pool, Totals,
+    self, Bid, Bond, BtcBid, BtcQuote, Config, Day, Held, HeldBond, Line, Mine, Open, Pool, Quote,
+    Totals,
 };
 use crate::picture::{self, BidRow, BtcBidRow, Change, Part, Reads};
 use psi_core::share;
@@ -472,6 +473,86 @@ impl Root {
             held_failed,
             bonds,
             more_bonds,
+        })
+    }
+
+    // (New fields go last: a query prepared before a field was added
+    // names the fields it selects by their place.)
+
+    /// What a payment of `amount` psi made at the time `at` into the
+    /// pool of `term` would come to as that pool stands: the price a bond
+    /// would then cost, what that earns a year, the bonds the payment
+    /// would buy, and whether the pool has room for it. Nothing is sent.
+    /// Null: psi has not been started, or it sells no such term.
+    ///
+    /// It changes as that pool is paid into, like `open`; with the
+    /// person's own unconfirmed payment into the pool counted, where
+    /// there is one.
+    ///
+    /// - `at`: The time meant, in seconds since 1970, by the asker's clock.
+    /// - `term`: The term in moons.
+    /// - `amount`: The payment, in the smallest unit of psi.
+    fn quote(&self, at: u64, term: u8, amount: u64) -> Option<Quote> {
+        let config = self.config_held()?;
+        if config.period == 0 || config.day == 0 || !psi_core::is_term(term) {
+            return None;
+        }
+        let closing = config
+            .calendar()
+            .closing_at(u32::try_from(at).unwrap_or(u32::MAX));
+        self.note(Part::Closing(closing));
+        let (paid, bonds) = self
+            .pools_held(&config, closing, closing)
+            .get(&(closing, term))
+            .copied()
+            .unwrap_or((0, config.for_sale));
+        let room = bonds.saturating_sub(paid);
+        let fits = amount > 0 && amount <= room;
+        let after = fits.then(|| pool(&config, closing, term, paid + amount, bonds));
+        Some(Quote {
+            closing,
+            term,
+            amount,
+            room,
+            fits,
+            price: after.as_ref().map_or(0, |pool| pool.price),
+            yearly: after.as_ref().and_then(|pool| pool.yearly),
+            bonds: after.map_or(0, |pool| share(amount, pool.paid, pool.bonds)),
+        })
+    }
+
+    /// What a payment of `amount` btc made at the time `at` into that
+    /// day's pool would come to as the pool stands: what a psi would then
+    /// cost, and the psi the payment would buy. Nothing is sent. Null:
+    /// psi has not been started, or it sells nothing for btc.
+    ///
+    /// It changes as that day's pool is paid into, like `open`; with the
+    /// person's own unconfirmed payment into it counted, where there is
+    /// one.
+    ///
+    /// - `at`: The time meant, in seconds since 1970, by the asker's clock.
+    /// - `amount`: The payment, in the smallest unit of btc.
+    fn quote_btc(&self, at: u64, amount: u64) -> Option<BtcQuote> {
+        let config = self.config_held()?;
+        if config.period == 0 || config.day == 0 || config.btc == 0 {
+            return None;
+        }
+        let day = config
+            .calendar()
+            .day_at(u32::try_from(at).unwrap_or(u32::MAX));
+        self.note(Part::Day(day));
+        let (btc, psi) = self
+            .days_held(&config, day, day)
+            .get(&day)
+            .copied()
+            .unwrap_or((0, config.btc_rate));
+        // (Nothing, or more than a day's pool can count: no payment.)
+        let all = btc.checked_add(amount).filter(|_| amount > 0);
+        Some(BtcQuote {
+            day,
+            amount,
+            price: all.map_or(0, |all| share(all, psi, one(config.precision))),
+            psi: all.map_or(0, |all| share(amount, all, psi)),
         })
     }
 }

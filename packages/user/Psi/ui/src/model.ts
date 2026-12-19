@@ -4,13 +4,16 @@
 // THE PAGE KEEPS NO FIGURE OF ITS OWN. Every amount, price and time it shows
 // is the plugin's answer. What is here is what only a view can know: what
 // time it is by its own clock, so which question it means now (`askAgain`,
-// `dueAgain`), and which of a row's two presses the clock allows
-// (`bidState`).
+// `dueAgain`), which of a row's two presses the clock allows (`bidState`),
+// and what a person is typing, so which payment it asks the plugin about
+// (`quoteOf`).
+import type { BtcQuoteData } from "./generated/btcQuote.pql";
 import type { DaysData } from "./generated/days.pql";
 import type { DueData } from "./generated/due.pql";
 import type { MineData } from "./generated/mine.pql";
 import type { PoolsData } from "./generated/pools.pql";
 import type { PublicData } from "./generated/public.pql";
+import type { QuoteData } from "./generated/quote.pql";
 import { type Answer, WAITING } from "./live";
 
 export type Config = NonNullable<PublicData["config"]>;
@@ -40,9 +43,13 @@ export type Model = {
     mine: Answer<MineData>;
     days: Answer<DaysData>;
     pools: Answer<PoolsData>;
+    /** What the amount being typed would buy in the bond pool whose panel is open; waiting while none is, or no amount. */
+    quote: Answer<QuoteData>;
+    /** The same of the btc pool. */
+    btcQuote: Answer<BtcQuoteData>;
 };
 
-export const start = (now: number): Model => ({ now, askedAt: 0, dueAt: 0, user: "", pub: WAITING, due: WAITING, mine: WAITING, days: WAITING, pools: WAITING });
+export const start = (now: number): Model => ({ now, askedAt: 0, dueAt: 0, user: "", pub: WAITING, due: WAITING, mine: WAITING, days: WAITING, pools: WAITING, quote: WAITING, btcQuote: WAITING });
 
 /** How often what the lines are due is asked about anew, in seconds, while the chain's events arrive. */
 export const DUE_EVERY = 15;
@@ -78,6 +85,18 @@ export const dueAgain = (m: Model): number | undefined => {
     const lines = m.pub.data?.lines ?? [];
     return m.due.followed && lines.length > 0 && m.now >= m.dueAt + DUE_EVERY ? m.now : undefined;
 };
+
+/**
+ * The payment the page asks the plugin about: the amount typed into the
+ * panel that is open, of the pool it is for, at the time the public query is
+ * open for (so both are of the same closing and the same day). Undefined:
+ * no panel is open on an amount.
+ */
+export type Asked = { pool: number | "btc"; amount: bigint; at: number };
+export const quoteOf = (m: Model, paying: number | "btc" | null, typed: bigint | null): Asked | undefined => (paying === null || typed === null || m.askedAt === 0 ? undefined : { pool: paying, amount: typed, at: m.askedAt });
+/** The same payment into the same pool, whatever time it is asked about. */
+export const samePayment = (a: Asked | undefined, b: Asked | undefined): boolean => a !== undefined && b !== undefined && a.pool === b.pool && a.amount === b.amount;
+export const sameAsked = (a: Asked | undefined, b: Asked | undefined): boolean => (a === undefined || b === undefined ? a === b : samePayment(a, b) && a.at === b.at);
 
 /** The days the btc chart shows: the 30 that end with the day that is open. */
 export const daysShown = (open: Open): { from: number; to: number } => ({ from: Math.max(0, open.day - 29), to: open.day });

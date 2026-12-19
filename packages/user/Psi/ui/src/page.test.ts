@@ -5,11 +5,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { btcQuoteQuery } from "./generated/btcQuote.pql";
 import { dueQuery } from "./generated/due.pql";
 import { publicQuery } from "./generated/public.pql";
 import { NOT_FOLLOWED, NOT_STARTED, SIGN_IN } from "./model";
 import { mount } from "./page";
-import { hex, stub } from "./testing";
+import { fixture, hex, stub } from "./testing";
 
 const BODY = /<body>([\s\S]*)<script type="module"/.exec(fs.readFileSync(path.resolve(__dirname, "../index.html"), "utf8"))![1];
 
@@ -128,8 +129,88 @@ describe("Auctions", () => {
         await settled();
         expect(text("#said")).toEqual(["Paid in."]);
         expect(document.querySelector(".panel")).toBeNull();
-        // Nothing was asked again: the answers came by themselves.
+        // Nothing was read again: the answers came by themselves. The one question more was what the 25 typed
+        // would buy, and it is let go with the panel.
+        expect(page.opened.length).toBe(asked + 1);
+        expect([hex(page.opened[asked].query), page.opened[asked].stopped]).toEqual([hex(fixture("quote.request")), true]);
+    });
+
+    // THE FAULTS THIS CATCHES: a figure of the page's own making beside the amount; the answer to another amount
+    // left standing beside what is typed now; a payment the pool has no room for offered; what is being typed
+    // lost when the answer comes; the question left open once the panel is gone.
+    it("says what the amount typed would buy as the plugin answers it, and again when the pool is paid into", async () => {
+        page = await open();
+        page.answered();
+        const asked = page.opened.length;
+        button("Pay in", document.querySelectorAll("table.markets tbody tr")[0]).click();
+        // Nothing typed, and something that is no amount: nothing is asked.
+        type("2.50001");
         expect(page.opened.length).toBe(asked);
+        // 25 psi into the pool of 1 moon at the time the page means: the question the plugin's tests made.
+        type("25");
+        const first = page.of("quote");
+        expect([page.opened.length, text(".estimate"), button("Pay 25.0000 psi").disabled]).toEqual([asked + 1, [""], false]);
+        page.say("quote");
+        expect(text(".estimate")).toEqual(["As the pool stands: ≈ 90.9090 bonds at 0.2750 psi a bond, 1,000,000.00% a year."]);
+        // Somebody pays into the pool meanwhile: the plugin answers again, and the line says it. What is being
+        // typed stays as it is, with the cursor in it.
+        page.say("quote", "quote.paid", { pending: true });
+        expect(text(".estimate")).toEqual(["As the pool stands: ≈ 83.3333 bonds at 0.3000 psi a bond, 1,000,000.00% a year."]);
+        expect([document.activeElement?.id, (document.getElementById("pay-amount") as HTMLInputElement).value]).toEqual(["pay-amount", "25"]);
+        // The page is drawn again, later by its clock (the pools changed): the line stands, and it is the same question.
+        page.at(12360);
+        page.say("public", "public.paid", { pending: true });
+        expect(text(".estimate")).toEqual(["As the pool stands: ≈ 83.3333 bonds at 0.3000 psi a bond, 1,000,000.00% a year."]);
+        expect([first.stopped, page.opened.length]).toEqual([false, asked + 1]);
+
+        // Another amount is another question: the first is let go, and its answer does not stand beside this one.
+        type("750.0001");
+        expect([first.stopped, page.opened.length, text(".estimate")]).toEqual([true, asked + 2, [""]]);
+        first.onItem({ block: 41, pending: false, followed: true, answer: fixture("quote.answer") });
+        expect(text(".estimate")).toEqual([""]);
+        // More than the pool has room for: the plugin says so, and it cannot be sent.
+        page.say("quote.much");
+        expect(text(".estimate")).toEqual(["The pool has room for 750.0000 psi."]);
+        expect(button("Pay 750.0001 psi").disabled).toBe(true);
+        button("Pay 750.0001 psi").click();
+        expect(page.calls).toEqual([]);
+
+        // No amount: no question. The same amount again: asked anew, and nothing said until it is answered.
+        const much = page.of("quote.much");
+        type("");
+        expect([much.stopped, page.opened.length, text(".estimate")]).toEqual([true, asked + 2, [""]]);
+        type("25");
+        expect([page.opened.length, text(".estimate"), button("Pay 25.0000 psi").disabled]).toEqual([asked + 3, [""], false]);
+        // The panel is closed: the question is let go.
+        const last = page.of("quote");
+        button("Close").click();
+        expect([last.stopped, page.opened.length]).toEqual([true, asked + 3]);
+    });
+
+    // THE FAULTS THIS CATCHES: the amount asked of another pool than the one whose panel is open; the bonds worked
+    // out by the page from the price (33.3333 over 0.4333 is 76.9289) where the plugin says them.
+    it("asks of the pool whose panel is open, and says the bonds as the plugin says them", async () => {
+        page = await open();
+        page.answered();
+        button("Pay in", document.querySelectorAll("table.markets tbody tr")[3]).click();
+        type("33.3333");
+        page.say("quote.odd");
+        expect(text(".estimate")).toEqual(["As the pool stands: ≈ 76.9230 bonds at 0.4333 psi a bond, 1,000,000.00% a year."]);
+    });
+
+    // THE FAULT THIS CATCHES: the btc panel saying what psi would buy, or the bond pool's figures.
+    it("says what btc typed would buy in the day's pool", async () => {
+        page = await open();
+        page.answered();
+        button("Pay in btc").click();
+        type("0.004");
+        page.say("btcQuote");
+        expect(text(".estimate")).toEqual(["As the pool stands: ≈ 693.0693 psi at 0.00000577 btc a psi."]);
+        expect(button("Pay 0.00400000 btc").disabled).toBe(false);
+        // Another section: the panel is not shown, and its question is let go.
+        const quote = page.of("btcQuote");
+        page.route("#budget");
+        expect(quote.stopped).toBe(true);
     });
 
     // THE FAULT THIS CATCHES: a payment sent to another pool than the one whose panel it was typed in.
@@ -194,6 +275,40 @@ describe("the clock", () => {
         expect(page.of("public.later").stopped).toBe(false);
         page.say("public.later");
         expect(text(".eyebrow")[0]).toContain("closing 4");
+    });
+
+    // THE FAULT THIS CATCHES: an amount in an open panel still priced by the closing that is over.
+    it("asks what the amount typed would buy of the closing that is open once the one before is over", async () => {
+        page = await open();
+        page.answered();
+        button("Pay in", document.querySelectorAll("table.markets tbody tr")[0]).click();
+        type("25");
+        const first = page.of("quote");
+        page.say("quote");
+        page.at(13001);
+        // (The page means the later time once it has asked what is open then: the amount is asked of it with that
+        // answer. What was said of the closing before does not stand in the row of this one.)
+        page.say("public.later");
+        expect([first.stopped, page.of("quote.later").stopped, text(".estimate")]).toEqual([true, false, [""]]);
+        expect((document.getElementById("pay-amount") as HTMLInputElement).value).toBe("25");
+        // Nobody has paid into the fourth closing's pool: the 25 psi buy all its bonds.
+        page.say("quote.later");
+        expect(text(".estimate")).toEqual(["As the pool stands: ≈ 1,000.0000 bonds at 0.0250 psi a bond, 1,000,000.00% a year."]);
+    });
+
+    // THE FAULT THIS CATCHES: btc in an open panel still priced by the day that is over.
+    it("asks what the btc typed would buy of the day that is open once the one before is over", async () => {
+        page = await open();
+        page.answered();
+        button("Pay in btc").click();
+        type("0.004");
+        const first = page.of("btcQuote");
+        page.say("btcQuote");
+        expect(text(".estimate")).toEqual(["As the pool stands: ≈ 693.0693 psi at 0.00000577 btc a psi."]);
+        page.at(13001);
+        page.say("public.later");
+        const standing = page.opened.filter((o) => !o.stopped).map((o) => hex(o.query));
+        expect([first.stopped, standing.includes(hex(btcQuoteQuery.request({ now: 13001, amount: 400000n }))), text(".estimate")]).toEqual([true, true, [""]]);
     });
 
     it("does not ask what the lines are due as time passes while the node sends no events", async () => {

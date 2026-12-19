@@ -11,8 +11,8 @@ mod common;
 
 use common::*;
 use psi_cli_view::model::{
-    lines, Ask, Kind, Model, Refusal, Target, APPROVE_FIRST, DUE_EVERY, NOT_FOLLOWED, NOT_STARTED,
-    SIGN_IN,
+    lines, Ask, Asked, Kind, Model, Refusal, Target, APPROVE_FIRST, DUE_EVERY, NOT_FOLLOWED,
+    NOT_STARTED, SIGN_IN,
 };
 use psi_cli_view::queries;
 use psi_core::ui::PsiUi;
@@ -27,6 +27,29 @@ struct Open {
     mine: u64,
     /// How often what everybody sees was asked about.
     asked: usize,
+    /// The live query of what the amount typed would buy, while one is
+    /// open: the number the host gave it, and the payment it is of.
+    quote: Option<(u64, Asked)>,
+    /// Every payment such a query was opened for, in order.
+    quoted: Vec<Asked>,
+}
+
+/// The request of the view's query of what a payment would buy.
+fn quote_request(asked: Asked) -> Vec<u8> {
+    match asked.term {
+        Some(term) => queries::quote::Variables {
+            now: asked.at,
+            term,
+            amount: asked.amount,
+        }
+        .request(),
+        None => queries::btc_quote::Variables {
+            now: asked.at,
+            amount: asked.amount,
+        }
+        .request(),
+    }
+    .unwrap()
 }
 
 impl Open {
@@ -40,6 +63,8 @@ impl Open {
             public: None,
             mine,
             asked: 0,
+            quote: None,
+            quoted: Vec::new(),
         };
         open.tick(at);
         open
@@ -58,7 +83,45 @@ impl Open {
             self.model.asked(at);
             self.asked += 1;
         }
+        if let Some(change) = self.model.ask_quote() {
+            if let Some((before, _)) = self.quote.take() {
+                self.host.withdraw(before);
+            }
+            if let Some(asked) = change {
+                self.quote = Some((self.host.open_request(quote_request(asked)), asked));
+                self.quoted.push(asked);
+            }
+        }
         self.pushed();
+    }
+
+    /// A key, as the view's wiring takes one: the model is told it, then
+    /// the clock (which has not moved).
+    fn key(&mut self, code: &str) -> Vec<Ask> {
+        let asks = self.press(code);
+        self.tick(self.model.now as u32);
+        asks
+    }
+
+    fn keys(&mut self, text: &str) {
+        for c in text.chars() {
+            assert_eq!(self.key(&c.to_string()), vec![]);
+        }
+    }
+
+    /// The line under the amount typed, where there is one: its words and its kind.
+    fn under_the_amount(&self) -> Option<(String, Kind)> {
+        let rows = lines(&self.model).0;
+        let at = rows
+            .iter()
+            .position(|row| row.text().starts_with("  Amount: "))?;
+        // (The last line is what the view says of what was done.)
+        (at + 2 < rows.len()).then(|| {
+            (
+                rows[at + 1].text().trim().to_string(),
+                rows[at + 1].parts[0].0,
+            )
+        })
     }
 
     /// The answers that came since are put into the model, in order.
@@ -70,6 +133,11 @@ impl Open {
         }
         for item in self.host.items(self.mine) {
             self.model.mine(Ok(item));
+        }
+        if let Some((quote, asked)) = self.quote {
+            for item in self.host.items(quote) {
+                self.model.quoted(asked, Ok(item));
+            }
         }
     }
 
@@ -356,6 +424,198 @@ fn an_amount_typed_is_said_back_and_paid_in_at_the_second_enter() {
     assert_eq!(open.said(), ("Paid in.".to_string(), Kind::Good));
     // What was typed is gone.
     assert!(!open.text().iter().any(|l| l.contains("Amount:")));
+}
+
+#[test]
+fn what_an_amount_typed_would_buy_is_said_under_it_as_the_plugin_says() {
+    let mut open = Open::new(a_chain(), 9_500);
+    let reads = open.host.reads.len();
+    open.point_at(Target::Pool(12));
+    assert_eq!(open.quoted, vec![]);
+    // 25 psi for the pool of 12 moons, which holds 300: asked of the plugin as it is typed, about the time
+    // the view's other question is of. 325 psi for 1,000 bonds is 0.325 psi a bond, and 25 of 325 parts.
+    open.keys("25");
+    let pool = |amount: u64| Asked {
+        term: Some(12),
+        amount,
+        at: 9_500,
+    };
+    assert_eq!(open.quoted, vec![pool(2 * UNIT), pool(25 * UNIT)]);
+    assert_eq!(
+        open.under_the_amount(),
+        Some((
+            "As the pool stands: ≈ 76.9230 bonds at 0.3250 psi a bond, 1,000,000.00% a year."
+                .to_string(),
+            Kind::Dim
+        ))
+    );
+    // Somebody pays 75 psi into the pool meanwhile: the line says so by itself.
+    open.host.next_block(vec![PsiUi::Pool {
+        closing: 0,
+        term: 12,
+        paid: 375 * UNIT,
+        bonds: FOR_SALE,
+    }]);
+    open.pushed();
+    assert_eq!(
+        open.under_the_amount().unwrap().0,
+        "As the pool stands: ≈ 62.5000 bonds at 0.4000 psi a bond, 1,000,000.00% a year."
+    );
+    // The same amount written another way is the same question.
+    open.keys(".0");
+    assert_eq!(open.quoted.len(), 2);
+    assert!(open.under_the_amount().is_some());
+    // The clock moving on within the closing and the day asks nothing of it again... while the view's other
+    // question is not asked again either (it is, every DUE_EVERY seconds, for what the lines are due:
+    // then this one is asked about that time too, and what was said stands meanwhile).
+    open.tick(9_501);
+    assert_eq!(open.quoted.len(), 2);
+    open.tick(9_500 + DUE_EVERY as u32);
+    assert_eq!(
+        open.quoted.last(),
+        Some(&Asked {
+            term: Some(12),
+            amount: 25 * UNIT,
+            at: 9_500 + DUE_EVERY
+        })
+    );
+    assert_eq!(
+        open.under_the_amount().unwrap().0,
+        "As the pool stands: ≈ 62.5000 bonds at 0.4000 psi a bond, 1,000,000.00% a year."
+    );
+
+    // What was typed is let go of: so is the question, and nothing stands of it.
+    assert_eq!(open.key("Esc"), vec![]);
+    assert!(open.quote.is_none() && open.model.quote.is_none());
+    // An amount whose bonds are not the amount over the price as it is said (that would be 81.6392): the
+    // plugin's figure stands.
+    open.keys("33.3333");
+    assert_eq!(
+        open.under_the_amount().unwrap().0,
+        "As the pool stands: ≈ 81.6325 bonds at 0.4083 psi a bond, 1,000,000.00% a year."
+    );
+    for _ in 0.."33.3333".len() {
+        open.key("Backspace");
+    }
+    // More than the pool has room for (625 psi): said under the amount, and Enter says it and asks for nothing.
+    open.keys("700");
+    let room = ("The pool has room for 625.0000 psi.".to_string(), Kind::Bad);
+    assert_eq!(open.under_the_amount(), Some(room.clone()));
+    assert_eq!(open.key("Enter"), vec![]);
+    assert_eq!(open.said(), room);
+    assert!(open.model.confirming.is_none());
+    // An amount it has room for is said back as before.
+    open.key("Backspace");
+    assert_eq!(open.key("Enter"), vec![]);
+    assert!(open.model.confirming.is_some());
+    // The pool fills before the second Enter: that is said, and nothing is sent.
+    open.host.next_block(vec![PsiUi::Pool {
+        closing: 0,
+        term: 12,
+        paid: 1_000 * UNIT,
+        bonds: FOR_SALE,
+    }]);
+    open.pushed();
+    assert_eq!(
+        open.under_the_amount(),
+        Some(("The pool is full.".to_string(), Kind::Bad))
+    );
+    assert_eq!(open.key("Enter"), vec![]);
+    assert_eq!(open.said(), ("The pool is full.".to_string(), Kind::Bad));
+    assert_eq!(open.host.submitted.len(), 0);
+
+    // The day's btc pool, 0.07 btc in it for its 700 psi: as much again is twice the price and half the psi.
+    open.point_at(Target::Today);
+    open.tick(9_500 + DUE_EVERY as u32);
+    assert!(open.quote.is_none());
+    open.keys("0.07");
+    assert_eq!(
+        open.quoted.last(),
+        Some(&Asked {
+            term: None,
+            amount: 7_000_000,
+            at: 9_500 + DUE_EVERY
+        })
+    );
+    assert_eq!(
+        open.under_the_amount(),
+        Some((
+            "As the pool stands: ≈ 350.0000 psi at 0.00020000 btc a psi.".to_string(),
+            Kind::Dim
+        ))
+    );
+    // None of it was read of the node: the plugin holds the pool and the day the screen shows.
+    assert_eq!(
+        open.host.reads.len(),
+        reads,
+        "{:?}",
+        &open.host.reads[reads..]
+    );
+    // A line that takes no amount is pointed at: the question is let go of.
+    open.point_at(Target::Line(0));
+    open.tick(9_500 + DUE_EVERY as u32);
+    assert!(open.quote.is_none());
+}
+
+#[test]
+fn what_was_said_of_a_closing_that_is_over_does_not_stand_under_the_amount() {
+    let mut open = Open::new(a_chain(), 9_500);
+    open.point_at(Target::Pool(12));
+    open.keys("25");
+    let old = open.quote.unwrap().1;
+    assert!(open.under_the_amount().is_some());
+    // What was said is of 25 psi: it does not stand under another amount, even before the plugin is asked
+    // about that one.
+    open.press("5");
+    assert_eq!(open.under_the_amount(), None);
+    open.press("Backspace");
+    assert!(open.under_the_amount().is_some());
+    // The closing is over: the view asks what is open now, and what the 25 psi would buy then. The pool of
+    // the next closing took nothing yet: all its bonds.
+    open.tick(10_001);
+    let (_, asked) = open.quote.unwrap();
+    assert_eq!(
+        asked,
+        Asked {
+            term: Some(12),
+            amount: 25 * UNIT,
+            at: 10_001
+        }
+    );
+    assert_eq!(
+        open.under_the_amount().unwrap().0,
+        "As the pool stands: ≈ 1,000.0000 bonds at 0.0250 psi a bond, 1,000,000.00% a year."
+    );
+    // An answer about the closing before, should one still come, is not said in this one's place: neither
+    // as the answer of the question before, nor as this one's.
+    let before = open.host.open_request(quote_request(old));
+    let item = open.host.shown(before);
+    open.model.quoted(old, Ok(item.clone()));
+    assert_eq!(
+        open.under_the_amount().unwrap().0,
+        "As the pool stands: ≈ 1,000.0000 bonds at 0.0250 psi a bond, 1,000,000.00% a year."
+    );
+    open.model.quoted(asked, Ok(item));
+    assert_eq!(open.under_the_amount(), None);
+
+    // The same of the day's btc pool: day 100 took nothing yet, so 0.07 btc buy all its psi; and what the
+    // plugin says of the day after it does not stand in this day's place.
+    open.point_at(Target::Today);
+    open.tick(10_001);
+    open.keys("0.07");
+    let (_, today) = open.quote.unwrap();
+    assert_eq!(
+        open.under_the_amount().unwrap().0,
+        "As the pool stands: ≈ 700.0000 psi at 0.00010000 btc a psi."
+    );
+    let after = Asked {
+        at: 10_100,
+        ..today
+    };
+    let next = open.host.open_request(quote_request(after));
+    let item = open.host.shown(next);
+    open.model.quoted(today, Ok(item));
+    assert_eq!(open.under_the_amount(), None);
 }
 
 #[test]

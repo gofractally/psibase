@@ -51,6 +51,41 @@ type Query {
   `not-signed-in` if nobody is signed in.
   """
   me: Mine
+  """
+  What a payment of `amount` psi made at the time `at` into the
+  pool of `term` would come to as that pool stands: the price a bond
+  would then cost, what that earns a year, the bonds the payment
+  would buy, and whether the pool has room for it. Nothing is sent.
+  Null: psi has not been started, or it sells no such term.
+
+  It changes as that pool is paid into, like `open`; with the
+  person's own unconfirmed payment into the pool counted, where
+  there is one.
+  """
+  quote(
+    "The time meant, in seconds since 1970, by the asker's clock."
+    at: UInt64!
+    "The term in moons."
+    term: Int!
+    "The payment, in the smallest unit of psi."
+    amount: UInt64!
+  ): Quote
+  """
+  What a payment of `amount` btc made at the time `at` into that
+  day's pool would come to as the pool stands: what a psi would then
+  cost, and the psi the payment would buy. Nothing is sent. Null:
+  psi has not been started, or it sells nothing for btc.
+
+  It changes as that day's pool is paid into, like `open`; with the
+  person's own unconfirmed payment into it counted, where there is
+  one.
+  """
+  quoteBtc(
+    "The time meant, in seconds since 1970, by the asker's clock."
+    at: UInt64!
+    "The payment, in the smallest unit of btc."
+    amount: UInt64!
+  ): BtcQuote
 }
 
 "What psi runs by. From the service, but `terms`."
@@ -329,4 +364,64 @@ type HeldBond {
   """
   maturesAt: UInt64!
   amount: UInt64!
+}
+
+"""
+What a payment into an open pool would come to as the pool stands.
+Derived: nothing is sent, and the pool stays open to others until it
+closes, so the price can only rise from there.
+"""
+type Quote {
+  "The closing the payment would be for."
+  closing: Int!
+  "The term in moons."
+  term: Int!
+  "The payment asked about, in the smallest unit of psi."
+  amount: UInt64!
+  """
+  What the pool can take before it is full, at one psi a bond: its
+  `bonds` less its `paid`.
+  """
+  room: UInt64!
+  """
+  Whether the pool takes the payment: more than nothing, and no
+  more than `room`. Where it does not, `price` and `bonds` are 0
+  and `yearly` nothing.
+  """
+  fits: Boolean!
+  """
+  What one bond would cost with the payment in the pool, as
+  `Pool.price` says it. Everyone in the pool pays it.
+  """
+  price: UInt64!
+  "What a bond earns a year at that price, as `Pool.yearly` says it."
+  yearly: UInt64
+  """
+  The bonds the payment would buy at that price: its share of the
+  pool's bonds, rounded down.
+  """
+  bonds: UInt64!
+}
+
+"""
+What a payment of btc into a day's pool would come to as the day
+stands. Derived: nothing is sent, and the pool stays open to others
+until the day is over, so the price can only rise from there.
+"""
+type BtcQuote {
+  "The day the payment would be for."
+  day: Int!
+  "The payment asked about, in the smallest unit of btc."
+  amount: UInt64!
+  """
+  What one psi would cost with the payment in the pool, as
+  `Day.price` says it. Everyone in the pool pays it. 0 where the
+  payment is nothing.
+  """
+  price: UInt64!
+  """
+  The psi the payment would buy at that price: its share of the
+  day's psi, rounded down.
+  """
+  psi: UInt64!
 }

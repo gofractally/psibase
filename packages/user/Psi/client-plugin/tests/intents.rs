@@ -130,6 +130,40 @@ fn a_bid_is_the_persons_transfer_and_the_bid_in_one_transaction() {
 }
 
 #[test]
+fn what_a_payment_would_buy_counts_what_the_person_sent_and_the_chain_has_not_said() {
+    let (mut host, _, _) = with_a_pool();
+    let quote = Prepared::new("query($amount: UInt64!) { quote(at: 9500, term: 12, amount: $amount) { room price bonds } }");
+    let asked = host.open_with(&quote, r#"{"amount": 1000000}"#);
+    // 300 psi in the pool: 100 more is 0.4 psi a bond, and a quarter of its bonds.
+    let item = host.shown(asked);
+    assert!(!item.pending);
+    assert_eq!(
+        quote.data(&item)["quote"],
+        json!({ "room": 700 * UNIT, "price": 4 * UNIT / 10, "bonds": 250 * UNIT })
+    );
+
+    // She pays 100 in. Before the chain has said so the same question is answered with it in the pool:
+    // 100 more is then 0.5 psi a bond and a fifth of the bonds, and the answer says it is not confirmed.
+    host.hold_transactions = true;
+    host.intent("bid", &(12u8, 100 * UNIT));
+    let item = host.shown(asked);
+    assert!(item.pending);
+    assert_eq!(
+        quote.data(&item)["quote"],
+        json!({ "room": 600 * UNIT, "price": UNIT / 2, "bonds": 200 * UNIT })
+    );
+
+    // The chain refused it: the answer goes back.
+    host.refused("no room");
+    let item = host.shown(asked);
+    assert!(!item.pending);
+    assert_eq!(
+        quote.data(&item)["quote"],
+        json!({ "room": 700 * UNIT, "price": 4 * UNIT / 10, "bonds": 250 * UNIT })
+    );
+}
+
+#[test]
 fn the_chains_word_may_come_before_the_transactions_answer() {
     let (mut host, query, page) = with_a_pool();
     host.hold_transactions = true;

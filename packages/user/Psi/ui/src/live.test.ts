@@ -4,11 +4,13 @@
 // wrote in those tests. Nothing is text on the way.
 import { describe, expect, it } from "vitest";
 
+import { btcQuoteQuery } from "./generated/btcQuote.pql";
 import { daysQuery } from "./generated/days.pql";
 import { dueQuery } from "./generated/due.pql";
 import { type MineData, mineQuery } from "./generated/mine.pql";
 import { poolsQuery } from "./generated/pools.pql";
 import { type PublicData, publicQuery } from "./generated/public.pql";
+import { quoteQuery } from "./generated/quote.pql";
 import { type Answer, UPDATED, watch } from "./live";
 import { fixture, hex, stub } from "./testing";
 
@@ -22,6 +24,11 @@ describe("the page's prepared queries and the plugin's own bytes", () => {
         expect(hex(mineQuery.request({}))).toBe(hex(fixture("mine.request")));
         expect(hex(daysQuery.request({ from: 94, to: 123 }))).toBe(hex(fixture("days.request")));
         expect(hex(poolsQuery.request({ from: 0, to: 2 }))).toBe(hex(fixture("pools.request")));
+        expect(hex(quoteQuery.request({ now: 12350, term: 1, amount: 250000n }))).toBe(hex(fixture("quote.request")));
+        expect(hex(quoteQuery.request({ now: 12350, term: 1, amount: 7500001n }))).toBe(hex(fixture("quote.much.request")));
+        expect(hex(quoteQuery.request({ now: 12350, term: 12, amount: 333333 }))).toBe(hex(fixture("quote.odd.request")));
+        expect(hex(quoteQuery.request({ now: 13001, term: 1, amount: 250000n }))).toBe(hex(fixture("quote.later.request")));
+        expect(hex(btcQuoteQuery.request({ now: 12350, amount: 400000n }))).toBe(hex(fixture("btcQuote.request")));
     });
 
     // THE FAULTS THIS CATCHES: a 64-bit amount read through a double; an answer read as another record than the
@@ -40,6 +47,12 @@ describe("the page's prepared queries and the plugin's own bytes", () => {
             [0, "producers", 700000n],
             [1, "carol", 0n],
         ]);
+        const quote = quoteQuery.read(fixture("quote.answer"));
+        expect(quote.kind === "data" && quote.data?.quote).toEqual({ closing: 3, room: 7500000n, fits: true, price: 2750n, yearly: 100000000n, bonds: 909090n });
+        const much = quoteQuery.read(fixture("quote.much.answer"));
+        expect(much.kind === "data" && much.data?.quote).toEqual({ closing: 3, room: 7500000n, fits: false, price: 0n, yearly: null, bonds: 0n });
+        const sats = btcQuoteQuery.read(fixture("btcQuote.answer"));
+        expect(sats.kind === "data" && sats.data?.quoteBtc).toEqual({ day: 123, price: 577n, psi: 6930693n });
         const due = dueQuery.read(fixture("due.answer"));
         expect(due.kind === "data" && due.data?.lines).toEqual([
             { id: 0, due: 2470000n },

@@ -89,6 +89,18 @@ bought at the closing and paid one psi at its maturity, compounded over a
 year of 365.2425 days; nothing where nothing was paid in, and at most a
 million percent.
 
+`quote(at, term, amount)` says what a payment into a pool would come to as
+the pool stands, before anything is sent: the price a bond would then
+cost, what that earns a year, the bonds the payment would buy (its share
+alone, whatever the person already has in the pool), the room the pool
+has, and whether the payment fits in it. `quoteBtc(at, amount)` says the
+same of btc into the day's pool: the price of a psi and the psi bought.
+Both count the person's own unconfirmed payment and are answered again as
+the pool is paid into. A pool stays open to others until it closes, so a
+price said can only rise from there. (The two are the last fields of
+`Query`: a prepared query names a field by its place, so one prepared
+before they were added still asks what it meant.)
+
 ## The terminal view
 
 `clpsi open psi`: one screen. The bond pools of the closing that is open
@@ -105,6 +117,11 @@ keeps no figure of its own. It has the clock: it counts down to the times
 the plugin told it, and asks `open(at)` again when one has passed. What the
 lines are due is asked about again every 15 seconds, and only while the
 plugin is sent the chain's events (asking then reads nothing of the node).
+While an amount stands typed for a pool a third query is open, `quote` (or
+`quoteBtc`): the line under the amount says what the plugin answers ("As
+the pool stands: ≈ 76.9230 bonds at 0.3250 psi a bond, …"), again when the
+pool is paid into; where the pool has no room for the amount the line says
+so and Enter sends nothing.
 Where the wallet has to ask the person first, the wallet's own view comes
 to the front, and the payment is sent when it is approved.
 
@@ -134,6 +151,12 @@ prepared by the build into `ui/src/generated`): `public`, `due`, `mine`,
 every 15 seconds changes those cells and nothing else. Like the terminal
 view it keeps no figure of its own and has the clock: it counts down to the
 times the plugin told it and asks `open(at)` again when one has passed.
+A sixth, `quote` (`btcQuote` for the btc pool), is open only while an
+amount stands typed in a pool's panel: the line under the amount is the
+plugin's answer about that very amount, drawn in place when it comes and
+again when the pool is paid into, and "Pay" is off where the plugin says
+the pool has no room for it. An answer about another amount, or about a
+closing or a day that is over, is not shown.
 
 A section is gone to WITHOUT THE FRAME MOVING: a press on a link to a
 place of the page (`#history`) rewrites the address in place
@@ -161,8 +184,7 @@ Appearance set to Dark and back to Light. Chromium by default;
 ## Not here yet
 
 - On the page, of the mock's design: the yield by term as a chart (each
-  pool's yield a year is said as a figure), what a payment typed would buy
-  before it is sent, the ring of the supply (liquid, in bonds, in fuel,
+  pool's yield a year is said as a figure), the ring of the supply (liquid, in bonds, in fuel,
   retired: wants the token's supply from the wallet), the bonds maturing at
   each coming closing, accepting psi with its terms. A part of a holding
   cannot be taken out on the page (the whole of it is; the terminal view
@@ -200,7 +222,9 @@ Appearance set to Dark and back to Light. Chromium by default;
   the node again and is answered as of before the change, so its live
   `heldBy` says the old amount until the next change. The fault is on the
   wallet's or the host's side of the read, not here; nothing here works
-  around it.
+  around it. On the wallet's later tree (`f096df3ee5`, the same day) the
+  same steps read right each time, with this plugin unchanged: it goes
+  when this branch's base has that work.
 
 ## Build, test, install
 

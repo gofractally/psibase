@@ -248,6 +248,10 @@ const promptsBefore = soft.asked.length;
 await uncovered("before the press on the first pool");
 await rows.nth(0).locator("button").click();
 await view.locator("#pay-amount").fill(String(PAGE_PAYS));
+// (Under the amount the page says what the plugin answers it would buy: looked at before the press.)
+const toldC = await until("what the amount typed would buy, under it", async () => { const t = words(await view.locator(".panel .estimate").innerText()); return /^As the pool stands: ≈ /.test(t) ? t : undefined; }, 20000);
+const quotedC = toldC.match(/≈ ([\d,.]+) bonds at ([\d.]+) psi a bond/) ?? [];
+await shot("typed");
 const payButton = view.locator(".panel button.primary");
 const payWords = words(await payButton.innerText());
 const pressC = Date.now();
@@ -268,8 +272,12 @@ const shownC = await until("the payment on the page", async () => (await pageSho
 await until("the open terminal view to show the page's payment", async () => seenAtC, 150000, 100);
 watching.kill();
 await shot("paid");
-say(`6. THE PAGE: "Pay in" on the first pool, ${PAGE_PAYS}, "${payWords}"; the Wallet's page in Home asked: "${asks.slice(0, 160)}"; and "${leftSaid}"; approved; the page showed ${afterPage} in the pool, yours ${shownC.yours}, ${shownC.at - pressC} ms after the press${shownC.pending ? ', marked "Sent. Not yet confirmed by the chain."' : ""}, and said "Paid in." ${paidC.at - pressC} ms after the press; prompts: ${prompts().slice(promptsBefore).join(", ") || "none"}`);
+// (Nobody else paid in meanwhile on this network: what was said before the press is what the pool then shows.)
+const cellC = async (label, sub) => words(await rows.nth(0).locator(`td[data-label="${label}"]${sub ? " .sub" : ""}`).innerText());
+const thenC = { price: (await cellC("Price")).split(" ")[0], bonds: (await cellC("Yours", true)).match(/≈ ([\d,.]+) bonds/)?.[1] ?? "?" };
+say(`6. THE PAGE: "Pay in" on the first pool, ${PAGE_PAYS} typed, under it: "${toldC}"; "${payWords}"; the Wallet's page in Home asked: "${asks.slice(0, 160)}"; and "${leftSaid}"; approved; the page showed ${afterPage} in the pool, yours ${shownC.yours}, ${shownC.at - pressC} ms after the press${shownC.pending ? ', marked "Sent. Not yet confirmed by the chain."' : ""}, and said "Paid in." ${paidC.at - pressC} ms after the press; prompts: ${prompts().slice(promptsBefore).join(", ") || "none"}`);
 const felt = (ms) => (ms < 0 ? `${-ms} ms before` : `${ms} ms after`);
+say(`   after it the first pool's row says ${thenC.price} psi a bond and ≈ ${thenC.bonds} bonds for the account`);
 say(`   THE OPEN TERMINAL VIEW, no key sent, had it in a dump ${felt(seenAtC - paidC.at)} the page said "Paid in." (dumped once a second): ${words(moonRow(outC.split("----\n").at(-2) ?? ""))}`);
 
 // 7. the terminal to the page
@@ -277,13 +285,17 @@ const afterTerm = fix(num(afterPage) + TERM_PAYS);
 const markB = (await pageShows()).mark;
 await unlock();
 const startB = Date.now();
-const bid = await clpsi(["open", "psi", "--headless", "--size", "130x44", "--yes", "--keys", `until:Bond_pools wait:1500 text:${TERM_PAYS} Enter until:not_taken_back Enter until:Approve a until:Paid_in dump`]);
+const bid = await clpsi(["open", "psi", "--headless", "--size", "130x44", "--yes", "--keys", `until:Bond_pools wait:1500 text:${TERM_PAYS} until:As_the_pool_stands dump Enter until:not_taken_back Enter until:Approve a until:Paid_in dump`]);
 const endB = Date.now();
 const saidB = /Paid in\./.test(bid.out);
+// (The first dump: the amount typed, and under it what the plugin says it would buy. The last: after "Paid in.".)
+const toldB = words(bid.out.split("----\n")[0].split("\n").find((l) => l.includes("As the pool stands")) ?? "");
+const quotedB = toldB.match(/≈ ([\d,.]+) bonds at ([\d.]+) psi a bond/) ?? [];
+const thenB = words(moonRow(bid.out.split("----\n").at(-2) ?? "")).split("moon ")[1]?.split(" ")[1] ?? "?";
 const seenB = await until("the open page to show the terminal's payment", async () => { const s = await pageShows(); return s.log.some((d) => d.paid === afterTerm && num(d.yours) === PAGE_PAYS + TERM_PAYS) ? s : undefined; }, 150000, 100);
 const atB = seenB.log.find((d) => d.paid === afterTerm && num(d.yours) === PAGE_PAYS + TERM_PAYS).at;
 await shot("paid-twice");
-say(`7. THE TERMINAL VIEW: ${TERM_PAYS} typed on the first pool, Enter, Enter, the Wallet's view approved (exit ${bid.code}; it said "Paid in.": ${saidB ? "yes" : `NO: ${words(bid.out.split("----\n")[0]).slice(-300)} ${bid.err.slice(-300)}`})`);
+say(`7. THE TERMINAL VIEW: ${TERM_PAYS} typed on the first pool, under it: "${toldB}"; Enter, Enter, the Wallet's view approved (exit ${bid.code}; it said "Paid in.": ${saidB ? "yes" : `NO: ${words(bid.out.split("----\n").at(-2) ?? bid.out).slice(-300)} ${bid.err.slice(-300)}`})`);
 say(`   THE OPEN PAGE shows ${seenB.now.paid} in the pool, yours ${seenB.now.yours}, with nothing pressed (loaded again: ${seenB.mark === markB ? "no" : "YES"}; its standing line: "${seenB.standing}"): ${atB - startB} ms after the terminal's command began (the command, which waits for "Paid in." and then writes its screen, took ${endB - startB} ms)`);
 
 // 8. Yours
@@ -347,9 +359,11 @@ const checks = [
     ["5 every section draws and says no error", first.every((s) => s.head && !s.notice)],
     ["5 nothing is wider than the window", first.every((s) => s.over <= 0)],
     [`5 the page's reserves are the terminal view's (${reservesPage} / ${reservesTerm})`, reservesPage.startsWith(`${reservesTerm} `)],
+    [`6 what the page said ${PAGE_PAYS} psi would buy is what the pool showed once it was paid (${quotedC[2]} psi a bond, ${quotedC[1]} bonds / ${thenC.price}, ${thenC.bonds})`, !!quotedC[1] && quotedC[2] === thenC.price && quotedC[1] === thenC.bonds],
     ["6 the Wallet's own page asked, naming psi", /psi/.test(asks)],
     [`6 the page's payment is in the open terminal view within 5 s of the page's "Paid in." (${felt(seenAtC - paidC.at)})`, seenAtC - paidC.at <= 5000],
     ['7 the terminal view said "Paid in."', saidB],
+    [`7 the price the terminal view said ${TERM_PAYS} psi would come to is the pool's once it was paid (${quotedB[2]} / ${thenB})`, !!quotedB[2] && quotedB[2] === thenB],
     [`7 the terminal's payment is on the open page within 5 s of the terminal's command ending (${atB <= endB ? "before it ended" : `${atB - endB} ms`})`, atB - endB <= 5000],
     ["7 the page was not loaded again", last.mark === markB],
     ['the page never said it is not followed', !/not/i.test(last.standing) || /Not yet confirmed/.test(last.standing)],

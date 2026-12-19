@@ -1,11 +1,12 @@
 //! What the psi view shows and does, apart from the terminal: the answers
-//! of its two live queries as they come, the clock, the keys, and the
-//! lines.
+//! of its live queries as they come, the clock, the keys, and the lines.
 //!
 //! EVERYTHING SHOWN COMES FROM THE LIVE QUERIES ([`Model::public`],
-//! [`Model::mine`]). After a payment, a claim or a redemption the view
-//! asks nothing again: the plugin answers the open queries anew (first as
-//! not yet confirmed, where the chain has yet to say), and that is drawn.
+//! [`Model::mine`]; and, while an amount stands typed for a pool, what the
+//! plugin says it would buy, [`Model::quoted`]). After a payment, a claim
+//! or a redemption the view asks nothing again: the plugin answers the
+//! open queries anew (first as not yet confirmed, where the chain has yet
+//! to say), and that is drawn.
 //!
 //! THE VIEW HAS THE CLOCK AND DOES NO CALENDAR. The plugin says which
 //! closing and which day are open at the time the view names, and when
@@ -13,7 +14,7 @@
 //! to them, and asks again with a later time when one has passed
 //! ([`Model::ask_again`]).
 
-use crate::queries::{mine, public};
+use crate::queries::{btc_quote, mine, public, quote};
 use psibase_client_plugin::live::Live;
 
 pub const UPDATED: &str = "psi was updated: open it again.";
@@ -124,6 +125,33 @@ pub struct Mine {
     pub held_failed: String,
     pub bonds: Option<Vec<Bond>>,
     pub more_bonds: bool,
+}
+
+/// The payment the view asks the plugin about: the amount typed for the
+/// pool pointed at, at the time the public query is open for (so both are
+/// of the same closing and the same day).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Asked {
+    /// The term of the bond pool; none: the day's btc pool.
+    pub term: Option<u8>,
+    pub amount: u64,
+    pub at: u64,
+}
+
+/// What the plugin says the payment asked about would come to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Quote {
+    /// Psi into a bond pool of this closing.
+    Bonds {
+        closing: u32,
+        room: u64,
+        fits: bool,
+        price: u64,
+        yearly: Option<u64>,
+        bonds: u64,
+    },
+    /// Btc into this day's pool.
+    Psi { day: u32, price: u64, psi: u64 },
 }
 
 /// A line that can be pointed at: what a key then acts on.
@@ -323,6 +351,10 @@ pub struct Model {
     pub at: usize,
     /// The amount being typed for the line pointed at.
     pub typed: String,
+    /// The payment the quote that is open was asked about; none is open.
+    pub quote_of: Option<Asked>,
+    /// What the plugin said of it; none: nothing yet.
+    pub quote: Option<Quote>,
     /// A payment that is not taken back, typed and entered once: the next
     /// Enter sends it.
     pub confirming: Option<Ask>,
@@ -384,6 +416,126 @@ impl Model {
     /// The public query is open for the time `at` from now on.
     pub fn asked(&mut self, at: u64) {
         self.asked_at = at;
+    }
+
+    /// The payment the view means now: the amount typed for the pool
+    /// pointed at. None: no pool is pointed at, or no amount stands typed.
+    fn quote_wanted(&self) -> Option<Asked> {
+        if self.asked_at == 0 {
+            return None;
+        }
+        let term = match self.selected? {
+            Target::Pool(term) => Some(term),
+            Target::Today => None,
+            _ => return None,
+        };
+        let (places, _) = self.typing()?;
+        Some(Asked {
+            term,
+            amount: typed_amount(&self.typed, places)?,
+            at: self.asked_at,
+        })
+    }
+
+    /// WHAT THE AMOUNT TYPED WOULD BUY IS THE PLUGIN'S TO SAY. Where the
+    /// payment the view means is no longer the one its quote is open
+    /// for, this says the one to open a quote for in its place (none:
+    /// only let go of the one before), and the caller does so; its
+    /// answers come to [`Model::quoted`]. None: what is open stands.
+    pub fn ask_quote(&mut self) -> Option<Option<Asked>> {
+        let wanted = self.quote_wanted();
+        if wanted == self.quote_of {
+            return None;
+        }
+        // (The same payment asked about a later time: what was said of
+        // it stands until that is answered.)
+        let same = matches!((wanted, self.quote_of), (Some(a), Some(b)) if (a.term, a.amount) == (b.term, b.amount));
+        if !same {
+            self.quote = None;
+        }
+        self.quote_of = wanted;
+        Some(wanted)
+    }
+
+    /// An answer of the quote opened for `asked`. One of a payment the
+    /// view no longer means is dropped.
+    pub fn quoted(&mut self, asked: Asked, item: Result<Live, String>) {
+        if self.quote_of != Some(asked) {
+            return;
+        }
+        // (Where it could not be said, nothing stands under the amount:
+        // the payment itself says why, if it is sent.)
+        self.quote = match asked.term {
+            Some(_) => match read!(quote, item) {
+                Ok((_, _, Some(data), _)) => data.quote.map(|q| Quote::Bonds {
+                    closing: q.closing,
+                    room: q.room,
+                    fits: q.fits,
+                    price: q.price,
+                    yearly: q.yearly,
+                    bonds: q.bonds,
+                }),
+                _ => None,
+            },
+            None => match read!(btc_quote, item) {
+                Ok((_, _, Some(data), _)) => data.quote_btc.map(|q| Quote::Psi {
+                    day: q.day,
+                    price: q.price,
+                    psi: q.psi,
+                }),
+                _ => None,
+            },
+        };
+    }
+
+    /// The line under the amount typed, and whether the pool takes the
+    /// payment: the plugin's answer about the very payment that stands
+    /// typed, where it is of the closing (or the day) that is open.
+    pub fn quote_said(&self) -> Option<(String, bool)> {
+        let (wanted, of) = (self.quote_wanted()?, self.quote_of?);
+        if (wanted.term, wanted.amount) != (of.term, of.amount) {
+            return None;
+        }
+        let p = self.public.as_ref()?;
+        let open = p.open.as_ref()?;
+        let psi = |units: u64| amount(units, p.precision);
+        match self.quote.as_ref()? {
+            Quote::Bonds {
+                closing,
+                room,
+                fits,
+                price,
+                yearly,
+                bonds,
+            } if *closing == open.closing => Some(match (*fits, *room) {
+                (false, 0) => ("The pool is full.".to_string(), false),
+                (false, room) => (format!("The pool has room for {} psi.", psi(room)), false),
+                (true, _) => (
+                    format!(
+                        "As the pool stands: ≈ {} bonds at {} psi a bond{}.",
+                        psi(*bonds),
+                        psi(*price),
+                        yearly
+                            .map(|hundredths| format!(", {}% a year", amount(hundredths, 2)))
+                            .unwrap_or_default()
+                    ),
+                    true,
+                ),
+            }),
+            Quote::Psi {
+                day,
+                price,
+                psi: buys,
+            } if open.today.as_ref().is_some_and(|t| t.day == *day) => Some((
+                format!(
+                    "As the pool stands: ≈ {} psi at {} btc a psi.",
+                    psi(*buys),
+                    amount(*price, p.btc_precision)
+                ),
+                true,
+            )),
+            _ => None,
+        }
     }
 
     /// How long until the view wants its clock told again, in
@@ -707,6 +859,10 @@ impl Model {
                 }
                 let amount = typed_amount(&self.typed, places)
                     .ok_or_else(|| format!("\"{}\" is not an amount of {name}.", self.typed))?;
+                // (The plugin said the pool has no room for it: said, not sent.)
+                if let Some((why, false)) = self.quote_said() {
+                    return Err(why);
+                }
                 Some(match target {
                     Target::Pool(term) => Ask::Bid { term, amount },
                     _ => Ask::BidBtc { amount },
@@ -780,6 +936,11 @@ impl Model {
         // A payment entered once: Enter sends it, anything else lets go of it.
         if let Some(ask) = self.confirming.take() {
             if code == "Enter" {
+                // (The pool filled meanwhile, as the plugin says: said, not sent.)
+                if let Some((why, false)) = self.quote_said() {
+                    self.say(Err(why));
+                    return Vec::new();
+                }
                 self.say(Ok("Sending…".to_string()));
                 return vec![ask];
             }
@@ -1137,6 +1298,13 @@ pub fn lines(model: &Model) -> (Vec<Row>, Option<(u16, u16)>) {
             parts: vec![(Kind::Bold, text), (Kind::Dim, format!(" {name}"))],
             hit: None,
         });
+        // What the plugin says it would buy, or that the pool has no room for it.
+        if let Some((words, fits)) = model.quote_said() {
+            rows.push(row(
+                if fits { Kind::Dim } else { Kind::Bad },
+                format!("  {words}"),
+            ));
+        }
     }
     rows.push(row(
         if model.failed { Kind::Bad } else { Kind::Good },

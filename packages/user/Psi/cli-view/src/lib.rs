@@ -11,6 +11,10 @@
 //! the plugin says what is open then. When the clock has passed what that
 //! answer was told (the closing, the day), the view asks again with the
 //! time it is now ([`model::Model::ask_again`]).
+//!
+//! A third is open only while an amount stands typed for a pool: what
+//! that payment would buy as the pool stands ([`model::Model::ask_quote`]).
+//! The view works none of it out.
 
 pub mod model;
 pub mod queries;
@@ -33,6 +37,8 @@ struct Book {
     public: Option<live::Watch>,
     /// The live query of the person's own.
     mine: Option<live::Watch>,
+    /// The live query of what the amount typed would buy, while one stands typed.
+    quote: Option<live::Watch>,
 }
 
 thread_local! {
@@ -126,7 +132,45 @@ fn tick() {
             b.model.asked(at);
         });
     }
+    ask_quote();
     term::client().wake(with(|b| b.model.wake_in()));
+}
+
+/// Where the amount typed for a pool is no longer the one the plugin was
+/// asked about, it is asked about the one that stands now: a live query of
+/// what it would buy, in place of the one before, kept open while that
+/// amount stands (the pool may be paid into meanwhile).
+fn ask_quote() {
+    let Some(change) = with(|b| b.model.ask_quote()) else {
+        return;
+    };
+    // (The query before is let go of: its watch is dropped.)
+    with(|b| b.quote = None);
+    let Some(asked) = change else {
+        return;
+    };
+    let request = match asked.term {
+        Some(term) => queries::quote::Variables {
+            now: asked.at,
+            term,
+            amount: asked.amount,
+        }
+        .request(),
+        None => queries::btc_quote::Variables {
+            now: asked.at,
+            amount: asked.amount,
+        }
+        .request(),
+    }
+    .expect("a time, a term and an amount are numbers");
+    let watch = live::watch(&host::service(), request, move |item| {
+        with(|b| {
+            b.model
+                .quoted(asked, item.map_err(|e| e.text().to_string()))
+        });
+        shown();
+    });
+    with(|b| b.quote = Some(watch));
 }
 
 /// An answer came: it is drawn against the time it is now, and the view
