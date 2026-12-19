@@ -137,6 +137,19 @@ fn stream(seed: u64, faults: Faults) -> Result<Tally, String> {
             }
             5 => {
                 let order = pick(&mut rng, &noticed);
+                // Run 5: two times in three the notice is let run to its end first, so
+                // that notices run their course in the streams and not only begin.
+                if let Some(ends) =
+                    w.m.s2
+                        .lend_orders
+                        .get(&order)
+                        .map(|lo| lo.notice_ends)
+                        .filter(|ends| *ends > w.now)
+                {
+                    if rng.below(3) > 0 {
+                        w.wait(ends - w.now);
+                    }
+                }
                 ("kee", Action::Two(Action2::EndNotice { order }))
             }
             6 => (
@@ -345,6 +358,11 @@ fn the_streams_find_what_is_planted() {
         (Fault::LendCountKept, "I15"),
         (Fault::LenderBorrows, "I15"),
         (Fault::LendEventsMissing, "picture"),
+        // Run 5: the level's notice figures against its orders (the side rule). (The
+        // streams do not reach a second or third batch on one level: those are held by
+        // `a_third_batch_of_notices_is_never_needed` in tests/hand2.rs and by `notice-rebase`.)
+        (Fault::RebaseWrongSide, "I11"),
+        (Fault::EndNoticeKeepsWeight, "I11"),
     ] {
         let found = (1..=seeds())
             .filter_map(|seed| stream(seed, Faults::one(fault)).err())

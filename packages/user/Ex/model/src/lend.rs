@@ -33,7 +33,9 @@
 //! Run 5 (the coordinator's 19:40 line): shape (c), an order under notice
 //! earns nothing (`earning_shares`, `interest_of`, rule 16 in `notice2`), and
 //! the level's batch of notices with its re-base (`notice2`, `notice_leaves`,
-//! `LendGen::in_batch`). Neither depends on the two questions above.
+//! `LendGen::side`). Run 5 (the 20:00 line): TWO batches side by side, the
+//! current and the older, and `due` for what ran out before both (the same
+//! three places, and `walk_w` in debt.rs). None depends on the two questions above.
 
 use crate::fault::Fault;
 use crate::ledger::Address;
@@ -250,17 +252,13 @@ impl Model {
             .any(|(key, g, _)| *key == lo.key && *g == lo.g)
         {
             let gen = &self.levels[&lo.key].gens[&lo.g];
-            let in_batch = self
-                .s2
-                .lend
-                .get(&(lo.key, lo.g))
-                .is_some_and(|lg| lg.in_batch(lo.notice_ends));
+            // (Run 5, two batches: an order on the `due` side has run out, so
+            // its own time above has freed it already. Only where
+            // `notice_secs` was lowered while its notice ran can it come
+            // here; its own remaining size is then taken, which errs to
+            // `notice needed`.)
             let shares = if lo.notice_ends == 0 {
                 w(lo.sl)
-            } else if !in_batch && !self.faults.has(Fault::DueStillCounted) {
-                // Run 5: on the `due` side its level counts nothing of it.
-                // PLANTED (DueStillCounted): its own remaining time's size, as in the batch.
-                W::ZERO
             } else {
                 w(lo.sl)
                     .mul(w(lo.notice_ends - m2.time))
@@ -280,36 +278,59 @@ impl Model {
 
 /// Run 5: a noticed order's shares leave its level's notice figures, at its
 /// own end (16b), cancel, claim or fill. THE SIDE RULE says where they are:
-/// in the batch (`SN -= sl`, `E -= sl * notice_ends`) or in `due`. What one
-/// side cannot give is taken from the other, so `SN + due` is always the
-/// noticed shares of the level (it matters only where `notice_secs` was
-/// lowered while a notice ran: the order row does not keep when its notice
-/// began). When the batch empties, `E = 0` and `base = 0`.
+/// in the current batch (`SN -= sl`, `E -= sl * notice_ends`), in the older
+/// batch (`SN0`, `E0` likewise) or in `due`. What its own side cannot give
+/// is taken from the others, so `SN + SN0 + due` is always the noticed
+/// shares of the level (it matters only where `notice_secs` was lowered
+/// while a notice ran: the order row does not keep when its notice began).
+/// A batch that empties: its `E = 0` and its `base = 0`.
 pub(crate) fn notice_leaves(lg: &mut LendGen, sl: u128, notice_ends: u32, f: crate::fault::Faults) {
-    // PLANTED (RebaseWrongSide): the other side; (NoticeSpillOff): its own side only.
+    use crate::stage2::Side;
+    // PLANTED (RebaseWrongSide): another side; (NoticeSpillOff): its own side only.
     let wrong = f.has(Fault::RebaseWrongSide);
     let spill = !wrong && !f.has(Fault::NoticeSpillOff);
-    if lg.in_batch(notice_ends) != wrong {
-        let take = sl.min(lg.sn);
-        lg.sn -= take;
-        let part = w(sl).mul(w(notice_ends));
-        lg.e = if lg.e >= part {
-            lg.e.sub(part)
-        } else {
-            W::ZERO
+    let mut side = lg.side(notice_ends);
+    if wrong {
+        side = match side {
+            Side::Current => Side::Due,
+            Side::Older => Side::Current,
+            Side::Due => Side::Current,
         };
-        if spill {
-            lg.due -= (sl - take).min(lg.due);
+    }
+    let turns = match side {
+        Side::Current => [Side::Current, Side::Older, Side::Due],
+        Side::Older => [Side::Older, Side::Current, Side::Due],
+        Side::Due => [Side::Due, Side::Older, Side::Current],
+    };
+    let part = w(sl).mul(w(notice_ends));
+    let less = |e: W| if e >= part { e.sub(part) } else { W::ZERO };
+    let mut left = sl;
+    for (i, turn) in turns.into_iter().enumerate() {
+        if i > 0 && (!spill || left == 0) {
+            break;
         }
-    } else {
-        let take = sl.min(lg.due);
-        lg.due -= take;
-        if spill {
-            lg.sn -= (sl - take).min(lg.sn);
+        let from = match turn {
+            Side::Current => &mut lg.sn,
+            Side::Older => &mut lg.sn0,
+            Side::Due => &mut lg.due,
+        };
+        let take = left.min(*from);
+        *from -= take;
+        left -= take;
+        // Its own batch's `E` loses the order's weight.
+        if i == 0 {
+            match turn {
+                Side::Current => lg.e = less(lg.e),
+                Side::Older => lg.e0 = less(lg.e0),
+                Side::Due => {}
+            }
         }
     }
     if lg.sn == 0 {
         (lg.e, lg.base) = (W::ZERO, 0);
+    }
+    if lg.sn0 == 0 {
+        (lg.e0, lg.base0) = (W::ZERO, 0);
     }
 }
 
@@ -671,11 +692,18 @@ impl Run {
                     .lend
                     .get_mut(&(lo.key, lo.g))
                     .expect("its generation");
-                // Run 5, THE RE-BASE: when the earliest notice of the level's
-                // batch has run out, the whole batch moves to `due` (it counts
-                // nothing from here) and this notice starts a new batch. So a
-                // batch only ever holds notices given while none of it had run
-                // out, and a run-out notice never takes from one given after it.
+                // Run 5, THE RE-BASE (the coordinator's 20:00 line, two
+                // batches side by side): a notice joins the level's current
+                // batch while the batch's first end has not passed. Once it
+                // has, the notice starts a new current batch, the batch that
+                // was current becomes the OLDER one and goes on counting by
+                // its own `SN0`, `E0`, and the batch that was the older one
+                // is folded into `due`. Every member of a batch joined before
+                // the batch's first end, and the batch after it began at or
+                // after that end, so by the first end of the batch after it
+                // every one of them has run out: the fold drops nothing, and
+                // a third batch is never needed. A run-out notice never
+                // takes from one given after it ran out.
                 let rebase = if f.has(Fault::NoRebase) {
                     // PLANTED: always joins.
                     false
@@ -689,7 +717,17 @@ impl Run {
                     lg.sn > 0 && lg.base != 0 && now >= lg.base
                 };
                 if rebase {
-                    lg.due += lg.sn;
+                    if f.has(Fault::OldBatchDropped) {
+                        // PLANTED: one batch only (shape (a)): the batch that
+                        // was current goes straight out of the count.
+                        lg.due += lg.sn;
+                    } else {
+                        // PLANTED (FoldNever): the older batch is overwritten.
+                        if !f.has(Fault::FoldNever) {
+                            lg.due += lg.sn0;
+                        }
+                        (lg.sn0, lg.e0, lg.base0) = (lg.sn, lg.e, lg.base);
+                    }
                     (lg.sn, lg.e, lg.base) = (0, W::ZERO, 0);
                 }
                 lg.sn += lo.sl;
@@ -823,6 +861,7 @@ impl Run {
                 // It closed (TS A5): its orders stop being lendable and keep what they earned.
                 let lg = self.m.s2.lend.get_mut(&(key, g)).expect("lend generation");
                 (lg.sl, lg.sn, lg.e, lg.due, lg.base) = (0, 0, W::ZERO, 0, 0);
+                (lg.sn0, lg.e0, lg.base0) = (0, W::ZERO, 0);
                 closed.push((key, g));
             }
         }
@@ -846,6 +885,9 @@ impl Run {
                     e: W::ZERO,
                     due: 0,
                     base: 0,
+                    sn0: 0,
+                    e0: W::ZERO,
+                    base0: 0,
                     ..last
                 },
             ));

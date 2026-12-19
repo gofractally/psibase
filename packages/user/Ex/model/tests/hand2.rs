@@ -1273,14 +1273,14 @@ fn a_lend_orders_claim_and_cancel_keep_their_bound() {
 }
 
 /// The level's figures as W reads them: counted sizes, and the row of the bid at 99.
-fn level_at(name: &str, steps: usize, faults: Faults) -> (Vec<u64>, [u128; 3], u32) {
+fn level_at(name: &str, steps: usize, faults: Faults) -> (Vec<u64>, [u128; 4], (u32, u32)) {
     let m = at(name, steps, faults);
     let counted = m.walk_w(1, 1).iter().map(|level| level.2).collect();
     let row =
         m.s2.lend
             .iter()
             .find(|((key, _), _)| key.2 == ex_model::Price { m: 792, x: -3 }.rank())
-            .map(|(_, lg)| ([lg.sl, lg.sn, lg.due], lg.base))
+            .map(|(_, lg)| ([lg.sl, lg.sn, lg.sn0, lg.due], (lg.base, lg.base0)))
             .unwrap_or_default();
     (counted, row.0, row.1)
 }
@@ -1306,41 +1306,37 @@ fn a_run_out_notice_takes_nothing_from_the_next() {
         [ORDER - 103_096_355]
     );
     // At 94,613 the second notice is given. The batch's earliest end,
-    // 91,013, has passed: the first order's shares go to `due`, the second
-    // starts a batch that ends at 94,613 + 86,400, and counts whole.
+    // 91,013, has passed: the first order's batch becomes the OLDER batch
+    // (run out: it counts 0), the second starts a batch that ends at
+    // 94,613 + 86,400, and counts whole. Rows: `[SL, SN, SN0, due]`.
     assert_eq!(94_613 + 86_400, 181_013);
+    let o = ORDER as u128;
     let (counted, row, base) = level_at("notice-run-out", 19, none);
     assert_eq!(counted, [ORDER]);
-    assert_eq!(
-        (row, base),
-        ([2 * ORDER as u128, ORDER as u128, ORDER as u128], 181_013)
-    );
+    assert_eq!((row, base), ([2 * o, o, o, 0], (181_013, 91_013)));
     // Planted (no re-base): it joins, and `E - now * SN` is the order times
     // (-3,600 + 86,400): 82,800 of 86,400 of ONE order.
     assert_eq!(ORDER * 82_800 / 86_400, 2_371_875_000);
     let (counted, row, base) = level_at("notice-run-out", 19, Faults::one(Fault::NoRebase));
     assert_eq!(counted, [2_371_875_000], "planted: no re-base");
-    assert_eq!(
-        (row, base),
-        ([2 * ORDER as u128, 2 * ORDER as u128, 0], 91_013)
-    );
-    // Anybody ends the notice that ran out: its shares leave `due`, the
-    // batch is untouched and the count does not move.
+    assert_eq!((row, base), ([2 * o, 2 * o, 0, 0], (91_013, 0)));
+    // Anybody ends the notice that ran out: its shares leave the older
+    // batch, the current one is untouched and the count does not move.
     let (counted, row, base) = level_at("notice-run-out", 22, none);
     assert_eq!(counted, [ORDER]);
-    assert_eq!((row, base), ([ORDER as u128, ORDER as u128, 0], 181_013));
-    // Planted (the wrong side): the batch is emptied and `due` keeps the
-    // order that left: the level counts nothing.
+    assert_eq!((row, base), ([o, o, 0, 0], (181_013, 0)));
+    // Planted (the wrong side): the current batch is emptied and the older
+    // one keeps the order that left: the level counts nothing.
     let (counted, row, base) = level_at("notice-run-out", 22, Faults::one(Fault::RebaseWrongSide));
     assert_eq!(counted, [0], "planted: the wrong side");
-    assert_eq!((row, base), ([ORDER as u128, 0, ORDER as u128], 0));
-    // Planted (endNotice keeps the weight): `due` keeps shares that are gone.
+    assert_eq!((row, base), ([o, 0, o, 0], (0, 91_013)));
+    // Planted (endNotice keeps the weight): the older batch keeps shares that are gone.
     let (_, row, _) = level_at(
         "notice-run-out",
         22,
         Faults::one(Fault::EndNoticeKeepsWeight),
     );
-    assert_eq!(row, [ORDER as u128, ORDER as u128, ORDER as u128]);
+    assert_eq!(row, [o, o, o, 0]);
     // What the first order earned: the hour before its notice and no more.
     // `A` stood at 79,022,870,319,798 (per 2^64 atoms of size) at its notice.
     assert_eq!((ORDER as u128 * 79_022_870_319_798) >> 64, 10_602);
@@ -1359,61 +1355,353 @@ fn a_run_out_notice_takes_nothing_from_the_next() {
     );
 }
 
-/// The level's batch and its re-base on vector `notice-rebase`: five lend
-/// orders of 10,000,000 base at 99, 990,000,000 quote each; notices A at
-/// 1,016, B at 61,496 (0.7 of a period on), C at 104,696 (1.2 periods on).
+/// The level's two batches of notices on vector `notice-rebase` (the
+/// coordinator's 20:00 line): five lend orders of 10,000,000 base at 99,
+/// 990,000,000 quote each; notices A (order 2) at 1,016, B at 61,496, C at
+/// 78,776, D at 104,696, E at 191,096. Rows: `[SL, SN, SN0, due]`, then
+/// `(base, base0)`. Nothing is dropped, and a third batch is never needed.
 #[test]
-fn a_levels_notices_rebase_when_the_earliest_has_run_out() {
+fn a_levels_notices_stand_in_two_batches() {
     const ORDER: u64 = 990_000_000;
+    const T: u64 = 86_400;
     assert_eq!(10_000_000u64 * 99, ORDER);
+    // The ends of A, B, C, D.
     assert_eq!(
-        (1_016 + 60_480, 1_016 + 103_680, 1_016 + 146_880),
-        (61_496, 104_696, 147_896)
+        (1_016 + T, 61_496 + T, 78_776 + T, 104_696 + T),
+        (87_416, 147_896, 165_176, 191_096)
     );
-    let none = Faults::NONE;
+    let (none, o) = (Faults::NONE, ORDER as u128);
+    let one = Faults::one;
     let counted = |steps: usize, faults: Faults| level_at("notice-rebase", steps, faults).0;
-    // After B's notice (61,496): three orders gave none; A has 25,920 s of
-    // its 86,400 left, B all: the batch counts 1.3 orders.
-    assert_eq!(87_416 - 61_496, 25_920);
-    assert_eq!(ORDER * (25_920 + 86_400) / 86_400, 1_287_000_000);
-    assert_eq!(counted(21, none), [3 * ORDER + 1_287_000_000]);
-    // Planted (a re-base at every giveNotice): A's 0.3 is dropped.
-    assert_eq!(counted(21, Faults::one(Fault::RebaseEarly)), [4 * ORDER]);
-    // After C's notice (104,696). A ran out 17,280 s ago, B has 43,200 s
-    // left: the batch moves to `due` and C counts whole, with the two
-    // orders that gave no notice. The exact count would have B's half too.
-    let (now, row, base) = level_at("notice-rebase", 26, none);
+    // After C's notice (78,776): two orders gave none; A has 8,640 s left,
+    // B 69,120, C all: one batch, 1.9 orders.
+    assert_eq!((87_416 - 78_776, 147_896 - 78_776), (8_640, 69_120));
+    assert_eq!(ORDER * (8_640 + 69_120 + T) / T, 1_881_000_000);
+    assert_eq!(counted(26, none), [2 * ORDER + 1_881_000_000]);
+    // Planted (a new batch at every giveNotice): at C's the older batch, A
+    // alone, is folded out with a tenth of its notice left.
+    assert_eq!(ORDER * 69_120 / T, 792_000_000);
+    assert_eq!(
+        counted(26, one(Fault::RebaseEarly)),
+        [3 * ORDER + 792_000_000]
+    );
+    // D's notice (104,696): A is 17,280 s over, B has 43,200 s left, C
+    // 60,480: the batch counts exactly one order, before the notice and,
+    // as the OLDER batch, after it; D counts whole beside it.
+    assert_eq!(-17_280 + 43_200 + 60_480, T as i64);
+    assert_eq!(counted(30, none), [3 * ORDER]);
+    let (now, row, base) = level_at("notice-rebase", 31, none);
     assert_eq!(now, [3 * ORDER]);
+    assert_eq!((row, base), ([5 * o, o, 3 * o, 0], (191_096, 87_416)));
+    // Planted (one batch only): the old batch goes straight to `due`.
+    let (now, row, base) = level_at("notice-rebase", 31, one(Fault::OldBatchDropped));
+    assert_eq!(now, [2 * ORDER], "planted: the old batch dropped");
+    assert_eq!((row, base), ([5 * o, o, 0, 3 * o], (191_096, 0)));
+    // A quarter of a period on (126,296): the older batch counts
+    // (-38,880 + 21,600 + 38,880) / 86,400 of an order, D three quarters.
+    assert_eq!(
+        ORDER * (-38_880i64 + 21_600 + 38_880) as u64 / T,
+        247_500_000
+    );
+    assert_eq!(ORDER * (191_096 - 126_296) / T, 742_500_000);
+    assert_eq!(counted(37, none), [2 * ORDER]);
+    assert_eq!(
+        counted(37, one(Fault::OlderNotCounted)),
+        [ORDER + 742_500_000]
+    );
+    // At 147,896 the older batch is under 0 (-60,480 + 0 + 17,280) and D
+    // counts half an order, as if it stood alone.
+    assert_eq!(counted(40, none), [ORDER + ORDER / 2]);
+    // Planted (no new batch; a new batch only when the formula counts 0): D
+    // joined: -60,480 + 0 + 17,280 + 43,200 = 0 seconds of an order at
+    // 147,896. (Bob's two steps of that block are refused under the fault,
+    // so the model's clock stands at the poke, 147,895: 4 seconds of an order.)
+    assert_eq!(ORDER * 4 / T, 45_833);
+    assert_eq!(counted(40, one(Fault::NoRebase)), [ORDER + 45_833]);
+    assert_eq!(counted(40, one(Fault::RebaseWhenAllOut)), [ORDER + 45_833]);
+    // Anybody ends A's notice: it leaves the OLDER batch, which counts C's
+    // 17,280 s again.
+    assert_eq!(ORDER * 17_280 / T, 198_000_000);
+    let (now, row, base) = level_at("notice-rebase", 41, none);
+    assert_eq!(now, [ORDER + ORDER / 2 + 198_000_000]);
+    assert_eq!((row, base), ([4 * o, o, 2 * o, 0], (191_096, 87_416)));
+    // Planted (the wrong side): D's batch is emptied instead.
+    let (now, row, base) = level_at("notice-rebase", 41, one(Fault::RebaseWrongSide));
+    assert_eq!(now, [ORDER], "planted: the wrong side");
+    assert_eq!((row, base), ([4 * o, 0, 3 * o, 0], (0, 87_416)));
+    // Planted (endNotice keeps the weight): the older batch keeps A's shares.
+    assert_eq!(counted(41, one(Fault::EndNoticeKeepsWeight)), [ORDER / 2]);
+    // E's notice at 191,096, D's end: a third batch starts. B and C, run
+    // out since 147,896 and 165,176, are folded into `due`; D's batch is
+    // the older one and counts 0; E counts whole.
+    let (now, row, base) = level_at("notice-rebase", 47, none);
+    assert_eq!(now, [ORDER]);
     assert_eq!(
         (row, base),
-        (
-            [5 * ORDER as u128, ORDER as u128, 2 * ORDER as u128],
-            104_696 + 86_400
-        )
+        ([4 * o, o, o, 2 * o], (191_096 + T as u32, 191_096))
     );
-    // Planted (re-base only when the formula counts 0): the formula counts
-    // (-17,280 + 43,200) / 86,400 = 0.3 of an order, so C joins: 1.3 orders.
-    assert_eq!(ORDER * (43_200 - 17_280 + 86_400) / 86_400, 1_287_000_000);
-    assert_eq!(
-        counted(26, Faults::one(Fault::RebaseWhenAllOut)),
-        [2 * ORDER + 1_287_000_000]
+    // Planted (the older batch overwritten): B and C count as orders that gave no notice.
+    assert_eq!(counted(47, one(Fault::FoldNever)), [3 * ORDER]);
+    // B is cancelled: it leaves `due`.
+    let (now, row, _) = level_at("notice-rebase", 49, none);
+    assert_eq!((now, row), (vec![ORDER], [3 * o, o, o, o]));
+}
+
+/// What random notice schedules on one level showed: the most batches a run
+/// made, how often a new batch started while two earlier ones still had
+/// members (the fold into `due` with shares in it), the most the level was
+/// under the exact count (quote atoms), and the longest a batch counted
+/// nothing before its last notice ended (seconds).
+#[derive(Debug, Default)]
+struct Schedules {
+    batches: usize,
+    folds: u32,
+    under: u128,
+    early: u32,
+    notices: u32,
+}
+
+/// Random schedules of `giveNotice`, `endNotice`, `cancel` and new lend
+/// orders on the bid at 99 of `notice-rebase` (dave's orders, bob standing
+/// on the level). THE REFERENCE is kept here, apart from the engine, with
+/// as many batches as the schedule makes and no fold: a notice joins the
+/// latest batch while that batch's first end has not passed and a member of
+/// it is still noticed, else it starts a batch; a batch counts
+/// `clamp(floor(sum of sl * (ends - now) / notice_secs), 0, its shares)`.
+/// After every step the level's count is the reference's, to the atom: so
+/// the engine's two batches and `due` are enough, and a third is never needed.
+fn notice_schedules(faults: Faults, seeds: std::ops::Range<u64>) -> Schedules {
+    use serde_json::json;
+    const T: u128 = 86_400;
+    let rank = ex_model::Price { m: 792, x: -3 }.rank();
+    let order = |n: u64| json!({ "order": n.to_string() });
+    let amount = |n: u64| json!({ "market": 1, "token": 1, "amount": n.to_string() });
+    let start = at("notice-rebase", 16, faults);
+    let g0 = *start
+        .s2
+        .lend
+        .iter()
+        .find(|((key, _), lg)| key.2 == rank && lg.sl > 0)
+        .map(|((_, g), _)| g)
+        .expect("the level");
+    let mut seen = Schedules::default();
+    for seed in seeds {
+        let mut x = seed.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut rnd = move |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        let mut m = start.clone();
+        let mut now = 1_016u32;
+        let mut batches: Vec<(u32, Vec<u64>)> = vec![];
+        let noticed = |m: &Model, id: &u64| {
+            m.s2.lend_orders
+                .get(id)
+                .filter(|lo| lo.sl > 0 && lo.notice_ends != 0)
+                .cloned()
+        };
+        for step in 0..50 {
+            now +=
+                [600u32, 3_600, 14_400, 30_000, 50_000, 90_000][rnd(6) as usize] + rnd(500) as u32;
+            let go = |m: &mut Model, who: &str, name: &str, args: serde_json::Value| {
+                let act = vector::action(name, &args).unwrap();
+                match m.step(now, who, &act) {
+                    Ok((next, _)) => {
+                        *m = next;
+                        true
+                    }
+                    Err(_) => false,
+                }
+            };
+            go(&mut m, "carol", "poke", json!({ "market": 1 }));
+            let ids = |m: &Model, with_notice: bool| -> Vec<u64> {
+                m.s2.lend_orders
+                    .iter()
+                    .filter(|(_, lo)| {
+                        lo.sl > 0 && lo.g == g0 && (lo.notice_ends != 0) == with_notice
+                    })
+                    .map(|(id, _)| *id)
+                    .collect()
+            };
+            match rnd(8) {
+                0..=3 => {
+                    let free = ids(&m, false);
+                    if !free.is_empty() {
+                        let id = free[rnd(free.len() as u64) as usize];
+                        // Bob to 1,000 atoms inside his line, so the order is needed.
+                        let takes = |m: &Model, n: u64| {
+                            m.step(now, "bob", &vector::action("toSpot", &amount(n)).unwrap())
+                        };
+                        if takes(&m, 1_001).is_ok() {
+                            let (mut lo, mut hi) = (1_001u64, 600_000_000u64);
+                            while hi - lo > 1 {
+                                let mid = lo + (hi - lo) / 2;
+                                if takes(&m, mid).is_ok() {
+                                    lo = mid;
+                                } else {
+                                    hi = mid;
+                                }
+                            }
+                            m = takes(&m, lo - 1_000).expect("to the line").0;
+                        }
+                        if go(&mut m, "dave", "giveNotice", order(id)) {
+                            seen.notices += 1;
+                            let live = |members: &Vec<u64>| {
+                                members
+                                    .iter()
+                                    .filter(|o| **o != id && noticed(&m, o).is_some())
+                                    .count()
+                            };
+                            match batches.last_mut() {
+                                Some((first, members)) if now < *first && live(members) > 0 => {
+                                    members.push(id)
+                                }
+                                _ => {
+                                    if batches.iter().filter(|(_, b)| live(b) > 0).count() >= 2 {
+                                        seen.folds += 1;
+                                    }
+                                    batches.push((now + T as u32, vec![id]));
+                                }
+                            }
+                        }
+                        go(&mut m, "bob", "toMargin", amount(3_000_000));
+                    }
+                }
+                4 => {
+                    let all = ids(&m, true);
+                    if !all.is_empty() {
+                        go(
+                            &mut m,
+                            "alice",
+                            "endNotice",
+                            order(all[rnd(all.len() as u64) as usize]),
+                        );
+                    }
+                }
+                5 => {
+                    let all: Vec<u64> = ids(&m, true).into_iter().chain(ids(&m, false)).collect();
+                    if !all.is_empty() {
+                        go(
+                            &mut m,
+                            "dave",
+                            "cancel",
+                            order(all[rnd(all.len() as u64) as usize]),
+                        );
+                    }
+                }
+                6 => {
+                    go(
+                        &mut m,
+                        "dave",
+                        "placeLimit",
+                        json!({ "order": { "market": 1, "mode": 0, "side": 0, "amount": "10000000", "limit": { "quote": "792", "base": "8" }, "kind": 2 } }),
+                    );
+                }
+                _ => {}
+            }
+            // The level as the engine counts it, against the reference and the exact count.
+            let Some((key, _)) =
+                m.s2.lend
+                    .iter()
+                    .find(|((key, g), lg)| key.2 == rank && *g == g0 && lg.sl > 0)
+                    .map(|(k, lg)| (*k, lg.clone()))
+            else {
+                break;
+            };
+            let Some(gen) = m.levels[&key.0]
+                .gens
+                .get(&g0)
+                .filter(|gen| gen.open && gen.s > 0)
+            else {
+                break;
+            };
+            let t = m.s2.markets[&1].time as u128;
+            let free: u128 = ids(&m, false)
+                .iter()
+                .map(|id| m.s2.lend_orders[id].sl)
+                .sum();
+            let (mut counted, mut exact) = (free, free * T);
+            for (_, members) in &batches {
+                let (mut sn, mut e, mut last) = (0u128, 0u128, 0u32);
+                for lo in members.iter().filter_map(|id| noticed(&m, id)) {
+                    sn += lo.sl;
+                    e += lo.sl * lo.notice_ends as u128;
+                    exact += lo.sl * (lo.notice_ends as u128).saturating_sub(t);
+                    last = last.max(lo.notice_ends);
+                }
+                let left = if e > t * sn {
+                    ((e - t * sn) / T).min(sn)
+                } else {
+                    0
+                };
+                counted += left;
+                if left == 0 && last as u128 > t {
+                    seen.early = seen.early.max(last - t as u32);
+                }
+            }
+            let size = |shares: u128| shares * gen.r as u128 / gen.s;
+            let got: u128 = m
+                .walk_w(1, 1)
+                .iter()
+                .filter(|l| l.0 == key.0)
+                .map(|l| l.2 as u128)
+                .sum();
+            assert_eq!(
+                got,
+                size(counted),
+                "seed {seed}, step {step}, time {t}: the level's count against the reference with {} batches",
+                batches.len()
+            );
+            let exact = size(exact / T);
+            assert!(
+                got <= exact,
+                "seed {seed}, step {step}: the level counts {got}, its orders commit {exact}"
+            );
+            seen.under = seen.under.max(exact - got);
+            seen.batches = seen.batches.max(batches.len());
+        }
+    }
+    seen
+}
+
+/// The coordinator's 20:00 line: two batches side by side are enough.
+#[test]
+fn a_third_batch_of_notices_is_never_needed() {
+    let seen = notice_schedules(Faults::NONE, 0..150);
+    println!("notice-schedules: 150 schedules of 50 steps: {seen:?}");
+    // The schedules made what the sentence is about: runs of many batches,
+    // and new batches starting while two earlier ones still had members.
+    assert!(
+        seen.batches >= 5 && seen.folds >= 20 && seen.notices >= 500,
+        "{seen:?}"
     );
-    // Half a period later (147,896), B cancelled meanwhile: C has 43,200 s
-    // left and counts half an order, exactly.
-    assert_eq!(counted(35, none), [2 * ORDER + ORDER / 2]);
-    // Planted, the same (B, in the batch there, could not be cancelled): C
-    // joined A's and B's weight, -60,480 + 0 + 43,200 seconds of an order,
-    // under 0: C counts nothing with half its notice left.
-    assert_eq!(
-        counted(35, Faults::one(Fault::RebaseWhenAllOut)),
-        [2 * ORDER]
-    );
+    // The error that remains is of notices that ran at the same time: a
+    // batch counts nothing at most one period before its last notice ends.
+    assert!(seen.early < 86_400 && seen.early > 0, "{seen:?}");
+    // Each planted rule breaks the equality with the reference (or counts
+    // more than the orders commit).
+    for fault in [
+        Fault::OldBatchDropped,
+        Fault::FoldNever,
+        Fault::OlderNotCounted,
+        Fault::NoRebase,
+        Fault::RebaseWhenAllOut,
+        Fault::RebaseEarly,
+        Fault::RebaseWrongSide,
+    ] {
+        assert!(
+            std::panic::catch_unwind(|| notice_schedules(Faults::one(fault), 0..150)).is_err(),
+            "{fault:?}: the schedules held with the fault planted"
+        );
+    }
 }
 
 /// `notice_secs` lowered while notices run (the order row does not keep when
-/// its notice began, so the side rule can take an order of `due` for one of
-/// the batch): what one side cannot give is taken from the other, and the
-/// level's `SN + due` stays the noticed shares of its orders.
+/// its notice began, so the side rule can take an order of the older batch
+/// for one of the current): what its own side cannot give is taken from the
+/// others, and the level's `SN + SN0 + due` stays the noticed shares of its orders.
 #[test]
 fn a_lowered_notice_period_leaves_no_shares_behind() {
     const ORDER: u128 = 990_000_000;
@@ -1470,16 +1758,19 @@ fn a_lowered_notice_period_leaves_no_shares_behind() {
             )
             .expect("setParams")
             .0;
-        // At 104,696 A has run out: order 3's notice re-bases. Its batch
-        // ends at 108,296, BEFORE order 7's notice, which is in `due`.
+        // At 104,696 A has run out: order 3's notice starts a new batch. It
+        // ends at 108,296, BEFORE order 7's notice, which is in the older batch.
         step(&mut m, 104_696, "dave", "giveNotice", order(3));
         let row = |m: &Model| {
             let lg = m.s2.lend.values().find(|lg| lg.sl > 0).expect("the level");
-            ([lg.sl, lg.sn, lg.due], lg.base)
+            ([lg.sl, lg.sn, lg.sn0, lg.due], (lg.base, lg.base0))
         };
-        assert_eq!(row(&m), ([7 * ORDER, ORDER, 3 * ORDER], 108_296));
+        assert_eq!(
+            row(&m),
+            ([7 * ORDER, ORDER, 3 * ORDER, 0], (108_296, 87_416))
+        );
         // At 147,896 anybody ends the three notices: 7 (taken for one of the
-        // batch: the batch gives 1 order's shares, `due` the other), 3, 2.
+        // current batch: it gives 1 order's shares, the older batch the other), 3, 2.
         step(&mut m, 147_896, "alice", "endNotice", order(7));
         let after_7 = row(&m);
         step(&mut m, 147_896, "alice", "endNotice", order(3));
@@ -1487,19 +1778,18 @@ fn a_lowered_notice_period_leaves_no_shares_behind() {
         (after_7, row(&m), m.walk_w(1, 1)[0].2)
     };
     let (after_7, end, counted) = play(Faults::NONE);
-    assert_eq!(after_7, ([5 * ORDER, 0, 2 * ORDER], 0));
-    assert_eq!(end, ([3 * ORDER, 0, 0], 0));
+    assert_eq!(after_7, ([5 * ORDER, 0, 2 * ORDER, 0], (0, 87_416)));
+    assert_eq!(end, ([3 * ORDER, 0, 0, 0], (0, 0)));
     assert_eq!(
         counted,
         3 * ORDER as u64,
         "the three orders that gave no notice"
     );
-    // Planted (its own side only): `due` keeps an order's shares that are
-    // gone, for good: the level counts an order less than it holds.
-    let (after_7, end, counted) = play(Faults::one(Fault::NoticeSpillOff));
-    assert_eq!(after_7, ([5 * ORDER, 0, 3 * ORDER], 0));
-    assert_eq!(end, ([3 * ORDER, 0, ORDER], 0));
-    assert_eq!(counted, 2 * ORDER as u64);
+    // Planted (its own side only): the older batch keeps an order's shares
+    // that are gone, for good: an order that gave no notice is not free.
+    let (after_7, end, _) = play(Faults::one(Fault::NoticeSpillOff));
+    assert_eq!(after_7, ([5 * ORDER, 0, 3 * ORDER, 0], (0, 87_416)));
+    assert_eq!(end, ([3 * ORDER, 0, ORDER, 0], (0, 87_416)));
 }
 
 /// Run 5, the tie that keeps "no default" (I16; actions-2.md rule 21, the run 5 line), by typed

@@ -220,7 +220,10 @@ faults! {
     RebaseWrongSide = "notice", "an order's own end or cancel takes its shares from the wrong side of the level's notice figures";
     NoticedEarns = "notice", "an order goes on earning under its notice (the rule before run 5's shape (c))";
     NoticeNotSettled = "notice", "giveNotice does not fix what the order earned so far: it is lost";
-    DueStillCounted = "notice", "L2 takes an order's remaining size out of what the weakest counts though its level counts nothing of it any more (a re-base set it aside): it cannot leave while the weakest is inside its line";
+    // Run 5, the 20:00 line: two batches of notices side by side.
+    OldBatchDropped = "notice", "when a new batch of notices starts, the batch before it goes straight out of the count (one batch only, the shape built first): its notices that still run lose their count at once";
+    OlderNotCounted = "notice", "the level's count leaves its older batch of notices out";
+    FoldNever = "notice", "when a new batch starts, the older batch is overwritten and its shares are not kept as run out: they come back as shares that gave no notice";
     NoticeSpillOff = "", "a noticed order's leaving takes from its own side only: after notice_secs was lowered the level's notice figures keep shares that are gone";
     NoticeNotClamped = "notice", "the noticed part of a level is not clamped at 0: a notice that has run out takes from the orders of its level that gave no notice";
     EndNoticeKeepsWeight = "notice", "endNotice does not take the order out of its level's SN and E: ending a run-out notice does not mend the level's count";

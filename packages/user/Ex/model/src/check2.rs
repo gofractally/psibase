@@ -334,29 +334,43 @@ pub fn check_state(m: &Model) -> Result<(), String> {
                 let (mut size, mut free) = (0u128, 0u128);
                 if open {
                     let sl: u128 = mine.iter().map(|lo| lo.sl).sum();
-                    let (mut sn, mut due, mut e) = (0u128, 0u128, crate::wide::W::ZERO);
+                    // Run 5, the 20:00 line: two batches. An order whose notice
+                    // ends at or after `base` is in the current batch; else at or
+                    // after `base0` in the older; else in `due`. And NOTHING IS
+                    // DROPPED: an order in `due` has run out (a third batch is
+                    // never needed).
+                    let zero = crate::wide::W::ZERO;
+                    let (mut sn, mut e, mut sn0, mut e0, mut due) =
+                        (0u128, zero, 0u128, zero, 0u128);
+                    let now = s.markets.get(id).map_or(0, |m2| m2.time);
                     for lo in mine.iter().filter(|lo| lo.notice_ends != 0) {
                         if lg.base != 0 && lo.notice_ends >= lg.base {
                             sn += lo.sl;
                             e = e.add(w(lo.sl).mul(w(lo.notice_ends)));
+                        } else if lg.base0 != 0 && lo.notice_ends >= lg.base0 {
+                            sn0 += lo.sl;
+                            e0 = e0.add(w(lo.sl).mul(w(lo.notice_ends)));
                         } else {
                             due += lo.sl;
+                            if lo.notice_ends > now {
+                                return fail(format!("I11: market {id} level {key:?} generation {g}: an order whose notice runs until {} is out of the level's count at {now}", lo.notice_ends));
+                            }
                         }
                     }
-                    if (sl, sn, e, due) != (lg.sl, lg.sn, lg.e, lg.due) {
-                        return fail(format!("I11: market {id} level {key:?} generation {g}: SL {} SN {} E {} due {} (base {}), its orders say {sl}, {sn}, {e}, {due}", lg.sl, lg.sn, lg.e, lg.due, lg.base));
+                    if (sl, sn, e, sn0, e0, due) != (lg.sl, lg.sn, lg.e, lg.sn0, lg.e0, lg.due) {
+                        return fail(format!("I11: market {id} level {key:?} generation {g}: SL {} SN {} E {} SN0 {} E0 {} due {} (base {}, base0 {}), its orders say {sl}, {sn}, {e}, {sn0}, {e0}, {due}", lg.sl, lg.sn, lg.e, lg.sn0, lg.e0, lg.due, lg.base, lg.base0));
                     }
-                    if (lg.sn == 0) != (lg.base == 0) {
+                    if (lg.sn == 0) != (lg.base == 0) || (lg.sn0 == 0) != (lg.base0 == 0) {
                         return fail(format!(
-                            "I11: market {id} level {key:?} generation {g}: SN {} with base {}",
-                            lg.sn, lg.base
+                            "I11: market {id} level {key:?} generation {g}: SN {} with base {}, SN0 {} with base0 {}",
+                            lg.sn, lg.base, lg.sn0, lg.base0
                         ));
                     }
                     let gen = gen.expect("open");
                     if lg.sl > gen.s {
                         return fail(format!("I11: market {id} level {key:?} generation {g}: SL {} over the generation's shares {}", lg.sl, gen.s));
                     }
-                    free = sl - sn - due;
+                    free = sl - sn - sn0 - due;
                     if free > 0 {
                         size = w(free)
                             .mul(w(gen.r))
@@ -364,7 +378,7 @@ pub fn check_state(m: &Model) -> Result<(), String> {
                             .to_u128()
                             .unwrap_or(u128::MAX);
                     }
-                } else if (lg.sl, lg.sn, lg.due, lg.base) != (0, 0, 0, 0) {
+                } else if (lg.sl, lg.sn, lg.due, lg.base, lg.sn0, lg.base0) != (0, 0, 0, 0, 0, 0) {
                     return fail(format!("I11: market {id} level {key:?} generation {g}: closed, and still in the lend index (SL {})", lg.sl));
                 }
                 let earns = d.earn_edge != 0

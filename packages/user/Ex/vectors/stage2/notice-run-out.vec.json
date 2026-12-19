@@ -2,7 +2,7 @@
   "v": 1,
   "name": "notice-run-out",
   "rules": ["W", "16", "16b", "L1", "L2", "7L", "M3", "I11"],
-  "note": "The rule of run 5 for a notice that has run out and that nobody has ended (the coordinator's 19:40 line): it never takes from a notice given after it ran out, and an order earns nothing from `giveNotice` on. Dave has TWO equal lend orders on the bid at 99, 2,475,000,000 quote each; carol owes 9% of the pool's quote and bob's position stands on the level, at its line. An hour passes and the level earns. Dave gives notice for the first (order 2) at time 4,613: L1, then what it earned in that hour is FIXED (event 11: `ifix`; planted: not fixed, and it is lost), its shares leave the earning size (event 7: `lendIn` halves; planted: it goes on earning), and the level's batch of notices is that order: `SN`, `E`, `base` = 91,013 (event 9). Bob adds collateral. At time 94,613 the notice ran out an hour ago (4,613 + 86,400 + 3,600) and nobody has ended it. (1) THE BATCH NEVER COUNTS BELOW 0: the second order, which gave no notice, counts whole: bob takes collateral back to 1,000 atoms inside his line, found by asking the model (planted: no clamp at 0: this step is `over the margin limit`). (2) THE RE-BASE: dave gives notice for the second order (bob needs it: accepted). The batch's earliest notice has run out (`now >= base`), so the whole batch, order 2, moves to `due` and the new notice starts a batch of its own: `SN` and `E` are order 3's alone, `base` = 181,013, `due` = order 2's shares. The level counts the whole of order 3, as before the notice: bob may still take his 1,000 atoms and not one more (planted: no re-base, the notice joins the run-out one and 82,800 of 86,400 of one order count: refused). (3) ENDING THE OLD ONE CHANGES NO COUNT: alice, anybody, ends order 2's notice (16b): its shares leave `due`, `SN` and `E` stay (event 9). Bob adds 50,000 base and may take back exactly 50,000 (planted: the shares taken from the wrong side: the batch is emptied and the level counts nothing: refused). (4) WHAT A NOTICED ORDER IS PAID: dave cancels order 2, now an ordinary order: paid as stage 1 and 10,602 of interest, what the hour before its notice earned it; the time under notice earned it nothing (planted: it went on earning). Order 3 earned alone from order 2's notice to its own: its `ifix` at its `giveNotice` is 21,077, its 10,602 of the first hour and 10,475 since (event 11); with both orders under notice no lendable atom of the level earns (event 7: `lendIn` 0).",
+  "note": "The rule of run 5 for a notice that has run out and that nobody has ended (the coordinator's 19:40 line): it never takes from a notice given after it ran out, and an order earns nothing from `giveNotice` on. Dave has TWO equal lend orders on the bid at 99, 2,475,000,000 quote each; carol owes 9% of the pool's quote and bob's position stands on the level, at its line. An hour passes and the level earns. Dave gives notice for the first (order 2) at time 4,613: L1, then what it earned in that hour is FIXED (event 11: `ifix`; planted: not fixed, and it is lost), its shares leave the earning size (event 7: `lendIn` halves; planted: it goes on earning), and the level's batch of notices is that order: `SN`, `E`, `base` = 91,013 (event 9). Bob adds collateral. At time 94,613 the notice ran out an hour ago (4,613 + 86,400 + 3,600) and nobody has ended it. (1) THE BATCH NEVER COUNTS BELOW 0: the second order, which gave no notice, counts whole: bob takes collateral back to 1,000 atoms inside his line, found by asking the model (planted: no clamp at 0: this step is `over the margin limit`). (2) THE RE-BASE: dave gives notice for the second order (bob needs it: accepted). The batch's earliest notice has run out (`now >= base`), so the new notice starts a batch of its own and order 2's batch becomes the level's OLDER batch (the coordinator's 20:00 line: `SN0`, `E0`, `base0` = 91,013), which has run out and counts 0: `SN` and `E` are order 3's alone, `base` = 181,013. The level counts the whole of order 3, as before the notice: bob may still take his 1,000 atoms and not one more (planted: no re-base, the notice joins the run-out one and 82,800 of 86,400 of one order count: refused). (3) ENDING THE OLD ONE CHANGES NO COUNT: alice, anybody, ends order 2's notice (16b): its shares leave the older batch (`SN0`, `E0` and `base0` go to 0), `SN` and `E` stay (event 9). Bob adds 50,000 base and may take back exactly 50,000 (planted: the shares taken from the wrong side: the batch is emptied and the level counts nothing: refused). (4) WHAT A NOTICED ORDER IS PAID: dave cancels order 2, now an ordinary order: paid as stage 1 and 10,602 of interest, what the hour before its notice earned it; the time under notice earned it nothing (planted: it went on earning). Order 3 earned alone from order 2's notice to its own: its `ifix` at its `giveNotice` is 21,077, its 10,602 of the first hour and 10,475 since (event 11); with both orders under notice no lendable atom of the level earns (event 7: `lendIn` 0).",
   "config": { "max_levels": 32, "open": 63, "built": 63 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -147,7 +147,7 @@
           },
           {
             "name": "lendChanged",
-            "fields": [1, 0, 792, -3, 1, "2475000000", "0", "0", "0", 0, "0", "0"]
+            "fields": [1, 0, 792, -3, 1, "2475000000", "0", "0", "0", 0, "0", "0", 0, "0", "0"]
           },
           {
             "name": "orderChanged",
@@ -188,7 +188,7 @@
           },
           {
             "name": "lendChanged",
-            "fields": [1, 0, 792, -3, 1, "4950000000", "0", "0", "0", 0, "0", "0"]
+            "fields": [1, 0, 792, -3, 1, "4950000000", "0", "0", "0", 0, "0", "0", 0, "0", "0"]
           },
           {
             "name": "orderChanged",
@@ -498,7 +498,7 @@
           },
           {
             "name": "lendChanged",
-            "fields": [1, 0, 792, -3, 1, "4950000000", "2475000000", "225257175000000", "0", 91013, "79022870319798", "79022870319798"]
+            "fields": [1, 0, 792, -3, 1, "4950000000", "2475000000", "225257175000000", "0", 91013, "0", "0", 0, "79022870319798", "79022870319798"]
           },
           {
             "name": "lendOrderChanged",
@@ -614,7 +614,7 @@
           },
           {
             "name": "lendChanged",
-            "fields": [1, 0, 792, -3, 1, "4950000000", "2475000000", "448007175000000", "2475000000", 181013, "157095453823678", "157095453823678"]
+            "fields": [1, 0, 792, -3, 1, "4950000000", "2475000000", "448007175000000", "0", 181013, "2475000000", "225257175000000", 91013, "157095453823678", "157095453823678"]
           },
           {
             "name": "lendOrderChanged",
@@ -659,7 +659,7 @@
         "events": [
           {
             "name": "lendChanged",
-            "fields": [1, 0, 792, -3, 1, "2475000000", "2475000000", "448007175000000", "0", 181013, "157095453823678", "157095453823678"]
+            "fields": [1, 0, 792, -3, 1, "2475000000", "2475000000", "448007175000000", "0", 181013, "0", "0", 0, "157095453823678", "157095453823678"]
           },
           {
             "name": "lendOrderChanged",
@@ -901,13 +901,13 @@
         }
       },
       {
-        "query": "public { lendBook(market: 1, side: BID) { edges { node { price { m x } generation lendShares noticedShares noticeWeight dueShares noticeBase interestAcc snap lendable earning } } } }",
+        "query": "public { lendBook(market: 1, side: BID) { edges { node { price { m x } generation lendShares noticedShares noticeWeight dueShares noticeBase olderNoticedShares olderNoticeWeight olderNoticeBase interestAcc snap lendable earning } } } }",
         "answer": {
           "public": {
             "lendBook": {
               "edges": [
                 {
-                  "node": { "price": { "m": 792, "x": -3 }, "generation": 1, "lendShares": "2475000000", "noticedShares": "2475000000", "noticeWeight": "448007175000000", "dueShares": "0", "noticeBase": 181013, "interestAcc": "157095453823678", "snap": "157095453823678", "lendable": "2475000000", "earning": true }
+                  "node": { "price": { "m": 792, "x": -3 }, "generation": 1, "lendShares": "2475000000", "noticedShares": "2475000000", "noticeWeight": "448007175000000", "dueShares": "0", "noticeBase": 181013, "olderNoticedShares": "0", "olderNoticeWeight": "0", "olderNoticeBase": 0, "interestAcc": "157095453823678", "snap": "157095453823678", "lendable": "2475000000", "earning": true }
                 }
               ]
             }

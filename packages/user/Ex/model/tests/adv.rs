@@ -2181,6 +2181,9 @@ struct Chain {
     /// The level's count and the exact count just before the third notice, and just after.
     before: (u64, u64),
     after: (u64, u64),
+    /// What the level counts beyond the third notice's own remaining size two hours after
+    /// it: the older batch, still thinning.
+    kept: u64,
     /// Hours after the third notice at which the level first counts nothing (the third
     /// notice ends at 24).
     zero: Option<u32>,
@@ -2196,8 +2199,9 @@ struct Chain {
 /// len2 (B), while A runs; A runs out at 24 hours and is ended at once (`end_a`) or left.
 /// At 29 hours, B with half its notice left, the borrowers stand on the level with 1% to
 /// spare and len3 gives notice (C). From there a keeper pokes and covers every hour.
-/// `hold`: the promise is asserted (a rule that is only measured breaks it).
-fn notice_chain(rules: Rules, end_a: bool, hold: bool) -> Chain {
+/// `hold`: the two promises asserted (a rule that is only measured breaks one): the third
+/// notice counts for its whole time; and its `giveNotice` drops nothing from the count.
+fn notice_chain(rules: Rules, end_a: bool, hold: [bool; 2]) -> Chain {
     let (mut w, ids) = stood(rules, &[4_900_000; 3]);
     to_the_line(&mut w);
     w.ok("len1", give(ids[0]));
@@ -2218,12 +2222,21 @@ fn notice_chain(rules: Rules, end_a: bool, hold: bool) -> Chain {
     let mut r = Chain {
         before,
         after: (level_size(&w.m), exact_size(&w.m)),
+        kept: 0,
         zero: None,
         under: (0, 0),
         first: None,
         steps: 0,
         ann: [0; 4],
     };
+    // THE SECOND PROMISE (the coordinator's 20:00 line): a notice that starts a new batch
+    // drops nothing: the notices of the batch before it go on thinning by their own formula.
+    assert!(
+        !hold[1] || r.after.0 + 2 >= r.before.0,
+        "a new notice drops nothing from the level's count: {} before it, {} after",
+        r.before.0,
+        r.after.0
+    );
     for h in 0..=24u32 {
         let (size, exact) = (level_size(&w.m), exact_size(&w.m));
         // THE PROMISE (the required outcome): the third notice counts for its whole time,
@@ -2232,8 +2245,11 @@ fn notice_chain(rules: Rules, end_a: bool, hold: bool) -> Chain {
         if own.saturating_sub(size) > r.under.0 {
             r.under = (own - size, h);
         }
+        if h == 2 {
+            r.kept = size.saturating_sub(own);
+        }
         assert!(
-            !hold || size + 2 >= own,
+            !hold[0] || size + 2 >= own,
             "a notice counts for its whole time whatever ran out before it: {size} under {own} at {h} h"
         );
         assert!(
@@ -2267,6 +2283,14 @@ fn by_the_count() -> Rules {
     }
 }
 
+/// Shape (a), the rule built first, as a planted rule: one batch, the old one set aside.
+fn one_batch() -> Rules {
+    Rules {
+        name: "one batch",
+        ..planted(Fault::OldBatchDropped)
+    }
+}
+
 #[test]
 fn adv_notice_chain() {
     // Before C's notice (29 h): C whole, and of the batch A is 5 h past its end and B has
@@ -2276,33 +2300,86 @@ fn adv_notice_chain() {
     // The candidate, A left: C joins and the batch is (-5 + 12 + 24 - 3 h) / 24 of an order
     // h hours on: under 0 from 10.33 h. A ended: (12 + 24 - 2 h) / 24: 0 at 18 h.
     assert!(31 - 3 * 10 > 0 && 31 - 3 * 11 < 0 && 36 - 2 * 18 == 0);
+    // The rule as built: C's notice starts a new batch and the batch of A and B goes on
+    // counting beside it: the same 7 / 24 of an order after the notice as before it
+    // (`kept`, two hours on, is measured: a cover has taken from the level by then).
     let runs = [
-        ("the rule as built, A LEFT UN-ENDED", ADOPTED, false),
-        ("the rule as built, A ended when it ran out", ADOPTED, true),
+        (
+            "the rule as built (two batches), A LEFT UN-ENDED",
+            ADOPTED,
+            false,
+            [true, true],
+        ),
+        (
+            "the rule as built, A ended when it ran out",
+            ADOPTED,
+            true,
+            [true, true],
+        ),
+        (
+            "SHAPE (a) (one batch, the old one set aside), A LEFT UN-ENDED",
+            one_batch(),
+            false,
+            [true, false],
+        ),
+        (
+            "SHAPE (a), A ended when it ran out",
+            one_batch(),
+            true,
+            [true, false],
+        ),
         (
             "THE CANDIDATE (re-base when the formula counts 0), A LEFT UN-ENDED",
             by_the_count(),
             false,
+            [false, true],
         ),
         (
             "THE CANDIDATE, A ended when it ran out",
             by_the_count(),
             true,
+            [false, true],
         ),
     ];
-    for (i, (name, rules, end_a)) in runs.into_iter().enumerate() {
-        // The rule as built holds the promise; the candidate is measured without it.
-        let r = notice_chain(rules, end_a, i < 2);
-        println!("adv-notice-chain, {name}: the level counts {} (exact {}) before C's notice and {} (exact {}) after; nothing from {:?} h after it; at most {} under what is left of C's own notice (at {} h); ann first covered at {:?} h, worth less by {:?} at 0, 6, 12 and 24 h; {} cover steps.", r.before.0, r.before.1, r.after.0, r.after.1, r.zero, r.under.0, r.under.1, r.first, r.ann, r.steps);
+    let mut got = vec![];
+    for (name, rules, end_a, hold) in runs {
+        // The rule as built holds both promises; each other rule is measured without the one it breaks.
+        let r = notice_chain(rules, end_a, hold);
+        println!("adv-notice-chain, {name}: the level counts {} (exact {}) before C's notice and {} (exact {}) after; {} beyond C's own two hours on; nothing from {:?} h after it; at most {} under what is left of C's own notice (at {} h); ann first covered at {:?} h, worth less by {:?} at 0, 6, 12 and 24 h; {} cover steps.", r.before.0, r.before.1, r.after.0, r.after.1, r.kept, r.zero, r.under.0, r.under.1, r.first, r.ann, r.steps);
+        got.push((name, r));
+    }
+    for (i, (name, r)) in got.into_iter().enumerate() {
         assert_eq!(r, NOTICE_CHAIN[i], "{name}");
     }
 }
 
-/// The rule as built with A left, with A ended; the candidate with A left, with A ended.
-const NOTICE_CHAIN: [Chain; 4] = [
+/// The rule as built (two batches) with A left, with A ended; shape (a) (one batch) likewise;
+/// the candidate (re-base by the count) likewise.
+const NOTICE_CHAIN: [Chain; 6] = [
+    Chain {
+        before: (6_329_166, 7_350_000),
+        after: (6_329_166, 7_350_000),
+        kept: 582_826,
+        zero: Some(24),
+        under: (1, 8),
+        first: Some(1),
+        steps: 8,
+        ann: [0, 11_991, 13_034, 26_993],
+    },
+    Chain {
+        before: (7_350_000, 7_350_000),
+        after: (7_350_000, 7_350_000),
+        kept: 2_041_666,
+        zero: Some(24),
+        under: (1, 17),
+        first: Some(2),
+        steps: 9,
+        ann: [0, 12_022, 18_811, 26_748],
+    },
     Chain {
         before: (6_329_166, 7_350_000),
         after: (4_900_000, 7_350_000),
+        kept: 0,
         zero: Some(24),
         under: (1, 1),
         first: Some(0),
@@ -2312,6 +2389,7 @@ const NOTICE_CHAIN: [Chain; 4] = [
     Chain {
         before: (7_350_000, 7_350_000),
         after: (4_900_000, 7_350_000),
+        kept: 0,
         zero: Some(24),
         under: (1, 14),
         first: Some(0),
@@ -2321,6 +2399,7 @@ const NOTICE_CHAIN: [Chain; 4] = [
     Chain {
         before: (6_329_166, 7_350_000),
         after: (6_329_166, 7_350_000),
+        kept: 582_826,
         zero: Some(11),
         under: (2_154_528, 10),
         first: Some(1),
@@ -2330,11 +2409,198 @@ const NOTICE_CHAIN: [Chain; 4] = [
     Chain {
         before: (7_350_000, 7_350_000),
         after: (7_350_000, 7_350_000),
+        kept: 2_041_667,
         zero: Some(18),
         under: (921_354, 18),
         first: Some(2),
         steps: 9,
         ann: [0, 12_022, 18_811, 26_706],
+    },
+];
+
+/// One run of ONE notice beside an order that gives none, by the hour to 30 hours.
+#[derive(Debug, Clone, PartialEq)]
+struct Lump {
+    /// The most the level's count fell from one hour to the next (the covers' own fills
+    /// apart), and the hour it fell in.
+    fall: (u64, u32),
+    /// Cover steps before the notice's last hour, in the block of its end, and after it.
+    steps: [u32; 3],
+    /// Base atoms the covers sold of both positions before the end, and in the block of it.
+    sold: [u64; 2],
+    /// What ann is worth less than at the notice, 12, 23, 24 and 30 hours after it.
+    ann: [i128; 4],
+    /// What tak gains by selling 1,000,000 base one block (6 s) before the notice's end,
+    /// known a day ahead, and buying it back after the covers of the end's block.
+    tak: i128,
+}
+
+/// The level holds two orders: len1's, 4,900,000 quote, and len2's, `rest`; the borrowers stand
+/// on it with 1% to spare; len1 gives notice for his. A keeper pokes and covers every hour.
+/// `hold`: THE PROMISE of thinning is asserted: no hour takes more than a 24th of the noticed
+/// order from the level's count, so no cover falls at a moment known a day ahead. (r4's own
+/// notice, the sixth addition, counts the order whole until its lender's leaving action at
+/// or after the end: planted `NoticeNotThinned` counts it whole until the end and then
+/// nothing, which is that rule with the leaving action at the end.)
+fn notice_lump(rules: Rules, rest: u64, hold: bool) -> Lump {
+    let noticed = 4_900_000u64;
+    // The borrowers' debt grows with the level, so that they need all of it: 6,000,000
+    // each beside an equal order, 2.5 and 10 times that beside the larger ones.
+    let k = ((noticed + rest) / (2 * noticed)).min(2);
+    let mut w = market(rules, 20_000_000 * k);
+    w.quick = true;
+    for who in ["ann", "bea"] {
+        w.long(who, 36_000_000 * k, 6_000_000 * k);
+    }
+    w.ok("mm", Action::CancelAll { market: MK });
+    let ids = [
+        w.lend_bid("len1", 1014, noticed),
+        w.lend_bid("len2", 1014, rest),
+    ];
+    for who in ["ann", "bea"] {
+        w.withdraw_to_the_line(who, 0);
+    }
+    if let Err(text) = w.act("len1", give(ids[0])) {
+        println!("adv-notice-lump, beside {rest}: giveNotice is {text}");
+        return Lump {
+            fall: (0, 0),
+            steps: [0; 3],
+            sold: [0; 2],
+            ann: [0; 4],
+            tak: 0,
+        };
+    }
+    let start = w.worth("ann");
+    let held = |w: &World| w.position("ann").0 + w.position("bea").0;
+    let mut r = Lump {
+        fall: (0, 0),
+        steps: [0; 3],
+        sold: [0; 2],
+        ann: [0; 4],
+        tak: 0,
+    };
+    let mut size = level_size(&w.m);
+    let mut tak = 0;
+    for h in 1..=30u32 {
+        if h == 24 {
+            w.wait(HOUR - 6);
+            tak = w.worth("tak");
+            w.sell("tak", 1_000_000);
+            w.wait(6);
+        } else {
+            w.wait(HOUR);
+        }
+        poke(&mut w);
+        let now = level_size(&w.m);
+        let fell = size.saturating_sub(now);
+        if fell > r.fall.0 {
+            r.fall = (fell, h);
+        }
+        assert!(
+            !hold || fell <= noticed / 24 + 2,
+            "no hour takes more than a 24th of the noticed order from the count: {fell} in hour {h}"
+        );
+        let before = held(&w);
+        let n = w.cover_all("kee");
+        let i = (h >= 24) as usize + (h > 24) as usize;
+        r.steps[i] += n;
+        if i < 2 {
+            r.sold[i] += before - held(&w);
+        }
+        if h == 24 {
+            w.buy("tak", 1_000_000);
+            r.tak = w.worth("tak") - tak;
+        }
+        size = level_size(&w.m);
+        if let Some(i) = [12, 23, 24, 30].iter().position(|at| *at == h) {
+            r.ann[i] = start - w.worth("ann");
+        }
+    }
+    r
+}
+
+/// R4's notice without thinning, as a planted rule.
+fn lump() -> Rules {
+    Rules {
+        name: "no thinning",
+        ..planted(Fault::NoticeNotThinned)
+    }
+}
+
+#[test]
+fn adv_notice_lump() {
+    // The notice is 5%, 20% and 50% of the level.
+    assert_eq!(
+        (4_900_000 * 20, 4_900_000 * 5, 4_900_000 * 2),
+        (98_000_000, 24_500_000, 9_800_000)
+    );
+    let mut got = vec![];
+    for (i, rest) in [93_100_000u64, 19_600_000, 4_900_000]
+        .into_iter()
+        .enumerate()
+    {
+        for (j, (name, rules)) in [
+            ("thinning as built", ADOPTED),
+            ("NO THINNING (r4's notice)", lump()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let r = notice_lump(rules, rest, j == 0);
+            println!("adv-notice-lump, a notice of 4900000 beside {rest} ({}% of the level), {name}: the count fell at most {} in one hour (hour {}); cover steps {:?} and base sold {:?} before the end and in its block; ann worth less by {:?} at 12, 23, 24 and 30 h; tak gains {}.", 490_000_000 / (4_900_000 + rest), r.fall.0, r.fall.1, r.steps, r.sold, r.ann, r.tak);
+            got.push((2 * i + j, r));
+        }
+    }
+    assert_eq!(got.len(), NOTICE_LUMP.len());
+    for (i, r) in got {
+        assert_eq!(r, NOTICE_LUMP[i], "row {i}");
+    }
+}
+
+/// Per level (the notice 5%, 20%, 50% of it): thinning as built, then no thinning. Beside
+/// 93,100,000 the order is `not needed` (it may leave at once, L2): rows of nothing.
+const NOTICE_LUMP: [Lump; 6] = [
+    Lump {
+        fall: (0, 0),
+        steps: [0, 0, 0],
+        sold: [0, 0],
+        ann: [0, 0, 0, 0],
+        tak: 0,
+    },
+    Lump {
+        fall: (0, 0),
+        steps: [0, 0, 0],
+        sold: [0, 0],
+        ann: [0, 0, 0, 0],
+        tak: 0,
+    },
+    Lump {
+        fall: (204_167, 1),
+        steps: [12, 0, 0],
+        sold: [11_389_026, 0],
+        ann: [37_191, 66_504, 66_616, 67_351],
+        tak: -1_189,
+    },
+    Lump {
+        fall: (5_309_601, 24),
+        steps: [2, 12, 0],
+        sold: [2_428_537, 10_253_989],
+        ann: [12_839, 14_413, 74_816, 75_467],
+        tak: -11_955,
+    },
+    Lump {
+        fall: (204_167, 1),
+        steps: [10, 0, 0],
+        sold: [4_975_334, 0],
+        ann: [22_558, 27_787, 27_849, 28_172],
+        tak: -1_189,
+    },
+    Lump {
+        fall: (4_544_136, 24),
+        steps: [2, 8, 0],
+        sold: [1_213_058, 3_762_978],
+        ann: [5_209, 5_996, 28_193, 28_530],
+        tak: -1_189,
     },
 ];
 
@@ -2445,15 +2711,40 @@ fn each_promise_fails_with_its_fault() {
             0,
         ))
     });
+    red("adv-notice-lump, the commitment not thinned", || {
+        drop(notice_lump(
+            planted(Fault::NoticeNotThinned),
+            4_900_000,
+            true,
+        ))
+    });
     red("adv-notice-chain, the re-base by the count", || {
-        drop(notice_chain(planted(Fault::RebaseWhenAllOut), false, true))
+        drop(notice_chain(
+            planted(Fault::RebaseWhenAllOut),
+            false,
+            [true, true],
+        ))
     });
     red("adv-notice-chain, no re-base", || {
-        drop(notice_chain(planted(Fault::NoRebase), false, true))
+        drop(notice_chain(planted(Fault::NoRebase), false, [true, true]))
+    });
+    red("adv-notice-chain, one batch only", || {
+        drop(notice_chain(
+            planted(Fault::OldBatchDropped),
+            false,
+            [true, true],
+        ))
+    });
+    red("adv-notice-chain, the older batch not counted", || {
+        drop(notice_chain(
+            planted(Fault::OlderNotCounted),
+            false,
+            [true, true],
+        ))
     });
     red("adv-notice-chain, a re-base at every notice", || {
         assert_eq!(
-            notice_chain(planted(Fault::RebaseEarly), false, true),
+            notice_chain(planted(Fault::RebaseEarly), false, [true, true]),
             NOTICE_CHAIN[0]
         )
     });

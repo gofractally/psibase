@@ -104,7 +104,18 @@ pub struct Picture2 {
     pub lend_orders: BTreeMap<u64, (String, u128, u128, u64, u64, u32)>,
 }
 
-pub type LendPic = (u128, u128, ex_model::wide::W, u128, u32, u128, u128);
+pub type LendPic = (
+    u128,
+    u128,
+    ex_model::wide::W,
+    u128,
+    u32,
+    u128,
+    ex_model::wide::W,
+    u32,
+    u128,
+    u128,
+);
 
 /// floor(a * b / den) with a product of up to 256 bits, for den <= 2^127:
 /// the plugin's own arithmetic, bit by bit of `b` (value = value * 2 +
@@ -157,7 +168,10 @@ impl Picture2 {
                     let price = ex_model::Price::from_rank(key.2);
                     (
                         (key.0, key.1, (price.m, price.x), *g),
-                        (lg.sl, lg.sn, lg.e, lg.due, lg.base, lg.gacc, lg.snap_a),
+                        (
+                            lg.sl, lg.sn, lg.e, lg.due, lg.base, lg.sn0, lg.e0, lg.base0, lg.gacc,
+                            lg.snap_a,
+                        ),
                     )
                 })
                 .collect(),
@@ -378,12 +392,15 @@ impl Picture2 {
                     e,
                     due,
                     base,
+                    sn0,
+                    e0,
+                    base0,
                     gacc,
                     snap_a,
                 } => {
                     self.lend.insert(
                         (market, side, price, generation),
-                        (sl, sn, e, due, base, gacc, snap_a),
+                        (sl, sn, e, due, base, sn0, e0, base0, gacc, snap_a),
                     );
                 }
                 Event2::LendOrderChanged {

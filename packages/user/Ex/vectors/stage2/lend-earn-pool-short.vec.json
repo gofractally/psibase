@@ -118,7 +118,7 @@
           },
           {
             "name": "lendChanged",
-            "fields": [1, 0, 792, -3, 0, "297000000", "0", "0", "0", 0, "0", "0"]
+            "fields": [1, 0, 792, -3, 0, "297000000", "0", "0", "0", 0, "0", "0", 0, "0", "0"]
           },
           {
             "name": "orderChanged",
@@ -474,7 +474,7 @@
           },
           {
             "name": "lendChanged",
-            "fields": [1, 0, 792, -3, 0, "297000000", "0", "0", "0", 0, "5686967226866221788", "5686967226866221788"]
+            "fields": [1, 0, 792, -3, 0, "297000000", "0", "0", "0", 0, "0", "0", 0, "5686967226866221788", "5686967226866221788"]
           },
           {
             "name": "lendOrderChanged",
@@ -700,13 +700,13 @@
         }
       },
       {
-        "query": "public { lendBook(market: 1, side: BID) { edges { node { price { m x } generation lendShares noticedShares noticeWeight dueShares noticeBase interestAcc snap lendable earning } } } }",
+        "query": "public { lendBook(market: 1, side: BID) { edges { node { price { m x } generation lendShares noticedShares noticeWeight dueShares noticeBase olderNoticedShares olderNoticeWeight olderNoticeBase interestAcc snap lendable earning } } } }",
         "answer": {
           "public": {
             "lendBook": {
               "edges": [
                 {
-                  "node": { "price": { "m": 792, "x": -3 }, "generation": 0, "lendShares": "297000000", "noticedShares": "0", "noticeWeight": "0", "dueShares": "0", "noticeBase": 0, "interestAcc": "5686967226866221788", "snap": "5686967226866221788", "lendable": "297000000", "earning": true }
+                  "node": { "price": { "m": 792, "x": -3 }, "generation": 0, "lendShares": "297000000", "noticedShares": "0", "noticeWeight": "0", "dueShares": "0", "noticeBase": 0, "olderNoticedShares": "0", "olderNoticeWeight": "0", "olderNoticeBase": 0, "interestAcc": "5686967226866221788", "snap": "5686967226866221788", "lendable": "297000000", "earning": true }
                 }
               ]
             }

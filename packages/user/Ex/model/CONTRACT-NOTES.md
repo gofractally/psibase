@@ -2162,3 +2162,87 @@ blocks at the default band, so the three planted causes are red in the model's r
 `ex-vec faults`. The dust rule and "covers before the borrow that causes them" are written as
 shapes, not built. `OWNER-2.md` (the coordinator's file) still says "bears no loss" as one of
 two answers; it is not mine to change.
+
+### Two batches of notices side by side (the coordinator's 20:00 line, shape (c))
+
+Built, and it replaces the one-batch rule of the section above (kept as planted fault
+`OldBatchDropped`). The level row is `SL`; the current batch `SN, E, base`; the older batch
+`SN0, E0, base0`; `due`; `gacc, snapA`. A notice joins the current batch while that batch's
+first end has not passed; after it, the notice starts a new batch, the batch that was current
+becomes the older one and goes on counting by its own formula, and the batch that was the
+older one is folded into `due`. Nothing is dropped: by then every member of the folded batch
+has run out. The contract text is at W in actions-2.md (the 20:00 lines); events, schema and
+the page's derivation follow (event 9 carries `SN0, E0, base0`; a page needs
+`SL, SN, E, SN0, E0, due`).
+
+"A third batch is never needed" is held three ways. (1) The checker's I11 fails on any order on
+the `due` side whose notice still runs, after every step of every vector and stream. (2)
+`a_third_batch_of_notices_is_never_needed` (tests/hand2.rs): 150 random schedules of 50 steps
+on one level (give, end, cancel, new orders, time steps from ten minutes to over a day): 1,312
+notices, up to 10 batches in a run, 375 new batches started while two earlier ones still had
+members. A reference kept in the test, with as many batches as the schedule makes and no fold,
+gives the level's count to the atom at every step. (3) `notice-rebase`, by typed figures.
+What remains is the error inside ONE batch: it says "all run out" at its weighted mean end;
+in the schedules at most 37,816 s before its last notice ended, and the level at most
+954,616,666 quote atoms under the exact count (one order: 990,000,000); never over it.
+
+`adv_notice_left` (three cases): unchanged, cost 0. `adv_notice_overlap`: unchanged (both
+notices are one batch). `adv_notice_chain` (three orders of 4,900,000; A at 0 h, B at 17 h,
+C at 29 h; exact count 7,350,000 before and after C's notice):
+
+| rule | A | counts before / after C | beyond C's own at 2 h | nothing from | most under C's own | first cover | ann worth less at 0/6/12/24 h |
+|---|---|---|---|---|---|---|---|
+| built (two batches) | left | 6,329,166 / 6,329,166 | 582,826 | 24 h | 1 | 1 h | 0, 11,991, 13,034, 26,993 |
+| built | ended | 7,350,000 / 7,350,000 | 2,041,666 | 24 h | 1 | 2 h | 0, 12,022, 18,811, 26,748 |
+| shape (a), one batch | left | 6,329,166 / 4,900,000 | 0 | 24 h | 1 | 0 h | 4,716, 11,976, 13,019, 26,978 |
+| shape (a) | ended | 7,350,000 / 4,900,000 | 0 | 24 h | 1 | 0 h | 11,143, 11,921, 18,659, 26,596 |
+| the refused candidate | left | 6,329,166 / 6,329,166 | 582,826 | 11 h | 2,154,528 | 1 h | 0, 11,992, 23,919, 26,568 |
+| the refused candidate | ended | 7,350,000 / 7,350,000 | 2,041,667 | 18 h | 921,354 | 2 h | 0, 12,022, 18,811, 26,706 |
+
+The built rule has both: C counts for its whole 24 h and nothing leaves the count at C's
+notice. (With A left, the older batch counts 7/24 of an order where 12/24 is exact: A's
+overrun against B, the stated error of one batch; with A ended it is exact.)
+
+The notice WITHOUT thinning (r4's own; `adv_notice_lump`, planted `NoticeNotThinned` beside
+the built rule; one notice of 4,900,000 on a level it is 5%, 20%, 50% of):
+
+| notice is | rule | base sold before the end / in its block | ann worth less at 12/23/24/30 h | the waiting trader |
+|---|---|---|---|---|
+| 5% | either | `giveNotice` is `not needed`: the order may leave at once | | |
+| 20% | thinning | 11,389,026 / 0 | 37,191, 66,504, 66,616, 67,351 | -1,189 |
+| 20% | no thinning | 2,428,537 / 10,253,989 | 12,839, 14,413, 74,816, 75,467 | -11,955 |
+| 50% | thinning | 4,975,334 / 0 | 22,558, 27,787, 27,849, 28,172 | -1,189 |
+| 50% | no thinning | 1,213,058 / 3,762,978 | 5,209, 5,996, 28,193, 28,530 | -1,189 |
+
+The lump costs the covered borrowers 1.3% (50%) to 12% (20%) more by the end and leaves them
+their positions 23 hours longer; a trader who waits for it gains nothing under either rule.
+The level's notice state (seven scalars, batches, the side rule) buys that 1% to 12% and
+nothing else by these figures. Not measured: a lump larger than the lend levels can buy, and
+a walker in the hours before the known end. The paragraph is at W in actions-2.md.
+
+Fault to red (family `notice`; the vectors are `notice-rebase`, `notice-run-out`, `notice-thins`):
+
+| fault | vectors | tests/hand2.rs | tests/adv.rs |
+|---|---|---|---|
+| `OldBatchDropped` (shape (a)) | rebase, run-out | 1,980,000,000 where 2,970,000,000 is typed; the schedules | "a new notice drops nothing from the level's count" |
+| `RebaseWhenAllOut` (the candidate) | rebase | 990,045,833 where 1,485,000,000; the schedules | "a notice counts for its whole time" |
+| `NoRebase` | rebase, run-out | the same; 2,371,875,000 where 2,475,000,000; the schedules | the chain and `adv_notice_left` |
+| `RebaseEarly` | rebase | 3,762,000,000 where 3,861,000,000; the schedules | the chain's pinned row |
+| `RebaseWrongSide` | all three | 990,000,000 where 1,683,000,000; the level counts 0; the schedules; the lender streams (I11) | "ending the old notice changes no count" |
+| `OlderNotCounted` | rebase | 1,732,500,000 where 1,980,000,000; the schedules | "a new notice drops nothing" |
+| `FoldNever` | rebase (I11) | 2,970,000,000 where 990,000,000; the schedules | none |
+| `EndNoticeKeepsWeight` | all three | 495,000,000 where 1,683,000,000; the lender streams (I11) | as before |
+| `NoticeSpillOff` (no family) | none | `a_lowered_notice_period_leaves_no_shares_behind`: the older batch keeps an order's shares | none |
+| `NoticeNotThinned` | rebase, thins | none | "no hour takes more than a 24th of the noticed order from the count" (new), and as before |
+
+`DueStillCounted` is removed: with nothing dropped no running order is on the `due` side.
+The lender streams (tests/lend.rs) let a notice run to its end two times in three before
+`endNotice`: 13 notices given, 9 ended in the 24 streams (run 4: 15 and 2).
+
+Changed vectors: `notice-rebase` rewritten; `notice-run-out` in event 9's figures and its
+note (the run-out batch is the older one, not `due`); twelve in the three new fields only.
+`ex-vec check`: 179 vectors, 0 failed. `ex-vec coverage`: 0 not covered (rule 17 and 2g not
+looked for). `ex-vec faults`: 174 caught, 0 still passing, 15 held by the crate's tests, 1
+waits (`LossFromOwed`).
+
+Suite (logged, "run 5: two notice batches"): pass, 120 tests, 168.2 s.

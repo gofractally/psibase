@@ -219,7 +219,7 @@ impl Model {
                 .gens
                 .get(g)
                 .filter(|gen| gen.open && gen.s > 0)?;
-            // W (run 5, the coordinator's 19:40 line): with `sf = SL - SN - due`,
+            // W (run 5, the coordinator's 19:40 line): with `sf = SL - SN - SN0 - due`,
             // `sf + clamp(floor((E - now * SN) / notice_secs), 0, SN)`, read
             // from the level's stored figures (what a service has on the walk).
             // `SN` and `E` are the level's current BATCH of notices: those given
@@ -228,32 +228,46 @@ impl Model {
             // run out and that nobody has ended still counts negative against
             // the others of the batch, never below 0 for the batch, until
             // anybody ends it (16b).
+            // Run 5, the coordinator's 20:00 line: TWO batches side by side.
+            // The older one (`SN0`, `E0`) counts by the same formula of its
+            // own, so a notice of it that still runs when a new batch starts
+            // goes on thinning: nothing is dropped.
             let (now, secs) = (m2.time, m2.params.notice_secs.max(1));
-            let (sn, e) = (lg.sn, lg.e);
             let unclamped = self.faults.has(Fault::NoticeNotClamped);
-            let spent = w(sn).mul(w(now));
-            let left = if e <= spent {
-                0
-            } else if self.faults.has(Fault::NoticeNotThinned) {
-                // PLANTED: the whole commitment until the end.
-                sn
+            let mut counted = lg.free();
+            let mut under = 0u128;
+            // PLANTED (OlderNotCounted): the current batch only.
+            let older = if self.faults.has(Fault::OlderNotCounted) {
+                (0, W::ZERO)
             } else {
-                e.sub(spent)
-                    .div_floor(w(secs))
-                    .to_u128()
-                    .map_or(sn, |v| v.min(sn))
+                (lg.sn0, lg.e0)
             };
-            let mut counted = lg.free() + left;
-            if unclamped && e < spent {
-                // PLANTED (NoticeNotClamped): no clamp at 0: what the level's notices are
-                // past their end is taken from the orders of the level that gave no notice.
-                let under = spent
-                    .sub(e)
-                    .div_ceil(w(secs))
-                    .to_u128()
-                    .unwrap_or(u128::MAX);
-                counted = counted.saturating_sub(under);
+            for (sn, e) in [(lg.sn, lg.e), older] {
+                let spent = w(sn).mul(w(now));
+                counted += if e <= spent {
+                    0
+                } else if self.faults.has(Fault::NoticeNotThinned) {
+                    // PLANTED: the whole commitment until the end.
+                    sn
+                } else {
+                    e.sub(spent)
+                        .div_floor(w(secs))
+                        .to_u128()
+                        .map_or(sn, |v| v.min(sn))
+                };
+                if unclamped && e < spent {
+                    // PLANTED (NoticeNotClamped): no clamp at 0: what a batch's notices are
+                    // past their end is taken from the orders of the level that gave no notice.
+                    under = under.saturating_add(
+                        spent
+                            .sub(e)
+                            .div_ceil(w(secs))
+                            .to_u128()
+                            .unwrap_or(u128::MAX),
+                    );
+                }
             }
+            counted = counted.saturating_sub(under);
             Some((
                 *key,
                 *g,
