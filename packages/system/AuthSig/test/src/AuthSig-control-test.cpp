@@ -1607,6 +1607,55 @@ TEST_CASE("auth-sig: an acceptance by an account owned through auth-delg ends wh
    }
 }
 
+// The same through a chain of owners: sub is owned by app, app by alice.
+// What sub sends is signed with alice's keys, two owners up.
+TEST_CASE("auth-sig: an acceptance by an account owned through a chain of owners ends when a "
+          "key at the end of the chain is replaced")
+{
+   Fixture       f;
+   Key           bobOwner, bobActive, k1;
+   AccountNumber bob{"bobbobbob"};
+   auto          app = AccountNumber{"ownedapp"};
+   auto          sub = AccountNumber{"ownedsub"};
+   f.create(bob, bobOwner, bobActive);
+   REQUIRE(f.t.from(f.other)
+               .to<AuthDelegate>()
+               .newAccount(app, f.alice, NewAccountMode::requireNew)
+               .succeeded());
+   REQUIRE(f.t.from(f.other)
+               .to<AuthDelegate>()
+               .newAccount(sub, app, NewAccountMode::requireNew)
+               .succeeded());
+   transactor<StagedTxService> asSub{sub, StagedTxService::service};
+   transactor<StagedTxService> asBob{bob, StagedTxService::service};
+
+   f.t.startBlock();
+   auto id = f.t.from(f.other)
+                 .to<StagedTxService>()
+                 .propose(std::vector<Action>{f.nop(sub), f.nop(bob)}, true)
+                 .returnVal();
+   auto txid   = f.t.from(f.other).to<StagedTxService>().get_staged_tx(id).returnVal().txid;
+   auto staged = [&]
+   { return f.t.from(f.other).to<StagedTxService>().get_staged_tx(id).succeeded(); };
+
+   REQUIRE(f.push(asSub.accept(id, txid), f.active).succeeded());
+   REQUIRE(staged());
+   SECTION("the key is replaced: the acceptance is gone")
+   {
+      REQUIRE(f.push(f.as.setActive(k1.spec()), f.owner).succeeded());
+      REQUIRE(f.push(asBob.accept(id, txid), bobActive).succeeded());
+      CHECK(staged());
+      // Given again with the new key, it counts.
+      REQUIRE(f.push(asSub.accept(id, txid), k1).succeeded());
+      CHECK(!staged());
+   }
+   SECTION("no key is replaced: it counts")
+   {
+      REQUIRE(f.push(asBob.accept(id, txid), bobActive).succeeded());
+      CHECK(!staged());
+   }
+}
+
 // auth-delg::setOwner hands an owned account to another owner: it changes
 // who controls the account as accounts::setAuthServ does, and is on
 // neither list of control actions (auth-sig's isControlAction, auth-multi's
