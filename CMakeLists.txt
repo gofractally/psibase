@@ -861,6 +861,8 @@ add_dependencies(AuthDelegateClientPlugin UnionVoteUi)
 include(libraries/psibase/sdk/pack_service.cmake)
 
 set(SERVICE_DIR ${CMAKE_CURRENT_BINARY_DIR}/share/psibase/packages)
+# A package that left the tree leaves its .psi in an older build folder: removed here, by name.
+include(cmake/RetiredPackages.cmake)
 
 set(PSIBASE_VERSION 0.29)
 
