@@ -88,11 +88,15 @@ const closed = (c) => ({
 // WHAT ACCOUNTS ARE CALLED (long names, gofractally/psibase#2608). An account is a number. The service, the reads
 // above and `describe` say one as the text of its number: its name where the name fits the number, and `#` and 13
 // characters where it does not, which is no name. The client plugin gives the NAMES (`names`: each account's name,
-// the same whichever of its texts it came as; an account the host cannot name, as the text of its number). So here:
+// the same whichever of its texts it came as; an account the host cannot name, as the text of its number). THE PAGE
+// HOLDS NAMES (who is signed in, as the host names them; the account of its address) and tells whose a thing is by
+// holding the two against one another. So here:
+//   - every account of what a read answers reaches the page by its name (`byName`);
 //   - what an action would do is shown with names (`named`); what somebody wrote is left as they wrote it;
 //   - whether two texts are one account is decided by their answers (`which`), never by their letters.
 // (One-shot, as every read of this file is: it goes with them when this page reads live, #2712.)
 const NUMBERED = /#[a-z2-7]{13}(?![a-z0-9])/g;
+const NUMBER = /^#[a-z2-7]{13}$/;
 /** The names the page was given so far, by the text of the account's number: what `nameOf` answers from. */
 const known = new Map();
 /** What each of `texts` is called, in ONE asking; the texts as they came where the plugin gives no such answer. */
@@ -107,6 +111,27 @@ const names = async (texts) => {
     said.forEach((name, i) => name !== texts[i] && !name.startsWith("#") && known.set(texts[i], name));
     return said;
 };
+/**
+ * THE ACCOUNTS of what the reads answer, by the shape of the answer: `say` is given each account's text, and what it
+ * answers takes the text's place. (A label, a reason and a method are not accounts.)
+ */
+const ACCOUNTS = {
+    record: (r, say) => ({ ...r, account: say(r.account), members: r.members.map((m) => ({ ...m, account: m.account && say(m.account) })), invited: r.invited.map((i) => ({ ...i, account: say(i.account), by: say(i.by) })), definedBy: r.definedBy && say(r.definedBy) }),
+    proposal: (p, say) => ({ ...p, account: say(p.account), onBehalfOf: p.onBehalfOf.map(say), proposer: say(p.proposer), approved: p.approved.map((a) => ({ ...a, member: say(a.member) })), rejected: p.rejected.map((a) => ({ ...a, member: say(a.member) })), canStillApprove: p.canStillApprove.map(say), steps: p.steps.map((st) => ({ ...st, account: say(st.account) })), sentAs: say(p.sentAs), actions: p.actions.map((a) => ({ ...a, sender: say(a.sender), service: say(a.service) })) }),
+    closed: (c, say) => ({ ...c, account: say(c.account), by: c.by && say(c.by), proposer: say(c.proposer), approved: c.approved.map(say), rejected: c.rejected.map(say), methods: c.methods.map((m) => ({ ...m, service: say(m.service) })) }),
+};
+/** `answers` (each of the shape `accounts`) with every account said by its NAME: one asking for all of them, none where no account is said by a number. */
+const byName = async (accounts, answers) => {
+    const said = new Set();
+    answers.forEach((answer) => accounts(answer, (text) => (said.add(text), text)));
+    const numbered = [...said].filter((text) => NUMBER.test(text));
+    if (!numbered.length) return answers;
+    const called = await names(numbered);
+    const name = new Map(numbered.map((text, i) => [text, called[i]]));
+    return answers.map((answer) => accounts(answer, (text) => name.get(text) ?? text));
+};
+/** One answer, or none, the same way. */
+const oneByName = async (accounts, answer) => (answer ? (await byName(accounts, [answer]))[0] : answer);
 /** Which of `texts` are the account `account`: one asking, and nothing asked where there is nothing to tell apart. */
 const which = async (account, texts) => {
     if (!texts.length) return [];
@@ -152,24 +177,24 @@ const newOf = async (list, before, account) => {
 /** @type {import("/hooks.js").Hooks} */
 export const hooks = {
     mayAct: (role, who) => read("may_act", { role, person: who }),
-    record: async (account) => record(await read("record", { account })),
-    awaiting: async (who) => ((person = who), (await read("awaiting", { person: who })).map(proposal)),
-    proposalsOf: async (account) => (await read("proposals_of", { account })).map(proposal),
-    proposedBy: async (who) => ((person = who), (await read("proposed_by", { person: who })).map(proposal)),
-    proposal: async (id) => proposal(await read("proposal", { id })),
-    history: async (account) => (await read("history", { account })).map(closed),
+    record: async (account) => oneByName(ACCOUNTS.record, record(await read("record", { account }))),
+    awaiting: async (who) => ((person = who), byName(ACCOUNTS.proposal, (await read("awaiting", { person: who })).map(proposal))),
+    proposalsOf: async (account) => byName(ACCOUNTS.proposal, (await read("proposals_of", { account })).map(proposal)),
+    proposedBy: async (who) => ((person = who), byName(ACCOUNTS.proposal, (await read("proposed_by", { person: who })).map(proposal))),
+    proposal: async (id) => oneByName(ACCOUNTS.proposal, proposal(await read("proposal", { id }))),
+    history: async (account) => byName(ACCOUNTS.closed, (await read("history", { account })).map(closed)),
     /**
      * The person the service answers on the page of `account`: the service answers "how many wait for <person>" only
      * to that person, so the member it answers about is who is asking. (`told`, the name the page was given, is
-     * tried first; where nobody fits, it stands.)
+     * tried first; where nobody fits, it stands. A member is said by name, as everywhere on the page.)
      */
     answeredAs: async (account, told) => {
-        const members = ((await read("record", { account }))?.members ?? []).map((m) => m.account).filter(Boolean);
+        const members = ((await hooks.record(account))?.members ?? []).map((m) => m.account).filter(Boolean);
         for (const person of [told, ...members.filter((m) => m !== told)]) if (await read("waiting_count", { person, role: account }).then(() => true, () => false)) return person;
         return told;
     },
     /** The account's proposals that have the approvals they need and only wait to be sent (any member may send). */
-    readyOf: async (account) => (await read("ready_of", { account })).map(proposal),
+    readyOf: async (account) => byName(ACCOUNTS.proposal, (await read("ready_of", { account })).map(proposal)),
     waitingCount: async (who, role) => Number(await read("waiting_count", { person: who, role })),
     sendOutcome: async (account, who) => {
         const o = await read("send_outcome", { account, person: who });
@@ -242,6 +267,6 @@ export const hooks = {
             return { title: String(action.method).startsWith("#") ? action.service : `${action.service}: ${action.method}`, unknown: true, sections: [], cautions: [], compared: true };
         }
     },
-    // An account's name where a description asked for it (`named`); else the text the page has of it.
+    // An account's name where the plugin gave one for the text the page has of it; else that text.
     nameOf: (account) => known.get(account) ?? account,
 };
