@@ -2082,10 +2082,33 @@ impl Run {
                 .sum::<u128>();
         let excess_owed = excess > 0 && row_then < excess as u128 && !f.has(Fault::ExcessUntested);
         if excess_owed {
-            if !f.has(Fault::ExcessDropped) {
-                p.due[t] = add(p.due[t], excess)?;
-                let debt = &mut self.m.s2.markets.get_mut(&mk).expect("market").debt[t];
-                debt.due = add(debt.due, excess)?;
+            // 19 Dec (the coordinator's ruling of C4 applied here: never a refusal inside K1):
+            // AN EXCESS THAT DOES NOT FIT `DUE[t]` OR THE POSITION'S FIGURE STAYS IN THE
+            // RESERVE `R[t]` IT WAS RAISED FROM. The step is made, the debt repaid whole,
+            // nothing is owed for it. THE ONE PLACE AN ACCOUNT GOES WITHOUT ATOMS THAT WERE
+            // ITS OWN: under what one atom of its collateral fetches, and only with `DUE` of
+            // the token within one excess of 2^64. `kept` names it for the step check, which
+            // fails such a step.
+            // PLANTED (ExcessFitUnasked): not asked; the add answers `overflow`.
+            // PLANTED (ExcessKeptDropped): it does not stay in the reserve either.
+            let all = self.m.s2.markets[&mk].debt[t].due;
+            let fits = p.due[t].checked_add(excess).is_some() && all.checked_add(excess).is_some();
+            if fits || f.has(Fault::ExcessFitUnasked) {
+                if !f.has(Fault::ExcessDropped) {
+                    p.due[t] = add(p.due[t], excess)?;
+                    let debt = &mut self.m.s2.markets.get_mut(&mk).expect("market").debt[t];
+                    debt.due = add(debt.due, excess)?;
+                }
+            } else {
+                if !f.has(Fault::ExcessKeptDropped) {
+                    let m = self.mk(mk);
+                    if t == 0 {
+                        m.x = add(m.x, excess)?;
+                    } else {
+                        m.y = add(m.y, excess)?;
+                    }
+                }
+                self.x2.kept.push((who.to_string(), mk, t, excess));
             }
             if f.has(Fault::ExcessOwedHeld) {
                 p.held[t] = add(p.held[t], excess)?;

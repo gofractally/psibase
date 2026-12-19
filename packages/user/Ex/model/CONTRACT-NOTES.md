@@ -5116,6 +5116,71 @@ so none sent it. The lent-out state the figures need (interest past `R + F`, the
 leaving or a small position covered whole) is reached by the vectors and the typed test, by
 hand-made play, not by a stream.
 
+### 19 Dec: the clock step never refuses for a figure that does not fit (C4c); an excess that does not fit stays in the reserve
+
+The audit above found one class with no rule behind it: figures that count tokens the row does
+not hold (`SD`, the pots, `OWED`, `DUE`, `LOST`) can pass a u64, and C4's add to the pot
+answered `overflow` inside the clock step. The coordinator's decision (at C4 in actions-2.md,
+verbatim there): "the clock step never refuses for a figure that does not fit. For one token in
+one clock step the interest is charged WHOLE OR NOT AT ALL ... Never a part." Refusing a
+token's listing for its supply is out; leaving it is out.
+
+**C4c, built** (`src/stage2.rs`, `clock_step`). For a token's charge `I` (C4b's), its lenders'
+part `IL` and the step of `A`: if `SD + I`, the pot `+ (I - IL)`, `OWED + IL` or `A` + its step
+would pass its type, nothing of `I` is charged in that clock step: the four figures stand,
+nothing is carried, the clock step and its K1 go on, the other token is judged on its own.
+`OWED`'s add, which nothing asked before, is in the test. No event says the amount (none says
+C4b's forgone part either; the coordinator: "No event for forgone interest: agreed, none is
+declared"); the model's measure `forgone` has it and the new `unfit` names it.
+
+**K4, built** (`src/debt.rs`, `cover_step`). A cover step's unpaid excess that does not fit
+`DUE[t]` or the covered account's own figure STAYS IN THE RESERVE `R[t]` it was raised from:
+the step is made, the debt repaid whole, nothing is owed for it. This is the one place where an
+account goes without atoms that were its own: at most one excess (under what one atom of its
+collateral fetches), and only with the row short of it and `DUE` of the token within one excess
+of 2^64. The model's `kept` names it.
+
+**Where the other adds sit, and what was left.** `DUE[t]` and a position's `due[t]` at a lend
+order's leaving: the sender's own action, `overflow` is that action's refusal: left. `LOST[t]`:
+K6's `lose` alone writes it, inside a cover step, only where a position ran out of collateral;
+I16 already fails that step and the service does not build K6: left as it is, so that nothing
+hides a booked loss. The add of the kept excess to `R[t]` is itself checked: it can answer
+`overflow` only with the reserve within one excess of 2^64 (not this rule's state).
+
+**A failed step, not a quiet branch.** `check2::check_step` fails a step whose `unfit` or
+`kept` is not empty (`C4: ... of interest was not charged: a figure it feeds would not fit`;
+`K4: ... an excess of ... did not fit what the pool owes and stayed in the reserve`). The
+streams run it after every accepted action (`check_invariants`), and so does the vectors'
+runner: a stream or a vector that reached either would be red, like a default under I16. No
+reason was seen against failing the interest's case the same way as the excess's.
+
+**Typed, on states set by hand that no play reaches** (`tests/hand2.rs`; `LOST` is raised by as
+much as the figure, so that I1' holds in the state as set):
+
+| test | the state | what the step does | planted, red |
+|---|---|---|---|
+| `the_clock_step_never_refuses_for_a_figure_that_does_not_fit` | the lent-out market; (a) the quote pot at 2^64 - 1; (b) `OWED[quote]` at 2^64 - 1 | an hour's poke is accepted; the 1,994,074 of quote interest are not charged (`SD`, pot, `OWED`, `A` as they were); `forgone` and `unfit` say the amount; the state check holds; the step check fails the step by name | `ClockFigureUnchecked`: the poke is `overflow`. `InterestHalfCharged`: `SD` rises by the interest and I1' fails |
+| `an_excess_that_does_not_fit_stays_in_the_reserve` | the emptied row (12 atoms); `DUE[quote]` and carol's figure at 2^64 - 1 | the poke covers carol (3,299 base leave her row, reward 1); her debt is 0; her figure and `DUE` stand; the quote reserve is 99 larger than in the play where the 99 are owed; `kept` says (carol, 99); the state check holds; the step check fails the step by name | `ExcessFitUnasked`: the poke is `overflow`. `ExcessKeptDropped`: I1' fails |
+
+The four plants have no family (`ex-vec faults` lists them under "held by the crate's tests"):
+no vector can reach a figure at the top of its type.
+
+ONE TEST OF RULE 4c STOOD ON THE OLD REFUSAL and was red on the first whole run (535.9 s,
+fail, 179 tests): `an_entry_in_proportion_refuses_its_question_before_its_clock_step` set the
+quote pot to the end of a u64 so that the entry's clock step itself answered `overflow`, and
+showed there that `no market`, `not this market's token` and `zero amount` come first (planted
+`EnterClockBeforeChecks`: the clock step and covers first, `overflow`). The clock step no
+longer refuses there, so that state shows nothing. What still refuses before the figure is
+read is the entry's COVERS: a cover's reward that does not fit the sender's own spot row is
+`overflow` (the sender's own row, so the action's own refusal and not the row alarm). The test
+now stands on that state, the one of the test beside it (`proportion-enter-crowd` with bob
+outside, alice's base row 100 under the most a row holds), with the same plant and no second
+one: honest `not this market's token` and `zero amount`, planted `overflow` for both. The
+sentence at rule 4c further up in these notes ("the only kind where the clock step itself
+refuses: the quote pot at the end of a u64") is as of before this section. Tests only: nothing
+under `src` changed for it. Not looked for: whether anything else in a clock step can still
+refuse; the four figures C4c names are the ones the interest feeds.
+
 ### For the service builder and the page builder: the list (declared shapes as run 5 leaves them)
 
 No list under this name stood before 19 Dec (the notes said "for the service builder" rule by
@@ -5308,6 +5373,53 @@ place. Each line names where the contract states it; the contract's dated line d
     found a row that ran short, never a refusal to pin.
 21. **The model's planted faults are at 266 of 512** (the set holds 512 since 9564868f2d; new:
     the eleven of family `due` and `RowAlarmOff`).
+
+22. **Service: the clock step never refuses for a figure that does not fit (C4c), and a cover
+    step never refuses for its excess** (19 Dec; actions-2.md at C4, K4 and 7L, the lines of that
+    date; above, "the clock step never refuses"). NO SHAPE CHANGES, no event.
+    - C4: before charging a token's interest, test all four adds (`SD + I`, the pot `+ (I - IL)`,
+      `OWED + IL`, `A` + its step). If one would pass its type, charge nothing of that token in
+      this clock step and go on; never charge a part. Do not abort.
+    - K4: an unpaid excess is added to `DUE[t]` and the account's `due[t]` only where both adds
+      fit; where one does not, add the excess to the reserve `R[t]` instead and go on.
+    - At a lend order's leaving the same adds may abort the action (`overflow`): the sender's own.
+    - No play at a real supply reaches either (a figure within reach of 2^64 atoms); the model's
+      step check fails a step that does, so a test of the service that meets one has found a
+      state to report, not a branch to pin.
+    - The model's planted faults are at 270 of 512 (new, held by typed tests on hand states:
+      `ClockFigureUnchecked`, `InterestHalfCharged`, `ExcessFitUnasked`, `ExcessKeptDropped`).
+
+23. **LEFT FOR THE NEXT BUILDER, FIRST: THE FAR-LEVEL PLAY** (19 Dec; above, the audit, "OPEN,
+    TO BE PLAYED"). Not built and not played here. The question, the coordinator's words: "can
+    anybody, by resting orders of their own (an ask whose r x p passes a u64 at a price a cover
+    step may walk; a bid side likewise if a mirrored line exists; a generation brought near its
+    accumulator's limit), make a cover step, K1/K1b's walk, or anything else inside the clock
+    step answer `overflow`, so that the clock step is refused?" What is known is in the audit:
+    stage 1's three facts (`placeLimit` checks the quote of a bid only; `rounding-grid-top`: an
+    ask of 5 atoms at the top of the grid rests and a take that reaches it is `overflow`; no
+    test holds the generation's accumulator) and what the cover's sale does with a level today
+    (`src/debt.rs`, `sale`): a quote that does not fit counts as "the collateral cannot pay it"
+    and ends the sale as OUT OF COLLATERAL (the branch that books a loss unless rule H held the
+    step back): play that first; the accumulator, the generation's `due`, `unclaimed`, the pots
+    and the sale's sums pass `overflow` up and refuse the step. The rule a finding there would
+    fall under is C4c's: never a refusal inside the clock step or K1.
+24. **LEFT FOR THE NEXT BUILDER, SECOND: STOP CODE 5** (the coordinator, 19 Dec: "YES, a stop
+    code of its own (5, the pool has none of this token unlent) so a page can tell it from the
+    band; `stopped` 3 keeps the band alone ... with its vector re-pinned (`band-reserve-lent` and
+    whatever else answers 3 for this reason) and its plant (5 answered as 3)"). NOT BUILT: item
+    17 above still describes what a build answers (3 for both bounds). What it takes, as read:
+    the take's legs (`src/model.rs`, where `band_cut` is set for a buy and for a sell) and the
+    repayment's sale (`src/debt.rs`, the two places that set `stopped = 3`) learn WHICH of 9b's
+    two bounds ended the last pool leg: the leg the second bound allows by itself (a band with
+    no reference reserves and the same `sd`) equals the leg that was made; `stopped2`
+    (`src/stage2.rs`) then answers 5, and the break-even's rule about 3 (`EvenCodeFirst`) reads
+    3 or 5; the streams' count of takes ended at the band counts both. NOT DECIDED BY THE WORDS:
+    a leg both bounds end at the same atom (the reading prepared: 5, the lent reserve does not
+    pass with time alone; shapes: 5; 3; a code for both), and 5's place among 1, 2 and 4 (the
+    reading prepared: exactly 3's). A scratch script with these edits stands at
+    `model/target/d4/edit_c.py` on the machine of this piece (not in git; NEVER RUN; its dry
+    run found every anchor once on the tree of the due figure's commit): a start, not a
+    finished piece: no vector was regenerated with it and nothing of it was compiled.
 
 #### For the caller of enterInProportion (PSI-dev)
 

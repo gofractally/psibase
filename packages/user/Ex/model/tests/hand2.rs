@@ -4016,18 +4016,34 @@ fn an_entry_accepted_where_its_covers_are_refused_fails_the_check_loudly() {
 
 /// Rule 4c under stage 2 (run 5, the coordinator's point 4): what an entry in proportion
 /// refuses before anything of stage 2 (`no market`, `not this market's token`, `zero amount`)
-/// comes before its clock step and covers. A STATE BY HAND, the only kind where the clock
-/// step itself refuses: `proportion-enter-clock-long` before the hour, the quote pot set to
-/// the end of a u64, so the hour's interest does not fit: the clock step is `overflow`.
-/// PLANTED (EnterClockBeforeChecks): the clock step first: `overflow` where the rule says
-/// `not this market's token` and `zero amount`.
+/// comes before its clock step and covers. A STATE BY HAND, the only kind where they refuse:
+/// the state of the test above (`proportion-enter-crowd` with bob outside, alice's spot row
+/// of base at 100 under the most a row holds): the reward of bob's cover does not fit the
+/// sender's own row, so the entry's covers are `overflow`. (Until 19 Dec the state was a
+/// quote pot at the end of a u64, where the clock step itself refused; C4c ended that
+/// refusal: such a clock step is accepted and charges none of that interest.)
+/// PLANTED (EnterClockBeforeChecks): the clock step and covers first: `overflow` where the
+/// rule says `not this market's token` and `zero amount`.
 #[test]
 fn an_entry_in_proportion_refuses_its_question_before_its_clock_step() {
-    let name = "proportion-enter-clock-long";
-    let n = file(name)["steps"].as_array().unwrap().len();
+    let name = "proportion-enter-crowd";
+    let v = file(name);
+    let step = v["steps"].as_array().unwrap().len() - 3;
+    let s = &v["steps"][step];
+    let time = s["time"].as_u64().unwrap() as u32;
+    let Action::EnterInProportion {
+        market: mk,
+        token: base,
+        amount: some,
+        ..
+    } = vector::action(s["action"].as_str().unwrap(), &s["args"]).unwrap()
+    else {
+        panic!("the step is the entry in proportion");
+    };
     let ask = |faults: Faults, market: u32, token: u32, amount: u64| {
-        let mut m = at(name, n - 4, Faults::NONE);
-        m.markets.get_mut(&1).unwrap().fy = u64::MAX - 100;
+        let mut m = at(name, step, Faults::NONE);
+        let row = (ex_model::ledger::Address::spot("alice"), 1);
+        m.ledger.rows.get_mut(&row).unwrap().amount = u64::MAX - 100;
         m.faults = faults;
         let action = Action::EnterInProportion {
             market,
@@ -4035,17 +4051,15 @@ fn an_entry_in_proportion_refuses_its_question_before_its_clock_step() {
             amount,
             at_most: u64::MAX,
         };
-        m.step(4604, "alice", &action).map(|_| ()).unwrap_err()
+        m.step(time, "alice", &action).map(|_| ()).unwrap_err()
     };
     let planted = Faults::one(Fault::EnterClockBeforeChecks);
-    assert_eq!(ask(Faults::NONE, 9, 1, 5), "no market");
-    assert_eq!(ask(Faults::NONE, 1, 9, 5), "not this market's token");
-    assert_eq!(ask(Faults::NONE, 1, 1, 0), "zero amount");
-    assert_eq!(ask(Faults::NONE, 1, 2, 0), "zero amount");
-    assert_eq!(ask(Faults::NONE, 1, 1, 5), "overflow");
-    assert_eq!(ask(planted, 1, 9, 5), "overflow");
-    assert_eq!(ask(planted, 1, 1, 0), "overflow");
-    assert_eq!(ask(planted, 1, 2, 0), "overflow");
+    assert_eq!(ask(Faults::NONE, 99, base, some), "no market");
+    assert_eq!(ask(Faults::NONE, mk, 99, some), "not this market's token");
+    assert_eq!(ask(Faults::NONE, mk, base, 0), "zero amount");
+    assert_eq!(ask(Faults::NONE, mk, base, some), "overflow");
+    assert_eq!(ask(planted, mk, 99, some), "overflow");
+    assert_eq!(ask(planted, mk, base, 0), "overflow");
 }
 
 /// One action as the vectors write it, played on `m`; a refused action leaves `m` as it was.
@@ -4582,4 +4596,139 @@ fn an_emptied_pool_row_does_not_stop_the_market() {
     .unwrap();
     assert_eq!(amounts(&out), vec![280_962, 2_838, 3, 37]);
     assert_eq!((row(&after), owes(&after, "carol")), (12 + 280_925, 0));
+}
+
+/// THE CLOCK STEP NEVER REFUSES FOR A FIGURE THAT DOES NOT FIT (19 Dec, the coordinator at C4).
+/// TWO STATES SET BY HAND, WHICH NO PLAY REACHES (a figure at 2^64 - 1 needs a token whose
+/// supply is over 2^63 atoms, or a debt carried to several times the supply): the lent-out
+/// market of `pool_row_scenario(false)` with (a) the quote pot, (b) `OWED[quote]` raised to
+/// 2^64 - 1; `LOST[quote]` is raised by as much, so that I1' holds in the state as set. An
+/// hour later a poke would charge the quote's interest. THE RULE: the poke is accepted, NONE
+/// of that interest is charged (`SD`, the pot, `OWED` and `A` stand), the model's measure
+/// `forgone` has the amount, every sum of the state check holds, and the STEP check fails the
+/// step by name (a stream that reached it would stop there).
+/// PLANTED (ClockFigureUnchecked, the rule before): the poke is `overflow`.
+/// PLANTED (InterestHalfCharged): accepted, and the sums are broken (I1').
+#[test]
+fn the_clock_step_never_refuses_for_a_figure_that_does_not_fit() {
+    use serde_json::json;
+    let poke = || json!({ "market": 1 });
+    let at = EMPTIED_AT + 3_600;
+    let honest = pool_row_scenario(false);
+    // The same poke on the state as played: the interest is charged whole.
+    let (charged, out) = would(&honest, at, "alice", "poke", poke()).unwrap();
+    let interest = charged.s2.markets[&1].debt[1].sd - honest.s2.markets[&1].debt[1].sd;
+    assert!(interest > 1_000 && out.more.unfit.is_empty() && out.more.forgone.is_empty());
+    assert_eq!(interest, 1_994_074);
+    assert!(charged.markets[&1].fy > honest.markets[&1].fy);
+    assert!(charged.s2.markets[&1].debt[1].owed > honest.s2.markets[&1].debt[1].owed);
+    for owed_at_limit in [false, true] {
+        let mut m = honest.clone();
+        let raised = if owed_at_limit {
+            let d = &mut m.s2.markets.get_mut(&1).unwrap().debt[1];
+            std::mem::replace(&mut d.owed, u64::MAX) ^ u64::MAX
+        } else {
+            let pool = m.markets.get_mut(&1).unwrap();
+            std::mem::replace(&mut pool.fy, u64::MAX) ^ u64::MAX
+        };
+        m.s2.markets.get_mut(&1).unwrap().debt[1].lost += raised;
+        check_invariants_of(&m).unwrap();
+        let (after, out) = would(&m, at, "alice", "poke", poke()).unwrap();
+        let (was, now) = (&m.s2.markets[&1].debt[1], &after.s2.markets[&1].debt[1]);
+        assert_eq!(
+            (now.sd, now.owed, now.a, after.markets[&1].fy),
+            (was.sd, was.owed, was.a, m.markets[&1].fy),
+            "owed at its limit: {owed_at_limit}"
+        );
+        assert_eq!(out.more.unfit, vec![(1, 1, interest)]);
+        assert_eq!(out.more.forgone, vec![(1, 1, interest)]);
+        assert_eq!(after.s2.markets[&1].time, at);
+        check_invariants_of(&after).unwrap();
+        let action = ex_model::vector::action("poke", &poke()).unwrap();
+        let said = ex_model::check::check_step(&m, "alice", &action, &after, &out).unwrap_err();
+        assert!(
+            said.starts_with(&format!(
+                "C4: market 1 token 1: {interest} of interest was not charged"
+            )),
+            "{said}"
+        );
+        // The base token's interest is judged on its own (nothing is owed of base here).
+        assert_eq!(now.rate, charged.s2.markets[&1].debt[1].rate);
+        let mut planted = m.clone();
+        planted.faults = Faults::one(Fault::ClockFigureUnchecked);
+        assert_eq!(
+            would(&planted, at, "alice", "poke", poke()).map(|_| ()),
+            Err("overflow".to_string())
+        );
+        planted.faults = Faults::one(Fault::InterestHalfCharged);
+        let (half, _) = would(&planted, at, "alice", "poke", poke()).unwrap();
+        assert_eq!(half.s2.markets[&1].debt[1].sd, was.sd + interest);
+        let sums = check_invariants_of(&half).unwrap_err();
+        assert!(sums.contains("I1"), "{sums}");
+    }
+}
+
+/// AN EXCESS THAT DOES NOT FIT `DUE` STAYS IN THE RESERVE (19 Dec, the coordinator's ruling of
+/// C4 applied to K4: never a refusal inside K1). A STATE SET BY HAND, WHICH NO PLAY REACHES:
+/// the emptied market of `pool_row_scenario(true)` with `DUE[quote]` and carol's own figure at
+/// 2^64 - 1 (and `LOST[quote]` raised by as much, so that I1' and I19 hold in the state as
+/// set). At +1,084,473 the poke covers carol and her excess of 99 can neither be paid (the row
+/// holds 12) nor be added to what she is owed. THE RULE: the cover step is made, her debt is
+/// repaid whole, `DUE` and her figure stand, and the 99 stay in the quote reserve; the sums
+/// hold; the STEP check fails the step by name.
+/// PLANTED (ExcessFitUnasked): the poke is `overflow`. (ExcessKeptDropped): I1'.
+#[test]
+fn an_excess_that_does_not_fit_stays_in_the_reserve() {
+    use serde_json::json;
+    let poke = || json!({ "market": 1 });
+    let at = EMPTIED_AT + 1_084_473;
+    let played = pool_row_scenario(true);
+    let carol = ("carol".to_string(), 1);
+    // As played: 99 owed to carol.
+    let (owed, out) = would(&played, at, "alice", "poke", poke()).unwrap();
+    assert_eq!(
+        (
+            owed.s2.positions[&carol].due,
+            owed.s2.markets[&1].debt[1].due
+        ),
+        ([0, 99], 99)
+    );
+    assert!(out.more.kept.is_empty());
+    let mut m = played.clone();
+    m.s2.positions.get_mut(&carol).unwrap().due[1] = u64::MAX;
+    {
+        let d = &mut m.s2.markets.get_mut(&1).unwrap().debt[1];
+        d.due = u64::MAX;
+        d.lost += u64::MAX;
+    }
+    check_invariants_of(&m).unwrap();
+    let (after, out) = would(&m, at, "alice", "poke", poke()).unwrap();
+    let p = &after.s2.positions[&carol];
+    assert_eq!((p.ds, p.due, p.held[1]), ([0, 0], [0, u64::MAX], 0));
+    assert_eq!(after.s2.markets[&1].debt[1].due, u64::MAX);
+    assert_eq!(after.markets[&1].y, owed.markets[&1].y + 99);
+    assert_eq!(after.markets[&1].x, owed.markets[&1].x);
+    assert_eq!(out.more.kept, vec![("carol".to_string(), 1, 1, 99)]);
+    assert_eq!(
+        out.transfers.iter().map(|x| x.amount).collect::<Vec<_>>(),
+        vec![3_299, 1]
+    );
+    check_invariants_of(&after).unwrap();
+    let action = ex_model::vector::action("poke", &poke()).unwrap();
+    let said = ex_model::check::check_step(&m, "alice", &action, &after, &out).unwrap_err();
+    assert!(
+        said.starts_with("K4: carol market 1 token 1: an excess of 99 did not fit"),
+        "{said}"
+    );
+    let mut planted = m.clone();
+    planted.faults = Faults::one(Fault::ExcessFitUnasked);
+    assert_eq!(
+        would(&planted, at, "alice", "poke", poke()).map(|_| ()),
+        Err("overflow".to_string())
+    );
+    planted.faults = Faults::one(Fault::ExcessKeptDropped);
+    let (dropped, _) = would(&planted, at, "alice", "poke", poke()).unwrap();
+    assert_eq!(dropped.markets[&1].y, owed.markets[&1].y);
+    let sums = check_invariants_of(&dropped).unwrap_err();
+    assert!(sums.contains("I1"), "{sums}");
 }

@@ -314,6 +314,10 @@ faults! {
     ClaimRefusedWhole = "due", "a `claim` that has proceeds to pay or an order to remove is refused whole, `pool is lent out`, while the POOL row is short of the order's interest (the rule before)";
     BorrowRowUnasked = "due", "a margin take's borrow is sent without asking whether the POOL row holds it: where it does not the take is refused in the ledger's words (the alarm `fault: row`), not `pool is lent out`";
     RowAlarmOff = "", "the alarm `fault: row` is taken out: the ledger's refusal of a transfer that is not the sender's own payment comes back in the ledger's words, as before 19 Dec (the streams let it pass as a refusal)";
+    ClockFigureUnchecked = "", "C4 asks only whether `SD` takes the interest (the rule before 19 Dec): where the pot, `OWED` or `A` would pass its type the clock step answers `overflow`, and with it every action of the market";
+    InterestHalfCharged = "", "interest that does not fit one of the figures it feeds is charged figure by figure, wherever it fits (the debt charged and the pot not credited)";
+    ExcessFitUnasked = "", "a cover step's owed excess is added to `DUE` and the position's figure unasked: where it does not fit the cover step answers `overflow`";
+    ExcessKeptDropped = "", "an excess that does not fit `DUE` is written nowhere: it does not stay in the reserve it was raised from";
 }
 
 /// A set of planted faults. Run 5, 19 Dec (the coordinator's "widening the planted-fault

@@ -1015,6 +1015,21 @@ pub fn check_step(
         Action::TokensTransfer { .. } | Action::TokensSetReject { .. }
     );
     let margin_mode = matches!(action, Action::Take { mode, .. } if *mode != 0);
+    // 19 Dec (the coordinator): A FIGURE THAT DOES NOT FIT IS A FAILED STEP, like a default
+    // under I16, wherever a step check runs (the streams, the vectors' runner). The engine
+    // goes on (C4: the token's interest of that clock step is not charged; K4: the excess
+    // stays in the reserve); no play at a real supply reaches either, and a stream that did
+    // would stop here and say so.
+    if let Some((mk, t, amount)) = out.more.unfit.first() {
+        return fail(format!(
+            "C4: market {mk} token {t}: {amount} of interest was not charged: a figure it feeds would not fit"
+        ));
+    }
+    if let Some((who, mk, t, amount)) = out.more.kept.first() {
+        return fail(format!(
+            "K4: {who} market {mk} token {t}: an excess of {amount} did not fit what the pool owes and stayed in the reserve"
+        ));
+    }
     let moves = matches!(action, Action::ToMargin { .. } | Action::ToSpot { .. });
     let sets_open = matches!(action, Action::Two(Action2::SetOpen { .. }));
     let sets_params = matches!(action, Action::Two(Action2::SetParams { .. }));

@@ -722,6 +722,13 @@ pub struct More {
     /// `(market, token, amount)`. It is not carried; no event says it (event 8's figures are
     /// absolute). For the tests' measure of what lenders forgo.
     pub forgone: Vec<(u32, usize, u64)>,
+    /// 19 Dec (C4, the clock step never refuses for a figure that does not fit): the interest of
+    /// a token that a clock step did not charge because a figure it feeds would pass its type,
+    /// `(market, token, amount)`; `forgone` counts it too. The step check fails such a step.
+    pub unfit: Vec<(u32, usize, u64)>,
+    /// 19 Dec (K4): a cover step's excess that did not fit `DUE[t]` or the position's figure
+    /// and stayed in the reserve, `(account, market, token, amount)`. The step check fails it.
+    pub kept: Vec<(String, u32, usize, u64)>,
     /// K1c (run 5, the 22:30 decision, A): the transfers the clock's K1 sent in this action,
     /// and the cover steps it made (section 6 counts them apart from the action's own row).
     pub clock: (usize, usize),
@@ -823,6 +830,8 @@ pub struct Scratch {
     /// action: (market, the token owed, what the collateral would leave unpaid).
     pub(crate) shorts: Vec<(u32, usize, u64)>,
     pub(crate) forgone: Vec<(u32, usize, u64)>,
+    pub(crate) unfit: Vec<(u32, usize, u64)>,
+    pub(crate) kept: Vec<(String, u32, usize, u64)>,
     /// K2: the weakest position of the side the action's legs take from, as the legs found it.
     pub(crate) k2: Option<crate::debt::K2>,
     /// 2e (L1): `(R, S, SL)` of every generation in the lend index, as the action found it.
@@ -1307,21 +1316,61 @@ impl Run {
             let d = &mut m2.debt[t];
             let i = charges[t];
             if i > 0 {
-                if let Some(sd) = d.sd.checked_add(i) {
-                    // PLANTED (EquityCutOff): the pool takes no cut.
-                    let cut = if f.has(Fault::EquityCutOff) {
-                        0
-                    } else {
-                        p.equity_cut_ppm
-                    };
-                    let il = crate::debt::lenders_part(i, cut, d.lin, d.sd);
-                    d.sd = sd;
-                    if il > 0 {
-                        d.a += ((il as u128) << 64) / d.lin as u128;
+                // PLANTED (EquityCutOff): the pool takes no cut.
+                let cut = if f.has(Fault::EquityCutOff) {
+                    0
+                } else {
+                    p.equity_cut_ppm
+                };
+                let il = crate::debt::lenders_part(i, cut, d.lin, d.sd);
+                let per = if il > 0 {
+                    ((il as u128) << 64) / d.lin as u128
+                } else {
+                    0
+                };
+                let pot = if t == 0 { &mut pool.fx } else { &mut pool.fy };
+                // 19 Dec (the coordinator: THE CLOCK STEP NEVER REFUSES FOR A FIGURE THAT DOES
+                // NOT FIT): one token's interest of one clock step is charged WHOLE OR NOT AT
+                // ALL. If any figure it feeds (`SD`, the pot, `OWED`, `A`) would pass its type,
+                // none of it is charged and nothing of it is booked anywhere; the model's
+                // measure `forgone` has the amount and `unfit` names it for the step check.
+                // The other token is judged on its own.
+                let fits = [
+                    d.sd.checked_add(i).is_some(),
+                    pot.checked_add(i - il).is_some(),
+                    d.owed.checked_add(il).is_some(),
+                    d.a.checked_add(per).is_some(),
+                ];
+                if f.has(Fault::ClockFigureUnchecked) {
+                    // PLANTED: only `SD` is asked (the rule before); the other adds refuse.
+                    if fits[0] {
+                        d.sd += i;
+                        d.a = d.a.checked_add(per).ok_or("overflow")?;
+                        d.owed = d.owed.checked_add(il).ok_or("overflow")?;
+                        *pot = add(*pot, i - il)?;
+                    }
+                } else if fits == [true; 4] {
+                    d.sd += i;
+                    d.a += per;
+                    d.owed += il;
+                    *pot += i - il;
+                } else if f.has(Fault::InterestHalfCharged) {
+                    // PLANTED: charged figure by figure, wherever it fits.
+                    if fits[0] {
+                        d.sd += i;
+                    }
+                    if fits[1] {
+                        *pot += i - il;
+                    }
+                    if fits[2] {
                         d.owed += il;
                     }
-                    let pot = if t == 0 { &mut pool.fx } else { &mut pool.fy };
-                    *pot = add(*pot, i - il)?;
+                    if fits[3] {
+                        d.a += per;
+                    }
+                } else {
+                    self.x2.forgone.push((mk, t, i));
+                    self.x2.unfit.push((mk, t, i));
                 }
             }
             // C3: only while BORROW is open.
@@ -2797,6 +2846,8 @@ impl Run {
             looked: std::mem::take(&mut self.x2.looked),
             losses: std::mem::take(&mut self.x2.losses),
             forgone: std::mem::take(&mut self.x2.forgone),
+            unfit: std::mem::take(&mut self.x2.unfit),
+            kept: std::mem::take(&mut self.x2.kept),
             clock: self.x2.clock_k1,
             out: self.x2.out_k1,
             leaver: self.x2.leaver,
