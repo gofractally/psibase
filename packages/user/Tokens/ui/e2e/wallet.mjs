@@ -6,6 +6,7 @@
 //   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> PSIBASE_HOST=<host> \
 //   node wallet.mjs <port> [nameA] [nameB]
 //   HASHED_USER=1 RESOLVER=1 node wallet.mjs <port>   (the signed-in user's own name is hashed)
+//   FIRST_FAIL=1 node wallet.mjs <port>               (the walk ends at its first FAIL, exit 1)
 //
 // (run where it lies in the tree: the way through a sign-up is
 // Supervisor/ui/e2e/signup-steps.mjs's.)
@@ -230,8 +231,20 @@ const snap = async (p, name) => {
     return file;
 };
 
+// THE WALK THAT ENDS AT ITS FIRST FAIL: with FIRST_FAIL=1 the first step that fails is the last one walked. What
+// it printed stays (the FAIL line, the page's address, its text, the screenshot), the browser is closed and the
+// exit is 1. A run that is red is then over at once: without it every later step that needed the failed one
+// waits its 30 s out. A step of the name resolver's acceptance (group N) ends the walk only where it is part of
+// the verdict, with RESOLVER=1. Unset, the walk goes through every step and says all that failed, as before.
+const FIRST_FAIL = process.env.FIRST_FAIL === "1";
+const endAtFirstFail = async (id) => {
+    console.log(`\nFIRST_FAIL=1: the walk ends at its first FAIL, ${id}; ${results.filter((r) => r.ok).length} steps passed before it.`);
+    await browser.close().catch(() => {});
+    process.exit(1);
+};
+
 const results = [];
-const step = async (id, label, p, fn) => {
+const step = async (id, label, p, fn, resolver = false) => {
     try {
         const out = await fn(p?.page);
         results.push({ id, label, ok: true, out });
@@ -249,6 +262,8 @@ const step = async (id, label, p, fn) => {
             console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 600));
             for (const l of [...new Set(p.log)].slice(-Number(process.env.LOG_LINES ?? 8))) console.log("     " + l);
         }
+        // (`resolver`: a step of the name resolver's acceptance, which its caller says: `acceptance`.)
+        if (FIRST_FAIL && (!resolver || process.env.RESOLVER === "1")) await endAtFirstFail(id);
         return false;
     }
 };
@@ -1914,7 +1929,7 @@ await step("3j.1", "the plugin's helpers: B's balances with what is needed to sh
 const keeper = hashedName("tkh");
 console.log(`names: ${kindOf(keeper)}: the hashed keeper of group N`);
 const acceptance = async (id, label, p, fn) => {
-    const ok = await step(id, label, p, fn);
+    const ok = await step(id, label, p, fn, true);
     results[results.length - 1].resolver = true;
     return ok;
 };
@@ -1969,6 +1984,7 @@ const acceptance = async (id, label, p, fn) => {
     } else {
         results.push({ id: "N.2", label: "the hashed keeper holds 2 for B: not walked, the keeper was not paid (N.1)", ok: false, out: "not walked", resolver: true });
         console.log("FAIL N.2 not walked: the keeper was not paid (N.1)");
+        if (FIRST_FAIL && process.env.RESOLVER === "1") await endAtFirstFail("N.2");
     }
 }
 
