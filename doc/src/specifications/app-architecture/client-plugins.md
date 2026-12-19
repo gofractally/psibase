@@ -2144,6 +2144,12 @@ Known shortcuts and gaps in the prototype:
   host refuses one no page asked for, `host: no view asked for this transaction` (the
   broker's `root` is 0), or, where the view's request it answers has ended since or was
   another app's view's, with the sentence that says so (`driver.rs` `view_that_asked`).
+  *The one way through for it is the BACKGROUND branch* (above), which the terminal host
+  keeps as the browser does (`driver.rs` `in_background`): the app's own plugin's
+  `submit_under`, the user's switch on for the app (`clpsi background`), and a view of the
+  app open at a terminal of this run, whose transaction it then is; nobody is asked
+  anything for it, and `--yes` does not stand for the switch. What that rule refuses is
+  told `host: no view asked for this transaction: ` and which condition failed.
   A question (`host.ask`, a chooser), and "Sign this transaction?" or a locked key's
   passphrase that was open when its terminal left, are refused
   with the host's OWN refusal, `needs-user: no-terminal: <sentence>` (the kind

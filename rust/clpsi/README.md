@@ -20,6 +20,7 @@ clpsi ipfs upload notes.txt shots/ --to @me/docs                     # an app's 
 clpsi session tokens --yes          # lines on stdin: `call <method> [json]`, `wait <event> [s]`, `events`
 clpsi open tokens --headless --size 100x30 --keys 'until:psi 3 dump'
 clpsi key generate|import|export [--pem|--wif]|public|list ;  clpsi whoami ;  clpsi logout
+clpsi background ;  clpsi background on|off exchange1               # the apps that asked to send in the background, and your switch for each
 ```
 
 The first network a home is used with is remembered (`clpsi -a https://<node>` once, then `clpsi`
@@ -498,9 +499,26 @@ app's plugin to do on that app's own service: no question per transaction.
 The vault is unlocked once per run (its passphrase, when the key needs it).
 clpsi asks, in its reserved colour and naming the app, for what crosses
 apps (the plugin did not submit it for a request its own app's view sent
-it: it served another app's plugin, or nobody; or another app's plugin
+it: it served another app's plugin; or another app's plugin
 added to it; unattended that needs `--yes`) and for what a plugin itself
 asks (`host.ask`). The rule is the broker's (`must_confirm`), not clpsi's.
+
+What no view asked for (a plugin acting on an event, a timer or a wake) is
+not signed, with one way through: SENDING IN THE BACKGROUND
+(`packages/user/Supervisor/BACKGROUND-SEND.md` is the rule, the same in the
+browser). An app's own plugin has its OWN service's actions signed with no
+press when it sends them with `submit_under` and words that say what it is,
+a view of the app is open at a terminal of this run, and YOUR SWITCH for the
+app is on. The switch is off until you turn it on: the app asks once, from
+its own open view (`host::background_ask`, with its reason shown as text;
+Allow / Not now), and `clpsi background` shows the apps that asked and
+turns one on or off. It is yours on this network
+(`<chain id>/<user>/background.json` under the home, 0600); no plugin
+writes it. `--yes` does not stand for it, and a script is never asked: a
+script's run sends in the background only with the switch on. Such a
+transaction buys no fuel, and nobody is asked for a passphrase for it.
+`host::wake_at` wakes a plugin once at a time, while a view of its app is
+open.
 
 ## One transaction across plugins
 
@@ -640,11 +658,22 @@ warm: the same plugin instances, the same subscription at the node.
   own request, still open, is at the root of the chain of requests it belongs to (the
   broker's `root`). With none (a plugin acting on an event, a timer or its login; or the
   view's request has ended, its view or its terminal gone) it is refused before anything
-  else is looked at, whatever it was sent with: asked about or not, under a standing
-  permission (`submit_under`), with other plugins' word, with `--yes`. The plugin gets
-  `host: no view asked for this transaction`; where the process's own record of the
+  is packed, whatever it was sent with: asked about or not, with other plugins' word,
+  with `--yes`; ONE kind is let through, by the next rule. The plugin gets
+  `host: no view asked for this transaction: ` and then which condition of sending in
+  the background failed (below); where the process's own record of the
   views' requests says the request is over, `host: the request of a view that this
   transaction answers is no longer open`. Nothing is packed, approved, kept or signed.
+- THE ONE WAY THROUGH FOR IT IS SENDING IN THE BACKGROUND (`driver.rs` `in_background`,
+  "When the user is asked" above). In a broker process the view that must be open is one
+  that an ATTACHED terminal runs, and the transaction is THAT terminal's (the first that
+  has the app's view): what its person gave or lent opens a locked key, as for its own
+  transaction, and no other terminal's does. Nobody is asked anything for it, at any
+  terminal: a key that stays locked refuses it. The app's question
+  (`host::background_ask`) is put at the terminal whose view's request the plugin serves
+  when it asks, and at no other; it is over when that request ends or that terminal
+  leaves, and then nothing is kept. A wake (`host::wake_at`) ends when the last terminal
+  that has the app's view leaves.
 - NOBODY TO ASK is not "no". A question no terminal's view asked for (a plugin acting on
   an event or a timer), or one asked for by a terminal that has left, is never put
   before another terminal. The plugin gets the host's OWN refusal, `needs-user:
