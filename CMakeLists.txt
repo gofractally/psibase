@@ -1790,6 +1790,37 @@ psibase_package(
             ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/listing/appstore/listing.md ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/listing/appstore/img/icon.svg
 )
 
+# What this device sent as the person, and what the network answered, served at
+# activity.<root> and drawn in Home's frame (packages/user/Activity/README.md).
+# Static files only, with no bundler: no service and no plugin. The log is the
+# supervisor's, kept in the browser, and handed to an app the person gave leave
+# (packages/user/Supervisor/ui/src/host/signed-reader.ts).
+# NOT IN A DEFAULT SET YET: the leave is given in Home's settings, and Home has
+# no row for it until its own change lands. Installed by name until then.
+set(ACTIVITY_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Activity)
+psibase_package(
+    OUTPUT ${SERVICE_DIR}/Activity.psi
+    NAME Activity
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "What this device sent as you, and what the network answered"
+    SERVICE activity
+        # The site is kept in Files (packages/user/Ipfs/SITES.md); its policy is a file of the folder.
+        SITE GLOB ${ACTIVITY_DIR}/site/*  /
+        SITE ${ACTIVITY_DIR}/site-settings/_csp /_csp
+        # The store's listing rides in the site, and the package lists itself (packages/user/AppStore/STORE.md,
+        # "A package that lists itself"): `appstore.listIfReady` in BOTH scripts, the words of listing/profile.json.
+        SITE ${ACTIVITY_DIR}/listing/profile.json /profile.json
+        SITE ${ACTIVITY_DIR}/listing/appstore /appstore
+        POSTINSTALL ${ACTIVITY_DIR}/postinstall.json
+        POSTBOOT ${ACTIVITY_DIR}/postboot.json
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Www(^${PSIBASE_VERSION}.0)" "AppStore(^${PSIBASE_VERSION}.0)"
+    # (A folder taken whole is copied when the package is made; each of its files is named here so a change makes it again.
+    # packages/user/Activity/tests/site.test.cjs holds this list to the folder.)
+    DEPENDS ${ACTIVITY_DIR}/site/index.html ${ACTIVITY_DIR}/site/style.css ${ACTIVITY_DIR}/site/icon.svg
+            ${ACTIVITY_DIR}/site/js/ways.js ${ACTIVITY_DIR}/site/js/app.js ${ACTIVITY_DIR}/site/js/data.js
+            ${ACTIVITY_DIR}/listing/appstore/listing.md ${ACTIVITY_DIR}/listing/appstore/img/icon.svg
+)
+
 # The dock, served at home.<root> (gofractally/psibase#2444, an experiment):
 # one top-level page that carries the account and the apps and runs each
 # app's page in a frame. Static files only. Development networks only
@@ -2616,7 +2647,7 @@ endfunction()
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
     Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Forum Chat Teams Mail KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions Producers Profiles Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
-    Sites SetCode StagedTx Subgroups Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner UnionVote Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault Config
+    Sites SetCode StagedTx Subgroups Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner UnionVote Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Activity Vault Config
     XAdmin XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -2665,6 +2696,7 @@ install(
           ${SERVICE_DIR}/HttpServer.psi
           ${SERVICE_DIR}/Www.psi
           ${SERVICE_DIR}/Cli.psi
+          ${SERVICE_DIR}/Activity.psi
           ${SERVICE_DIR}/Home.psi
           ${SERVICE_DIR}/Vault.psi
           ${SERVICE_DIR}/Identity.psi

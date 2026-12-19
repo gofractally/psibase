@@ -2,11 +2,12 @@
 // much of it as the host's own stores and removers use (background-store.ts,
 // outside-store.ts, storage-keys.ts). Databases of object stores with
 // out-of-line keys; `get`, `count`, `put`, `delete`, `clear`, a cursor over
-// the keys in order; a transaction that completes when what was asked of it
-// is done; `deleteDatabase`. Everything answers a turn later, as the real one
-// does, and a value is copied when it is put. It has no versions past the
-// first, no indexes and no errors of its own: it is not evidence of how a
-// browser's IndexedDB behaves, only a place for the code to run.
+// the keys in order; a transaction, on one store or on several, that
+// completes when what was asked of it is done; `deleteDatabase`. Everything
+// answers a turn later, as the real one does, and a value is copied when it
+// is put. It has no versions past the first, no indexes and no errors of its
+// own: it is not evidence of how a browser's IndexedDB behaves, only a place
+// for the code to run.
 type Row = { key: unknown; value: unknown };
 type Stores = Map<string, Map<string, Row>>;
 
@@ -22,9 +23,9 @@ export const fakeIndexedDb = () => {
     const databases = new Map<string, Stores>();
     const later = (run: () => void) => queueMicrotask(run);
 
-    const transaction = (stores: Stores, store: string, mode: string) => {
-        const rows = stores.get(store);
-        if (!rows) throw new Error(`no object store ${store}`);
+    const transaction = (stores: Stores, on: string | string[], mode: string) => {
+        const wanted = typeof on === "string" ? [on] : on;
+        for (const store of wanted) if (!stores.has(store)) throw new Error(`no object store ${store}`);
         const tx: any = { error: null, oncomplete: null, onerror: null, onabort: null };
         let pending = 0;
         let done = false;
@@ -48,7 +49,7 @@ export const fakeIndexedDb = () => {
         const writes = () => {
             if (mode !== "readwrite") throw new Error("the transaction is read-only");
         };
-        const cursor = (withValue: boolean) => {
+        const cursor = (rows: Map<string, Row>, withValue: boolean) => {
             const keys = [...rows.values()].map((row) => row.key).sort(order);
             let next = 0;
             const request: any = { result: undefined, onsuccess: null, onerror: null };
@@ -70,15 +71,16 @@ export const fakeIndexedDb = () => {
             return request;
         };
         tx.objectStore = (asked_: string) => {
-            if (asked_ !== store) throw new Error(`the transaction is not on ${asked_}`);
+            if (!wanted.includes(asked_)) throw new Error(`the transaction is not on ${asked_}`);
+            const rows = stores.get(asked_)!;
             return {
                 get: (key: unknown) => asked(() => rows.get(name(key))?.value),
                 count: (key: unknown) => asked(() => (rows.has(name(key)) ? 1 : 0)),
                 put: (value: unknown, key: unknown) => (writes(), asked(() => (rows.set(name(key), { key, value: structuredClone(value) }), key))),
                 delete: (key: unknown) => (writes(), asked(() => void rows.delete(name(key)))),
                 clear: () => (writes(), asked(() => rows.clear())),
-                openCursor: () => cursor(true),
-                openKeyCursor: () => cursor(false),
+                openCursor: () => cursor(rows, true),
+                openKeyCursor: () => cursor(rows, false),
             };
         };
         // (A transaction nothing was asked of completes too.)
@@ -97,7 +99,7 @@ export const fakeIndexedDb = () => {
                 request.result = {
                     onversionchange: null,
                     createObjectStore: (store: string) => void held.set(store, new Map()),
-                    transaction: (store: string, mode = "readonly") => transaction(held, store, mode),
+                    transaction: (on: string | string[], mode = "readonly") => transaction(held, on, mode),
                     close: () => undefined,
                 };
                 if (made) request.onupgradeneeded?.();

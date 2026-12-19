@@ -1,0 +1,212 @@
+# The log of what was sent: every transaction this browser pushes is written down, and an app reads it only by the person's leave
+
+The Supervisor writes down every transaction it pushes as a person before the request leaves,
+and adds what the node answered. The record is the person's, kept in the browser. An app
+(Activity is the first) shows it to them, and reads it only after they said so in Home.
+
+**No proof is in it.** Every answer in a row is the node's word. A proof that a block holds
+the transaction, checked on the device, is a later stage; a row has room for it.
+
+## What is kept
+
+| | |
+|---|---|
+| a note | written to this origin's `localStorage` (`psibase-client-host-signed-pending:<name>`) by `noteSending`, synchronously, BEFORE the POST: the bytes (up to 16 KiB), the time, the host it goes to, and whose page sent it |
+| a row | in IndexedDB `psibase-client-host-signed`, store `sent`, at `[chain, account, time, name]`: what `host/signed-rows.ts` reads from the bytes (the id, each action's sender, service, method and size, the block it named, its expiration or sequence, how many claims and signatures) and what the node answered (status, level, outcome, block, the id it named, its error text, the action a refusal named). A trace is never kept |
+| a line | store `readers`, at `[chain, account, app]`: `{ allowed, at }`. An app that asked has one |
+
+The newest 5,000 rows of an account are kept. The log outlives a sign-out; "Erase what this
+browser kept" removes it; clearing one app's host state removes that app's line.
+
+A row's `state` is one word for what the node said: `sent` (no answer recorded), `unknown`
+(the node stopped waiting), `accepted`, `in-block`, `final`, `not-in`. `differs` is true where
+the node answered with another id than the one that was sent.
+
+## The seam: every place that pushes
+
+`host/signed-log.ts`. One call before the request and one with the answer:
+
+```ts
+const sent = noteSending(bytes, { path, app?, shell?, person?, as?, background?, words? }, to);
+// ... the POST ...
+noteAnswered(sent, status, body);   // or noteResponse(sent, response)
+```
+
+`app` is the app whose page the transaction is for. A page shown inside Home is its own
+app's: its row names that app, and `shell: "home"` says where it was shown (the terminal
+page: `"cli"`). The signer says which (`supervisor.ts` `sendingFor`, from the check it made
+for the transaction); a row never says Home for what the App Store's page sent.
+
+A transaction no page asked for (an app's plugin sent it of its own accord, by the person's
+switch "Background transactions") is noted with `background: true` and `words`, the words its
+host gave for it. The signer says that too, from the transaction it was handed
+(`HostTransaction.background`). Activity shows both.
+
+Neither throws and neither delays a push. `host/signed-sites.test.ts` holds the list of
+files that name `/push_transaction` and that each sender has its pair of calls: a new place
+that pushes and does not note fails that test.
+
+If the browser refuses the note (storage full or off), the push still goes. It is held in the
+page's memory and folded from there, so it is lost only if the page ends first.
+
+## For a page: reading
+
+```ts
+const { rows, more } = await clientPlugin().signedLog(account, { limit, before, ask, onAsking });
+const { rows: [row] } = await clientPlugin().signedLog(account, { at, name });   // one row, with its bytes (hex)
+```
+
+Rows come newest first, at most `limit` (and 200). To read on, ask from the last row's `at`
++ 1 and leave out the rows you have: two rows can be of one millisecond.
+
+It rejects with a code: `no-leave`, `another-account` (the page is not signed in as that
+account), `refused` (in a role; the terminal page; a malformed request), `unavailable`.
+
+Which app is asking is never the page's say. It is the origin's, or the app Home made the
+channel for.
+
+**When the person is asked** (`host/signed-ask.ts`):
+
+- A page of an app **in Home** reads, and the app never asked before: Home puts its question,
+  and the call WAITS for the answer, however long (`onAsking` is called when it starts to
+  wait). Leave given: the rows. Anything else: `no-leave`.
+- After a "no" nothing asks again of its own accord. A call with `ask: true` has Home ask
+  once more, and no sooner than a minute after the no. **A page passes `ask: true` only from
+  the person's press on a button that says so.** The supervisor cannot see the press; the
+  minute is what bounds an app that says it every time.
+- A page at its own address is never asked for and is answered `no-leave`.
+
+## For Home
+
+Home's top page talks to the `/host.html` frame it holds, in the envelope of its `call`, as
+for the outside hosts and the background switches (`host/signed-dock.ts`; the frame answers
+ONLY the dock's top page, and tells only it).
+
+**Carry** (`Home/ui/src/carry.ts`): `signed` in `CARRIED` and in `BACK`, and `"signed"` in
+`CARRIES`. Until Home says it carries `signed`, a page in Home is told the supervisor has no
+such call and asks nothing.
+
+**The question.** When a page Home carries reads and the app has no line, the frame sends on
+THAT PAGE's channel:
+
+```ts
+{ kind: "dock-signed-ask",  session, ask, app }   // draw the question; `ask` is its number
+{ kind: "dock-signed-over", session, ask }        // it is over: take it down
+```
+
+The words of the question are Home's. What must be true in them: the app will see every
+transaction this device sent as the person, each app they used and each action; it is all or
+nothing; it can be taken back in Settings. `session` is the frame's own number (a question of
+a frame that was replaced is not this one's). `dock-signed-over` comes once when the question
+ends, whatever ended it (Home's own answer included), except where the page's channel closed.
+
+Home answers by writing the line, with the first two actions below, on the same channel.
+"Not now" and a question closed with nothing pressed are a `signed-deny`: the app then has a
+line and Settings lists it. A question with no answer is over after five minutes, and no line
+is written.
+
+| action | Home sends (beside `type: "CLIENT_PLUGIN_REQUEST"`, `channel`, `action`) | answered |
+|---|---|---|
+| `signed-allow` | `{ id, app, asked: { app, shown_ms } }` | `{ id, ok: true }` |
+| `signed-deny` | `{ id, app }` | `{ id, ok: true }` |
+| `signed-leave` | on `dock/<app>`: `{ id }` | `{ id, ok: true, allowed, at? }`: that app's line (`at` absent: it never asked) |
+| `signed-list` | on `dock`: `{ id, live? }` | `{ id, ok: true, apps: [{ app, allowed, at }] }`: every app with a line, of who is signed in, by name. With `live: true` the same message with the same `id` comes again after every change, until `signed-unwatch` or another live list |
+| `signed-unwatch` | on `dock`: `{ id }` (the live list's `id`) | `{ id, ok: true }` |
+
+`signed-allow` and `signed-deny` are taken on one of three channels:
+
+| channel | what it is | the rule |
+|---|---|---|
+| the channel of a page of that app which Home carries | the answer to the question | the line's `app` is that page's app |
+| `dock/<app>` | Home's own channel for the app | the line's `app` is the channel's; leave is GIVEN only while Home carries a page of that app |
+| `dock` | the switch in Settings | only for an app that HAS a line; no page need be open. `shown_ms` is how long the row was in view |
+
+A refusal is `{ id, ok: false, why }` and nothing changed:
+
+| `why` | the check |
+|---|---|
+| `not-the-dock` | the message's origin is `home.<network>` in this frame's scheme and port, AND its window is this frame's parent, AND that parent is the top window; and the channel is one the action is taken on |
+| `not-signed-in` | who Home is entered as, read by the frame at each message and at each change it tells; never from a message |
+| `not-this-app` | the line's `app` is not the channel's app; or leave was asked on `dock/<app>` with no page of the app carried |
+| `not-a-line` | `app` is not an account's name; in an allow, `asked` does not name the same app with a number |
+| `too-soon` | an allow with `shown_ms` under 1200 |
+| `not-asked` | on `dock`: the app has no line. Settings turns the switch of an app that asked, and of no other |
+| `unavailable` | the browser refused the storage |
+
+**The press is Home's word**, as for the outside hosts and for the same reason
+(OUTSIDE-HOSTS.md, "What it takes on the dock's word"): the supervisor's frame cannot see a
+press made in the page above it.
+
+## For a developer or a test now
+
+In the `/host.html` frame's own context (the browser's console with that frame chosen, or a
+test's script evaluated in it):
+
+```ts
+await signedLog.rows(user, { before?, limit? })    // the rows, with their bytes
+await signedLog.readers(user)                      // [{ app, allowed, at }]
+await signedLog.setReader(user, app, allowed)      // write a line
+await signedLog.forgetReader(user, app)            // as if the app never asked
+```
+
+No page of an app and no plugin can reach that object.
+
+## What a hostile app can do
+
+- It cannot read the log without leave: `no-leave`, the same whether there are rows or none.
+  An app does not read even the rows it sent itself.
+- It cannot give itself leave. No request of the page library writes a line.
+- It can have Home ask the person: once without a press, then at most once a minute while a
+  page of it is open in Home and it claims a press each time. Each question is Home's, in
+  Home's words, and "Not now" holds for the next minute.
+- It cannot name another app or another account in a request.
+- With leave it reads everything of that account on that network on this device: each app
+  the person used, each action, the bytes.
+- It cannot keep its own push out of the log or write a row.
+- It can crowd the log: older rows go past 5,000. It cannot pick which.
+- What it or a node writes into a row is shown as text by Activity, never as markup.
+
+## Not built
+
+- A proof. A row says only what the node answered.
+- THE NEW ACCOUNT'S FIRST TRANSACTION. In a sign-up the invite's own page sends two
+  transactions by itself, from its own origin (`packages/user/Invite/ui/src/accept.ts`): the
+  one that makes the account, signed with the invite's key, and the account's first, which
+  takes the invite's gift and which the vault signed with the account's own key. Neither
+  passes this origin, so neither has a row. The second is the person's own and belongs in the
+  log; the walk says so on every run. (A way: the vault's window hands its bytes and the
+  node's answer on with the rest of what it carries to Home.)
+- Any other page that signs and sends by itself with the page library's `rpc.ts`
+  (`signAndPushTransactionToBlock`): it holds its own key and does not pass this origin.
+- Telling the person of a transaction applied as them that this device did not send, and one
+  device telling the person's others what it sent ("no surprises", the owner, 2026-12-19).
+- A log in the command-line client.
+- A push in a role is filed under the role's account, not the person's.
+- Rows are plain at rest in the browser.
+- Fuel per transaction in a row (a row is additive: it has room).
+
+## Tests
+
+`src/host/`: `signed-log.test.ts` (the notes, the rows, the store), `signed-sites.test.ts`
+(every place that pushes), `signed-reader.test.ts` (whose log, the leave, the dock's five
+actions), `signed-ask.test.ts` (when the person is asked, what ends a question),
+`frame-signed.test.ts` and `frame-signed-ask.test.ts` (through the real frame),
+`page-signed.test.ts` (the page library's side). `src/plugin/signed-push.test.ts` (a
+plugin's push through the real request path). Activity: `packages/user/Activity/tests/`.
+
+ON A NODE: `ui/e2e/signed-log.mjs`, Chromium with a virtual passkey against a running chain
+(`tools/page-load/boot-chain.sh`, then `psibase install Activity`):
+
+```
+PSIBASE_HOST=<host> PLAYWRIGHT_CORE=<dir with node_modules/playwright-core> node signed-log.mjs <https-port>
+```
+
+A new account sends a transfer from the wallet's page; the row's id is the id the node
+answered and the SHA-256 the walk takes of the bytes as they left the browser; the row holds
+those bytes and the node's level, outcome and block. Then: every push the browser made has a
+row if a document of this origin sent it; a refused push is a row; the log outlives the tab;
+no app reads it without leave; with leave the page library's call gives the rows; a
+transaction from the App Store's page inside Home names the App Store, shown in Home; signed
+out, nothing is read and the rows are kept. The leave is written by the walk in this
+origin's frame, standing in for Home. It was seen to fail on a supervisor with no log and on
+one that does not note the node's answer.
