@@ -1233,8 +1233,8 @@ and shared vectors), RED by itself for the vectors that print `cancelAll`'s new 
   same code answers the count and whether a 33rd order is there.
 - THE DRIVER's audit of C1 follows: a `cancelAll` is held to a clock step when an order of kind
   LEND is among the first 64 of the sender's in the market as the action found them (it said: any).
-  Without that change `lend-leave-bound` step 145 fails the audit, so it carries no fault of its
-  own beyond the vector's.
+  It is the audit that shows a build which decides the clock step by a search of all the orders
+  (CB7, `lend-leave-bound` step 145).
 - ONE UNIT TEST, because no vector can see it: `cancel_all_asks_for_sixty_four_orders_and_one`
   (the recording world of `tests/src/proportion.rs`): beside stage 1's six reads the action asks
   for one range of at most 65 orders and nothing else. A build that asks the index for all and
@@ -1254,8 +1254,18 @@ and shared vectors), RED by itself for the vectors that print `cancelAll`'s new 
   "due from the pool" figure and `claimDue`. Built as d54388dc04 has it and no further.
 - OWN VECTORS: `cancel-all-lend-one-by-one` and `cancel-all-lend-stays` reprinted by the model's
   tool (the answers alone moved).
-- PLANTED (the list's `FAULTS_7B`, 13), and three plants restated on the lines as they are now
-  (CK6, LE45c, LE40): see the list's record for what each showed.
+- PLANTED, each seen red on 5e91b49f0d and put back (the list's `FAULTS_7B`, 13, and three plants
+  restated on the lines as they are now: CK6, LE45c, LE40; 16 of 16 red). By `lend-leave-bound`:
+  reads on past the 64 (CB1, step 141 takes the order beyond them), 65 or 63 examined (CB3, CB3b),
+  `more` without the order beyond (CB4), `nothing done` where `more` is true (CB6), the clock step
+  by a search of all (CB7). By stage 1's `cancel-all` step 38: `more` without the order the limit
+  left (CB5), 33 cancelled (CB9). By `lend-leave-free`: an order passed over counted as "more"
+  (CB8). By the unit test alone: the index asked for every order (CB2). K2a by the row (KA1):
+  `payback-lend-level-ended` step 26.
+- WHAT THE TWO `pool is lent out` VECTORS HOLD IS THE TEXT. With either test taken out (PO1, PO2)
+  the action is still refused whole, by Tokens' own `insufficient balance` when the transfer from
+  the POOL row is tried; nothing is paid that the row does not hold. The service's test gives the
+  refusal its name before any transfer is sent.
 
 ### NEXT, from the coordinator's messages (19 Dec), each a sitting of its own, nothing of it built
 

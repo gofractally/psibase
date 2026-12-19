@@ -551,6 +551,20 @@ EQUIVALENT = [
 # `proportion-enter-outside-left` step 22 `fault: leg`. K1: `cover-before-own-margin` step 8. K2:
 # `ahead-borrow` step 16, the audit's I16. BEFORE THE RULE WAS BUILT (the merge of c1e73b6d7c made, the
 # service as it was) the two new vectors were red at steps 19 and 29, each run alone.
+# 2026-12-19, RULE 7b's BOUND AND ANSWER, K2a, `pool is lent out` (FAULTS_7B, 13) and the three whose text
+# moved with them (CK6, LE45c, LE40), on the first machine, the tree at 5e91b49f0d, one build and one filtered
+# test each: ALL 16 RED. `lend-leave-bound`: step 141 answers 1, false where the vector says 0, true (CB1, the
+# order beyond the 64 goes; CB3, 65 examined) or is `nothing done` (CB4, CB6); step 143 succeeds where the
+# vector says `nothing done` (CB3b, 63 examined); step 145 moves the clock, the audit's C1 by the first 64
+# (CB7). `cancel-all` of stage 1, step 38: 32, false (CB5) and 33, true (CB9). `lend-leave-free` step 14: 1,
+# true (CB8). CB2: the unit test of what the action asks its world for, and nothing else of the suite can see
+# it. KA1: `payback-lend-level-ended` step 26, `stopped` 2 and 408,077,866 repaid. PO1 and PO2:
+# `lend-earn-pool-lent-out` and `exit-claim-pool-lent-out`, step 15 of each, refused `insufficient balance`
+# (Tokens' own refusal of the transfer) where the vector says `pool is lent out`: with the test gone the
+# action is still refused whole, and what the vectors hold is the TEXT. CK6: the direct test of the actions C1
+# leaves out. LE45c: `cancel-all-lend-stays` step 25. LE40: `payback-lend-level-held` step 44. BEFORE THE
+# BUILD (the merge a93b897b5a made, the service as it was) `payback-lend-level-ended` was red at step 26 and
+# the two `pool is lent out` vectors were green.
 RED_WITH_2F = ['Q%d' % i for i in range(1, 17)]
 RED_BEFORE_2F = ['W1', 'W2', 'W3', 'W4', 'O1', 'O2', 'O3', 'CR1', 'CR2', 'CR3', 'T1', 'T2', 'T4', 'T5']
 # `--todo`: the rest of 2f, then what of 2a and 2b never ran, then the 14 to run again.
