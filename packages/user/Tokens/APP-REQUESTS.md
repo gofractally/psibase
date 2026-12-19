@@ -9,7 +9,7 @@ O's actions"; the rules for whoever builds either side), and
 works this way.
 
 The wallet is `O`: it owns the user's balances and the rules about them.
-The asking app is `A` (the bridge, the exchange).
+The asking app is `A` (the bridge, an exchange).
 
 ## What exists today
 

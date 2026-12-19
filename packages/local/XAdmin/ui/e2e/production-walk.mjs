@@ -646,8 +646,10 @@ export const close = async ({ keep = false } = {}) => {
     if (W.madeDir) fs.rmSync(W.chainDir, { recursive: true, force: true });
 };
 
+// (The command line trusts the CA it is told of, `--ca` or PSIBASE_CA, a directory or the file; on macOS it does not
+// read SSL_CERT_FILE. A walk that starts part 1 from its own script (partOne({ ca })) has no PSIBASE_CA of its own.)
 const cli = (args, input) =>
-    execFileSync(W.tools.psibase, [...args, "-a", `https://${W.host}:${W.port}/`], { input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, SSL_CERT_FILE: W.caCert }, timeout: 120000 });
+    execFileSync(W.tools.psibase, [...args, "-a", `https://${W.host}:${W.port}/`], { input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, SSL_CERT_FILE: W.caCert, PSIBASE_CA: W.caCert }, timeout: 120000 });
 const cliRefused = (args, input) => {
     try {
         cli(args, input);
@@ -1525,7 +1527,7 @@ export const partOne = async (options = {}) => {
         // (`chat`, `teams`, `mail`, `forum`: the four apps a network made by Create has from its boot.)
         // (STORE_WITHOUT=<accounts>: a chain made on purpose with a package of before, which did not list itself.)
         const WITHOUT = (process.env.STORE_WITHOUT ?? "").split(",").filter(Boolean);
-        const carried = ["appstore", "auth-multi", "chat", "cli", "config", "contacts", "favor", "forum", "invite", "ipfs", "mail", "mining", "teams", "tokens", "verify-384", "vserver", ...(set === "dev" ? ["exchange", "union-vote"] : [])].filter((account) => !WITHOUT.includes(account)).sort();
+        const carried = ["appstore", "auth-multi", "chat", "cli", "config", "contacts", "favor", "forum", "invite", "ipfs", "mail", "mining", "teams", "tokens", "verify-384", "vserver", ...(set === "dev" ? ["union-vote"] : [])].filter((account) => !WITHOUT.includes(account)).sort();
         const listed = async () => {
             const reply = await ask(`appstore.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql", Accept: "application/json" }, body: "query { apps(first: 48) { edges { node { account name } } } }" });
             expect(reply.status === 200, `the store's own host answered a visitor ${reply.status}: ${reply.text.slice(0, 200)}`);
