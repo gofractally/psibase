@@ -58,7 +58,8 @@
 //      5f THE ACCOUNT HAS FUEL (SET-UP, not walked: the command line's account buys fuel for it, as anybody may
 //         for any account). ONE proposes; TWO presses "Approve and send": TWO's approval and the account's own
 //         send, BOTH APPLIED, no passkey prompt; "Approved and sent."; NO SHEET, nothing offered, nothing asked;
-//         closed as executed BY THE ACCOUNT ITSELF
+//         closed as executed with NOBODY NAMED: the account's own send is recorded as it always was (a person is
+//         named only where a person sent it and paid)
 //      5g "NOT SENT", AND WHY: A SEND THE CHAIN REFUSES FOR ANOTHER REASON (the account has fuel). ONE proposes
 //         that the account invite a name that no account has (the service asks the chain for it when the
 //         invitation is made, which is at the send). TWO presses "Approve and send": the approval applied, the
@@ -688,7 +689,7 @@ try {
             return `proposed by ${ONE}: ${proposal}; ${TWO}: "Approve and send": ${cost}; "Not now": ${notNow}; the page: "${left.words}", offers [${stays.join(", ")}]; the chain: ${has.approvals} of ${has.needed}, open; ${producer}, no member of ${A}, from the command line: refused, "only a member who may propose or approve may send"; ${ONE}'s notice, by itself: ${theirs.line}, [${theirs.offers.join(", ")}]; Review: ${looking}; ${ONE}'s page offers [${offers.join(", ")}]; "Send now": ${sent} (${A}'s own send, refused); THE NODE'S ANSWER: ${asNode(node)}; THE SHEET, AS READ: "${sheet.title}" / "${sheet.says.join('" / "')}" / [${sheet.controls.map((c) => `${c.text}${c.quiet ? " (quiet)" : ""}`).join(", ")}]; "Pay from ${ONE}": ${paid}; the page: "${after.words}", under Done "${done}"; the chain: ${ended.outcome} by ${ended.by}; ${A}'s proposals stay open ${days(next)}`;
         });
 
-        await step(two, `5f. THE ACCOUNT HAS FUEL (set-up: ${producer}, from the command line, buys fuel for ${A}): ${ONE} proposes; ${TWO}'s notice, "Review", ONE press of "Approve and send": ${TWO}'s approval and ${A}'s own send, both applied, no prompt; "Approved and sent."; no sheet, nothing offered; closed as executed by ${A} itself`, async () => {
+        await step(two, `5f. THE ACCOUNT HAS FUEL (set-up: ${producer}, from the command line, buys fuel for ${A}): ${ONE} proposes; ${TWO}'s notice, "Review", ONE press of "Approve and send": ${TWO}'s approval and ${A}'s own send, both applied, no prompt; "Approved and sent."; no sheet, nothing offered; closed as executed with nobody named: the account's own send`, async () => {
             await fromNew();
             const fuelled = await fuel(A);
             const WHY = "Five days, so that nobody is hurried";
@@ -706,14 +707,15 @@ try {
             const done = await sentOn(own, id);
             await plainWords(two, own, `the page of ${A} after the account's own send`);
             await shot(two, two.page, "5f-sent");
-            // THE CHAIN: closed as executed, BY THE ACCOUNT ITSELF (its own send, which it paid for).
+            // THE CHAIN: closed as executed, and NOBODY IS NAMED: the account's own send, which the account paid for,
+            // is recorded as it always was. (A person is named only where a person sent it and paid: 5d, 5e.)
             const ended = await endOf(page1, id);
-            check(same(ended, { outcome: "executed", by: A }), `the chain says of how proposal ${id} ended: ${JSON.stringify(ended)}`);
+            check(same(ended, { outcome: "executed", by: "" }), `the chain says of how proposal ${id} ended: ${JSON.stringify(ended)} (the account's own send names nobody)`);
             check((await lifetimeOf(page1)) === next, `${A}'s proposals stay open ${await lifetimeOf(page1)} s after the send, not ${next}`);
             check(!page1.isDetached() && frameOf(one.page, APP) === page1, `${ONE}'s page was loaded again`);
             page2 = await backToNew(two);
             await until(`nothing waiting in ${A} on ${TWO}'s page`, async () => (await page2.locator(`#shared [data-group="${A}"] [data-waiting]`).count()) === 0);
-            return `SET-UP: ${fuelled}; proposed by ${ONE}: ${proposal}; the page offers [${offers.join(", ")}] and says "${pays}"; "Approve and send": ${cost} (${TWO}'s approval, then ${A}'s own send); the page: "${after.words}", no sheet, under Done "${done}"; the chain: ${ended.outcome} by ${ended.by}; ${A}'s proposals stay open ${days(next)}`;
+            return `SET-UP: ${fuelled}; proposed by ${ONE}: ${proposal}; the page offers [${offers.join(", ")}] and says "${pays}"; "Approve and send": ${cost} (${TWO}'s approval, then ${A}'s own send); the page: "${after.words}", no sheet, under Done "${done}"; the chain: ${ended.outcome}, nobody named (the account's own send); ${A}'s proposals stay open ${days(next)}`;
         });
 
         await step(two, `5g. "NOT SENT", AND WHY (the account has fuel): ${ONE} proposes that ${A} invite ${GHOST}, a name no account has; ${TWO}'s notice, "Review", ONE press of "Approve and send": the approval is applied, ${A}'s own send is refused by the chain; no sheet; the page says the approval counted, why it was not sent, and offers "Send now"; ONE press of "Send now": refused again, said, and it stays; ${ONE} withdraws it`, async () => {
