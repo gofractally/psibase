@@ -665,8 +665,15 @@ fn a_hashed_issuers_token_is_listed_and_picked_by_its_issuers_spelling() {
             (called.as_str(), format!("{called} · 25.00").as_str())
         ]
     );
-    // The issuer's spelling was asked of the node once, with nothing else.
-    assert_eq!(played::node_requests(), [vec![issuer.value]]);
+    // The issuer's spelling was asked of the node once, by itself, for
+    // all that was shown so far.
+    assert_eq!(
+        played::node_requests()
+            .into_iter()
+            .filter(|asked| asked.contains(&issuer.value))
+            .collect::<Vec<_>>(),
+        [vec![issuer.value]]
+    );
 
     // PICKED: the label comes back as the token's text. Its issuer is the
     // account the host has stored under that spelling, and the node is
@@ -800,12 +807,16 @@ fn a_number_written_with_a_hashed_issuers_spelling_is_that_issuers_token() {
     // Written with its issuer's spelling: the token, called by it.
     let token = find(950, &called).unwrap().expect("token 7");
     assert_eq!((token.id, token.label.as_str()), (7, called.as_str()));
-    // In a form's token field too.
+    // In a form's token field too: it is token 7, of which alice has
+    // none, and the form says so by what the token is called.
     let (form, _) = with_node::<api::Form>(951, "form", send_form(&called), &found);
     let form = form.unwrap();
     assert_eq!(
-        (form.draft.token, token_field(&form).problem.as_str()),
-        (7, "")
+        (form.draft.token, token_field(&form).problem.clone()),
+        (
+            7,
+            format!("You have no {called} as of block 40. Choose a token you hold.")
+        )
     );
     // Written with another account: refused, and the token is called by
     // its issuer's spelling in the refusal.

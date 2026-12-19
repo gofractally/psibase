@@ -101,6 +101,12 @@ pub struct TokenInfo {
     /// token `psi` of the account `psi`); else `issuer.name`
     /// ("mybank.usd-savings"); and "alice.#7" while its issuer has not
     /// named it. A view shows this and decides nothing.
+    ///
+    /// THE ISSUER IN IT IS THE ACCOUNT'S SPELLING wherever the plugin
+    /// answers or tells a token (an issuer whose name is hashed is asked
+    /// of the host). In a ROW of the plugin's tables it is the text of
+    /// the issuer's NUMBER (`#...` for a hashed issuer): nothing stored
+    /// holds a spelling.
     pub label: String,
     /// The issuer gave up its right to transfer from any address.
     pub unrecallable: bool,

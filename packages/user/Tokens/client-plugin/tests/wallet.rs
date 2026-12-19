@@ -1561,8 +1561,9 @@ fn an_app_with_the_read_grant_is_told_where_a_token_can_be_paid_from() {
                 "40.0000",
                 400_000
             ),
-            ("holding", "carol", "alice", 3, "", "1.0000", 10_000),
+            // (In the order of the keepers' NUMBERS, the table's key.)
             ("holding", "shop", "alice", 16, "", "2.5000", 25_000),
+            ("holding", "carol", "alice", 3, "", "1.0000", 10_000),
         ]
     );
     assert_eq!(sources[1].from.tag, rent);
@@ -2026,7 +2027,8 @@ fn an_app_reads_the_users_balances_and_accepted_tokens_only_under_the_users_gran
     reads_are_not_granted(&mut store, "bazaar");
     assert_eq!(
         readers(&mut store),
-        [("bazaar".to_string(), false), ("shop".to_string(), true)]
+        // (In the order of the apps' NUMBERS, the table's key.)
+        [("shop".to_string(), true), ("bazaar".to_string(), false)]
     );
     // The first app's grant stands.
     assert!(asks(
@@ -2075,8 +2077,8 @@ fn a_grant_is_forgotten_by_either_text_of_the_apps_account() {
     assert!(number.is_hashed());
     let numbered = number.to_string();
     assert_ne!(numbered, app);
+    let mut store = wallet_of_alice();
     for forgotten_as in [numbered.as_str(), app] {
-        let mut store = wallet_of_alice();
         let id = asks_to_read(&mut store, app).unwrap_err();
         asks(&mut store, VIEW, "decide", psio::to_pssz(&(id, true)))
             .0
@@ -5379,11 +5381,14 @@ fn three_wait(subscription: u64) {
 fn accept_all_is_one_transaction_of_one_transfer_a_waiting_row_in_the_lists_order() {
     let subscription = with_two_tokens();
     three_wait(subscription);
+    // (The list's order is its key's: the token, then the NUMBERS of the
+    // two accounts, which is not the order of their letters: carol's
+    // number is under bob's.)
     assert_eq!(
         waiting_now(),
         [
-            (1, "bob".to_string(), "a1".to_string(), false),
             (1, "carol".to_string(), "a2".to_string(), false),
+            (1, "bob".to_string(), "a1".to_string(), false),
             (7, "bob".to_string(), "a3".to_string(), false),
             (9, "dave".to_string(), "a4".to_string(), false),
         ]
@@ -5411,8 +5416,8 @@ fn accept_all_is_one_transaction_of_one_transfer_a_waiting_row_in_the_lists_orde
     assert_eq!(
         actions,
         [
-            ("transfer".to_string(), accepting(1, "bob", 0xa1, 25_000)),
             ("transfer".to_string(), accepting(1, "carol", 0xa2, 10_000)),
+            ("transfer".to_string(), accepting(1, "bob", 0xa1, 25_000)),
             ("transfer".to_string(), accepting(7, "bob", 0xa3, 300)),
         ]
     );
@@ -5425,8 +5430,8 @@ fn accept_all_is_one_transaction_of_one_transfer_a_waiting_row_in_the_lists_orde
             .map(|w| (w.2, w.3))
             .collect::<Vec<_>>(),
         [
-            ("a1".to_string(), true),
             ("a2".to_string(), true),
+            ("a1".to_string(), true),
             ("a3".to_string(), true),
             ("a4".to_string(), false),
         ]

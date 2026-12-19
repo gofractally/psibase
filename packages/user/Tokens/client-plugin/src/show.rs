@@ -79,16 +79,12 @@ pub fn unknown_token(id: u32) -> String {
 }
 
 /// HOW A TOKEN IS CALLED: `api::TokenInfo::label` (its issuer's name of
-/// it, whole).
+/// it, whole). `token` is one made to be read (`names::called`: its
+/// label is of its issuer's spelling), never a row's own.
 pub fn name_of(token: &api::TokenInfo) -> String {
     if token.label.is_empty() {
         return unknown_token(token.id);
     }
-    token.label.clone()
-}
-
-/// The same for a token as the wallet's tables hold it.
-pub fn name_of_details(token: &crate::logic::TokenDetails) -> String {
     token.label.clone()
 }
 

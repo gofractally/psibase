@@ -10,13 +10,18 @@
 //!   (`host::account_names`), for all the accounts of one view together
 //!   ([`worded`]), never an account at a time;
 //! - a name a person TYPES is the account stored under exactly that
-//!   spelling (`host::account_of`: [`typed`]), or it is refused.
+//!   spelling (`host::account_of`: [`typed`]), or it is refused;
+//! - a TOKEN IS CALLED by its issuer's spelling ([`called`]): the label a
+//!   person is shown is worded here from the issuer's number, never taken
+//!   from a query's text, and the label a row of the tables holds stays
+//!   the one made of the number's text.
 //!
 //! The two host calls wait for the Supervisor's branch: a host without
 //! them fails the call, and with it the view that had a hashed account to
 //! name or the command that had a typed name. There is no other way to a
 //! spelling here.
 
+use crate::api;
 use psibase::AccountNumber;
 use psibase_client_plugin::{self as pcp, host, rt, Result};
 use std::cell::{Cell, RefCell};
@@ -80,6 +85,25 @@ pub fn written_number(number: u64) -> String {
 async fn learn() -> Result<()> {
     let wanted: Vec<u64> =
         WANTED.with(|w| std::mem::take(&mut *w.borrow_mut()).into_iter().collect());
+    ask(wanted).await
+}
+
+/// THE SPELLINGS OF THESE ACCOUNTS ARE HAD BEFORE THEY ARE WORDED: asks
+/// the host for those that are hashed and not known yet, together (one
+/// call for every 64; none where all are readable or known). For what is
+/// worded outside [`worded`]: the tokens of a view, a command's words.
+pub async fn learn_of(accounts: impl IntoIterator<Item = u64>) -> Result<()> {
+    let unknown: BTreeSet<u64> = KNOWN.with(|k| {
+        let k = k.borrow();
+        accounts
+            .into_iter()
+            .filter(|n| pcp::AccountNumber::new(*n).is_hashed() && !k.contains_key(n))
+            .collect()
+    });
+    ask(unknown.into_iter().collect()).await
+}
+
+async fn ask(wanted: Vec<u64>) -> Result<()> {
     for chunk in wanted.chunks(pcp::names::MAX_ACCOUNT_NAMES) {
         let numbers: Vec<pcp::AccountNumber> =
             chunk.iter().map(|n| pcp::AccountNumber::new(*n)).collect();
@@ -141,6 +165,53 @@ pub async fn typed(name: &str) -> Result<AccountNumber> {
         Some(account) if account.value != 0 => Ok(AccountNumber::new(account.value)),
         _ => Err(pcp::Error::new(no_account(name))),
     }
+}
+
+/// THE ISSUER A TOKEN'S LABEL WAS WRITTEN WITH (`logic::token_name`, which
+/// has held it to an account's text): the account stored under that
+/// spelling, or the number itself where it is written as the `#` text of
+/// one (a label worded without a spelling). `None`: no account is stored
+/// under the spelling.
+pub async fn issuer(written: &str) -> Result<Option<AccountNumber>> {
+    if written.starts_with('#') {
+        return Ok(Some(crate::logic::account(written)?));
+    }
+    Ok(host::account_of(written)
+        .await?
+        .filter(|account| account.value != 0)
+        .map(|account| AccountNumber::new(account.value)))
+}
+
+/// HOW A TOKEN IS CALLED WHERE A PERSON READS IT: `info` with its label
+/// made of its issuer's SPELLING (`tokens_core::name::label`: the name
+/// alone where it is the issuer's spelling, `spelling.name`,
+/// `spelling.#number`). The label `info` comes with is made of the text of
+/// the issuer's number, which for a hashed issuer is `#...`; that one is
+/// what the tables keep. The issuer itself stays what it is: the text of
+/// its number.
+///
+/// The spelling is the one the host gave ([`learn_of`], or [`worded`]
+/// around the view); where it was not asked yet the issuer is noted as
+/// wanted, as [`written`] does.
+pub fn called(mut info: api::TokenInfo) -> api::TokenInfo {
+    if info.issuer.starts_with('#') {
+        let name = tokens_core::name::TokenName::parse(&info.name);
+        info.label = tokens_core::name::label(&written(&info.issuer), name.as_ref(), info.id);
+    }
+    info
+}
+
+/// The same, the host asked first for the issuer's spelling if it is not
+/// known: for one token. (Many are learned together: [`learn_of`], then
+/// [`called`] for each.)
+pub async fn calling(info: api::TokenInfo) -> Result<api::TokenInfo> {
+    learn_of(number_of(&info.issuer)).await?;
+    Ok(called(info))
+}
+
+/// The number of an account as a record holds it; none for no account.
+pub fn number_of(account: &str) -> Option<u64> {
+    pcp::AccountNumber::from_text(account).map(|n| n.value)
 }
 
 /// AN ACCOUNT A COMMAND IS GIVEN, typed by a person or taken from a row

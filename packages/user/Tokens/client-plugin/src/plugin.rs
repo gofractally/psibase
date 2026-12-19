@@ -17,7 +17,7 @@ use psibase::services::token_types::Quantity;
 use psibase::{AccountNumber, Memo, ServiceWrapper};
 use psibase_client_plugin::page::page_of;
 use psibase_client_plugin::Remote;
-use psibase_client_plugin::{host, Batch, Connection, Error, Page, Result, Table};
+use psibase_client_plugin::{host, Batch, Connection, Error, Page, Result, Row, Table};
 use std::collections::BTreeMap;
 use tokens::{Address, Wrapper as Service};
 use tokens::{Kind, Proxies, Tag, Terms, TokenSettings, TransferFlags};
@@ -170,7 +170,7 @@ fn infos(wallet: &logic::WalletData) -> BTreeMap<u32, api::TokenInfo> {
     wallet
         .tokens
         .iter()
-        .map(|t| (t.id, state::token_info(t)))
+        .map(|t| (t.id, crate::names::called(state::token_info(t))))
         .collect()
 }
 
@@ -210,39 +210,66 @@ fn held(h: HeldRow, tokens: &BTreeMap<u32, api::TokenInfo>) -> api::Held {
 /// A token's details: from the tables if the wallet mentions it, otherwise
 /// asked of the node (and not kept).
 async fn token(id: u32) -> Result<Option<api::TokenInfo>> {
+    // (Called by its issuer's spelling: `names::calling`. The row keeps
+    // the label made of the text of the issuer's number.)
     if let Some(row) = Table::<Token>::new().get(&id).await? {
-        return Ok(Some(row.info));
+        return Ok(Some(crate::names::calling(row.info).await?));
     }
     let answer = host::query(logic::token_query(id)).await?;
-    Ok(logic::token_from_json(&answer)?
-        .map(|(id, info)| state::token_info(&logic::token_details(id, &info))))
+    match logic::token_from_json(&answer)? {
+        Some((id, info)) => Ok(Some(
+            crate::names::calling(state::token_info(&logic::token_details(id, &info))).await?,
+        )),
+        None => Ok(None),
+    }
 }
 
 /// THE TOKEN A TYPED TEXT NAMES (`logic::token_name`), for `find_token`
 /// and for every form's token field: `Ok(None)` where there is no such
-/// token. The inner `Err`: a number written with an account that is not
-/// the issuer of the token of that number (`logic::number_is_of`), which
-/// names no token.
-async fn typed_token(
-    name: &str,
-) -> Result<std::result::Result<Option<api::TokenInfo>, crate::errors::ErrorType>> {
+/// token. The inner `Err`, which names no token: a number written with an
+/// account that is not the issuer of the token of that number
+/// (`logic::number_is_of`), or an issuer no account is stored under
+/// (`names::no_account`).
+///
+/// THE ISSUER A LABEL IS WRITTEN WITH IS A SPELLING: its account is the
+/// one the host has stored under exactly it (`names::issuer`), and the
+/// node is asked for the token of that account's NUMBER. One word ("psi")
+/// names a token, not an account: where no account is spelled so there is
+/// no such token.
+async fn typed_token(name: &str) -> Result<std::result::Result<Option<api::TokenInfo>, String>> {
     match logic::token_name(name)? {
         logic::TokenName::Number { id, issuer } => {
+            if let Some(written) = &issuer {
+                if crate::names::issuer(written).await?.is_none() {
+                    return Ok(Err(crate::names::no_account(written)));
+                }
+            }
             let found = token(id).await?;
             if let Some(token) = &found {
                 if let Err(not_issuers) =
                     logic::number_is_of(issuer.as_deref(), id, &token.issuer, &token.label)
                 {
-                    return Ok(Err(not_issuers));
+                    return Ok(Err(not_issuers.to_string()));
                 }
             }
             Ok(Ok(found))
         }
         logic::TokenName::Named { issuer, name } => {
-            let answer = host::query(logic::token_by_name_query(&issuer, &name)).await?;
-            Ok(Ok(logic::token_by_name_from_json(&answer)?.map(
-                |(id, info)| state::token_info(&logic::token_details(id, &info)),
-            )))
+            let Some(account) = crate::names::issuer(&issuer).await? else {
+                return Ok(match name.text() {
+                    Some(word) if word == issuer => Ok(None),
+                    _ => Err(crate::names::no_account(&issuer)),
+                });
+            };
+            let answer =
+                host::query(logic::token_by_name_query(&account.to_string(), &name)).await?;
+            match logic::token_by_name_from_json(&answer)? {
+                Some((id, info)) => Ok(Ok(Some(
+                    crate::names::calling(state::token_info(&logic::token_details(id, &info)))
+                        .await?,
+                ))),
+                None => Ok(Ok(None)),
+            }
         }
     }
 }
@@ -574,7 +601,7 @@ async fn sub_kind(me: AccountNumber, token: u32, tag: u64) -> Result<Option<u8>>
     state::ready().await?;
     let owner = me.to_string();
     for kind in [api::sub_account::KEPT, api::sub_account::PASSING] {
-        let key = (token, owner.clone(), kind, tag);
+        let key = (token, me.value, kind, tag);
         if Table::<HeldRow>::new().get(&key).await?.is_some() {
             return Ok(Some(kind));
         }
@@ -867,31 +894,37 @@ async fn to_decide(id: &str) -> Result<Asked> {
     Ok(row)
 }
 
-fn approved_key(row: &Asked) -> (String, String, String, String) {
-    (
-        row.user.clone().unwrap_or_default(),
-        row.origin.clone(),
-        row.app.clone(),
-        row.payment
+/// What a request's first approval is noted as: the user, the asker,
+/// the sender and the destination (`Place::key`; empty for a request
+/// without one).
+fn approved_of(row: &Asked) -> Approved {
+    Approved {
+        user: row.user.clone().unwrap_or_default(),
+        asker: row.origin.clone(),
+        sender: row.app.clone(),
+        to: row
+            .payment
             .as_ref()
             .map(|payment| payment.to.key())
             .unwrap_or_default(),
-    )
+        first: 0,
+    }
 }
 
 /// Adds to `batch` the note that the user approved something for this
 /// request's (asker, sender, destination), if there is none yet.
 async fn with_first_approval(batch: Batch, row: &Asked) -> Result<Batch> {
-    let key = approved_key(row);
-    if Table::<Approved>::new().get(&key).await?.is_some() {
+    let approved = approved_of(row);
+    if Table::<Approved>::new()
+        .get(&approved.key())
+        .await?
+        .is_some()
+    {
         return Ok(batch);
     }
     Ok(batch.put(&Approved {
-        user: key.0,
-        asker: key.1,
-        sender: key.2,
-        to: key.3,
         first: now_seconds(),
+        ..approved
     }))
 }
 
@@ -1027,7 +1060,9 @@ async fn given_limits(token: u32, each: &str, total: &str, days: u32) -> Result<
 
 /// A request as the wallet's own view is given it.
 async fn requested(row: Asked) -> Result<api::Requested> {
-    let first = Table::<Approved>::new().get(&approved_key(&row)).await?;
+    let first = Table::<Approved>::new()
+        .get(&approved_of(&row).key())
+        .await?;
     let state = match row.status.as_str() {
         api::decision::ALLOWED => api::request_state::APPROVED,
         api::decision::DECLINED => api::request_state::DECLINED,
@@ -1306,7 +1341,7 @@ async fn waiting_transfer(
 ) -> Result<(Address, Waiting)> {
     let tag = logic::pending_tag(tag)?;
     let (creditor, debitor) = (logic::account(creditor)?, logic::account(debitor)?);
-    let key = (token, creditor.to_string(), debitor.to_string(), tag);
+    let key = (token, creditor.value, debitor.value, tag);
     let row = Table::<Waiting>::new().get(&key).await?.ok_or_else(|| {
         Error::new("no such transfer is waiting (it may have been accepted or taken back)")
     })?;
@@ -1402,7 +1437,10 @@ async fn claimable_now(token: u32) -> Result<ticket::Claimable> {
             .await?
             .is_some_and(|b| b.accepted);
         let info = match holds {
-            true => Table::<Token>::new().get(&id).await?.map(|row| row.info),
+            true => Table::<Token>::new()
+                .get(&id)
+                .await?
+                .map(|row| crate::names::called(row.info)),
             false => None,
         };
         accepted.insert(id, info);
@@ -1422,6 +1460,12 @@ async fn claimable_now(token: u32) -> Result<ticket::Claimable> {
     ))
 }
 
+/// The key of the signed-in user's `Reader` row for `app`: the two
+/// accounts' numbers, whichever text names the app.
+fn reader_key(app: &str) -> (u64, u64) {
+    (crate::names::me(), state::key_account(app))
+}
+
 /// The app whose plugin is calling, where the signed-in user has let it
 /// read their balances and accepted tokens (the read grant: a `Reader`
 /// row of this user and that app, allowed). Without it: the failure
@@ -1430,7 +1474,7 @@ async fn claimable_now(token: u32) -> Result<ticket::Claimable> {
 async fn readers_app() -> Result<String> {
     let app = calling_app()?;
     signed_in()?;
-    match Table::<Reader>::new().get(&(host::user(), app.clone())).await? {
+    match Table::<Reader>::new().get(&reader_key(&app)).await? {
         Some(reader) if reader.allowed => Ok(app),
         _ => Err(Error::of(
             api::read::NOT_GRANTED,
@@ -1624,8 +1668,10 @@ async fn context(draft: &api::Draft) -> Result<ticket::Context> {
     for balance in &shown.balances {
         if !show::is_zero(&balance.amount) {
             if let Some(details) = shown.tokens.iter().find(|t| t.id == balance.token_id) {
-                ctx.spendable
-                    .push((state::token_info(details), balance.amount.clone()));
+                ctx.spendable.push((
+                    crate::names::called(state::token_info(details)),
+                    balance.amount.clone(),
+                ));
             }
         }
     }
@@ -1642,7 +1688,7 @@ async fn context(draft: &api::Draft) -> Result<ticket::Context> {
             Ok(token) => ctx.token = token,
             // (A number written with an account that is not its issuer:
             // the field's problem, in the refusal's words.)
-            Err(not_issuers) => ctx.token_problem = Some(not_issuers.to_string()),
+            Err(names_none) => ctx.token_problem = Some(names_none),
         }
     }
     // What the tables say refuses nothing unless it has its basis.
@@ -1807,7 +1853,7 @@ impl Tokens {
         let mut tokens: BTreeMap<u32, api::TokenInfo> = shown
             .tokens
             .iter()
-            .map(|t| (t.id, state::token_info(t)))
+            .map(|t| (t.id, crate::names::called(state::token_info(t))))
             .collect();
         let mut ids = listed(&shown, &me);
         if only != 0 {
@@ -1972,7 +2018,9 @@ async fn issued_list(page: Page) -> Result<Connection<api::TokenInfo>> {
     {
         state::ready().await?;
         state::issued_ready().await?;
-        let token = |issued: Issued| issued.info;
+        // (What the user issues is called by the user's own spelling.)
+        crate::names::learn_of([crate::names::me()]).await?;
+        let token = |issued: Issued| crate::names::called(issued.info);
         // Past the table (the first page): from the node, after a token's
         // number, which is this connection's cursor.
         if let Some((at, size)) = at_node(&page)? {
@@ -2214,7 +2262,7 @@ impl ApiHandler for Tokens {
     }
 
     async fn find_token(&self, name: String) -> Result<Option<api::TokenInfo>> {
-        Ok(typed_token(&name).await??)
+        typed_token(&name).await?.map_err(Error::new)
     }
 
     async fn issued_tokens(&self, page: Page) -> Result<Connection<api::TokenInfo>> {
@@ -2235,7 +2283,11 @@ impl ApiHandler for Tokens {
         signed_in()?;
         let found = acceptance_of(token).await?;
         Ok(api::Acceptance {
-            token: state::token_info(&logic::token_details(found.token_id, &found.info)),
+            token: crate::names::calling(state::token_info(&logic::token_details(
+                found.token_id,
+                &found.info,
+            )))
+            .await?,
             accepted: found.accepted,
             standing: standing_name(found.standing).to_string(),
             refused: found.refused(),
@@ -2400,7 +2452,7 @@ impl ApiHandler for Tokens {
                     .find(|t| t.id == newest.token_id)
                     .map_or_else(
                         || show::unknown_token(newest.token_id),
-                        show::name_of_details,
+                        |t| show::name_of(&crate::names::called(state::token_info(t))),
                     )
             });
             let newest = incoming
@@ -2569,7 +2621,7 @@ impl ApiHandler for Tokens {
             let mut tokens: BTreeMap<u32, api::TokenInfo> = shown
                 .tokens
                 .iter()
-                .map(|t| (t.id, state::token_info(t)))
+                .map(|t| (t.id, crate::names::called(state::token_info(t))))
                 .collect();
             let by_token = state::rows_by_token();
             for id in listed(&shown, &me) {
@@ -2941,11 +2993,14 @@ impl ApiHandler for Tokens {
         let mut senders: Vec<&str> = Vec::new();
         for (id, creditor, tag, amount) in &taken.rows {
             // (Accepted tokens only: their details are in the tables.)
-            let info = Table::<Token>::new()
-                .get(id)
-                .await?
-                .ok_or_else(|| Error::new(ticket::NO_SUCH_TOKEN))?
-                .info;
+            let info = crate::names::calling(
+                Table::<Token>::new()
+                    .get(id)
+                    .await?
+                    .ok_or_else(|| Error::new(ticket::NO_SUCH_TOKEN))?
+                    .info,
+            )
+            .await?;
             actions.push(Service::pack().transfer(
                 *id,
                 Address {
@@ -3809,7 +3864,10 @@ impl ApiHandler for Tokens {
             Proxies(may_proxy),
             psibase::services::token_types::TokenName::new(name.number()),
         );
-        let called = tokens_core::name::label(&me.to_string(), Some(&name), 0);
+        // (Called by the issuer's spelling, which is the user's own.)
+        crate::names::learn_of([me.value]).await?;
+        let called =
+            tokens_core::name::label(&crate::names::written(&me.to_string()), Some(&name), 0);
         let sees = if settings != 0 {
             "; you can see every balance and transfer of it"
         } else {
@@ -3838,7 +3896,9 @@ impl ApiHandler for Tokens {
         let me = signed_in()?;
         let info = known_token(token).await?;
         let name = show::issuer_token_name(&name).map_err(Error::new)?;
-        let called = tokens_core::name::label(&me.to_string(), Some(&name), token);
+        crate::names::learn_of([me.value]).await?;
+        let called =
+            tokens_core::name::label(&crate::names::written(&me.to_string()), Some(&name), token);
         let did = done(format!("{} is now called {called}", info.label), &[]);
         command(
             did,
@@ -4231,7 +4291,10 @@ impl ApiHandler for Tokens {
         // in the user's files before `setIcon` is sent.
         let name = show::name_of(&info);
         if !api::same_account(&info.issuer, user.to_string()) {
-            return Err(Error::new(icon_not_issuers(&name, &info.issuer)));
+            return Err(Error::new(icon_not_issuers(
+                &name,
+                &crate::names::written(&info.issuer),
+            )));
         }
         if info.cancelled != 0 {
             return Err(Error::new(icon_of_cancelled(&name)));
@@ -4360,10 +4423,7 @@ impl ApiHandler for Tokens {
         signed_in()?;
         // Decided: the answer stands until the user has the wallet forget
         // it. An app that was refused is not put before the user again.
-        if let Some(reader) = Table::<Reader>::new()
-            .get(&(host::user(), app.clone()))
-            .await?
-        {
+        if let Some(reader) = Table::<Reader>::new().get(&reader_key(&app)).await? {
             return Ok(if reader.allowed {
                 api::read::GRANTED
             } else {
@@ -5109,7 +5169,7 @@ impl ApiHandler for Tokens {
 
     async fn forget_reader(&self, app: String) -> Result<()> {
         own_view_only()?;
-        Table::<Reader>::new().erase(&(host::user(), app)).await?;
+        Table::<Reader>::new().erase(&reader_key(&app)).await?;
         state::decisions_changed();
         Ok(())
     }
