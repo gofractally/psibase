@@ -18,7 +18,7 @@ CPP_NODE_HAS_NOT = {
         "Started without the option it has no vault that could be locked: it is the node it "
         "always was, with the keys of its configuration. The vault a passkey unlocks is the "
         "Rust node's",
-    'no plain HTTP on a port':
+    "the Rust node's refusal of plain HTTP on a port":
         "outside test mode the rule for a C++ node that listens on TCP is AdminLogin's "
         "(a passkey or the means to enrol one; test_admin_login.py), in its own words, not "
         "the Rust node's \"nothing is served over plain HTTP on a port\"",
@@ -30,7 +30,7 @@ def cpp_node_has_not(node, what):
     (CPP_NODE_HAS_NOT); if so, said once in the run's output.'''
     if 'psinode-rs' in os.path.basename(node.executable):
         return False
-    print('C++ node: not checked, it does not have %s: %s' % (what, CPP_NODE_HAS_NOT[what]), flush=True)
+    print('C++ node, not checked (%s): %s' % (what, CPP_NODE_HAS_NOT[what]), flush=True)
     return True
 
 
@@ -132,7 +132,7 @@ class TestVault(unittest.TestCase):
         a.shutdown(force=True)
         with a.log() as f:
             self.assertIn('refused on a node that listens beyond this machine', f.read())
-        if not cpp_node_has_not(a, 'no plain HTTP on a port'):
+        if not cpp_node_has_not(a, "the Rust node's refusal of plain HTTP on a port"):
             # and without the option such a node does not start either: nothing
             # is served over plain HTTP on a port, on this machine's own address
             # either
