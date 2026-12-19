@@ -420,7 +420,6 @@ FAULTS_4C = [
  ('EP5', 'rule 4c: an entry in proportion does not net against the exit queue (4n)', [(R, '        // as the entry left them. No transfer.\n        self.slice(Some(sh))?;\n', '        // as the entry left them. No transfer.\n        if !self.alone {\n            self.slice(Some(sh))?;\n        }\n')], 'stage2_proportion_enter_netted'),
  ('EP6', "rule 4c: the refusals that read no figure come after the clock step and the covers (stage 2 is read before `not this market's token` and `zero amount`)", [(R, '    match proportion(&act.m, &act.p, token, amount) {\n        Err(text) if text != OVERFLOW => return Err(text),\n        _ => {}\n    }\n', '')], 'the_entry_asks_for_its_clock_and_covers_before_its_figure'),
  ('EP7', "rule 4c: the entry makes the covers of rule 9's legs before it (a second K1, then K1b, K2 and K1a's test)", [(R, '        if let Some(sells) = selling.filter(|_| !self.alone) {\n            if self.ahead_of_legs()? > 0 {\n', '        if let Some(sells) = selling {\n            if self.before_legs()? > 0 {\n')], 'stage2_b_proportion_enter_outside_left'),
- ('EP7a', "EXPLORING: rule 4c's entry makes a conversion's K1b, K2 and K1a's test (no second K1)", [(R, '        if let Some(sells) = selling.filter(|_| !self.alone) {\n            if self.ahead_of_legs()? > 0 {\n', '        if let Some(sells) = selling {\n            if self.ahead_of_legs()? > 0 {\n')], 'proportion'),
  ('EP8', "rule 4c: the figure is of the pool's row at the token service (under stage 2 less what is lent, plus what the lenders are owed)", [(R, '    // (iii) The figure, from the rows they left.\n    let other = proportion(&act.m, &act.p, token, amount)?;\n', '    // (iii) The figure, from the rows they left.\n    let mut seen = act.p.clone();\n    let row = pool_row(act.ex, market);\n    seen.x = act.w.look(act.m.base, &row).amount - seen.fx;\n    seen.y = act.w.look(act.m.quote, &row).amount - seen.fy;\n    let other = proportion(&act.m, &seen, token, amount)?;\n')], 'stage2_proportion_enter_clock_long'),
  ('EP9', 'rule 4c: `too much` is never said (`atMost` is not read)', [(R, '    if other > at_most {\n        return Err(TOO_MUCH);\n    }\n', '    if other > at_most && other == 0 {\n        return Err(TOO_MUCH);\n    }\n')], 'stage2_proportion_enter_band_edge'),
 ]
@@ -430,7 +429,7 @@ FAULTS_4C = [
 # ---- and K1a's test and no second K1).
 FAULTS_4 = [
  ('EN1', "rule 4: K1 only before a conversion's legs, the rule before the model's c1e73b6d7c (an entry of two amounts exactly in proportion covers nobody; the model's EnterPoolNoCovers)", [(R, '    act.k1_steps(false)?;\n    if base == 0 && quote == 0 {\n', '    if base == 0 && quote == 0 {\n'), (R, '            if self.ahead_of_legs()? > 0 {\n', '            if self.before_legs()? > 0 {\n')], 'stage2_cover_before_enter_exact'),
- ('EN2', 'rule 4: `enterPool` makes no K1 at all (the clock step alone; K1b and K1a before a conversion stay)', [(R, '    act.k1_steps(false)?;\n    if base == 0 && quote == 0 {\n', '    if base == 0 && quote == 0 {\n')], 'stage2_cover_before_enter'),
+ ('EN2', 'rule 4: `enterPool` makes no K1 at all (the clock step alone; K1b and K1a before a conversion stay)', [(R, '    act.k1_steps(false)?;\n    if base == 0 && quote == 0 {\n', '    if base == 0 && quote == 0 {\n')], 'stage2_cover_before_enter_exact'),
  ('EN3', "rule 4: a second K1 before the conversion's legs (K1 made after the clock step AND before the legs)", [(R, '            if self.ahead_of_legs()? > 0 {\n', '            if self.before_legs()? > 0 {\n')], 'stage2_b_enter_pool_outside_left'),
  ('EN4', "rule 4: K1a does not end the conversion's legs while somebody is still outside after the entry's covers", [(R, '        if let Some(selling) = selling.filter(|_| !self.hold) {\n', '        if let Some(selling) = selling {\n')], 'stage2_cover_before_enter_exact_crowd'),
  ('EN5', "rule 4: a TRIAL of the entry's legs (K1b) makes K1 too", [(R, '    act.k1_steps(false)?;\n    if base == 0 && quote == 0 {\n', '    act.trial = false;\n    act.k1_steps(false)?;\n    act.trial = trial;\n    if base == 0 && quote == 0 {\n')], 'stage2_b_enter_pool_outside_left'),
@@ -463,6 +462,16 @@ EQUIVALENT = [
   'or is as it would be read again, or is not asked again. Planted over the whole stage 2 set at 05b1a3526c: '
   'green, 139 tests. The half that CAN be seen is `note`\'s: fault LE9n; and both together: LE9. Whoever '
   'adds a fifth place that writes a lend row\'s `SL`, or a read of W after `end_notice`\'s, reads this again.'),
+ ('EP7a', "rule 4c's entry makes a conversion's K1b, K2's reading and K1a's test (`Act::alone` is not asked; no second K1)", [(R, '        if let Some(sells) = selling.filter(|_| !self.alone) {\n            if self.ahead_of_legs()? > 0 {\n', '        if let Some(sells) = selling {\n            if self.ahead_of_legs()? > 0 {\n')], 'WHY NOTHING CAN SHOW IT. Since `enterPool` makes its K1 first, what a conversion makes before its '
+  'legs is `ahead_of_legs` (K1b, then K1a\'s test) and K2\'s reading; the flag keeps the three from rule 4c\'s '
+  'entry. Without it: (1) K1b tries the action\'s own legs, and `enterInProportion` gives it none to try '
+  '(`tried` is not set): it makes no step; (2) K2 reads the weakest for legs that take from lend levels, and '
+  'no leg follows; (3) K1a\'s test may set `hold`, which only passes over the conversion\'s loop, and that '
+  'loop makes no leg for two amounts within an atom of the proportion (rule 4b\'s promise; the guard '
+  '`fault: leg` holds it). The entry mints the same shares for the same amounts either way. What differs is '
+  'what is READ (the weakest of each token, W), which no test here counts. Planted over the proportion set '
+  'at a72374ca49: green, 29 tests. The fault that CAN be seen is EP7 (the covers of rule 9\'s legs, with '
+  'their K1). Whoever gives rule 4c\'s action a trial of its own (`tried`), or a leg, reads this again.'),
 ]
 
 # WHAT HAS RUN, AND WHERE.
@@ -513,6 +522,16 @@ EQUIVALENT = [
 # the leaver's claim is `nothing to claim`. EP7: `proportion-enter-outside-left` step 22 is `fault: leg` (the
 # second K1 covered the one still outside and moved the rows). EP9: `proportion-enter-band-edge` step 5
 # succeeds. EP1u, EP2u, EP6: the unit test of what the entry asks its world for.
+# 2026-12-19, RULE 4 UNDER STAGE 2 (FAULTS_4, 5) and the four whose text or meaning moved with it (EP7, EP7a,
+# K1, K2), on the first machine, the tree at a72374ca49, one build and one filtered test each: 8 RED, and EP7a
+# green as its reason says (EQUIVALENT above). EN1 and EN2: `cover-before-enter-exact` step 19, 1,000,000,000
+# shares and no cover (under EN2 the older `cover-before-enter` stays green: its cover is the clock step's,
+# K1c). EN3: `enter-pool-outside-left` step 21 converts (the second K1 covered the one outside). EN4:
+# `cover-before-enter-exact-crowd` step 29 converts where the legs are to end. EN5: `enter-pool-outside-left`
+# step 21, 995,082 shares for 994,640 (the trial covered in its copy, so K1b made no step). EP7:
+# `proportion-enter-outside-left` step 22 `fault: leg`. K1: `cover-before-own-margin` step 8. K2:
+# `ahead-borrow` step 16, the audit's I16. BEFORE THE RULE WAS BUILT (the merge of c1e73b6d7c made, the
+# service as it was) the two new vectors were red at steps 19 and 29, each run alone.
 RED_WITH_2F = ['Q%d' % i for i in range(1, 17)]
 RED_BEFORE_2F = ['W1', 'W2', 'W3', 'W4', 'O1', 'O2', 'O3', 'CR1', 'CR2', 'CR3', 'T1', 'T2', 'T4', 'T5']
 # `--todo`: the rest of 2f, then what of 2a and 2b never ran, then the 14 to run again.

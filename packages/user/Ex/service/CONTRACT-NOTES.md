@@ -1203,5 +1203,29 @@ as a commit of its own, and built in the next. No declared shape changes.
   clock step and K1 is the model's order and shows nowhere, a refusal leaving nothing.
 - THE DRIVER needed nothing: `enterPool` is among the actions that run C1, and the audit counts a
   cover's transfers apart.
-- TWO FAULTS OF 2c AND 2d MOVED THEIR TEXT with `ahead_of_legs` (K1, K2: the same plants on the
-  lines as they are now).
+- PLANTED, each seen red on a72374ca49 and put back (the list's `FAULTS_4`, 5): K1 only before a
+  conversion's legs, the rule before (EN1) and no K1 at all in `enterPool` (EN2), both by
+  `cover-before-enter-exact` step 19 (under EN2 the older `cover-before-enter` stays green: its
+  cover is the clock step's, K1c); a second K1 before the conversion's legs (EN3, by the own
+  vector alone: the conversion runs); K1a's test lost for the conversion (EN4, by
+  `cover-before-enter-exact-crowd` step 29); a trial of the entry's legs that makes K1 too (EN5,
+  by the own vector: the trial covers in its copy, K1b makes no step, other shares).
+- MOVED WITH `ahead_of_legs`, and seen again there: K1 and K2 of 2c and 2d (the same plants on
+  the lines as they are now, both red); rule 4c's EP7, restated as the covers of rule 9's legs
+  before the entry (red, `fault: leg`); and EP7a, the flag `Act::alone` alone, green over the
+  proportion set and kept in EQUIVALENT with its reason.
+
+### NEXT, from the coordinator's messages (19 Dec), each a sitting of its own, nothing of it built
+
+1. The merge of the model at d54388dc04 (c1e73b6d7c and one commit; 27 files of the package), and
+   items 13 to 16 of the model's list: `cancelAll` answers `CancelAllResult { cancelled, more }`
+   and examines the first 64 of the sender's orders of the market (a declared shape of a stage 1
+   action changes; the coordinator accepted it); K2a and K2's first sentence go by `SL > 0`;
+   `pool is lent out` STAYS and vectors reach it.
+2. The merge of the model's tip 29c75c5890, which holds stage 1's ae4dfb06ca (Tokens'
+   `transfersIn` from the pair's list; tools from `wt-ex/build/tools-h5`, copied; accounts as
+   numbers; the old Exchange package leaves the tree); the psio pin checked after it.
+3. NOT TO BUILD HERE, each comes by a later merge: stage 1's own `cancelAll` port; a stop code 5
+   for a pool leg that ends because the token is all lent; a "due from the pool" figure with
+   `claimDue`; `cancel`, `cancelAll` and `claim` no longer refused `pool is lent out` when they
+   have something else to do.
