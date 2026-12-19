@@ -1148,6 +1148,71 @@ test("the hello's path is the path the document loaded with: an address the page
     assert.deepEqual(said(p, "hello").map(([m]) => m.path), [HERE]);
 });
 
+// STILL THERE (src/dock.ts; gofractally/psibase#2723). A browser may report a move inside the page's own document as
+// a load of its frame. The dock then covers the page and asks `still`; the document that greeted answers with the
+// word of its load, which it has in memory only, and the path it is at now.
+
+test("the document that greeted answers the dock's `still` with the ask as it came, the word of its load and the path it is at NOW", async () => {
+    const p = await docked({ hello: null });
+    fromDock(p, { type: "word", word: "w-1" });
+    // (The page followed its own fragment link.)
+    Object.assign(p.win.location, { hash: "#further" });
+    fromDock(p, { type: "still", ask: "a-1" });
+    // FAULT: the library does not answer (a page that follows its own fragment link in WebKit is covered for good).
+    // FAULT: the answer says the path the document loaded with (the dock is not told where the page is).
+    assert.deepEqual(said(p, "still"), [[{ dock: 1, type: "still", ask: "a-1", word: "w-1", path: "/issuer?a=1#further" }, DOCK]]);
+    // (Every question is answered, each with its own ask and the path at that moment.)
+    Object.assign(p.win.location, { pathname: "/moved", search: "?b=2", hash: "" });
+    fromDock(p, { type: "still", ask: "a-2" });
+    // FAULT: one answer for the document, as there is one hello (the second move inside the page is covered).
+    assert.deepEqual(said(p, "still").map(([m]) => [m.ask, m.word, m.path]), [["a-1", "w-1", "/issuer?a=1#further"], ["a-2", "w-1", "/moved?b=2"]]);
+    assert.equal(said(p, "hello").length, 1, "and no second hello");
+});
+
+test("a document that has NOT greeted answers nothing to `still`, and does not take the question for its word", async () => {
+    const p = await docked({ hello: null });
+    fromDock(p, { type: "still", ask: "a-1" });
+    // FAULT: a document that was given no word answers the question (a page the frame loaded by itself is heard by the dock).
+    assert.deepEqual(said(p, "still"), []);
+    assert.deepEqual(said(p, "hello"), []);
+    // (Once it has greeted, it answers the next.)
+    fromDock(p, { type: "word", word: "w-1" });
+    fromDock(p, { type: "still", ask: "a-2" });
+    assert.deepEqual(said(p, "still").map(([m]) => [m.ask, m.word]), [["a-2", "w-1"]]);
+});
+
+test("a `still` that is not from the dock's window at the dock's origin, or that carries no ask, is not answered", async () => {
+    const p = await docked({ hello: null });
+    fromDock(p, { type: "word", word: "w-1" });
+    p.win.fire("message", { origin: "https://evil.psibase.example:8443", source: p.win.parent, data: { dock: 1, type: "still", ask: "a-1" } });
+    p.win.fire("message", { origin: DOCK, source: {}, data: { dock: 1, type: "still", ask: "a-1" } });
+    p.win.fire("message", { origin: ORIGIN, source: p.win, data: { dock: 1, type: "still", ask: "a-1" } });
+    // FAULT: the word is said for a question that is no question (no ask, or one that is not a short text).
+    fromDock(p, { type: "still" });
+    fromDock(p, { type: "still", ask: "" });
+    fromDock(p, { type: "still", ask: 7 });
+    fromDock(p, { type: "still", ask: "x".repeat(300) });
+    assert.deepEqual(said(p, "still"), []);
+});
+
+test("the word is kept in this document's memory and nowhere else: not in storage, not in the address, and said to nobody but the dock", async () => {
+    const p = await docked({ hello: null });
+    const WORD = "w-kept-in-memory-only";
+    fromDock(p, { type: "word", word: WORD });
+    fromDock(p, { type: "hello", account: "alice", supervisor: true });
+    await p.ready;
+    fromDock(p, { type: "still", ask: "a-1" });
+    await settle();
+    assert.equal(said(p, "still").length, 1);
+    // FAULT: the library puts the word where the next document of this origin reads it (that document then answers
+    // `still` for a page the dock never loaded, with no ill will of the app's).
+    const outside = JSON.stringify([p.session.kept, p.win.localStorage.kept, p.win.location.pathname, p.win.location.search, p.win.location.hash, p.went, p.fetched]);
+    assert.ok(!outside.includes(WORD), outside);
+    // (Every message that carries it is for the dock's origin.)
+    const carrying = p.told.filter(([m]) => JSON.stringify(m).includes(WORD));
+    assert.deepEqual(carrying.map(([m, to]) => [m.type, to]), [["hello", DOCK], ["still", DOCK]]);
+});
+
 test("dock.reload in a frame of the dock asks the dock to load the page's current path again; the frame does not reload itself", async () => {
     const p = await docked();
     await p.ready;

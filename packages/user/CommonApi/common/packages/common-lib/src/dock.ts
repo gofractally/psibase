@@ -67,6 +67,20 @@
 // not answered. A document the frame loaded by itself is given no word by
 // the dock, asked or not, and is never greeted.
 //
+// STILL THERE. A browser may tell the dock that this frame LOADED AGAIN when
+// the page only moved inside its own document (a fragment link, Back to a
+// place the page made: gofractally/psibase#2723), and the dock cannot tell
+// that from the frame having left. So at any later load it covers the page
+// at once and asks `{ dock: 1, type: "still", ask }`. THE DOCUMENT THAT
+// GREETED answers `{ dock: 1, type: "still", ask, word, path }`: the `ask` as
+// it came, the word of its load, and the path it is at NOW (the dock holds
+// the pathname and query to what it loaded; the fragment is the page's own).
+// The dock uncovers the page for that answer and for nothing else. THE WORD
+// IS KEPT IN THIS DOCUMENT'S MEMORY AND NOWHERE ELSE: never in storage, never
+// in the address, never said to anybody but the dock; so no later document
+// of this origin has it. A document that has not greeted has no word and
+// answers nothing: its frame stays covered, and the dock says the page left.
+//
 // WHO LOADS A PAGE IN THE FRAME: THE DOCK. A framed page does not load
 // another address in its frame by itself. Where it would (a route the dock
 // names on a page that does not move within itself, a press on a plain
@@ -727,6 +741,15 @@ const start = (): Promise<DockHello | null> => {
                 if (!state.inDock) enter();
                 post({ type: "hello", word, path: state.loadedAt ?? here() });
                 for (const path of state.goAfterHello?.splice(0) ?? []) post({ type: "go", path });
+                return;
+            }
+            if (said.type === "still") {
+                // THE DOCK ASKS WHETHER THE PAGE IT GREETED IS STILL THERE (its frame loaded again): answered by the
+                // document that greeted, with the word of its load, which it holds in memory, and the path it is at
+                // now. A document that has not greeted has no word, and says nothing.
+                const ask = (said as { ask?: unknown }).ask;
+                if (state.word === undefined || typeof ask !== "string" || !ask || ask.length > MAX_WORD) return;
+                post({ type: "still", ask, word: state.word, path: here() });
                 return;
             }
             // The dock did not load what this page asked it to.
