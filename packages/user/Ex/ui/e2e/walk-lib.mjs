@@ -6,6 +6,8 @@
 // their part, and every request made of it is counted (`prompts`). Chromium's own virtual device is what the
 // production walk's people use (production-people.mjs).
 //
+// THE DEVICE'S TIME ZONE is not UTC (`ZONE`): a time typed is typed as the device has it.
+//
 // A PRESS is made where the thing is drawn: shown, inside the window without scrolling, on top at its own centre.
 // One that is not is a RED (said, counted, and the walk fails at its end), and the walk goes on by scrolling to it,
 // so that one run says every such place. Nothing is pressed twice: a press that was not taken is a failure.
@@ -25,6 +27,11 @@ export const T = 60000;
 export const HOME = originOf("home");
 export const WWW = originOf("www");
 export const SHOTS = path.join(RUN, "shots");
+/**
+ * THE DEVICE'S TIME ZONE in the walk: one where neither the hour nor, most of a day, the date is UTC's (+14 h), so
+ * that a time a page shows or reads as UTC's is seen.
+ */
+export const ZONE = "Pacific/Kiritimati";
 export const words = (text) => (text ?? "").replace(/\s+/g, " ").trim();
 const letters = (n) => Array.from({ length: n }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
 /** A free name: four characters or more, with a digit. */
@@ -82,7 +89,7 @@ export const until = async (what, fn, ms = T) => {
  * `prompts()`: every request made of the passkey since `mark()`.
  */
 export const person = async (label, { width, height, scheme = "light" }) => {
-    const context = await (await launch()).newContext({ viewport: { width, height }, colorScheme: scheme, ...(ENGINE === "webkit" ? { ignoreHTTPSErrors: true, proxy: { server: PROXY } } : {}) });
+    const context = await (await launch()).newContext({ viewport: { width, height }, colorScheme: scheme, timezoneId: ZONE, ...(ENGINE === "webkit" ? { ignoreHTTPSErrors: true, proxy: { server: PROXY } } : {}) });
     await firstContact(context, ENGINE);
     const soft = await softPasskeys(context, { prf: true });
     const p = { label, context, soft, view: `${width}x${height}`, tag: `[${ENGINE} ${width}x${height} ${scheme} ${label}]`, log: [], all: [], pushes: [], outside: [], mark: 0 };

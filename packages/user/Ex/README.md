@@ -55,10 +55,13 @@ is not there stops the packing.
 
 The page with the dummy hooks, in one file: `yarn mock` in `ui`
 (`mock-dist/index.html`); its headless walk is `node e2e/ex-mock.mjs`.
+The mock has an entry of its own (`src/main-mock.tsx`): it is on no
+network, has no Home, and is handed nowhere. `?markets=none` is a network
+with no market yet, `?show=nowallet` a wallet that has not been shown.
 
-THE WALK ON A NODE (`ui/e2e`; H3, 2026-12-18). One scratch chain on
+THE WALK ON A NODE (`ui/e2e`; H4, 2026-12-18). One scratch chain on
 psinode-rs, https only, its own certificate authority and data under one
-run folder (`/tmp/ex-walk-h3`), which the keeper removes when it stops.
+run folder (`/tmp/ex-walk-h4`), which the keeper removes when it stops.
 The tools are a built node and its packages, copied (`EX_TOOLS`); the
 walks load the Playwright that is cached on the machine (`PLAYWRIGHT`).
 
@@ -66,17 +69,15 @@ walks load the Playwright that is cached on the machine (`PLAYWRIGHT`).
 |---|---|---|
 | the chain | `node chain.mjs` (stays up); `node chain-ask.mjs install <Ex.psi> [--reinstall]`, `... stop` | boots the node with its gate on, hands the producer over by passkey (no test flag), installs the package |
 | ex walk production | `node production-people.mjs` | two people sign up and in with passkeys (Chromium's own authenticator) and each sends one transaction |
-| ex walk chromium, ex walk webkit | `EX_VEC=<ex-vec> [ENGINE=webkit] node ex-walk.mjs` | two people (1280 light under Home's dock; 390 dark at the app's own address): add from Home's store, wallet read and deposits both ways, a market, a limit order and a take, collect, cancel by press and at its time, the pool, history, withdraw, sign out, another person in the same browser, and in again. Every figure is compared with the model's (`ex-vec`), to the atom |
+| ex walk chromium, ex walk webkit | `EX_VEC=<ex-vec> [ENGINE=webkit] node ex-walk.mjs` | two people under Home's dock (1280 light; 390 dark), two tokens of different places (4 and 8): add from Home's store, the network's first market made from the page and paid in from the wallet (on a chain that has none), wallet read and deposits, a market of their own, a limit order and a take, collect, cancel by press and at its time (typed in the device's time, which is not UTC), the pool, a press made at once, history, withdraw; the exchange's own address in a tab (signed in, signed out, another person signed in); sign out, another person in the same browser, and in again. Every figure is compared with the model's (`ex-vec`), to the atom |
 
 A walk presses what is drawn where it is drawn: it says so where a
 control was outside the window or under something else, and never
-presses twice for one answer. What is another package's, or is not
-mended, is said in red and the walk goes on: after the sign-out steps a
-run ends "failed" for those lines with every step taken. In Playwright's
-WebKit the wallet at its own address does not know what was asked at the
-exchange's (CONTRACT-NOTES 9): the second person deposits under Home's
-dock there and goes on under it. The walk's last step loads the exchange
-alone in the browser and places an order. Each run makes three accounts:
+presses twice for one answer. What is not mended is said in red and the
+walk goes on; a red that is not the exchange's to mend is marked OUTSIDE
+EX and counted apart, and a run with a red ends "failed" all the same. The
+set-up by command line is the two tokens and what is sent of them; no
+market is made there. Each run makes three accounts:
 a chain walked some thirty times in a day has given out the 100
 invitations its sign-up service gives in a day, and its operator raises
 that in the sign-up service's settings (`max_per_day`; the keeper asks
@@ -98,10 +99,34 @@ the token service's words).
 - A DEPOSIT is `ex.open` and the wallet's transfer, which the wallet adds
   by `request_payment` when the person allowed it there; a WITHDRAWAL is
   the wallet's transfer alone. Neither is `ex`'s to sign for. Where the
-  person has not allowed it yet: in Home's frame the wallet's page is
-  shown over the exchange's and the intent waits; at the exchange's own
-  address the page shows the wallet's sentence and one button to it
-  (CONTRACT-NOTES 8, point 3).
+  person has not allowed it yet the wallet's page is shown over the
+  exchange's, in Home's frame, and the intent waits (CONTRACT-NOTES 8,
+  point 3).
+- USED IN HOME ONLY. The page calls the shared library's `onlyInHome()`
+  before anything else: at the top of a tab at the exchange's own address
+  it hands the tab to Home with the exchange open at the same place
+  (`https://home.<network>/@ex/...`, the query and what follows `#`
+  kept), draws nothing, frames no supervisor and uses no account there.
+  The page has no "Sign in" of its own address, no "Open wallet", and
+  keeps no draft across a visit to the wallet: those states are gone.
+- A NEW MARKET, THE FIRST ONE TOO, is made from the page: the tokens are
+  what the exchange holds for the person and what the wallet lists for
+  them (`walletTokens`: the wallet's own list, one call, under the read
+  grant), what there is of a token is both together, and what the
+  exchange balance lacks is paid in from the wallet in the SAME
+  transaction as the market (`create_market`: `ex.open` and the wallet's
+  transfer for each token that lacks, then `createMarket`). The wallet
+  approves one payment a call, so a market that needs both tokens from
+  the wallet is two of its pages (CONTRACT-NOTES 10).
+- PLACES. An amount is written with its own token's places, to the last;
+  a price with as many as leave four digits that say something (a market
+  of a token with 4 places priced in one with 8 that is worth 100,000 of
+  it has prices near 0.00001); a worked-out figure (a pool's size, what
+  shares are worth) the same, within its token's places (`ui/src/lib/num.ts`,
+  `ui/src/view.ts` `prices`; `cli-view/src/model.rs` `Px`).
+- TIMES on the page are the device's own, written the device's way; a
+  time that is typed is the device's time; no zone is named outside
+  Details. The terminal view writes UTC digits and names no zone (below).
 - HISTORY. One line a trade: every transfer of a trade names the trade
   (`t`, its `seq`), and the person's transfers of one `(market, t)` are one
   line at its average. Any other transfer is a line alone.
@@ -128,21 +153,35 @@ the token service's words).
 - A COUNTERPARTY TERMS BIT on the rows `ex` opens: step 3 has none
   (`service/CONTRACT-NOTES.md`).
 - THE C++ TWIN of the services.
-- A RUN IN clpsi, IN REAL SAFARI OR ON A PHONE. The page was walked on a
-  scratch node in headless Chromium and Playwright's WebKit, with
-  passkeys, under Home's dock and at its own address (`ui/e2e`, above;
-  what was met: `client-plugin/CONTRACT-NOTES.md` 9). In WebKit only the
-  first steps were at its own address: no deposit can be made from there.
-  The terminal view's furthest walk is still its model, key by key, on a
-  psitest chain (`tests/src/join/walk.rs`), where nothing is signed.
-- AT ITS OWN ADDRESS WITH NO PAGE OF HOME'S OPEN, Available does not
-  follow the person's own action until the page is loaded again; and in
-  Playwright's WebKit neither the wallet's figures nor a deposit can be
-  had there (both in CONTRACT-NOTES 9; neither is mended).
-- A FIRST MARKET FROM THE PAGE on a network that has none: a token no
-  market lists cannot be deposited from the page (CONTRACT-NOTES 9).
+- A RUN IN clpsi, IN REAL SAFARI OR ON A PHONE. The page is walked on a
+  scratch node in headless Chromium and Playwright's WebKit (which is not
+  Safari), with passkeys, under Home's dock (`ui/e2e`, above; what was
+  met: `client-plugin/CONTRACT-NOTES.md` 9 and 10). The terminal view's
+  furthest walk is still its model, key by key, on a psitest chain
+  (`tests/src/join/walk.rs`), where nothing is signed.
+- ONE APPROVAL FOR THE TWO PAYMENTS OF A NEW MARKET: the wallet has none
+  (CONTRACT-NOTES 10). The two approvals follow each other at once, and
+  Home then offers to block the app ("Block @ex from making requests?"):
+  a press of Not now more.
+- WHAT IS LEFT IN THE WALLET, AFTER A MARKET PAID IN FROM IT, is at times
+  the figure of before, until the person's next action or navigation (the
+  wallet's own page is right). The wallet's figures are one-shot reads of
+  tables that move when the wallet hears the block; the plugin reads them
+  again at the wallet's word of the exchange balances, which is not always
+  after that. The wallet's live `userBalances` is the read with no race
+  (CONTRACT-NOTES 10).
+- NOT THE EXCHANGE'S, MET BY ITS WALK: at an app's own address the node
+  first sends a tab with no session of that host to its entering page
+  (`/common/enter`, which frames the vault) and the network's sign-in page
+  ("Continue as ...": one press; in WebKit a passkey as well) before the
+  exchange's page is served and hands the tab to Home. After Home's
+  sign-out the supervisor still names the account to an app's plugin: the
+  exchange under a signed-out Home is drawn for the person who left.
 - The terminal view has no typed date for an order's time (five choices),
-  no stops and no screen to create a market.
+  no stops and no screen to create a market. ITS TIMES ARE UTC, as digits
+  (`HH:MM:SS`, `MM-DD HH:MM`), and it names no zone: the terminal's host
+  gives a view the clock and not the device's zone, so the device's own
+  time needs an addition to that host, outside this package.
 - The device-shared bucket: an order's time and a stop are known on the
   device that made them.
 

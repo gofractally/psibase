@@ -64,7 +64,7 @@ const end = async (status, why) => {
     proxy?.kill("SIGTERM");
     // (The one folder this script made, by the constant it was made by.)
     if (process.env.KEEP === "1") console.log(`keeper: ${RUN} is left (KEEP=1); the node is stopped`);
-    else if (RUN === "/tmp/ex-walk-h3" && path.resolve(RUN) === RUN) fs.rmSync(RUN, { recursive: true, force: true });
+    else if (RUN === "/tmp/ex-walk-h4" && path.resolve(RUN) === RUN) fs.rmSync(RUN, { recursive: true, force: true });
     process.exit(status);
 };
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => void end(1, signal));
@@ -84,7 +84,7 @@ process.on("exit", () => {
         }
     }
     proxy?.kill("SIGTERM");
-    if (process.env.KEEP !== "1" && RUN === "/tmp/ex-walk-h3") fs.rmSync(RUN, { recursive: true, force: true });
+    if (process.env.KEEP !== "1" && RUN === "/tmp/ex-walk-h4") fs.rmSync(RUN, { recursive: true, force: true });
 });
 let walkPid;
 setTimeout(() => void end(1, "its time limit"), Number(process.env.LIMIT_HOURS ?? 8) * 3600000).unref();
@@ -94,7 +94,7 @@ fs.mkdirSync(WALK, { recursive: true });
 fs.mkdirSync(CA);
 // A CA of this run's own, which no keychain knows.
 execFileSync("openssl", ["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", path.join(CA, "ca.key")], { stdio: "ignore" });
-execFileSync("openssl", ["req", "-x509", "-new", "-key", path.join(CA, "ca.key"), "-days", "7", "-subj", "/CN=ex walk h3 scratch CA", "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-out", path.join(CA, "ca.pem")], { stdio: "ignore" });
+execFileSync("openssl", ["req", "-x509", "-new", "-key", path.join(CA, "ca.key"), "-days", "7", "-subj", "/CN=ex walk h4 scratch CA", "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-out", path.join(CA, "ca.pem")], { stdio: "ignore" });
 // Home's walk library takes playwright-core from beside itself: a copy, beside a link to the cached one.
 fs.symlinkSync(path.join(PLAYWRIGHT, "node_modules"), path.join(WALK, "node_modules"));
 fs.copyFileSync(path.join(tree, "packages/user/Home/ui/e2e/lib.mjs"), path.join(WALK, "lib.mjs"));
