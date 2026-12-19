@@ -373,3 +373,65 @@ TEST_CASE("ownership: an offer is not taken while its account or its giver is fr
       CHECK(c.ownerOf(c.alice) == c.bob);                      // RED
    }
 }
+
+// The same for an offer its owner made: it is the owner's of the day it
+// was made. The owner's auth service is set anew (its keys were replaced):
+// the offer is void, whoever it was to, until the owner makes it again.
+TEST_CASE("ownership: an offer the owner made ends when the owner's manager is replaced",
+          "[ownership]")
+{
+   Chain c;
+   c.bobOwnsAlice();
+   REQUIRE(c.as(c.bob).offerOwner(c.alice, c.carol).succeeded());
+   REQUIRE(c.as(c.bob).setAuthServ(AuthAny::service).succeeded());
+
+   CHECK(c.as(c.carol).acceptOwner(c.alice).failed("is void"));
+   CHECK(c.ownerOf(c.alice) == c.bob);
+   // A void offer is still there to be declined, withdrawn or replaced.
+   CHECK(c.offerOf(c.alice) == c.carol);
+   // Made again by the owner as it is now, it is taken.
+   REQUIRE(c.as(c.bob).offerOwner(c.alice, c.carol).succeeded());
+   CHECK(c.as(c.carol).acceptOwner(c.alice).succeeded());
+   CHECK(c.ownerOf(c.alice) == c.carol);
+}
+
+// An offer made for an account whose ownership has moved since is nobody's.
+// (One offer stands per account and a move removes it, so this is a guard
+// and not a road: the offer's giver is compared with the owner at accept.)
+
+// A frozen account's ownership does not move, whoever gave the offer: its
+// live owner may offer it, and the offer is taken once the account is
+// unfrozen. So an unfrozen account's manager comes back under the owner it
+// had.
+TEST_CASE("ownership: the ownership of a frozen account moves when it is unfrozen",
+          "[ownership]")
+{
+   Chain c;
+   c.bobOwnsAlice();
+   auto frozen = [&](bool on)
+   {
+      c.t.startBlock();
+      auto accounts = c.t.from(Accounts::service).to<Accounts>();
+      if (on)
+         REQUIRE(accounts.freeze(std::vector{c.alice}, std::optional<std::string>{}).succeeded());
+      else
+         REQUIRE(accounts.unfreeze(std::vector{c.alice}, std::optional<std::string>{}).succeeded());
+   };
+   SECTION("offered before the freeze")
+   {
+      REQUIRE(c.as(c.bob).offerOwner(c.alice, c.carol).succeeded());
+      frozen(true);
+   }
+   SECTION("offered during the freeze")
+   {
+      frozen(true);
+      REQUIRE(c.as(c.bob).offerOwner(c.alice, c.carol).succeeded());
+   }
+   CHECK(c.as(c.carol).acceptOwner(c.alice).failed("account alice is frozen"));
+   CHECK(c.ownerOf(c.alice) == c.bob);
+   frozen(false);
+   CHECK(c.row(c.alice).authService == AuthAny::service);
+   CHECK(c.ownerOf(c.alice) == c.bob);
+   CHECK(c.as(c.carol).acceptOwner(c.alice).succeeded());
+   CHECK(c.ownerOf(c.alice) == c.carol);
+}
