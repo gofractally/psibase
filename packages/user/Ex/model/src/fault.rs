@@ -5,7 +5,7 @@
 macro_rules! faults {
     ($($name:ident = $family:literal, $what:literal;)*) => {
         #[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
-        #[repr(u8)]
+        #[repr(u16)]
         pub enum Fault { $($name),* }
         impl Fault {
             pub const ALL: &'static [Fault] = &[$(Fault::$name),*];
@@ -301,14 +301,18 @@ faults! {
     InterestInTwo = "bounds", "a lend order's interest paid in two transfers (one more than section 6 allows a cancel, a claim or a move)";
 }
 
-/// A set of planted faults (the enum has more than 128 of them).
+/// A set of planted faults. Run 5, 19 Dec (the coordinator's "widening the planted-fault
+/// set: yes"): the enum counts in a `u16` and the set holds `Faults::ROOM` (512) of them;
+/// it held 256 and stood at 254. Nothing else changed: a set is still a `Copy` value.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct Faults(pub [u128; 2]);
+pub struct Faults(pub [u128; 4]);
 
 impl Faults {
-    pub const NONE: Faults = Faults([0, 0]);
+    pub const NONE: Faults = Faults([0; 4]);
+    /// How many faults a set can hold.
+    pub const ROOM: usize = 4 * 128;
     fn place(f: Fault) -> (usize, u128) {
-        let i = f as u8 as usize;
+        let i = f as u16 as usize;
         (i / 128, 1u128 << (i % 128))
     }
     pub fn has(self, f: Fault) -> bool {
@@ -329,3 +333,6 @@ impl Faults {
         Faults::NONE.with(f)
     }
 }
+
+// The set has room for every fault (a build fails here before a fault could fall outside it).
+const _: () = assert!(Fault::ALL.len() <= Faults::ROOM);
