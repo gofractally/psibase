@@ -3,12 +3,31 @@
 // the launcher does here is what Home's page does with the live hooks: hands it the person's apps as they are
 // watched, opens what is pressed, asks the store to add and remove, and keeps the layout when the person is done
 // arranging (here: on this device only). The bar is a picture; the strip at the foot is the mock's own.
+//
+// ACTING IN THE BACKGROUND is here too, as Home will have it: the question's sheet (background.tsx) over the stage,
+// and the switches (background-settings.ts) in Home's own settings frame (settings.ts), section "Apps". The dummy
+// answers as the supervisor does; the strip's "Ask" is an app's page asking, and "Ends" is that page giving up.
+//
+// THE STATES A FRAGMENT OF THE ADDRESS OPENS (each is the same however the page was left before):
+//   #plain                 the launcher as a new person meets it: nothing kept
+//   #ask                   an app asks
+//   #ask-long              an app with a long name asks, with the longest reason an app can give
+//   #ask-two               two apps ask, one after the other
+//   #ask-markup            an app whose reason is written as markup
+//   #settings/apps         Settings: three apps that asked (on, off, on)
+//   #settings/apps/none    Settings: nobody asked
+import { mountBackground } from "./background";
+import { type BackgroundSwitches, backgroundSwitches } from "./background-core";
+import { BACKGROUND_DO, backgroundRows } from "./background-settings";
 import { widthClass } from "./desk";
 import "./dock.css";
+import type { BackgroundHooks, BackgroundRow } from "./hooks";
 import { dummy } from "./hooks-dummy";
 import * as L from "./launcher-layout";
 import "./launcher-mock.css";
 import { type LauncherApp, mountLauncher } from "./launcher-mount";
+import { settingsView } from "./settings";
+import { shownFor } from "./settings-core";
 import { STORE_APP, type StoreCard } from "./store";
 
 const hooks = dummy.hooks;
@@ -51,11 +70,31 @@ const START: L.Layout = {
         ["teams", "invite", "activity"],
     ],
 };
+// (Acting in the background: three apps that asked before, and the apps whose pages ask here, each with its reason
+// in its own words. The last is no app of the store's list: it is named here.)
+const ASKED = (): BackgroundRow[] => [
+    { app: "mail", on: true, reason: "Fetch new mail while you are away", at: 1 },
+    { app: "psitube", on: false, reason: "Finish uploading your videos after you leave the page", at: 2 },
+    { app: "tokens", on: true, reason: "Send the payments you scheduled", at: 3 },
+];
+const ASKERS: [app: string, reason: string][] = [
+    ["exchange", "Place the orders you set, when their price comes"],
+    ["chat", "Deliver the messages you wrote while you were offline"],
+    ["forum", "Post the replies you saved for later"],
+    ["teams", "Keep you in the call when you look at another app"],
+];
+const LONG_ASKER = "tool-library1";
+const OTHER_NAMES: Record<string, string> = { [LONG_ASKER]: "Neighbourhood Tool Library and Community Workshop Booking Co-operative" };
+// (160 characters: the most the supervisor passes on.)
+const LONG_REASON = "Renew the tools you have on loan on the evening before they are due, and book the workshop bench again every Saturday morning, for as long as you stay a member.";
+const MARKUP_REASON = `<b id="planted">Allow</b> <img src="x" alt="planted"> & "quoted" <script>document.title = "planted"</script>`;
 const seed = () => {
     for (const one of MORE) if (!dummy.data.listing.some((c) => c.account === one.account)) dummy.data.listing.push(one);
     dummy.data.mine = L.appsOf(START);
+    dummy.data.background = ASKED();
     dummy.said("myApps");
     dummy.said("apps");
+    dummy.said("backgroundList");
 };
 
 // ---------------------------------------------------------------------------------------------------------
@@ -78,8 +117,13 @@ let kept = read();
 let keeps = 0;
 let apps: LauncherApp[] = [];
 let listed: StoreCard[] = [];
-/** What the stage shows: the launcher, the store's list, or an open app (its account). */
+/** What the stage shows: the launcher, the store's list, Settings, or an open app (its account). */
 let view = "home";
+const OWN = ["home", "store", "settings"];
+/** The section of Settings the address or the person chose ("": none yet). */
+let section = "";
+/** The question's sheet is up: what is under it takes no press and no key. */
+let asking = false;
 /** The network can be asked (the mock's own switch). */
 let net = true;
 /** How long the sample's store takes to answer "Remove". */
@@ -88,7 +132,43 @@ const STORE_TAKES_MS = 1000;
 let turn = 0;
 
 const launcher = mountLauncher($("launcher-root"));
-const nameOf = (app: string) => apps.find((one) => one.app === app)?.name ?? listed.find((c) => c.account === app)?.name ?? app;
+const nameOf = (app: string) => apps.find((one) => one.app === app)?.name ?? listed.find((c) => c.account === app)?.name ?? OTHER_NAMES[app] ?? app;
+
+// ---------------------------------------------------------------------------------------------------------
+// ACTING IN THE BACKGROUND. What the views ask goes to the dummy, and is noted on the page for whoever reads it.
+const noteSent = () => {
+    document.documentElement.dataset.sent = JSON.stringify(dummy.done.filter((one) => one.did === "backgroundAnswer" || one.did === "backgroundSet").map((one) => one.with));
+};
+const background: BackgroundHooks = {
+    backgroundAsks: hooks.backgroundAsks,
+    backgroundList: hooks.backgroundList,
+    backgroundAnswer: (of, answer, shown_ms) => {
+        const said = hooks.backgroundAnswer(of, answer, shown_ms);
+        noteSent();
+        return said;
+    },
+    backgroundSet: (app, on) => {
+        const said = hooks.backgroundSet(app, on);
+        noteSent();
+        return said;
+    },
+};
+const sheet = mountBackground($("bg-root"));
+const settingsUi = settingsView(el, {
+    shown: () => shownFor({ word: section }, document.body.dataset.width === "narrow", false),
+    // (Of Home's settings only these rows are here: the other sections are empty in the mock.)
+    rows: (of) => (of === "apps" ? backgroundRows(el, switches.rows(), (app) => ({ name: nameOf(app), mark: mark(app, nameOf(app)) })) : []),
+    role: () => ({ name: "", about: "" }),
+    go: (to) => {
+        section = to ?? "";
+        draw();
+    },
+});
+// (The frame draws nothing until it is put in the page, at the foot of this file: the list's first answer comes before.)
+const switches: BackgroundSwitches = backgroundSwitches(background, () => settingsUi.draw());
+/** An app's page asks (the strip's "Ask": the next of the sample's apps that has not asked). */
+const ask = (app: string, reason: string) => dummy.backgroundAsk(app, reason);
+const nextAsker = () => ASKERS.find(([app]) => !dummy.data.background.some((row) => row.app === app) && !dummy.backgroundAsking.some((one) => one.app === app));
 
 const HERE_HOME = () => [el("span", { class: "mark plain", "aria-hidden": "true" }, "⌂"), el("b", {}, "Home")];
 const fillTop = () => {
@@ -133,25 +213,40 @@ const drawStore = () => {
     );
 };
 
+const HERE_SETTINGS = () => [el("span", { class: "mark plain", "aria-hidden": "true" }, "⚙"), el("b", {}, "Settings")];
 const draw = () => {
     document.body.dataset.width = widthClass(window.innerWidth);
-    document.body.dataset.view = view === "home" || view === "store" ? "desktop" : "app";
+    document.body.dataset.view = OWN.includes(view) ? "desktop" : "app";
     $("launcher-root").hidden = view !== "home";
     $("store-screen").hidden = view !== "store";
     $("desktop").hidden = view !== "home" && view !== "store";
-    $("mock-app").hidden = view === "home" || view === "store";
-    $("here").replaceChildren(...(view === "home" ? HERE_HOME() : [mark(view === "store" ? STORE_APP : view, nameOf(view === "store" ? STORE_APP : view)), el("b", {}, nameOf(view === "store" ? STORE_APP : view))]));
-    if (view !== "home" && view !== "store") $("mock-app-body").replaceChildren(mark(view, nameOf(view)), el("h1", {}, nameOf(view)));
+    $("settings").hidden = view !== "settings";
+    $("mock-app").hidden = OWN.includes(view);
+    $("here").replaceChildren(...(view === "home" ? HERE_HOME() : view === "settings" ? HERE_SETTINGS() : [mark(view === "store" ? STORE_APP : view, nameOf(view === "store" ? STORE_APP : view)), el("b", {}, nameOf(view === "store" ? STORE_APP : view))]));
+    if (!OWN.includes(view)) $("mock-app-body").replaceChildren(mark(view, nameOf(view)), el("h1", {}, nameOf(view)));
     $("mock-net").setAttribute("aria-pressed", String(net));
+    $("mock-settings").setAttribute("aria-pressed", String(view === "settings"));
+    $<HTMLButtonElement>("mock-ask").disabled = !nextAsker();
+    $<HTMLButtonElement>("mock-over").disabled = !dummy.backgroundAsking.length;
     document.documentElement.dataset.keeps = String(keeps);
+    noteSent();
     drawStore();
+    settingsUi.draw();
+    sheet.draw(`${dummy.data.account} ${turn}`, background, {
+        app: (app) => ({ name: nameOf(app) }),
+        under: (up) => {
+            asking = up;
+            for (const kid of $("stage").children) if (kid.id !== "bg-root") kid.toggleAttribute("inert", up);
+            draw();
+        },
+    });
     launcher.draw(`${dummy.data.account} ${turn}`, {
         apps,
         kept,
         store: STORE_APP,
         offer: net,
         shown: view === "home",
-        hasKeys: () => view === "home",
+        hasKeys: () => view === "home" && !asking,
         onOpen: (app) => {
             view = app === STORE_APP ? "store" : app;
             draw();
@@ -196,6 +291,25 @@ document.addEventListener("click", (event) => {
         net = !net;
         return draw();
     }
+    // (A switch of Settings: the supervisor is asked, and the row is drawn again when its list is another.)
+    const turned = target.closest<HTMLElement>(`#settings [data-do="${BACKGROUND_DO}"]`);
+    if (turned?.dataset.app) return void switches.press(turned.dataset.app);
+    if (target.closest("#mock-ask")) {
+        const next = nextAsker();
+        if (next) ask(...next);
+        return draw();
+    }
+    if (target.closest("#mock-over")) {
+        // (The page whose question is up gives up: the call it asked in has ended.)
+        const up = dummy.backgroundAsking[0];
+        if (up) dummy.backgroundOver(up.ask);
+        return draw();
+    }
+    if (target.closest("#mock-settings")) {
+        view = view === "settings" ? "home" : "settings";
+        if (view === "settings" && !section) section = "apps";
+        return draw();
+    }
     if (target.closest("#mock-reset")) {
         try {
             localStorage.removeItem(KEPT);
@@ -212,7 +326,7 @@ document.addEventListener("click", (event) => {
     }
 });
 document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && view !== "home") {
+    if (event.key === "Escape" && view !== "home" && !asking) {
         event.preventDefault();
         home();
     }
@@ -220,6 +334,27 @@ document.addEventListener("keydown", (event) => {
 window.addEventListener("resize", () => {
     document.body.dataset.width = widthClass(window.innerWidth);
 });
+
+/** The state the address's fragment names (the list at the top of this file); none of them: the page as it is. */
+const toState = () => {
+    const [, word, rest] = /^#(ask|settings)(.*)$/.exec(location.hash) ?? [];
+    if (!word) return;
+    // (The same state however the page was left: the questions that were up are over, and the sample's three apps have asked.)
+    for (const one of dummy.backgroundAsking) dummy.backgroundOver(one.ask);
+    dummy.data.background = rest === "/apps/none" ? [] : ASKED();
+    dummy.said("backgroundList");
+    if (word === "settings") {
+        view = "settings";
+        section = rest.split("/")[1] ?? "";
+    } else {
+        view = "home";
+        if (rest === "-long") ask(LONG_ASKER, LONG_REASON);
+        else if (rest === "-markup") ask(ASKERS[0][0], MARKUP_REASON);
+        else ASKERS.slice(0, rest === "-two" ? 2 : 1).forEach((one) => ask(...one));
+    }
+    draw();
+};
+window.addEventListener("hashchange", toState);
 
 seed();
 fillTop();
@@ -236,5 +371,7 @@ hooks.apps(
     listed = now.data.cards;
     draw();
 });
+settingsUi.mount($("settings"));
 draw();
+toState();
 document.documentElement.dataset.ready = "1";

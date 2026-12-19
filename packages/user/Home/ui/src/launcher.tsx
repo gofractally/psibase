@@ -893,7 +893,7 @@ function makeHands(first: LauncherProps) {
 }
 
 /** An app's picture where it has one (and it comes); otherwise the first letter of its name on a colour made from its account. */
-function Mark({ app }: { app: LauncherApp }) {
+export function Mark({ app }: { app: LauncherApp }) {
     const [failed, setFailed] = useState<string>();
     if (app.icon && failed !== app.icon) return <img className="mark icon" alt="" aria-hidden="true" draggable={false} src={app.icon} onError={() => setFailed(app.icon)} />;
     return (

@@ -10,6 +10,9 @@
 #mock-foot button { min-height: 28px; padding: 0 9px; border: 1px solid var(--sh-line); border-radius: 7px; background: none; color: var(--sh-ink); }
 #mock-foot button[aria-pressed="true"] { background: var(--sh-ink); color: var(--sh-card); font-weight: 600; }
 #mock-foot button:focus-visible { outline: 2px solid var(--sh-acc); outline-offset: -2px; }
+#mock-foot button:disabled { color: var(--sh-dim); border-style: dashed; }
+body[data-width="narrow"] #mock-foot { gap: 6px; }
+body[data-width="narrow"] #mock-foot button { padding: 0 7px; }
 #mock-app { height: 100%; overflow: auto; }
 #mock-app .st-back { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; min-width: 44px; margin: 8px 0 0 12px; padding: 0 10px 0 6px; border: 0; border-radius: 8px; background: none; color: var(--acc); font: inherit; }
 #mock-app-body { display: grid; justify-items: center; gap: 14px; padding: 12vh 24px 24px; }
