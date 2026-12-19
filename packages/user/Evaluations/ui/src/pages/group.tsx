@@ -84,6 +84,7 @@ export const GroupPage = () => {
                 });
             });
         }
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- left as written: this page still polls and acts from effects; it is owed a rewrite onto live queries, not a new dependency list
     }, [
         now,
         evaluation,

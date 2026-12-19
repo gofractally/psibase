@@ -1,36 +1,35 @@
 #pragma once
 
+#include <unistd.h>
+#include <cerrno>
+#include <cstdlib>
 #include <filesystem>
-#include <random>
-#include <string_view>
+#include <string>
+#include <system_error>
 
+// A new, empty folder of the test's own in the temporary folder ($TMPDIR),
+// removed with the object. The folder is made (mkdtemp), not a name that was
+// found free and then created, and the name comes from neither the test nor
+// the process: nothing has to be removed first, and nothing of another run
+// can be taken for this one's.
 struct TempDirectory
 {
-   TempDirectory() : path(randomName()) { std::filesystem::create_directory(path); }
-   ~TempDirectory() { std::filesystem::remove_all(path); }
-   static std::filesystem::path randomName()
+   TempDirectory()
    {
-      constexpr int                              max_tries = 8;
-      constexpr int                              len       = 24;
       // Canonical, so absolute links written by tests name the same path a
       // mount resolves to (the system temporary directory is itself a
       // symbolic link on macOS).
-      auto root = std::filesystem::canonical(std::filesystem::temp_directory_path());
-      std::string_view                           chars     = "abcdefghijklmnopqrstuvwxyz1234567890";
-      std::uniform_int_distribution<std::size_t> dist(0, chars.size() - 1);
-      std::random_device                         rng;
-      for (int i = 0; i < max_tries; ++i)
-      {
-         std::string name;
-         for (int j = 0; j < len; ++j)
-         {
-            name += chars[dist(rng)];
-         }
-         auto result = root / name;
-         if (!std::filesystem::exists(result))
-            return result;
-      }
-      throw std::runtime_error("Failed to find unused directory name");
+      auto pattern = (std::filesystem::canonical(std::filesystem::temp_directory_path()) /
+                      "psibase-test-XXXXXX")
+                         .string();
+      if (!::mkdtemp(pattern.data()))
+         throw std::system_error(errno, std::generic_category(), "mkdtemp " + pattern);
+      path = pattern;
+   }
+   ~TempDirectory()
+   {
+      std::error_code ec;
+      std::filesystem::remove_all(path, ec);
    }
    std::filesystem::path path;
 };
