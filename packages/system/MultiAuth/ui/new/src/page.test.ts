@@ -291,6 +291,12 @@ describe("an invitation", () => {
         expect(page.q('[data-group="treasury"]')).not.toBeNull();
         expect(page.root.querySelectorAll("#invites button.primary").length).toBe(0);
     });
+    it("comes before the form: an answer asked of the person is not left under what they might make", async () => {
+        const page = await open({ groups: [TREASURY, BOOKCLUB] });
+        expect([...page.root.children].map((part) => part.id)).toEqual(["invites", "card", "shared"]);
+        const accept = [...page.root.querySelectorAll<HTMLElement>("[data-invite] button")].find((b) => b.textContent === "Accept")!;
+        expect(accept.compareDocumentPosition(page.q("#name")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
     it("Accept asks once, shows it on its way, and then the account is the person's", async () => {
         const page = await open({ groups: [BOOKCLUB], hold: true });
         const accept = () => [...page.root.querySelectorAll<HTMLButtonElement>("[data-invite] button")].find((b) => b.textContent === "Accept");

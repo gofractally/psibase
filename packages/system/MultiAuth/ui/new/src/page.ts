@@ -140,7 +140,8 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
     const card = el("div", { id: "card" });
     const invitations = el("div", { id: "invites" });
     const list = el("div", { id: "shared" });
-    root.replaceChildren(card, invitations, list);
+    // An invitation waits for the person's answer: it comes first, in the window as the page opens, not under the form.
+    root.replaceChildren(invitations, card, list);
 
     const fresh = (): Form => ({ at: "form", name: "", people: session.user ? [session.user] : [], adding: "", needed: session.user ? 1 : 0, chosen: false, busy: false, problem: "" });
     let screen: Screen = fresh();
