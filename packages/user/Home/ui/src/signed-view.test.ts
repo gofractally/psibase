@@ -167,26 +167,33 @@ describe("one sheet of the dock's at a time", () => {
     });
 });
 
-/** The notices, with the hooks' events in the test's hand, and the list's markup now. `missed`: what the supervisor lists as applied while Home was closed. */
-const list = (lines: SignedLine[] = [], missed: SignedMissed = { ok: true, missed: [], more: false }) => {
-    let hear: ((event: SignedElsewhere) => void) | undefined;
+/**
+ * The notices, with the hooks' events in the test's hand, and the list's markup now. `missed`: what the supervisor
+ * lists as applied while Home was closed. `role`: the account of the role the person acts in, which has a notice of
+ * its own on the same hooks.
+ */
+const list = (lines: SignedLine[] = [], missed: SignedMissed = { ok: true, missed: [], more: false }, role?: string) => {
+    const hearers = new Set<(event: SignedElsewhere) => void>();
+    const hear = (event: SignedElsewhere) => {
+        for (const one of [...hearers]) one(event);
+    };
     let acted: ((event: BackgroundActed) => void) | undefined;
     const opened: string[] = [];
-    const seen = signedNotices(
-        {
-            signedElsewhere: (onEvent) => {
-                hear = onEvent;
-                return () => undefined;
-            },
-            signedList: (onItem) => {
-                onItem({ pending: false, followed: true, data: lines });
-                return () => undefined;
-            },
-            signedMissed: () => Promise.resolve(missed),
-            signedTold: () => Promise.resolve({ ok: true }),
+    const hooks: Parameters<typeof signedNotices>[0] = {
+        signedElsewhere: (onEvent) => {
+            hearers.add(onEvent);
+            return () => void hearers.delete(onEvent);
         },
-        "alice1",
-    );
+        signedList: (onItem) => {
+            onItem({ pending: false, followed: true, data: lines });
+            return () => undefined;
+        },
+        signedMissed: () => Promise.resolve(missed),
+        signedTold: () => Promise.resolve({ ok: true }),
+    };
+    const seen = signedNotices(hooks, "alice1");
+    const acting = role === undefined ? undefined : signedNotices(hooks, role, undefined, "role");
+    acting?.start();
     const notices = backgroundNotices({
         backgroundActs: (onEvent) => {
             acted = onEvent;
@@ -198,9 +205,10 @@ const list = (lines: SignedLine[] = [], missed: SignedMissed = { ok: true, misse
     return {
         seen,
         opened,
-        told: (n: number, account = "alice1") => hear!({ kind: "dock-signed-elsewhere", session: 4, account, id: n.toString(16).padStart(64, "0"), block: 7, at: 1_800_000_000_000, name: n.toString(16).padStart(24, "0") }),
+        acting,
+        told: (n: number, account = "alice1") => hear({ kind: "dock-signed-elsewhere", session: 4, account, id: n.toString(16).padStart(64, "0"), block: 7, at: 1_800_000_000_000, name: n.toString(16).padStart(24, "0") }),
         acted: (app: string) => acted!({ kind: "dock-background-acted", session: 4, app, at: 1_800_000_000_000, fuel: "", applied: true, words: "" }),
-        html: () => renderToStaticMarkup(createElement(Notices, { notices, seen, app: NAMED, named: (app: string) => NAMED(app).name, capacity: () => undefined, open: (app: string) => void opened.push(app) })),
+        html: () => renderToStaticMarkup(createElement(Notices, { notices, seen, ...(acting ? { acting } : {}), app: NAMED, named: (app: string) => NAMED(app).name, capacity: () => undefined, open: (app: string) => void opened.push(app) })),
     };
 };
 
@@ -255,6 +263,58 @@ describe("the notice, as it is drawn", () => {
         l.seen.close();
         const html = l.html();
         expect([count(html, "signed-elsewhere"), count(html, 'data-app="mail"')]).toEqual([0, 1]);
+    });
+});
+
+// IN A ROLE the role's account has a line of its own, under the person's: a line says one account.
+describe("the notice of a role the person acts in, as it is drawn", () => {
+    const ROLE = "acme-treasury";
+    /** Each line drawn: its id, and Home's sentence in it. */
+    const linesOf = (html: string) => [...html.matchAll(/<article class="bg-notice signed-notice" id="([^"]*)"[^>]*>.*?<b class="bg-notice-what">([^<]*)<\/b>/g)].map((line) => [line[1], line[2]]);
+    it("a role is in use and nothing was applied as its account: no line of it, and the person's is as it is with no role", () => {
+        const l = list([], undefined, ROLE);
+        const none = l.html();
+        l.told(1);
+        expect([none, linesOf(l.html())]).toEqual(["", [["signed-elsewhere", "A transaction was applied as @alice1 that was not sent from this browser."]]]);
+    });
+    it("ONE APPLIED AS THE ROLE'S ACCOUNT: a line of its own UNDER THE PERSON'S, WHICH SAYS THE ROLE'S ACCOUNT; each counts its own", () => {
+        const l = list([], undefined, ROLE);
+        l.told(1);
+        l.told(2, ROLE);
+        l.told(3, ROLE);
+        expect(linesOf(l.html())).toEqual([
+            ["signed-elsewhere", "A transaction was applied as @alice1 that was not sent from this browser."],
+            ["signed-elsewhere-role", "2 transactions were applied as @acme-treasury that were not sent from this browser."],
+        ]);
+    });
+    it("only as the role's account: the role's line alone, first in the list of notices, before the lines of what apps submitted", () => {
+        const l = list([], undefined, ROLE);
+        l.acted("mail");
+        l.told(1, ROLE);
+        const html = l.html();
+        expect([linesOf(html), count(html, "<article"), html.indexOf('id="signed-elsewhere-role"') < html.indexOf('data-app="mail"')]).toEqual([[["signed-elsewhere-role", "A transaction was applied as @acme-treasury that was not sent from this browser."]], 2, true]);
+    });
+    it("an app may read the record: the role's line is a press of its own, and the person's is theirs", () => {
+        const l = list([{ app: "activity", allowed: true, at: 1 }], undefined, ROLE);
+        l.told(1);
+        l.told(2, ROLE);
+        const html = l.html();
+        expect([count(html, 'id="signed-elsewhere-open"'), count(html, 'id="signed-elsewhere-role-open"'), count(html, '<button class="ask-x" type="button" aria-label="Close">')]).toEqual([1, 1, 2]);
+    });
+    it("the role's line is closed: the person's stays as it was; the person's is closed: the role's stays", () => {
+        const l = list([], undefined, ROLE);
+        l.told(1);
+        l.told(2, ROLE);
+        l.acting!.close();
+        const first = linesOf(l.html()).map(([id]) => id);
+        l.told(3, ROLE);
+        l.seen.close();
+        expect([first, linesOf(l.html()).map(([id]) => id)]).toEqual([["signed-elsewhere"], ["signed-elsewhere-role"]]);
+    });
+    it("one applied as an account that is neither the person's nor the role's has no line", () => {
+        const l = list([], undefined, ROLE);
+        l.told(1, "bob22");
+        expect(l.html()).toBe("");
     });
 });
 

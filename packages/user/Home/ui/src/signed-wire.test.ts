@@ -67,11 +67,25 @@ describe("a transaction applied as the account that this browser did not send", 
     it("AN ID IS ONE ID HOWEVER IT WAS WRITTEN: capitals are said in small letters", () => {
         expect(elsewhereOf({ ...SEEN, id: ID.toUpperCase() })?.id).toBe(ID);
     });
+    // THE ACCOUNT IS READ BY THE ACCOUNT'S RULE, NOT AN APP'S: since the long names a person's name is up to 24
+    // characters (an app's address spells 18), and the frame says it whole.
+    it.each([
+        ["of twenty-four characters, the longest the chain takes", "a".repeat(24)],
+        ["of twenty-four with digits and hyphens between them", `${"a2345-".repeat(3)}b23456`],
+        ["of nineteen, one more than an app's address spells", "a".repeat(19)],
+        ["that begins with a digit, as no app's does", "1alice"],
+    ])("an account's name %s is read", (_name, account) => {
+        expect(elsewhereOf({ ...SEEN, account })).toEqual({ ...SEEN, account });
+    });
     it.each([
         ["another kind", { kind: "dock-background-acted" }],
         ["no number of the host", { session: undefined }],
         ["an account that is no account's name", { account: "Alice" }],
         ["no account", { account: undefined }],
+        ["AN ACCOUNT'S NAME OF TWENTY-FIVE CHARACTERS, one more than the chain takes", { account: "a".repeat(25) }],
+        ["an account with no name", { account: "" }],
+        ["an account's name that ends in a hyphen", { account: "alice-" }],
+        ["an account's name with two hyphens together", { account: "al--ice" }],
         ["an id of 63 digits", { id: ID.slice(1) }],
         ["an id of 65 digits", { id: `${ID}0` }],
         ["an id with a letter that is no hex digit", { id: `g${ID.slice(1)}` }],

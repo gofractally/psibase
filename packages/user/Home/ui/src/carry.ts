@@ -316,8 +316,9 @@ export interface Carrier {
      *   when that channel is closed (the page is gone): the frame says nothing of a question then. (Not when the
      *   channel's host becomes another: the question is the frame's, and its number is the frame's own.)
      *   A TRANSACTION APPLIED AS THE ACCOUNT THAT THIS BROWSER DID NOT SEND (`dock-signed-elsewhere`) IS TAKEN ON
-     *   WHICHEVER CHANNEL IT COMES, and only where the account it names is who the dock is signed in as: any other is
-     *   dropped and said in the log.
+     *   WHICHEVER CHANNEL IT COMES, AND ONLY WHERE THE ACCOUNT IT NAMES IS ONE THE DOCK IS ENTERED AS: who it is signed
+     *   in as (`who`), or, while the person acts in a role, that role's account (`actsAs`). One that names any other
+     *   account is dropped and said in the log. (The account is a name of any length the chain takes: signed-wire.ts.)
      */
     signedHeard(onEvent: (event: SignedAsked | SignedOver | SignedElsewhere) => void): () => void;
     /**
@@ -434,6 +435,12 @@ export const carrier = (deps: {
     shownTo?(app: string): string | null | Promise<string | null>;
     /** Whether `account` is one a page is told in place of the person (an account of the role stack in use). */
     onStack?(account: string): boolean;
+    /**
+     * THE ROLE IN USE: the account the person acts as where that is not themselves (the account in use: the last
+     * entered of the stack). None: null. The dock is entered as the person and, in a role, as that account too: what
+     * the frame tells the dock of either is the dock's to hear (`signedHeard`).
+     */
+    actsAs?(): string | null;
     /** The supervisor asks for `asked.app`'s approval page to be put on top. */
     present(asked: Asked): void;
     /** That request is decided: its page comes down. */
@@ -1097,13 +1104,14 @@ export const carrier = (deps: {
             }
             if (m.payload.kind === "dock-background-ask" || m.payload.kind === "dock-background-over") return backgroundQuestion(m.channel, m.payload);
             // THE RECORD OF WHAT THIS BROWSER SENT, for the dock alone as well. A transaction applied as the account
-            // that this browser did not send: taken on whichever channel it came, and only for who the dock is signed
-            // in as. The question whether an app may read the record, or its end: only on the channel of a page of
-            // that same app (`signedQuestion`).
+            // that this browser did not send: taken on whichever channel it came, and only for an account the dock is
+            // entered as (who it is signed in as; in a role, the role's account too). The question whether an app may
+            // read the record, or its end: only on the channel of a page of that same app (`signedQuestion`).
             if (m.payload.kind === "dock-signed-elsewhere") {
                 const seen = elsewhereOf(m.payload);
                 if (!seen) return deps.dropped?.("a notice of a transaction that this browser did not send, which is not in its shape, was dropped");
-                if (seen.account !== deps.who()) return deps.dropped?.(`a notice of a transaction applied as ${seen.account}, who is not who Home is signed in as, was dropped`);
+                const person = deps.who();
+                if (!person || (seen.account !== person && seen.account !== deps.actsAs?.())) return deps.dropped?.(`a notice of a transaction applied as ${seen.account}, which is not an account Home is entered as, was dropped`);
                 return tellSigned(seen);
             }
             if (m.payload.kind === "dock-signed-ask" || m.payload.kind === "dock-signed-over") return signedQuestion(m.channel, m.payload);

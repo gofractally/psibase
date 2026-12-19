@@ -629,6 +629,14 @@ describe("a transaction applied as the account that this browser did not send, a
             ["alice1", ID],
         ]);
     });
+    it("TOLD AS HOME'S READER READS THE FRAME'S NOTICE: one applied as an account of twenty-four characters, the longest the chain takes, is told with the name whole; one the reader does not read (a name of twenty-five) is told to nobody", () => {
+        const { dummy, events } = heard();
+        dummy.signedSeen(ID, { account: "a".repeat(24) });
+        dummy.signedSeen(ID, { account: "a".repeat(25) });
+        dummy.hooks.began("b".repeat(24));
+        dummy.signedSeen(ID);
+        expect(events.map((event) => event.account)).toEqual(["a".repeat(24), "b".repeat(24)]);
+    });
     it("whoever stopped listening is not told, and each listener has its own copy", () => {
         const { dummy, events, stop } = heard();
         const other: SignedElsewhere[] = [];

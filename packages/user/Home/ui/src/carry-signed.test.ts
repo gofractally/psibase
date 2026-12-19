@@ -9,8 +9,9 @@
 //   - the dock's answer is the app's line, written on the channel the question came on;
 //   - the list is the frame's live one, on the dock's own channel, let go of with `signed-unwatch`;
 //   - a switch is a line written on the dock's own channel, and every refusal comes back as its word;
-//   - a transaction this browser did not send is taken on whichever channel it comes, for who the dock is signed in as,
-//     with its row's place in the record;
+//   - a transaction this browser did not send is taken on whichever channel it comes, for an account the dock is
+//     entered as (who it is signed in as, of whatever length the chain takes; in a role, the role's account too), with
+//     its row's place in the record;
 //   - what the frame's hello does not name is not sent to it;
 //   - what the person was not told of is asked once (`signed-missed`), and what they were shown is said
 //     (`signed-told`), both on the dock's own channel.
@@ -19,6 +20,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ASK_WAIT_MS, CARRIES, MESSAGE, NOT_CARRIED, NO_SIGNED_CALL, PROTOCOL, READY, REQUEST, carrier, startCarrier } from "./carry";
 import type { BackgroundAsked, BackgroundOver, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedSaid, SignedWhy } from "./hooks";
+import { signedNotices } from "./signed-core";
 
 const SESSION = 1_800_000_000_000;
 /** What the frame of a supervisor that has all of it says it answers; one from before any of it; and one that has each half alone. */
@@ -706,16 +708,57 @@ describe("a transaction applied as the account that this browser did not send: t
         expect(heard).toEqual([{ kind: "dock-signed-elsewhere", session: 7, account: "alice1", id: ID, block: 379, at: 1_800_000_000_500, name: ID.slice(0, 24) }]);
         expect([told, dropped]).toEqual([[], []]);
     });
-    it("ONLY FOR WHO THE DOCK IS SIGNED IN AS: one that names another account is dropped and said in the log", () => {
+    it("ONLY FOR AN ACCOUNT THE DOCK IS ENTERED AS: one that names another account is dropped and said in the log", () => {
         const { heard, dropped, says } = made();
         says("dock", seen("bob22"));
         expect(heard).toEqual([]);
-        expect(dropped).toEqual(["a notice of a transaction applied as bob22, who is not who Home is signed in as, was dropped"]);
+        expect(dropped).toEqual(["a notice of a transaction applied as bob22, which is not an account Home is entered as, was dropped"]);
     });
     it("nobody is signed in: dropped", () => {
         const { heard, dropped, says } = made({ who: () => null });
         says("dock", seen());
         expect([heard, dropped.length]).toEqual([[], 1]);
+    });
+    it("SIGNED IN AS AN ACCOUNT OF TWENTY-FOUR CHARACTERS, the longest the chain takes: its notice is heard, the name whole", () => {
+        const long = "a".repeat(24);
+        const { heard, dropped, says } = made({ who: () => long });
+        says("dock", seen(long));
+        expect([heard.map((event) => (event as SignedElsewhere).account), dropped]).toEqual([[long], []]);
+    });
+    it("signed in as that account, one applied as an account of eighteen of those characters is another account's: dropped and said in the log", () => {
+        const long = "a".repeat(24);
+        const { heard, dropped, says } = made({ who: () => long });
+        says("dock", seen(long.slice(0, 18)));
+        expect([heard, dropped]).toEqual([[], [`a notice of a transaction applied as ${long.slice(0, 18)}, which is not an account Home is entered as, was dropped`]]);
+    });
+    // IN A ROLE the dock is entered as the person and as the role's account (`actsAs`): the frame tells it of either.
+    it("IN A ROLE: one applied as the role's account is heard, as the frame said it", () => {
+        const { heard, dropped, says } = made({ actsAs: () => "acme-treasury" });
+        says("dock/appstore", seen("acme-treasury"));
+        expect([heard, dropped]).toEqual([[{ kind: "dock-signed-elsewhere", session: 7, account: "acme-treasury", id: ID, block: 379, at: 1_800_000_000_500, name: ID.slice(0, 24) }], []]);
+    });
+    it("in a role, one applied as the person is heard as it is with none", () => {
+        const { heard, dropped, says } = made({ actsAs: () => "acme-treasury" });
+        says("dock", seen("alice1"));
+        expect([heard.map((event) => (event as SignedElsewhere).account), dropped]).toEqual([["alice1"], []]);
+    });
+    it("in a role, one applied as an account that is neither the person nor the role is dropped and said in the log", () => {
+        const { heard, dropped, says } = made({ actsAs: () => "acme-treasury" });
+        says("dock", seen("bob22"));
+        expect([heard, dropped]).toEqual([[], ["a notice of a transaction applied as bob22, which is not an account Home is entered as, was dropped"]]);
+    });
+    it("THE ROLE IS LEFT: one applied as its account after that is dropped and said in the log; the one before was heard", () => {
+        let role: string | null = "acme-treasury";
+        const { heard, dropped, says } = made({ actsAs: () => role });
+        says("dock", seen("acme-treasury"));
+        role = null;
+        says("dock", seen("acme-treasury", { id: ID.replace("0", "f") }));
+        expect([heard.map((event) => (event as SignedElsewhere).id), dropped]).toEqual([[ID], ["a notice of a transaction applied as acme-treasury, which is not an account Home is entered as, was dropped"]]);
+    });
+    it("nobody is signed in, whatever role is said: one applied as that role's account is dropped", () => {
+        const { heard, dropped, says } = made({ who: () => null, actsAs: () => "acme-treasury" });
+        says("dock", seen("acme-treasury"));
+        expect([heard, dropped]).toEqual([[], ["a notice of a transaction applied as acme-treasury, which is not an account Home is entered as, was dropped"]]);
     });
     it.each([
         ["an id that is no transaction's", { id: "abc" }],
@@ -723,6 +766,8 @@ describe("a transaction applied as the account that this browser did not send: t
         ["no moment", { at: "now" }],
         ["no number of its host", { session: undefined }],
         ["an account that is no account's name", { account: "Alice 1" }],
+        ["an account's name of twenty-five characters", { account: "a".repeat(25) }],
+        ["an account with no name", { account: "" }],
         ["NO NAME OF ITS ROW, as a frame of before said it", { name: undefined }],
         ["a name of its row that is no hex", { name: "../tx/0123456789ab" }],
     ])("not in its shape (%s): dropped and said in the log", (_name, wrong) => {
@@ -798,6 +843,14 @@ describe("WHAT THE FRAME'S HELLO DOES NOT NAME IS NOT SENT TO IT, and what it na
         for (const hear of listeners) hear({ source: frame.contentWindow, origin: "https://supervisor.example", data: { type: READY, protocol: PROTOCOL, answers: WITH, signedReader: "activity" } });
         expect([before, frame.contentWindow.postMessage.mock.calls.map((call) => (call[0] as { action: string }).action)]).toEqual([0, ["open", "background-list", "signed-list", "signed-missed"]]);
     });
+    it("HOME'S PAGE SAYS THE ROLE IN USE FROM ONE PLACE (main.ts `actsAs`: the account in use, where the person acts in a role), to the door, which keeps a notice by it, and to the notices, which draw a line for it", () => {
+        const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
+        expect([
+            main.includes("const actsAs = (): string | null => (who && rolePath.length ? inUse(who, rolePath) : null);\n"),
+            /\n {8}onStack: [^\n]*\n {8}actsAs,\n/.test(main),
+            /\n {4}backgroundNotice\.draw\(who, who, hooks, \{[^\n]*\}, actsAs\(\) \?\? undefined\);\n/.test(main),
+        ]).toEqual([true, true, true]);
+    });
     it("NOTHING OF HOME'S READS WHICH APP THE HELLO NAMES AS THE READER (`signedReader`): no file of its source has the word", () => {
         const folder = new URL("./", import.meta.url);
         const sources = readdirSync(folder).filter((name) => /\.(ts|tsx)$/.test(name) && !/\.test\.tsx?$/.test(name));
@@ -859,6 +912,55 @@ describe("what the person was not told of: `signed-missed`, on the dock's own ch
         c.answers("dock", { id, ok: true, ...wrong });
         await turn();
         expect([said, c.dropped]).toEqual([[{ ok: false, why: "no-answer" }], [NOT_ASKED("no-answer")]]);
+    });
+    // THE SAME, WITH HOME'S NOTICE ON THE DOOR (signed-core.ts `signedNotices`, as the page has it): an answer that is
+    // not in its shape is no answer at all. Nothing of it is shown, it is said in the log, AND THE FRAME IS TOLD OF NONE
+    // OF ITS ROWS THAT THE PERSON HAS SEEN IT, so every one of them is listed again at the next load.
+    it.each([
+        ["a row with no name of its own", { missed: [ROW(2), { ...ROW(1), name: undefined }], more: false }],
+        ["more rows than the frame lists", { missed: Array.from({ length: 51 }, (_, i) => ROW(i + 1)), more: true }],
+        ["no word on whether there are others", { missed: [ROW(1)] }],
+    ])("what came is not in its shape (%s), and the notice: no line, said in the log, and NO `signed-told` IS SENT OF ANY OF ITS ROWS, in view for however long and closed after", async (_name, wrong) => {
+        vi.useFakeTimers();
+        const c = made();
+        const notices = signedNotices(
+            {
+                signedElsewhere: (onEvent) => c.carry.signedHeard((event) => void (event.kind === "dock-signed-elsewhere" && onEvent(event))),
+                signedList: () => () => undefined,
+                signedMissed: () => c.carry.signedMissed(),
+                signedTold: (ids) => c.carry.signedTold(ids),
+            },
+            "alice1",
+        );
+        notices.start();
+        notices.seen(true);
+        c.answers("dock", { id: c.sent("signed-missed")[0].id as number, ok: true, ...wrong });
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        const shown = [notices.snapshot(), notices.rows()];
+        notices.close();
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect([shown, c.sent("signed-told"), c.dropped, c.sent("signed-missed").length]).toEqual([[undefined, []], [], [NOT_ASKED("no-answer")], 1]);
+    });
+    it("an answer in its shape, with the notice on the door: its rows are the line, and are said as seen once it has been in view (the control of the test above)", async () => {
+        vi.useFakeTimers();
+        const c = made();
+        const notices = signedNotices(
+            {
+                signedElsewhere: (onEvent) => c.carry.signedHeard((event) => void (event.kind === "dock-signed-elsewhere" && onEvent(event))),
+                signedList: () => () => undefined,
+                signedMissed: () => c.carry.signedMissed(),
+                signedTold: (ids) => c.carry.signedTold(ids),
+            },
+            "alice1",
+        );
+        notices.start();
+        notices.seen(true);
+        c.answers("dock", { id: c.sent("signed-missed")[0].id as number, ok: true, missed: [ROW(2), ROW(1)], more: false });
+        await vi.advanceTimersByTimeAsync(1200);
+        const told = c.sent("signed-told");
+        c.answers("dock", { id: told[0]?.id as number, ok: true });
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect([notices.snapshot()?.count, told.map((message) => message.ids), c.sent("signed-told").length, c.dropped]).toEqual([2, [[IDN(2), IDN(1)]], 1, []]);
     });
     it("no word comes: `no-answer` once the dock's wait is over (20 s) and not before, said in the log, and not asked again", async () => {
         vi.useFakeTimers();

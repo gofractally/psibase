@@ -1046,6 +1046,68 @@ describe("the notice: what was applied while Home was closed", () => {
     });
 });
 
+// IN A ROLE the role's account has a notice of its own (`signedNotices`, "role"), beside the person's: a line says one
+// account. What was applied while Home was closed is the supervisor's list for who is signed in, never for a role.
+describe("the notice of a role the person acts in", () => {
+    const ROLE = "acme-treasury";
+    /** The role's notice over the dummy, which is signed in as the person; `found`: what was applied as the PERSON while Home was closed. */
+    const acting = (found: [n: number, at: number][] = []) => {
+        const dummy = hooksDummy();
+        for (const [n, at] of found) dummy.signedFound(ID(n), { at });
+        const raised: string[] = [];
+        const told: string[][] = [];
+        const asked = { times: 0 };
+        const notices = signedNotices(
+            {
+                signedElsewhere: dummy.hooks.signedElsewhere,
+                signedList: dummy.hooks.signedList,
+                signedMissed: () => {
+                    asked.times++;
+                    return dummy.hooks.signedMissed();
+                },
+                signedTold: (ids) => {
+                    told.push([...ids]);
+                    return dummy.hooks.signedTold(ids);
+                },
+            },
+            ROLE,
+            (sentence) => void raised.push(sentence),
+            "role",
+        );
+        notices.start();
+        return { dummy, notices, raised, told, asked, seen: (n: number, at = n, account = ROLE) => dummy.signedSeen(ID(n), { at, account }) };
+    };
+    it("one applied as the role's account: its line, which says that account, to the device too", () => {
+        const { notices, raised, seen } = acting();
+        seen(1, 5000);
+        expect([notices.snapshot(), raised]).toEqual([{ account: ROLE, count: 1, at: 5000 }, ["A transaction was applied as @acme-treasury that was not sent from this browser."]]);
+    });
+    it("one applied as the person is no part of the role's line: theirs is the person's own notice", () => {
+        const { dummy, notices, raised, seen } = acting();
+        seen(1, 1, dummy.data.account);
+        expect([notices.snapshot(), raised]).toEqual([undefined, []]);
+    });
+    it("WHAT WAS NOT TOLD IS NOT ASKED FOR A ROLE: the supervisor's list is of who is signed in, and none of it is counted under the role's name, whatever is told of after", async () => {
+        vi.useFakeTimers();
+        const { notices, asked, seen } = acting([
+            [1, 100],
+            [2, 200],
+        ]);
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        const before = [asked.times, notices.snapshot()];
+        seen(3, 300);
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect([before, asked.times, notices.snapshot()?.count]).toEqual([[0, undefined], 0, 1]);
+    });
+    it("the × on the role's line says what it counted as seen, at once, as the person's does", () => {
+        const { notices, told, seen } = acting();
+        seen(1);
+        seen(2);
+        notices.close();
+        expect([told, notices.snapshot()]).toEqual([[[ID(1), ID(2)]], undefined]);
+    });
+});
+
 describe("the notice: the supervisor is told what the person has seen", () => {
     afterEach(() => void vi.useRealTimers());
     it("IN VIEW FOR 1200 ms: the supervisor is told the ids the line counts, in one call, not a moment before; and THE LINE STAYS", async () => {

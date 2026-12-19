@@ -15,6 +15,7 @@
 // person was not told of (`signedFound`: one found while Home was closed), and what its frame's hello names (`names`).
 import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundWhy, ChangedKey, Fuel, HomeHooks, Money, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedRow, SignedWhy, Watch } from "./hooks";
 import type { Role } from "./roles-hooks";
+import { elsewhereOf } from "./signed-wire";
 import type { StoreCard } from "./store";
 
 /** Everything watched, by its name in `HomeHooks`. */
@@ -405,10 +406,14 @@ export const hooksDummy = () => {
          * THE SUPERVISOR SAYS THAT A TRANSACTION WAS APPLIED AS AN ACCOUNT WHICH THIS BROWSER DID NOT SEND: it has a
          * row (written once for an id), and whoever listens is told, as it was said, with the row's place (the account
          * is the sample's own unless another is named; an id said twice is told twice: what is made of that is Home's).
+         * TOLD AS HOME'S READER READS THE FRAME'S NOTICE (signed-wire.ts `elsewhereOf`, the one reader there is): one
+         * that is not in its shape is told to nobody, as the dock's door drops it; the account is a name of any length
+         * the chain takes.
          */
         signedSeen(id: string, how: { account?: string; block?: number; at?: number; name?: string } = {}) {
             const row = found(id, how);
-            const event: SignedElsewhere = { kind: "dock-signed-elsewhere", session: SESSION, account: row.account, id, block: how.block ?? row.block, at: how.at ?? row.at, name: row.name };
+            const event = elsewhereOf({ kind: "dock-signed-elsewhere", session: SESSION, account: row.account, id, block: how.block ?? row.block, at: how.at ?? row.at, name: row.name });
+            if (!event) return;
             for (const hear of [...elsewhere]) hear({ ...event });
         },
         /** ONE WAS FOUND WHILE HOME WAS CLOSED (another app's page was open): a row, and nobody is told. Home is given it when it asks what was missed. */

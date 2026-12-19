@@ -16,7 +16,17 @@ export const LINES_MAX = 256;
 export const MISSED_MAX = 50;
 export const TOLD_MAX = 64;
 
+/** An APP is its account's name as an address spells one (this branch's rule for an app, as carry.ts has it). */
 const APP = /^[a-z][a-z0-9-]{0,17}$/;
+/**
+ * AN ACCOUNT'S NAME, of any length the chain takes since the long names: 1 to 24 of a-z and 0-9, with single hyphens
+ * between them. NOT AN APP'S PATTERN: a person's name may be longer than an address spells, and may begin with a digit.
+ * THE TREE'S SHARED RULE is `accountNamePattern` of packages/shared-ui/lib/account-form.ts, which the long-names work
+ * brought (bytemaster/head, 50e003dbf8). THIS BRANCH IS FROM BEFORE IT AND HAS NO SUCH FILE: the rule stands here in
+ * that file's own words until the two are merged, and is then that import (no pattern is written beside the shared one).
+ */
+const MAX_ACCOUNT_NAME_LENGTH = 24;
+const accountNamePattern = new RegExp("^(?=.{1," + MAX_ACCOUNT_NAME_LENGTH + "}$)[a-z0-9]+(?:-[a-z0-9]+)*$");
 /** A transaction's id: 64 hex digits. */
 const ID = /^[0-9a-f]{64}$/i;
 /** A row's name in the record: hex digits, 8 to 64 of them (what the frame takes for one in a page's reading: Supervisor host/signed-reader.ts). */
@@ -50,12 +60,15 @@ const rowOf = (said: Said): SignedRow | undefined => {
 
 /**
  * `dock-signed-elsewhere`: a transaction applied as an account that this browser did not send. Read where it names the
- * host, an account, and the transaction with its row's place (`rowOf`).
+ * host, an account, and the transaction with its row's place (`rowOf`). THE ACCOUNT IS READ BY THE ACCOUNT'S RULE, NOT AN
+ * APP'S (`accountNamePattern`): the frame says the name whole, as Home's own page said it when it connected, and a name
+ * too long to be spelled in its number comes as its 24 characters. Whose notice it is, is not this reader's to say
+ * (carry.ts holds it to the account Home is entered as).
  */
 export const elsewhereOf = (payload: unknown): SignedElsewhere | undefined => {
     const said = payload as Said;
     const row = said?.kind === "dock-signed-elsewhere" ? rowOf(said) : undefined;
-    if (!row || !isCount(said?.session) || typeof said.account !== "string" || !APP.test(said.account)) return undefined;
+    if (!row || !isCount(said?.session) || typeof said.account !== "string" || !accountNamePattern.test(said.account)) return undefined;
     return { kind: "dock-signed-elsewhere", session: said.session, account: said.account, ...row };
 };
 

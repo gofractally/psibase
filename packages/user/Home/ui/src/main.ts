@@ -4392,7 +4392,8 @@ const endAsking = (undecided: boolean) => {
 //   notices; a press on it opens the app that may read the record (`show`: the one rule for framing an app). What
 //   was applied while Home was closed joins that line: asked of the supervisor once when the notice starts for who is
 //   signed in (`drawBackground`: another account, another notice), and the supervisor is told what the person has
-//   seen of it. Nothing of that is asked on a clock.
+//   seen of it. Nothing of that is asked on a clock. IN A ROLE a transaction applied as the role's account has a line
+//   of its own under the person's, which says that account; entering a role asks the supervisor nothing.
 const sheets = sheetTurns();
 const backgroundSheet = mountBackground($("bg-root"), sheets);
 const signedSheet = mountSigned($("signed-root"), sheets);
@@ -4420,6 +4421,12 @@ const underSheet = (sheet: keyof typeof sheetUp) => (up: boolean) => {
     for (const child of $("stage").children) if (!SHEET_ROOTS.includes(child.id)) child.toggleAttribute("inert", underBackground || (child.id !== "ask" && (underAsk || (child instanceof HTMLIFrameElement && !!child.dataset.waiting))));
 };
 const [underBackgroundSheet, underSignedSheet] = [underSheet("background"), underSheet("signed")];
+/**
+ * THE ROLE IN USE: the account the person acts as where that is not themselves (roles-core.ts `inUse`); none: null.
+ * The dock is entered as the person and, in a role, as that account too: a transaction applied as either that this
+ * browser did not send is the dock's to hear (carry.ts `actsAs`) and has its line (`drawBackground`).
+ */
+const actsAs = (): string | null => (who && rolePath.length ? inUse(who, rolePath) : null);
 /** The sheets and the notices, for who is signed in on this device as themselves; for nobody: none, and nothing is heard. */
 const drawBackground = () => {
     if (!who || apart !== undefined) {
@@ -4432,7 +4439,8 @@ const drawBackground = () => {
     backgroundSheet.draw(who, hooks, { app: backgroundApp, under: underBackgroundSheet, covered });
     signedSheet.draw(who, hooks, { app: backgroundApp, under: underSignedSheet, covered });
     // (A press on the notice of a transaction this browser did not send opens the app that may read the record, as any app is opened.)
-    backgroundNotice.draw(who, who, hooks, { app: backgroundApp, named: (app) => backgroundApp(app).name, capacity: () => (fuel && fuel !== "none" && fuelFull ? fuelFull : undefined), open: (app) => show(app, undefined, true) });
+    // (IN A ROLE the role's account has a line of its own, which says that account: `actsAs`.)
+    backgroundNotice.draw(who, who, hooks, { app: backgroundApp, named: (app) => backgroundApp(app).name, capacity: () => (fuel && fuel !== "none" && fuelFull ? fuelFull : undefined), open: (app) => show(app, undefined, true) }, actsAs() ?? undefined);
 };
 
 // ---------------------------------------------------------------------
@@ -4885,6 +4893,7 @@ const start = (account_: string | null) => {
         // (IN A ROLE a page is told the role account, never the person: roles-core.ts `appSession`.)
         shownTo: shownTo,
         onStack: (account) => rolePath.some((step) => step.account === account),
+        actsAs,
         present: (asked) => ask(asked),
         unpublished: (why) => {
             unpublished = why === "" ? undefined : why;

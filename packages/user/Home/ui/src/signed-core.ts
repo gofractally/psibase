@@ -361,8 +361,11 @@ const afterMs = (run: () => void, ms: number) => {
  * THE SUPERVISOR IS TOLD WHAT THE PERSON HAS SEEN (`signedTold`), each id once: what the line counted when it had been
  * in view for `SIGNED_HOLD_MS` (`seen`: the page's word), and all of it at once at a press on the line or on its ×.
  * Raised on the device, it is not seen. Stopped, nothing more is said.
+ * `of` "role": THE NOTICE OF A ROLE THE PERSON ACTS IN, for that role's `account`: a line of its own, which says that
+ * account. WHAT WAS NOT TOLD IS NOT ASKED FOR IT: the supervisor lists that for who is signed in and never for a role,
+ * so a role's line counts only what is told while Home is open.
  */
-export const signedNotices = (hooks: Pick<SignedHooks, "signedElsewhere" | "signedList" | "signedMissed" | "signedTold">, account: string, raise?: (sentence: string) => void) => {
+export const signedNotices = (hooks: Pick<SignedHooks, "signedElsewhere" | "signedList" | "signedMissed" | "signedTold">, account: string, raise?: (sentence: string) => void, of: "person" | "role" = "person") => {
     let told: { count: number; at: number; more: boolean } | undefined;
     /** The ids told, the oldest first: an id is counted once. */
     const ids = new Set<string>();
@@ -457,7 +460,7 @@ export const signedNotices = (hooks: Pick<SignedHooks, "signedElsewhere" | "sign
         hold();
     };
     const heard = (event: SignedElsewhere) => {
-        // (Only for who Home is signed in as: the carry holds the same, and this does not lean on it.)
+        // (Only for the account this line is of: the carry holds the notice to the accounts Home is entered as, and says what it drops in the log.)
         if (event.account !== account || ids.has(event.id)) return;
         joins(event);
         counted();
@@ -469,8 +472,9 @@ export const signedNotices = (hooks: Pick<SignedHooks, "signedElsewhere" | "sign
             const stop = hooks.signedElsewhere(heard);
             // WHAT THE PERSON WAS NOT TOLD OF: asked once, here. What comes back joins the one line, each id counted
             // once (one that was told meanwhile is the same one). Refused, or no answer: nothing is shown of it.
-            const missed = hooks.signedMissed();
-            void missed.then(
+            // (Not for a role: the list is of who is signed in, and would be counted under the role's name.)
+            const missed = of === "role" ? undefined : hooks.signedMissed();
+            void missed?.then(
                 (said) => {
                     if (mine !== starts || stopped || !said.ok) return;
                     const fresh = said.missed.filter((row) => !ids.has(row.id));

@@ -163,7 +163,7 @@ export interface SignedHooks {
     signedList: Watch<SignedLine[]>;
     /** The switch of an app that has a line: `signed-allow` (on; `shown_ms`: how long its row had been in view) or `signed-deny` (off). */
     signedSet(app: string, allowed: boolean, shown_ms: number): Promise<SignedSaid>;
-    /** Each transaction applied as who is signed in that this browser did not send, as the supervisor finds it; the function returned stops it. */
+    /** Each transaction applied as who is signed in, or as the role they act in, that this browser did not send, as the supervisor finds it (`account` says which); the function returned stops it. */
     signedElsewhere(onEvent: (event: SignedElsewhere) => void): () => void;
     /**
      * `signed-missed`: what was applied as who is signed in, not sent from this browser, that the person was not told
