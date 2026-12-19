@@ -41,7 +41,8 @@ import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex } from "@noble/hashes/utils";
 
 import * as psio from "../../../../../../external/psio/js/src/index";
-import { accountName } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
+import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
+import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { type Note, type NotedAnswer, type SeenApplied, type SignedPath, dropHeld, fromBase64, heldBytes, heldNotes, notedNames, readNote, removeNote } from "./signed-log";
 import { HOST_SIGNED_DB, HOST_SIGNED_READERS, HOST_SIGNED_STORE } from "./storage-keys";
 
@@ -146,6 +147,30 @@ export const readSent = (sent: Uint8Array): Read => {
     };
 };
 
+/**
+ * THE KEY AN ACCOUNT'S ROWS ARE UNDER: the one text of its number. A row is filed for whom a page said, by name
+ * (`person`), or else for the sender its bytes name, which is a NUMBER; and it is read for who is signed in, by
+ * name. A name too long to be spelled in its number is a hash of it there, and the text of such a number is "#" and
+ * 13 characters (the account codec): that text and the name are one account, and both give this key. A short name
+ * is its own key. (A text that is no account's is its own key too, and nobody is signed in as it.)
+ */
+export const filedAs = (account: string): string => {
+    const number = accountNumberFromString(account);
+    return (number !== 0n && accountName(number)) || account;
+};
+
+/**
+ * A row as it is handed to whoever read it for `account`: under the name they asked by (it may have been filed under
+ * the text of the number), and with that name where an action's sender is the same number: the bytes hold the number,
+ * and who asked by a name that makes that number is who it is. (Nobody else's name is spelled: Accounts is not asked.)
+ */
+const asked = (row: SignedRow, account: string): SignedRow => {
+    const key = filedAs(account);
+    const spell = key !== account && row.actions.some((action) => action.sender === key);
+    if (row.account === account && !spell) return row;
+    return { ...row, account, ...(spell ? { actions: row.actions.map((action) => (action.sender === key ? { ...action, sender: account } : action)) } : {}) };
+};
+
 /** The row of a note and the bytes it was written for (`sent`: absent where neither the note nor a page holds them). */
 export const rowOf = (name: string, note: Note, sent: Uint8Array | undefined): SignedRow => {
     const row: SignedRow = { v: 1, name, at: note.at, path: note.path, app: note.app ?? "", account: note.person ?? "", to: note.to ?? "", id: "", actions: [], actionCount: 0, claims: 0, proofs: 0, size: note.size };
@@ -211,7 +236,7 @@ export type SawApplied = "known" | "elsewhere" | "inserted" | "missing";
 
 /** Where a row is, as the mark of its transaction's id says it. */
 type Mark = { at: number; name: string };
-const markOf = (chain: string, account: string, id: string) => [chain, `:${account}`, id];
+const markOf = (chain: string, account: string, id: string) => [chain, `:${filedAs(account)}`, id];
 
 /**
  * AN APP THAT ASKED TO READ THE PERSON'S ROWS, as the dock's settings show it. A line is [chain, account, app]:
@@ -296,9 +321,9 @@ const readerOf = (app: string, value: unknown): Reader => {
     return { app, allowed: kept.allowed === true, at: Number(kept.at) || 0 };
 };
 
-const APP = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+const APP = appNamePattern;
 /** Whether `name` can be an app's (an account's). */
-export const isApp = (name: unknown): name is string => typeof name === "string" && name.length <= 18 && APP.test(name);
+export const isApp = (name: unknown): name is string => typeof name === "string" && APP.test(name);
 const checkApp = (app: string) => {
     if (!isApp(app)) throw new Error(`${String(app)} is not an app`);
 };
@@ -339,12 +364,15 @@ export const idbSigned = (idb: IDBFactory, told: () => Told | undefined = broadc
         }
     };
     // (An array sorts after every number and string: the account's rows are between these two.)
-    const ofAccount = (chain: string, account: string, before?: number) =>
-        typeof before === "number" ? IDBKeyRange.bound([chain, account], [chain, account, before], false, true) : IDBKeyRange.bound([chain, account], [chain, account, []]);
+    // (Under the account's key, `filedAs`: a row filed by its sender's number is found by the person's name.)
+    const ofAccount = (chain: string, account: string, before?: number) => {
+        const key = filedAs(account);
+        return typeof before === "number" ? IDBKeyRange.bound([chain, key], [chain, key, before], false, true) : IDBKeyRange.bound([chain, key], [chain, key, []]);
+    };
     return {
         put: (chain, row) =>
             inStore<void>(HOST_SIGNED_STORE, "readwrite", (store) => {
-                const key = [chain, row.account, row.at, row.name];
+                const key = [chain, filedAs(row.account), row.at, row.name];
                 const there = store.get(key);
                 there.onsuccess = () => {
                     const now = merged(there.result as SignedRow | undefined, row);
@@ -361,7 +389,7 @@ export const idbSigned = (idb: IDBFactory, told: () => Told | undefined = broadc
                             if (!at) store.put({ at: now.at, name: now.name } satisfies Mark, mark);
                             return;
                         }
-                        const otherKey = [chain, now.account, at.at, at.name];
+                        const otherKey = [chain, filedAs(now.account), at.at, at.name];
                         const other = store.get(otherKey);
                         other.onsuccess = () => {
                             const that = other.result as SignedRow | undefined;
@@ -382,14 +410,14 @@ export const idbSigned = (idb: IDBFactory, told: () => Told | undefined = broadc
                 cursor.onsuccess = () => {
                     const at = cursor.result;
                     if (!at || rows.length >= most) return;
-                    rows.push(at.value as SignedRow);
+                    rows.push(asked(at.value as SignedRow, account));
                     at.continue();
                 };
             }),
         get: (chain, account, at, name) =>
             inStore<SignedRow | undefined>(HOST_SIGNED_STORE, "readonly", (store, done) => {
-                const got = store.get([chain, account, at, name]);
-                got.onsuccess = () => done(got.result as SignedRow | undefined);
+                const got = store.get([chain, filedAs(account), at, name]);
+                got.onsuccess = () => done(got.result ? asked(got.result as SignedRow, account) : undefined);
             }),
         trim: (chain, account, most) =>
             inStore<number>(HOST_SIGNED_STORE, "readwrite", (store, done) => {
@@ -427,7 +455,7 @@ export const idbSigned = (idb: IDBFactory, told: () => Told | undefined = broadc
                 const add = () => {
                     if (!insert) return;
                     const row = elsewhereRow(account, id, seen);
-                    store.put(row, [chain, account, row.at, row.name]);
+                    store.put(row, [chain, filedAs(account), row.at, row.name]);
                     store.put({ at: row.at, name: row.name } satisfies Mark, mark);
                     done("inserted");
                 };
@@ -435,7 +463,7 @@ export const idbSigned = (idb: IDBFactory, told: () => Told | undefined = broadc
                 marked.onsuccess = () => {
                     const at = marked.result as Mark | undefined;
                     if (!at) return add();
-                    const key = [chain, account, at.at, at.name];
+                    const key = [chain, filedAs(account), at.at, at.name];
                     const got = store.get(key);
                     got.onsuccess = () => {
                         const row = got.result as SignedRow | undefined;
@@ -451,7 +479,7 @@ export const idbSigned = (idb: IDBFactory, told: () => Told | undefined = broadc
             inStore<Reader[]>(HOST_SIGNED_READERS, "readonly", (store, done) => {
                 const found: Reader[] = [];
                 done(found);
-                const cursor = store.openCursor(IDBKeyRange.bound([chain, account], [chain, account, []]));
+                const cursor = store.openCursor(ofAccount(chain, account));
                 cursor.onsuccess = () => {
                     const at = cursor.result;
                     if (!at) return;
@@ -461,13 +489,13 @@ export const idbSigned = (idb: IDBFactory, told: () => Told | undefined = broadc
             }),
         reader: (chain, account, app) =>
             inStore<Reader | undefined>(HOST_SIGNED_READERS, "readonly", (store, done) => {
-                const there = store.get([chain, account, app]);
+                const there = store.get([chain, filedAs(account), app]);
                 there.onsuccess = () => done(there.result === undefined ? undefined : readerOf(app, there.result));
             }),
         setReader: async (chain, account, app, allowed) => {
             checkApp(app);
             await inStore<void>(HOST_SIGNED_READERS, "readwrite", (store) => {
-                const key = [chain, account, app];
+                const key = [chain, filedAs(account), app];
                 const there = store.get(key);
                 there.onsuccess = () => {
                     // (Leave that is there keeps the time it was given.)
@@ -479,13 +507,13 @@ export const idbSigned = (idb: IDBFactory, told: () => Told | undefined = broadc
         },
         forgetReader: async (chain, account, app) => {
             checkApp(app);
-            await inStore<void>(HOST_SIGNED_READERS, "readwrite", (store) => void store.delete([chain, account, app]));
+            await inStore<void>(HOST_SIGNED_READERS, "readwrite", (store) => void store.delete([chain, filedAs(account), app]));
             wrote();
         },
         mayRead: (chain, account, app) =>
             inStore<boolean>(HOST_SIGNED_READERS, "readonly", (store, done) => {
                 done(false);
-                const there = store.get([chain, account, app]);
+                const there = store.get([chain, filedAs(account), app]);
                 there.onsuccess = () => done(there.result !== undefined && readerOf(app, there.result).allowed);
             }),
         watch,
@@ -500,15 +528,16 @@ export const memorySigned = (): SignedStore => {
     const { wrote, watch } = watchers(() => undefined);
     const key = (...parts: (string | number)[]) => JSON.stringify(parts);
     const newest = (a: SignedRow, b: SignedRow) => (a.at !== b.at ? b.at - a.at : a.name < b.name ? 1 : a.name > b.name ? -1 : 0);
-    const of = (chain: string, account: string) => [...rows.values()].filter((r) => r.chain === chain && r.row.account === account).map((r) => r.row);
+    const of = (chain: string, account: string) => [...rows.values()].filter((r) => r.chain === chain && filedAs(r.row.account) === filedAs(account)).map((r) => asked(r.row, account));
     return {
         put: async (chain, row) => {
-            const k = key(chain, row.account, row.at, row.name);
+            const filed = filedAs(row.account);
+            const k = key(chain, filed, row.at, row.name);
             let now = merged(rows.get(k)?.row, row);
             if (now.id !== "") {
-                const mark = key(chain, now.account, now.id);
+                const mark = key(chain, filed, now.id);
                 const at = marks.get(mark);
-                const otherKey = at && key(chain, now.account, at.at, at.name);
+                const otherKey = at && key(chain, filed, at.at, at.name);
                 const that = otherKey === undefined || otherKey === k ? undefined : rows.get(otherKey)?.row;
                 if (that && that.path === "elsewhere" && now.path !== "elsewhere") {
                     rows.delete(otherKey!);
@@ -523,20 +552,25 @@ export const memorySigned = (): SignedStore => {
                 .filter((r) => options.before === undefined || r.at < options.before)
                 .sort(newest)
                 .slice(0, limitOf(options.limit)),
-        get: async (chain, account, at, name) => rows.get(key(chain, account, at, name))?.row,
+        get: async (chain, account, at, name) => {
+            const row = rows.get(key(chain, filedAs(account), at, name))?.row;
+            return row ? asked(row, account) : undefined;
+        },
         trim: async (chain, account, most) => {
             const old = of(chain, account).sort(newest).slice(Math.max(0, most));
+            const filed = filedAs(account);
             for (const r of old) {
-                rows.delete(key(chain, account, r.at, r.name));
-                const said = r.id ? marks.get(key(chain, account, r.id)) : undefined;
-                if (said && said.at === r.at && said.name === r.name) marks.delete(key(chain, account, r.id));
+                rows.delete(key(chain, filed, r.at, r.name));
+                const said = r.id ? marks.get(key(chain, filed, r.id)) : undefined;
+                if (said && said.at === r.at && said.name === r.name) marks.delete(key(chain, filed, r.id));
             }
             return old.length;
         },
         sawApplied: async (chain, account, id, seen, insert) => {
-            const mark = key(chain, account, id);
+            const filed = filedAs(account);
+            const mark = key(chain, filed, id);
             const at = marks.get(mark);
-            const k = at && key(chain, account, at.at, at.name);
+            const k = at && key(chain, filed, at.at, at.name);
             const there = k === undefined ? undefined : rows.get(k)?.row;
             if (there) {
                 if (there.applied?.block !== seen.block) rows.set(k!, { chain, row: { ...there, applied: seen } });
@@ -544,31 +578,31 @@ export const memorySigned = (): SignedStore => {
             }
             if (!insert) return "missing";
             const row = elsewhereRow(account, id, seen);
-            rows.set(key(chain, account, row.at, row.name), { chain, row });
+            rows.set(key(chain, filed, row.at, row.name), { chain, row });
             marks.set(mark, { at: row.at, name: row.name });
             return "inserted";
         },
         readers: async (chain, account) =>
             [...leave.values()]
-                .filter((l) => l.chain === chain && l.account === account)
+                .filter((l) => l.chain === chain && l.account === filedAs(account))
                 .map(({ app, allowed, at }) => ({ app, allowed, at }))
                 .sort((a, b) => (a.app < b.app ? -1 : a.app > b.app ? 1 : 0)),
         reader: async (chain, account, app) => {
-            const there = leave.get(key(chain, account, app));
+            const there = leave.get(key(chain, filedAs(account), app));
             return there && { app, allowed: there.allowed, at: there.at };
         },
         setReader: async (chain, account, app, allowed) => {
             checkApp(app);
-            const k = key(chain, account, app);
-            if (!(allowed && leave.get(k)?.allowed)) leave.set(k, { chain, account, app, allowed, at: Date.now() });
+            const k = key(chain, filedAs(account), app);
+            if (!(allowed && leave.get(k)?.allowed)) leave.set(k, { chain, account: filedAs(account), app, allowed, at: Date.now() });
             wrote();
         },
         forgetReader: async (chain, account, app) => {
             checkApp(app);
-            leave.delete(key(chain, account, app));
+            leave.delete(key(chain, filedAs(account), app));
             wrote();
         },
-        mayRead: async (chain, account, app) => leave.get(key(chain, account, app))?.allowed === true,
+        mayRead: async (chain, account, app) => leave.get(key(chain, filedAs(account), app))?.allowed === true,
         watch,
     };
 };
