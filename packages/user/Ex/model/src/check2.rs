@@ -232,6 +232,9 @@ pub fn held_as_written(after: &Model, out: &Outcome) -> Result<(), String> {
 /// B): the position `p` owing `t`, once `extra` more interest of `t` is charged, can be
 /// covered in full: I16's inequality (`FF0`, no margin) with `SD[t] + extra`, its debt at
 /// that `SD`, its collateral as counted, the reserves at the average and W's counted sizes.
+/// The 19 Dec 01:20 decision, shape (a): `FF0` is raised here by
+/// `ceil(PPM / (min_position - 1))` ppm, the rounding of the positions beside the weakest
+/// (I16's own test, `no_default`, is NOT raised: it stays exact for every position).
 fn can_pay(at: &Model, id: u32, t: usize, p: &crate::stage2::Position, extra: u64) -> bool {
     let (mk, m2) = (&at.markets[&id], &at.s2.markets[&id]);
     let Some(sd) = m2.debt[t].sd.checked_add(extra) else {
@@ -244,7 +247,10 @@ fn can_pay(at: &Model, id: u32, t: usize, p: &crate::stage2::Position, extra: u6
     let c = p.held[1 - t];
     let rr = at.s2.reference_reserves(id, mk.x, mk.y);
     let kr = w(rr[0]).mul(w(rr[1]));
-    let ff0 = PPM + mk.fee_ppm as u64 + m2.params.penalty_ppm as u64;
+    let ff0 = PPM
+        + mk.fee_ppm as u64
+        + m2.params.penalty_ppm as u64
+        + PPM.div_ceil((m2.params.min_position as u64).max(2) - 1);
     let b: u128 = at
         .walk_w(id, t)
         .into_iter()
@@ -1236,14 +1242,31 @@ pub fn check_step(
     if let Some(most) = most_transfers(before, action) {
         // The clock's K1 (K1c): at most `Lc + 6` transfers a cover step it made, and the two
         // looks' repayments.
+        // Run 5 (19 Dec), counted to the transfer so that one too many is seen: the clock's
+        // transfers are the action's first; of them the looks' repayments (MARGIN -> POOL,
+        // `repay`) are at most 2; a cover step sends at most `Lc` from levels, one to PAID,
+        // one to the pool's row, what was raised over the debt back, and its reward, the
+        // last two only where there is one.
         let (sent, steps) = out.more.clock;
-        let a_step = named
+        let lc = named
             .and_then(|id| before.s2.markets.get(&id))
-            .map_or(0, |m2| m2.params.cover_levels_max as usize + 6);
-        if sent > steps * a_step + 2 {
+            .map_or(0, |m2| m2.params.cover_levels_max as usize);
+        let looks = out
+            .transfers
+            .iter()
+            .take(sent)
+            .filter(|t| t.data.w == "repay" && t.from.is_margin())
+            .count();
+        let of_steps: usize = out
+            .more
+            .covers
+            .iter()
+            .take(steps)
+            .map(|c| lc + 2 + (c.raised > c.debt) as usize + (c.reward > 0) as usize)
+            .sum();
+        if looks > 2 || sent - looks > of_steps {
             return fail(format!(
-                "I13: the clock's K1 sent {sent} transfers in {steps} cover steps; at most {}",
-                steps * a_step + 2
+                "I13: the clock's K1 sent {sent} transfers ({looks} of them looks' repayments) in {steps} cover steps; at most {of_steps} and 2"
             ));
         }
         let shared = matches!(action, Action::Take { mode, .. } if *mode != 0)
@@ -1383,8 +1406,14 @@ fn queue_step(
                 0
             };
             let i = charged(before, *id, tok, a2.time, i);
-            i - crate::debt::lenders_part(i, b2.params.equity_cut_ppm, was.lin, was.sd)
+            (
+                i,
+                i - crate::debt::lenders_part(i, b2.params.equity_cut_ppm, was.lin, was.sd),
+            )
         };
+        // (What C4 charged of the token, and the pot's part of it.)
+        let interest_charged = |tok: usize| pot_interest(tok).0;
+        let pot_interest = |tok: usize| pot_interest(tok).1;
         // What the slices took out of the fee pots, and what generations that went left to them.
         let (mut pot_out, mut dust) = ([0u64; 2], [0u64; 2]);
         let legs: Vec<&crate::stage2::SliceLeg> =
@@ -1525,21 +1554,60 @@ fn queue_step(
                 }
             }
         }
-        // Nothing a slice put aside reaches the fee pot but that rounding.
-        // (Not where the action's clock step was followed by K1, K1c: a cover's fee and
-        // penalty reach the pot too, K5's checks hold those; and a look's repayment leaves
-        // its rounding there, M2.)
-        if leavers
-            && before.s2.is_open(bit::QUEUE)
-            && out.more.clock.0 == 0
-            && out.more.covers.iter().all(|c| c.market != *id)
-        {
+        // I12, THE FEE POT IN A LEAVER'S STEP (run 5, 19 Dec: also where the action's clock
+        // step was followed by K1, K1c): nothing a slice put aside reaches the fee pot but
+        // that rounding, and beside it only what the rules name:
+        //   pot after + what the slices took of it
+        //     = pot before + the dust of generations that went + the pot's part of C4's interest
+        //       + for every cover step whose COLLATERAL is the token: fee + penalty - reward + dust
+        //       + what was repaid of the token less what `SD` fell by (M2's rounding);
+        // repaid: a cover step's `min(raised, debt)` and every look's repayment (MARGIN ->
+        // POOL, `repay`); `SD` fell by `SD before + interest charged - SD after` (a leaver's
+        // step borrows nothing). (Not where K6 booked a loss: that takes from the pot, and
+        // exists by hand only.)
+        let cover_legs: Vec<&crate::stage2::CoverLeg> =
+            out.more.covers.iter().filter(|c| c.market == *id).collect();
+        if leavers && before.s2.is_open(bit::QUEUE) && cover_legs.iter().all(|c| c.loss == 0) {
             let (b, a) = (&before.markets[id], &after.markets[id]);
+            let tokens = [b.base, b.quote];
             for (t, (was, is)) in [(b.fx, a.fx), (b.fy, a.fy)].into_iter().enumerate() {
+                let of_covers: u128 = cover_legs
+                    .iter()
+                    .filter(|c| 1 - c.t == t)
+                    .map(|c| {
+                        (c.fee as u128 + c.penalty as u128 + c.dust as u128) - c.reward as u128
+                    })
+                    .sum();
+                let repaid: u128 = cover_legs
+                    .iter()
+                    .filter(|c| c.t == t)
+                    .map(|c| c.raised.min(c.debt) as u128)
+                    .sum::<u128>()
+                    + out
+                        .transfers
+                        .iter()
+                        .filter(|x| {
+                            x.data.w == "repay"
+                                && x.data.mk == *id
+                                && x.token == tokens[t]
+                                && x.from.is_margin()
+                        })
+                        .map(|x| x.amount as u128)
+                        .sum::<u128>();
+                let fell = (b2.debt[t].sd as u128 + interest_charged(t) as u128)
+                    .checked_sub(a2.debt[t].sd as u128)
+                    .ok_or_else(|| format!("I12: market {id} token {t}: SD rose in a leaver's step by more than the interest"))?;
+                let rounding = repaid.checked_sub(fell).ok_or_else(|| {
+                    format!("I12: market {id} token {t}: SD fell by {fell} in a leaver's step and {repaid} was repaid")
+                })?;
                 if is as u128 + pot_out[t] as u128
-                    != was as u128 + dust[t] as u128 + pot_interest(t) as u128
+                    != was as u128
+                        + dust[t] as u128
+                        + pot_interest(t) as u128
+                        + of_covers
+                        + rounding
                 {
-                    return fail(format!("I12: market {id} token {t}: the fee pot went from {was} to {is} in {action:?}; the slices took {} and the generations that went leave {}", pot_out[t], dust[t]));
+                    return fail(format!("I12: market {id} token {t}: the fee pot went from {was} to {is} in {action:?}; the slices took {} and the generations that went leave {}; covers bring {of_covers}, repayments' rounding {rounding}", pot_out[t], dust[t]));
                 }
             }
         }

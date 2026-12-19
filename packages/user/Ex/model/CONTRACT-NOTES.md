@@ -2777,3 +2777,96 @@ cover's fee reach the pot). The crowd between 100 and 150 was not searched, nor 
 hour under A and B checked to be the atom. The streams of tests/fuzz2.rs keep the 22:30
 rules in force in their "before 21:00" and "part one" rows (the checker holds B's bound in
 every stream); the worlds of tests/adv.rs and tests/k2.rs plant them off there.
+
+### 19 Dec: a cover made ahead pays the pool (K1b, the 00:10 decision (b)); C4b's rounding (the 01:20 decision, shape (a)); two checker gaps
+
+(A2c, run 5. This piece was cut short by the coordinator after abraham's long run at
+ba0d0c697b booked a loss: D to H of the 22:30 line, the clock covering the sender's own and
+the leaver's wait are NOT in it.)
+
+**K1b (b).** A cover step made AHEAD of an action's legs pays no reward: K5's `reward` is 0
+for it, the whole penalty goes to the fee pot of the collateral token, no `reward` transfer
+is sent. K1, the clock's K1c, `cover` and `payBack`'s K1 pay their sender as before.
+`src/debt.rs`: `k1b` and K3's trial set `x2.to_pot`; `cover_step` reads it at K5.
+
+Typed (`a_cover_made_ahead_pays_the_pot`, tests/hand2.rs; vector `ahead-borrow`, step 13,
+carol's margin buy of 200,000,000 base): pool 999,375,586 base and 100,062,480,414 quote,
+base fee pot 0, bob 5,349,956 base, inside. One step ahead: target 454,373,272 quote,
+4,558,762 base sold for 454,373,370, fee 4,559, penalty 4,558, reward 0; the pot ends
+9,117; carol's spot row gains nothing; bob keeps 782,077 base and is inside after her legs.
+(One atom less of target sells 4,558,761 for 454,373,271 and a second step follows.)
+
+The weakest case (`adv_weakest` re-pinned; `adv_weakest_shares` pinned; quote atoms; ann
+ends -3,051,005 in every row):
+
+| the attacker's share of the pool | the attacker | the pool's other members | the arbitrageur | above the arbitrageur |
+|---|---|---|---|---|
+| nobody else trades, 0% | +2,956,588 (+2,966,052 while he was paid) | | | |
+| 0% | +389,656 (+399,120 while he was paid) | +94,416 | +2,566,932 | no |
+| 50% | +436,864 | +47,208 | +2,566,932 | no |
+| 90% | +474,630 | +9,441 | +2,566,932 | no |
+
+A FINDING, not tuned: beside an arbitrageur the attacker still ends above zero (+389,656
+with no shares; -15,850 under the rules before 21:00). The reward was 9,464 of it. The rest
+is that ann's forced sale is made ahead of his buy, at the prices before it, and his legs
+trade right after it. (b) stays in: he is never above the arbitrageur.
+
+**C4b, shape (a).** The bound's test asks `ceil(PPM / (min_position - 1))` ppm more than
+I16's (101 at the defaults); I16's own test is not raised. `src/debt.rs` `payable_with`;
+the checker's own copy, `src/check2.rs` `can_pay`.
+
+| N at the line | hours | short | K6 | cover steps | the bound binds | not charged, of what was owed | before (a) |
+|---|---|---|---|---|---|---|---|
+| 150 | 450 | nobody | 0 | 900 | from hour 71, 12 hours | 70,683 of 15,015,000 | 67,703, short in 8 hours by an atom |
+| 200 | 600 | nobody | 0 | 1,200 | from hour 64, 196 hours | 1,625,722 of 20,020,000 | 1,618,073, short in 188 hours by an atom |
+
+1 to 40 at the line: unchanged, the bound never binds. The nine walks: it never binds,
+nothing forgone, before and after (asserted). The poke case with A planted off: 6,908,023
+not charged where 6,907,108; she owes 17,958,608 in the end where 17,954,589 (`POKES`
+re-pinned). Vector `interest-bound`: the eighth poke charges 62,723,538 where 62,899,019.
+`adv_crowd_past_100` is in the suite (about 160 s at two threads under load);
+`adv_crowd_long` (300, 400) now asserts nobody short and was NOT run here.
+
+Not decided by the text (my arithmetic, nothing built on it): what covers the rounding
+exactly is `ceil(FF0 / (min_position - 1))`, not `ceil(PPM / (min_position - 1))`; both are
+101 at the defaults and differ where fee and penalty are large (a penalty of 10%: 111
+against 101). The crowd was run at the defaults only.
+
+**The checker.** (1) I12's fee-pot equation is held again in a leaver's step where covers
+were made (it was skipped there): the pot gains each cover leg's `fee + penalty - reward +
+dust` of its collateral token, and a repayment's rounding. (2) The clock's K1 is counted to
+the transfer: `Lc + 2 + [raised > debt] + [reward > 0]` a step and at most 2 looks'
+repayments (it was `Lc + 6` a step, which let one transfer too many through).
+
+| planted fault | red in |
+|---|---|
+| `AheadPaysSender` (the sender is paid for the cover his action causes) | `a_cover_made_ahead_pays_the_pot` (reward 2,279, pot 6,838); `each_promise_fails_with_its_fault` (`adv_weakest_shares`) |
+| `CoverAfterCause` (the cover made after the legs) | `a_cover_made_ahead_pays_the_pot` |
+| `NoCoverAhead` | `a_cover_made_ahead_pays_the_pot` (no cover, bob outside) |
+| `InterestBoundExact` (I16's own test, no ppm more) | `interest_stops_at_what_the_weakest_can_pay` (62,899,019; the vector fails at I7); `each_promise_fails_with_its_fault` (150 at the line short) |
+| `PenaltyToReserve` (the penalty to the reserve, not the pot) | `the_fee_pot_is_held_where_a_leavers_clock_step_covered` (`I12: market 1 token 0: the fee pot went from ...`) |
+| `RewardInTwo` (a cover's reward in two transfers) | `the_clocks_cover_keeps_its_transfers_to_the_bound` (10 transfers where 8: `I13: the clock's K1 sent ...`) |
+
+`ex-vec faults` on the one file each: `AheadPaysSender`, `CoverAfterCause` and
+`NoCoverAhead` are caught by `ahead-borrow`; `InterestBoundExact` (and the three older
+faults of the bound) by `interest-bound`. `ex-vec faults` over the WHOLE folder and
+`ex-vec coverage` were NOT run for this commit.
+
+The streams (`the_streams_hold_no_default`, 12 seeds): under the rules 222 cover steps, 22
+of a whole debt, where 223 and 23 while the sender of an action was paid for the cover it
+causes (`THE_RULES` re-pinned); nobody short, nothing booked, the bound never binds. The
+rule sets of earlier times and the two planted sets are unchanged.
+
+Checks on this commit: `ex-vec check` 191 vectors, 0 failed. Test binaries run one by one
+under the load rule (not the logged suite): `adv` 21 passed, 1 ignored (20 in one run; the
+re-pinned `adv_interest_in_full` after it); `hand2` 40 passed; `fuzz2` 5 passed, 1 ignored;
+`k2` 10; `lend` 2; `live2` 3; `vectors` 5. NOT run on this tree: the stage 1 binaries
+(`adversarial`, `clock`, `fuzz`, `hand`, `live`, `math`), whose code is untouched.
+
+Re-pinned vectors: `ahead-borrow`, `cover-order-weakest`, `creation-protect-weakest`,
+`interest-bound`. 191 vectors, none new.
+
+For another machine, on this commit (not run here):
+
+- `EX_SEEDS=1000 cargo test --test fuzz2 the_streams_hold_no_default_long -- --ignored --nocapture` (about 35 minutes)
+- `EX_CROWD=300,400 cargo test --test adv adv_crowd_long -- --ignored --nocapture` (about 10 and 20 minutes; it now fails if anybody is short)

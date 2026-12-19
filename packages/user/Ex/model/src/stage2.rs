@@ -713,6 +713,9 @@ pub struct Scratch {
     pub(crate) ahead: Option<crate::model::Action>,
     /// K1b: the action as it was sent.
     pub(crate) action: Option<crate::model::Action>,
+    /// K1b (run 5, the coordinator's 19 Dec 00:10 decision): the cover step being made is
+    /// made AHEAD of an action's legs: its penalty goes whole to the fee pot, no reward.
+    pub(crate) to_pot: bool,
     /// PLANTED (CoverAfterCause) only: the market whose K1 runs after the legs.
     pub(crate) after_cause: Option<u32>,
     /// K1a (run 5): a weakest position was not inside after K1: the action's own legs end.

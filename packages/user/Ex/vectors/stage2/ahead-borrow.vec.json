@@ -2,7 +2,7 @@
   "v": 1,
   "name": "ahead-borrow",
   "rules": ["K1", "K3", "9m", "M4", "14", "21"],
-  "note": "COVERS BEFORE THE ACTION THAT CAUSES THEM (K1b; run 5, the coordinator's 21:00 decision, point 6). Bob is long at his line; nobody is outside. Carol's margin buy of 200,000,000 base would borrow a fifth of the quote reserve and leave bob outside his line. With no cover step to its name (`coversPerAction` 0 on the market) the take ENDS before its first leg: accepted, `stopped` 2, nothing traded or borrowed. With the default two steps, bob gets his cover step FIRST, at the prices before carol's legs, of the least amount after which her legs leave him inside: 4,558,762 base sold to the pool for 454,373,370 quote (fee 4,559, penalty 4,558, half of it carol's reward), which leaves him 782,077 base; then her legs run (she borrows 20,042,950,254), and dave's `cover` right after is `nothing to cover`. (Planted: the cover is made after her legs. Planted: her legs run although they leave him outside.)",
+  "note": "COVERS BEFORE THE ACTION THAT CAUSES THEM (K1b; run 5, the coordinator's 21:00 decision, point 6). Bob is long at his line; nobody is outside. Carol's margin buy of 200,000,000 base would borrow a fifth of the quote reserve and leave bob outside his line. With no cover step to its name (`coversPerAction` 0 on the market) the take ENDS before its first leg: accepted, `stopped` 2, nothing traded or borrowed. With the default two steps, bob gets his cover step FIRST, at the prices before carol's legs, of the least amount after which her legs leave him inside: 4,558,762 base sold to the pool for 454,373,370 quote (fee 4,559, penalty 4,558: a cover made ahead of an action pays the pool, so all 4,558 stay in the fee pot and carol, whose buy caused it, is paid nothing), which leaves him 782,077 base; then her legs run (she borrows 20,042,950,254), and dave's `cover` right after is `nothing to cover`. (Planted: the cover is made after her legs. Planted: her legs run although they leave him outside. Planted: carol is paid half the penalty, the rule before 19 Dec.)",
   "config": { "max_levels": 32, "open": 47 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -559,8 +559,7 @@
         "refused": null,
         "result": { "base": "200000000", "quote": "20022927326", "fee": "20022928", "levels": 1, "borrowed": "20042950254", "repaid": "0", "covers": 1, "stopped": 0 },
         "transfers": [
-          { "token": 1, "from": "ex.bob.17.1", "to": "ex.ex.18.1", "amount": "4565600", "memo": "Margin cover", "data": { "v": 1, "w": "cover", "mk": 1, "b": "4558762", "q": "454373370", "f": "4559" } },
-          { "token": 1, "from": "ex.bob.17.1", "to": "ex.carol.16.0", "amount": "2279", "memo": "Cover reward", "data": { "v": 1, "w": "reward", "mk": 1, "b": "4558762", "q": "454373370" } },
+          { "token": 1, "from": "ex.bob.17.1", "to": "ex.ex.18.1", "amount": "4567879", "memo": "Margin cover", "data": { "v": 1, "w": "cover", "mk": 1, "b": "4558762", "q": "454373370", "f": "4559" } },
           { "token": 2, "from": "ex.ex.18.1", "to": "ex.carol.17.1", "amount": "20042950254", "memo": "Margin borrow", "data": { "v": 1, "w": "borrow", "mk": 1 } },
           { "token": 1, "from": "ex.ex.19.4315743009", "to": "ex.carol.17.1", "amount": "195441238", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 801, "x": -3, "o": "0", "b": "200000000", "q": "20022927326", "t": "60129542145" } },
           { "token": 2, "from": "ex.carol.17.1", "to": "ex.ex.22.1", "amount": "19568553955", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "200000000", "q": "20022927326", "t": "60129542145" } },
@@ -574,7 +573,7 @@
           },
           {
             "name": "poolChanged",
-            "fields": [1, "999375586", "100062480415", "1000000000", "6838", "20523522", 1013]
+            "fields": [1, "999375586", "100062480415", "1000000000", "9117", "20523522", 1013]
           },
           {
             "name": "debtChanged",
@@ -640,13 +639,13 @@
       { "address": "ex.bob.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.bob.17.1", "token": 1, "amount": "782077", "terms": 37 },
       { "address": "ex.bob.17.1", "token": 2, "amount": "0", "terms": 37 },
-      { "address": "ex.carol.16.0", "token": 1, "amount": "9999600002279", "terms": 35 },
+      { "address": "ex.carol.16.0", "token": 1, "amount": "9999600000000", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.carol.17.1", "token": 1, "amount": "600000000", "terms": 37 },
       { "address": "ex.carol.17.1", "token": 2, "amount": "0", "terms": 37 },
       { "address": "ex.dave.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
-      { "address": "ex.ex.18.1", "token": 1, "amount": "999382424", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 1, "amount": "999384703", "terms": 33 },
       { "address": "ex.ex.18.1", "token": 2, "amount": "79993340496", "terms": 33 },
       { "address": "ex.ex.19.4315743009", "token": 1, "amount": "200183176", "terms": 1 },
       { "address": "ex.ex.22.1", "token": 2, "amount": "20006659504", "terms": 33 }
@@ -656,7 +655,7 @@
         "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "999375586", "quote": "100062480415", "feeBase": "6838", "feeQuote": "20523522", "shares": "1000000000" } }
+            "market": { "pool": { "base": "999375586", "quote": "100062480415", "feeBase": "9117", "feeQuote": "20523522", "shares": "1000000000" } }
           }
         }
       },

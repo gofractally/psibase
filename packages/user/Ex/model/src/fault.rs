@@ -102,6 +102,7 @@ faults! {
     CoverAfterCause = "ahead", "K1b: the covers an action causes are made after its legs, not before";
     CausePastBound = "ahead", "K1b: the legs run although they leave somebody outside";
     NoCoverAhead = "ahead", "K1b: the rule before it: no trial of the legs, no cover before them";
+    AheadPaysSender = "ahead", "K1b: the sender is paid the reward of the cover his own action causes (the rule before 19 Dec)";
     MarginOtherTerms = "m-open", "a margin row opened on 0x21";
     MarginBeneficiaryTerms = "m-open", "a margin row opened on 0x23";
     HeldByAmountNamed = "m-credit", "held raised by the amount named instead of by reading the row";
@@ -186,6 +187,8 @@ faults! {
     CoverLevelsUnbounded = "cover-step", "a cover step takes from more than cover_levels_max levels";
     RewardFromPool = "cover-penalty", "the reward paid out of the pool's row";
     PenaltyUncapped = "cover-penalty", "the penalty not capped by what is left of the collateral";
+    PenaltyToReserve = "", "K5: what a cover leaves of the penalty is added to the reserve, not the fee pot (held by tests/hand2.rs: I12's fee-pot equation in a leaver's step)";
+    RewardInTwo = "", "K5: a cover's reward sent in two transfers (one more than section 6 allows a cover step; held by tests/hand2.rs)";
     WeakestByBorrowed = "line", "the weakest chosen by collateral over the atoms borrowed, not over debt shares (interest before a later borrow is not counted)";
     CoverFromSpot = "wall", "a cover step taking from a SPOT row";
     LossFromOwed = "later:loss", "the loss taken from OWED";
@@ -243,6 +246,7 @@ faults! {
     InterestBoundOff = "interest", "a clock step charges its interest in full, also past what the weakest position can pay (the rule between 21:00 and 22:30)";
     InterestBoundAtLine = "interest", "the interest's bound is read at the weakest position's line (M3), not at what covers it in full: a position at its line stops the interest of everybody";
     InterestBoundOther = "interest", "the interest's bound is read from the position after the weakest in the index";
+    InterestBoundExact = "interest", "C4b: the interest's bound asks I16's own test of the weakest, without the ppm more that covers the rounding of the positions beside it (the rule before 19 Dec 01:20)";
     SliceIgnoresDebtLimit = "exit-queue", "a slice of the exit queue takes the reserves down to what is lent, past the debt limit (the rule before run 5's 22:30 decision)";
     InterestInTwo = "bounds", "a lend order's interest paid in two transfers (one more than section 6 allows a cancel, a claim or a move)";
 }

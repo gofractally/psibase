@@ -336,6 +336,13 @@ impl Model {
     /// its collateral as counted (`held`), the reference reserves at the clock's average as
     /// this step left it, and W's levels at their COUNTED sizes (never more than they
     /// commit, so the bound errs to charging less while a notice thins). `at_line`: M3 itself.
+    /// THE ROUNDING (run 5, the coordinator's 19 Dec 01:20 decision, shape (a)): the test asks
+    /// `ceil(PPM / (min_position - 1))` ppm MORE than I16's (`FF0` raised by it; 101 at the
+    /// defaults): I16 rounds every position's debt up by its own atom, so a position within
+    /// an atom of the weakest could fail I16 where the weakest passes it exactly; a position
+    /// of size owes at least `min_position`, and the ppm cover that atom. (`min_position`
+    /// under 2, which rule 21 refuses: PPM more.)
+    /// PLANTED (InterestBoundExact): I16's own test, nothing more.
     pub fn payable_with(&self, mk: u32, t: usize, p: &Position, extra: u64, at_line: bool) -> bool {
         let (m, m2) = (&self.markets[&mk], &self.s2.markets[&mk]);
         let d = &m2.debt[t];
@@ -346,7 +353,12 @@ impl Model {
         let mut line = self.line(mk, t);
         line.sd = sd;
         if !at_line {
-            line.ff = PPM + m.fee_ppm as u64 + m2.params.penalty_ppm as u64;
+            let more = if self.faults.has(Fault::InterestBoundExact) {
+                0
+            } else {
+                PPM.div_ceil((m2.params.min_position as u64).max(2) - 1)
+            };
+            line.ff = PPM + m.fee_ppm as u64 + m2.params.penalty_ppm as u64 + more;
         }
         let (_, b) = self.reached(&line, mk, c, owed);
         line.inside(c, owed, b)
@@ -837,8 +849,10 @@ impl Run {
             let mut covered = false;
             if p.ds[t] > 0 {
                 self.x2.ahead = Some(action.clone());
+                self.x2.to_pot = true;
                 covered = self.cover_step(&who, mk, t, p)?;
                 self.x2.ahead = None;
+                self.x2.to_pot = false;
             }
             self.x2.covering = None;
             if !covered {
@@ -1314,6 +1328,7 @@ impl Run {
                 trial.x2.trial = true;
                 trial.x2.covering = Some((who.to_string(), mk));
                 trial.x2.cover_target = Some(target);
+                trial.x2.to_pot = ahead.is_some();
                 match trial.cover_step(who, mk, t, p.clone()) {
                     Ok(true) => {
                         // K1b: the step is one an action's legs cause: they follow it.
@@ -1441,7 +1456,15 @@ impl Run {
         } else {
             uncapped.min(p.held[c])
         };
-        let reward = mul_div_floor(penalty, par.cover_reward_ppm as u64, PPM) as u64;
+        // K5's reward. Run 5 (the coordinator's 19 Dec 00:10 decision, (b)): a cover step
+        // made AHEAD of an action's legs (K1b) pays no reward: its penalty goes whole to the
+        // fee pot of the pool, never to the sender whose action causes the cover.
+        // PLANTED (AheadPaysSender): the sender is paid, as for any cover (the rule before).
+        let reward = if std::mem::take(&mut self.x2.to_pot) && !f.has(Fault::AheadPaysSender) {
+            0
+        } else {
+            mul_div_floor(penalty, par.cover_reward_ppm as u64, PPM) as u64
+        };
         p.held[c] = p.held[c].saturating_sub(penalty);
         // K6: nothing is left that could pay for another atom, and it still owes.
         let (mut dust, mut loss) = (0, 0);
@@ -1452,11 +1475,14 @@ impl Run {
         }
         {
             let to_pot = penalty - reward + dust;
+            // PLANTED (PenaltyToReserve): into the reserve, not the fee pot.
+            let reserve = f.has(Fault::PenaltyToReserve);
             let m = self.mk(mk);
-            if c == 0 {
-                m.fx = add(m.fx, to_pot)?;
-            } else {
-                m.fy = add(m.fy, to_pot)?;
+            match (c == 0, reserve) {
+                (true, false) => m.fx = add(m.fx, to_pot)?,
+                (false, false) => m.fy = add(m.fy, to_pot)?,
+                (true, true) => m.x = add(m.x, to_pot)?,
+                (false, true) => m.y = add(m.y, to_pot)?,
             }
         }
         // The transfers, in K4's order.
@@ -1501,7 +1527,20 @@ impl Run {
             me
         };
         let sender = Address::spot(&self.sender);
-        self.send(tokens[c], payer, sender, reward, deal("reward"))?;
+        // PLANTED (RewardInTwo): the reward's last atom apart, one transfer more than
+        // section 6 allows a cover step (the figures are right; only the bound sees it).
+        if f.has(Fault::RewardInTwo) && reward > 1 {
+            self.send(
+                tokens[c],
+                payer.clone(),
+                sender.clone(),
+                reward - 1,
+                deal("reward"),
+            )?;
+            self.send(tokens[c], payer, sender, 1, deal("reward"))?;
+        } else {
+            self.send(tokens[c], payer, sender, reward, deal("reward"))?;
+        }
         self.put_position_of(who, mk, p);
         // Events 13 and its 3 (a cover is a trade: on the tape, with no account).
         self.x2.cover_events.push(Event2::Covered {

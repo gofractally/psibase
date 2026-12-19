@@ -631,12 +631,47 @@ struct Weakest {
 /// or by an arbitrageur. `holder`: the pool's shares are the attacker's.
 /// `rounds`: the blocks in which his second account covers (1: the one block of the borrow).
 fn weakest(rules: Rules, protect: bool, alone: bool, holder: bool, rounds: u32) -> Weakest {
+    weakest_with(rules, protect, alone, holder, rounds, 0)
+}
+
+/// `weakest`, with `share_ppm` of the pool's shares moved from the pool's maker to the
+/// attacker before anything else (a plain transfer of the share token: the pool is the same).
+fn weakest_with(
+    rules: Rules,
+    protect: bool,
+    alone: bool,
+    holder: bool,
+    rounds: u32,
+    share_ppm: u64,
+) -> Weakest {
     // Run 5, the 21:00 decision's point 6 (K1b): under the rules the borrow's own cover of
     // ann comes before its legs, and the world is held to "no default".
     let ahead = !rules.faults.has(Fault::NoCoverAhead);
     let mut w = market(rules, 60_000_000);
     if protect {
         set(&mut w, &|p| p.protect_weakest = true);
+    }
+    if share_ppm > 0 {
+        let token = w.m.markets[&MK].share_token;
+        let all = w.m.ledger.balance(&Address::spot("lp"), token);
+        let amount = (all as u128 * share_ppm as u128 / 1_000_000) as u64;
+        w.ok("mal", Action::Open { token });
+        // Out of the maker's row, to the attacker's wallet, into his row.
+        for (who, from, to) in [
+            ("lp", Address::spot("lp"), Address::wallet("lp")),
+            ("lp", Address::wallet("lp"), Address::wallet("mal")),
+            ("mal", Address::wallet("mal"), Address::spot("mal")),
+        ] {
+            w.ok(
+                who,
+                Action::TokensTransfer {
+                    token,
+                    from,
+                    to,
+                    amount,
+                },
+            );
+        }
     }
     w.long("ann", 40_000_000, 20_000_000);
     w.withdraw_to_the_line("ann", 1_000);
@@ -783,10 +818,13 @@ fn parked(rules: Rules) -> Parked {
 /// Run 5, the 21:00 decision's point 6 (K1b): I16 holds at every step; the one cover step of
 /// ann is the borrow's own, made before its legs. (Part one, K1b planted off: I16 broken
 /// after the borrow's step, ann -3,097,743, the attacker +3,012,405, -16,024, +3,097,742.)
+/// The coordinator's 19 Dec 00:10 decision, (b): the cover made ahead pays no reward (9,464
+/// base, half of the penalty 18,928, stays in the fee pot): the attacker 2,956,588 alone
+/// (2,966,052 while he was paid) and 389,656 beside an arbitrageur (399,120).
 type WeakestRow = (u32, u32, u64, i128, i128, i128, i128);
 const WEAKEST: [WeakestRow; 3] = [
-    (0, 1, 0, -3_051_005, 2_966_052, -3_217_774, 3_131_517),
-    (0, 1, 0, -3_051_005, 399_120, -3_217_774, -15_850),
+    (0, 1, 0, -3_051_005, 2_956_588, -3_217_774, 3_131_517),
+    (0, 1, 0, -3_051_005, 389_656, -3_217_774, -15_850),
     (0, 1, 0, -3_051_005, 3_051_004, -3_217_774, 3_217_773),
 ];
 
@@ -802,6 +840,45 @@ fn weakest_holds(rules: Rules, alone: bool, holder: bool) -> Weakest {
         r.first_default
     );
     r
+}
+
+/// Run 5, the coordinator's 19 Dec 00:10 decision ((b): the penalty of a cover made ahead
+/// goes whole to the fee pot): `adv_weakest` beside an arbitrageur with the attacker holding
+/// 0, 50% and 90% of the pool's shares, pinned: (shares ppm, ann, the attacker with his
+/// shares, the pool's other members, the arbitrageur).
+const WEAKEST_SHARES: [(u64, i128, i128, i128, i128); 3] = [
+    (0, -3_051_005, 389_656, 94_416, 2_566_932),
+    (500_000, -3_051_005, 436_864, 47_208, 2_566_932),
+    (900_000, -3_051_005, 474_630, 9_441, 2_566_932),
+];
+
+fn weakest_shares(rules: Rules) -> Vec<(u64, i128, i128, i128, i128)> {
+    [0u64, 500_000, 900_000]
+        .into_iter()
+        .map(|share| {
+            let r = weakest_with(rules, false, false, false, 1, share);
+            assert_eq!((r.refused.clone(), r.defaults, r.booked), (None, 0, 0));
+            (share, r.ann, r.attacker, r.pool, r.arbitrageur)
+        })
+        .collect()
+}
+
+#[test]
+fn adv_weakest_shares() {
+    let got = weakest_shares(ADOPTED);
+    for (share, ann, attacker, pool, arbitrageur) in &got {
+        println!(
+            "adv-weakest-shares, the attacker holds {}% of the pool's shares, an arbitrageur trades the pool back: ann {:+}, the attacker {:+}, the pool's other members {:+}, the arbitrageur {:+}; the attacker ends {} the arbitrageur.",
+            share / 10_000,
+            ann,
+            attacker,
+            pool,
+            arbitrageur,
+            if attacker > arbitrageur { "ABOVE" } else { "not above" }
+        );
+    }
+    println!("{got:?}");
+    assert_eq!(got, WEAKEST_SHARES, "adv-weakest-shares");
 }
 
 #[test]
@@ -2838,6 +2915,18 @@ fn each_promise_fails_with_its_fault() {
             );
         },
     );
+    // The coordinator's 19 Dec 00:10 decision, (b): the cover made ahead pays the pot.
+    red_says(
+        "adv-weakest-shares, the sender paid for the cover his borrow causes",
+        "the attacker was paid for the cover",
+        || {
+            let got = weakest_shares(held_less("ahead pays     ", Fault::AheadPaysSender));
+            assert_eq!(
+                got[0].2, WEAKEST_SHARES[0].2,
+                "the attacker was paid for the cover"
+            );
+        },
+    );
     red("adv-gap, interest for the whole gap", || {
         drop(gap(planted(Fault::InterestWholeGap), 20_000_000))
     });
@@ -3027,6 +3116,17 @@ fn each_promise_fails_with_its_fault() {
     red("adv-interest-in-full, the bound read from another", || {
         drop(the_bound_alone_holds(&[Fault::InterestBoundOther], 200))
     });
+    red_says(
+        "adv-crowd-past-100, the bound without the rounding's ppm",
+        "150 at the line",
+        || {
+            drop(crowd_holds(
+                held_less("B exact        ", Fault::InterestBoundExact),
+                150,
+                80,
+            ))
+        },
+    );
     red("adv-crowd, the bound at the line", || {
         drop(crowd_holds(
             held_less("B at the line  ", Fault::InterestBoundAtLine),
@@ -3322,10 +3422,10 @@ const POKES: [[PokesRow; 4]; 2] = [
             1,
             0,
             0,
-            [20_020_000, 17_954_589],
+            [20_020_000, 17_958_608],
             Some(137),
             584,
-            6_907_108,
+            6_908_023,
         ),
         (None, 0, 593, 0, 0, [20_020_000, 7_238_581], None, 0, 0),
         (
@@ -3477,10 +3577,11 @@ fn crowd(rules: Rules, n: u32, hours: u32, held: bool) -> Crowd {
     r
 }
 
-/// THE PROMISE of the crowd under the rules, at the sizes of the suite (1 to 40, twenty times
-/// `covers_per_action`): nobody is ever left short and K6 books nothing; and one position
-/// alone is covered every hour, so nothing is forgone. (Beyond 100 at the line it does NOT
-/// hold to the atom: `adv_crowd_long`.)
+/// THE PROMISE of the crowd under the rules, at every size (1 to 40 and 150, 200 in the
+/// suite; 300, 400 in `adv_crowd_long`): nobody is ever left short, not by an atom, and K6
+/// books nothing; and one position alone is covered every hour, so nothing is forgone.
+/// (Past 100 at the line it holds by C4b's ppm more, the 19 Dec 01:20 decision, shape (a):
+/// with I16's own test planted for it, 150 at the line are short by an atom from hour 71.)
 fn crowd_holds(rules: Rules, n: u32, hours: u32) -> Crowd {
     let r = crowd(rules, n, hours, true);
     assert_eq!((r.broke, r.booked), (None, 0), "{n} at the line: {r:?}");
@@ -3548,19 +3649,53 @@ const CROWD: [CrowdRow; 4] = [
     (40, (None, 0, 0, 346, 38), (346, 38, None, 0, 0)),
 ];
 
-/// The crowd at sizes too long for the suite (`EX_CROWD`, a list; default 100, 200, 400).
-/// MEASURED, printed, nothing asserted: A FINDING is in it (CONTRACT-NOTES.md, "The 22:30
-/// decisions"; actions-2.md C4b). Up to 100 at the line nobody is ever short, with A alone
-/// or with A and B. At 200 the bound binds, and under A AND B a position is left short BY
-/// ONE ATOM OF ITS OWN DEBT: C4b asks I16's test of `weakest(t)`, the first of the index by
-/// shares; I16 rounds every position's debt up by its own atom, and a position within an
-/// atom of the weakest can fail it where the weakest passes.
+/// THE CROWD PAST 100 (run 5, the coordinator's 19 Dec 01:20 decision, shape (a)): 150 and
+/// 200 at the line, where under I16's own test a position was left short by one atom of its
+/// own debt (from hour 71 and from hour 64). With the ppm more of C4b's test nobody is ever
+/// short and K6 books nothing (asserted); what it costs lenders is the interest not charged,
+/// pinned beside the figures before (a): 67,703 of 15,015,000 owed and 1,618,073 of
+/// 20,020,000.
+#[test]
+fn adv_crowd_past_100() {
+    let mut got = vec![];
+    for n in [150u32, 200] {
+        let started = std::time::Instant::now();
+        let r = crowd_holds(ADOPTED, n, 3 * n);
+        println!(
+            "adv-crowd-past-100: {n} at the line owing {}, {} hours of one poke an hour at the ceiling: short {:?}, K6 booked {}, {} cover steps, at most {} outside at an hour's end; the bound first cut the interest in hour {:?}, in {} hours, {} not charged ({} s)",
+            r.owed, 3 * n, r.broke, r.booked, r.covers, r.outside_most, r.bound, r.bound_hours, r.forgone,
+            started.elapsed().as_secs()
+        );
+        got.push((
+            n,
+            r.covers,
+            r.outside_most,
+            r.bound,
+            r.bound_hours,
+            r.forgone,
+        ));
+    }
+    assert_eq!(got, CROWD_PAST_100);
+}
+
+/// (N, cover steps, most outside at an hour's end, the first hour the bound cut the
+/// interest, the hours it did, the interest not charged.)
+const CROWD_PAST_100: [(u32, u32, u32, Option<u32>, u32, u64); 2] = [
+    (150, 900, 149, Some(71), 12, 70_683),
+    (200, 1_200, 199, Some(64), 196, 1_625_722),
+];
+
+/// The crowd at sizes too long for the suite (`EX_CROWD`, a list; default 300, 400).
+/// A alone (C4b planted off) is MEASURED and printed; under the rules NOBODY IS SHORT and K6
+/// books nothing, ASSERTED (the 19 Dec 01:20 decision, shape (a); before it a position was
+/// left short by one atom of its own debt from 150 at the line on: CONTRACT-NOTES.md,
+/// "The 22:30 decisions"; actions-2.md C4b).
 #[test]
 #[ignore]
 fn adv_crowd_long() {
     let sizes: Vec<u32> = std::env::var("EX_CROWD")
         .ok()
         .map(|t| t.split(',').filter_map(|n| n.trim().parse().ok()).collect())
-        .unwrap_or_else(|| vec![100, 200, 400]);
-    println!("{:?}", crowd_report(&sizes, false));
+        .unwrap_or_else(|| vec![300, 400]);
+    println!("{:?}", crowd_report(&sizes, true));
 }

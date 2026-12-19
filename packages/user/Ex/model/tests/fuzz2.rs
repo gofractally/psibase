@@ -1169,7 +1169,9 @@ fn the_streams_hold_no_default() {
 }
 const WRITTEN: [u64; 10] = [487, 1_058, 21, 240_303, 22, 454, 47, 0, 0, 0];
 const PART_ONE: [u64; 10] = [487, 576, 3, 36, 1, 0, 36, 22, 28, 0];
-const THE_RULES: [u64; 10] = [429, 223, 0, 0, 0, 0, 23, 2, 6, 252];
+// 19 Dec (a cover made ahead pays the pool, K1b (b)): 222 cover steps, 22 of a whole debt,
+// where 223 and 23 while the sender was paid; nothing short, nothing booked, as before.
+const THE_RULES: [u64; 10] = [429, 222, 0, 0, 0, 0, 22, 2, 6, 252];
 const LEAST_OFF: [u64; 10] = [493, 602, 5, 89, 0, 5, 44, 19, 21, 0];
 const TENTH: [u64; 10] = [427, 298, 0, 0, 0, 0, 21, 24, 6, 253];
 
