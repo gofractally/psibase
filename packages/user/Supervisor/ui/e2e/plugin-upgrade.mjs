@@ -10,6 +10,10 @@
 //   2. They open the wallet at its own address in a tab, WHICH STAYS OPEN TO THE END: the browser never has the
 //      network closed, so the host is never a new one. (The wallet's plugin follows the chain: the host has an event
 //      connection, and hears of changed sites.)
+//   2a. They open the Files app at its own address in a tab, and their folder in it; it stays open to the end.
+//      Its plugin follows its own service (`ipfs`) from then on, and the node keeps one filter for a service on a
+//      socket: the plugin's subscription is that filter, and what the host itself listens for on `ipfs` (that a
+//      site changed) comes under the plugin's number. Everything after is walked in that state.
 //   3. They open `nft` at its own address in two tabs. Each is answered by the plugin the chain was booted with.
 //   4. THE OPERATOR UPGRADES nft's client plugin on the chain (`psibase install --reinstall`, signed with the key
 //      the producer's account was handed over to): a package that differs in that one file. The node serves it.
@@ -44,7 +48,7 @@
 // THE CHAIN is made by this script: packages/local/XAdmin/ui/e2e/production-walk.mjs, part 1 (the operator's
 // passkey, the boot through the admin page, sign-up opened, the producer's account handed over), on the https port
 // 8651 as `plugfresh.localhost`, with a CA made for the run. The operator's browser is always Chromium; the
-// person's is WALK_BROWSER. EVERYTHING THE RUN MAKES IS IN ONE FOLDER, /tmp/plugin-fresh-walk, which this script
+// person's is WALK_BROWSER (where that is WebKit, the operator's is closed before it is started). EVERYTHING THE RUN MAKES IS IN ONE FOLDER, /tmp/plugin-fresh-walk, which this script
 // removes when it ends: passed, failed, stopped by a signal or by its time limit (KEEP=1 leaves the folder, never
 // the node, which is stopped by the pid it was started with).
 //
@@ -82,6 +86,10 @@ const CA = path.join(RUN, "ca");
 const CHAIN = path.join(RUN, "chain");
 const APP = "nft";
 const WALLET = "tokens";
+// The Files app: its plugin follows its own service once its page has opened the person's folder, with this query
+// (packages/user/Ipfs/client-plugin/src/node.rs `HEAD_QUERY`, lib.rs `follow`).
+const FILES = "ipfs";
+const FILES_FOLLOWS = "query { have(handles: []) }";
 const PLUGIN_PATH = "/client/client-plugin.wasm";
 const HARNESS_PATH = "/common/chainid";
 /** The method the booted plugin has, and what the stand-in for its new version calls it. */
@@ -180,6 +188,8 @@ const pushes = [];
 const said = [];
 /** Every request the person's browser made for nft's plugin file: { at, ifNoneMatch, atLeast, status, etag }. */
 const fileAsked = [];
+/** What the host sent on its event socket (Chromium): how many frames, and when one held the Files plugin's query. */
+const frames = { sent: 0, follows: [] };
 const check = (ok, what) => {
     if (!ok) throw new Error(what);
 };
@@ -253,7 +263,8 @@ const KEY = path.join(CHAIN, "walk-person-active.pem");
 // ------------------------------------------------------------------ the operator: the command line, as the admin
 /** The chain's command line, asked as the admin (a chain that asks every visitor to sign in answers nobody else). `{ code, said }`. */
 const cli = async (args) => {
-    const token = await one.adminToken("chain");
+    const token = await one.adminToken("chain").catch(() => undefined);
+    if (!token) return { code: 1, said: "the operator's page gives no admin token (where the person's browser is WebKit it was closed before that one was started, and the token it gave is held for three minutes)" };
     return new Promise((resolve) => {
         execFile(PSIBASE, [...args, "-a", `https://${ROOT}/`, "--ca", path.join(CA, "ca.pem"), "--token", token], { encoding: "utf8", timeout: 600000, maxBuffer: 64 << 20 }, (error, out, err) => resolve({ code: error ? (error.code ?? 1) : 0, said: `${out}${err}` }));
     });
@@ -313,6 +324,15 @@ await step("0. the operator installs the packages under test over the booted one
     for (const file of [process.env.IPFS_PSI, process.env.SUPERVISOR_PSI]) if (file) done.push(await install(file));
     return done.length ? `installed again: ${done.join(", ")}` : "none given: the booted set is walked as it is";
 });
+
+// ONE BROWSER ENGINE AT A TIME. The operator's browser is Chromium (part 1 is walked in it). Where the person's is
+// WebKit, the operator's is closed before that one is started: what the operator still does (the installs) is by
+// the command line, with the admin token its page gave last, which part 1 holds for three minutes
+// (production-walk.mjs `adminToken`).
+if (ENGINE === "webkit") {
+    await one.adminToken("chain");
+    await one.walk().browser.close();
+}
 
 // ------------------------------------------------------------------ the person's browser
 const pw = createRequire(path.join(PLAYWRIGHT, "/"))("playwright-core");
@@ -445,6 +465,10 @@ if (ENGINE === "chromium") {
             if (!entry) return;
             entry.status = m.params.response.status;
             entry.etag = lower(m.params.response.headers).etag ?? null;
+        } else if (m.method === "Network.webSocketFrameSent") {
+            // (The host's event socket. A request is packed; a query's text is in it as it is.)
+            frames.sent += 1;
+            if (Buffer.from(m.params.response.payloadData, "base64").includes(FILES_FOLLOWS)) frames.follows.push(Date.now());
         }
     });
     await cdp.send("Target.setDiscoverTargets", { discover: true });
@@ -615,6 +639,31 @@ await step(`2. ${NAME} opens the wallet at its own address in a tab, which stays
     return `${JSON.stringify(state)}; ${questions.length ? `asked ${JSON.stringify(questions)}` : "no question"}`;
 });
 
+// THE FILES APP OPEN. The node keeps ONE filter for a service on a socket (packages/local/XEvents/src/XEvents.cpp:
+// a `subscribe` or a `query` for a service replaces what the socket had for it). The Files plugin's subscription
+// to its own service is a query on the host's one event socket: from here on IT is that socket's filter for `ipfs`,
+// and what the host itself listens for there (that a site changed) arrives under the plugin's number. The steps
+// after this one are walked in that state: with the Files app open, an upgrade must reach the page all the same.
+let files;
+await step(`2a. ${NAME} opens the Files app at its own address in a tab, which stays open to the end, and opens their folder: its plugin follows its own service, so its subscription is the one filter the node keeps for ${FILES} on the host's event socket`, async () => {
+    files = await newTab();
+    const questions = await enter(files, FILES);
+    const state = await settled(files);
+    check(state.status === "live" && state.user === NAME && state.service === FILES, `the Files page is told ${JSON.stringify(state)}`);
+    const opened = await files
+        .evaluate(() => window.plugin.attempt("open_folder", { account: "", path: "/" }).then((r) => (r.ok ? "ok" : `${r.error.source}/${r.error.code} ${r.error.message}`)))
+        .catch((e) => String(e.message));
+    check(opened === "ok", `open_folder of the Files plugin: ${opened}`);
+    // (Where the engine shows the host's socket: the plugin's query was sent on it. The socket may be made for this very subscription: waited for.)
+    let socket = "the host's socket is not shown by this engine";
+    if (ENGINE === "chromium") {
+        await until("the Files plugin's subscription is sent on the host's event socket", async () => frames.follows.length > 0, 15000).catch(() => undefined);
+        check(frames.follows.length > 0 || frames.sent === 0, `the Files plugin's subscription was not sent on the host's event socket (${frames.sent} frames were sent on it)`);
+        if (frames.sent > 0) socket = `the plugin's query was sent on the host's event socket (${frames.follows.length} time(s), of ${frames.sent} frames sent)`;
+    }
+    return `${JSON.stringify(state)}; open_folder → ${opened}; ${socket}; ${questions.length ? `asked ${JSON.stringify(questions)}` : "no question"}`;
+}, { fatal: false });
+
 let first, second, bootedFile, firstLoadShown;
 await step(`3. ${NAME} opens ${APP} at its own address in two tabs: each is answered by the plugin the chain was booted with, and a real call is answered`, async () => {
     bootedFile = await fileNow(APP);
@@ -721,7 +770,9 @@ await step(`9. the operator installs the package the chain was booted with again
     await answered(from);
     const wstate = await wallet.evaluate(() => window.plugin.state().status);
     check(wstate === "live", `the wallet's tab, open all along, is told ${wstate}`);
-    return `${by.said}; ${OLD_METHOD}(page) → ${offers}; the browser's requests for the file at this load: ${asksSince(from).join(" | ") || (firstLoadShown ? "none" : "none shown by this engine")}; the wallet's tab is live`;
+    const fstate = files ? await files.evaluate(() => window.plugin.state().status) : "not opened";
+    check(fstate === "live", `the Files tab, open all along, is told ${fstate}`);
+    return `${by.said}; ${OLD_METHOD}(page) → ${offers}; the browser's requests for the file at this load: ${asksSince(from).join(" | ") || (firstLoadShown ? "none" : "none shown by this engine")}; the wallet's and the Files tab are live`;
 }, { fatal: false });
 
 await finish();
