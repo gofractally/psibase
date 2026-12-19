@@ -1697,8 +1697,9 @@ it, each with what it needs.
       for the app's origin only, and uncovers only for `{type:"still", ask,
       word, path}` from the frame's own window, at the app's origin, with
       that `ask`, W, and the pathname and query the dock started (the
-      fragment is the page's own and may differ). That `ask` and W with
-      another pathname or query: refused, W is dead. No such answer within
+      fragment is not compared). The page library says there the path its
+      document LOADED with, as in its hello, not where it is now. That
+      `ask` and W with another pathname or query: refused, W is dead. No such answer within
       1 s (`STILL_WAIT_MS`): W is dead and the cover says the page left.
       Another load meanwhile: that `ask` is dead and a new one is posted.
       The keyboard, if the frame had it, goes back to it with the answer.
@@ -1707,20 +1708,23 @@ it, each with what it needs.
       scripts have run, so a document that came by itself was heard for
       that long before too); it is not drawn and takes no press or key.
     - *What the answer proves, and what it does not.* The app's origin
-      again, and the path of a page that says its own address truly (any
-      page on the stock library, which keeps W in memory only and answers
-      nothing from a document that did not greet). NOT THE DOCUMENT: a page
+      again, and of a page that speaks truly the path its document loaded
+      with: that it is of the load the dock started (any page on the stock
+      library, which keeps W in memory only and answers nothing from a
+      document that did not greet). NOT THE DOCUMENT: a page
       that sets out to can hand W to a second document of its own origin,
       which answers and is uncovered. So the rule of 13 Dec holds to the
       letter for every page on the stock library, and for any other as "not
       to another origin". Such a second document gains nothing the first
       could not draw itself.
-    - *What the path in the answer costs.* The answer says where the
-      document is now. A page that moved its own pathname or query
-      (`pushState`, `replaceState`: no load in any engine) and is then
+    - *What the path in the answer is not: where the document is now.*
+      The dock never knew that: a page moves its own pathname and query
+      with `pushState` and `replaceState`, and no engine reports those to
+      the frame's owner. A page that routes within itself and is then
       given a load inside its document (a fragment link there, Back to a
-      place it pushed) answers another path than the dock started, and is
-      covered.
+      place it pushed) is the page the dock loaded, and is shown again. An
+      answer that said the present address could refuse only such a page:
+      one that means to deceive says whatever path it likes.
   - *A page may ask for it:* `{type:"ask-word"}` (the library asks once as
     it starts, so its hello is as early as before the word; one that starts
     after the load never heard the post). Answered only to the frame's own

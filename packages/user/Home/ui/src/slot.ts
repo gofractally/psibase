@@ -32,8 +32,9 @@
  *         LIVES ON WHILE ONE QUESTION IS OPEN. The dock posts `{ type: "still", ask }`, `ask` fresh and random, to
  *         the frame's window for the app's origin only. THE COVER LIFTS ONLY FOR `{ type: "still", ask, word,
  *         path }` from the frame's own window, at the app's origin, with THAT `ask`, the living word, and THE
- *         PATHNAME AND QUERY THE DOCK STARTED (each side read as for a hello, above; the fragment is the page's
- *         own and may differ). That `ask` and word with another pathname or query, or with none: refused, the
+ *         PATHNAME AND QUERY THE DOCK STARTED (each side read as for a hello, above; the fragment is not
+ *         compared). The page library says there THE PATH ITS DOCUMENT LOADED WITH, as in its hello, not where
+ *         it is now. That `ask` and word with another pathname or query, or with none: refused, the
  *         word is dead, `left`. An answer with another `ask`, or another word, is nothing. NO SUCH ANSWER WITHIN
  *         THE WAIT (main.ts `STILL_WAIT_MS`): the word is dead and the cover is `left`. ANOTHER `load` WHILE THE
  *         QUESTION IS OPEN: that `ask` is dead and a new one is posted. A hello does not answer the question.
@@ -58,21 +59,23 @@
  * hash. THE WORD ALONE PROVES THE ORIGIN, NEVER THE PAGE.
  *
  * WHAT THE ANSWER TO `still` PROVES, AND WHAT IT DOES NOT. It proves again THE APP'S ORIGIN (the browser's word for
- * the document that answers, in the frame's own window) and, of a page that says its own address truly (any page
- * on the stock library), ITS PATH. IT DOES NOT PROVE THE DOCUMENT. The document that greeted holds the word in its
+ * the document that answers, in the frame's own window) and, of a page that speaks truly (any page on the stock
+ * library), THE PATH ITS DOCUMENT LOADED WITH: that it is of the load the dock started. IT DOES NOT PROVE THE
+ * DOCUMENT. The document that greeted holds the word in its
  * memory, and it can hand the word to another document of its own origin (storage, the address, a window or a
  * worker that outlives it); that document, loaded in the frame, answers as the first would, and the slot is
  * uncovered. So the owner's rule holds to the letter for every page on the stock library (it keeps the word in
  * memory only, and a document that did not greet answers nothing), and for a page that sets out to walk around
  * it only as "NOT TO ANOTHER ORIGIN": after a later load the slot stands for "a document of this app's origin,
- * which says it is at this path". What such a second document gains: nothing the first could not draw itself.
+ * which says it loaded at this path". What such a second document gains: nothing the first could not draw itself.
  * A document of another origin is not posted the question and cannot answer as the app's; a slot that never
  * greeted is never asked; a window or worker that holds the word but is not the frame's own window is not heard.
  *
- * AND WHAT THE PATH IN THE ANSWER COSTS. The answer says where the document is NOW, so a page that moved its own
- * pathname or query with `pushState` or `replaceState` (no load in any engine) and is then given a load inside
- * its document (a fragment link there, Back to a place it pushed) answers another path than the dock started,
- * and is covered `left`.
+ * AND WHAT THE PATH IN THE ANSWER IS NOT: WHERE THE DOCUMENT IS NOW. The dock never knew that: a page moves its own
+ * pathname and query with `pushState` and `replaceState`, and no engine reports those to the frame's owner. A page
+ * that routes within itself and is then given a load inside its document (a fragment link there, Back to a place
+ * it pushed, a query it tidied as it started) is the page the dock loaded, and is shown again. An answer that said
+ * the present address could refuse only such a page: one that means to deceive says whatever path it likes.
  *
  * ONE MORE LIMIT. A frame that leaves before its first load completes makes the NEXT document the "first load":
  * the browser reports one load, of the document the frame ended at, and the dock posts the word to it (if it is

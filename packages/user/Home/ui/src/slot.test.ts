@@ -151,7 +151,7 @@ describe("what a slot may show", () => {
             expect(asks(run("hello:w", "load", "load"))).toBe("q2");
         });
 
-        it("lifts the cover only for that ask with the living word, at the pathname and query the dock started; the fragment may differ", () => {
+        it("lifts the cover only for that ask with the living word, at the pathname and query the dock started; the fragment is not compared", () => {
             const back = step(asked, "still:q2:w");
             expect(back.cover).toBeUndefined();
             // (As it was before the load, but for the count of loads: the question is closed, the word lives.)
