@@ -4681,7 +4681,9 @@ fn the_wait_for_a_silence_is_one_sleep_for_news_that_came_and_never_arms_itself_
     broker::advance(60_000);
     broker::tick();
     let _: api::Liveness = call("liveness", psio::to_pssz(&())).unwrap();
-    assert!(played::sent_where_every_name_is_registered(plugin).iter().all(|e| e.method != "sleep"));
+    assert!(played::sent_where_every_name_is_registered(plugin)
+        .iter()
+        .all(|e| e.method != "sleep"));
     // A host whose sleep comes back EARLY (its clock did not move) does not make it spin either.
     broker::reply(
         plugin,
@@ -4697,7 +4699,9 @@ fn the_wait_for_a_silence_is_one_sleep_for_news_that_came_and_never_arms_itself_
     assert_eq!(third.len(), 1, "the next news starts the one wait again");
     broker::reply(plugin, third[0].request, OK, Vec::new());
     assert!(
-        played::sent_where_every_name_is_registered(plugin).iter().all(|e| e.method != "sleep"),
+        played::sent_where_every_name_is_registered(plugin)
+            .iter()
+            .all(|e| e.method != "sleep"),
         "no news came: the wait is over, whatever the clock says"
     );
 }
