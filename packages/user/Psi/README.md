@@ -5,9 +5,7 @@ daily pool for btc, and a budget. Everything psi pays comes out of its
 reserves first and is newly issued after.
 
 A first build of the service, its query service, its client plugin and
-its terminal view. The page is still the mock (`mock/`, sample figures,
-and it says so on its face): the terminal view is the one view of the
-plugin so far.
+its two views: the page and the terminal view.
 
 | Part | Crate | Where it runs |
 |---|---|---|
@@ -16,13 +14,15 @@ plugin so far.
 | `core/` | `psi-core` | the calendar, the shares and the UI events, shared by the three |
 | `client-plugin/` | `psi-client-plugin`, interface `client-plugin/api` | `psi`'s `/client/client-plugin.wasm` |
 | `cli-view/` | `psi-cli-view` | `psi`'s `/cli/cli.wasm`: the terminal view (`clpsi open psi`) |
-| `mock/` | the page: A MOCK on sample data | `psi`'s site, until a page on the plugin replaces it |
+| `ui/` | `@psibase/psi-ui` | `psi`'s site: the page, shown in Home |
+| `site-settings/` | `_csp` | the site's content policy |
 | `listing/` | `profile.json` and `appstore/` | `psi`'s site: what the store shows |
 | `terms/` | `psi.txt`, `bond.txt` | the issuer's own text on the terms page of psi and of each bond (`/token/<name>/terms`), given by the query service |
+| `mock/` | the design mock, on sample figures | in no package. The reference for the parts of the design not built yet: see "Not here yet" |
 
 The package carries its site (kept in Files, served by the query service):
-the page, the built plugin and terminal view from `client-plugin/dist`,
-and the listing. It lists itself in the store when it is installed.
+the built page (`ui/dist`), the built plugin and terminal view from
+`client-plugin/dist`, and the listing. It lists itself in the store when it is installed.
 
 ## What the service does
 
@@ -104,9 +104,56 @@ plugin is sent the chain's events (asking then reads nothing of the node).
 Where the wallet has to ask the person first, the wallet's own view comes
 to the front, and the payment is sent when it is approved.
 
+## The page
+
+`ui/`: plain TypeScript, no framework. It is shown in Home's frame (opened
+at its own address it hands the tab to Home). Five sections and a write-up:
+
+- **Auctions.** The closing that is open, counted down; its seven pools
+  with what was paid in, the price, the person's part and "Pay in"; today's
+  btc pool; the btc taken in on each of the last 30 days.
+- **Yours.** Bond tokens, payments not yet taken and what is held at psi,
+  each with the press the clock allows.
+- **History.** Bond prices at the last 12 closings; the btc pool day by day.
+- **Supply.** Reserves, what is owed on bonds, how far the reserves cover
+  it, what was newly issued; what was paid out, from reserves and newly
+  issued.
+- **Budget.** The lines, what each is due now, "Pay it".
+- **How psi works** (the foot's link, and the "i" beside a heading). The
+  write-up, with this network's own figures. Its text is proposed: the
+  issuer has not read it yet.
+
+It opens five prepared queries on the plugin (`ui/src/queries/*.graphql`,
+prepared by the build into `ui/src/generated`): `public`, `due`, `mine`,
+`days` and `pools`. `due` is a query of its own, so that asking it again
+every 15 seconds changes those cells and nothing else. Like the terminal
+view it keeps no figure of its own and has the clock: it counts down to the
+times the plugin told it and asks `open(at)` again when one has passed.
+
+A press is one method of the plugin. What it changed is drawn when the
+plugin answers, marked "Sent. Not yet confirmed by the chain." until the
+chain has said it. A payment is sent by a button that says the amount, and
+there is no key for it: it is not taken back. Where the Wallet has to ask
+the person first, Home puts the Wallet's own page on top and the call
+waits for the answer.
+
+`ui/e2e/live.mjs` walks the page on a running chain beside the terminal
+view: a new account, the store's "Add app", every section at two widths, a
+payment made on the page seen in the open terminal view and one made in
+the terminal seen on the open page with nothing pressed there.
+
 ## Not here yet
 
-- A page on the plugin's live queries (the page is the mock).
+- On the page, of the mock's design: the yield a year by term (wants a
+  field of the plugin, `Pool.yearly`, so that no view does the arithmetic),
+  the ring of the supply (liquid, in bonds, in fuel, retired: wants the
+  token's supply from the wallet), the bonds maturing at each coming
+  closing, accepting psi with its terms. A part of a holding cannot be
+  taken out on the page (the whole of it is; the terminal view takes an
+  amount).
+- The sentence a view says after a press ("Paid in.") is each view's own,
+  the same six in both: the plugin should say it.
+- The page was walked in Chromium only, in Light: not in WebKit, not Dark.
 - The day's btc going into a psi/btc market on Ex with matching psi (waits
   for Ex's `inProportion`).
 - The miners' contracts (`minebtc`, `minewasm`) and the producers' own.
@@ -146,12 +193,19 @@ cargo psibase test --manifest-path packages/user/Psi/service/Cargo.toml
 # packages/ cargo builds for wasm.
 cargo test -r --manifest-path packages/user/Cargo.toml \
     -p psi-client-plugin -p psi-client-api -p psi-core -p psi-cli-view
-# (PSIO_WRITE_FIXTURES=1 with `--test schema` writes api/schema.bin and schema.graphql again.)
+# (PSIO_WRITE_FIXTURES=1 with `--test schema` writes api/schema.bin and schema.graphql again;
+#  with `--test live the_pages_queries` it writes the page's recorded bytes, ui/src/fixtures.)
+
+# The page: its queries prepared and the page built (`ninja Psi_js` does both), then its
+# tests on the bytes the plugin's test recorded. Node 22.
+ninja -C <build> Psi_js
+(cd packages/user/Psi/ui && yarn vitest run)
 
 # The package: the two services and the site (page, plugin, listing),
-# installed in place. The cmake build does both steps (`ninja Psi`); by
-# hand, the plugin and the terminal view are built first and put where the
-# package takes them from:
+# installed in place. The cmake build does every step (`ninja Psi`); by
+# hand, the page is built as above (the package takes `ui/dist`), and the
+# plugin and the terminal view are built and put where the package takes
+# them from:
 (cd packages/user && cargo build -r --target wasm32-wasip1 -p psi-client-plugin)
 (cd packages/user && cargo build -r --target wasm32-unknown-unknown -p psi-cli-view)
 mkdir -p packages/user/Psi/client-plugin/dist/client packages/user/Psi/client-plugin/dist/cli
@@ -161,9 +215,19 @@ cargo psibase package --manifest-path packages/user/Psi/Cargo.toml
 psibase install --reinstall <target>/wasm32-wasip1/release/packages/Psi.psi
 ```
 
-The chain tests pack the package too, so they need
+The chain tests pack the package too, so they need `ui/dist` and
 `client-plugin/dist` as well. In the cmake build they are `rs-test-Psi`,
-and the plugin's and the terminal view's are `Psi-client-tests`.
+the plugin's and the terminal view's are `Psi-client-tests`, and the
+page's are `Psi-ui-tests`.
+
+The walk of the page beside the terminal view, on a running chain (its
+head says what it needs: the chain's host and CA, and a `clpsi`). It signs
+up an account of its own and pays in with the psi the network gives a new
+account:
+
+```sh
+node packages/user/Psi/ui/e2e/live.mjs <https-port>
+```
 
 Once installed, psi itself starts it (`start`, then `setBtc`); nothing runs
 before. Where the token's whole supply is issued already (Genesis does so

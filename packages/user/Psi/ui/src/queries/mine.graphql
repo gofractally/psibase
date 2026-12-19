@@ -1,0 +1,35 @@
+# The signed-in person's own: payments not yet taken, and what they hold at psi.
+{
+    me {
+        account
+        bids {
+            closing
+            term
+            paid
+            bonds
+            closesAt
+            maturesAt
+        }
+        moreBids
+        btcBids {
+            day
+            paid
+            psi
+            endsAt
+        }
+        moreBtcBids
+        held {
+            token
+            amount
+        }
+        heldFailed
+        bonds {
+            maturity
+            token
+            name
+            maturesAt
+            amount
+        }
+        moreBonds
+    }
+}

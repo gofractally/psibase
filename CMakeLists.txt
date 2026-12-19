@@ -1304,14 +1304,14 @@ add_dependencies(Bridge_ext ClientPlugins)
 
 # psi, the network's token as its issuer runs it: the `psi` service (bond
 # pools, the daily pool for btc, the budget) and its query service, with its
-# client plugin, its page (a MOCK on sample data until a view of the plugin
-# is written: packages/user/Psi/mock) and its store listing as its site's
-# files. In the package index; in no default set.
+# client plugin, its terminal view, its page (a view of the plugin:
+# packages/user/Psi/ui) and its store listing as its site's files. In the
+# package index; in no default set.
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Psi.psi
     PATH packages/user/Psi
     TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ClientPlugins
+    DEPENDS ${Psi_js_DEP} ClientPlugins
 )
 # The package takes `/client/client-plugin.wasm` from Psi/client-plugin/dist
 # (as for the Bridge above).

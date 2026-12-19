@@ -121,6 +121,7 @@ set(UI_PROJECTS
     system/VirtualServer/ui:VServer_js
     system/Accounts/ui:Accounts_js
     user/Profiles/ui:Profiles_js
+    user/Psi/ui:Psi_js
     user/Forum/ui:Forum_js
     user/Chat/ui:Chat_js
     user/Mail/ui:Mail_js
@@ -323,10 +324,10 @@ psibase_page_queries(VServer_js
     OUT ${VSERVER_DIR}/ui/src/generated
 )
 
-# The App Store's page and the Contacts page: their live queries
+# The App Store's page, the Contacts page and the psi page: their live queries
 # (packages/user/<App>/ui/src/queries), each prepared against the schema its
 # app's client plugin publishes.
-foreach(live-page AppStore Contacts)
+foreach(live-page AppStore Contacts Psi)
     set(live-page-dir ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/${live-page})
     psibase_page_queries(${live-page}_js
         SCHEMA ${live-page-dir}/client-plugin/api/schema.bin

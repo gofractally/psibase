@@ -817,3 +817,164 @@ fn what_the_person_holds_at_psi_is_the_wallets_to_say() {
     host.withdraw(page);
     assert_eq!(host.wallet_lives(), 0);
 }
+
+// ---- the page's own queries
+
+fn kept(name: &str, bytes: &[u8]) {
+    let file = format!(
+        "{}/../ui/src/fixtures/{name}.bin",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    if std::env::var_os("PSIO_WRITE_FIXTURES").is_some() {
+        std::fs::write(&file, bytes).unwrap();
+    }
+    assert_eq!(
+        std::fs::read(&file).unwrap_or_else(|_| panic!("{file} (PSIO_WRITE_FIXTURES=1 writes it)")),
+        bytes,
+        "{name}: what the plugin says changed; write the file again and run the page's tests"
+    );
+}
+
+/// The queries the app's page ships (`ui/src/queries/*.graphql`, prepared
+/// when the page is built) and what the plugin answers them: the requests'
+/// bytes and the answers of a played session are kept as files beside the
+/// page's tests (`ui/src/fixtures/`), which make the same request bytes
+/// with the page's own tools and read these very answers. A change of the
+/// plugin's answers fails here until the files are written again
+/// (`PSIO_WRITE_FIXTURES=1`). Bytes stay bytes from the plugin to the view.
+#[test]
+fn the_pages_queries_and_what_the_plugin_answers_them() {
+    let (public, due, mine, days, pools) = (
+        Prepared::new(include_str!("../../ui/src/queries/public.graphql")),
+        Prepared::new(include_str!("../../ui/src/queries/due.graphql")),
+        Prepared::new(include_str!("../../ui/src/queries/mine.graphql")),
+        Prepared::new(include_str!("../../ui/src/queries/days.graphql")),
+        Prepared::new(include_str!("../../ui/src/queries/pools.graphql")),
+    );
+    // Psi not started: what the page is told then.
+    let mut host = Host::start();
+    host.node.started = false;
+    let page = host.open_with(&public, r#"{"now": 12350}"#);
+    let item = host.shown(page);
+    assert_eq!(public.data(&item)["config"], json!(null));
+    kept("public.unstarted.answer", &item.answer);
+
+    // The third closing is open (it closes at 13,000) and day 123 (it ends at 12,400).
+    let mut host = Host::start();
+    host.clock(12_350);
+    host.node.totals.extend([
+        ("reserves", 900 * UNIT),
+        ("sold", 5 * FOR_SALE),
+        ("redeemed", 100 * UNIT),
+        ("paidLines", 40 * UNIT),
+        ("mintedLines", 5 * UNIT),
+        ("paidBtc", 1_400 * UNIT),
+        ("btc", 5_000),
+    ]);
+    host.node.pools.extend([
+        ((1, 1), (200 * UNIT, FOR_SALE)),
+        ((1, 12), (300 * UNIT, FOR_SALE)),
+        ((2, 1), (500 * UNIT, FOR_SALE)),
+        ((2, 120), (1_000 * UNIT, FOR_SALE)),
+        ((3, 1), (250 * UNIT, FOR_SALE)),
+        ((3, 12), (400 * UNIT, FOR_SALE)),
+        // Full: one psi a bond.
+        ((3, 120), (1_000 * UNIT, FOR_SALE)),
+    ]);
+    host.node.lines = vec![
+        json!({ "id": 0, "trustee": "producers", "beneficiary": "producers", "kind": 0, "tag": 0, "rate": 70 * UNIT, "since": 12_000, "carried": 3 * UNIT, "paidSince": UNIT, "paid": 40 * UNIT, "minted": 5 * UNIT }),
+        json!({ "id": 1, "trustee": "psi", "beneficiary": "carol", "kind": 16, "tag": 0, "rate": 0, "since": 9_000, "carried": 0, "paidSince": 0, "paid": 0, "minted": 0 }),
+    ];
+    host.node.days.extend([
+        (121, (2_000, BTC_RATE)),
+        (122, (3_000, BTC_RATE)),
+        (123, (4_000, BTC_RATE)),
+    ]);
+    // Alice: a payment into an open pool, one into a pool that closed and has not matured, one whose
+    // bonds have matured; btc into today's pool and into yesterday's.
+    host.node.bids.entry("alice".into()).or_default().extend([
+        ((1, 1), 20 * UNIT),
+        ((2, 1), 50 * UNIT),
+        ((3, 12), 100 * UNIT),
+    ]);
+    host.node
+        .btc_bids
+        .entry("alice".into())
+        .or_default()
+        .extend([(122, 1_500), (123, 1_000)]);
+    // Bonds as tokens: one matured (closing 2), one not yet (closing 3).
+    host.node.bonds.extend([(2, 9), (3, 11)]);
+    host.wallet.held = Some(
+        [
+            (PSI, 5 * UNIT),
+            (BTC, 2_000_000),
+            (9, 20 * UNIT),
+            (11, 30 * UNIT),
+        ]
+        .into(),
+    );
+
+    let now = r#"{"now": 12350}"#;
+    let (thirty, twelve) = (r#"{"from": 94, "to": 123}"#, r#"{"from": 0, "to": 2}"#);
+    kept("public.request", &public.request(now));
+    kept("due.request", &due.request(now));
+    kept("mine.request", &mine.request("{}"));
+    kept("days.request", &days.request(thirty));
+    kept("pools.request", &pools.request(twelve));
+    let (p, d, m, t, c) = (
+        host.open_with(&public, now),
+        host.open_with(&due, now),
+        host.open(&mine),
+        host.open_with(&days, thirty),
+        host.open_with(&pools, twelve),
+    );
+    let said = |host: &mut Host, query: &Prepared, request: u64, name: &str| {
+        let item = host.shown(request);
+        let read = query.read(&item.answer);
+        assert_eq!(read["errors"], serde_json::Value::Null, "{read}");
+        kept(name, &item.answer);
+        (read["data"].clone(), item.pending)
+    };
+    let (data, _) = said(&mut host, &public, p, "public.answer");
+    assert_eq!(
+        (&data["open"]["closing"], &data["open"]["day"]),
+        (&json!(3), &json!(123))
+    );
+    assert_eq!(data["open"]["pools"][0]["price"], json!(UNIT / 4));
+    // 350 seconds of 70 psi a day (a day is 100 seconds here), with the 3 it carried, less the 1 paid.
+    let (data, _) = said(&mut host, &due, d, "due.answer");
+    assert_eq!(
+        data["lines"],
+        json!([{ "id": 0, "due": 247 * UNIT }, { "id": 1, "due": 0 }])
+    );
+    let (data, _) = said(&mut host, &mine, m, "mine.answer");
+    assert_eq!(data["me"]["bids"].as_array().unwrap().len(), 3, "{data}");
+    assert_eq!(data["me"]["bonds"].as_array().unwrap().len(), 2, "{data}");
+    let (data, _) = said(&mut host, &days, t, "days.answer");
+    assert_eq!(data["days"].as_array().unwrap().len(), 3, "{data}");
+    let (data, _) = said(&mut host, &pools, c, "pools.answer");
+    assert_eq!(data["pools"].as_array().unwrap().len(), 4, "{data}");
+
+    // She pays 25 psi into the pool of 1 moon, and the chain has not said so yet: both answers
+    // carry it, marked.
+    host.hold_transactions = true;
+    host.intent("bid", &(1u8, 25 * UNIT));
+    let (data, pending) = said(&mut host, &public, p, "public.paid.answer");
+    assert_eq!(
+        (&data["open"]["pools"][0]["paid"], pending),
+        (&json!(275 * UNIT), true)
+    );
+    let (data, pending) = said(&mut host, &mine, m, "mine.paid.answer");
+    assert!(pending);
+    assert_eq!(data["me"]["bids"].as_array().unwrap().len(), 4, "{data}");
+
+    // The page's clock passes the closing: it asks about the time it is.
+    let later = r#"{"now": 13001}"#;
+    kept("public.later.request", &public.request(later));
+    let l = host.open_with(&public, later);
+    let (data, _) = said(&mut host, &public, l, "public.later.answer");
+    assert_eq!(
+        (&data["open"]["closing"], &data["open"]["day"]),
+        (&json!(4), &json!(130))
+    );
+}

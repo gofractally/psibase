@@ -307,6 +307,16 @@ add_test(
 )
 set_tests_properties(Profiles-ui-tests PROPERTIES TIMEOUT 600)
 
+# psi's page (packages/user/Psi/ui): its unit tests, on the request and answer bytes the plugin's own test
+# recorded (Psi-client-tests, `the_pages_queries_and_what_the_plugin_answers_them`). They read the page's
+# prepared queries (ui/src/generated), which the page's build writes: build `Psi_js` first.
+add_test(
+    NAME Psi-ui-tests
+    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Psi/ui
+)
+set_tests_properties(Psi-ui-tests PROPERTIES TIMEOUT 600)
+
 # The Supervisor's page (packages/user/Supervisor/ui): its whole unit-test suite, in the same form. The two
 # files that need built modules (live-wasm, live-node) skip themselves here; Supervisor-live-wasm-test below
 # runs the first with its modules given by name.

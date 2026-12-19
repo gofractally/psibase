@@ -1336,9 +1336,11 @@ fn list_if_ready(
     trace.error_text()
 }
 
-/// The package brings the whole app: its site (the page, the client plugin
-/// and the store's listing), kept in Files and served by the query service,
-/// and its row in the store, which it asks for itself.
+/// The package brings the whole app: its site (the page, the client plugin,
+/// the terminal view and the store's listing), kept in Files and served by
+/// the query service, and its row in the store, which it asks for itself.
+/// (The page's script and sheet are named by their content: the document
+/// that names them is what is asked for here.)
 #[psibase::test_case(packages("Tokens", "Psi"))]
 fn the_package_brings_its_site_and_lists_itself_in_the_store(
     chain: psibase::Chain,
@@ -1346,8 +1348,8 @@ fn the_package_brings_its_site_and_lists_itself_in_the_store(
     for (file, kind) in [
         ("/", "text/html"),
         ("/index.html", "text/html"),
-        ("/page.js", "text/javascript"),
         ("/client/client-plugin.wasm", "application/wasm"),
+        ("/cli/cli.wasm", "application/wasm"),
         ("/profile.json", "application/json"),
         ("/appstore/listing.md", "text/markdown"),
         ("/appstore/img/icon.svg", "image/svg+xml"),
@@ -1408,10 +1410,12 @@ fn the_package_brings_its_site_and_lists_itself_in_the_store(
         json!({ "account": "psi", "name": name, "line": line, "category": category, "icon": true }),
         "{listed}"
     );
-    // The store reads its words from the site's own listing, and that says
-    // the page is a mock for as long as it is one.
+    // The store reads its words from the site's own listing.
     assert!(
-        app["about"].as_str().unwrap().contains("is a mock"),
+        app["about"]
+            .as_str()
+            .unwrap()
+            .contains("its issuer's own app"),
         "{listed}"
     );
     Ok(())
