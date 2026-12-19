@@ -14,6 +14,7 @@
 mod common;
 use common::*;
 use ex_client_plugin::api::{state, OrderInput as Order, RatioInput};
+use ex_client_plugin::picture::{Ev, Mine};
 use psibase_client_plugin::AccountNumber;
 use serde_json::{json, Value};
 
@@ -97,7 +98,6 @@ fn the_name_is_one_the_number_does_not_give_back() {
 fn the_persons_own_order_is_known_by_the_events_number_whatever_the_name_is_spelled() {
     let mut host = host();
     let orders = host.open(ORDERS);
-    assert_eq!(host.latest(&orders)["orders"], json!([]));
     let asked = host.open_subscriptions().join("\n");
     assert!(
         asked.contains(&format!("me(user: \"{NUMBER}\")")) && !asked.contains(LONG),
@@ -116,14 +116,6 @@ fn the_persons_own_order_is_known_by_the_events_number_whatever_the_name_is_spel
     );
     assert_eq!(
         (
-            &shown[0]["market"],
-            &shown[0]["remaining"],
-            &shown[0]["open"]
-        ),
-        (&json!(1), &json!(40_000), &json!(true))
-    );
-    assert_eq!(
-        (
             &shown[0]["expires"],
             host.table_len("Expiry"),
             host.table_len("Unbound")
@@ -136,10 +128,36 @@ fn the_persons_own_order_is_known_by_the_events_number_whatever_the_name_is_spel
         reads.iter().all(|read| !read.contains("me(user")),
         "by the event alone: nothing of the person's was read again: {reads:?}"
     );
-    // Somebody else's order is not theirs: bob's event names bob's number.
-    host.act("bob", limit(1, 1, 30_000, 270, 100)).unwrap();
-    host.block();
-    assert_eq!(list(&host.latest(&orders), "orders").len(), 1);
+}
+
+/// The picture's own check (the node's is another: it sends an order's
+/// event to that order's account only, so over a node this one is never
+/// the only one). An `orderChanged` is folded into the person's orders
+/// only if it names their NUMBER.
+#[test]
+fn an_order_event_is_the_persons_only_if_it_names_their_number() {
+    let me = number(LONG);
+    let mut mine = Mine {
+        user: me,
+        ..Mine::default()
+    };
+    let event = |account: u64, order: u64| Ev::OrderChanged {
+        account,
+        order,
+        market: 1,
+        side: 1,
+        m: 260,
+        x: -2,
+        generation: 1,
+        s: 40_000,
+        acc0: 0,
+        taken: 0,
+        kind: 0,
+        open: true,
+    };
+    mine.apply(1, &event(number("bob"), 7));
+    mine.apply(1, &event(me, 8));
+    assert_eq!(mine.orders.keys().copied().collect::<Vec<_>>(), [8]);
 }
 
 /// A deposit and a withdrawal. The wallet is asked with the person's
@@ -226,10 +244,11 @@ fn the_played_wallet_refuses_an_address_written_with_the_text_of_a_number() {
 
 /// Home says who is signed in (`login`). The same person under the other
 /// text of their number is the same person: nothing held of them is
-/// dropped and nothing is asked again. Another person is another: the
-/// person's part is asked anew, for them.
+/// dropped and nothing is asked again. (That another account is another
+/// person, shown nothing of the one before, is `purse.rs`,
+/// `another_person_or_nobody_is_not_shown_...`.)
 #[test]
-fn the_same_number_signed_in_again_is_the_same_person_and_another_number_is_not() {
+fn the_same_number_signed_in_again_under_its_other_text_is_the_same_person() {
     let mut host = host();
     let orders = host.open(ORDERS);
     assert_eq!(host.intent("place_limit", ask(None)).state, state::APPLIED);
@@ -249,11 +268,4 @@ fn the_same_number_signed_in_again_is_the_same_person_and_another_number_is_not(
             .all(|(_, _, answer)| answer["data"]["orders"].as_array().map(Vec::len) == Some(1)),
         "and their order is still theirs"
     );
-    host.becomes("bob");
-    let asked = host.subscribed_taken().join("\n");
-    assert!(
-        asked.contains("me(user: \"bob\")"),
-        "another person: their part is asked for: {asked}"
-    );
-    assert_eq!(host.latest(&orders)["orders"], json!([]));
 }

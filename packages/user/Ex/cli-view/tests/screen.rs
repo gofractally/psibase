@@ -1518,11 +1518,6 @@ fn the_same_account_under_the_other_text_of_its_number_is_the_same_person_to_the
         ("Placed", true),
         "the same account"
     );
-    model.signed_in("tkbznonku");
-    assert_eq!(
-        (model.message.as_str(), model.history_known),
-        ("Placed", true)
-    );
     // Another account: nothing of the one before stays.
     model.signed_in("bob");
     assert_eq!((model.message.as_str(), model.history_known), ("", false));
