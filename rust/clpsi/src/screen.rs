@@ -314,6 +314,12 @@ pub struct Chrome<'a> {
     pub hint: &'a str,
     /// What an app in the background said: shown on the title bar.
     pub notice: &'a str,
+    /// What CLPSI tells the person of a transaction an app SENT IN THE
+    /// BACKGROUND (`background.rs` `Told`), and how many more wait behind
+    /// it. Both bars are clpsi's colour then: the title bar has clpsi's own
+    /// sentence, the status bar the app's words, apart from it. None:
+    /// nothing to tell, or something else has the bars now.
+    pub told: Option<(&'a crate::background::Told, usize)>,
     /// The view in front is there because its own plugin asked, for a
     /// decision that another app's call needs: (the app that asked, the
     /// app whose view this is). clpsi says so on its title bar, in its
@@ -437,6 +443,24 @@ pub fn compose(cols: u16, rows: u16, chrome: &Chrome, view: Option<&Frame>) -> G
         grid.text(0, 0, cols, &text, 1, RESERVED, term::style::BOLD);
         return finish(grid, chrome, cols, rows);
     }
+    // AN APP SENT A TRANSACTION IN THE BACKGROUND: the whole title bar is
+    // clpsi's colour and says so in clpsi's own sentence (the app, and
+    // what the network made of it), with the key that lets it go. The
+    // app's words for it are on the status bar (`finish`), apart from
+    // clpsi's. Nothing an app draws or says takes these rows: an app's
+    // notice is not shown while this is.
+    if let Some((told, more)) = told_on_bars(chrome) {
+        grid.fill(0, 0, cols, 1, 1, RESERVED);
+        let seen = match more {
+            0 => " F1: seen ".to_string(),
+            more => format!(" F1: seen ({more} more) "),
+        };
+        let corner = cols.saturating_sub(seen.chars().count() as u16);
+        let text = fitted(&format!(" clpsi  ⚠ {}", told.host), corner as usize);
+        grid.text(0, 0, corner, &text, 1, RESERVED, term::style::BOLD);
+        grid.text(corner, 0, cols, &seen, 1, RESERVED, term::style::BOLD);
+        return finish(grid, chrome, cols, rows);
+    }
     // What an app in the background said (clpsi's bar, not a view's
     // region; a named colour, never the reserved one).
     if !chrome.notice.is_empty() && start > x + 6 {
@@ -452,6 +476,17 @@ pub fn compose(cols: u16, rows: u16, chrome: &Chrome, view: Option<&Frame>) -> G
     }
 
     finish(grid, chrome, cols, rows)
+}
+
+/// What is told of a transaction sent in the background that THE BARS SHOW:
+/// what the chrome has, while nothing else has the bars (a view presented
+/// for another app's request has the title bar, a question the status
+/// bar). Both of its parts are shown, or neither: clpsi's sentence is never
+/// there without the app's words, nor the words without the sentence.
+fn told_on_bars<'a>(chrome: &Chrome<'a>) -> Option<(&'a crate::background::Told, usize)> {
+    chrome
+        .told
+        .filter(|_| chrome.presenting.is_none() && chrome.question.is_none())
 }
 
 /// `hint` in `room` cells: whole, or cut BETWEEN WORDS with an ellipsis
@@ -474,6 +509,16 @@ fn fitted(hint: &str, room: usize) -> String {
 fn finish(mut grid: Grid, chrome: &Chrome, cols: u16, rows: u16) -> Grid {
     let last = rows - 1;
     match chrome.question {
+        // An app sent a transaction in the background (the title bar says
+        // so): THE APP'S WORDS for it, on a row of their own in clpsi's
+        // colour, behind "<app> says:". As given; what the row does not
+        // hold is cut with an ellipsis.
+        None if told_on_bars(chrome).is_some() => {
+            let said = told_on_bars(chrome).map_or("", |(told, _)| told.app_says.as_str());
+            grid.fill(0, last, cols, last + 1, 1, RESERVED);
+            let text = fitted(&format!("⚠ {said}"), cols.saturating_sub(2) as usize);
+            grid.text(1, last, cols, &text, 1, RESERVED, term::style::BOLD);
+        }
         None => {
             grid.fill(0, last, cols, last + 1, BAR_FG, BAR_BG);
             let hint = match chrome.connection {
@@ -700,6 +745,7 @@ mod tests {
             network: "psibase.example",
             connection,
             notice: "",
+            told: None,
             presenting: None,
             leave: "Ctrl-C leaves",
             block: Some(42),
@@ -807,6 +853,87 @@ mod tests {
             !grid.reserved_map().contains('#'),
             "nothing of the view's is in clpsi's colour"
         );
+    }
+
+    #[test]
+    fn what_an_app_sent_in_the_background_has_both_bars_in_clpsis_colour_and_waits_behind_a_question_or_a_presented_view(
+    ) {
+        use crate::background::{Acted, Told};
+        let live = Connection::Live;
+        let told = Told::of("exchange1", Acted::Applied, "cancel order 7 at its time");
+        let with = |more: usize, question: Option<&Question>, presenting| {
+            let chrome = Chrome {
+                told: Some((&told, more)),
+                // (An app's notice is there too.)
+                notice: "exchange1: nothing was sent",
+                presenting,
+                ..chrome(&live, question)
+            };
+            // (Rows enough that a question's box leaves both bars in sight.)
+            compose(100, 24, &chrome, None)
+        };
+        let grid = with(0, None, None);
+        let text = grid.to_text();
+        let (first, last) = (text.lines().next().unwrap(), text.lines().last().unwrap());
+        // The title bar: clpsi's own sentence, and the key that lets it go.
+        assert_eq!(
+            first,
+            format!(
+                " clpsi  ⚠ exchange1 sent a background transaction. It was applied.{} F1: seen",
+                " ".repeat(24)
+            )
+        );
+        // The status bar: the app's words, on a row of their own.
+        assert_eq!(last, " ⚠ exchange1 says: cancel order 7 at its time");
+        // Both rows are in the colour no view has, from end to end; an app's notice is not shown with it.
+        let map = grid.reserved_map();
+        let whole = "#".repeat(100);
+        assert_eq!(map.lines().next().unwrap(), whole);
+        assert_eq!(map.lines().last().unwrap(), whole);
+        assert!(!text.contains("nothing was sent"), "{text}");
+        // More wait behind it: said beside the key.
+        let text = with(2, None, None).to_text();
+        assert!(
+            text.lines().next().unwrap().ends_with(" F1: seen (2 more)"),
+            "{text}"
+        );
+        // A QUESTION has the status bar: neither part is shown, so that the sentence is never there without
+        // the words. (It waits: the chrome still has it.)
+        let question = Question {
+            app: "tokens".into(),
+            title: "Sign this transaction?".into(),
+            lines: vec!["tokens asks to send, as alice:".into()],
+            kind: QuestionKind::Sign { call: 1 },
+        };
+        let text = with(0, Some(&question), None).to_text();
+        assert!(
+            text.lines().next().unwrap().contains("tokens")
+                && !text.contains("background transaction")
+                && !text.contains("exchange1 says"),
+            "{text}"
+        );
+        // A VIEW PRESENTED for another app's request has the title bar: likewise.
+        let text = with(0, None, Some(("mall", "shop"))).to_text();
+        assert!(
+            text.contains("mall is asking shop")
+                && !text.contains("background transaction")
+                && !text.contains("exchange1 says"),
+            "{text}"
+        );
+        // Words the row does not hold are cut with an ellipsis, between words.
+        let long = Told::of("exchange1", Acted::Applied, &"word ".repeat(24));
+        let chrome = Chrome {
+            told: Some((&long, 0)),
+            ..chrome(&live, None)
+        };
+        let text = compose(60, 10, &chrome, None).to_text();
+        let last = text.lines().last().unwrap();
+        assert!(
+            last.starts_with(" ⚠ exchange1 says: word word") && last.ends_with("word…"),
+            "{last}"
+        );
+        // (The row's 60 cells less one at each end: nothing is drawn past the row.)
+        assert_eq!(last.chars().count(), 59);
     }
 
     #[test]

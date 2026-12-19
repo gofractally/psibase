@@ -20,7 +20,7 @@ clpsi ipfs upload notes.txt shots/ --to @me/docs                     # an app's 
 clpsi session tokens --yes          # lines on stdin: `call <method> [json]`, `wait <event> [s]`, `events`
 clpsi open tokens --headless --size 100x30 --keys 'until:psi 3 dump'
 clpsi key generate|import|export [--pem|--wif]|public|list ;  clpsi whoami ;  clpsi logout
-clpsi background ;  clpsi background on|off exchange1               # the apps that asked to send in the background, and your switch for each
+clpsi background ;  clpsi background on|off exchange1               # "Background transactions": the apps that asked, and your switch for each
 ```
 
 The first network a home is used with is remembered (`clpsi -a https://<node>` once, then `clpsi`
@@ -509,16 +509,30 @@ not signed, with one way through: SENDING IN THE BACKGROUND
 browser). An app's own plugin has its OWN service's actions signed with no
 press when it sends them with `submit_under` and words that say what it is,
 a view of the app is open at a terminal of this run, and YOUR SWITCH for the
-app is on. The switch is off until you turn it on: the app asks once, from
-its own open view (`host::background_ask`, with its reason shown as text;
-Allow / Not now), and `clpsi background` shows the apps that asked and
-turns one on or off. It is yours on this network
+app is on. The switch is called "Background transactions" and is off until
+you turn it on: the app asks once, from its own open view
+(`host::background_ask`; Allow / Not now). THE QUESTION IS CLPSI'S OWN: it
+says in fixed sentences that the app would like to submit transactions in
+the background, that these may use your fuel, that you will be notified
+each time it acts, and that `clpsi background` changes it; the app's reason
+is shown apart, as what the app says. `clpsi background` shows the apps
+that asked and turns one on or off. It is yours on this network
 (`<chain id>/<user>/background.json` under the home, 0600); no plugin
 writes it. `--yes` does not stand for it, and a script is never asked: a
 script's run sends in the background only with the switch on. Such a
 transaction buys no fuel, and nobody is asked for a passphrase for it.
 `host::wake_at` wakes a plugin once at a time, while a view of its app is
 open.
+
+YOU ARE TOLD OF EACH ONE, once, when the network's answer is known:
+`<app> sent a background transaction. It was applied. <app> says: <its
+words>` (or "It was not applied.", "No answer: it may still be applied.").
+A command's run prints that line on its error stream, and says so when it
+ends before the answer. A screen shows it on both bars in clpsi's colour
+(clpsi's sentence on the title bar, the app's words on the status bar)
+until you let it go with F1, Ctrl-G or a press on the title bar; no app can
+cover it or let it go. What is refused before it is signed is not told,
+and neither is a transaction you asked for.
 
 ## One transaction across plugins
 
@@ -669,7 +683,9 @@ warm: the same plugin instances, the same subscription at the node.
   that an ATTACHED terminal runs, and the transaction is THAT terminal's (the first that
   has the app's view): what its person gave or lent opens a locked key, as for its own
   transaction, and no other terminal's does. Nobody is asked anything for it, at any
-  terminal: a key that stays locked refuses it. The app's question
+  terminal: a key that stays locked refuses it. When its answer is known the person is
+  TOLD at that terminal (`driver.rs` `acted`); if it has left since, at every terminal
+  that is attached. The app's question
   (`host::background_ask`) is put at the terminal whose view's request the plugin serves
   when it asks, and at no other; it is over when that request ends or that terminal
   leaves, and then nothing is kept. A wake (`host::wake_at`) ends when the last terminal

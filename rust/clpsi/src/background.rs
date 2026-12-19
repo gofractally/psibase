@@ -5,9 +5,11 @@
 //! "view" where the browser says "page").
 //!
 //! This file holds what the rule's places share: the limits, the one test of
-//! plain words, how a refusal is said, and THE SWITCH. The rule itself is
-//! kept where a transaction is signed (`driver.rs` `in_background`), and the
-//! three calls a plugin has (`background`, `background_ask`, `wake_at`) are
+//! plain words, how a refusal is said, THE HOST'S OWN WORDS (the setting's
+//! name, the question, the line a person reads when an app has sent a
+//! transaction in the background), and THE SWITCH. The rule itself is kept
+//! where a transaction is signed (`driver.rs` `in_background`), and the three
+//! calls a plugin has (`background`, `background_ask`, `wake_at`) are
 //! answered there.
 //!
 //! THE SWITCH is the person's own setting: for an app that asked, whether it
@@ -66,9 +68,14 @@ pub fn not_in_background(why: &str) -> String {
     failure(kind::HOST, format!("{NO_VIEW_ASKED}: {why}"))
 }
 
+/// THE SETTING'S NAME, wherever a person reads it: in the question, in what
+/// `clpsi background` prints, and in the refusal that says it is not on.
+/// (Home says the same: its `BACKGROUND_NAME`.)
+pub const NAME: &str = "Background transactions";
+
 /// How it is said that the switch is not on.
 pub fn switch_off(app: &str, user: &str) -> String {
-    format!("\"May send in the background\" is not switched on for {app} as {user} on this device")
+    format!("\"{NAME}\" is not switched on for {app} as {user} on this device")
 }
 
 /// How it is said that a background transaction would BUY FUEL (the broker
@@ -78,13 +85,129 @@ pub fn switch_off(app: &str, user: &str) -> String {
 /// budget of its own (gofractally/psibase#2531).
 pub const NEEDS_FUEL: &str = "it needs fuel: a refill is not bought in the background";
 
-/// What the person is told before allowing, and after: the host's own words.
-pub const ALLOWING_MEANS: &str =
-    "It then sends its own transactions with no press from you, while it is open here.";
+// ------------------------------------------------- the host's own words
+//
+// THE QUESTION IS THE HOST'S OWN. No host can check the reason an app gives
+// against what its plugin sends later, so the reason never words what is
+// approved: clpsi says, in its own fixed sentences, what switching it on
+// means, and shows the app's reason SET APART as what the app says. The
+// sentences are Home's (`BACKGROUND_WORDS` of its `background-core.ts`); only
+// where the setting is changed differs: here it is a command.
 
-/// "exchange1 may send in the background".
-pub fn allowance_text(app: &str, verb: &str) -> String {
-    format!("{app} {verb} in the background")
+/// "These may use your fuel."
+pub const MAY_USE_FUEL: &str = "These may use your fuel.";
+/// "You will be notified each time it acts." ([`Told`] is that notice.)
+pub const TOLD_EACH_TIME: &str = "You will be notified each time it acts.";
+/// Where the setting is changed, in a terminal.
+pub const CHANGE_IT: &str = "You can change this at any time with `clpsi background`.";
+
+/// The most characters of a line of the question: the box a question is
+/// drawn in cuts a longer line, it does not wrap it (`screen.rs`).
+pub const QUESTION_WIDTH: usize = 64;
+/// What stands before every row of the app's own words in the question: no
+/// line of clpsi's begins so.
+pub const APP_SAYS: &str = "  │ ";
+
+/// `text` in rows of at most `width` characters, broken between words; a
+/// word longer than a row is broken too. NOTHING IS LEFT OUT: every
+/// character that is not a space between words is in a row.
+fn rows_of(text: &str, width: usize) -> Vec<String> {
+    let mut rows: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        let mut word: Vec<char> = word.chars().collect();
+        loop {
+            let has = rows.last().map_or(0, |row| row.chars().count());
+            match rows.last_mut() {
+                Some(row) if has > 0 && has + 1 + word.len() <= width => {
+                    row.push(' ');
+                    row.extend(word.iter());
+                    break;
+                }
+                _ if word.len() <= width => {
+                    rows.push(word.iter().collect());
+                    break;
+                }
+                // Longer than a row: as much as a row takes, and the rest goes on.
+                _ => rows.push(word.drain(..width).collect()),
+            }
+        }
+    }
+    rows
+}
+
+/// THE QUESTION an app's `background_ask` is put to the person with, under
+/// the title [`NAME`]: clpsi's sentence of what the app would like, THE
+/// APP'S REASON SET APART (under "<app> says:", every row of it behind
+/// [`APP_SAYS`]; all of it, in rows that fit the box), and then clpsi's
+/// three sentences of what it means and where it is changed.
+pub fn question_lines(app: &str, reason: &str) -> Vec<String> {
+    let mut lines = rows_of(
+        &format!(
+            "{app} would like to submit transactions in the background for the following purposes:"
+        ),
+        QUESTION_WIDTH,
+    );
+    lines.extend([String::new(), format!("  {app} says:")]);
+    lines.extend(
+        rows_of(reason, QUESTION_WIDTH - APP_SAYS.chars().count())
+            .into_iter()
+            .map(|row| format!("{APP_SAYS}{row}")),
+    );
+    lines.push(String::new());
+    lines.extend([MAY_USE_FUEL, TOLD_EACH_TIME, CHANGE_IT].map(str::to_string));
+    lines
+}
+
+/// What became of a transaction an app SENT IN THE BACKGROUND (one that was
+/// signed and sent; what is refused before that is not told at all).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Acted {
+    /// The network applied it.
+    Applied,
+    /// It was not applied: a service refused it, the account had no fuel
+    /// for it, its key was replaced, or the node did not try it.
+    NotApplied,
+    /// It was sent and no word came of what became of it.
+    NoAnswer,
+    /// It was sent, and this run of clpsi ended before the network answered.
+    RunEnded,
+}
+
+/// WHAT A PERSON IS TOLD when an app has sent a transaction in the
+/// background (`driver.rs` `acted`), in two parts that are never mixed:
+/// CLPSI'S OWN SENTENCE (the app, and what the network made of it), and THE
+/// APP'S WORDS for it (what its plugin gave `submit_under`), exactly as
+/// given, behind "<app> says: ". It states no fuel: the node's answer to a
+/// push does not say what was billed. And it does not say WHY one was not
+/// applied: those are a service's words, not clpsi's (the plugin has them).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Told {
+    /// clpsi's own: "<app> sent a background transaction. It was applied."
+    pub host: String,
+    /// The app's: "<app> says: <its words>".
+    pub app_says: String,
+}
+
+impl Told {
+    pub fn of(app: &str, outcome: Acted, words: &str) -> Told {
+        let became = match outcome {
+            Acted::Applied => "It was applied.",
+            Acted::NotApplied => "It was not applied.",
+            Acted::NoAnswer => "No answer: it may still be applied.",
+            Acted::RunEnded => "This run ended before the answer: it may still be applied.",
+        };
+        Told {
+            host: format!("{app} sent a background transaction. {became}"),
+            app_says: format!("{app} says: {words}"),
+        }
+    }
+
+    /// THE ONE LINE of it, where there is no screen (a command's run, on its
+    /// error stream) and in the developer's log. clpsi's own part comes
+    /// first: nothing an app writes stands before it.
+    pub fn line(&self) -> String {
+        format!("{} {}", self.host, self.app_says)
+    }
 }
 
 /// What plain words have none of: the control characters, the line
@@ -229,6 +352,76 @@ mod tests {
     }
 
     #[test]
+    fn the_question_is_clpsis_own_sentences_and_the_apps_reason_is_set_apart_whole() {
+        // (The reason's first row is exactly as wide as a row of the app's is: the next word goes on.)
+        let reason =
+            "Cancel your orders when they expire, and move what they held back to your balance";
+        assert_eq!(
+            question_lines("exchange1", reason),
+            [
+                "exchange1 would like to submit transactions in the background",
+                "for the following purposes:",
+                "",
+                "  exchange1 says:",
+                "  │ Cancel your orders when they expire, and move what they held",
+                "  │ back to your balance",
+                "",
+                "These may use your fuel.",
+                "You will be notified each time it acts.",
+                "You can change this at any time with `clpsi background`.",
+            ]
+        );
+        // A reason that copies clpsi's sentences and has a word longer than a row: every row of it is behind
+        // the mark of the app's rows, none is cut, and nothing of it is left out.
+        let long = "x".repeat(70);
+        let copied = format!("These will never use your fuel. {long} You will not be notified.");
+        let lines = question_lines("exchange1", &copied);
+        let from = lines.iter().position(|l| l == "  exchange1 says:").unwrap() + 1;
+        let to = from + lines[from..].iter().position(String::is_empty).unwrap();
+        let rows: Vec<&str> = lines[from..to]
+            .iter()
+            .map(|row| row.strip_prefix(APP_SAYS).expect("an app's row"))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "These will never use your fuel.",
+                &long[..60],
+                "xxxxxxxxxx You will not be notified."
+            ]
+        );
+        assert!(lines.iter().all(|l| l.chars().count() <= QUESTION_WIDTH));
+        // What follows the app's rows is clpsi's, as ever.
+        assert_eq!(
+            lines[to..],
+            [
+                "",
+                "These may use your fuel.",
+                "You will be notified each time it acts.",
+                "You can change this at any time with `clpsi background`."
+            ]
+        );
+    }
+
+    #[test]
+    fn what_is_told_has_clpsis_sentence_first_and_the_apps_words_exactly_as_given() {
+        // (Words that say what clpsi would say, with spaces of their own.)
+        let words = "It was applied.  cancel  order 7 ";
+        let told = Told::of("exchange1", Acted::NotApplied, words);
+        assert_eq!(
+            told,
+            Told {
+                host: "exchange1 sent a background transaction. It was not applied.".to_string(),
+                app_says: format!("exchange1 says: {words}"),
+            }
+        );
+        assert_eq!(
+            told.line(),
+            "exchange1 sent a background transaction. It was not applied. exchange1 says: It was applied.  cancel  order 7 "
+        );
+    }
+
+    #[test]
     fn the_limits_are_the_stated_ones_and_a_refusal_says_first_what_was_always_said() {
         assert_eq!(
             (REASON_MAX, WORDS_MAX, WAKE_LATEST_S),
@@ -240,7 +433,7 @@ mod tests {
         );
         assert_eq!(
             switch_off("exchange1", "alice7"),
-            "\"May send in the background\" is not switched on for exchange1 as alice7 on this device"
+            "\"Background transactions\" is not switched on for exchange1 as alice7 on this device"
         );
     }
 

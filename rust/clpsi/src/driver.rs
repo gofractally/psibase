@@ -1029,6 +1029,11 @@ pub struct Terminal {
     pub key_replaced: bool,
     /// The plugins' events since this terminal last asked: for its notice.
     heard: Vec<psibase_broker::Outside>,
+    /// WHAT THIS TERMINAL'S PERSON IS TOLD OF TRANSACTIONS SENT IN THE
+    /// BACKGROUND ([`Driver::acted`]): one for each, the oldest first,
+    /// until the terminal's screen takes them for its bars. (A terminal
+    /// with no screen has each written to its error stream at once.)
+    pub acted: VecDeque<crate::background::Told>,
     /// The one pending wake of each view here ([`Driver::wake`]): which it
     /// is, and its timer.
     wakes: HashMap<String, (u64, tokio::task::AbortHandle)>,
@@ -1149,9 +1154,11 @@ pub struct Driver {
     /// Each with the terminal it is asked of: the one whose view asked for
     /// it ([`Driver::view_that_asked`]), or, for one no view asked for that
     /// is sent in the background ([`Driver::in_background`]), a terminal
-    /// that has the app's view open. The last member says which: `true`
+    /// that has the app's view open. The last member says which: `Some`
     /// is one SENT IN THE BACKGROUND, for which nobody is asked anything,
-    /// its key's passphrase included.
+    /// its key's passphrase included, and holds THE APP'S WORDS for it (what
+    /// its plugin gave `submit_under`), which the person is told when it has
+    /// been sent ([`Driver::acted`]).
     waiting: HashMap<
         u64,
         (
@@ -1159,9 +1166,19 @@ pub struct Driver {
             String,
             Vec<psibase::Action>,
             Vec<Evidence>,
-            bool,
+            Option<String>,
         ),
     >,
+    /// TRANSACTIONS SENT IN THE BACKGROUND WHOSE ANSWER IS NOT KNOWN YET:
+    /// signed and handed to the node (`push`), by the broker's number of
+    /// the call, each with the terminal it was signed for, its app, and the
+    /// app's words. The person is told of each ONCE: when its answer comes
+    /// (`Msg::Done`), or when this run ends first ([`Driver::run_ended`]).
+    acting: HashMap<u64, (Option<SeatId>, String, String)>,
+    /// Where a line for a person at a terminal WITH NO SCREEN goes (a
+    /// command's run: `clpsi <app> <command>`, `call`, `session`): this
+    /// process's error stream, behind `clpsi: `. A test has its own.
+    pub(crate) to_error_stream: Box<dyn FnMut(&str) + Send>,
     /// Since when (on this driver's clock, [`Driver::now`]) a question is
     /// open on ANY terminal and the broker has not been told of the time
     /// yet, and the time spent on questions that it has not been told of.
@@ -1427,7 +1444,10 @@ impl Driver {
     ///   - A VIEW OF THE APP IS OPEN at a terminal of this run
     ///     ([`Driver::view_open`]): the transaction is THAT terminal's, as
     ///     its own would be (what its person gave beforehand opens the
-    ///     key; nobody is asked anything, see [`Driver::approved`]);
+    ///     key; nobody is asked anything, see [`Driver::approved`]). It is
+    ///     also WHERE THE PERSON IS TOLD of it ([`Driver::acted`]): the
+    ///     browser's condition that the person can be told of what is sent
+    ///     holds here by this one;
     ///   - somebody is signed in, and THE SWITCH is on for (this network,
     ///     that account, the app), read now from the person's own file;
     /// and on the actions about to be signed:
@@ -1644,6 +1664,73 @@ impl Driver {
             .map_or(0, |terminal| terminal.at_least)
     }
 
+    /// What the node made of the pushed transaction `id` is handed to the
+    /// plugin that sent it.
+    fn done(&mut self, id: u64, result: Result<Vec<u8>>) {
+        match result {
+            Ok(body) => self.broker.host_reply(id, OK, body),
+            Err(error) => {
+                let text = format!("{error:#}");
+                // The account's key was replaced: the session cannot
+                // act any more. The terminal says so and leads to
+                // signing in again (see `key_replaced`).
+                if psibase_client_plugin::failure_parts(&text).0 == kind::KEY_REPLACED {
+                    self.key_replaced();
+                }
+                self.broker.host_fail(id, &text)
+            }
+        }
+    }
+
+    /// AN APP SENT A TRANSACTION IN THE BACKGROUND, and what became of it is
+    /// known: THE PERSON IS TOLD, in clpsi's own sentence
+    /// ([`crate::background::Told`]: the app, applied or refused; and the
+    /// app's words for it, set apart as the app's).
+    ///   - WHO: the terminal it was signed for (the one whose open view of
+    ///     the app let it through, `in_background`). That terminal gone
+    ///     since: every terminal that is attached now. None is: nobody is
+    ///     here to be told, and the developer's log has the line.
+    ///   - WHERE: a terminal with a screen has it on its bars, in clpsi's
+    ///     colour, until its person lets it go (`tui.rs` takes it from
+    ///     `Terminal::acted`); a terminal with no screen (a command's run)
+    ///     as one line on its error stream, at once.
+    /// Called ONCE for a transaction: by `Msg::Done` for what `acting` held,
+    /// or by [`Driver::run_ended`].
+    fn acted(
+        &mut self,
+        seat: Option<SeatId>,
+        app: &str,
+        words: &str,
+        outcome: crate::background::Acted,
+    ) {
+        let told = crate::background::Told::of(app, outcome, words);
+        crate::dev_log(&told.line());
+        let seats = match seat.filter(|seat| self.terminals.contains_key(seat)) {
+            Some(seat) => vec![seat],
+            None => self.seats(),
+        };
+        for seat in seats {
+            if self.term(seat).can_present {
+                self.terminal(seat).acted.push_back(told.clone());
+            } else {
+                (self.to_error_stream)(&told.line());
+            }
+        }
+    }
+
+    /// THIS RUN IS OVER (a command's: `clpsi <app> <command>`, `call`,
+    /// `session`). A transaction that was sent in the background and that
+    /// the network has not answered yet will have no answer here: the
+    /// person is told so now, once for each (the oldest first). Nothing is
+    /// waited for.
+    pub fn run_ended(&mut self) {
+        let mut unanswered: Vec<_> = self.acting.drain().collect();
+        unanswered.sort_by_key(|(id, _)| *id);
+        for (_, (seat, app, words)) in unanswered {
+            self.acted(seat, &app, &words, crate::background::Acted::RunEnded);
+        }
+    }
+
     /// The network no longer takes this client's key: said to every
     /// terminal, and to those that come.
     fn key_replaced(&mut self) {
@@ -1794,6 +1881,8 @@ impl Driver {
             tables: HashMap::new(),
             grants: crate::files::Grants::default(),
             waiting: HashMap::new(),
+            acting: HashMap::new(),
+            to_error_stream: Box::new(|line| eprintln!("clpsi: {line}")),
             question_since: None,
             paused_ms: 0,
             ahead_ms: 0,
@@ -2200,19 +2289,25 @@ impl Driver {
                 }
             }
             Msg::PluginWake { app, turn } => self.wake_due(&app, turn),
-            Msg::Done { id, result } => match result {
-                Ok(body) => self.broker.host_reply(id, OK, body),
-                Err(error) => {
-                    let text = format!("{error:#}");
-                    // The account's key was replaced: the session cannot
-                    // act any more. The terminal says so and leads to
-                    // signing in again (see `key_replaced`).
-                    if psibase_client_plugin::failure_parts(&text).0 == kind::KEY_REPLACED {
-                        self.key_replaced();
-                    }
-                    self.broker.host_fail(id, &text)
+            Msg::Done { id, result } => {
+                // ONE SENT IN THE BACKGROUND: its answer is known now (or
+                // that none will come), and THE PERSON IS TOLD, once.
+                if let Some((seat, app, words)) = self.acting.remove(&id) {
+                    use crate::background::Acted;
+                    let outcome = match &result {
+                        Ok(_) => Acted::Applied,
+                        Err(error)
+                            if psibase_client_plugin::failure_parts(&format!("{error:#}")).0
+                                == kind::UNKNOWN_OUTCOME =>
+                        {
+                            Acted::NoAnswer
+                        }
+                        Err(_) => Acted::NotApplied,
+                    };
+                    self.acted(seat, &app, &words, outcome);
                 }
-            },
+                self.done(id, result)
+            }
             Msg::AppliedAt(applied) => self.last_applied = Some(applied),
             Msg::Across(event) => crate::across::event(self, event),
             Msg::KeyChecked(still_this_accounts) => {
@@ -2946,7 +3041,7 @@ impl Driver {
             // asked, `--yes` or not: `--yes` answers a plugin's questions,
             // and this one is not the plugin's.
             "background_ask" => {
-                use crate::background::{words_fault, Switches, ALLOWING_MEANS, REASON_MAX};
+                use crate::background::{question_lines, words_fault, Switches, NAME, REASON_MAX};
                 let app = call.app.clone();
                 let refuse = |why: String| {
                     anyhow!("{}", failure(kind::HOST, format!("background_ask: {why}")))
@@ -2991,16 +3086,15 @@ impl Driver {
                 }
                 self.ask(
                     Some(seat),
+                    // THE QUESTION IS CLPSI'S OWN: its fixed sentences, and
+                    // the app's reason set apart as what the app says
+                    // (`question_lines`). Nothing of the reason words what
+                    // is approved: clpsi cannot check it against what the
+                    // plugin sends later.
                     Question {
                         app: app.clone(),
-                        title: format!(
-                            "Allow {}?",
-                            crate::background::allowance_text(&app, "to send")
-                        ),
-                        lines: vec![
-                            format!("{app} says: {}", a.reason),
-                            ALLOWING_MEANS.to_string(),
-                        ],
+                        title: NAME.to_string(),
+                        lines: question_lines(&app, &a.reason),
                         kind: QuestionKind::Background {
                             app,
                             reason: a.reason,
@@ -3782,14 +3876,22 @@ impl Driver {
         // ([`Driver::in_background`]), for a terminal that has the app's
         // view open. What that rule refuses is refused in the same words
         // as ever, and then which condition failed.
-        let background = call.root == 0;
-        let seat = if background {
-            let words = self.broker.permission_of(call.id).map(str::to_string);
-            self.in_background(&call, &actions, !evidence.is_empty(), words.as_deref())
-                .map_err(|why| anyhow!("{}", crate::background::not_in_background(&why)))?
-        } else {
-            self.view_that_asked(&call)
-                .map_err(|why| anyhow!("{}", failure(kind::HOST, why)))?
+        // (THE WORDS of one sent in the background: what its plugin gave
+        // `submit_under`, by the broker's word. They go with it to where it
+        // is sent, and are what the person is told then.)
+        let background: Option<String> = (call.root == 0).then(|| {
+            self.broker
+                .permission_of(call.id)
+                .unwrap_or_default()
+                .to_string()
+        });
+        let seat = match &background {
+            Some(words) => self
+                .in_background(&call, &actions, !evidence.is_empty(), Some(words))
+                .map_err(|why| anyhow!("{}", crate::background::not_in_background(&why)))?,
+            None => self
+                .view_that_asked(&call)
+                .map_err(|why| anyhow!("{}", failure(kind::HOST, why)))?,
         };
         // The broker checked the evidence; the host checks once more what
         // it is about to sign: the bounds, never a key verifier, and never
@@ -3949,7 +4051,7 @@ impl Driver {
         let Some((seat, app, _, _, background)) = self.waiting.get(&id) else {
             return;
         };
-        let (seat, app, background) = (*seat, app.clone(), *background);
+        let (seat, app, background) = (*seat, app.clone(), background.is_some());
         let Some(key) = self.key.clone() else {
             self.waiting.remove(&id);
             return self.broker.host_fail(
@@ -4063,7 +4165,7 @@ impl Driver {
         // here, where the key is reached (the chain's head may have been
         // fetched meanwhile): a view of the app is still open, and the
         // switch, read again, is still on.
-        if background {
+        if background.is_some() {
             let why = if self.view_open(&app).is_none() {
                 Some(format!("no view of {app} is open"))
             } else if !crate::background::Switches::of(&self.home, &self.chain, &self.user).on(&app)
@@ -4126,6 +4228,13 @@ impl Driver {
             Ok(signed) => signed,
             Err(error) => return self.broker.host_fail(id, &format!("{error:#}")),
         };
+        // SENT IN THE BACKGROUND, AND SIGNED: from here it is sent, and the
+        // person is told of it when its answer is known (`Msg::Done`), or
+        // that this run ended first. What was refused above was not signed,
+        // and is not told.
+        if let Some(words) = background {
+            self.acting.insert(id, (seat, app, words));
+        }
         let (node, tx) = (self.node.clone(), self.tx.clone());
         // What `transact` says when the sender's auth service refuses the claim.
         let refused_key = format!("Authorization for {} -> ", self.user);
@@ -4963,9 +5072,7 @@ pub(crate) mod tests {
     }
     /// Condition 8: the switch.
     fn switched_off(app: &str, user: &str) -> String {
-        format!(
-            "\"May send in the background\" is not switched on for {app} as {user} on this device"
-        )
+        format!("\"Background transactions\" is not switched on for {app} as {user} on this device")
     }
 
     /// From here on the driver CAN sign: alice's key is in a vault of this
@@ -5046,7 +5153,7 @@ pub(crate) mod tests {
             &(pay(), "kept".to_string()),
         );
         asks_host(&mut driver, &shop, "shop", None, 61, "submit", &(pay(),));
-        // (Shop's view is open on both terminals, and alice never switched "May send in the background" on.)
+        // (Shop's view is open on both terminals, and alice never switched "Background transactions" on.)
         assert_eq!(refusal(&shop, 60), not_sent(&switched_off("shop", "alice")));
         assert_eq!(refusal(&shop, 61), not_sent(&plain_submit("shop")));
         nothing_was_signed(&driver);
@@ -5835,6 +5942,249 @@ pub(crate) mod tests {
         }
     }
 
+    // ------------------------------------------------ the person is told
+    //
+    // EVERY TRANSACTION SENT IN THE BACKGROUND IS TOLD TO THE PERSON, ONCE,
+    // when the network's answer is known. (These tests hand the answer in
+    // as the push's task would: `Msg::Done`. No push runs.)
+
+    /// What the driver's terminals WITH NO SCREEN are told on their error
+    /// stream, from here on.
+    fn error_stream(driver: &mut Driver) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+        let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let to = lines.clone();
+        driver.to_error_stream = Box::new(move |line| to.lock().unwrap().push(line.to_string()));
+        lines
+    }
+
+    /// The network's answer to THE ONE transaction sent in the background
+    /// that is on its way comes. Its number in the broker.
+    #[track_caller]
+    fn the_answer_comes(driver: &mut Driver, result: Result<Vec<u8>>) -> u64 {
+        let on_their_way: Vec<u64> = driver.acting.keys().copied().collect();
+        assert_eq!(on_their_way.len(), 1, "one waits for its answer");
+        driver.handle(Msg::Done {
+            id: on_their_way[0],
+            result,
+        });
+        driver.settle();
+        on_their_way[0]
+    }
+
+    /// What a person is told of one that exchange1 sent under [`WORDS`].
+    fn told(became: &str) -> crate::background::Told {
+        crate::background::Told {
+            host: format!("exchange1 sent a background transaction. {became}"),
+            app_says: format!("exchange1 says: {WORDS}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn one_sent_in_the_background_is_told_once_when_its_answer_is_known_at_the_terminal_it_was_signed_for(
+    ) {
+        let (mut driver, ex, _view, home) = an_exchange("bg-told");
+        alice_can_sign(&mut driver, &home);
+        switches(&driver).set(EX, true, Some(REASON), 1).unwrap();
+        // (Both terminals have a screen.)
+        driver.terminal(1).can_present = true;
+        driver.terminal(2).can_present = true;
+        let stream = error_stream(&mut driver);
+        sends_unasked(&mut driver, &ex, 60, WORDS);
+        assert!(was_signed(&mut driver, &ex, 60));
+        // Signed and on its way: what became of it is not known, and nobody is told yet.
+        assert!(driver.term(1).acted.is_empty() && driver.term(2).acted.is_empty());
+        let id = the_answer_comes(&mut driver, Ok(b"applied".to_vec()));
+        // Terminal 1, where exchange1's view is open, is told: clpsi's sentence, and the app's words apart
+        // from it, as its plugin gave them.
+        assert_eq!(driver.term(1).acted, [told("It was applied.")]);
+        // No other terminal is; and a terminal with a screen has nothing on its error stream.
+        assert!(driver.term(2).acted.is_empty());
+        assert!(stream.lock().unwrap().is_empty());
+        // The plugin has its answer as ever.
+        let answers = ex.replies(60);
+        assert!(
+            answers.len() == 1 && answers[0].1 == b"applied",
+            "{answers:?}"
+        );
+        // ONCE: an answer handed in again tells nothing more.
+        driver.handle(Msg::Done {
+            id,
+            result: Ok(vec![]),
+        });
+        driver.settle();
+        assert_eq!(driver.term(1).acted.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn one_that_was_sent_and_not_applied_or_has_no_answer_is_told_as_that_without_the_networks_words(
+    ) {
+        let (mut driver, ex, _view, home) = an_exchange("bg-told-not");
+        alice_can_sign(&mut driver, &home);
+        switches(&driver).set(EX, true, Some(REASON), 1).unwrap();
+        driver.terminal(1).can_present = true;
+        for (number, answer, became) in [
+            (
+                60,
+                failure(kind::CHAIN, "order 7 is not open"),
+                "It was not applied.",
+            ),
+            (
+                61,
+                failure(kind::OUT_OF_FUEL, "alice7 has no fuel"),
+                "It was not applied.",
+            ),
+            (
+                62,
+                failure(kind::UNKNOWN_OUTCOME, "the connection ended"),
+                "No answer: it may still be applied.",
+            ),
+        ] {
+            sends_unasked(&mut driver, &ex, number, WORDS);
+            assert!(was_signed(&mut driver, &ex, number));
+            the_answer_comes(&mut driver, Err(anyhow!("{answer}")));
+            assert_eq!(
+                driver.terminal(1).acted.pop_front(),
+                Some(told(became)),
+                "{answer}"
+            );
+            assert!(driver.term(1).acted.is_empty(), "told once");
+            // (The plugin has the network's own words, as ever.)
+            assert_eq!(refusal(&ex, number), answer);
+        }
+    }
+
+    #[tokio::test]
+    async fn one_refused_before_it_was_signed_is_not_told_and_a_transaction_a_view_asked_for_never_is(
+    ) {
+        let (mut driver, ex, view, home) = an_exchange("bg-told-never");
+        alice_can_sign(&mut driver, &home);
+        driver.terminal(1).can_present = true;
+        let stream = error_stream(&mut driver);
+        #[track_caller]
+        fn nobody_was_told(driver: &mut Driver, stream: &std::sync::Mutex<Vec<String>>) {
+            // (Nor when the run ends: nothing of it is on its way.)
+            driver.run_ended();
+            assert!(
+                driver.term(1).acted.is_empty() && driver.term(2).acted.is_empty(),
+                "{:?}",
+                driver.term(1).acted
+            );
+            assert!(stream.lock().unwrap().is_empty());
+        }
+        // The switch is off: refused, not signed, not told.
+        sends_unasked(&mut driver, &ex, 60, WORDS);
+        assert_eq!(refusal(&ex, 60), not_sent(&switched_off(EX, "alice7")));
+        nobody_was_told(&mut driver, &stream);
+        // On, and no words: refused for that.
+        switches(&driver).set(EX, true, Some(REASON), 1).unwrap();
+        sends_unasked(&mut driver, &ex, 61, " ");
+        assert_eq!(
+            refusal(&ex, 61),
+            not_sent("the words it is sent under: no words")
+        );
+        nobody_was_told(&mut driver, &stream);
+        // It passed, and waits for the chain's head; the switch goes off meanwhile: refused where the key is
+        // reached. It was never signed.
+        let id = sends_and_waits_for_the_head(&mut driver, &ex, 62);
+        switches(&driver).set(EX, false, None, 2).unwrap();
+        driver.handle(Msg::Tapos {
+            id,
+            result: Ok(a_head()),
+        });
+        driver.settle();
+        assert_eq!(refusal(&ex, 62), not_sent(&switched_off(EX, "alice7")));
+        nobody_was_told(&mut driver, &stream);
+        // A TRANSACTION EXCHANGE1'S VIEW ASKED FOR (the person's own request), with the switch on: signed,
+        // sent, applied. The person asked for it: it is not told.
+        switches(&driver).set(EX, true, None, 3).unwrap();
+        driver.head = None;
+        let serving = a_view_asks(&mut driver, &ex, &view, 1, EX, 7);
+        asks_host(&mut driver, &ex, EX, Some(serving), 63, "submit", &(pay(),));
+        let id = *driver.waiting.keys().next().expect("it waits for the head");
+        driver.handle(Msg::Tapos {
+            id,
+            result: Ok(a_head()),
+        });
+        driver.settle();
+        assert!(
+            driver.waiting.is_empty() && ex.replies(63).is_empty(),
+            "signed"
+        );
+        driver.handle(Msg::Done {
+            id,
+            result: Ok(b"applied".to_vec()),
+        });
+        driver.settle();
+        assert_eq!(ex.replies(63).len(), 1, "the plugin has its answer");
+        nobody_was_told(&mut driver, &stream);
+    }
+
+    #[tokio::test]
+    async fn a_terminal_with_no_screen_has_the_line_on_its_error_stream_and_when_the_terminal_left_the_others_are_told(
+    ) {
+        let (mut driver, ex, _view, home) = an_exchange("bg-told-where");
+        alice_can_sign(&mut driver, &home);
+        switches(&driver).set(EX, true, Some(REASON), 1).unwrap();
+        let stream = error_stream(&mut driver);
+        let line = "exchange1 sent a background transaction. It was applied. exchange1 says: cancel order 7 at its time";
+        // Terminal 1, where exchange1's view is open, has NO SCREEN: one line on its error stream, clpsi's
+        // part first; and not before the answer.
+        sends_unasked(&mut driver, &ex, 60, WORDS);
+        assert!(was_signed(&mut driver, &ex, 60));
+        assert!(stream.lock().unwrap().is_empty());
+        the_answer_comes(&mut driver, Ok(vec![]));
+        assert_eq!(*stream.lock().unwrap(), [line]);
+        assert!(driver.term(1).acted.is_empty() && driver.term(2).acted.is_empty());
+        // THE TERMINAL IT WAS SIGNED FOR LEFT before the answer: every terminal that is attached now is told,
+        // each in its own way (2 has a screen, 3 has none).
+        stream.lock().unwrap().clear();
+        driver.terminal(2).can_present = true;
+        driver.attach(3, None, None, crate::keep::Kept::Nothing, 0);
+        sends_unasked(&mut driver, &ex, 61, WORDS);
+        assert!(was_signed(&mut driver, &ex, 61));
+        driver.detach(1);
+        the_answer_comes(&mut driver, Ok(vec![]));
+        assert_eq!(driver.term(2).acted, [told("It was applied.")]);
+        assert_eq!(*stream.lock().unwrap(), [line]);
+    }
+
+    #[tokio::test]
+    async fn when_a_commands_run_ends_before_the_answer_the_person_is_told_that_once() {
+        // `clpsi exchange1 <command>`, with a broker of its own: one terminal, 0, with no screen, and the
+        // command stands in for exchange1's view.
+        let (mut driver, ex, home) = a_driver_of("bg-told-run", false, "alice7", EX);
+        driver.broker.set_fuel_app("");
+        alice_can_sign(&mut driver, &home);
+        switches(&driver).set(EX, true, Some(REASON), 1).unwrap();
+        driver.terminal(0).unattended = Some(Unattended { approve: false });
+        driver.stand_in(EX);
+        let stream = error_stream(&mut driver);
+        sends_unasked(&mut driver, &ex, 60, WORDS);
+        assert!(was_signed(&mut driver, &ex, 60));
+        let first = *driver.acting.keys().next().expect("on its way");
+        sends_unasked(&mut driver, &ex, 61, "cancel order 8 at its time");
+        assert!(was_signed(&mut driver, &ex, 61));
+        // The first is answered while the command runs.
+        driver.handle(Msg::Done {
+            id: first,
+            result: Ok(vec![]),
+        });
+        driver.settle();
+        assert_eq!(
+            *stream.lock().unwrap(),
+            ["exchange1 sent a background transaction. It was applied. exchange1 says: cancel order 7 at its time"]
+        );
+        // THE RUN ENDS: the other has no answer here, and the person is told that of it.
+        driver.run_ended();
+        assert_eq!(
+            stream.lock().unwrap()[1..],
+            ["exchange1 sent a background transaction. This run ended before the answer: it may still be applied. exchange1 says: cancel order 8 at its time"]
+        );
+        // Once.
+        driver.run_ended();
+        assert_eq!(stream.lock().unwrap().len(), 2);
+    }
+
     #[tokio::test]
     async fn a_request_that_has_closed_since_is_refused_as_before_though_all_else_were_as_for_the_background(
     ) {
@@ -6076,12 +6426,21 @@ pub(crate) mod tests {
         let _ = view;
         let question = driver.question(2).expect("asked at terminal 2");
         assert_eq!(question.app, EX);
-        assert_eq!(question.title, "Allow exchange1 to send in the background?");
+        // THE QUESTION IS CLPSI'S OWN: the setting's name, clpsi's sentence of what the app would like,
+        // the app's reason set apart as what the app says, and what switching it on means.
+        assert_eq!(question.title, "Background transactions");
         assert_eq!(
             question.lines,
             [
-                "exchange1 says: Cancel your orders when they expire",
-                "It then sends its own transactions with no press from you, while it is open here."
+                "exchange1 would like to submit transactions in the background",
+                "for the following purposes:",
+                "",
+                "  exchange1 says:",
+                "  │ Cancel your orders when they expire",
+                "",
+                "These may use your fuel.",
+                "You will be notified each time it acts.",
+                "You can change this at any time with `clpsi background`.",
             ]
         );
         assert_eq!(question.choices(), ["Allow", "Not now"]);
@@ -6279,11 +6638,23 @@ pub(crate) mod tests {
                 format!("host: background_ask: the reason: {fault}")
             );
         }
-        // At the limit it is asked, as it was written.
+        // At the limit it is asked, and ALL of it is shown, as it was written: in rows that fit the
+        // question's box, each set apart as the app's.
         asks_to_send(&mut driver, &ex, Some(serving), 83, &"r".repeat(160));
-        assert_eq!(
-            driver.question(1).map(|question| question.lines[0].clone()),
-            Some(format!("exchange1 says: {}", "r".repeat(160)))
+        let question = driver.question(1).expect("asked");
+        let shown: Vec<&str> = question
+            .lines
+            .iter()
+            .filter_map(|line| line.strip_prefix("  │ "))
+            .collect();
+        assert_eq!(shown.concat(), "r".repeat(160));
+        assert!(
+            question
+                .lines
+                .iter()
+                .all(|line| line.chars().count() <= crate::background::QUESTION_WIDTH),
+            "{:?}",
+            question.lines
         );
     }
 
