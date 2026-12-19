@@ -55,6 +55,7 @@
 // node" becomes "one kind of request, the read": the reader still mints no
 // device, writes no row and sets no cookie itself.
 import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
+import { accountNumber, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { type RecordSource, type Row, localRows } from "./hostdb-rows";
 
 // ---------------------------------------------------------------------
@@ -372,6 +373,19 @@ export const readRows = async (env: ReaderEnv, plain: (source: RecordSource) => 
     return got.neverWritten ? { ok: false, why: got.why, neverWritten: true } : no(got.why);
 };
 
+/**
+ * Is a token's subject the account `user`? The node writes the subject as the text of the account's NUMBER
+ * (RTransact's LoginTokenData.sub is an AccountNumber). For a name whose number holds no spelling that text is
+ * "#" and 13 characters, not the name the person is entered as, so the two are compared as numbers, by the coder
+ * the host packs transactions with. A subaccount of the user, a text that is no account and a subject that is not
+ * text are each another account's.
+ */
+const namesAccount = (subject: unknown, user: string): boolean => {
+    if (typeof subject !== "string") return false;
+    const number = accountNumber(user);
+    return number !== 0n && accountNumberFromString(subject) === number;
+};
+
 /** The token in a `query_tokens` record's plaintext, if it is a token whose subject is `user`; or why not. */
 export const tokenOf = (bytes: Uint8Array, user: string, utf8: Store["utf8"]): { token: string } | { why: string } => {
     const token = utf8(bytes);
@@ -383,7 +397,7 @@ export const tokenOf = (bytes: Uint8Array, user: string, utf8: Store["utf8"]): {
     } catch {
         return { why: "the token cannot be read" };
     }
-    if (subject !== user) return { why: "the token is another account's" };
+    if (!namesAccount(subject, user)) return { why: "the token is another account's" };
     return { token };
 };
 
