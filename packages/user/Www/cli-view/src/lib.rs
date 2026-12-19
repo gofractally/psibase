@@ -972,7 +972,10 @@ mod tests {
                 }
             }
         }
-        assert!(inside > 0, "no list began inside a card: the case is not met");
+        assert!(
+            inside > 0,
+            "no list began inside a card: the case is not met"
+        );
     }
 
     #[test]
