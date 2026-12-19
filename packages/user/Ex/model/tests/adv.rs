@@ -128,14 +128,15 @@ fn row(w: &World, a: &Address, token: u32) -> i128 {
 
 /// Hours pass, a poke in each, until interest has put `who` outside the line. (Run 5, the
 /// 22:30 decision, A: K1 follows the interest in a stranger's poke and would cover `who` at
-/// once. The pokes are `who`'s own: K1 passes over the sender's own position.)
+/// once, and since the 19 Dec 01:20 decision in `who`'s own poke too: the hours' clock steps
+/// are made with their K1 held back, `tick`.)
 fn until_outside(w: &mut World, who: &str) {
     for _ in 0..500 {
         if !inside(w, who) {
             return;
         }
         w.wait(HOUR);
-        w.ok(who, Action::Two(Action2::Poke { market: MK }));
+        tick(w);
     }
     panic!("{who} never left the line");
 }
@@ -618,6 +619,15 @@ struct Weakest {
     attacker: i128,
     pool: i128,
     arbitrageur: i128,
+    /// R1, the page of "the cover made ahead of a pusher's buy": the maker of the asks; the
+    /// fee pot's two balances after less before, at the price outside; ann's position before
+    /// (collateral, owed); what the pusher owed after his buy; ann's cover step made ahead
+    /// (owed, repaid, sold, fee, penalty).
+    asks: i128,
+    pot: i128,
+    ann_before: (u64, u64),
+    pusher_owes: u64,
+    ahead: Option<(u64, u64, u64, u64, u64)>,
     unpaid_inside: u64,
     /// I16 (run 5): the steps after which "no default" did not hold, and the first; K6's books.
     defaults: u32,
@@ -643,6 +653,20 @@ fn weakest_with(
     holder: bool,
     rounds: u32,
     share_ppm: u64,
+) -> Weakest {
+    weakest_world(rules, protect, alone, holder, rounds, share_ppm, true)
+}
+
+/// `pusher` false: THE SAME WORLD WITHOUT HIM: mal holds his shares and sends nothing; the
+/// ten minutes pass, and the arbitrageur finds nothing to trade back.
+fn weakest_world(
+    rules: Rules,
+    protect: bool,
+    alone: bool,
+    holder: bool,
+    rounds: u32,
+    share_ppm: u64,
+    pusher: bool,
 ) -> Weakest {
     // Run 5, the 21:00 decision's point 6 (K1b): under the rules the borrow's own cover of
     // ann comes before its legs, and the world is held to "no default".
@@ -685,6 +709,33 @@ fn weakest_with(
         )
     };
     let before = worth(&w);
+    let pot = |w: &World| {
+        let mk = &w.m.markets[&MK];
+        w.value(mk.fx as i128, mk.fy as i128)
+    };
+    let (asks0, pot0, ann_before) = (w.worth("mm"), pot(&w), w.position("ann"));
+    if !pusher {
+        w.wait(600);
+        w.back_to_outside("tak");
+        let after = worth(&w);
+        return Weakest {
+            refused: None,
+            covers: 0,
+            ann: after.0 - before.0,
+            attacker: after.1 - before.1,
+            pool: after.2 - before.2,
+            arbitrageur: after.3 - before.3,
+            asks: w.worth("mm") - asks0,
+            pot: pot(&w) - pot0,
+            ann_before,
+            pusher_owes: 0,
+            ahead: None,
+            unpaid_inside: w.worst_inside,
+            defaults: w.defaults,
+            first_default: None,
+            booked: w.booked,
+        };
+    }
     // (b), the pool alone, asks much of him at this size: 100,000,000 base against 25,000,000 owed.
     w.ok(
         "mal",
@@ -696,6 +747,14 @@ fn weakest_with(
     );
     let taken = borrow(&mut w, "mal", 25_000_000);
     let first = taken.as_ref().map_or(0, |o| o.more.covers.len() as u32);
+    let ann_cover = taken.as_ref().ok().and_then(|o| {
+        o.more
+            .covers
+            .iter()
+            .find(|c| c.account == "ann")
+            .map(|c| (c.debt, c.raised.min(c.debt), c.sold, c.fee, c.penalty))
+    });
+    let pusher_owes = owes(&w, "mal");
     let refused = taken.err();
     if protect {
         // (g): the weakest is another account's and was inside before the action.
@@ -741,6 +800,11 @@ fn weakest_with(
         attacker: after.1 - before.1,
         pool: after.2 - before.2,
         arbitrageur: after.3 - before.3,
+        asks: w.worth("mm") - asks0,
+        pot: pot(&w) - pot0,
+        ann_before,
+        pusher_owes,
+        ahead: ann_cover,
         unpaid_inside: w.worst_inside,
         defaults: w.defaults,
         first_default: w
@@ -863,6 +927,292 @@ fn weakest_shares(rules: Rules) -> Vec<(u64, i128, i128, i128, i128)> {
         .collect()
 }
 
+/// ANN COVERED WITH NOBODY PUSHING (R1, the line the page compares with): the same ann, a
+/// thousandth inside her line; nobody borrows above her. Hours pass (their clock steps made
+/// with K1 held back) until interest has put her outside; then a keeper's `poke` covers her,
+/// the least that takes her back inside, and the arbitrageur trades the pool back. Answers
+/// the hours, the interest she was charged over them, her cover step (owed, repaid, sold,
+/// fee, penalty) and what the cover cost her (her worth after it and the trade back, less
+/// her worth before the keeper's poke).
+fn ann_covered_alone(rules: Rules) -> (u32, i128, (u64, u64, u64, u64, u64), i128) {
+    let mut w = market(rules, 60_000_000);
+    w.long("ann", 40_000_000, 20_000_000);
+    w.withdraw_to_the_line("ann", 1_000);
+    let (start, t0) = (w.worth("ann"), w.now);
+    until_outside(&mut w, "ann");
+    let hours = (w.now - t0) / HOUR;
+    let before = w.worth("ann");
+    w.wait(600);
+    let out = w.ok("kee", Action::Two(Action2::Poke { market: MK }));
+    let c = out
+        .more
+        .covers
+        .first()
+        .expect("the keeper's poke covers her");
+    assert_eq!(c.account, "ann");
+    let leg = (c.debt, c.raised.min(c.debt), c.sold, c.fee, c.penalty);
+    w.wait(600);
+    w.back_to_outside("tak");
+    (hours, before - start, leg, w.worth("ann") - before)
+}
+
+/// THE COVER MADE AHEAD OF A PUSHER'S BUY (R1; the finding named in CONTRACT-NOTES.md):
+/// what the owner's page needs of `adv_weakest_shares`, a row a share of the pool the
+/// pusher holds. Printed; and ONE LINE ASSERTED: nobody other than ann (the pool's other
+/// members, the maker of the asks he buys from, the fee pot, the arbitrageur) ends below
+/// where the same world WITHOUT THE PUSHER leaves them.
+fn weakest_page(rules: Rules) -> Vec<String> {
+    let alone = ann_covered_alone(rules);
+    println!(
+        "THE COVER MADE AHEAD OF A PUSHER'S BUY. The pool: {POOL} base and {POOL} quote at 1,000 ppm; 60,000,000 base offered at 1. ANN: long 20,000,000 base bought on credit, a thousandth inside her line. COVERED WITH NOBODY PUSHING: {} hours until interest puts her outside ({} of interest), then a keeper's poke covers her: owed {}, repaid {}, sold {} base, fee {}, penalty {}; that cover costs her {:+}.",
+        alone.0, -alone.1, alone.2.0, alone.2.1, alone.2.2, alone.2.3, alone.2.4, alone.3
+    );
+    let mut below = vec![];
+    for share in [0u64, 500_000, 900_000] {
+        let with = weakest_world(rules, false, false, false, 1, share, true);
+        let without = weakest_world(rules, false, false, false, 1, share, false);
+        // (None under a planted fault that makes no cover ahead: zeros.)
+        let a = with.ahead.unwrap_or_default();
+        println!(
+            "  THE PUSHER HOLDS {}% OF THE POOL'S SHARES. He moved 100,000,000 base into his margin row and bought 25,000,000 base on credit (he owes {} quote). Ann held {} base and owed {} quote. HER COVER, made ahead of his buy: owed {}, repaid {}, sold {} base, fee {}, penalty {} (all of it to the fee pot). ANN {:+} (covered with nobody pushing: {:+}; the pusher's doing: {:+}). The pusher with his shares {:+}; the pool's other members {:+}; the maker of the asks {:+}; the arbitrageur {:+}; the fee pot {:+}. WITHOUT HIM: ann {:+}, the pool's other members {:+}, the maker of the asks {:+}, the arbitrageur {:+}, the fee pot {:+}.",
+            share / 10_000, with.pusher_owes, with.ann_before.0, with.ann_before.1,
+            a.0, a.1, a.2, a.3, a.4,
+            with.ann, alone.3, with.ann - alone.3,
+            with.attacker, with.pool, with.asks, with.arbitrageur, with.pot,
+            without.ann, without.pool, without.asks, without.arbitrageur, without.pot
+        );
+        for (who, a, b) in [
+            ("the pool's other members", with.pool, without.pool),
+            ("the maker of the asks", with.asks, without.asks),
+            ("the arbitrageur", with.arbitrageur, without.arbitrageur),
+            ("the fee pot", with.pot, without.pot),
+        ] {
+            if a < b {
+                below.push(format!(
+                    "{who}, the pusher holding {}%: {a:+} with him, {b:+} without",
+                    share / 10_000
+                ));
+            }
+        }
+    }
+    below
+}
+
+/// R1: IS ANYBODY OTHER THAN ANN BELOW WHERE THEY WOULD HAVE BEEN WITHOUT THE PUSHER?
+/// Asserted: nobody. (A name here is a FAILED TEST by the owner's rule: somebody who did
+/// nothing pays for the push.) NOT SEEN RED: no planted fault tried names anybody
+/// (`adv_weakest_below_search`); the line is asserted because the decision asks for it and
+/// is not proved by a fault.
+#[test]
+fn adv_weakest_nobody_else_below() {
+    let below = weakest_page(ADOPTED);
+    println!("THE COVER MADE AHEAD OF A PUSHER'S BUY: anybody other than ann below where they would have been without him: {below:?}");
+    assert!(below.is_empty(), "{below:?}");
+}
+
+/// `share_ppm` of the pool's shares moved from the pool's maker to `who` (a plain transfer
+/// of the share token: the pool is the same).
+fn give_shares(w: &mut World, who: &str, share_ppm: u64) {
+    if share_ppm == 0 {
+        return;
+    }
+    let token = w.m.markets[&MK].share_token;
+    let all = w.m.ledger.balance(&Address::spot("lp"), token);
+    let amount = (all as u128 * share_ppm as u128 / 1_000_000) as u64;
+    w.ok(who, Action::Open { token });
+    for (sender, from, to) in [
+        ("lp", Address::spot("lp"), Address::wallet("lp")),
+        ("lp", Address::wallet("lp"), Address::wallet(who)),
+        (who, Address::wallet(who), Address::spot(who)),
+    ] {
+        w.ok(
+            sender,
+            Action::TokensTransfer {
+                token,
+                from,
+                to,
+                amount,
+            },
+        );
+    }
+}
+
+/// What ann's worth moved by in one action, with the cover step of her position in it:
+/// (worth after less before, the keeper's, (owed, repaid, sold, fee, penalty, reward)).
+type SelfCover = (i128, i128, Option<(u64, u64, u64, u64, u64, u64)>);
+
+/// THE CLOCK'S K1 COVERS THE WEAKEST WHOEVER OWNS IT (R1, the 19 Dec 01:20 decision), THE
+/// MEASURE: can anybody gain from covering herself? Ann is long 20,000,000 base bought on
+/// credit, at her line to the atom, holding `share_ppm` of the pool's shares; an hour of
+/// interest puts her outside. ONE action follows, `who`'s, `act`.
+fn self_cover(rules: Rules, share_ppm: u64, who: &str, act: Action) -> SelfCover {
+    let mut w = market(rules, 60_000_000);
+    give_shares(&mut w, "ann", share_ppm);
+    w.long("ann", 40_000_000, 20_000_000);
+    w.withdraw_to_the_line("ann", 0);
+    w.wait(HOUR);
+    let before = (w.worth("ann"), w.worth("kee"));
+    let out = w.ok(who, act);
+    let leg = out
+        .more
+        .covers
+        .iter()
+        .find(|c| c.account == "ann")
+        .map(|c| {
+            (
+                c.debt,
+                c.raised.min(c.debt),
+                c.sold,
+                c.fee,
+                c.penalty,
+                c.reward,
+            )
+        });
+    assert!(inside(&w, "ann") || leg.is_none());
+    (w.worth("ann") - before.0, w.worth("kee") - before.1, leg)
+}
+
+/// The rows of the measure, pinned: for ann holding 0 and 90% of the pool's shares: her own
+/// `poke` (the clock covers her: the rule); a keeper's `poke` (the clock covers her, the
+/// reward the keeper's); her own `poke` with the clock passing over her (planted, the rule
+/// before: the hour's interest and nothing else); her own `payBack` of 1,000,000 under the
+/// rule (the clock covers her first) and under the rule before (no cover).
+fn self_cover_rows(rules: Rules) -> Vec<(u64, [SelfCover; 5])> {
+    let before = Rules {
+        name: "clock passes own",
+        faults: rules.faults.with(Fault::ClockPassesOwn),
+        ..rules
+    };
+    let poke = || Action::Two(Action2::Poke { market: MK });
+    let pay = || {
+        Action::Two(Action2::PayBack {
+            market: MK,
+            amount: 1_000_000,
+            worst_price: Ratio {
+                quote: 1,
+                base: u64::MAX,
+            },
+        })
+    };
+    [0u64, 900_000]
+        .into_iter()
+        .map(|share| {
+            (
+                share,
+                [
+                    self_cover(rules, share, "ann", poke()),
+                    self_cover(rules, share, "kee", poke()),
+                    self_cover(before, share, "ann", poke()),
+                    self_cover(rules, share, "ann", pay()),
+                    self_cover(before, share, "ann", pay()),
+                ],
+            )
+        })
+        .collect()
+}
+
+/// THE PROMISE of the measure: covering herself never leaves ann better off than not being
+/// covered (her own poke under the rule against the same poke with the clock passing over
+/// her), and against a keeper's cover she is better off by exactly the reward (K5 pays the
+/// sender, here herself).
+fn self_cover_holds(rules: Rules) -> Vec<(u64, [SelfCover; 5])> {
+    let rows = self_cover_rows(rules);
+    for (share, r) in &rows {
+        let (own, keeper, none) = (&r[0], &r[1], &r[2]);
+        let leg = own.2.expect("her own poke covers her");
+        assert!(none.2.is_none());
+        assert!(
+            own.0 < none.0,
+            "holding {share} ppm of the pool, ann GAINS by covering herself: {own:?} against {none:?}"
+        );
+        assert_eq!(
+            own.0 - keeper.0,
+            leg.5 as i128,
+            "against a keeper's cover she keeps the reward and nothing else"
+        );
+        assert_eq!(keeper.1, leg.5 as i128, "the keeper's reward");
+    }
+    rows
+}
+
+#[test]
+fn adv_self_cover() {
+    let rows = self_cover_holds(ADOPTED);
+    for (share, r) in &rows {
+        let leg = r[0].2.expect("covered");
+        println!(
+            "adv-self-cover, ann holds {}% of the pool's shares; an hour's interest has put her outside. HER OWN POKE covers her: owed {}, repaid {}, sold {} base, fee {}, penalty {}, of it the reward {} to her own spot row: her worth {:+}. A KEEPER'S POKE: the same step, the reward the keeper's: ann {:+}, the keeper {:+}. NOT COVERED (planted, the clock passing over her): {:+} (the hour's interest). So covering herself costs her {} against not being covered, and saves her {} (the reward) against a keeper's cover. HER OWN payBack of 1,000,000: under the rule the clock covers her first ({:?}): {:+}; under the rule before, no cover: {:+}.",
+            share / 10_000, leg.0, leg.1, leg.2, leg.3, leg.4, leg.5, r[0].0, r[1].0, r[1].1, r[2].0,
+            r[2].0 - r[0].0, r[0].0 - r[1].0, r[3].2, r[3].0, r[4].0
+        );
+    }
+    println!("{rows:?}");
+    // PLANTED (ClockPassesOwn, the rule before 19 Dec 01:20): her own poke does not cover her.
+    assert!(std::panic::catch_unwind(|| self_cover_holds(less(
+        "clock passes own",
+        Fault::ClockPassesOwn
+    )))
+    .is_err());
+    assert_eq!(
+        rows.iter()
+            .map(|(share, r)| (*share, [r[0].0, r[1].0, r[2].0, r[3].0, r[4].0], r[0].2))
+            .collect::<Vec<_>>(),
+        SELF_COVER
+    );
+}
+
+/// (the pool's shares ann holds in ppm; her worth moved by, under: her own poke, a keeper's
+/// poke, her own poke not covered (planted), her own payBack, her own payBack under the rule
+/// before; the cover step of her own poke: owed, repaid, sold, fee, penalty, reward).
+type SelfCoverPin = (u64, [i128; 5], Option<(u64, u64, u64, u64, u64, u64)>);
+const SELF_COVER: [SelfCoverPin; 2] = [
+    (
+        0,
+        [-133, -138, -114, -11_450, -11_228],
+        Some((20_020_114, 10_000, 10_002, 11, 10, 5)),
+    ),
+    (
+        900_000,
+        [-14, -19, -12, -1_145, -1_123],
+        Some((20_020_114, 10_000, 10_002, 11, 10, 5)),
+    ),
+];
+
+/// SEARCH (R1, measuring only): the same line under planted faults. RUN ON 19 DEC: under each
+/// of these fourteen faults and three pairs the line still names nobody (the others still gain
+/// by her cover's sale into the pool).
+#[test]
+#[ignore]
+fn adv_weakest_below_search() {
+    for f in [
+        vec![Fault::CausePastBound],
+        vec![Fault::CoverAfterCause],
+        vec![Fault::AheadPaysSender],
+        vec![Fault::PenaltyToReserve],
+        vec![Fault::TakeFeeNotTaken],
+        vec![Fault::RewardFromPool],
+        vec![Fault::DueNotGrown],
+        vec![Fault::TakeBuyRoundsDown],
+        vec![Fault::FeeToReserve],
+        vec![Fault::NoCoverAhead],
+        vec![Fault::SharesAfterDebt],
+        vec![Fault::LegIgnoresLent],
+        vec![Fault::AheadPaysSender, Fault::RewardFromPool],
+        vec![Fault::NoCoverAhead, Fault::RewardFromPool],
+        vec![Fault::NoCoverAhead, Fault::CoverNotToInside],
+        vec![Fault::PoolSellRoundsUp],
+        vec![Fault::PoolBuyRoundsDown],
+    ] {
+        let rules = Rules {
+            name: "search",
+            faults: f.iter().fold(ADOPTED.faults, |all, x| all.with(*x)),
+            ..ADOPTED
+        };
+        let got = std::panic::catch_unwind(|| weakest_page(rules));
+        println!("below-search {f:?}: {got:?}");
+    }
+}
+
 #[test]
 fn adv_weakest_shares() {
     let got = weakest_shares(ADOPTED);
@@ -976,6 +1326,10 @@ struct Drain {
     sd_after: u64,
     least_room_ppm: u64,
     covers: u32,
+    /// The founder's wait (R1): waits that ended and the longest, in seconds; those still
+    /// waiting when the slices stopped (how many, the longest so far).
+    waits: (u32, u32),
+    still: (u32, u32),
     lp_shares_left_ppm: u64,
     attackers: i128,
     ann: i128,
@@ -1068,6 +1422,7 @@ fn drain(rules: Rules, days: u32, arbitrageur: bool) -> Drain {
             least_room_ppm = least_room_ppm.min((r - sd) as u128 as u64 * 1_000_000 / r);
         }
     }
+    let (waits, still) = ((w.leavers.ended, w.leavers.worst), w.leavers.still(w.now));
     let _ = w.act("lp", Action::Two(Action2::ClaimExit { market: MK }));
     let _ = w.act("lp", Action::Two(Action2::CancelExit { market: MK }));
     let left = w.m.ledger.balance(&Address::spot("lp"), share);
@@ -1084,6 +1439,8 @@ fn drain(rules: Rules, days: u32, arbitrageur: bool) -> Drain {
         sd_after,
         least_room_ppm,
         covers,
+        waits,
+        still,
         lp_shares_left_ppm: left as u128 as u64 * 1_000_000 / shares,
         attackers: after.0 - before.0,
         ann: after.1 - before.1,
@@ -1116,6 +1473,11 @@ fn adv_drain() {
             d.arbitrageur,
             d.booked,
             d.unpaid
+        );
+        println!(
+            "THE LEAVER'S WAIT, adv-drain, {}: the founder's request for every share, {} days of slices (a poke every 600 s): waits ended {}, the longest {} s; still waiting when the slices stop: {} (the longest so far {} s)",
+            if arbitrageur { "an arbitrageur after every cover" } else { "nobody else trades" },
+            d.days, d.waits.0, d.waits.1, d.still.0, d.still.1
         );
         assert_eq!(d.booked, 0);
     }
@@ -1923,8 +2285,12 @@ fn drained_by_pokes(rules: Rules) -> Option<String> {
         },
     );
     let poke = Action::Two(Action2::Poke { market: MK });
-    // (Run 5, the 22:30 decision, A: the pokes are ann's own. A stranger's poke would be
-    // followed by K1, and her cover would hide what the slice did to the reserve.)
+    // (Run 5, the 22:30 decision, A, and 19 Dec 01:20: anybody's poke, ann's own too, is
+    // followed by K1, and her cover would hide what the slice did to the reserve. The pokes
+    // are made with the clock's K1 held back, as `tick`.)
+    w.m.faults = w.m.faults.with(Fault::ClockNoCover);
+    let mut leavers = ex_model::check2::Leavers::default();
+    leavers.after(&w.m, w.now);
     for _ in 0..(30 * DAY / 600) {
         w.wait(600);
         let (next, out) = w.m.step(w.now, "ann", &poke).expect("a poke");
@@ -1932,7 +2298,14 @@ fn drained_by_pokes(rules: Rules) -> Option<String> {
             return Some(t);
         }
         w.m = next;
+        leavers.after(&w.m, w.now);
     }
+    println!(
+        "THE LEAVER'S WAIT, drained by pokes (the founder asks for every share, ann owes 40% of the quote reserve, a poke every 600 s for 30 days): waits ended {}, the longest {} s; still waiting at the end {:?} (how many, the longest so far in s)",
+        leavers.ended,
+        leavers.worst,
+        leavers.still(w.now)
+    );
     // (Printed, not promised: where 30 days of slices leave the line.)
     let (line, y) = (w.m.line(MK, 1), w.m.markets[&MK].y);
     println!(
@@ -3509,21 +3882,45 @@ struct Crowd {
     owed: u64,
     /// The first step that left somebody short, as I16 says it.
     first: Option<String>,
+    /// THE INTEREST DUE over all the hours: C4's figure of every hour's poke, before the
+    /// bound (what was charged and what was not, together). And THE LARGEST SHORTFALL at any
+    /// hour's end: the atoms of one position's debt that I16's test says its collateral does
+    /// not repay (0: nobody was ever short).
+    due: u64,
+    shortfall: u64,
 }
 
 /// `n` longs of 100,000 quote each, all at their line in one block, the rate at its ceiling
 /// (floor, initial and ceiling 5,000,000 ppm a year); nobody trades; one poke an hour, whose
 /// clock step makes at most `covers_per_action` (2) cover steps.
 fn crowd(rules: Rules, n: u32, hours: u32, held: bool) -> Crowd {
-    const EACH: u64 = 100_000;
-    let mut w = market(rules, n as u64 * EACH + 1_000_000);
+    crowd_of(rules, n, hours, held, 100_000, None)
+}
+
+/// `crowd` with every long buying `each` base on credit (100,000 in `crowd`), and with the
+/// market's `penalty_ppm` and its two margins set (None: the defaults).
+fn crowd_of(
+    rules: Rules,
+    n: u32,
+    hours: u32,
+    held: bool,
+    each: u64,
+    penalty: Option<(u32, u32)>,
+) -> Crowd {
+    let mut w = market(rules, n as u64 * each + 1_000_000);
     w.quick = true;
     // (A world that is only measured: what breaks is counted, not asserted.)
     w.held = w.held && held;
     set(&mut w, &|p| {
         p.rate_floor_ppm = p.rate_ceiling_ppm;
         p.rate_initial_ppm = p.rate_ceiling_ppm;
+        if let Some((penalty, margin)) = penalty {
+            p.penalty_ppm = penalty;
+            p.maintenance_margin_ppm = margin;
+            p.creation_margin_ppm = p.creation_margin_ppm.max(margin);
+        }
     });
+    assert!(params(&w).holds(), "the tie does not allow this market");
     let names: Vec<String> = (0..n).map(|i| format!("crowd{i}")).collect();
     for who in &names {
         for token in [BASE, QUOTE] {
@@ -3531,7 +3928,7 @@ fn crowd(rules: Rules, n: u32, hours: u32, held: bool) -> Crowd {
                 .fund(&Address::spot(who), token, RICH, terms::SPOT);
             w.ok(who, Action::Two(Action2::OpenMargin { market: MK, token }));
         }
-        w.long(who, 2 * EACH, EACH);
+        w.long(who, 2 * each, each);
     }
     for who in &names {
         w.withdraw_to_the_line(who, 0);
@@ -3548,11 +3945,22 @@ fn crowd(rules: Rules, n: u32, hours: u32, held: bool) -> Crowd {
         forgone: 0,
         owed,
         first: None,
+        due: 0,
+        shortfall: 0,
     };
     for h in 1..=hours {
         w.wait(HOUR);
         let (cut, short) = (w.bound, w.defaults);
+        {
+            // C4's figure of this hour's clock step, read from the state before it.
+            let m2 = &w.m.s2.markets[&MK];
+            let d = &m2.debt[1];
+            let dt = w.now - m2.time;
+            r.due += ex_model::debt::interest(d.sd, d.rate, dt, m2.params.accrue_max, d.icarry).0;
+        }
         poke(&mut w);
+        let worst = ex_model::check2::largest_shortfall(&w.m);
+        r.shortfall = r.shortfall.max(worst.map_or(0, |s| s.3));
         if w.defaults > short {
             r.broke.get_or_insert(h);
             r.short_hours += 1;
@@ -3606,6 +4014,10 @@ fn crowd_report(sizes: &[u32], held: bool) -> Vec<(u32, Crowd, Crowd)> {
             a.owed, a.broke, a.short_hours, a.booked, a.covers, a.outside_most,
             both.broke, both.booked, both.covers, both.outside_most, both.bound, both.bound_hours, both.forgone,
             started.elapsed().as_secs()
+        );
+        println!(
+            "    {n:>3} at the line. THE INTEREST DUE over the {hours} hours: A alone {} (all of it charged), A and B {} ({} of it not charged). THE LARGEST SHORTFALL at an hour's end, in atoms of one position's debt: A alone {}, A and B {}.",
+            a.due, both.due, both.forgone, a.shortfall, both.shortfall
         );
         println!(
             "    A and B, {} hours short; the first: {:?}\n    A alone, the first: {:?}",
@@ -3684,6 +4096,51 @@ const CROWD_PAST_100: [(u32, u32, u32, Option<u32>, u32, u64); 2] = [
     (150, 900, 149, Some(71), 12, 70_683),
     (200, 1_200, 199, Some(64), 196, 1_625_722),
 ];
+
+/// SEARCH (R1, measuring only): the crowd at a penalty of 10% with small positions, under the
+/// bound's ppm taken of 1,000,000 (101) and under the rules (111). `EX_CROWD10`: a list of
+/// `n:each:hours:margin` (the maintenance margin in ppm, 1,250,000 when left out).
+#[test]
+#[ignore]
+fn adv_crowd_ten_percent_search() {
+    let list = std::env::var("EX_CROWD10").unwrap_or_else(|_| "150:10000:450".to_string());
+    for item in list.split(',') {
+        let f: Vec<u64> = item
+            .split(':')
+            .filter_map(|x| x.trim().parse().ok())
+            .collect();
+        let (n, each, hours) = (f[0] as u32, f[1], f[2] as u32);
+        let market = Some((100_000, f.get(3).copied().unwrap_or(1_250_000) as u32));
+        let started = std::time::Instant::now();
+        let of_one = crowd_of(
+            less("B of one", Fault::InterestBoundOfOne),
+            n,
+            hours,
+            false,
+            each,
+            market,
+        );
+        let rules = crowd_of(ADOPTED, n, hours, false, each, market);
+        let exact = crowd_of(
+            less("B exact", Fault::InterestBoundExact),
+            n,
+            hours,
+            false,
+            each,
+            market,
+        );
+        println!(
+            "crowd10 {n} x {each}: I16's own test, nothing more: short first {:?}, {} hours, largest shortfall {}, bound first {:?} in {} hours",
+            exact.broke, exact.short_hours, exact.shortfall, exact.bound, exact.bound_hours
+        );
+        println!(
+            "crowd10 {n} x {each}, {hours} h, market {market:?}: owed {}; 101: short first {:?}, {} hours, largest shortfall {}, bound first {:?} in {} hours, first: {:?}; 111: short {:?}, {} hours, shortfall {}, bound first {:?} in {} hours, not charged {} of {} due ({} s)",
+            of_one.owed, of_one.broke, of_one.short_hours, of_one.shortfall, of_one.bound, of_one.bound_hours, of_one.first,
+            rules.broke, rules.short_hours, rules.shortfall, rules.bound, rules.bound_hours, rules.forgone, rules.due,
+            started.elapsed().as_secs()
+        );
+    }
+}
 
 /// The crowd at sizes too long for the suite (`EX_CROWD`, a list; default 300, 400).
 /// A alone (C4b planted off) is MEASURED and printed; under the rules NOBODY IS SHORT and K6

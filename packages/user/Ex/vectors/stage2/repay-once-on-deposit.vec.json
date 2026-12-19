@@ -2,7 +2,7 @@
   "v": 1,
   "name": "repay-once-on-deposit",
   "rules": ["12", "M1", "M2", "I13", "I9"],
-  "note": "Run 4 (vi): `toMargin` sends ONE repayment. Bob owes quote. Carol sends 1,000,000 quote into his margin row (not counted: he owes what he owed). Bob's `toMargin` of 2,000,000 quote counts the stranger's deposit (M1), moves his own, and repays ONCE with both: two transfers, `move` then one `repay` of 3,000,000. Then the same with the deposit in the token he does NOT owe: carol's 10,000 base are counted into `held` and only what he moved repays. A move OUT keeps its order: carol sends 1,000,000 quote again and bob's `toSpot` of base repays it first (it reads the line after the repayment), then moves: `repay`, `move`. (Planted: the counted deposit repays apart, before the move: three transfers.)",
+  "note": "Run 4 (vi): `toMargin` sends ONE repayment. Bob owes quote. Carol sends 1,000,000 quote into his margin row (not counted: he owes what he owed). Bob's `toMargin` of 2,000,000 quote counts the stranger's deposit (M1), moves his own, and repays ONCE with both: two transfers, `move` then one `repay` of 3,000,000. Then the same with the deposit in the token he does NOT owe: carol's 10,000 base are counted into `held` and only what he moved repays. A move OUT keeps its order: carol sends 1,000,000 quote again and bob's `toSpot` of base repays it first (it reads the line after the repayment), then moves: `repay`, `move`. (Planted: the counted deposit repays apart, before the move: three transfers.) ALL IN THE BLOCK OF HIS BORROW: no clock step. (19 Dec 01:20: in a later block whose clock step charges interest, the clock's K1 looks at the weakest position first, the sender's own too; a deposit it finds in that row is counted and repaid there, apart from and before the move.)",
   "config": { "max_levels": 32, "open": 47 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -193,7 +193,7 @@
       }
     },
     {
-      "time": 1005,
+      "time": 1004,
       "sender": "carol",
       "action": "tokens.transfer",
       "args": { "token": 2, "from": "carol.carol.0.0", "to": "ex.bob.17.1", "amount": "1000000" },
@@ -205,7 +205,7 @@
       }
     },
     {
-      "time": 1006,
+      "time": 1004,
       "sender": "bob",
       "action": "toMargin",
       "args": { "market": 1, "token": 2, "amount": "2000000" },
@@ -218,26 +218,18 @@
         ],
         "events": [
           {
-            "name": "clockChanged",
-            "fields": [1, "1870092825054503", 1006]
-          },
-          {
-            "name": "poolChanged",
-            "fields": [1, "995000000", "100502512563", "1000000000", "0", "502515", 1006]
-          },
-          {
             "name": "debtChanged",
-            "fields": [1, 2, "500015078", "2147548398952569836", 50000, 1000, 0, "0", "0", "0", 0, 0, "15000000", "2147548398952569836", 1006]
+            "fields": [1, 2, "500015076", "2147548398926954496", 50000, 1000, 0, "0", "0", "0", 0, 0, "15000000", "2147548398926954496", 1004]
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "15000000", "0", "0", "2147548398952569836", 0]
+            "fields": ["bob", 1, "15000000", "0", "0", "2147548398926954496", 0]
           }
         ]
       }
     },
     {
-      "time": 1007,
+      "time": 1004,
       "sender": "carol",
       "action": "tokens.transfer",
       "args": { "token": 1, "from": "carol.carol.0.0", "to": "ex.bob.17.1", "amount": "10000" },
@@ -249,7 +241,7 @@
       }
     },
     {
-      "time": 1008,
+      "time": 1004,
       "sender": "bob",
       "action": "toMargin",
       "args": { "market": 1, "token": 2, "amount": "2000000" },
@@ -262,26 +254,18 @@
         ],
         "events": [
           {
-            "name": "clockChanged",
-            "fields": [1, "1870106338626423", 1008]
-          },
-          {
-            "name": "poolChanged",
-            "fields": [1, "995000000", "100502512563", "1000000000", "0", "502518", 1008]
-          },
-          {
             "name": "debtChanged",
-            "fields": [1, 2, "498015081", "2138958464429184782", 50000, 1000, 0, "0", "0", "0", 0, 0, "15010000", "2138958464429184782", 1008]
+            "fields": [1, 2, "498015076", "2138958464334954496", 50000, 1000, 0, "0", "0", "0", 0, 0, "15010000", "2138958464334954496", 1004]
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "15010000", "0", "0", "2138958464429184782", 0]
+            "fields": ["bob", 1, "15010000", "0", "0", "2138958464334954496", 0]
           }
         ]
       }
     },
     {
-      "time": 1009,
+      "time": 1004,
       "sender": "carol",
       "action": "tokens.transfer",
       "args": { "token": 2, "from": "carol.carol.0.0", "to": "ex.bob.17.1", "amount": "1000000" },
@@ -293,7 +277,7 @@
       }
     },
     {
-      "time": 1010,
+      "time": 1004,
       "sender": "bob",
       "action": "toSpot",
       "args": { "market": 1, "token": 1, "amount": "1000" },
@@ -306,20 +290,12 @@
         ],
         "events": [
           {
-            "name": "clockChanged",
-            "fields": [1, "1870119807190641", 1010]
-          },
-          {
-            "name": "poolChanged",
-            "fields": [1, "995000000", "100502512563", "1000000000", "0", "502520", 1010]
-          },
-          {
             "name": "debtChanged",
-            "fields": [1, 2, "497015083", "2134663497184740598", 50000, 1000, 0, "0", "0", "0", 0, 0, "15009000", "2134663497184740598", 1010]
+            "fields": [1, 2, "497015076", "2134663497038954496", 50000, 1000, 0, "0", "0", "0", 0, 0, "15009000", "2134663497038954496", 1004]
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "15009000", "0", "0", "2134663497184740598", 0]
+            "fields": ["bob", 1, "15009000", "0", "0", "2134663497038954496", 0]
           }
         ]
       }
@@ -346,7 +322,7 @@
         "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "995000000", "quote": "100502512563", "feeBase": "0", "feeQuote": "502520", "shares": "1000000000" } }
+            "market": { "pool": { "base": "995000000", "quote": "100502512563", "feeBase": "0", "feeQuote": "502513", "shares": "1000000000" } }
           }
         }
       },
@@ -377,7 +353,7 @@
         "answer": {
           "public": {
             "market": {
-              "clock": { "time": 1010, "slow": "1870119807190641", "referenceReserves": { "base": "999950084", "quote": "100004991818" } }
+              "clock": { "time": 1004, "slow": "1870079266324480", "referenceReserves": { "base": "999999999", "quote": "99999999995" } }
             }
           }
         }
@@ -389,7 +365,7 @@
             "market": {
               "debt": [
                 { "token": 1, "debt": "0", "shares": "0", "ratePpm": 50000, "stepped": 1000, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": null },
-                { "token": 2, "debt": "497015083", "shares": "2134663497184740598", "ratePpm": 50000, "stepped": 1000, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": { "collateral": "15009000", "shares": "2134663497184740598" } }
+                { "token": 2, "debt": "497015076", "shares": "2134663497038954496", "ratePpm": 50000, "stepped": 1000, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": { "collateral": "15009000", "shares": "2134663497038954496" } }
               ]
             }
           }
@@ -417,7 +393,7 @@
           "me": {
             "position": {
               "held": { "base": "15009000", "quote": "0" },
-              "debtShares": ["0", "2134663497184740598"],
+              "debtShares": ["0", "2134663497038954496"],
               "lendOrders": 0
             }
           }

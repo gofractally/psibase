@@ -1831,12 +1831,18 @@ fn debts() -> Vec<(String, Value)> {
             .done(),
     );
     out.push(
-        long(s2("repay-once-on-deposit", &["12", "M1", "M2", "I13", "I9"], "Run 4 (vi): `toMargin` sends ONE repayment. Bob owes quote. Carol sends 1,000,000 quote into his margin row (not counted: he owes what he owed). Bob's `toMargin` of 2,000,000 quote counts the stranger's deposit (M1), moves his own, and repays ONCE with both: two transfers, `move` then one `repay` of 3,000,000. Then the same with the deposit in the token he does NOT owe: carol's 10,000 base are counted into `held` and only what he moved repays. A move OUT keeps its order: carol sends 1,000,000 quote again and bob's `toSpot` of base repays it first (it reads the line after the repayment), then moves: `repay`, `move`. (Planted: the counted deposit repays apart, before the move: three transfers.)", DEBT).usual().wallet("carol", 2, 2_000_000).wallet("carol", 1, 10_000), "bob", 10_000_000, 5_000_000)
+        long(s2("repay-once-on-deposit", &["12", "M1", "M2", "I13", "I9"], "Run 4 (vi): `toMargin` sends ONE repayment. Bob owes quote. Carol sends 1,000,000 quote into his margin row (not counted: he owes what he owed). Bob's `toMargin` of 2,000,000 quote counts the stranger's deposit (M1), moves his own, and repays ONCE with both: two transfers, `move` then one `repay` of 3,000,000. Then the same with the deposit in the token he does NOT owe: carol's 10,000 base are counted into `held` and only what he moved repays. A move OUT keeps its order: carol sends 1,000,000 quote again and bob's `toSpot` of base repays it first (it reads the line after the repayment), then moves: `repay`, `move`. (Planted: the counted deposit repays apart, before the move: three transfers.) ALL IN THE BLOCK OF HIS BORROW: no clock step. (19 Dec 01:20: in a later block whose clock step charges interest, the clock's K1 looks at the weakest position first, the sender's own too; a deposit it finds in that row is counted and repaid there, apart from and before the move.)", DEBT).usual().wallet("carol", 2, 2_000_000).wallet("carol", 1, 10_000), "bob", 10_000_000, 5_000_000)
+            .same()
             .step("carol", move_tokens(2, "carol.carol.0.0", "ex.bob.17.1", 1_000_000))
+            .same()
             .step("bob", to_margin(1, 2, 2_000_000))
+            .same()
             .step("carol", move_tokens(1, "carol.carol.0.0", "ex.bob.17.1", 10_000))
+            .same()
             .step("bob", to_margin(1, 2, 2_000_000))
+            .same()
             .step("carol", move_tokens(2, "carol.carol.0.0", "ex.bob.17.1", 1_000_000))
+            .same()
             .step("bob", to_spot(1, 1, 1_000))
             .done(),
     );
@@ -1968,13 +1974,13 @@ fn pay_backs() -> Vec<(String, Value)> {
             .done(),
     );
     out.push(
-        long(s2("payback-outside-and-band", &["15", "9b", "M3", "12"], "Rule 15 is never refused for margin, and the band applies to it. Bob buys from alice's ask and takes collateral back to his line. Carol sells a little into the pool (0.4% down; bob is inside, K1 covers nobody); a day later the average has followed the pool and bob is outside his line: one atom of collateral may not leave (`over the margin limit`). His own `payBack` of a part is accepted all the same, and no cover of his own position comes before it (rule 15's K1 passes over the sender's own position: paying back is never preceded by a cover of one's own position). With a worst price over the market's it does nothing (`nothing done`). Carol then sells into the pool to the band's edge (`stopped = 3`; bob is inside again, so K1 covers nobody); bob's `payBack` of the rest sells only what the band lets the pool take (`stopped = 3`).", DEBT).usual().step("alice", post(1, SELL, 100_000_000, p(801))), "bob", 10_000_000, 5_000_000)
+        long(s2("payback-outside-and-band", &["15", "9b", "M3", "12"], "Rule 15 is never refused for margin, and the band applies to it. Bob buys from alice's ask and takes collateral back to his line. Carol sells a little into the pool (0.4% down; bob is inside, K1 covers nobody); an hour later the average has followed the pool and bob is outside his line: one atom of collateral may not leave (`over the margin limit`). His own `payBack` of a part is accepted all the same, and no cover of his own position comes before it (rule 15's own K1 passes over the sender's own position; the rate is 1 ppm a year in this vector's config, so no interest is due and the clock's K1 does not run: where interest is due the clock's K1 covers the weakest whoever owns it, the sender of a `payBack` too, 19 Dec 01:20). With a worst price over the market's it sells nothing and is accepted all the same, `stopped` 0 (the coordinator's readings at rule 15, 19 Dec: nothing sold is accepted; a repayment is never refused for the price). Carol then sells into the pool to the band's edge (`stopped = 3`; bob is inside again, so K1 covers nobody); bob's `payBack` of the rest sells only what the band lets the pool take (`stopped = 3`).", DEBT).defaults(&[("rateFloorPpm", 1), ("rateInitialPpm", 1), ("rateCeilingPpm", 1)]).usual().step("alice", post(1, SELL, 100_000_000, p(801))), "bob", 10_000_000, 5_000_000)
             .then(|v| {
                 let n = v.most("bob", 1, 15_000_000, |n| to_spot(1, 1, n));
                 vec![("bob", to_spot(1, 1, n))]
             })
             .step("carol", take(1, SELL, 2_000_000, ANY_SELL, 0))
-            .wait(86_400)
+            .wait(3_600)
             .step("bob", to_spot(1, 1, 1))
             .step("bob", pay_back(1, 100_000_000, ANY_SELL))
             .step("bob", pay_back(1, 0, p(900)))
@@ -1982,9 +1988,35 @@ fn pay_backs() -> Vec<(String, Value)> {
             .step("bob", pay_back(1, 0, ANY_SELL))
             .done(),
     );
+    // Run 5, the coordinator's readings at rule 15 (19 Dec), (2): nothing sold is accepted.
+    out.push(
+        long(
+            long(
+                s2("payback-nothing-sold", &["15", "C1", "C4", "K1", "12"], "Rule 15, run 5 (the coordinator's readings at rule 15, 19 Dec): NOTHING SOLD IS ACCEPTED. A `payBack` whose sale sells nothing is not refused: its clock step and the covers that step made stand (they are for others; a refusal would take them back), and a repayment is never refused for the price. Dave is long on borrowed quote with 25,000,000 base of collateral beside the 5,000,000 he bought; bob is long the same 5,000,000 with his collateral taken back to his line. Carol sells 2,000,000 base into the pool; an hour later the average has followed and bob is outside his line. The first action of that block is dave's `payBack` of all he owes at a worst price of 112.5, over the market's: its clock step charges the hour's interest and K1 follows, one cover step of bob (the reward dave's); the sale itself sells nothing. Accepted: nothing traded, `repaid` 0, `stopped` 0 (his own price), and bob's cover stands. Again in that block: no clock step, nothing sold, accepted, no transfer. (Planted, the rule before: the first is `nothing done`, and bob's cover is undone with it.)", DEBT)
+                    .usual()
+                    .step("alice", post(1, SELL, 100_000_000, p(801))),
+                "dave",
+                25_000_000,
+                5_000_000,
+            ),
+            "bob",
+            10_000_000,
+            5_000_000,
+        )
+        .then(|v| {
+            let n = v.most("bob", 1, 15_000_000, |n| to_spot(1, 1, n));
+            vec![("bob", to_spot(1, 1, n))]
+        })
+        .step("carol", take(1, SELL, 2_000_000, ANY_SELL, 0))
+        .wait(3_600)
+        .step("dave", pay_back(1, 0, p(900)))
+        .same()
+        .step("dave", pay_back(1, 0, p(900)))
+        .done(),
+    );
     // Run 5, the coordinator's word on rule 15 (19 Dec): a repayment never weakens the position.
     out.push(
-        long(s2("payback-not-under-break-even", &["15", "9b", "I17"], "Rule 15, run 5 (the coordinator's word on rule 15, 19 Dec): A REPAYMENT NEVER WEAKENS THE POSITION. `payBack` sells collateral only at a price that, with the fee, is not under the position's own break-even (debt over collateral), and after every leg `C' * D >= C * D'`, exact. Bob owes 501,086,550 quote against 5,369,071 base (his collateral is set so): break-even 93.328, with the fee of 0.1% 93.422. Carol sells into the pool to the band's edge (97.5; `stopped = 3`). Dave rests three bids: 200,000 base at 96 (over bob's break-even), 500,000 at 93.375 (over his break-even, UNDER it once the fee is counted) and 3,000,000 at 93 (under it). (1) Bob's `payBack` of ONE atom: one base atom would raise 97 quote and its fee is one more base atom, two atoms of collateral for 97 of debt where his collateral is worth 93.3 an atom: the exact test does not make the leg and nothing is sold, `nothing done` (planted: the exact test not asked: accepted, an atom weaker). (2) His `payBack` of everything: the pool leg takes the 106,485 base the band lets it (10,381,239 quote), the bid at 96 is filled whole (200,000 base, 19,200,000 quote), and the sale STOPS at the bid at 93.375: 93.375 * 5,369,071 * 1,000,000 < 501,086,555 * 1,001,000 (what he owes at that second). `stopped = 3` (the band left pool trade undone); 29,581,239 repaid, fee 307; he owes 471,505,317 against 5,062,279, and both bids under his break-even are untouched. (Planted, the break-even taken without the fee: the bid at 93.375 is taken too. Planted, the rule before, any price: all three bids are taken and he is left WEAKER, break-even 93.33 before and 93.55 after; the model's checker says so.) (3) The same `payBack` again, in the same block: his position is stronger now (break-even 93.141, with the fee 93.234), so the bid at 93.375 is over it and is filled, 500,000 base for 46,687,500; the bid at 93 is still under it and stays. The break-even is taken ONCE, when a `payBack`'s sale begins.", DEBT).usual().step("alice", post(1, SELL, 100_000_000, p(801))), "bob", 10_000_000, 5_000_000)
+        long(s2("payback-not-under-break-even", &["15", "9b", "I17"], "Rule 15, run 5 (the coordinator's word on rule 15, 19 Dec): A REPAYMENT NEVER WEAKENS THE POSITION. `payBack` sells collateral only at a price that, with the fee, is not under the position's own break-even (debt over collateral), and after every leg `C' * D >= C * D'`, exact. Bob owes 501,086,550 quote against 5,369,071 base (his collateral is set so): break-even 93.328, with the fee of 0.1% 93.422. Carol sells into the pool to the band's edge (97.5; `stopped = 3`). Dave rests three bids: 200,000 base at 96 (over bob's break-even), 500,000 at 93.375 (over his break-even, UNDER it once the fee is counted) and 3,000,000 at 93 (under it). (1) Bob's `payBack` of ONE atom: one base atom would raise 97 quote and its fee is one more base atom, two atoms of collateral for 97 of debt where his collateral is worth 93.3 an atom: the exact test does not make the leg and nothing is sold: ACCEPTED, `stopped` = 4, his own break-even (the coordinator's readings at rule 15, 19 Dec: nothing sold is accepted, and the own break-even has a code of its own; planted: `nothing done`; planted: `stopped` 0; planted, the exact test not asked: an atom is sold and he is an atom weaker). (2) His `payBack` of everything: the pool leg takes the 106,485 base the band lets it (10,381,239 quote), the bid at 96 is filled whole (200,000 base, 19,200,000 quote), and the sale STOPS at the bid at 93.375: 93.375 * 5,369,071 * 1,000,000 < 501,086,555 * 1,001,000 (what he owes at that second). `stopped = 3` (the band left pool trade undone: where the band did and the own break-even ended the sale too, 3 is said, not 4, since a later block lets the pool take more; planted: 4); 29,581,239 repaid, fee 307; he owes 471,505,317 against 5,062,279, and both bids under his break-even are untouched. (Planted, the break-even taken without the fee: the bid at 93.375 is taken too. Planted, the rule before, any price: all three bids are taken and he is left WEAKER, break-even 93.33 before and 93.55 after; the model's checker says so.) (3) The same `payBack` again, in the same block: his position is stronger now (break-even 93.141, with the fee 93.234), so the bid at 93.375 is over it and is filled, 500,000 base for 46,687,500; the bid at 93 is still under it and stays. The break-even is taken ONCE, when a `payBack`'s sale begins.", DEBT).usual().step("alice", post(1, SELL, 100_000_000, p(801))), "bob", 10_000_000, 5_000_000)
             .then(|v| {
                 // His collateral is set so that the bid at 93.375 lies between his break-even
                 // and his break-even with the fee: `C = D * 1.0005 / 93.375`.
@@ -2177,7 +2209,7 @@ fn covers() -> Vec<(String, Value)> {
             .done(),
     );
     out.push(
-        outside(s2("cover-before-own-margin", &["K1", "9m", "M2", "I9", "K3"], "K1 before the sender's OWN margin take (run 4: K1 does not pass over the sender's own position). Bob is outside his line (the pool was sold 0.4% down and a day passed). He sells 100,000 base from his margin account: K1 covers his own position one step first (`covers` 1 in the result; the reward comes to his SPOT row), and the take's own legs then work on the position AS THE COVER LEFT IT: after the action the position holds and owes the cover's figures less the sale and what the sale repaid (event 10), and the margin rows hold exactly `held`. He is inside again: a second margin sale covers nobody. RUN 5 (K3): the one step K1 makes takes the least that leaves bob inside.", DEBT), 5_000_000, 2_000_000, 86_400)
+        outside(s2("cover-before-own-margin", &["K1", "9m", "M2", "I9", "K3"], "K1 before the sender's OWN margin take (run 4: K1 does not pass over the sender's own position). Bob is outside his line (the pool was sold 0.4% down and an hour passed; the rate is 1 ppm a year in this vector's config, so no interest is due in the hour and the clock's K1, which follows the interest, does not run: where interest is due, the clock's K1 covers him before the take's own, 19 Dec 01:20). He sells 100,000 base from his margin account: K1 covers his own position one step first (`covers` 1 in the result; the reward comes to his SPOT row), and the take's own legs then work on the position AS THE COVER LEFT IT: after the action the position holds and owes the cover's figures less the sale and what the sale repaid (event 10), and the margin rows hold exactly `held`. He is inside again: a second margin sale covers nobody. RUN 5 (K3): the one step K1 makes takes the least that leaves bob inside.", DEBT).defaults(&[("rateFloorPpm", 1), ("rateInitialPpm", 1), ("rateCeilingPpm", 1)]), 5_000_000, 2_000_000, 3_600)
             .step("bob", take_m(1, SELL, 100_000, ANY_SELL, 0))
             .step("bob", take_m(1, SELL, 100_000, ANY_SELL, 0))
             .done(),
@@ -2188,7 +2220,7 @@ fn covers() -> Vec<(String, Value)> {
             long(
                 long(
                     long(
-                        s2("hold-take-ends", &["K1", "K3", "9", "12", "15", "14"], "K1a (run 5, the coordinator's 21:00 decision, point 2): while a weakest position is not inside its line after K1, an action's legs that TAKE end before their first; `payBack` is never stopped. Bob, carol and dave are long on borrowed quote and take their collateral back to their lines in one block; in that block alice sells 5,000,000 base, and a day later the average has followed the pool down: all three are outside. (1) Alice's `toSpot` of one quote atom out of her own margin row, which owes nothing, is `covers come first`, and so is her `withdrawMargin` of it: nothing is taken out of a margin row while somebody is outside. (2) Alice buys 1,000 base: K1 covers two of the three (`covers` 2; each step the least that leaves its position inside), the third is still outside, and her own legs END before their first: the action is accepted, `stopped` 2, nothing bought; the two covers and the clock step stand. (3) In that block her `toSpot` is still `covers come first`. (4) Bob, the one still outside, sends `payBack` of all he owes: K1 passes over his own position, and the sale is made while he is outside: paying back is never stopped. (5) In that block nobody is outside: alice's `toSpot` is taken and her take buys. (Planted: the legs go on in (2); the moves are made in (1); `payBack` is refused in (4); K1 without its bound covers all three in (2) and the take buys.)", DEBT)
+                        s2("hold-take-ends", &["K1", "K3", "9", "12", "15", "14"], "K1a (run 5, the coordinator's 21:00 decision, point 2): while a weakest position is not inside its line after K1, an action's legs that TAKE end before their first; `payBack` is never stopped. Bob, carol and dave are long on borrowed quote and take their collateral back to their lines in one block; in that block alice sells 5,000,000 base, and a day later the average has followed the pool down: all three are outside. (1) Alice's `toSpot` of one quote atom out of her own margin row, which owes nothing, is `covers come first`, and so is her `withdrawMargin` of it: nothing is taken out of a margin row while somebody is outside. (2) Alice buys 1,000 base: K1 covers two of the three (`covers` 2; each step the least that leaves its position inside), the third is still outside, and her own legs END before their first: the action is accepted, `stopped` 2, nothing bought; the two covers and the clock step stand. (3) In that block her `toSpot` is still `covers come first`. (4) In that block (no clock step: since 19 Dec 01:20 the clock's K1 would cover him, the sender, first) bob, the one still outside, sends `payBack` of all he owes: rule 15's own K1 passes over his own position, and the sale is made while he is outside: paying back is never stopped. (5) In that block nobody is outside: alice's `toSpot` is taken and her take buys. (Planted: the legs go on in (2); the moves are made in (1); `payBack` is refused in (4); K1 without its bound covers all three in (2) and the take buys.)", DEBT)
                             .usual()
                             .step("alice", post(1, SELL, 100_000_000, p(801))),
                         "bob",
@@ -2229,6 +2261,7 @@ fn covers() -> Vec<(String, Value)> {
         .step("alice", take(1, BUY, 1_000, ANY_BUY, 0))
         .same()
         .step("alice", to_spot(1, 2, 1))
+        .same()
         .step("bob", pay_back(1, 0, ANY_SELL))
         .same()
         .step("alice", to_spot(1, 2, 1))
@@ -2299,6 +2332,91 @@ fn covers() -> Vec<(String, Value)> {
         .same()
         .done(),
     );
+    // Run 5, R1 (the coordinator's decision on the stale read, shape (a)): poke, read, enter.
+    out.push(
+        long(
+            s2("proportion-after-poke", &["4b", "4", "C1", "C4", "K1", "19"], "Rule 4b's read under stage 2, THE RULE (run 5, R1; the coordinator's decision on the stale read): the answer of `inProportion` is exact for an entry when the same transaction poked the market first. Bob is long at his line; alice sells the pool down and a day passes: a day's interest is due and bob is outside. (1) Erin reads `inProportion(1, base, 1,000,000)` as the block begins: answered on the rows as they stand; the clock is not stepped, so the pool's part of the day's interest is not yet in the fee pot and bob is not yet covered: an entry made with this answer would step the clock, cover bob, and find its amounts off the proportion (it converts the difference; the caller bounds that with `atLeast`). (2) Alice sends `poke`: the clock step charges the interest and K1 covers bob. (3) Erin reads again, same block: the answer has moved. (4) Alice enters with 1,000,000 base and the answer of (3), same block: no clock step (C1 is once a block time), nobody outside, nothing converted: 0 sold, 0 bought, no leg; she is given the shares of exactly what she brought. (Planted: the entry's clock step made again after the poke, the interest charged twice: the entry converts. Planted: the poke's cover left unmade: the entry's own K1 covers bob, the rows move, and it converts.)", DEBT)
+                .usual()
+                .step("alice", post(1, SELL, 100_000_000, p(801))),
+            "bob",
+            10_000_000,
+            5_000_000,
+        )
+        .then(|v| {
+            let n = v.most("bob", 1, 15_000_000, |n| to_spot(1, 1, n));
+            vec![("bob", to_spot(1, 1, n))]
+        })
+        .same()
+        .step("alice", take(1, SELL, 5_000_000, ANY_SELL, 0))
+        .wait(86_400)
+        .step("erin", proportion(1, 1, 1_000_000))
+        .same()
+        .step("alice", poke(1))
+        .same()
+        .step("erin", proportion(1, 1, 1_000_000))
+        .same()
+        .then(|v| {
+            let n = v.model().in_proportion(1, 1, 1_000_000).expect("the read");
+            vec![("alice", enter(1, 1_000_000, n, 0))]
+        })
+        .done(),
+    );
+    // A FINDING beside it: more positions outside than one action covers.
+    out.push(
+        long(
+            long(
+                long(
+                    s2("proportion-after-poke-crowd", &["4b", "4", "C1", "K1", "19"], "A FINDING (run 5, R1): `poke`, then `inProportion`, then `enterPool` in one block is NOT exact while more positions are outside their line than one action covers (`coversPerAction`, 2). Bob, carol and dave are long at their line; alice sells the pool down and a day passes: all three are outside. (1) Erin reads as the block begins (the clock not stepped). (2) Alice's `poke`: the clock step charges the interest and K1 covers two of the three; the third is still outside. (3) Erin reads again: the answer has moved. (4) Alice enters with 1,000,000 base and the answer of (3), same block: no clock step, but her entry's own K1 covers the third position first, which moves the rows, so her amounts are off the proportion and the difference is converted (a small leg, with its fee). (5) Erin reads a third time and alice enters with that answer in the same block, nobody outside: nothing is converted. A second `poke` in the block would not help (no clock step, so no cover), and `cover` is refused `nothing to cover` when nobody is outside, so a caller cannot make the read exact blind; it bounds the leg with `atLeast`.", DEBT)
+                        .usual()
+                        .step("alice", post(1, SELL, 100_000_000, p(801))),
+                    "bob",
+                    10_000_000,
+                    5_000_000,
+                ),
+                "carol",
+                10_000_000,
+                5_000_000,
+            ),
+            "dave",
+            10_000_000,
+            5_000_000,
+        )
+        .then(|v| {
+            let n = v.most("bob", 1, 15_000_000, |n| to_spot(1, 1, n));
+            vec![("bob", to_spot(1, 1, n))]
+        })
+        .same()
+        .then(|v| {
+            let n = v.most("carol", 1, 15_000_000, |n| to_spot(1, 1, n));
+            vec![("carol", to_spot(1, 1, n))]
+        })
+        .same()
+        .then(|v| {
+            let n = v.most("dave", 1, 15_000_000, |n| to_spot(1, 1, n));
+            vec![("dave", to_spot(1, 1, n))]
+        })
+        .same()
+        .step("alice", take(1, SELL, 5_000_000, ANY_SELL, 0))
+        .wait(86_400)
+        .step("erin", proportion(1, 1, 1_000_000))
+        .same()
+        .step("alice", poke(1))
+        .same()
+        .step("erin", proportion(1, 1, 1_000_000))
+        .same()
+        .then(|v| {
+            let n = v.model().in_proportion(1, 1, 1_000_000).expect("the read");
+            vec![("alice", enter(1, 1_000_000, n, 0))]
+        })
+        .same()
+        .step("erin", proportion(1, 1, 1_000_000))
+        .same()
+        .then(|v| {
+            let n = v.model().in_proportion(1, 1, 1_000_000).expect("the read");
+            vec![("alice", enter(1, 1_000_000, n, 0))]
+        })
+        .done(),
+    );
     out.push(
         margins(
             long(
@@ -2357,7 +2475,10 @@ fn covers() -> Vec<(String, Value)> {
                 &["9b", "I8", "C4", "9"],
                 "BROKEN PARAMETER, set by hand (run 5; actions-2.md I16 \"no default\" and rule 21's run 5 line): the band is OFF (`speedPpm` 0). Rule 21 as written takes it; no default is not promised in this vector, and what it shows is the books' accounting, not a cost the rules let anybody carry. 9b's second bound to the atom, and what interest then does to I8. `speedPpm` is 0 in this vector's config (no price band: only `R[t] >= SD[t]` bounds a pool leg). Bob owes 40,090,010,925 quote, two fifths of the reserve. Carol sells base: 1,495,011,358 is the most the pool takes in full (the quote reserve ends at 40,090,010,991, three atoms over what is lent after a second's interest, 40,090,010,988); one base atom more is `filled too little`. Ten minutes later a poke, bob's own (run 5, 22:30: K1 follows the interest in a clock step and passes over the sender's own position; a stranger's poke would cover bob, and in this by-hand state book a loss). C4's figure is 38,137 quote of interest and NONE of it is charged: with the reserve three atoms over what is lent bob cannot be covered in full (C4b). Until 22:30 it was charged, and what is lent stood 38,134 OVER the reserve (actions-2.md, I8, the run 4 line). What is lent stays 40,090,010,988; the pool has three atoms of quote it may pay out: carol's sale of 1,000,000 base is `nothing done`. (Planted: a pool leg may pay out what the pool has lent.)",
                 DEBT,
-            )),
+            ))
+            // No K1 step: the poke below books interest only (since 19 Dec 01:20 the clock's
+            // K1 covers the weakest whoever owns it, the sender of the poke too).
+            .defaults(&[("coversPerAction", 0)]),
             1000,
         )
         .then(|v| {
@@ -2645,7 +2766,7 @@ fn lenders() -> Vec<(String, Value)> {
         .done(),
     );
     out.push(
-        needed(lend_build(s2("notice-thins", &["16", "16b", "W", "L2", "C3", "7L", "M3", "K1", "14", "I11"], "Rules 16 and 16b. Bob's position stands on dave's bid at 99 (as in `lend-leave-free`). `giveNotice`: `not owner` (carol), `no order`, `not lendable` (alice's ordinary order), `not needed` (dave's bid at 80, which is free), then accepted for the bid at 99: `noticeEnds` is a day on, the level's `SN` and `E` and the market's `noticeUntil` follow (events 11, 9, 7); again: `notice given`. `endNotice` before the end is `no notice` (planted: accepted), of an order that is not: `no order`. THE COMMITMENT THINS: twelve hours on half the order's shares count. The most collateral bob may take back then is found by asking the model: one atom more is `over the margin limit` (planted: the whole commitment kept until the end: accepted). Under the notice the rate has climbed 5% a period (event 7's `ratePpm`; planted: `noticeUntil` not kept, and the rate follows the use). Six hours later a quarter counts: bob is outside his line and carol's `cover` makes a step, into the pool and the order that is still on the book. After the day anybody ends the notice (bob himself here: run 5's 22:30 line below): the order stops being lendable, its interest is fixed (event 11: `sl` 0, `ifix`), dave's `lendOrders` falls, and it rests on as an ordinary order. Dave cancels it: paid as stage 1 and the interest. RUN 5 (K1a): at the notice's end the level counts nothing of the order and bob is outside again; dave's `cancel` is `covers come first` (a lend order does not leave while the weakest position owing the token it offers is outside). Carol's `cover` brings bob inside, and in THAT block (before another clock step's interest) dave's `cancel` is taken. RUN 5, 22:30 (K1c): K1 now follows the interest in every clock step, and it passes over the sender's own position: had a stranger ended the notice, that action's clock step would have covered bob first. Bob ends it himself, so he is still outside when dave's `cancel` comes in the same block (no clock step, no K1): `covers come first`.", LENDS)), 0)
+        needed(lend_build(s2("notice-thins", &["16", "16b", "W", "L2", "C3", "7L", "M3", "K1", "14", "I11"], "Rules 16 and 16b. Bob's position stands on dave's bid at 99 (as in `lend-leave-free`). `giveNotice`: `not owner` (carol), `no order`, `not lendable` (alice's ordinary order), `not needed` (dave's bid at 80, which is free), then accepted for the bid at 99: `noticeEnds` is a day on, the level's `SN` and `E` and the market's `noticeUntil` follow (events 11, 9, 7); again: `notice given`. `endNotice` before the end is `no notice` (planted: accepted), of an order that is not: `no order`. THE COMMITMENT THINS: twelve hours on half the order's shares count. The most collateral bob may take back then is found by asking the model: one atom more is `over the margin limit` (planted: the whole commitment kept until the end: accepted). Under the notice the rate has climbed 5% a period (event 7's `ratePpm`; planted: `noticeUntil` not kept, and the rate follows the use). Six hours later a quarter counts: bob is outside his line and carol's `cover` makes a step, into the pool and the order that is still on the book. After the day anybody ends the notice (bob himself here: run 5's 22:30 line below): the order stops being lendable, its interest is fixed (event 11: `sl` 0, `ifix`), dave's `lendOrders` falls, and it rests on as an ordinary order. Dave cancels it: paid as stage 1 and the interest. RUN 5 (K1a): at the notice's end the level counts nothing of the order and bob is outside again; dave's `cancel` is `covers come first` (a lend order does not leave while the weakest position owing the token it offers is outside). Carol's `cover` brings bob inside, and in THAT block (before another clock step's interest) dave's `cancel` is taken. RUN 5, 22:30 (K1c) and 19 Dec 01:20: K1 follows the interest in every clock step and covers the weakest whoever owns it, so under the default parameters the clock step of whoever ended the notice would cover bob first. This vector's market makes no K1 step (`coversPerAction` 0 in its config: covers come by rule 14's `cover` alone), so bob is still outside when dave's `cancel` comes: `covers come first`.", LENDS).defaults(&[("coversPerAction", 0)])), 0)
         .step("carol", give_notice(2))
         .step("dave", give_notice(9))
         .step("alice", give_notice(1))
@@ -2682,7 +2803,7 @@ fn run5_small() -> Vec<(String, Value)> {
     // (xiv)
     out.push(
         short(
-            long(s2("repay-too-little", &["M2", "12", "9m", "15", "23", "M1"], "M2 with run 5's refusal (the coordinator's (xiv)): a repayment that would lower the debt by nothing is refused, `too little to repay`. Bob borrows quote; in the block of his borrow a share is one atom's worth and a deposit of ONE atom repays one atom. Dave sells borrowed base. An hour later interest has been charged on both debts: ONE atom burns shares worth a little under an atom and would lower `SD` by nothing. It is refused where the action ITSELF brings what repays: bob's `toMargin` of one quote atom; dave's margin buy of one base atom (what the trade delivers repays, rule 9m step 4); dave's `payBack` of one atom. Two atoms are accepted (bob's `toMargin`, dave's buy): `SD` falls by one and the other atom goes to the pot. It is NOT refused where the action only FOUND the atom in the margin row (M1): carol sends one quote atom into bob's margin row, twice; bob's `credit` counts it and it repays, lowering nothing (the atom goes to the pot), and so does his `toMargin` of BASE, the token he does not owe. Nobody's action is refused by an atom somebody else sent (actions-2.md, M2, the run 5 line). (Planted: the repayment that lowers nothing is accepted where the action brought it.)", DEBT).usual().wallet("carol", 2, 2), "bob", 10_000_000, 5_000_000)
+            long(s2("repay-too-little", &["M2", "12", "9m", "15", "23", "M1"], "M2 with run 5's refusal (the coordinator's (xiv)): a repayment that would lower the debt by nothing is refused, `too little to repay`. Bob borrows quote; in the block of his borrow a share is one atom's worth and a deposit of ONE atom repays one atom. Dave sells borrowed base. An hour later interest has been charged on both debts: ONE atom burns shares worth a little under an atom and would lower `SD` by nothing. It is refused where the action ITSELF brings what repays: bob's `toMargin` of one quote atom; dave's margin buy of one base atom (what the trade delivers repays, rule 9m step 4); dave's `payBack` of one atom. Two atoms are accepted (bob's `toMargin`, dave's buy): `SD` falls by one and the other atom goes to the pot. It is NOT refused where the action only FOUND the atom in the margin row (M1): carol sends one quote atom into bob's margin row, twice; bob's `credit` counts it and it repays, lowering nothing (the atom goes to the pot), and so does his `toMargin` of BASE, the token he does not owe (the second atom and that `toMargin` in the block of his `credit`: no clock step looks at his row before it). Nobody's action is refused by an atom somebody else sent (actions-2.md, M2, the run 5 line). (Planted: the repayment that lowers nothing is accepted where the action brought it.)", DEBT).usual().wallet("carol", 2, 2), "bob", 10_000_000, 5_000_000)
                 .same()
                 .step("bob", to_margin(1, 2, 1)),
             "dave",
@@ -2698,7 +2819,9 @@ fn run5_small() -> Vec<(String, Value)> {
         .step("dave", take_m(1, BUY, 2, ANY_BUY, 0))
         .step("carol", move_tokens(2, "carol.carol.0.0", "ex.bob.17.1", 1))
         .step("bob", credit(1))
+        .same()
         .step("carol", move_tokens(2, "carol.carol.0.0", "ex.bob.17.1", 1))
+        .same()
         .step("bob", to_margin(1, 1, 1_000))
         .done(),
     );
@@ -2830,30 +2953,22 @@ fn run5_small() -> Vec<(String, Value)> {
 
 // ----- Run 5: the coordinator's 22:30 decisions A, B, C ------------------------------------
 
-fn run5_clock() -> Vec<(String, Value)> {
-    let mut out = vec![];
-    // A: K1 follows the interest of a clock step.
-    out.push(
-        outside(
-            s2("clock-covers", &["C1", "C4", "K1", "19", "14"], "K1c (run 5, the coordinator's 22:30 decision, A): K1 follows the interest in every clock step in which interest was due, whatever the action. Bob is long on borrowed quote, his collateral taken back to his line; carol sells 2,000,000 base into the pool. An hour later the average has followed the pool down and bob is outside his line. The first action of that block is bob's own `poke`: its clock step charges the hour's interest, and K1 passes over the sender's own position: nothing is sent. Carol's `poke` in the same block has no clock step: nothing. Six seconds later carol's `poke` has one: six seconds of interest, then K1: one cover step of bob, the least that takes him back inside (K3), carol paid its reward. Her `cover` in that block finds nobody outside and its clock step made no step either: `nothing to cover`. (Planted: the clock step is not followed by K1, the rule before: carol's poke sends nothing and bob waits for an action that takes, or for her `cover`.)", DEBT),
-            5_000_000,
-            2_000_000,
-            3_600,
-        )
-        .step("bob", poke(1))
-        .same()
-        .step("carol", poke(1))
-        .wait(6)
-        .step("carol", poke(1))
-        .same()
-        .step("carol", cover(1, 1))
-        .done(),
-    );
-    // B: no interest past what the weakest can pay.
+/// C4's bound (B): no interest past what the weakest can pay; `penalty`: the market's
+/// `penaltyPpm` (1,000 the default; 100,000 where the bound's ppm more is 111, not 101).
+fn interest_bound(name: &str, note: &str, penalty: u64) -> (String, Value) {
     let mut v = long(
         long(
-            s2("interest-bound", &["C4", "C1", "I16", "K1", "19"], "C4's bound (run 5, the coordinator's 22:30 decision, B; r4 section 4: interest is never charged past what the worst level can pay): a clock step charges of a token no more interest than leaves the weakest position owing it able to be covered in full. A market whose rate is 100% a year and may charge thirty days in one clock step, with the cushion of 83% rule 21's tie asks beside that (the three rate figures 1,000,000, `accrueMax` 2,592,000, both margins 1,830,000 in this vector's config). Dave is long on borrowed quote with 25,000,000 base of collateral beside the 5,000,000 he bought; bob is long the same 5,000,000 with his collateral taken back to his line. Bob alone acts: one `poke` every thirty days. K1 passes over the sender's own position, so nobody covers him, and each poke charges 8.2% of what is owed, in full, until the eighth: there the interest in full would leave bob short of what covers him in full, and the step charges only what does not, less the rounding of the positions beside him (the bound's test asks 101 ppm more than `no default` itself: 62,723,538 charged where 62,899,019 would still leave him covered in full); the ninth charges nothing (what was not charged is not carried; both debts stand still). Then carol pokes: interest is due again, the bound lets none through, and K1 follows all the same: bob is covered, the least that takes him back inside his line, and from the next clock step interest is charged in full again. (Planted: the bound off: the eighth poke charges in full and bob cannot be covered in full. The bound read at bob's line, not at what covers him: the first poke charges nothing. The bound read from the position after the weakest, dave's: in full. The bound without the 101 ppm: 62,899,019.)", DEBT)
-                .defaults(&[("rateFloorPpm", 1_000_000), ("rateInitialPpm", 1_000_000), ("rateCeilingPpm", 1_000_000), ("accrueMax", 2_592_000), ("maintenanceMarginPpm", 1_830_000), ("creationMarginPpm", 1_830_000)])
+            s2(name, &["C4", "C1", "I16", "K1", "19"], note, DEBT)
+                .defaults(&[
+                    ("rateFloorPpm", 1_000_000),
+                    ("rateInitialPpm", 1_000_000),
+                    ("rateCeilingPpm", 1_000_000),
+                    ("accrueMax", 2_592_000),
+                    ("maintenanceMarginPpm", 1_830_000),
+                    ("creationMarginPpm", 1_830_000),
+                    ("coversPerAction", 0),
+                    ("penaltyPpm", penalty),
+                ])
                 .usual()
                 .step("alice", post(1, SELL, 100_000_000, p(801))),
             "dave",
@@ -2871,13 +2986,51 @@ fn run5_clock() -> Vec<(String, Value)> {
     for _ in 0..9 {
         v = v.wait(2_592_000).step("bob", poke(1));
     }
+    v.same()
+        .step(
+            "ex",
+            set_params(
+                1,
+                &[
+                    ("rateFloorPpm", 1_000_000),
+                    ("rateInitialPpm", 1_000_000),
+                    ("rateCeilingPpm", 1_000_000),
+                    ("accrueMax", 2_592_000),
+                    ("maintenanceMarginPpm", 1_830_000),
+                    ("creationMarginPpm", 1_830_000),
+                    ("penaltyPpm", penalty),
+                ],
+            ),
+        )
+        .wait(6)
+        .step("carol", poke(1))
+        .wait(3_600)
+        .step("carol", poke(1))
+        .done()
+}
+
+fn run5_clock() -> Vec<(String, Value)> {
+    let mut out = vec![];
+    // A: K1 follows the interest of a clock step.
     out.push(
-        v.wait(6)
-            .step("carol", poke(1))
-            .wait(3_600)
-            .step("carol", poke(1))
-            .done(),
+        outside(
+            s2("clock-covers", &["C1", "C4", "K1", "19", "14"], "K1c (run 5, the coordinator's 22:30 decision, A; 19 Dec 01:20: THE CLOCK'S K1 COVERS THE WEAKEST WHOEVER OWNS IT): K1 follows the interest in every clock step in which interest was due, whatever the action and whoever sends it. Bob is long on borrowed quote, his collateral taken back to his line; carol sells 2,000,000 base into the pool. An hour later the average has followed the pool down and bob is outside his line. The first action of that block is bob's OWN `poke`: its clock step charges the hour's interest, then K1: one cover step of bob's own position, the least that takes him back inside (K3). K5 pays its reward as for any cover step that is not made ahead of an action's legs, out of the covered row to the sender's spot row: bob's margin row pays the penalty, and the reward's half of it comes back to his own spot row. Carol's `poke` in the same block has no clock step: nothing. Six seconds later her `poke` has one: bob was covered to the atom of his line, six seconds of interest put him outside again, and K1 covers him again, the least that takes him back inside, this reward hers. Her `cover` in that block finds nobody outside: `nothing to cover`. (Planted: the clock passes over the sender's own position, the rule before 19 Dec 01:20: bob's poke sends nothing, and carol's poke makes the whole cover six seconds later, the reward hers. Planted: the clock step is not followed by K1, the rule before 22:30: no poke sends anything and her `cover` makes the step.)", DEBT),
+            5_000_000,
+            2_000_000,
+            3_600,
+        )
+        .step("bob", poke(1))
+        .same()
+        .step("carol", poke(1))
+        .wait(6)
+        .step("carol", poke(1))
+        .same()
+        .step("carol", cover(1, 1))
+        .done(),
     );
+    // B: no interest past what the weakest can pay.
+    out.push(interest_bound("interest-bound", "C4's bound (run 5, the coordinator's 22:30 decision, B; r4 section 4: interest is never charged past what the worst level can pay): a clock step charges of a token no more interest than leaves the weakest position owing it able to be covered in full. A market whose rate is 100% a year and may charge thirty days in one clock step, with the cushion of 83% rule 21's tie asks beside that (the three rate figures 1,000,000, `accrueMax` 2,592,000, both margins 1,830,000 in this vector's config). Dave is long on borrowed quote with 25,000,000 base of collateral beside the 5,000,000 he bought; bob is long the same 5,000,000 with his collateral taken back to his line. This market's K1 makes no cover step at first (`coversPerAction` 0 in this vector's config: covers come by rule 14's `cover` alone; since 19 Dec 01:20 the clock's K1 would cover bob in his own poke too). Bob alone acts: one `poke` every thirty days. Nobody covers him, and each poke charges 8.2% of what is owed, in full, until the eighth: there the interest in full would leave bob short of what covers him in full, and the step charges only what does not, less the rounding of the positions beside him (the bound's test asks 101 ppm more than `no default` itself: 62,723,538 charged where 62,899,019 would still leave him covered in full); the ninth charges nothing (what was not charged is not carried; both debts stand still). Then `ex` sets `coversPerAction` to 2 (in the block of the ninth poke: no clock step), and carol pokes: interest is due again, the bound lets none through, and K1 follows all the same: bob is covered, the least that takes him back inside his line, and from the next clock step interest is charged in full again. (Planted: the bound off: the eighth poke charges in full and bob cannot be covered in full. The bound read at bob's line, not at what covers him: the first poke charges nothing. The bound read from the position after the weakest, dave's: in full. The bound without the 101 ppm: 62,899,019.)", 1_000));
+    out.push(interest_bound("interest-bound-penalty", "C4b's EXACT MARGIN (run 5, R1): the bound's test asks `ceil(FF0 / (min_position - 1))` ppm more than `no default` itself, `FF0 = 1,000,000 + fee_ppm + penalty_ppm`: the atom by which the debt of a position beside the weakest is rounded up is under `1 / (min_position - 1)` of what it owes, and it is owed with the cover's fee and penalty on top. The script of `interest-bound` on a market whose penalty is 10% (`penaltyPpm` 100,000 in this vector's config; rule 21 and its tie allow it): `FF0` = 1,101,000 and the bound asks 1,101,000 + ceil(1,101,000 / 9,999) = 1,101,111. The poke at which the interest in full would leave bob short charges what that test lets through. (Planted: the ppm more taken of 1,000,000, the form before the derivation: 101, the test at 1,101,101, and more interest is charged.)", 100_000));
     // C: a slice of the exit queue keeps what is lent within the debt limit.
     out.push(
         long(

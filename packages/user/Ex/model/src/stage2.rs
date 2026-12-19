@@ -1086,11 +1086,18 @@ impl Run {
         let Some(m2) = self.m.s2.markets.get_mut(&mk) else {
             return Ok(());
         };
-        if now <= m2.time {
+        // C1: ONCE per market and block time. A second action in the same instant makes no
+        // clock step: no interest, no cover (rule 4b, the stage 2 line of R1, rests on it:
+        // a read after a poke in the same transaction is exact for the entry that follows).
+        // PLANTED (ClockTwice): it is made again, as if an hour had passed.
+        let again = f.has(Fault::ClockTwice) && now == m2.time;
+        if now <= m2.time && !again {
             return Ok(());
         }
         let dt = if f.has(Fault::ClockIgnoresGap) {
             1
+        } else if again {
+            3_600
         } else {
             now - m2.time
         };
@@ -1196,13 +1203,17 @@ impl Run {
         // C6.
         self.c6(mk);
         // K1c (run 5, the coordinator's 22:30 decision, A): K1 follows the interest in every
-        // clock step that charged, whatever the action. It passes over the sender's own
-        // position, as `payBack`'s K1 does (an action's own taking legs cover it, K1); its
-        // steps count toward the action's `covers_per_action`.
+        // clock step that charged, whatever the action; its steps count toward the action's
+        // `covers_per_action`. THE CLOCK'S K1 COVERS THE WEAKEST WHOEVER OWNS IT (the
+        // coordinator's 19 Dec 01:20 decision, R1): the sender's own position is covered
+        // like any other, and K5 pays its reward as for any cover step that is not made
+        // ahead of an action's legs: out of the covered row to the sender's spot row (his own
+        // row pays the penalty; the reward's part of it comes back to him).
+        // PLANTED (ClockPassesOwn): the rule before: the sender's own is passed over.
         // PLANTED (ClockNoCover): the rule before: a clock step sends nothing.
         if charged_any && self.m.s2.is_open(bit::COVER) && !f.has(Fault::ClockNoCover) {
             let (sent, steps) = (self.transfers.len(), self.x2.covers.len());
-            self.k1(mk, false)?;
+            self.k1_steps(mk, f.has(Fault::ClockPassesOwn))?;
             self.x2.clock_k1.0 += self.transfers.len() - sent;
             self.x2.clock_k1.1 += self.x2.covers.len() - steps;
         }

@@ -336,13 +336,21 @@ impl Model {
     /// its collateral as counted (`held`), the reference reserves at the clock's average as
     /// this step left it, and W's levels at their COUNTED sizes (never more than they
     /// commit, so the bound errs to charging less while a notice thins). `at_line`: M3 itself.
-    /// THE ROUNDING (run 5, the coordinator's 19 Dec 01:20 decision, shape (a)): the test asks
-    /// `ceil(PPM / (min_position - 1))` ppm MORE than I16's (`FF0` raised by it; 101 at the
-    /// defaults): I16 rounds every position's debt up by its own atom, so a position within
-    /// an atom of the weakest could fail I16 where the weakest passes it exactly; a position
-    /// of size owes at least `min_position`, and the ppm cover that atom. (`min_position`
-    /// under 2, which rule 21 refuses: PPM more.)
+    /// THE ROUNDING (run 5, the coordinator's 19 Dec 01:20 decision, shape (a); the exact
+    /// margin, R1): the test asks `ceil(FF0 / (min_position - 1))` ppm MORE than I16's (`FF0`
+    /// raised by it; 101 at the defaults, 111 at a penalty of 10%). The derivation:
+    /// 1. I16 asks of every position `C * (..) >= D * FF0`, with `D` its debt ROUNDED UP by
+    ///    its own atom; the bound makes the WEAKEST (the least `C` a debt share) pass.
+    /// 2. A position beside it holds no less a share, but its rounded debt may be up to one
+    ///    atom more of its own exact debt; a position of size owes at least `min_position`,
+    ///    so its exact debt is over `min_position - 1` and the atom is under
+    ///    `1 / (min_position - 1)` of it.
+    /// 3. So it passes I16 when the weakest passes with `FF0 * (1 + 1 / (min_position - 1))`:
+    ///    `FF0 + ceil(FF0 / (min_position - 1))`.
+    /// (`min_position` under 2, which rule 21 refuses: `FF0` more.)
     /// PLANTED (InterestBoundExact): I16's own test, nothing more.
+    /// PLANTED (InterestBoundOfOne): `ceil(1,000,000 / (min_position - 1))`, the atom taken
+    /// of 1,000,000 and not of `FF0` (the form before the derivation).
     pub fn payable_with(&self, mk: u32, t: usize, p: &Position, extra: u64, at_line: bool) -> bool {
         let (m, m2) = (&self.markets[&mk], &self.s2.markets[&mk]);
         let d = &m2.debt[t];
@@ -353,12 +361,16 @@ impl Model {
         let mut line = self.line(mk, t);
         line.sd = sd;
         if !at_line {
+            let ff0 = PPM + m.fee_ppm as u64 + m2.params.penalty_ppm as u64;
+            let atoms = (m2.params.min_position as u64).max(2) - 1;
             let more = if self.faults.has(Fault::InterestBoundExact) {
                 0
+            } else if self.faults.has(Fault::InterestBoundOfOne) {
+                PPM.div_ceil(atoms)
             } else {
-                PPM.div_ceil((m2.params.min_position as u64).max(2) - 1)
+                ff0.div_ceil(atoms)
             };
-            line.ff = PPM + m.fee_ppm as u64 + m2.params.penalty_ppm as u64 + more;
+            line.ff = ff0 + more;
         }
         let (_, b) = self.reached(&line, mk, c, owed);
         line.inside(c, owed, b)
@@ -811,9 +823,22 @@ impl Run {
     /// K1: before a trade, up to `covers_per_action` cover steps. Run 4
     /// (the coordinator's (i), candidate B): before an action's own TAKING
     /// legs (`taking`) the sender's own position is covered like any other.
-    /// `payBack` (rule 15) still passes over it: paying back is never
-    /// preceded by a cover of one's own position.
+    /// `payBack`'s own K1 (rule 15) still passes over it. (The clock's K1, K1c, covers
+    /// whoever is the weakest: `k1_steps` from the clock step.)
     pub(crate) fn k1(&mut self, mk: u32, taking: bool) -> R<u32> {
+        // PLANTED (K1PassesOwn): the rule before run 4, the sender's own position
+        // passed over before a take. PLANTED (PayBackCoversOwn): `payBack` covers it too.
+        let pass_own = if taking {
+            self.f().has(Fault::K1PassesOwn)
+        } else {
+            !self.f().has(Fault::PayBackCoversOwn)
+        };
+        self.k1_steps(mk, pass_own)
+    }
+
+    /// K1's steps: up to `covers_per_action` in the action, the clock's counted.
+    /// `pass_own`: the sender's own position is passed over.
+    pub(crate) fn k1_steps(&mut self, mk: u32, pass_own: bool) -> R<u32> {
         if !self.m.s2.is_open(bit::COVER) {
             return Ok(0);
         }
@@ -823,13 +848,6 @@ impl Run {
             self.par(mk).covers_per_action
         };
         let mut n = 0u32;
-        // PLANTED (K1PassesOwn): the rule before run 4, the sender's own position
-        // passed over before a take. PLANTED (PayBackCoversOwn): `payBack` covers it too.
-        let pass_own = if taking {
-            self.f().has(Fault::K1PassesOwn)
-        } else {
-            !self.f().has(Fault::PayBackCoversOwn)
-        };
         // The cover steps the action's clock step made (K1c) count toward the action's bound.
         let done = self.x2.k1_covers;
         while n.saturating_add(done) < most && self.cover_one(mk, pass_own)? {
@@ -1160,6 +1178,24 @@ impl Run {
                     // Rule 15 (run 5): nor one under the position's own break-even.
                     && o.own.is_none_or(|e| e.level(sell, p))
             });
+            // Rule 15's `stopped` = 4 (the coordinator's readings at rule 15, 19 Dec): the
+            // position's OWN BREAK-EVEN ended the sale. 3 goes before 4: where the band left
+            // pool trade undone in the same sale, the result says 3.
+            // PLANTED (EvenCodeOff): never said. PLANTED (EvenCodeFirst): 4 goes before 3.
+            let even_ends = |s: &mut Sale| {
+                if !f.has(Fault::EvenCodeOff)
+                    && (s.stopped == 0 || (s.stopped == 3 && f.has(Fault::EvenCodeFirst)))
+                {
+                    s.stopped = 4;
+                }
+            };
+            // The best level is within the sender's price and under his break-even.
+            let passed_over = level.is_none()
+                && found.is_some_and(|(k, _)| {
+                    let p = Price::from_rank(k.2);
+                    o.limit.is_none_or(|l| within(side, p, l, f))
+                        && o.own.is_some_and(|e| !e.level(sell, p))
+                });
             let pool_beats_limit = o.limit.is_none_or(|l| {
                 let (yb, xq) = (w(y).mul(w(l.base)), w(x).mul(w(l.quote)));
                 if sell {
@@ -1169,6 +1205,9 @@ impl Run {
                 }
             });
             if level.is_none() && !pool_beats_limit {
+                if passed_over {
+                    even_ends(&mut s);
+                }
                 break;
             }
             let pool_beats_level = level.is_none_or(|(k, _)| {
@@ -1208,6 +1247,7 @@ impl Run {
                         if o.own.is_some_and(|e| {
                             !e.holds(held_c - left + dx + fe, s.raised.saturating_add(dy))
                         }) {
+                            even_ends(&mut s);
                             break;
                         }
                         let m = self.mk(mk);
@@ -1243,6 +1283,11 @@ impl Run {
                         && free < sell_pool_leg(x, y, reach, &bounds, f, even)
                     {
                         s.stopped = 3;
+                    } else if o.own.is_some()
+                        && free < sell_pool_leg(x, y, reach, &bounds, f, |_, _| true)
+                    {
+                        // The break-even cut the pool leg (at or before the band's edge).
+                        even_ends(&mut s);
                     }
                 } else {
                     // A buy of exactly what is needed.
@@ -1263,6 +1308,7 @@ impl Run {
                         if o.own.is_some_and(|e| {
                             !e.holds(held_c - left + dy + fe, s.raised.saturating_add(dx))
                         }) {
+                            even_ends(&mut s);
                             break;
                         }
                         let m = self.mk(mk);
@@ -1297,11 +1343,20 @@ impl Run {
                         && free < buy_pool_leg(x, y, need, bp, &bounds, f, even)
                     {
                         s.stopped = 3;
+                    } else if o.own.is_some()
+                        && free < buy_pool_leg(x, y, need, bp, &bounds, f, |_, _| true)
+                    {
+                        even_ends(&mut s);
                     }
                 }
             }
             // The level leg; a round that makes no leg ends the sale.
-            let Some((key, g)) = level else { break };
+            let Some((key, g)) = level else {
+                if passed_over {
+                    even_ends(&mut s);
+                }
+                break;
+            };
             let p = Price::from_rank(key.2);
             let gen = self.m.levels[&key].gens[&g].clone();
             // `free`: what the level and the need allow; `d`: what the collateral can pay of it.
@@ -1347,6 +1402,7 @@ impl Run {
                     s.raised.saturating_add(delivers),
                 )
             }) {
+                even_ends(&mut s);
                 break;
             }
             if o.bounded && self.k2_ends2(key, g, delivers) {
@@ -1831,17 +1887,27 @@ impl Run {
             },
         )?;
         if s.raised == 0 {
-            if s.stopped == 2 && !self.f().has(Fault::EndedTradeRefused) {
-                // Run 4 (v): K2 ended the sale before its first leg: accepted with nothing
-                // sold; K1's covers and the clock step stand.
-                self.x2.take = Some(TakeMore {
-                    covers,
-                    stopped: 2,
-                    ..TakeMore::default()
-                });
-                return Ok(TakeResult::default());
+            // NOTHING SOLD IS ACCEPTED (the coordinator's readings at rule 15, 19 Dec, (2)):
+            // a repayment is never refused for the price. The action's clock step and the
+            // covers it made stand (they are for others; a refusal would take them back);
+            // `stopped` says why nothing was sold. (Run 4 (v) was this for K2 alone.)
+            // PLANTED (NothingSoldRefused): the rule before: `nothing done` unless K2 ended
+            // it. PLANTED (EndedTradeRefused): refused also where K2 ended it.
+            let f = self.f();
+            let refused = if s.stopped == 2 {
+                f.has(Fault::EndedTradeRefused)
+            } else {
+                f.has(Fault::NothingSoldRefused)
+            };
+            if refused {
+                return no("nothing done");
             }
-            return no("nothing done");
+            self.x2.take = Some(TakeMore {
+                covers,
+                stopped: s.stopped,
+                ..TakeMore::default()
+            });
+            return Ok(TakeResult::default());
         }
         let repaid = s.raised.min(d);
         // (xiv): what the sale raised is the sender's own repayment.

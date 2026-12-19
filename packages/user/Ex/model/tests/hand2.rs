@@ -5,7 +5,7 @@
 //! the test is not one that passes whatever the model does.
 
 mod common;
-use common::{file, num, refused, result, run, state, t, transfers};
+use common::{expect, file, num, refused, result, run, state, t, transfers};
 use ex_model::check::check_invariants;
 use ex_model::fault::{Fault, Faults};
 use ex_model::model::{Action, Answer};
@@ -1955,29 +1955,54 @@ fn an_exit_slice_no_longer_leaves_a_position_short() {
     assert!(vector::write(&v, Faults::one(Fault::SliceIgnoresDebtLimit)).is_err());
 }
 
-/// K1c (run 5, the coordinator's 22:30 decision, A), the vector `clock-covers` by typed
-/// figures. The hour's interest of 501,086,551 at 50,000 ppm a year with 18,572,655,000,000
-/// carried: floor((501,086,551 * 50,000 * 3,600 + 18,572,655,000,000) / (31,536,000 *
-/// 1,000,000)) = 2,860. It is bob's own poke: K1 passes over him. Six seconds later, at
-/// 47,500 ppm with 21,191,835,000,000 carried: floor((501,089,411 * 47,500 * 6 +
-/// 21,191,835,000,000) / 31,536,000,000,000) = 5, and carol's poke is followed by K1: bob
-/// sells 226,637 base (K3's least amount, the model's search) and pays carol 113; what he
-/// owes falls by 22,562,470.
+/// K1c (run 5, the coordinator's 22:30 decision, A, and 19 Dec 01:20: THE CLOCK'S K1 COVERS
+/// THE WEAKEST WHOEVER OWNS IT), the vector `clock-covers` by typed figures. The hour's
+/// interest of 501,086,551 at 50,000 ppm a year with 18,572,655,000,000 carried:
+/// floor((501,086,551 * 50,000 * 3,600 + 18,572,655,000,000) / (31,536,000 * 1,000,000)) =
+/// 2,860. It is bob's OWN poke, and K1 covers him: he sells 226,291 base (K3's least amount,
+/// the model's search) for 22,561,873 quote, fee 227, penalty 226, of which the reward 113
+/// comes back to his own spot row: his margin row is 226,291 + 227 + 226 = 226,744 lighter
+/// and what he owes falls by 22,561,872 to 478,527,539. Six seconds later carol's poke: the
+/// interest has put him outside again and K1 covers him again (100,171 base, reward 50 to
+/// carol).
+/// THE RULE BEFORE, planted (`ClockPassesOwn`): K1 passes over him in his own poke. Six
+/// seconds later, at 47,500 ppm with 21,191,835,000,000 carried: floor((501,089,411 * 47,500
+/// * 6 + 21,191,835,000,000) / 31,536,000,000,000) = 5, and carol's poke is followed by K1:
+/// bob sells 226,637 base and pays carol 113; what he owes falls by 22,562,470.
 #[test]
 fn a_poke_covers_after_the_interest() {
     let debt = |m: &Model| m.s2.markets[&1].debt[1].sd;
     let bob = |m: &Model| m.s2.positions[&("bob".to_string(), 1)].clone();
+    let spot = |m: &Model| {
+        m.ledger
+            .balance(&ex_model::Address::spot("bob"), m.markets[&1].base)
+    };
+    // The rule: his own poke covers him, and the reward is his.
+    let before = at("clock-covers", 8, Faults::NONE);
+    assert_eq!(bob(&before).held[0], 5_349_956);
     let own = at("clock-covers", 9, Faults::NONE);
+    assert_eq!(debt(&own), 501_086_551 + 2_860 - 22_561_872);
+    assert_eq!(debt(&own), 478_527_539);
+    assert_eq!(bob(&own).held[0], 5_349_956 - 226_291 - 227 - 226);
+    assert_eq!(spot(&own), spot(&before) + 113);
+    assert!(own.inside_position(1, &bob(&own)));
+    let again = at("clock-covers", 11, Faults::NONE);
+    assert_eq!(bob(&again).held[0], 5_123_212 - 100_171 - 101 - 100);
+    assert_eq!(spot(&again), spot(&own));
+    // PLANTED (ClockPassesOwn), the rule before 19 Dec 01:20, by its typed figures.
+    let passes = Faults::one(Fault::ClockPassesOwn);
+    let own = at("clock-covers", 9, passes);
     assert_eq!(debt(&own), 501_086_551 + 2_860);
     assert_eq!(bob(&own).held[0], 5_349_956);
     assert!(!own.inside_position(1, &bob(&own)));
     // Carol's poke in the same block: no clock step, nothing.
-    let same = at("clock-covers", 10, Faults::NONE);
+    let same = at("clock-covers", 10, passes);
     assert_eq!((debt(&same), bob(&same).held[0]), (501_089_411, 5_349_956));
-    let covered = at("clock-covers", 11, Faults::NONE);
+    let covered = at("clock-covers", 11, passes);
     assert_eq!(bob(&covered).held[0], 5_349_956 - 226_637 - 113);
     assert_eq!(debt(&covered), 501_089_411 + 5 - 22_562_470);
     assert!(covered.inside_position(1, &bob(&covered)));
+    assert_eq!(spot(&covered), spot(&before));
     // PLANTED (ClockNoCover): the poke charges and sends nothing; bob stays outside.
     let old = at("clock-covers", 11, Faults::one(Fault::ClockNoCover));
     assert_eq!((debt(&old), bob(&old).held[0]), (501_089_416, 5_349_956));
@@ -2046,8 +2071,10 @@ fn interest_stops_at_what_the_weakest_can_pay() {
     }
     // The ninth poke: nothing is charged, and what was not charged is not carried.
     assert_eq!(debt(20, Faults::NONE), 1_804_888_735);
-    // Carol's poke: interest is due, none is charged, K1 follows: bob is inside again.
-    let covered = at("interest-bound", 21, Faults::NONE);
+    // `ex` sets `coversPerAction` to 2 in the block of the ninth poke (no clock step). Then
+    // carol's poke: interest is due, none is charged, K1 follows: bob is inside again.
+    assert_eq!(debt(21, Faults::NONE), 1_804_888_735);
+    let covered = at("interest-bound", 22, Faults::NONE);
     let bob = &covered.s2.positions[&("bob".to_string(), 1)];
     assert!(bob.held[0] < 9_367_347 && covered.inside_position(1, bob));
     // PLANTED (InterestBoundOff): in full, and bob cannot be covered in full. The checker
@@ -2253,11 +2280,12 @@ fn a_cover_made_ahead_pays_the_pot() {
 
 /// I12's fee-pot equation in a leaver's step whose clock step covered (run 5, 19 Dec; the
 /// checker passed such steps over). The vector `clock-covers` before its third poke: bob is
-/// outside his line and six seconds of interest are due. Alice, the pool's maker, asks to
-/// leave with 1,000,000 shares in that block instead: her action's clock step charges the
-/// interest and K1 covers bob (K1c), she is paid the reward, and the checker holds the base
-/// pot to: before + the cover's fee 227 + its penalty 226 - her reward 113.
-/// PLANTED (PenaltyToReserve): the 113 left of the penalty go to the reserve: I12 says so.
+/// covered to the atom of his line (by his own poke, 19 Dec 01:20) and six seconds of interest
+/// are due, which put him outside again. Alice, the pool's maker, asks to leave with 1,000,000
+/// shares in that block instead: her action's clock step charges the interest and K1 covers
+/// bob (K1c), she is paid the reward, and the checker holds the base pot to: before + the
+/// cover's fee 101 + its penalty 100 - her reward 50.
+/// PLANTED (PenaltyToReserve): the 50 left of the penalty go to the reserve: I12 says so.
 #[test]
 fn the_fee_pot_is_held_where_a_leavers_clock_step_covered() {
     let v = file("clock-covers");
@@ -2279,11 +2307,8 @@ fn the_fee_pot_is_held_where_a_leavers_clock_step_covered() {
     let (before, after, out, said) = play(Faults::NONE);
     assert_eq!((out.more.covers.len(), out.more.clock.1), (1, 1));
     let c = &out.more.covers[0];
-    assert_eq!((c.fee, c.penalty, c.reward), (227, 226, 113));
-    assert_eq!(
-        after.markets[&1].fx,
-        before.markets[&1].fx + 227 + 226 - 113
-    );
+    assert_eq!((c.fee, c.penalty, c.reward), (101, 100, 50));
+    assert_eq!(after.markets[&1].fx, before.markets[&1].fx + 101 + 100 - 50);
     assert_eq!(said, Ok(()));
     let (_, _, _, said) = play(Faults::one(Fault::PenaltyToReserve));
     let said = said.expect_err("the penalty in the reserve passed the checker");
@@ -2371,8 +2396,14 @@ fn a_repayment_sells_nothing_under_break_even() {
     );
     // (1) One atom: 1 base raises 97 quote and its fee is 1 base. `(C - 2) * D >= C * (D - 97)`
     // asks 97 * C = 520,799,887 >= 2 * 501,086,554 = 1,002,173,108. It does not hold: nothing is sold.
+    // ACCEPTED all the same (the coordinator's readings at rule 15, 19 Dec): nothing traded,
+    // `stopped` 4, his own break-even.
     assert_eq!((97 * c, 2 * 501_086_554u128), (520_799_887, 1_002_173_108));
-    assert_eq!(refused(&v, 11), "nothing done");
+    assert!(expect(&v, 11)["refused"].is_null());
+    assert_eq!(
+        ["base", "quote", "fee", "levels", "repaid", "stopped"].map(|k| num(&result(&v, 11)[k])),
+        [0, 0, 0, 0, 0, 4]
+    );
     // (2) Everything: the pool leg the band lets (106,485 base for 10,381,239), the bid at 96
     // whole (200,000 base for 19,200,000 = 200,000 * 96); fee ceil(106,485 / 1,000) + 200 = 307.
     let take = |v: &serde_json::Value, step: usize| {
@@ -2422,6 +2453,18 @@ fn a_repayment_sells_nothing_under_break_even() {
     // The exact test not asked: the one atom is sold, two atoms of collateral for 97 of debt.
     let dust = at(name, 12, Faults::one(Fault::EvenGuardOff));
     assert_eq!(bob(&dust), (501_086_458, 5_369_069));
+    // THE READINGS OF 19 DEC, planted. Nothing sold refused (the rule before): (1) is
+    // `nothing done`.
+    let was = vector::write(&file(name), Faults::one(Fault::NothingSoldRefused)).unwrap();
+    assert_eq!(refused(&was, 11), "nothing done");
+    // The own break-even without its code: (1) says `stopped` 0.
+    let mute = vector::write(&file(name), Faults::one(Fault::EvenCodeOff)).unwrap();
+    assert_eq!(num(&result(&mute, 11)["stopped"]), 0);
+    // WHERE BOTH BOUND THE SAME SALE, (2): the band left pool trade undone AND the bid at
+    // 93.375 is under his break-even: 3 is said, the band's. Planted (4 before 3): 4.
+    assert_eq!(take(&v, 12)[5], 3);
+    let first = vector::write(&file(name), Faults::one(Fault::EvenCodeFirst)).unwrap();
+    assert_eq!(num(&result(&first, 12)["stopped"]), 4);
 }
 
 /// Rule 15's bound on a POOL leg, to the atom, on a state SET BY HAND (no action makes it: the
@@ -2435,7 +2478,8 @@ fn a_repayment_sells_nothing_under_break_even() {
 /// `dx` = 953,918 pays `dy` = 89,201,633 and holds (502,066,115,699,107,057,000,000 >=
 /// 502,066,115,034,856,862,490,000); one atom more pays 89,201,727 and does not
 /// (502,066,115,194,414,383,000,000 < 502,066,115,536,444,504,045,000). Fee 954. He owes
-/// 411,884,923 against 4,414,199 and is not weaker; `stopped` 0, as when `worstPrice` ends a sale.
+/// 411,884,923 against 4,414,199 and is not weaker; `stopped` 4: his own break-even ended the
+/// pool leg (the coordinator's readings at rule 15, 19 Dec; there is no band in this state).
 #[test]
 fn a_repayments_pool_leg_ends_at_break_even_to_the_atom() {
     use ex_model::stage2::Action2;
@@ -2486,10 +2530,12 @@ fn a_repayments_pool_leg_ends_at_break_even_to_the_atom() {
         (
             (1_000_953_918, 93_510_798_367),
             (411_884_923, 4_414_199),
-            0,
+            4,
             false
         )
     );
+    // PLANTED (EvenCodeOff): the same sale says 0.
+    assert_eq!(by_hand(Faults::one(Fault::EvenCodeOff)).2, 0);
     // Not weaker: 4,414,199 * 501,086,555 = 2,211,895,769,994,445 >= 5,369,071 * 411,884,923.
     assert_eq!(4_414_199 * d, 2_211_895_769_994_445);
     assert_eq!(c * 411_884_923, 2_211_439_395_416_533);
@@ -2531,28 +2577,40 @@ fn collateral_taken_out_past_the_line_is_named() {
 }
 
 /// Rule 15 and the interest of the action's own clock step (run 5; why the streams count a
-/// repayment "weaker by the raw figures alone"). After `payback-not-under-break-even` bob owes
-/// 424,817,818 quote against 4,561,779 base. An hour later he sends `payBack(30,000)`. The
-/// action's clock step charges the hour's interest first, 2,427: the shares he had are worth
-/// 424,820,245. The sale: 308 base into the pool for 30,023, fee 1. He owes 424,790,221 against
-/// 4,561,470.
-/// THE RULE'S READING, the debt before at the share price after: `C' * D` = 4,561,470 *
-/// 424,820,245 = 1,937,804,802,960,150 >= `C * D'` = 4,561,779 * 424,790,221 =
-/// 1,937,799,109,563,159: not weaker, the sale was over his break-even.
-/// THE RAW FIGURES, the debt before the action began: 4,561,470 * 424,817,818 =
-/// 1,937,793,732,272,460 < 1,937,799,109,563,159: lower, by the hour's interest alone (2,427,
-/// where the sale gained about 1,300 over his break-even); a `poke` would have charged it too.
+/// repayment "weaker by the raw figures alone"; R1: THE READING, "never weaker than the
+/// position as time left it at this action"). The state of `payback-not-under-break-even`
+/// before carol's sale: bob is inside his line (nobody is covered) and owes `D` against `C`
+/// base. An hour later he sends `payBack(30,000)`. The action's clock step charges the hour's
+/// interest first: the shares he had are worth `Dp`. The sale then repays a little over 30,000
+/// for some 300 base and a fee of 1: he owes `D'` against `C'`. The figures are `REPAID`.
+/// THE RULE'S READING, the debt before at the share price after: `C' * Dp >= C * D'`: not
+/// weaker, the sale was over his break-even.
+/// THE RAW FIGURES, the debt before the action began: `C' * D < C * D'`: lower, by the hour's
+/// interest alone (the sale gained less over his break-even than the hour charged); a `poke`
+/// would have charged it too.
+/// (Until 19 Dec 01:20 this was shown an hour after the vector's last step, where bob is
+/// outside his line: the clock's K1 now covers him there, in his own action, before the sale.)
 #[test]
 fn a_repayment_is_not_weakened_by_its_own_sale_though_interest_is_charged() {
-    use ex_model::model::TakeResult;
     use ex_model::stage2::Action2;
+    /// (`D`, `C`, `Dp`, repaid, `D'`, `C'`).
+    const REPAID: (u64, u64, u64, u64, u64, u64) = (
+        501_086_550,
+        5_369_071,
+        501_089_412,
+        30_037,
+        501_059_374,
+        5_368_770,
+    );
+    let time = 1006 + 3600;
     let m = {
-        let mut m = at("payback-not-under-break-even", 14, Faults::NONE);
-        m.at_block(1012 + 3600);
+        let mut m = at("payback-not-under-break-even", 7, Faults::NONE);
+        m.at_block(time);
         m
     };
+    let key = ("bob".to_string(), 1);
     let bob = |m: &Model| {
-        let p = &m.s2.positions[&("bob".to_string(), 1)];
+        let p = &m.s2.positions[&key];
         (m.debt(1, 1, p.ds[1]), p.held[0])
     };
     let act = Action::Two(Action2::PayBack {
@@ -2560,34 +2618,246 @@ fn a_repayment_is_not_weakened_by_its_own_sale_though_interest_is_charged() {
         amount: 30_000,
         worst_price: ANY_SELL,
     });
-    let (next, out) = m.step(1012 + 3600, "bob", &act).unwrap();
-    assert_eq!(
-        out.result,
-        Answer::Take(TakeResult {
-            base: 308,
-            quote: 30_023,
-            fee: 1,
-            levels: 0
-        })
-    );
-    assert_eq!(bob(&m), (424_817_818, 4_561_779));
-    assert_eq!(bob(&next), (424_790_221, 4_561_470));
+    let (next, out) = m.step(time, "bob", &act).unwrap();
+    assert!(out.more.covers.is_empty(), "nobody is outside");
     let debt = &next.s2.markets[&1].debt[1];
-    let had = m.s2.positions[&("bob".to_string(), 1)].ds[1];
-    assert_eq!(ex_model::debt::debt_of(had, debt.sd, debt.ds), 424_820_245);
-    assert_eq!(4_561_470u128 * 424_820_245, 1_937_804_802_960_150);
-    assert_eq!(4_561_779u128 * 424_790_221, 1_937_799_109_563_159);
-    assert_eq!(4_561_470u128 * 424_817_818, 1_937_793_732_272_460);
-    assert!(
-        1_937_804_802_960_150u128 >= 1_937_799_109_563_159
-            && 1_937_793_732_272_460u128 < 1_937_799_109_563_159
+    let after_clock = ex_model::debt::debt_of(m.s2.positions[&key].ds[1], debt.sd, debt.ds);
+    let ((d, c), (d1, c1)) = (bob(&m), bob(&next));
+    let repaid = out.more.take.expect("a repayment").repaid;
+    assert_eq!((d, c, after_clock, repaid, d1, c1), REPAID);
+    let (d, c, dp, d1, c1) = (
+        d as u128,
+        c as u128,
+        after_clock as u128,
+        d1 as u128,
+        c1 as u128,
     );
+    assert!(c1 * dp >= c * d1, "the rule's reading");
+    assert!(c1 * d < c * d1, "the raw figures");
     ex_model::check2::never_weaker(&m, "bob", &act, &next, &out).unwrap();
     // PLANTED: with the pool's proceeds rounded up the typed figures no longer come out. (The
     // rule before sells the same here, the pool being over his break-even; the rule's reading
     // is seen red in `a_repayment_sells_nothing_under_break_even`.)
     let mut bent = m.clone();
     bent.faults = Faults::one(Fault::PoolSellRoundsUp);
-    let (bent, _) = bent.step(1012 + 3600, "bob", &act).unwrap();
-    assert_ne!(bob(&bent), (424_790_221, 4_561_470));
+    let (bent, _) = bent.step(time, "bob", &act).unwrap();
+    assert_ne!(bob(&bent), (REPAID.4, REPAID.5));
+}
+
+/// Rule 4b under stage 2, THE RULE (run 5, R1; the coordinator's decision on the stale read,
+/// shape (a)): `inProportion`'s answer is exact for an entry when the same transaction poked
+/// the market first. The vector `proportion-after-poke`: the read before the poke and the read
+/// after it differ (the un-poked read is stale: the clock step's interest and cover are still
+/// to come); the entry made with the second answer in the poke's block converts NOTHING: it
+/// sends two transfers (her base, her quote) and no leg, and the shares are those of what she
+/// brought.
+/// PLANTED (ClockTwice): the entry's clock step made again after the poke charges interest a
+/// second time: the entry is off the proportion and converts.
+/// PLANTED (ClockNoCover): the poke leaves bob's cover unmade; the entry's own K1 makes it,
+/// the rows move, and the entry converts.
+#[test]
+fn a_read_after_a_poke_is_exact_for_the_entry() {
+    let name = "proportion-after-poke";
+    let v = run(name);
+    let n = v["steps"].as_array().unwrap().len();
+    let (stale, read, entry) = (n - 4, n - 2, n - 1);
+    assert_eq!(v["steps"][stale]["action"], "inProportion");
+    assert_eq!(v["steps"][read]["action"], "inProportion");
+    assert_eq!(v["steps"][entry]["action"], "enterPool");
+    let answer = |v: &serde_json::Value, step: usize| num(result(v, step));
+    // TYPED: the read before the poke, the read after it.
+    assert_eq!(
+        (answer(&v, stale), answer(&v, read)),
+        (99_130_599, 98_987_196)
+    );
+    // An entry of 1,000,000 base and `quote` in the poke's block, from the state the vector
+    // reaches before its entry under `history`, sent under `faults`: (sold, bought, fee, paid
+    // in base and quote, returned quote, cover steps).
+    let time = v["steps"][entry]["time"].as_u64().unwrap() as u32;
+    let enters = |history: Faults, faults: Faults, quote: u128| {
+        let mut before = at(name, entry, history);
+        before.faults = faults;
+        let args = serde_json::json!({
+            "market": 1, "base": "1000000", "quote": quote.to_string(), "atLeast": "0"
+        });
+        let action = vector::action("enterPool", &args).unwrap();
+        let (_, out) = before.step(time, "alice", &action).expect("the entry");
+        let ex_model::model::Answer::Enter(r) = &out.result else {
+            panic!("an entry's answer")
+        };
+        (
+            r.sold.base + r.sold.quote,
+            r.bought.base + r.bought.quote,
+            r.fee,
+            (r.paid_in.base, r.paid_in.quote),
+            r.returned.quote,
+            out.more.covers.len(),
+        )
+    };
+    // THE RULE: nothing sold, nothing bought, no fee, no cover; what she brought goes in, less
+    // the 155 quote that do not make a whole share.
+    assert_eq!(
+        enters(Faults::NONE, Faults::NONE, 98_987_196),
+        (0, 0, 0, (1_000_000, 98_987_041), 155, 0)
+    );
+    assert_eq!(num(&result(&v, entry)["sold"]["quote"]), 0);
+    // PLANTED (ClockTwice): the interest is charged again, bob is outside again, covered
+    // again, and the entry converts.
+    let twice = enters(Faults::NONE, Faults::one(Fault::ClockTwice), 98_987_196);
+    assert!(twice.0 > 0 && twice.5 == 1, "{twice:?}");
+    // PLANTED (ClockNoCover) from the vector's start: the poke leaves the cover unmade, the
+    // read after it answers another figure, and an entry made with that answer converts: its
+    // own K1 makes the cover and the rows move under it.
+    let no_cover = Faults::one(Fault::ClockNoCover);
+    let unmade = vector::write(&file(name), no_cover).unwrap();
+    assert!(transfers(&unmade, entry - 2).is_empty(), "the poke");
+    let unmade_read = num(result(&unmade, read));
+    assert_ne!(unmade_read, 98_987_196);
+    let left = enters(no_cover, no_cover, unmade_read);
+    assert!(left.0 > 0 && left.5 == 1, "{left:?}");
+}
+
+/// A FINDING beside it (R1): `proportion-after-poke-crowd`. Three positions are outside and one
+/// action covers two: the poke covers two, the read is answered, and the entry in the same
+/// block covers the third with its own K1, so it converts the difference; a third read and a
+/// second entry in the block convert nothing.
+#[test]
+fn a_read_after_a_poke_is_not_exact_past_the_cover_bound() {
+    let name = "proportion-after-poke-crowd";
+    let v = run(name);
+    let n = v["steps"].as_array().unwrap().len();
+    let (poke, first, second) = (n - 5, n - 3, n - 1);
+    assert_eq!(v["steps"][poke]["action"], "poke");
+    let sends = |step: usize| transfers(&v, step).len();
+    println!(
+        "proportion-after-poke-crowd: the reads {} (before the poke), {} (after it), {} (after the first entry); the poke's transfers {:?}; the first entry's {:?}; the second's {:?}",
+        num(result(&v, n - 6)), num(result(&v, n - 4)), num(result(&v, n - 2)),
+        transfers(&v, poke), transfers(&v, first), transfers(&v, second)
+    );
+    // TYPED. The reads: before the poke, after it, after the first entry.
+    assert_eq!(
+        [n - 6, n - 4, n - 2].map(|i| num(result(&v, i))),
+        [99_131_596, 98_909_115, 98_795_858]
+    );
+    // The poke's clock step covered two (two transfers a step): carol and dave.
+    assert_eq!(sends(poke), 4);
+    // The first entry's own K1 covered bob (the third), and the entry CONVERTED: it sold
+    // 56,511 quote for 572 base, fee 57.
+    let converted = |step: usize| {
+        let r = result(&v, step);
+        (
+            num(&r["sold"]["quote"]),
+            num(&r["bought"]["base"]),
+            num(&r["fee"]),
+            sends(step),
+        )
+    };
+    assert_eq!(converted(first), (56_511, 572, 57, 5));
+    assert_eq!(transfers(&v, first)[0].0, "ex.bob.17.1");
+    // The second entry, with the third read: nothing.
+    assert_eq!(converted(second), (0, 0, 0, 3));
+}
+
+/// Rule 15, the coordinator's readings at rule 15, 19 Dec, (2): NOTHING SOLD IS ACCEPTED, and
+/// the covers of the action's own clock step stand. The vector `payback-nothing-sold`: bob is
+/// outside his line when dave sends `payBack` at a worst price over the market's. THE RULE:
+/// accepted with nothing traded and nothing repaid, `stopped` 0; its clock step's K1 covered
+/// bob: 197,893 base leave his margin row for the pool (197,596 sold, the fee 198, the pot's
+/// 99 of the penalty) and the reward, 98, goes to dave's spot row; bob holds 5,206,641. The
+/// same `payBack` again in that block: accepted, nothing sent.
+/// PLANTED (NothingSoldRefused, the rule before): `nothing done`, and bob's cover is undone
+/// with it: he still holds 5,404,632 and is outside his line.
+#[test]
+fn a_repayment_that_sells_nothing_keeps_its_clock_steps_cover() {
+    let name = "payback-nothing-sold";
+    let v = run(name);
+    let n = v["steps"].as_array().unwrap().len();
+    let (first, again) = (n - 2, n - 1);
+    let bob = |faults: Faults| at(name, n, faults).s2.positions[&("bob".to_string(), 1)].held[0];
+    let r = result(&v, first);
+    assert_eq!(
+        [&r["base"], &r["quote"], &r["repaid"], &r["stopped"]].map(num),
+        [0, 0, 0, 0]
+    );
+    let sent = transfers(&v, first);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        (sent[0].0.as_str(), sent[0].1.as_str(), sent[0].3.as_str()),
+        ("ex.bob.17.1", "ex.ex.18.1", "197893")
+    );
+    assert_eq!(
+        (sent[1].0.as_str(), sent[1].1.as_str(), sent[1].3.as_str()),
+        ("ex.bob.17.1", "ex.dave.16.0", "98")
+    );
+    assert!(expect(&v, again)["refused"].is_null());
+    assert!(transfers(&v, again).is_empty());
+    assert_eq!(bob(Faults::NONE), 5_206_641);
+    // PLANTED: the rule before refuses, and the cover its clock step made is undone.
+    let planted = Faults::one(Fault::NothingSoldRefused);
+    let old = vector::write(&file(name), planted).unwrap();
+    assert_eq!(expect(&old, first)["refused"], "nothing done");
+    assert_eq!(expect(&old, again)["refused"], "nothing done");
+    assert_eq!(bob(planted), 5_404_632);
+}
+
+/// C4b's EXACT MARGIN (R1, the derived form), the vector `interest-bound-penalty` by typed
+/// figures: `interest-bound`'s script on a market whose penalty is 10% (`penaltyPpm` 100,000),
+/// so `FF0` = 1,000,000 + 1,000 + 100,000 = 1,101,000. THE DERIVATION: (1) a position beside
+/// the weakest owes `ceil(e)`, `e = ds * SD / DS` exact, so under `e + 1`, and `e` is over
+/// `min_position - 1`; (2) so it owes under `e * (1 + 1 / (min_position - 1))`, and I16 asks
+/// `FF0` ppm of what it owes: the rounding costs under `FF0 / (min_position - 1)` ppm; (3) the
+/// weakest is the weakest by the exact figures, so when it passes at `FF0 + ceil(FF0 /
+/// (min_position - 1))` every position passes I16's own test at `FF0`. Here ceil(1,101,000 /
+/// 9,999) = 111; the form before the derivation took it of 1,000,000: 101.
+/// Before the seventh poke: `SD` 1,609,848,853, bob's shares 2,152,317,899,958,554,171 of
+/// 4,304,468,244,674,022,971 with 9,873,551 base; C4 in full 132,316,344. The most that can be
+/// charged: by I16's own test (1,101,000) 124,184,730; with 101 more 124,031,092; with 111
+/// more, THE RULE, 124,015,880.
+#[test]
+fn the_interest_bound_takes_its_margin_of_the_whole_factor() {
+    let name = "interest-bound-penalty";
+    let (rr0, rr1) = (999_375_585u128, 100_062_480_402u128);
+    let (sd, total, ds, c) = (
+        1_609_848_853u128,
+        4_304_468_244_674_022_971u128,
+        2_152_317_899_958_554_171u128,
+        9_873_551u128,
+    );
+    let before = at(name, 17, Faults::NONE);
+    let (mk, m2) = (&before.markets[&1], &before.s2.markets[&1]);
+    let bob = &before.s2.positions[&("bob".to_string(), 1)];
+    assert_eq!(
+        before.s2.reference_reserves(1, mk.x, mk.y),
+        [rr0 as u64, rr1 as u64]
+    );
+    assert_eq!((m2.debt[1].sd as u128, m2.debt[1].ds), (sd, total));
+    assert_eq!((bob.ds[1], bob.held[0] as u128), (ds, c));
+    assert_eq!(m2.params.penalty_ppm, 100_000);
+    assert_eq!(
+        (1_101_000u64.div_ceil(9_999), 1_000_000u64.div_ceil(9_999)),
+        (111, 101)
+    );
+    let can = |j: u128, ff0: u128| {
+        let s = sd + j;
+        let d = (ds * s).div_ceil(total);
+        let z = rr1 - s;
+        c * z * z * 1_000_000 >= d * (rr0 * rr1) * ff0
+    };
+    assert!(!can(132_316_344, 1_101_000));
+    assert!(can(124_184_730, 1_101_000) && !can(124_184_731, 1_101_000));
+    assert!(can(124_031_092, 1_101_101) && !can(124_031_093, 1_101_101));
+    assert!(can(124_015_880, 1_101_111) && !can(124_015_881, 1_101_111));
+    let debt = |step: usize, faults: Faults| at(name, step, faults).s2.markets[&1].debt[1].sd;
+    assert_eq!(debt(18, Faults::NONE), 1_609_848_853 + 124_015_880);
+    // PLANTED (InterestBoundOfOne): the margin taken of 1,000,000: 15,212 more is charged, and
+    // the checker, which has its own copy of the bound, names the step (I7).
+    let planted = Faults::one(Fault::InterestBoundOfOne);
+    assert_eq!(debt(18, planted), 1_609_848_853 + 124_031_092);
+    match vector::write(&file(name), planted) {
+        Err(vector::Trouble::Invariant(17, t)) => assert_eq!(
+            t,
+            "I7: market 1 token 1: SD went from 1609848853 to 1733879945; interest 124015880, borrowed 0, repaid at most 0"
+        ),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
 }

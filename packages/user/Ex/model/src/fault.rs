@@ -97,6 +97,7 @@ faults! {
     ProportionNarrowed = "proportion", "inProportion cuts an answer beyond a u64 instead of refusing it";
     ProportionSaysPool = "proportion", "inProportion, a read, sends poolChanged";
     ProportionStepsClock = "proportion", "inProportion, a read, steps the market's clock first (stage 2)";
+    ClockTwice = "proportion", "an action's clock step is made again in the instant of an earlier one, as if an hour had passed: an entry that follows a poke in the same block charges the interest a second time, and the answer of the read between them is no longer exact";
     ProportionHeld = "hold", "K1a: the read inProportion is stopped while a weakest position is not inside";
     // Held by the stress driver (packages/user/Ex/stress), not by a vector family.
     JoinRoundsUp = "", "a joining order's shares rounded up (the others' remainders fall)";
@@ -254,14 +255,19 @@ faults! {
     FilledLenderNotTold = "role", "a lender whose lend orders were all filled is refused `lender cannot borrow`, not told to claim";
     // Run 5, the coordinator's 22:30 decisions A, B, C.
     ClockNoCover = "clock", "a clock step that charged interest is not followed by K1 (the rule before run 5's 22:30 decision): a position the interest put outside waits for an action that takes";
+    ClockPassesOwn = "clock", "K1c passes over the sender's own position (the rule before the coordinator's 19 Dec 01:20 decision): a sender the clock step's interest put outside is not covered by his own action";
     InterestBoundOff = "interest", "a clock step charges its interest in full, also past what the weakest position can pay (the rule between 21:00 and 22:30)";
     InterestBoundAtLine = "interest", "the interest's bound is read at the weakest position's line (M3), not at what covers it in full: a position at its line stops the interest of everybody";
     InterestBoundOther = "interest", "the interest's bound is read from the position after the weakest in the index";
     InterestBoundExact = "interest", "C4b: the interest's bound asks I16's own test of the weakest, without the ppm more that covers the rounding of the positions beside it (the rule before 19 Dec 01:20)";
+    InterestBoundOfOne = "interest", "C4b: the ppm more of the interest's bound is taken of 1,000,000, `ceil(1,000,000 / (min_position - 1))`, not of FF0 (the form before run 5's derivation, R1): 101 where 111 is needed at a penalty of 10%";
     SliceIgnoresDebtLimit = "exit-queue", "a slice of the exit queue takes the reserves down to what is lent, past the debt limit (the rule before run 5's 22:30 decision)";
     // Run 5, the coordinator's word on rule 15 (19 Dec): a repayment never weakens the position.
     RepayAnyPrice = "payback", "rule 15 as it was before run 5's word on it: `payBack` sells collateral at any price `worstPrice` lets it, under the position's own break-even too, and may leave its sender weaker";
     EvenWithoutFee = "payback", "rule 15's break-even is taken without the fee: the pool leg of a `payBack` runs on to the bare break-even";
+    NothingSoldRefused = "payback", "rule 15 before the coordinator's readings of 19 Dec: a `payBack` whose sale sells nothing is refused `nothing done`, and its clock step and the covers that step made go with the refusal";
+    EvenCodeOff = "payback", "a `payBack` its sender's own break-even ended says `stopped` 0, not 4";
+    EvenCodeFirst = "payback", "where the band left pool trade undone and the own break-even ended the sale too, `stopped` says 4, not 3";
     EvenGuardOff = "payback", "rule 15's exact test is not asked: a leg whose rounding (the fee's atom) leaves the position weaker is made";
     ToSpotNoLine = "m-move", "`toSpot` and `withdrawMargin` do not test the line (M3): collateral leaves a position that is then outside it";
     InterestInTwo = "bounds", "a lend order's interest paid in two transfers (one more than section 6 allows a cancel, a claim or a move)";

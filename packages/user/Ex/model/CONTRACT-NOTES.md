@@ -3285,3 +3285,232 @@ checkout (not run here):
   `ex model stage2 on jubilee: 431.2 s, pass, 145 tests`: ALL GREEN, 2 ignored (the two long
   runs): adv 21, adversarial 9, clock 3, fuzz 3, fuzz2 8, hand 18, hand2 44, k2 10, lend 2,
   live 7, live2 3, math 10, proportion 2, vectors 5.
+
+### 19 Dec: the decided small things (R1): the readings at rule 15, the read after a poke, C4b's exact margin, the cover made ahead of a pusher's buy, the clock's K1 covers the sender's own, the leaver's wait
+
+Each decision is in `actions-2.md` at its rule, as a line of this date. This section is what was
+built for each and what it measured.
+
+**1. The two repayments that are lower by the raw figures (seeds 0 to 300).** Both are the
+interest of the action's own clock step and nothing else. The reading, in one sentence, is at
+I17: a repayment leaves the position never weaker than the position as time left it at this
+action. I17 is as it was.
+
+| | seed 65, step 841: carol `payBack(market 1, 9, any price)` | seed 132, step 456: dave `payBack(market 2, 242, any price)` |
+|---|---|---|
+| before the action: collateral, owed | 2,097,439 base, 64,158,332 | 29,607 base, 2,059,034 |
+| the interest her / his action's clock step charges | 36 (owed 64,158,368) | 590 (owed 2,059,624) |
+| the sale | 2 base, repays 82 | 3 base, repays 301 |
+| after the action | 2,097,437 base, 64,158,286 | 29,604 base, 2,059,323 |
+| collateral per 1,000 owed: before, after the clock step, after the sale | 32.69161, 32.69159, 32.69160 | 14.37907, 14.37495, 14.37560 |
+| raw `C' * D` against `C * D'` | 134,568,059,395,084 < 134,568,091,229,554 | 60,955,642,536 < 60,970,376,061 |
+| from the clock step, `C' * Dp` against `C * D'` | 134,568,134,902,816 >= it | 60,973,108,896 >= it |
+
+(Figures at commit 6b68675be9, the run that found them; seed 65's are the other machine's state
+of that step to the atom: his raw test fails by 31,834,470 and holds with 16 or more of interest;
+`SD`'s 126 in the step is the 208 of interest on the whole debt less the 82 repaid.)
+
+AT THE RULES AS THEY STAND (nothing sold is accepted), seeds 0 to 300 again: 932 repayments are
+lower by the raw figures.
+
+| how many | what they are |
+|---|---|
+| 903 | sold nothing; lower by the clock step's interest alone |
+| 2 | sold something: the two above (seed 65's figures moved with its stream: 2,211,957 against 73,410,710, interest 42, 2 base for 83); by the clock step's interest alone |
+| 20 | sold nothing; ONE ATOM over the clock step's figure |
+| 7 | sold nothing; what he owes is the clock step's figure to the atom; the poke alone moved his shares or collateral (seed 76, step 909; not traced further) |
+
+A FINDING WITH ITS CASE (the 20): seed 7, step 533, traced. Dave's `payBack` sells nothing. Its
+own K1 looks at frank, the weakest beside him, finds 244 of the owed token in frank's margin row
+and repays it (M1, M2). That repayment rounds the price of a debt share: dave owes 1,829,038 where
+his clock step alone leaves 1,829,037. One atom, by another person's repayment inside his action.
+None of the 27 is the sale's doing: measured from the same `payBack` at a price nothing sells at
+(`not_by_the_sale`, tests/fuzz2.rs: the action up to its sale) no repayment weakened its sender.
+I17's words hold them ("other people's covers move the share price inside the same action"); the
+coordinator's one sentence, read alone, does not say it.
+
+The stream's line prints the raw count beside "of which by the interest of the action's own clock
+step only"; `raw = interest only + own position covered in the same action` is asserted
+(`the_streams_hold_no_default_long`, and always run in `the_raw_cases_are_the_clock_steps_interest`,
+tests/fuzz2.rs, which runs the two seeds). Seen red: seed 155 on the trace's rules (planted
+`RepayAnyPrice`): its step 1332 is lower by the raw figures and NOT by the interest alone.
+
+**The readings at rule 15** (the coordinator's, 19 Dec).
+
+| | reading | state |
+|---|---|---|
+| (1) | `C` and `D` are taken once, when the sale begins | decided, as built |
+| (2) | nothing sold is ACCEPTED, not `nothing done` | changed: vector `payback-nothing-sold`, fault `NothingSoldRefused` |
+| (3) | `stopped` 4 for the own break-even; 3 stays the band's; where both bound a sale: 3 | built: faults `EvenCodeOff`, `EvenCodeFirst`; seed 155's step 1332 returns 3 |
+| (4) | a leg the exact test refuses ends the sale | decided, as built |
+
+(2) is built for EVERY `payBack` whose sale sells nothing, whatever left nothing to sell: the band,
+his own break-even, his own `worstPrice` (`stopped` 0), an empty book. The text named the price;
+the other cases are this builder's reading (a refusal would take back the clock step's covers in
+each of them alike).
+
+**2. The read after a poke** (rule 4b). `proportion-after-poke`: the read before the poke
+99,130,599; the poke's clock step covers bob; the read after it 98,987,196; the entry with it in
+the same block: 0 sold, 0 bought, no leg (1,000,000 and 98,987,041 in, 155 quote back, 994,916
+shares). Faults `ClockTwice` (new) and `ClockNoCover`.
+
+A FINDING: poke-then-read is NOT exact while more positions are outside than one action covers.
+`proportion-after-poke-crowd`, three outside, `covers_per_action` 2:
+
+| step (one block) | answer for 1,000,000 base | what it did |
+|---|---|---|
+| the read before the poke | 99,131,596 | |
+| `poke` | | covers carol and dave |
+| the read | 98,909,115 | |
+| `enterPool` with it | | its own K1 covers bob; sells 56,511 quote, buys 572 base, fee 57 |
+| the read | 98,795,858 | |
+| `enterPool` with it | | 0 sold |
+
+Not mended and not tuned. The shapes are at rule 4b.
+
+**3. C4b's exact margin.** `ceil(FF0 / (min_position - 1))` in `debt::payable_with` and in the
+checker's own `check2::can_pay`; the derivation is at C4b and at
+`the_interest_bound_takes_its_margin_of_the_whole_factor` (tests/hand2.rs). At the defaults it is
+101 either way and nothing moved. At a penalty of 10% it is 111 against 101: vector
+`interest-bound-penalty` (124,015,880 charged where the form before charges 124,031,092; fault
+`InterestBoundOfOne`).
+
+THE CROWD AT A PENALTY OF 10%: NOT MADE RED. The form before (101) left nobody short in any
+crowd tried, and in the two crowds of 300 neither did I16's own test with nothing more (`adv_crowd_ten_percent_search`,
+measuring; `penalty_ppm` 100,000, the rate at its ceiling, the other parameters the defaults but
+the two margins; the tie allows each):
+
+| the crowd | maintenance margin | hours | short | largest shortfall | the bound binds |
+|---|---|---|---|---|---|
+| 150 longs of 10,000 | 1,150,000 | 450 | nobody | 0 | never (32,164 due, all charged) |
+| 150 of 10,500 | 1,150,000 | 300 | nobody | 0 | never (33,773 due) |
+| 300 of 10,000 | 1,175,000 | 150 | nobody | 0 | never (131,389 due) |
+| 300 of 10,000 | 1,180,000 | 150 | nobody | 0 | never (131,389 due) |
+
+This builder's reading of why: 101 can fall short only for a position owing under 10,905 atoms
+(an atom of it is then over 101 / 1,101,000 of it); a cover of a position that small takes all of
+it, so such a crowd is gone two positions an hour before the bound is reached; at the crowd's
+usual size (100,100 owed) an atom is 10 ppm and 101 is ample. So the planted form is red by what
+it CHARGES (vector, hand test; the checker's own copy names the step), not by anybody left short.
+A world that could show it, not built: positions owing just over the least, with collateral of
+many atoms per atom owed (a short in a market priced near 100), in a crowd the bound binds on.
+
+The long crowd test's line per size now gives THE INTEREST DUE and THE LARGEST SHORTFALL (in atoms
+of one position's debt, at an hour's end). In the suite's sizes (1, 2, 10, 40 at 240 hours): due
+4,755, 9,684, 55,639 and 307,799, all of it charged, largest shortfall 0, A alone and A and B alike.
+
+**4. The cover made ahead of a pusher's buy** (the K1b finding, named; `adv_weakest_nobody_else_below`).
+The pool: 100,000,000 base and 100,000,000 quote, fee 1,000 ppm; 60,000,000 base offered at 1. Ann:
+33,113,900 base against 20,020,000 owed, a thousandth inside her line. The pusher moves
+100,000,000 base into his margin row and buys 25,000,000 base on credit (he owes 24,609,820). Her
+cover, made ahead of his buy: 15,916,887 repaid, 18,929,945 base sold, fee 18,930, penalty 18,929
+(all to the fee pot). Covered with nobody pushing (after 40 hours of interest, by a keeper's poke:
+10,000 repaid, 10,002 sold, fee 11, penalty 10) the cover costs her 293.
+
+| the pusher holds | ann | of it his doing | the pusher | the pool's other members | the maker of the asks | the arbitrageur |
+|---|---|---|---|---|---|---|
+| 0% of the pool's shares | -3,051,005 | -3,050,712 | +389,656 | +94,416 | 0 | +2,566,932 |
+| 50% | -3,051,005 | -3,050,712 | +436,864 | +47,208 | 0 | +2,566,932 |
+| 90% | -3,051,005 | -3,050,712 | +474,630 | +9,441 | 0 | +2,566,932 |
+
+Asserted: nobody other than ann is below where the same world without him leaves them: nobody.
+NOT SEEN RED, said plainly: fourteen planted faults and three pairs were tried on that line
+(`adv_weakest_below_search`); under each the others still gain by her cover's sale into the pool.
+The line is asserted because the decision asks for it; no planted fault proves it.
+
+**5. The clock's K1 covers the weakest whoever owns it.** The reward when the covered position is
+the sender's own: as the trade's cover step does it: K5 unchanged, the reward's half of the
+penalty goes from his margin row to his own spot row. The measure (`adv_self_cover`; ann at her
+line to the atom, an hour's interest; her cover step: 10,000 repaid, 10,002 base sold, fee 11,
+penalty 10, reward 5):
+
+| she holds | her own poke | a keeper's poke | not covered (planted) | covering herself costs her | her own `payBack` of 1,000,000: the rule / the rule before |
+|---|---|---|---|---|---|
+| none of the pool's shares | -133 | -138 (keeper +5) | -114 | 19 | -11,450 / -11,228 |
+| 90% | -14 | -19 (keeper +5) | -12 | 2 | -1,145 / -1,123 |
+
+No gain: never better off than not covered; against a keeper's cover, better off by the reward (5)
+and nothing else. Both asserted; red under `ClockPassesOwn`.
+
+WHAT MOVED (re-pinned):
+- vectors: `clock-covers` (rewritten to the rule); `interest-bound`, `band-reserve-lent`,
+  `notice-thins` (`coversPerAction` 0 in their config); `repay-once-on-deposit`, `repay-too-little`,
+  `hold-take-ends` (steps put in one block); `cover-before-own-margin`, `payback-outside-and-band`
+  (the rate at 1 ppm a year). Each still shows what it was written for.
+- tests/hand2.rs: `a_poke_covers_after_the_interest` (the rule's figures; the old ones under the
+  planted fault), the `interest-bound` test (carol's poke is step 22), the fee-pot test's figures,
+  `a_repayment_is_not_weakened_by_its_own_sale_though_interest_is_charged` (moved to a state where
+  bob is inside his line: an hour after the vector's last step the clock now covers him first).
+- tests/k2.rs: `the_walkers_own_position_now` plants `ClockPassesOwn` beside `K1PassesOwn`.
+- tests/fuzz2.rs: the five rows of `the_streams_hold_no_default` (under the rules: 426 borrows, 255
+  cover steps, nothing short, nothing booked; were 429 and 222); flavour 5's floor of accepted
+  `cover`s is 3 (the clock's covers leave fewer for a keeper).
+- tests/adv.rs: no pin moved.
+
+**6. The leaver's wait** (`check2::Leavers`: from the action after which shares of theirs wait in
+a market's exit queue to the action after which none do; block times, seconds). Printed, not
+asserted.
+
+| where | waits that ended | the longest | still waiting at the end | the longest so far |
+|---|---|---|---|---|
+| `adv_drain`, nobody else trades (20 days of slices, a poke every 600 s) | 0 | | 1 | 1,728,000 s |
+| `adv_drain`, an arbitrageur after every cover | 0 | | 1 | 1,728,000 s |
+| drained by pokes (30 days; ann owes 40% of the quote reserve) | 0 | | 1 | 2,592,000 s |
+| streams, flavour 0 (3 seeds of 1,500 steps) | 194 | 104,903,255 s | 19 | 68,414,590 s |
+| streams, flavour 1 | 55 | 74,073,074 s | 4 | 104,012,122 s |
+| streams, flavour 2 | 58 | 132,727,401 s | 4 | 3,855,775 s |
+| streams, flavour 3 | 499 | 130,963,057 s | 18 | 67,488,984 s |
+| streams, flavour 4 | 878 | 97,140,826 s | 20 | 32,336,645 s |
+| streams, flavour 5 (borrowing) | 16 | 101,104,743 s | 0 | |
+| streams, flavour 5, seeds 0 to 300 | 1,583 | 262,770,475 s | 120 | 227,929,638 s |
+
+In the three drain walks the leaver is the founder asking for EVERY share while a borrower owes
+over half of what the reserve would be without him: no slice runs (the 22:30 decision C keeps what
+is lent within the debt limit) and his wait does not end in the walk; he still holds 100.0% of his
+shares. The nine walks of `adv_no_default_walk` and the walks of tests/k2.rs have no leaver. A
+stream's clock jumps (a gap may be months), so a stream's longest wait is mostly its own gaps.
+
+**Not decided by the text** (each with this builder's reading, built as read):
+1. Nothing sold is accepted in every case, not only for the price (above).
+2. `stopped` where both bound a sale: 3 (the band's) goes before 4; the text asked which and to
+   test it.
+3. A sender's own `payBack` whose clock step covered him: the cover comes first, with its penalty.
+   Read: as decided ("whoever owns it"). The case in which that cover repays ALL he owes
+   (`nothing owed`, the cover undone) is not tested.
+4. Poke-then-read with more outside than one action covers: left in (2)'s "otherwise".
+
+**7. The order among people** (the coordinator's decision, 19 Dec; NO change to the model or to
+any vector). On the chain a table lists accounts by account number, which is not the alphabet; the
+model orders people by name. The rule (actions-2.md, at the weakest index): among equals, the
+lower account number first; in the model and the vectors the names stand for people in that
+order, as written in the alphabet. Where the model does it: the first of equally weak positions
+(`src/stage2.rs:318`, `weakest`, `min_by_key` over the map), K1b's trial (`src/debt.rs:2043`), the
+order of the position events and of the exit events of one action (`src/stage2.rs:2427`, `2449`).
+
+FOR THE SERVICE BUILDER. A harness that runs the model beside a chain (the join rig; vectors
+replayed on the chain) gives the model's people chain names whose account numbers are in the
+model's order, WORKED OUT FROM THE NUMBERS: sort a pool of names by their `AccountNumber` value
+and hand them out in the model's alphabet order. Never assumed from the spelling. A test that
+lists accounts in table order takes the order from the numbers.
+
+A FIFTH PLACE, found by a search of src/ for orderings over owners (`min_by_key`, `max_by_key`,
+sorts, maps keyed by account): `src/debt.rs:483` to `489`, M4 (g), reached only with
+`protect_weakest` on (it is off). The sender is found there as the first position EQUAL IN VALUE
+to his, in the map's order, with no test of the market: of two people with the same figures the
+earlier name is taken for the sender. Not changed. Two more are under planted faults only
+(`src/debt.rs:792`, `CoverOldestFirst`; `src/stage2.rs:1448`, `SlicePaysLeavers`). Stage 1's
+levels and the lend orders go by order id; the other sorts in `src/stage2.rs` (2246, 2345, 2376)
+are over generation numbers, level keys and order ids.
+
+**Checks on this commit.**
+- `tools/check-rustfmt.sh`: names 7 files, all under `packages/user/Tokens`; none under
+  `packages/user/Ex`.
+- `ex-vec check`: 202 vectors, 0 failed.
+- `ex-vec coverage`: 202 vectors, 34 rules and 26 refusal texts looked for, 0 not covered (rule 17
+  and 2g not looked for).
+- `ex-vec faults` (once): 213 caught, 0 still passing, 15 held by the crate's tests, 1 waits
+  (`LossFromOwed`).
+- Seeds 0 to 300 of the borrowing stream (301 streams of 1,500 steps, `EX_ALL=1`): PASSED. Its line:
+  "RULE 15, seeds 0..301: failing seeds []; in the seeds that passed: payBacks that repaid 2499; of them the break-even bound cut short 0; payBacks it left with nothing sold (accepted, nothing sold: the readings at rule 15, 19 Dec) 16; left their sender weaker 0; weaker by the raw figures (the debt before the action began) 932, of which by the interest of the action's own clock step only 905, with his own position covered in the same action 0, and by what the action did before its sale began (a found deposit repaid, somebody else covered: an atom of rounding), not by the sale 27; borrows 9713; cover steps 5806; K6 losses 0; steps short 0 and of dust 0 (I16 at the average AND at the pool as it stands, asserted after every step: a step short is a failing seed)"
+- Suite through the logger, every binary, note "run 5: decided small things R1": 
+  `testlog: ex model stage2 on jubilee: 421.2 s, pass, 152 tests`: ALL GREEN, 152 tests, 4 ignored (the long runs and the two searches): adv 23, adversarial 9, clock 3, fuzz 3, fuzz2 9, hand 18, hand2 48, k2 10, lend 2, live 7, live2 3, math 10, proportion 2, vectors 5.

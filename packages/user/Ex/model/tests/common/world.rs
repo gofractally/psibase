@@ -59,7 +59,9 @@ pub fn before_2100() -> Rules {
             // interest in full, a slice down to what is lent.
             .with(Fault::ClockNoCover)
             .with(Fault::InterestBoundOff)
-            .with(Fault::SliceIgnoresDebtLimit),
+            .with(Fault::SliceIgnoresDebtLimit)
+            // And the readings at rule 15 of 19 Dec: nothing sold was `nothing done`.
+            .with(Fault::NothingSoldRefused),
         worst: CoverWorst::Off,
     }
 }
@@ -92,7 +94,8 @@ pub fn part_one() -> Rules {
             // (Part one came before the 22:30 decisions A, B, C.)
             .with(Fault::ClockNoCover)
             .with(Fault::InterestBoundOff)
-            .with(Fault::SliceIgnoresDebtLimit),
+            .with(Fault::SliceIgnoresDebtLimit)
+            .with(Fault::NothingSoldRefused),
         ..ADOPTED
     }
 }
@@ -176,6 +179,8 @@ pub struct World {
     pub held: bool,
     /// What a stream says of itself in a failure of the two (its seed).
     pub tag: String,
+    /// The leavers' waits in this world (R1): `check2::Leavers`.
+    pub leavers: ex_model::check2::Leavers,
 }
 
 /// `EX_I16=1`: a measuring aid (run 5). Every world that ends having broken "no default" (I16)
@@ -255,6 +260,7 @@ impl World {
             first_default: None,
             held: faults == Faults::NONE && rules.worst == CoverWorst::Off,
             tag: String::new(),
+            leavers: Default::default(),
         };
         for who in PEOPLE {
             for token in [BASE, QUOTE] {
@@ -284,6 +290,7 @@ impl World {
         }
         self.m = next;
         self.steps += 1;
+        self.leavers.after(&self.m, self.now);
         self.booked += out.more.losses.iter().map(|l| l.2).sum::<u64>();
         self.forgone += out.more.forgone.iter().map(|f| f.2).sum::<u64>();
         self.bound += !out.more.forgone.is_empty() as u32;

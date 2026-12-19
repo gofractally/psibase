@@ -124,6 +124,129 @@ pub fn no_default(m: &Model) -> Result<(), String> {
 /// short, not the poke after it. No rule of its own promises it; a state that fails it is a
 /// finding.
 pub fn no_default_at(m: &Model, as_it_stands: bool) -> Result<(), String> {
+    each_owing(m, as_it_stands, &mut |o: Owing| {
+        if o.short() == 0 {
+            return Ok(());
+        }
+        let Owing {
+            who,
+            id,
+            t,
+            c,
+            d,
+            z,
+            rr,
+            ..
+        } = o;
+        fail(format!(
+            "I16, no default: {who} owes {d} of token {t} of market {id} with collateral {c}; with every debt of that token covered at {} the pool is left {z} of {rr} and that does not repay it",
+            if as_it_stands {
+                "the pool as it stands"
+            } else {
+                "the average"
+            },
+        ))
+    })
+}
+
+/// One position's figures under I16's test: it owes `d` of token `t` (after M1) with
+/// collateral `c`; `z` what the pool is left of `t` with every debt of `t` covered.
+struct Owing<'a> {
+    who: &'a str,
+    id: u32,
+    t: usize,
+    c: u64,
+    d: u64,
+    z: u128,
+    kr: W,
+    ff0: u64,
+    rr: u64,
+}
+
+impl Owing<'_> {
+    /// The atoms of its debt that I16's test says its collateral does not repay:
+    /// `d - floor(c * z^2 * PPM / (KR * FF0))`, 0 when the test holds (all of `d` at `z = 0`).
+    fn short(&self) -> u64 {
+        let (c, d, z) = (w(self.c), w(self.d), w(self.z));
+        let cost = self.kr.mul(w(self.ff0));
+        if self.z > 0 && c.mul(z).mul(z).mul(w(PPM)) >= d.mul(cost) {
+            return 0;
+        }
+        if self.z == 0 {
+            return self.d;
+        }
+        let pays = c.mul(z).mul(z).mul(w(PPM)).div_floor(cost).to_u64();
+        self.d - pays.map_or(0, |p| p.min(self.d))
+    }
+}
+
+/// I16's measure, for the reports (no rule of its own): THE LARGEST SHORTFALL at this state,
+/// at the average: over every position that owes, the atoms of its debt that I16's test says
+/// its collateral does not repay. `(account, market, token place, atoms)`; None: nobody is
+/// short (I16 holds).
+pub fn largest_shortfall(m: &Model) -> Option<(String, u32, usize, u64)> {
+    let mut worst: Option<(String, u32, usize, u64)> = None;
+    let _ = each_owing(m, false, &mut |o: Owing| {
+        let short = o.short();
+        if short > worst.as_ref().map_or(0, |x| x.3) {
+            worst = Some((o.who.to_string(), o.id, o.t, short));
+        }
+        Ok(())
+    });
+    worst
+}
+
+/// THE LEAVERS' WAITS (run 5, R1; a measure for the reports, no rule of its own). A person
+/// WAITS from the action after which shares of theirs wait in a market's exit queue (rule
+/// 18) to the action after which none do: the slices retired them all, an entry netted
+/// them, or the request was taken back. `after` is given the state after every accepted
+/// action; the times are block times, in seconds. A wait is seen to end at the first action
+/// after the slice that ended it (no action, no clock step).
+#[derive(Clone, Debug, Default)]
+pub struct Leavers {
+    since: std::collections::BTreeMap<(String, u32), u32>,
+    /// The waits that ended, and the longest of them.
+    pub ended: u32,
+    pub worst: u32,
+}
+
+impl Leavers {
+    pub fn after(&mut self, m: &Model, now: u32) {
+        let waiting = |key: &(String, u32)| {
+            m.s2.exit_figures(&key.0, key.1)
+                .is_some_and(|(shares, _)| shares > 0)
+        };
+        let (mut ended, mut worst) = (0, self.worst);
+        self.since.retain(|key, since| {
+            if waiting(key) {
+                return true;
+            }
+            ended += 1;
+            worst = worst.max(now.saturating_sub(*since));
+            false
+        });
+        self.ended += ended;
+        self.worst = worst;
+        for key in m.s2.exits.keys() {
+            if waiting(key) {
+                self.since.entry(key.clone()).or_insert(now);
+            }
+        }
+    }
+
+    /// Those still waiting at `now`: how many, and the longest wait so far among them.
+    pub fn still(&self, now: u32) -> (u32, u32) {
+        let longest = self.since.values().map(|s| now.saturating_sub(*s)).max();
+        (self.since.len() as u32, longest.unwrap_or(0))
+    }
+}
+
+/// I16's walk: every position that owes (after M1), with the figures of its test.
+fn each_owing(
+    m: &Model,
+    as_it_stands: bool,
+    f: &mut dyn FnMut(Owing) -> Result<(), String>,
+) -> Result<(), String> {
     for (id, m2) in &m.s2.markets {
         let Some(mk) = m.markets.get(id) else {
             continue;
@@ -211,17 +334,17 @@ pub fn no_default_at(m: &Model, as_it_stands: bool) -> Result<(), String> {
                     .sum();
                 let have = rr[t] as u128 + b;
                 let z = have.saturating_sub(sd as u128);
-                if z == 0 || w(c).mul(w(z)).mul(w(z)).mul(w(PPM)) < w(d).mul(kr).mul(w(ff0)) {
-                    return fail(format!(
-                        "I16, no default: {who} owes {d} of token {t} of market {id} with collateral {c}; with every debt of that token covered at {} the pool is left {z} of {} and that does not repay it",
-                        if as_it_stands {
-                            "the pool as it stands"
-                        } else {
-                            "the average"
-                        },
-                        rr[t]
-                    ));
-                }
+                f(Owing {
+                    who,
+                    id: *id,
+                    t,
+                    c,
+                    d,
+                    z,
+                    kr,
+                    ff0,
+                    rr: rr[t],
+                })?;
             }
         }
     }
@@ -328,9 +451,11 @@ pub fn held_as_written(after: &Model, out: &Outcome) -> Result<(), String> {
 /// B): the position `p` owing `t`, once `extra` more interest of `t` is charged, can be
 /// covered in full: I16's inequality (`FF0`, no margin) with `SD[t] + extra`, its debt at
 /// that `SD`, its collateral as counted, the reserves at the average and W's counted sizes.
-/// The 19 Dec 01:20 decision, shape (a): `FF0` is raised here by
-/// `ceil(PPM / (min_position - 1))` ppm, the rounding of the positions beside the weakest
-/// (I16's own test, `no_default`, is NOT raised: it stays exact for every position).
+/// The 19 Dec 01:20 decision, shape (a), with the exact margin (R1): `FF0` is raised here by
+/// `ceil(FF0 / (min_position - 1))` ppm, the rounding of the positions beside the weakest:
+/// such a position's debt is rounded up by an atom of its own, under `1 / (min_position - 1)`
+/// of what it owes (I16's own test, `no_default`, is NOT raised: it stays exact for every
+/// position).
 fn can_pay(at: &Model, id: u32, t: usize, p: &crate::stage2::Position, extra: u64) -> bool {
     let (mk, m2) = (&at.markets[&id], &at.s2.markets[&id]);
     let Some(sd) = m2.debt[t].sd.checked_add(extra) else {
@@ -343,10 +468,8 @@ fn can_pay(at: &Model, id: u32, t: usize, p: &crate::stage2::Position, extra: u6
     let c = p.held[1 - t];
     let rr = at.s2.reference_reserves(id, mk.x, mk.y);
     let kr = w(rr[0]).mul(w(rr[1]));
-    let ff0 = PPM
-        + mk.fee_ppm as u64
-        + m2.params.penalty_ppm as u64
-        + PPM.div_ceil((m2.params.min_position as u64).max(2) - 1);
+    let exact = PPM + mk.fee_ppm as u64 + m2.params.penalty_ppm as u64;
+    let ff0 = exact + exact.div_ceil((m2.params.min_position as u64).max(2) - 1);
     let b: u128 = at
         .walk_w(id, t)
         .into_iter()

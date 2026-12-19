@@ -644,7 +644,6 @@ pub const REFUSALS2: &[(&str, &str)] = &[
     ("payBack", "margin not open"),
     ("payBack", "bad price"),
     ("payBack", "nothing owed"),
-    ("payBack", "nothing done"),
     ("cover", "no market"),
     ("cover", "not open"),
     ("cover", "bad number"),

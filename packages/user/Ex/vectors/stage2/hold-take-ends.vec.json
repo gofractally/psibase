@@ -2,7 +2,7 @@
   "v": 1,
   "name": "hold-take-ends",
   "rules": ["K1", "K3", "9", "12", "15", "14"],
-  "note": "K1a (run 5, the coordinator's 21:00 decision, point 2): while a weakest position is not inside its line after K1, an action's legs that TAKE end before their first; `payBack` is never stopped. Bob, carol and dave are long on borrowed quote and take their collateral back to their lines in one block; in that block alice sells 5,000,000 base, and a day later the average has followed the pool down: all three are outside. (1) Alice's `toSpot` of one quote atom out of her own margin row, which owes nothing, is `covers come first`, and so is her `withdrawMargin` of it: nothing is taken out of a margin row while somebody is outside. (2) Alice buys 1,000 base: K1 covers two of the three (`covers` 2; each step the least that leaves its position inside), the third is still outside, and her own legs END before their first: the action is accepted, `stopped` 2, nothing bought; the two covers and the clock step stand. (3) In that block her `toSpot` is still `covers come first`. (4) Bob, the one still outside, sends `payBack` of all he owes: K1 passes over his own position, and the sale is made while he is outside: paying back is never stopped. (5) In that block nobody is outside: alice's `toSpot` is taken and her take buys. (Planted: the legs go on in (2); the moves are made in (1); `payBack` is refused in (4); K1 without its bound covers all three in (2) and the take buys.)",
+  "note": "K1a (run 5, the coordinator's 21:00 decision, point 2): while a weakest position is not inside its line after K1, an action's legs that TAKE end before their first; `payBack` is never stopped. Bob, carol and dave are long on borrowed quote and take their collateral back to their lines in one block; in that block alice sells 5,000,000 base, and a day later the average has followed the pool down: all three are outside. (1) Alice's `toSpot` of one quote atom out of her own margin row, which owes nothing, is `covers come first`, and so is her `withdrawMargin` of it: nothing is taken out of a margin row while somebody is outside. (2) Alice buys 1,000 base: K1 covers two of the three (`covers` 2; each step the least that leaves its position inside), the third is still outside, and her own legs END before their first: the action is accepted, `stopped` 2, nothing bought; the two covers and the clock step stand. (3) In that block her `toSpot` is still `covers come first`. (4) In that block (no clock step: since 19 Dec 01:20 the clock's K1 would cover him, the sender, first) bob, the one still outside, sends `payBack` of all he owes: rule 15's own K1 passes over his own position, and the sale is made while he is outside: paying back is never stopped. (5) In that block nobody is outside: alice's `toSpot` is taken and her take buys. (Planted: the legs go on in (2); the moves are made in (1); `payBack` is refused in (4); K1 without its bound covers all three in (2) and the take buys.)",
   "config": { "max_levels": 32, "open": 47 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -688,29 +688,25 @@
     },
     { "time": 87418, "sender": "alice", "action": "toSpot", "args": { "market": 1, "token": 2, "amount": "1" }, "expect": { "refused": "covers come first" } },
     {
-      "time": 87419,
+      "time": 87418,
       "sender": "bob",
       "action": "payBack",
       "args": { "market": 1, "amount": "0", "worstPrice": { "quote": "1", "base": "18446744073709551615" } },
       "expect": {
         "refused": null,
-        "result": { "base": "5091867", "quote": "501089464", "fee": "5092", "levels": 0, "borrowed": "0", "repaid": "501089421", "covers": 0, "stopped": 0 },
+        "result": { "base": "5091867", "quote": "501089464", "fee": "5092", "levels": 0, "borrowed": "0", "repaid": "501089420", "covers": 0, "stopped": 0 },
         "transfers": [
           { "token": 1, "from": "ex.bob.17.1", "to": "ex.ex.18.1", "amount": "5096959", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 1, "o": "0", "b": "5091867", "q": "501089464", "f": "5092" } },
-          { "token": 2, "from": "ex.ex.18.1", "to": "ex.bob.17.1", "amount": "43", "memo": "Margin repayment", "data": { "v": 1, "w": "repay", "mk": 1, "s": 1, "o": "0", "b": "5091867", "q": "501089464" } }
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.bob.17.1", "amount": "44", "memo": "Margin repayment", "data": { "v": 1, "w": "repay", "mk": 1, "s": 1, "o": "0", "b": "5091867", "q": "501089464" } }
         ],
         "events": [
           {
-            "name": "clockChanged",
-            "fields": [1, "1865620935999488", 87419]
-          },
-          {
             "name": "poolChanged",
-            "fields": [1, "1010596400", "98951470638", "1000000000", "11786", "1510440", 87419]
+            "fields": [1, "1010596400", "98951470638", "1000000000", "11786", "1510439", 87418]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "890469449", "3824515253837234028", 14606, 87400, 0, "0", "0", "0", 0, 0, "4898084", "1913820736954414523", 87419]
+            "fields": [1, 2, "890469449", "3824515253837234028", 14606, 87400, 0, "0", "0", "0", 0, 0, "4898084", "1913820736954414523", 87418]
           },
           {
             "name": "traded",
@@ -723,19 +719,19 @@
               "5091867",
               0,
               { "m": 3285446487, "x": -25 },
-              87419,
-              "90194313216"
+              87418,
+              "85899345922"
             ]
           },
           {
             "name": "positionChanged",
-            "fields": ["bob", 1, "362302", "43", "0", "0", 0]
+            "fields": ["bob", 1, "362302", "44", "0", "0", 0]
           }
         ]
       }
     },
     {
-      "time": 87419,
+      "time": 87418,
       "sender": "alice",
       "action": "toSpot",
       "args": { "market": 1, "token": 2, "amount": "1" },
@@ -754,7 +750,7 @@
       }
     },
     {
-      "time": 87419,
+      "time": 87418,
       "sender": "alice",
       "action": "take",
       "args": { "market": 1, "mode": 0, "side": 0, "amount": "1000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
@@ -762,13 +758,13 @@
         "refused": null,
         "result": { "base": "1000", "quote": "97915", "fee": "98", "levels": 0, "borrowed": "0", "repaid": "0", "covers": 0, "stopped": 0 },
         "transfers": [
-          { "token": 2, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "98013", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "1000", "q": "97915", "f": "98", "t": "90194313217" } },
-          { "token": 1, "from": "ex.ex.18.1", "to": "ex.alice.16.0", "amount": "1000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "1000", "q": "97915", "t": "90194313217" } }
+          { "token": 2, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "98013", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "1000", "q": "97915", "f": "98", "t": "85899345923" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.alice.16.0", "amount": "1000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "1000", "q": "97915", "t": "85899345923" } }
         ],
         "events": [
           {
             "name": "poolChanged",
-            "fields": [1, "1010595400", "98951568553", "1000000000", "11786", "1510538", 87419]
+            "fields": [1, "1010595400", "98951568553", "1000000000", "11786", "1510537", 87418]
           },
           {
             "name": "traded",
@@ -781,8 +777,8 @@
               "1000",
               0,
               { "m": 3285452989, "x": -25 },
-              87419,
-              "90194313217"
+              87418,
+              "85899345923"
             ]
           }
         ]
@@ -799,7 +795,7 @@
       { "address": "ex.bob.16.0", "token": 1, "amount": "9999999540739", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.bob.17.1", "token": 1, "amount": "362302", "terms": 37 },
-      { "address": "ex.bob.17.1", "token": 2, "amount": "43", "terms": 37 },
+      { "address": "ex.bob.17.1", "token": 2, "amount": "44", "terms": 37 },
       { "address": "ex.carol.16.0", "token": 1, "amount": "9999999540314", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.carol.17.1", "token": 1, "amount": "4898084", "terms": 37 },
@@ -809,7 +805,7 @@
       { "address": "ex.dave.17.1", "token": 1, "amount": "4890083", "terms": 37 },
       { "address": "ex.dave.17.1", "token": 2, "amount": "0", "terms": 37 },
       { "address": "ex.ex.18.1", "token": 1, "amount": "1010607186", "terms": 33 },
-      { "address": "ex.ex.18.1", "token": 2, "amount": "98062609642", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 2, "amount": "98062609641", "terms": 33 },
       { "address": "ex.ex.19.4315743009", "token": 1, "amount": "85624414", "terms": 1 },
       { "address": "ex.ex.22.1", "token": 2, "amount": "1439355549", "terms": 33 }
     ],
@@ -818,7 +814,7 @@
         "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "1010595400", "quote": "98951568553", "feeBase": "11786", "feeQuote": "1510538", "shares": "1000000000" } }
+            "market": { "pool": { "base": "1010595400", "quote": "98951568553", "feeBase": "11786", "feeQuote": "1510537", "shares": "1000000000" } }
           }
         }
       },
@@ -877,7 +873,7 @@
         "answer": {
           "public": {
             "market": {
-              "clock": { "time": 87419, "slow": "1865620935999488", "referenceReserves": { "base": "1005504532", "quote": "99452560098" } }
+              "clock": { "time": 87418, "slow": "1865620935999488", "referenceReserves": { "base": "1005504532", "quote": "99452560098" } }
             }
           }
         }
@@ -928,7 +924,7 @@
         "answer": {
           "me": {
             "position": {
-              "held": { "base": "362302", "quote": "43" },
+              "held": { "base": "362302", "quote": "44" },
               "debtShares": ["0", "0"],
               "lendOrders": 0
             }
@@ -971,7 +967,7 @@
         "query": "me(user: \"bob\") { margin(market: 1) }",
         "answer": {
           "me": {
-            "margin": ["362302", "43"]
+            "margin": ["362302", "44"]
           }
         }
       },
