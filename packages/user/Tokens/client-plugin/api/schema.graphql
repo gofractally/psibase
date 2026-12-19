@@ -312,6 +312,12 @@ type TokenInfo {
   token `psi` of the account `psi`); else `issuer.name`
   ("mybank.usd-savings"); and "alice.#7" while its issuer has not
   named it. A view shows this and decides nothing.
+
+  THE ISSUER IN IT IS THE ACCOUNT'S SPELLING wherever the plugin
+  answers or tells a token (an issuer whose name is hashed is asked
+  of the host). In a ROW of the plugin's tables it is the text of
+  the issuer's NUMBER (`#...` for a hashed issuer): nothing stored
+  holds a spelling.
   """
   label: String!
   "The issuer gave up its right to transfer from any address."
@@ -706,7 +712,9 @@ type GroupRow {
 
 """
 A tokens address, as text: the trustee holds for the beneficiary; an
-account's own balance is that account as both, type 0, no tag.
+account's own balance is that account as both, type 0, no tag. Its
+accounts are the text of their numbers (a spelling, or `#...` for a
+hashed account), and two addresses are the same by those NUMBERS.
 """
 type Address {
   "The account that holds the amount: an account name."

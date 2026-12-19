@@ -58,6 +58,15 @@ add_test(
 )
 set_tests_properties(rs-test-client-plugin-imports PROPERTIES TIMEOUT 300)
 
+# Every account a package runs a service on, exports, or names `x-...` has a
+# coded number, not a hashed one: a hashed number has a second spelling that
+# is cheap to find, and the first spelling registered holds the number.
+add_test(
+    NAME privileged-accounts-coded
+    COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tools/check-privileged-accounts-coded.py ${CMAKE_BINARY_DIR}/share/psibase/packages
+)
+set_tests_properties(privileged-accounts-coded PROPERTIES TIMEOUT 60)
+
 # The client-state compliance audit (tools/client-state/README.md): every
 # client plugin of the build's packages, held to the checks of the pattern.
 # It reads built artefacts only (the .psi files of the packages directory,
@@ -109,6 +118,15 @@ if(ENTER_PAGE_TEST_NODE)
         COMMAND ${ENTER_PAGE_TEST_NODE} --test ${CMAKE_SOURCE_DIR}/packages/user/CommonApi/test/enter-page.test.mjs
     )
     set_tests_properties(t-CommonApi-enter-page-test PROPERTIES TIMEOUT 300)
+
+    # What a page's build counts among its sources (packages/if-build-needed.mjs),
+    # on a made-up tree: a page that takes PSIO's TypeScript by path is built
+    # again when the pin of external/psio moves. No build is needed.
+    add_test(
+        NAME page-build-inputs-unit
+        COMMAND ${ENTER_PAGE_TEST_NODE} --test ${CMAKE_SOURCE_DIR}/packages/if-build-needed.test.mjs
+    )
+    set_tests_properties(page-build-inputs-unit PROPERTIES TIMEOUT 300)
 endif()
 
 # The tests of tools/schema-docs (the documents of every service's existing
@@ -292,8 +310,16 @@ add_test(
     NAME Contacts-client-tests
     COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p contacts-client-plugin -p contacts-client-api -p contacts-cli-view
 )
-# The five build into one cargo target directory: one at a time there.
-set_tests_properties(auth-delg-client-plugin-tests auth-multi-client-plugin-tests Accounts-client-tests Profiles-client-tests Contacts-client-tests PROPERTIES
+# tokens' client plugin with a played host (packages/user/Tokens/client-plugin: its tables kept current by
+# the service's events, the wallet's words and forms, what it packs and sends, who may call each method, and
+# accounts whose names are hashed: tests/long_names.rs) and its terminal view with a played plugin
+# (packages/user/Tokens/cli-view).
+add_test(
+    NAME Tokens-client-tests
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p tokens-client-plugin -p tokens-client-api -p tokens-cli-view
+)
+# The six build into one cargo target directory: one at a time there.
+set_tests_properties(auth-delg-client-plugin-tests auth-multi-client-plugin-tests Accounts-client-tests Profiles-client-tests Contacts-client-tests Tokens-client-tests PROPERTIES
     RESOURCE_LOCK auth-delg-client-tests-target TIMEOUT 1800)
 
 # The account's page (packages/system/Accounts/ui): its unit tests, with the project's installed packages
@@ -304,6 +330,20 @@ add_test(
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/Accounts/ui
 )
 set_tests_properties(Accounts-ui-tests PROPERTIES TIMEOUT 600)
+
+# "New account" (packages/system/AuthDelegate/ui) and "New shared account" (packages/system/MultiAuth/ui/new):
+# each page's unit tests, the same way.
+add_test(
+    NAME AuthDelegate-ui-tests
+    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/AuthDelegate/ui
+)
+add_test(
+    NAME MultiAuth-new-ui-tests
+    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/MultiAuth/ui/new
+)
+set_tests_properties(AuthDelegate-ui-tests MultiAuth-new-ui-tests PROPERTIES TIMEOUT 600)
 
 # The Profile page (packages/user/Profiles/ui): its unit tests, with the project's installed packages (nothing
 # is fetched).
@@ -331,6 +371,24 @@ add_test(
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Supervisor/ui
 )
 set_tests_properties(Supervisor-ui-tests PROPERTIES TIMEOUT 600)
+
+# Home's page (packages/user/Home/ui): its whole unit-test suite, in the same form. It had no entry, so no
+# gate, train or nightly ran it; it ran by hand only.
+add_test(
+    NAME Home-ui-tests
+    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Home/ui
+)
+set_tests_properties(Home-ui-tests PROPERTIES TIMEOUT 600)
+
+# The wallet's page (packages/user/Tokens/ui): its whole unit-test suite, in the same form. It had no entry
+# either: it ran by hand only.
+add_test(
+    NAME Tokens-ui-tests
+    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Tokens/ui
+)
+set_tests_properties(Tokens-ui-tests PROPERTIES TIMEOUT 600)
 
 # A page's live query through the `supervisor.wasm` this build ships and a real client plugin of contract 2
 # (packages/user/Supervisor/ui/src/host/live-wasm.test.ts). That test skips itself where its modules are not

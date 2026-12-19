@@ -161,17 +161,8 @@ export const introLink = (deps: {
                 socket = made;
                 cost.opened++;
                 made.binaryType = "arraybuffer";
-                made.onmessage = (event) => {
+                const receive = (message: Message) => {
                     if (socket !== made) return;
-                    let message: Message;
-                    try {
-                        const raw = event.data instanceof ArrayBuffer ? new Uint8Array(event.data) : (event.data as Uint8Array);
-                        cost.received += raw.length;
-                        cost.messagesIn++;
-                        message = records.unpack(raw);
-                    } catch {
-                        return dropped("the node said something that is not the introducer's");
-                    }
                     if (message.type === "hello") {
                         // (The node's word on whose socket this is: only the dock's account's is used.)
                         if (message.account !== deps.as) return dropped("the node took this connection for another account");
@@ -193,6 +184,36 @@ export const introLink = (deps: {
                         return rest();
                     }
                     deps.delivery(message);
+                };
+                // A cold sender or app name may take a directory request. Keep
+                // the hello, deliveries and results in socket order while waiting.
+                const queued: Uint8Array[] = [];
+                let resolving = false;
+                const read = (raw: Uint8Array) => {
+                    if (socket !== made) return;
+                    try {
+                        const message = records.unpack(raw);
+                        if (!(message instanceof Promise)) return receive(message);
+                        resolving = true;
+                        void message.then((value) => {
+                            resolving = false;
+                            receive(value);
+                            while (queued.length && !resolving && socket === made) read(queued.shift()!);
+                        }, () => {
+                            if (socket === made) dropped("the account names could not be loaded");
+                        });
+                    } catch {
+                        dropped("the node said something that is not the introducer's");
+                    }
+                };
+                made.onmessage = (event) => {
+                    if (socket !== made) return;
+                    const raw = event.data instanceof ArrayBuffer ? new Uint8Array(event.data) : (event.data as Uint8Array);
+                    cost.received += raw.length;
+                    cost.messagesIn++;
+                    if (!resolving) return read(raw);
+                    if (queued.length >= 128) return dropped("too many messages waiting for account names");
+                    queued.push(raw);
                 };
                 made.onclose = () => socket === made && dropped("the connection to the node closed");
                 made.onerror = () => socket === made && dropped("the node could not be reached");

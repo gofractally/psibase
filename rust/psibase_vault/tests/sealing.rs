@@ -72,6 +72,26 @@ fn open(vault: &mut Vault, account: &str, app: &str, name: &str, sealed: &[u8]) 
     })
 }
 
+#[test]
+fn hash_backed_accounts_bind_the_full_spelling() {
+    let account = "abcdefghijklmnopqrstuvwx";
+    let app = "0ff1ciai";
+    let mut vault = holding(account, 7);
+    let sealed = seal(&mut vault, account, app, "preferences", b"ok", 1);
+    assert_eq!(sealed.error, None);
+    assert_eq!(
+        open(&mut vault, account, app, "preferences", &sealed.bytes).bytes,
+        b"ok"
+    );
+    let literal = psibase_names::account_number_to_string(number(account));
+    assert!(literal.starts_with('#'));
+    assert!(
+        open(&mut vault, &literal, app, "preferences", &sealed.bytes)
+            .error
+            .is_some()
+    );
+}
+
 /// derive.ts `K`, written out a second time: HMAC-SHA-256(key, u32le(1) || kind || chain || account || app).
 fn k(key: &[u8; 32], kind: u8, account: u64, app: u64) -> [u8; 32] {
     let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).unwrap();
@@ -99,7 +119,7 @@ fn app_secret_and_key(account: &str, app: &str, p: u8) -> ([u8; 32], [u8; 32]) {
 #[test]
 fn what_is_sealed_is_under_the_browsers_settings_key_and_bound_as_the_browser_binds_it() {
     const HOME_KEY_OF_ALICE: &str =
-        "b40a4389ff80efe2b41d2f1be0e58f1f771e5d959df8507e9d8ff137fb46b119";
+        "45087d8f29d4984ceb038ead172bd4fd119bef072e2e9fb897b440f82876b27b";
     let (_, key) = app_secret_and_key("alice", "home", 7);
     assert_eq!(
         hex(&key),

@@ -74,10 +74,10 @@ const made = (user: string, vault: (request: AppKeyRequest) => AppKeySaid = open
     return { asked, ask, page };
 };
 /** The wallet app's own plugin, in a call its own page began. */
-const OWN = { from: "bitcoin", app: "bitcoin", origin: "bitcoin", root: 7, own: true };
+const OWN = { from: "btc", app: "btc", origin: "btc", root: 7, own: true };
 const wallet = (user = "bob", vault = opens) => {
     const h = made(user, vault);
-    h.page("bitcoin", 7);
+    h.page("btc", 7);
     return h;
 };
 
@@ -87,7 +87,7 @@ describe("the host calls `vault_xpub` and `vault_sign`", () => {
     it("ask the vault for the app WHOSE PLUGIN ASKS, by the broker's word: an argument that names an app or an account is not read", async () => {
         const h = wallet();
         expect(await h.ask(OWN, "vault_xpub", { key: { seed: "bitcoin", path: PATH.slice(0, 3), tweak: "" }, app: "tokens", account: "alice" })).toEqual({ method: "ok", value: XPUB });
-        expect(h.asked).toEqual([{ op: "ks/own", app: "bitcoin", request: { op: "extended-public", key: { seed: "bitcoin", suite: SUITE, path: PATH.slice(0, 3) } } }]);
+        expect(h.asked).toEqual([{ op: "ks/own", app: "btc", request: { op: "extended-public", key: { seed: "bitcoin", suite: SUITE, path: PATH.slice(0, 3) } } }]);
         const signed = await h.ask(OWN, "vault_sign", {
             items: [
                 { kind: 0, key: KEY, digest: DIGEST },
@@ -98,7 +98,7 @@ describe("the host calls `vault_xpub` and `vault_sign`", () => {
         expect(signed).toEqual({ method: "ok", value: [SIGNATURE, SIGNATURE] });
         expect(h.asked[1]).toEqual({
             op: "ks/own",
-            app: "bitcoin",
+            app: "btc",
             request: {
                 op: "sign",
                 items: [
@@ -120,18 +120,18 @@ describe("the host calls `vault_xpub` and `vault_sign`", () => {
         const item = { items: [{ kind: 0, key: KEY, digest: DIGEST }] };
         for (const who of [
             // evil's page called the wallet app's plugin, which asks for its own keys.
-            { from: "bitcoin", app: "bitcoin", origin: "evil", root: 9, own: false },
+            { from: "btc", app: "btc", origin: "evil", root: 9, own: false },
             // The same, with the root said to be the wallet's own page's call: the page at that call is not evil's.
-            { from: "bitcoin", app: "bitcoin", origin: "evil", root: 7, own: false },
+            { from: "btc", app: "btc", origin: "evil", root: 7, own: false },
             // No page began it: an event, a timer, a subscription's update.
-            { from: "bitcoin", app: "bitcoin", origin: "bitcoin", root: 0, own: false },
+            { from: "btc", app: "btc", origin: "btc", root: 0, own: false },
             // The wallet's own page began it, and its plugin asks while it serves another module's request, not that page's
             // (the broker's `own`).
-            { from: "bitcoin", app: "bitcoin", origin: "bitcoin", root: 7, own: false },
+            { from: "btc", app: "btc", origin: "btc", root: 7, own: false },
             // A call that is no longer open.
-            { from: "bitcoin", app: "bitcoin", origin: "bitcoin", root: 8, own: true },
+            { from: "btc", app: "btc", origin: "btc", root: 8, own: true },
             // The app's page itself, not its plugin.
-            { from: "bitcoin/view", app: "bitcoin", origin: "bitcoin", root: 7, own: true },
+            { from: "btc/view", app: "btc", origin: "btc", root: 7, own: true },
         ])
             for (const [method, args] of [
                 ["vault_sign", item],
@@ -204,7 +204,7 @@ describe("the host calls `vault_xpub` and `vault_sign`", () => {
         expect(nobody.asked).toEqual([]);
         // A host without a vault (a terminal) has no such service.
         const none = made("bob", opens, false);
-        none.page("bitcoin", 7);
+        none.page("btc", 7);
         expect((await none.ask(OWN, "vault_sign", sign))?.value).toBe("no such method: vault_sign");
     });
 });
@@ -231,9 +231,9 @@ describe("the host calls `vault_status`, `vault_names` and `vault_ticket`", () =
         expect(await h.ask(OWN, "vault_ticket", { kind: 1, seed: "bitcoin" })).toEqual({ method: "ok", value: "t1" });
         expect(await h.ask(OWN, "vault_ticket", { kind: 2, seed: "imported/2" })).toEqual({ method: "ok", value: "t1" });
         expect(h.asked).toEqual([
-            { op: "ks/own", app: "bitcoin", request: { op: "list-imported" } },
-            { op: "ks/own", app: "bitcoin", request: { op: "export-ticket", seed: "bitcoin" } },
-            { op: "ks/own", app: "bitcoin", request: { op: "import-ticket", seed: "imported/2" } },
+            { op: "ks/own", app: "btc", request: { op: "list-imported" } },
+            { op: "ks/own", app: "btc", request: { op: "export-ticket", seed: "bitcoin" } },
+            { op: "ks/own", app: "btc", request: { op: "import-ticket", seed: "imported/2" } },
         ]);
     });
 });

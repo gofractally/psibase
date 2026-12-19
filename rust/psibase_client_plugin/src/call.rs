@@ -50,6 +50,19 @@ impl Remote {
             done: false,
         }
     }
+    /// A method's call whose packed result is read by `decode`: for a
+    /// function of this crate that gives a method's result as another type.
+    pub(crate) fn call_as<M: Method, R>(
+        &self,
+        args: M,
+        decode: fn(&[u8]) -> PsszResult<R>,
+    ) -> Call<R> {
+        Call {
+            request: rt::send_request(&self.to, M::NAME, psio::to_pssz(&args), self.timeout_ms),
+            decode,
+            done: false,
+        }
+    }
 }
 
 fn raw(bytes: &[u8]) -> PsszResult<Vec<u8>> {

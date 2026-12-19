@@ -211,9 +211,15 @@ impl Redemption for InvitePlugin {
         let new_account_keys = host::crypto::generate_unmanaged_keypair().unwrap();
         let new_acc_pubkey = host::crypto::import_key(&new_account_keys.private_key).unwrap();
 
-        let account = AccountNumber::from_exact(&account).unwrap();
+        assert!(psibase::is_account_name(&account), "Invalid account name");
+        let id = AccountNumber::from_exact(&account).unwrap();
         let key = host::crypto::to_der(&new_acc_pubkey).unwrap().into();
-        Invite::Wrapper::add_to_tx().createAccount(account, key);
+        if id.is_hashed() {
+            let spec = psibase::services::auth_sig::KeySpec::of(key);
+            Invite::Wrapper::add_to_tx().newNamed(account, spec.clone(), spec);
+        } else {
+            Invite::Wrapper::add_to_tx().createAccount(id, key);
+        }
 
         InviteTokensTable::account_created();
 
@@ -288,21 +294,16 @@ impl Inviter for InvitePlugin {
 
 impl HookActionsSender for InvitePlugin {
     fn on_actions_sender(service: String, method: String) -> Result<Option<String>, Error> {
-        let create_account_method = MethodNumber::from(
+        let allowed = [
             <Invite::action_structs::createAccount as psio::interface::Method>::NAME,
-        );
+            <Invite::action_structs::newNamed as psio::interface::Method>::NAME,
+        ];
         if service == Invite::SERVICE.to_string()
-            && MethodNumber::from(method.as_str()) == create_account_method
+            && allowed
+                .map(MethodNumber::from)
+                .contains(&MethodNumber::from(method.as_str()))
         {
             return Ok(Some(CREDENTIAL_SENDER.to_string()));
-        } else {
-            println!(
-                "Action sender hook set, but {}:{} is not {}:{}",
-                method,
-                service,
-                Invite::SERVICE.to_string(),
-                <Invite::action_structs::createAccount as psio::interface::Method>::NAME
-            );
         }
 
         Ok(None)

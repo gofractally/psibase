@@ -1102,7 +1102,7 @@ bool is_account_name(sqlite3_value* value)
       return false;
    auto s = std::string_view{reinterpret_cast<const char*>(sqlite3_value_text(value)),
                              static_cast<std::size_t>(sqlite3_value_bytes(value))};
-   return AccountNumber{s}.str() == s;
+   return psibase::isAccountNumberText(s);
 }
 
 // A bound on the row number, as SQLite compares a row number with a
@@ -1475,7 +1475,7 @@ void load_tables(sqlite3* db, std::string_view sql)
    for (const auto& match : std::ranges::subrange(iter, end))
    {
       std::string serviceStr = match[2].str();
-      if (serviceStr != AccountNumber{serviceStr}.str())
+      if (!psibase::isAccountName(serviceStr))
          continue;
       std::string typeStr = match[3].str();
       if (MethodNumber{typeStr} == MethodNumber{})

@@ -185,6 +185,7 @@ TEST_CASE("bft latency", "[bft]")
 TEST_CASE("commit before prepare", "[bft]")
 {
    TEST_START(logger);
+   ScriptedProducers roles;
    boost::asio::io_context ctx;
    NodeSet<node_type>      nodes(ctx);
    auto                    producers = makeAccounts({"a", "b", "c", "d"});
@@ -195,7 +196,7 @@ TEST_CASE("commit before prepare", "[bft]")
 
    auto send = [&](auto&& message)
    {
-      nodes[1].sendto(AccountNumber{"a"}, message);
+      nodes[1].sendto(scriptProducer("a"), message);
       ctx.poll();
    };
    auto boot_block = nodes.nodes[0]->head();
@@ -387,7 +388,7 @@ TEST_CASE("producer fork 1", "[bft]")
    runFor(node.ctx, 1s);
    // The block should be built off fork1
    CHECK(node.head().header.previous == fork1info.blockId);
-   CHECK(node.head().header.producer.str() == "a");
+   CHECK(node.head().header.producer == scriptProducer("a"));
 }
 
 //     ------ B --- X
@@ -422,7 +423,7 @@ TEST_CASE("producer cancel fork switch")
    while (node.head().blockId == fork1.id())
       runFor(node.ctx, 1s);
    CHECK(node.head().header.previous == fork1.id());
-   CHECK(node.head().header.producer.str() == "a");
+   CHECK(node.head().header.producer == scriptProducer("a"));
 }
 
 TEST_CASE("better block after commit", "[bft]")
@@ -759,14 +760,14 @@ namespace
    {
       std::vector<ProducerConfirm> result;
       for (auto name : names)
-         result.push_back(ProducerConfirm{AccountNumber{name}});
+         result.push_back(ProducerConfirm{scriptProducer(name)});
       return result;
    }
    std::vector<ProducerConfirm> confirmsOf(const std::vector<std::string_view>& names)
    {
       std::vector<ProducerConfirm> result;
       for (auto name : names)
-         result.push_back(ProducerConfirm{AccountNumber{name}});
+         result.push_back(ProducerConfirm{scriptProducer(name)});
       return result;
    }
 }  // namespace
@@ -1095,7 +1096,7 @@ TEST_CASE("a block that ends a producer change keeps its proof across a restart"
    TempDatabase db = node.nodes.nodes[0]->db;
    node.nodes.nodes[0].reset();
    node.nodes.nodes[0] = std::make_unique<TestNode<node_type>>(
-       ctx, AccountNumber{"a"}, std::make_shared<CompoundProver>(), std::move(db));
+       ctx, scriptProducer("a"), std::make_shared<CompoundProver>(), std::move(db));
 
    auto& chain = node.nodes[0].chain();
    REQUIRE(chain.get_head_state()->blockId() == id);
@@ -1175,7 +1176,7 @@ TEST_CASE("a repeated prepare is stored once", "[bft][proof]")
                    std::make_shared<ProducerSet>(bft("a", "b", "c")), std::shared_ptr<ProducerSet>()})
    {
       node_type::block_info info{p0, p1};
-      PrepareMessage        prepare{Checksum256{}, AccountNumber{"b"}};
+      PrepareMessage        prepare{Checksum256{}, scriptProducer("b")};
       SignedMessage<PrepareMessage> msg{prepare};
       auto idx0 = p0->getIndex(prepare.producer, prepare.signer);
       auto idx1 = p1 ? p1->getIndex(prepare.producer, prepare.signer) : std::optional<std::size_t>();
@@ -1206,7 +1207,7 @@ TEST_CASE("snapshot signatures count distinct producers", "[bft][proof]")
    {
       std::vector<snapshot::StateSignature> result;
       for (auto name : names)
-         result.push_back({AccountNumber{name}});
+         result.push_back({scriptProducer(name)});
       return result;
    };
    CHECK_THROWS(chain.verifySnapshotSignatures(*state->producers, checksum, sigs({"b", "b"})));
@@ -1656,4 +1657,152 @@ TEST_CASE("bft a producer ahead of the network says so and rejoins at the next v
          up.push_back(i);
    }
    checkProgress(ctx, nodes, up, 30s, 5);
+}
+
+// gofractally/psibase#2679. best_prepared is raised by a quorum of prepares
+// and also by a quorum of commits, among them the proof of irreversibility
+// that a later block carries. A node that has the commits does not always
+// have the prepares: one that was no producer is sent those the peer that
+// gave it the block held at that moment. A view change names a block only
+// with the prepares its peers ask (validate_view_change); otherwise it
+// names no block.
+namespace
+{
+   // What validate_view_change asks of a view change, at the node that
+   // made it
+   void checkProven(auto& n, const ViewChangeMessage& viewChange)
+   {
+      if (viewChange.best_prepared == Checksum256{})
+      {
+         CHECK(viewChange.best_prepared_term == 0);
+         CHECK(viewChange.prepares.empty());
+         CHECK(!viewChange.nextPrepares);
+         return;
+      }
+      auto* state = n.chain().get_state(viewChange.best_prepared);
+      REQUIRE(state != nullptr);
+      CHECK(viewChange.best_prepared_term == state->info.header.term);
+      CHECK_NOTHROW(n.template verifyMsig<PrepareMessage>(
+          state->getProdsAuthRevision(), state->blockId(), viewChange.prepares, *state->producers));
+      bool nextBft =
+          state->nextProducers && state->nextProducers->algorithm == ConsensusAlgorithm::bft;
+      REQUIRE(nextBft == !!viewChange.nextPrepares);
+      if (nextBft)
+      {
+         CHECK_NOTHROW(n.template verifyMsig<PrepareMessage>(
+             state->nextProducers->authState->revision, state->blockId(), *viewChange.nextPrepares,
+             *state->nextProducers));
+      }
+   }
+}  // namespace
+
+// Node a follows a chain of [b,c,d,e]. The leader, e, sends it blocks of
+// view 3 and its own prepare of the first, as a leader does; the third
+// proves the first irreversible and the fourth puts a in the next set.
+// Then a block of the joint phase with the prepares of c, d and e (a quorum
+// of [b,c,d,e], two of [a,b,c,d]) and a block that proves it irreversible.
+//
+// Fails if a signs a view change that its peers refuse: one that names a
+// block without the prepares of a quorum of its producers, or, in the
+// joint phase, of the next set.
+TEST_CASE("a joining producer's view change names only what it can prove", "[bft][view-change]")
+{
+   TEST_START(logger);
+   SingleNode<node_type> node({"b", "c", "d", "e"});
+   auto&                 n = node.nodes[0];
+
+   auto root   = node.headState();
+   auto block1 = makeBlock(root, "e", 3);
+   auto block2 = makeBlock(block1, "e", 3);
+   auto block3 = makeBlock(
+       block2, "e", 3,
+       BlockConfirm{block1.info().header.blockNum, confirmsOf({"b", "c", "d"}), std::nullopt});
+   auto start = makeBlock(block3, "e", 3, setProducers(bft("a", "b", "c", "d")));
+
+   Logged logged;
+   node.send(block1);
+   node.send(makePrepare(block1, "e"));
+   node.send(block2);
+   node.send(block3);
+   node.send(start);
+   runFor(node.ctx, 1s);
+   REQUIRE(node.head().blockId == start.id());
+   REQUIRE(orderToXid(n.best_prepared).id() == block1.id());
+   REQUIRE(n.is_producer());
+   {
+      INFO("the block that makes a a producer");
+      checkProven(n, n.make_view_change());
+      CHECK(logged.count("invalid view change") == 0);
+   }
+
+   // The joint phase: the peers ask the next set's prepares too
+   auto joint = makeBlock(start, "e", 3);
+   auto proving =
+       makeBlock(joint, "e", 3, makeBlockConfirm(joint, {"b", "c", "d"}, {"b", "c", "d"}));
+   node.send(joint);
+   node.send(makePrepare(joint, "c"));
+   node.send(makePrepare(joint, "d"));
+   node.send(makePrepare(joint, "e"));
+   node.send(proving);
+   runFor(node.ctx, 1s);
+   REQUIRE(node.head().blockId == proving.id());
+   REQUIRE(orderToXid(n.best_prepared).id() == joint.id());
+   {
+      auto pos = n.confirmations.find(joint.id());
+      REQUIRE(pos != n.confirmations.end());
+      REQUIRE(pos->second.prepares.size() == 3);
+   }
+   {
+      INFO("a block of the joint phase");
+      checkProven(n, n.make_view_change());
+      CHECK(logged.count("invalid view change") == 0);
+   }
+}
+
+// The leader's case. Producer a of [a,b,c,d] has the first block's
+// irreversibility from the proof in the third and holds no prepare of it
+// but its own; then the others go to view 8, which a leads, and their view
+// changes name the first block with its prepares.
+//
+// Fails if a signs a view change it cannot prove, if a view change is
+// refused, or if a does not go on to lead the view on top of the blocks it
+// has.
+TEST_CASE("a leader that learned of a commit from a block names what it can prove",
+          "[bft][view-change]")
+{
+   TEST_START(logger);
+   SingleNode<node_type> node({"a", "b", "c", "d"});
+   auto&                 n = node.nodes[0];
+
+   auto root   = node.headState();
+   auto block1 = makeBlock(root, "b", 5);
+   auto block2 = makeBlock(block1, "b", 5);
+   auto block3 = makeBlock(
+       block2, "b", 5,
+       BlockConfirm{block1.info().header.blockNum, confirmsOf({"b", "c", "d"}), std::nullopt});
+   node.send(makeViewChange("b", 5));
+   node.send(makeViewChange("c", 5));
+   node.send(block1);
+   node.send(block2);
+   node.send(block3);
+   REQUIRE(node.head().blockId == block3.id());
+   REQUIRE(n.chain().commit_index() == block1.info().header.blockNum);
+   REQUIRE(orderToXid(n.best_prepared).id() == block1.id());
+
+   Logged logged;
+   for (auto producer : {"b", "c", "d"})
+   {
+      node.send(makeViewChange(producer, 8, block1.info(), {"b", "c", "d"}));
+   }
+   runFor(node.ctx, 6s);
+
+   CHECK(logged.count("invalid view change") == 0);
+   auto viewChange = n.make_view_change();
+   checkProven(n, viewChange);
+   CHECK(viewChange.best_prepared == block1.id());
+   auto head = node.head().header;
+   CHECK(head.blockNum > block3.info().header.blockNum);
+   CHECK(head.producer == scriptProducer("a"));
+   CHECK(head.term == 8);
+   CHECK(n.chain().get_block_id(block3.info().header.blockNum) == block3.id());
 }

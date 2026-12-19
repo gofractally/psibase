@@ -1,0 +1,2 @@
+# The spelling of a long name: the number of a hashed name does not hold it, so it is given as text.
+auth-sig action newNamed name

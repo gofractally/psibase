@@ -1081,10 +1081,11 @@ fn the_recorded_transfer_replays_into_the_receiver() {
     assert_eq!(chain.get_log_start(), head.header.blockNum);
     assert_eq!(stats.applied.map(|x| x.id), Some(head.blockId));
     let texts: Vec<String> = logged().into_iter().map(|(_, _, text)| text).collect();
-    for phrase in [
-        "Receiving snapshot from peer",
-        "Verifying snapshot with producers: CFT:[a,b,c]",
-    ] {
+    let producers = format!(
+        "Verifying snapshot with producers: {}",
+        common::script_producers("CFT", "abc")
+    );
+    for phrase in ["Receiving snapshot from peer", producers.as_str()] {
         assert!(
             texts.iter().any(|t| t.contains(phrase)),
             "not logged: {phrase}"

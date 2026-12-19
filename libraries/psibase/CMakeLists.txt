@@ -299,6 +299,7 @@ function(add suffix)
             native/src/Secrets.cpp
             native/src/Socket.cpp
             native/src/SystemContext.cpp
+            native/src/TestVault.cpp
             native/src/TransactionContext.cpp
             native/src/UiEvents.cpp
             native/src/EventIndexer.cpp

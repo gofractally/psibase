@@ -16,6 +16,14 @@
 //! what a field says, who it is said to and how it fails are the method's
 //! own: nothing is decided twice.
 //!
+//! ITS ACCOUNTS ARE NAMED HERE (gofractally/psibase#2608). An answer goes
+//! to its view as bytes: a hashed account is written by its spelling in
+//! the plugin or nowhere. So what every read answered is held with its
+//! accounts named ([`kept`], by the one table of `named`), the host asked
+//! once for the spellings the reads of a round lacked. An account the
+//! host has no spelling for stays the `#` text of its number; the user's
+//! own account is always what `user` says.
+//!
 //! WHEN IT IS MADE AGAIN. Whenever the plugin tells its views that
 //! something changed ([`announce`]: every event of `api::events`). A read
 //! is made again only if something of the chain or of the user's own
@@ -84,6 +92,8 @@
 use crate::api::live_schema::MAX_TOKENS;
 use crate::api::{self, ApiHandler};
 use crate::callers;
+use crate::named::Named;
+use crate::names;
 use crate::plugin::{self, AsOf, Tokens};
 use crate::state;
 use psibase_client_plugin::live::Live;
@@ -91,7 +101,7 @@ use psibase_client_plugin::{self as pcp, host, Page, Result, Signal};
 use psio::graphql::Connection;
 use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 thread_local! {
@@ -163,10 +173,14 @@ const NOT_HELD: u64 = u64::MAX;
 /// again with the next.
 const BEHIND: u64 = u64::MAX - 1;
 
+/// What a read answered, as it is held: its accounts written by their
+/// names (`named`), as they are known when this is called.
+type Worded = Box<dyn Fn() -> Rc<dyn Any>>;
+
 /// What became of one read.
 enum Outcome {
-    /// Its answer.
-    Taken(Rc<dyn Any>),
+    /// Its answer, to be named ([`kept`]).
+    Taken(Worded),
     /// The wallet's subscription has not been answered yet (the read
     /// would wait for it).
     NotYet,
@@ -377,12 +391,26 @@ fn page(first: u32, after: u64) -> Page {
     }
 }
 
-fn kept<T: 'static>(value: T) -> Result<Outcome> {
-    Ok(Outcome::Taken(Rc::new(value)))
+/// WHAT A LIVE QUERY IS ANSWERED FROM IS HELD WITH ITS ACCOUNTS NAMED: the
+/// one way a read's answer becomes an [`Outcome`]. The answer goes to its
+/// view as bytes, so a hashed account is given its spelling here or
+/// nowhere (`named`: one table of which members are accounts; a value
+/// with no entry there is not a [`Named`] and cannot be kept).
+///
+/// What was read is kept as it was read, and named from it each time it
+/// is asked for: [`evaluate`] names all the reads of a round, has the
+/// host asked ONCE for the spellings they lacked, and names the same
+/// values again. Nothing is read twice to be named.
+fn kept<T: Named + Clone + 'static>(value: T) -> Result<Outcome> {
+    Ok(Outcome::Taken(Box::new(move || {
+        let mut named = value.clone();
+        named.name();
+        Rc::new(named) as Rc<dyn Any>
+    })))
 }
 
 /// What a read of the node made for a block came to, as this read's outcome.
-fn asked<T: 'static>(read: AsOf<T>) -> Result<Outcome> {
+fn asked<T: Named + Clone + 'static>(read: AsOf<T>) -> Result<Outcome> {
     match read {
         AsOf::Taken(value) => kept(value),
         AsOf::Behind => Ok(Outcome::Behind),
@@ -937,8 +965,12 @@ pub async fn evaluate(query: &[u8], asker: Asker, held: &mut Held) -> Result<Liv
                 answer,
             });
         }
+        // (What this round's reads answered, each with the count it was
+        // read at: held once their accounts are named, below.)
+        let mut taken: Vec<(Need, u64, Worded)> = Vec::new();
+        let mut made: BTreeSet<Need> = BTreeSet::new();
         for need in needs {
-            if held.0.contains_key(&need) {
+            if held.0.contains_key(&need) || !made.insert(need.clone()) {
                 continue;
             }
             // (The count as it was before the read was asked: a change
@@ -952,7 +984,10 @@ pub async fn evaluate(query: &[u8], asker: Asker, held: &mut Held) -> Result<Liv
                 _ => state::read_floor(),
             };
             let read = match read(&need, floor).await {
-                Ok(Outcome::Taken(value)) => (now, Ok(value)),
+                Ok(Outcome::Taken(worded)) => {
+                    taken.push((need, now, worded));
+                    continue;
+                }
                 // (Not yet: null for this answer, and not held: it is
                 // asked again with the next, which the wallet's first
                 // answer brings.)
@@ -971,6 +1006,31 @@ pub async fn evaluate(query: &[u8], asker: Asker, held: &mut Held) -> Result<Liv
                 Err(e) => (now, Err(e.text().to_string())),
             };
             held.0.insert(need, read);
+        }
+        // THE ACCOUNTS OF WHAT WAS READ, BY THEIR NAMES: all the reads of
+        // the round are named together, so the host is asked once (for
+        // every 64) for the spellings they lack, whatever the number of
+        // rows and of reads; then the same values are named again. Where
+        // the host fails that call, the reads fail with its words: an
+        // answer is not given with accounts it could have named.
+        let named = names::worded_now(|| {
+            taken
+                .iter()
+                .map(|(_, _, worded)| worded())
+                .collect::<Vec<_>>()
+        })
+        .await;
+        match named {
+            Ok(named) => {
+                for ((need, now, _), value) in taken.into_iter().zip(named) {
+                    held.0.insert(need, (now, Ok(value)));
+                }
+            }
+            Err(e) => {
+                for (need, now, _) in taken {
+                    held.0.insert(need, (now, Err(e.text().to_string())));
+                }
+            }
         }
     }
     Err(pcp::Error::new("what the query selects could not be read"))

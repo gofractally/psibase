@@ -13,6 +13,11 @@ use std::collections::BTreeMap;
 use tokens_client_plugin::__dispatcher as plugin;
 use tokens_core::events::{self, Audience, Event};
 
+/// The played host's accounts (`account_names`, `account_of`): these
+/// suites are not about names, so every name typed is a registered one.
+#[path = "../played/mod.rs"]
+mod played;
+
 pub const VIEW: &str = "tokens/view";
 
 pub fn account(name: &str) -> u64 {
@@ -252,7 +257,7 @@ fn query_text(e: &Envelope) -> String {
 pub fn settle() {
     broker::tick();
     loop {
-        let sent = broker::sent();
+        let sent = played::sent_where_every_name_is_registered(plugin);
         if sent.is_empty() {
             return;
         }
@@ -378,8 +383,34 @@ fn one(method: &str) -> Envelope {
 /// subscription asked. The subscription's number.
 pub fn start() -> u64 {
     broker::reset();
+    played::reset();
     broker::login(plugin, "alice", "tokens", "c0ffee");
     resubscribed()
+}
+
+/// The same, signed in as `user` (by the spelling, as a host signs in).
+pub fn start_as(user: &str) -> u64 {
+    broker::reset();
+    played::reset();
+    broker::login(plugin, user, "tokens", "c0ffee");
+    resubscribed()
+}
+
+/// The account `spelling` is registered: the played host's node has its
+/// row, and the host answers its number with that spelling.
+pub fn register(spelling: &str) {
+    played::register(spelling);
+}
+
+/// How many times the plugin called the host's `account_names`.
+pub fn names_asked() -> u32 {
+    played::names_asked()
+}
+
+/// Every request the played host made of its node about accounts: the
+/// numbers each asked.
+pub fn names_node_requests() -> Vec<Vec<u64>> {
+    played::node_requests()
 }
 
 /// The plugin asks for its subscription (again): its watch list from the
@@ -390,9 +421,14 @@ pub fn resubscribed() -> u64 {
 
 /// The node answers the wallet's subscription at `block`.
 pub fn answer(subscription: u64, block: u32) {
+    answer_with(subscription, block, SNAPSHOT);
+}
+
+/// The node answers the wallet's subscription at `block` with `snapshot`.
+pub fn answer_with(subscription: u64, block: u32, snapshot: &str) {
     let update = host::Update {
         block,
-        answer: Some(SNAPSHOT.as_bytes().to_vec()),
+        answer: Some(snapshot.as_bytes().to_vec()),
         events: vec![],
     };
     broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));

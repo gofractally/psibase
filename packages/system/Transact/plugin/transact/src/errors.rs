@@ -9,4 +9,5 @@ plugin_error! {
     BadResponse(msg: &'a str) => "Bad response: {msg}",
     ConnectionChanged(msg: &'a str) => "Transaction account guard: {msg}",
     PrePublishHook(msg: &'a str) => "Pre-publication hook: {msg}",
+    InvalidActionAccount(name: &'a str) => "Invalid action account: {name}",
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { describeActivity } from "./activity";
+import { describeActivity, sameAccount } from "./activity";
 import {
     byteLength,
     commaHint,
@@ -251,6 +251,50 @@ describe("describeActivity", () => {
         expect(
             describeActivity(entry("burned", "bob", issuers), "carol").title,
         ).toBe("Burned by bob");
+    });
+
+    // gofractally/psibase#2608. An account whose name is hashed has two
+    // texts: its spelling, and the `#` text of its number. The fault this
+    // catches: an entry's accounts held to the user by their LETTERS, so
+    // that a user signed in under a hashed name reads what they sent as
+    // "Received from #...": seen so before `sameAccount`.
+    it("tells what is a hashed user's own by the account's number", () => {
+        // The same account (the chain's coder hashes this name).
+        const [spelling, number] = ["tkbznonku", "#lahl5g6q6hxia"];
+        // Another hashed account, which nothing has a spelling for.
+        const other = "#jadqsqvdfy6aa";
+        expect(sameAccount(spelling, number)).toBe(true);
+        expect(sameAccount(number, spelling)).toBe(true);
+        expect(sameAccount(spelling, other)).toBe(false);
+        expect(sameAccount(number, other)).toBe(false);
+        expect(sameAccount("alice", "bob")).toBe(false);
+        expect(sameAccount("", "")).toBe(true);
+        expect(sameAccount("", number)).toBe(false);
+
+        const mine = (...args: Parameters<typeof entry>) =>
+            describeActivity(entry(...args), spelling).title;
+        // An entry that holds the user as the text of its number.
+        expect(mine("transferred", number, "bob", "outgoing")).toBe(
+            "Sent to bob",
+        );
+        expect(mine("transferred", "bob", number, "incoming")).toBe(
+            "Received from bob",
+        );
+        expect(mine("credited", number, [number, "bob"], "outgoing")).toBe(
+            "Sent to bob, for them to accept",
+        );
+        expect(mine("held", number, [other, number])).toBe(
+            `Deposited with ${other}`,
+        );
+        expect(mine("burned", number, issuers, "outgoing")).toBe("Burned");
+        // And as the plugin's live answers hold it: as the spelling.
+        expect(mine("transferred", spelling, other, "outgoing")).toBe(
+            `Sent to ${other}`,
+        );
+        // Somebody else's stays somebody else's.
+        expect(mine("transferred", other, "bob")).toBe(
+            `Received from ${other}`,
+        );
     });
 
     it("words a transfer that waits from each side", () => {
@@ -804,10 +848,12 @@ describe("the wallet a plugin answers with", () => {
             // (The longest name: 18 characters.)
             "alice.abcdefghijklmnopqr",
             // An issuer that is a sub-account, and THE LONGEST LABEL: an
-            // account of 10 characters, "+255", the dot, a name of 18.
+            // account's longest spelling (24 characters), "+255", the
+            // dot, a name of 18.
             "psi+1.gold",
             "psi+1.#7",
-            "abcdefghij+255.abcdefghijklmnopqr",
+            "abcdefghijk.gold",
+            "abcdefghijklmnopqrstuvwx+255.abcdefghijklmnopqr",
         ]) {
             expect(TOKEN_NAME_PATTERN.test(ok), ok).toBe(true);
         }
@@ -826,9 +872,9 @@ describe("the wallet a plugin answers with", () => {
             "a.b.c",
             // (19 characters.)
             "alice.abcdefghijklmnopqrs",
-            // (An account's name has at most 10 characters; a sub-account is 1 to 255.)
-            "abcdefghijk.gold",
-            "abcdefghijk.#7",
+            // (An account's spelling has at most 24 characters; a sub-account is 1 to 255.)
+            "abcdefghijklmnopqrstuvwxy.gold",
+            "abcdefghijklmnopqrstuvwxy.#7",
             "psi+0.gold",
             "psi+256.gold",
             "psi+1000.gold",
@@ -847,9 +893,9 @@ describe("the wallet a plugin answers with", () => {
         for (const other of [new Error("Query failed: 500"), new Error("There is no token 0"), new Error("That is not a token. Write what it is called, like psi or alice.gold, or its number."), null, undefined, "x"]) {
             expect(notIssuersToken(other)).toBeNull();
         }
-        // THE LONGEST LABEL is 33 characters: each part from its own rule.
-        expect(MAX_TOKEN_LABEL_LENGTH).toBe(33);
-        expect("abcdefghij+255.abcdefghijklmnopqr").toHaveLength(MAX_TOKEN_LABEL_LENGTH);
+        // THE LONGEST LABEL is 47 characters (24, "+255", the dot, 18): each part from its own rule.
+        expect(MAX_TOKEN_LABEL_LENGTH).toBe(47);
+        expect("abcdefghijklmnopqrstuvwx+255.abcdefghijklmnopqr").toHaveLength(MAX_TOKEN_LABEL_LENGTH);
     });
 
     it("an address names a token by what it is called in the query only: a path names it by its number", () => {

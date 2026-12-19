@@ -1441,6 +1441,10 @@ cargo_psibase_package(
 add_dependencies(Roles_ext RolesUiClientPlugins)
 add_dependencies(MultiAuth_ext RolesUiClientPlugins RolesUiAuthMultiPlugin)
 add_dependencies(MultiAuth RolesUiAuthMultiPlugin)
+# And the "New shared account" page (packages/system/MultiAuth/ui/new, built with the other pages), taken
+# from ui/new/dist.
+add_dependencies(MultiAuth_ext AuthMultiNew_js)
+add_dependencies(MultiAuth AuthMultiNew_js)
 
 # Union Vote (packages/user/UnionVote): built and in the package index, so that a chain can install it and
 # the App Store can list it (its postinstall and postboot: `appstore.listIfReady`). Its site's modules are
@@ -1696,8 +1700,13 @@ psibase_package(
     SERVICE auth-delg
         SITE ${Plugins_OUTPUT_FILE_auth_delegate} /plugin.wasm
         SITE ${AUTH_DELG_CLIENT_PLUGIN_FILE} /client/client-plugin.wasm
+        # The account's own page (auth-delg.<network>/) and "New account" (auth-delg.<network>/new.html), both of
+        # packages/system/AuthDelegate/ui (views of the client plugin),
+        # kept in Files with the rest of the site. The page's policy is a file of the folder.
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthDelegate/ui/dist/* /
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthDelegate/site-settings/_csp /_csp
         EXPORT auth-delegate
-    DEPENDS ${Plugins_DEP} AuthDelegateClientPlugin
+    DEPENDS ${Plugins_DEP} ${AuthDelegate_js_DEP} AuthDelegateClientPlugin
     PACKAGE_DEPENDS "AuthDelegateService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
 )
 

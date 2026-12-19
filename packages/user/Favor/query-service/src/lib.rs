@@ -74,10 +74,23 @@ mod service {
         pub their_forwarding: bool,
     }
 
+    // The route and ledger use numbers. Only public spellings belong in
+    // the wallet's history, requests and payment preview.
+    fn account_name(id: AccountNumber) -> String {
+        if id.is_hashed() {
+            psibase::services::accounts::Wrapper::call()
+                .getAccount(id)
+                .map(|row| row.display_name())
+                .unwrap_or_default()
+        } else {
+            id.to_string()
+        }
+    }
+
     fn tie_of(line: &Line, you: AccountNumber) -> Tie {
         let seen = figures(line, you);
         Tie {
-            peer: seen.peer.to_string(),
+            peer: account_name(seen.peer),
             symbol: line.symbol.clone(),
             shown_to_you: decimal(seen.shown_to_you),
             shown_by_you: decimal(seen.shown_by_you),
@@ -135,10 +148,10 @@ mod service {
             id: receipt.id.to_string(),
             kind: said.kind.to_string(),
             symbol: receipt.symbol,
-            peer: said.peer.map(|peer| peer.to_string()),
+            peer: said.peer.map(account_name),
             amount: decimal(said.amount),
-            from: receipt.incoming.map(|from| from.to_string()),
-            to: receipt.outgoing.map(|to| to.to_string()),
+            from: receipt.incoming.map(account_name),
+            to: receipt.outgoing.map(account_name),
             received: decimal(receipt.received),
             sent: decimal(receipt.sent),
             earned: decimal(said.earned),
@@ -341,7 +354,7 @@ mod service {
                     symbol: request.symbol,
                     amount: decimal(request.amount),
                     expires_at: seconds(request.expires_at),
-                    from: request.payer.map(|payer| payer.to_string()),
+                    from: request.payer.map(account_name),
                     used: request.consumed,
                     revoked: request.revoked,
                 }
@@ -382,7 +395,7 @@ mod service {
                 fee: decimal(context.total - value),
                 total: decimal(context.total),
                 symbol,
-                payee: payee.to_string(),
+                payee: account_name(payee),
                 expires_at: seconds(context.expires_at),
                 reference,
                 encoded_route,

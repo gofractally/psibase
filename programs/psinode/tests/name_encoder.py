@@ -1,72 +1,74 @@
-class NameCount:
-    def __init__(self, with_sep, without_sep):
-        self.with_sep = with_sep
-        self.without_sep = without_sep
+"""AccountNumber reference coder for the Python chain integration tests."""
 
-class NameEncoder:
-    def __init__(self, maxlen, num_regular_chars):
-        tail_counts = [NameCount(0, 0) for i in range(maxlen)]
-        tail_counts[0].with_sep = 1
-        tail_counts[0].without_sep = 0
+from bisect import bisect_right
+from itertools import accumulate
+from pathlib import Path
 
-        for i in range(1, maxlen):
-            tail_counts[i].without_sep = num_regular_chars * tail_counts[i - 1].with_sep
-            tail_counts[i].with_sep = tail_counts[i - 1].without_sep + tail_counts[i].without_sep + 1
-        self.maxlen = maxlen
-        self.num_regular_chars = num_regular_chars
-        self.tail_counts = tail_counts
+SYMBOLS = "\0eaorintsldhmcuygbpkw-f12v0j3z9x47856q"
+HALF = 1 << 31
+QUARTER = HALF >> 1
+MASK = (1 << 32) - 1
 
-    def max(self):
-        return self.num_regular_chars * self.tail_counts[self.maxlen - 1].with_sep
 
-    def encode(self, s, sep_idx):
-        result = 0
-        maxlen = self.maxlen
-        allows_sep = False;
-        allows_end = True;
-        for idx in s:
-            if maxlen == 0 or idx < 0 or idx >= self.num_regular_chars + 1 or idx == sep_idx and not allows_sep:
-                return -1
-            # Count the prefix
-            if allows_end:
-                result += 1
-            # Count names with lower chars in this position
-            if idx <= sep_idx:
-                result += idx * self.tail_counts[maxlen - 1].with_sep
+def _model():
+    model = (Path(__file__).resolve().parents[3] /
+             "rust/psibase_names/src/account-model.bin").read_bytes()
+    for offset in range(0, len(model), 21):
+        data = model[offset:offset + 19]
+        weights = (1 << exponent for byte in data for exponent in (byte & 15, byte >> 4))
+        yield list(accumulate(weights, initial=0))
+
+
+ROWS = list(_model())
+
+
+def _narrow(low, high, row, symbol):
+    width = high - low + 1
+    return (low + width * row[symbol] // row[-1],
+            low + width * row[symbol + 1] // row[-1] - 1)
+
+
+def encode(name):
+    low, high, row = 0, MASK, ROWS[0]
+    bits = ""
+    deferred = 0
+    for ch in name + "\0":
+        symbol = SYMBOLS.index(ch)
+        low, high = _narrow(low, high, row, symbol)
+        row = ROWS[symbol]
+        while True:
+            if (low ^ high) < HALF:
+                bits += ("1" + "0" * deferred if low >= HALF else "0" + "1" * deferred)
+                deferred = 0
+            elif QUARTER <= low and high < 3 * QUARTER:
+                deferred += 1
+                low -= QUARTER
+                high -= QUARTER
             else:
-                result += (idx - 1) * self.tail_counts[maxlen - 1].with_sep
-                if allows_sep:
-                    result += self.tail_counts[maxlen - 1].without_sep
-            allows_sep = idx != sep_idx
-            allows_end = allows_sep
-            maxlen -= 1
+                break
+            if len(bits) + deferred > 53:
+                return None
+            low, high = (low * 2) & MASK, (high * 2 + 1) & MASK
+    bits += ("1" + "0" * (deferred + 1) if low >= QUARTER else "0" + "1" * (deferred + 1))
+    return int(bits.ljust(55, "0"), 2)
 
-        if allows_end:
-            return result
-        else:
-            return -1
 
-    def decode(self, value, sep_idx):
-         if value > self.max():
-            return
-         maxlen = self.maxlen
-         allows_sep = False;
-         allows_end = True;
-         while value != 0 or not allows_end:
-            if allows_end:
-               value -= 1;
-            tail = self.tail_counts[maxlen - 1].with_sep
-            idx  = 0
-            if allows_sep:
-               tail_sep = self.tail_counts[maxlen - 1].without_sep
-               if value >= tail * sep_idx + tail_sep:
-                  value -= tail_sep
-                  idx += 1
-            elif value >= tail * sep_idx:
-               idx += 1
-            idx += value // tail
-            value %= tail
-            allows_sep = idx != sep_idx
-            allows_end = allows_sep
-            maxlen -= 1
-            yield idx
+def decode(payload):
+    low, high, row = 0, MASK, ROWS[0]
+    value = payload >> 23
+    remaining = iter(f"{payload & ((1 << 23) - 1):023b}")
+    result = ""
+    for _ in range(25):
+        scaled = ((value - low + 1) * row[-1] - 1) // (high - low + 1)
+        symbol = bisect_right(row, scaled) - 1
+        if not symbol:
+            return result if encode(result) == payload else ""
+        result += SYMBOLS[symbol]
+        low, high = _narrow(low, high, row, symbol)
+        row = ROWS[symbol]
+        while (low ^ high) < HALF or (QUARTER <= low and high < 3 * QUARTER):
+            offset = QUARTER if (low ^ high) >= HALF else 0
+            low = ((low - offset) * 2) & MASK
+            high = ((high - offset) * 2 + 1) & MASK
+            value = ((value - offset) * 2 + int(next(remaining, "0"))) & MASK
+    return ""

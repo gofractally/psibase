@@ -1,7 +1,7 @@
 import dayjs from "dayjs";
 
 import { useAddressHistory } from "@/hooks/use-addresses";
-import { describeActivity } from "@/lib/activity";
+import { describeActivity, sameAccount } from "@/lib/activity";
 import { type AddressArg } from "@/lib/commands";
 import { formatAmount } from "@/lib/decimal";
 
@@ -41,7 +41,9 @@ export const AddressHistory = ({
             </p>
         );
     }
-    const who = (account: string) => (account === user ? "You" : account);
+    // (Whose it is by the accounts' numbers: lib/activity.)
+    const who = (account: string) =>
+        sameAccount(account, user) ? "You" : account;
     return (
         <ul className="mt-2 space-y-2" data-testid="address-history">
             {history.data.items.map((item) => (
@@ -59,7 +61,8 @@ export const AddressHistory = ({
                         </span>
                     </div>
                     <div className="text-muted-foreground">
-                        {item.by && `By ${item.by === user ? "you" : item.by}`}
+                        {item.by &&
+                            `By ${sameAccount(item.by, user) ? "you" : item.by}`}
                         {item.by && item.time && " · "}
                         {item.time && dayjs(item.time).isValid()
                             ? dayjs(item.time).format("D MMM LT")

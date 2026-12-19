@@ -240,7 +240,7 @@ describe("the dock's outside list: what a line must be", () => {
             t.line("user@provider.example"),
             t.line(""),
             t.line("x-files.provider.example", "chat", "Relay"),
-            t.line("x-files.provider.example", "chat", "a-name-of-more-than-18"),
+            t.line("x-files.provider.example", "chat", "a".repeat(25)),
             t.line("x-files.provider.example", "chat", ""),
             { app: "chat", via: "chat", host: 7 },
             { app: "chat", via: 7, host: "a.example" },

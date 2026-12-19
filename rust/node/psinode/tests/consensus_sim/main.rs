@@ -13,6 +13,8 @@
 //! * `attest`: attesting delta sets (doc/consensus/delta-set-attestation.md).
 //! * `future_block`: a node waits for a block dated ahead of its clock
 //!   (gofractally/psibase#2591).
+//! * `joint_view_change`: the view change of a producer that joins a BFT
+//!   set (gofractally/psibase#2679).
 //!
 //! Every run is reproducible: `SIM_SEED=<n>` reruns a test with the seed a
 //! failure printed; `SIM_LOG=1` prints the nodes' log with virtual time and
@@ -43,5 +45,6 @@ mod future_block;
 mod fuzz;
 mod harness;
 mod joint;
+mod joint_view_change;
 mod regressions;
 mod routing;

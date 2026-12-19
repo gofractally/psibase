@@ -373,7 +373,7 @@ pub mod service {
     fn protect(block: String) {
         assert_eq!(
             get_sender(),
-            account!("bitcoin"),
+            account!("btc"),
             "Only bridge can protect accepted state"
         );
         let h = confirmed(&block);
