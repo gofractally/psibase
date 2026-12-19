@@ -381,6 +381,15 @@ add_test(
 )
 set_tests_properties(Home-ui-tests PROPERTIES TIMEOUT 600)
 
+# The wallet's page (packages/user/Tokens/ui): its whole unit-test suite, in the same form. It had no entry
+# either: it ran by hand only.
+add_test(
+    NAME Tokens-ui-tests
+    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Tokens/ui
+)
+set_tests_properties(Tokens-ui-tests PROPERTIES TIMEOUT 600)
+
 # A page's live query through the `supervisor.wasm` this build ships and a real client plugin of contract 2
 # (packages/user/Supervisor/ui/src/host/live-wasm.test.ts). That test skips itself where its modules are not
 # built, and no build of the tree makes its plugin (rust/psibase_broker/tests/live-plugin, a workspace of its
