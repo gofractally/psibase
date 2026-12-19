@@ -40,14 +40,27 @@
 //         send) and no passkey prompt; the page says "Approved and sent." and lists it under "Done" as sent; the
 //         chain says it is closed as executed, BY TWO, and the account needs 1 of 2: in the record, and on ONE's
 //         page, which nobody touched
-//      5e "SEND NOW" IS THE PRESSER'S OWN TRANSACTION, whoever they are among its people. ONE proposes that the
-//         account need 2 of 2 again: with 1 needed it has its approvals at once and nothing sends it by itself.
-//         TWO's notice, by itself, "Review"; the page offers "Send now" alone (TWO approved nothing, and need
-//         not). ONE press is ONE transaction of TWO's, no passkey prompt: "Sent.", closed as executed by TWO,
-//         and the account needs 2 of 2 again
-//      WHAT IS NOT WALKED: a send the chain refuses (the approval alone, "Not sent: ...", "Send now"): the page's
-//      and the plugins' tests hold that. THE FUEL ITSELF IS NOT READ HERE (an account's fuel is told to that
-//      account alone): that the sender's falls and the account's does not is the service's billing test.
+//      5e "SEND NOW" IS THE PRESSER'S OWN TRANSACTION, whoever they are among its people who may propose or
+//         approve, AND NOBODY ELSE'S. ONE proposes that the account need 2 of 2 again: with 1 needed it has its
+//         approvals at once and nothing sends it by itself. The command line's account, no member of this one,
+//         asks the chain to send it: refused ("only a member who may propose or approve may send"), and it waits
+//         as it was. TWO's notice, by itself, "Review"; the page offers "Send now" alone (TWO approved nothing,
+//         and need not). ONE press is ONE transaction of TWO's, no passkey prompt: "Sent.", closed as executed
+//         by TWO, and the account needs 2 of 2 again
+//      5f "NOT SENT", AND WHY: A SEND THE CHAIN REFUSES. ONE proposes that the account invite a name that no
+//         account has (neither the page's form nor the plugin asks the chain for it: the service does, when the
+//         invitation is made, which is at the send). TWO's notice, "Review", "Reject" and "Approve and send". ONE
+//         press of "Approve and send" is TWO transactions of TWO's: the approval with the send, which the chain
+//         refuses whole (nothing of it is applied), and then the approval alone, which it takes. No passkey prompt.
+//         The page says "Approved. 2 of 2 have approved. Not sent: " and the chain's reason, and offers "Send now";
+//         the chain says it has its approvals, is open, and nobody was invited. ONE press of "Send now" is ONE
+//         transaction, refused: "Not sent: " and the reason, and "Send now" stays. ONE then withdraws it (asked of
+//         the plugin: the proposer's own press is on the proposer's page, not walked) and it leaves TWO's page
+//      THE FUEL ITSELF IS NOT READ HERE (an account's fuel is told to that account alone): that the sender's falls
+//      and the account's does not is the service's billing test. A SEND REFUSED BECAUSE THE PROPOSAL RAN OUT between
+//      the approval and the press is not walked (the page offers no press for a proposal it knows has run out; a
+//      press in the seconds before it knows would be a race, not a walk): the service's tests hold that refusal,
+//      the page's that it is said.
 //   6  A NAME THAT IS TAKEN is refused in the page's words and the form stays
 //   7  AN INVITATION DECLINED: ONE makes a second shared account and invites TWO; TWO's page shows it by itself;
 //      "Decline", one transaction; it is gone from TWO's page and TWO is no longer "Invited" on ONE's; the account
@@ -80,7 +93,7 @@ const stopAt = Number(process.env.STOP ?? 99);
 const producer = handOff().chain.producer;
 let one, two;
 try {
-    const ONE = freeName("w1"), TWO = freeName("w2"), A = freeName("sa"), B = freeName("sb"), C = freeName("sc"), D = freeName("sd"); // prettier-ignore
+    const ONE = freeName("w1"), TWO = freeName("w2"), A = freeName("sa"), B = freeName("sb"), C = freeName("sc"), D = freeName("sd"), GHOST = freeName("gh"); // prettier-ignore
     console.log(`the walk: ${ENGINE}; ${ONE} and ${TWO}; shared accounts ${A}, ${B}, and ${C} and ${D} (the command line's) at https://home.${ROOT}`);
     one = await person("one", { width: 1280, height: 800 });
     two = await person("two", { width: 1280, height: 800 });
@@ -495,6 +508,13 @@ try {
             check(read.ok && read.value, `proposal ${id} could not be read: ${JSON.stringify(read).slice(0, 300)}`);
             const has = { complete: read.value.complete, approvals: Number(read.value.approvals), needed: Number(read.value.approvals_needed), by: read.value.approved.map((a) => a.member) };
             check(same(has, { complete: true, approvals: 1, needed: 1, by: [ONE] }), `the chain says of proposal ${id}: ${JSON.stringify(has)}`);
+            // WHO IS NOT ONE OF ITS PEOPLE CANNOT SEND IT, approved as it is: the chain, asked directly as the command
+            // line's account (no member of this account), refuses, and the proposal waits as it was.
+            const outsider = await pushAsProducer([{ sender: producer, service: APP, method: "sendPreApproved", data: { id } }]);
+            check(outsider.code !== 0 && /only a member who may propose or approve may send/.test(outsider.said), `the chain took sendPreApproved(${id}) from ${producer}, who is no member of ${A}: ${words(outsider.said).slice(-300)}`);
+            const waiting = await askPlugin(page1, "proposal", { id });
+            check(waiting.ok && waiting.value && waiting.value.complete === true, `after ${producer}'s refused send, proposal ${id} on the chain: ${JSON.stringify(waiting).slice(0, 300)}`);
+            check((await ruleOn(page1)) === "1 of 2", `after ${producer}'s refused send ${ONE}'s page says of ${A}: "${await ruleOn(page1)}"`);
             // ON TWO'S PAGE, by itself, as any proposal of an account of theirs: the notice, with "Review" alone.
             const row = page2.locator(`#shared [data-group="${A}"] [data-waiting="${id}"]`);
             await row.waitFor({ state: "visible", timeout: T });
@@ -529,7 +549,84 @@ try {
             page2 = await backToNew(two);
             await until(`${TWO}'s page saying 2 of 2 of ${A}`, async () => (await ruleOn(page2)) === "2 of 2");
             check((await page2.locator(`#shared [data-group="${A}"] [data-waiting]`).count()) === 0, `${TWO}'s page still shows something waiting in ${A}`);
-            return `proposed by ${ONE}: ${proposal}; the chain: ${has.approvals} of ${has.needed}, complete, not sent; the notice on ${TWO}'s page, by itself: "${waits.what}", ${waits.line}, [${waits.offers.join(", ")}]; Review: ${looking}; the page offers [${offers.join(", ")}]; "Send now": ${cost}; the page: "Sent.", under Done "${done}"; the chain: ${ended.outcome} by ${ended.by}; the record: needs ${record.needed} of ${record.approvers}; both pages: 2 of 2`;
+            return `proposed by ${ONE}: ${proposal}; the chain: ${has.approvals} of ${has.needed}, complete, not sent; ${producer}, no member of ${A}, from the command line: refused, "only a member who may propose or approve may send", and it waits as it was; the notice on ${TWO}'s page, by itself: "${waits.what}", ${waits.line}, [${waits.offers.join(", ")}]; Review: ${looking}; the page offers [${offers.join(", ")}]; "Send now": ${cost}; the page: "Sent.", under Done "${done}"; the chain: ${ended.outcome} by ${ended.by}; the record: needs ${record.needed} of ${record.approvers}; both pages: 2 of 2`;
+        });
+
+        await step(two, `5f. "NOT SENT", AND WHY: ${ONE} proposes that ${A} invite ${GHOST}, a name no account has; ${TWO}'s notice, "Review", ONE press of "Approve and send": the approval with the send is refused by the chain, the approval alone is taken (two transactions of ${TWO}'s, no prompt); the page says the approval counted, why it was not sent, and offers "Send now"; ONE press of "Send now": refused, said, and it stays; ${ONE} withdraws it`, async () => {
+            check((await reads("accounts", "exists", { name: GHOST })) === false, `${GHOST} is an account on this chain: the send would not be refused`);
+            const before = await recordOf(page1, A);
+            check(same(before, { members: sorted([`${ONE}:approve`, `${TWO}:approve`]), invited: [], needed: 2, approvers: 2, control: 2, public: false }), `the record of ${A} before the proposal: ${JSON.stringify(before)}`);
+            // ONE PROPOSES THE INVITATION (asked of the plugin from ONE's page's own document: one transaction of ONE's).
+            // Nothing asks the chain whether the name is an account's until the invitation is made: at the send.
+            const WHY = "A new colleague";
+            const proposing = counted(one);
+            const proposed = await askPlugin(page1, "propose_invite_members", { account: A, invites: [{ person: GHOST, level: "view" }], reason: WHY }, ONE);
+            check(proposed.ok, `the proposal was not taken: ${proposed.error}`);
+            const id = Number(proposed.value);
+            const proposal = await costs(one, proposing, { pushes: 1 }, "the proposal");
+            const row = page2.locator(`#shared [data-group="${A}"] [data-waiting="${id}"]`);
+            await row.waitFor({ state: "visible", timeout: T });
+            check(!page2.isDetached() && frameOf(two.page, APP) === page2, `${TWO}'s page was loaded again`);
+            const waits = await notice(row);
+            check(same(waits, { what: "Waiting for approval", line: `@${ONE} · 1 of 2 approved`, offers: ["Review"], yours: "true", quoted: { by: ONE, words: WHY, under: `@${ONE}` } }), `${TWO}'s page says of what waits: ${JSON.stringify(waits)}`);
+            const { own, cost: looking } = await review(page2, row, id, `Your shared accounts: Review what waits in @${A}`);
+            const title = await text(own, ".told .big-title");
+            check(title === `Invite ${GHOST} to ${A}`, `the proposal's page is titled "${title}"`);
+            const offers = await own.locator(".decide button").evaluateAll((all) => all.map((b) => b.textContent.trim()));
+            check(same(offers, ["Reject", "Approve and send"]), `the proposal's page offers ${JSON.stringify(offers)} (this approval is the last: 1 of 2 so far)`);
+            const approve = own.locator('.decide [data-do="approve"]');
+            await inView(two.page, approve, "Approve and send");
+            // ONE PRESS. The approval with the send is refused whole by the chain (the invitation cannot be made);
+            // the approval is then sent alone and taken. Both are TWO's own transactions; no passkey prompt.
+            const pressing = counted(two);
+            await press(two, two.page, own, approve, "the proposal's page: Approve and send");
+            const said = own.locator('#said[data-kind="approved-not-sent"]');
+            await said.waitFor({ state: "visible", timeout: T }).catch(() => undefined);
+            const first = { words: words(await own.locator("#said").innerText()), kind: await own.locator("#said").getAttribute("data-kind") };
+            const cost = await costs(two, pressing, { pushes: 2, refused: 1 }, "Approve and send");
+            const COUNTED = "Approved. 2 of 2 have approved. Not sent: ";
+            check(first.kind === "approved-not-sent" && first.words.startsWith(COUNTED) && first.words.includes(`${GHOST} does not exist`), `after "Approve and send" the page says ${JSON.stringify(first)}`);
+            await inView(two.page, said, 'what the page says after "Approve and send"');
+            // THE PROPOSAL IS DRAWN AGAIN AS IT IS: it has its approvals, and the one control is "Send now".
+            const then = await own.locator(".decide button").evaluateAll((all) => all.map((b) => b.textContent.trim()));
+            check(same(then, ["Send now"]), `after the approval the proposal's page offers ${JSON.stringify(then)}`);
+            const send = own.locator('.decide [data-do="send"]');
+            await inView(two.page, send, "Send now");
+            await plainWords(two, own, `the page of proposal ${id} of ${A}, approved and not sent`);
+            await shot(two, two.page, "5f-approved-not-sent");
+            // THE CHAIN: both approved, it is open, and nothing of the send was applied (nobody is invited).
+            const read = await askPlugin(page1, "proposal", { id });
+            check(read.ok && read.value, `proposal ${id} could not be read: ${JSON.stringify(read).slice(0, 300)}`);
+            const has = { complete: read.value.complete, approvals: Number(read.value.approvals), needed: Number(read.value.approvals_needed), by: sorted(read.value.approved.map((a) => a.member)), left: read.value.can_still_approve };
+            check(same(has, { complete: true, approvals: 2, needed: 2, by: sorted([ONE, TWO]), left: [] }), `the chain says of proposal ${id}: ${JSON.stringify(has)}`);
+            check(same(await recordOf(page1, A), before), `the record of ${A} after the refused send: ${JSON.stringify(await recordOf(page1, A))}`);
+            // "SEND NOW": one transaction of TWO's, refused for the same reason; the page says so and the control stays.
+            const again = counted(two);
+            await press(two, two.page, own, send, "the proposal's page: Send now");
+            const refusal = own.locator('#said[data-kind="refused"]');
+            await refusal.waitFor({ state: "visible", timeout: T }).catch(() => undefined);
+            const second = { words: words(await own.locator("#said").innerText()), kind: await own.locator("#said").getAttribute("data-kind") };
+            const sending = await costs(two, again, { pushes: 1, refused: 1 }, "Send now");
+            check(second.kind === "refused" && second.words.startsWith("Not sent: ") && second.words.includes(`${GHOST} does not exist`), `after "Send now" the page says ${JSON.stringify(second)}`);
+            await inView(two.page, refusal, 'what the page says after "Send now"');
+            const stays = await own.locator(".decide button").evaluateAll((all) => all.map((b) => b.textContent.trim()));
+            check(same(stays, ["Send now"]), `after the refused send the proposal's page offers ${JSON.stringify(stays)}`);
+            await shot(two, two.page, "5f-send-refused");
+            const still = await askPlugin(page1, "proposal", { id });
+            check(still.ok && still.value && still.value.complete === true, `after the refused send, proposal ${id} on the chain: ${JSON.stringify(still).slice(0, 300)}`);
+            // ONE TAKES IT BACK (the proposer's "Withdraw" is on the proposer's page; asked of the plugin here, one
+            // transaction of ONE's): it is closed as withdrawn, and it leaves TWO's page by itself.
+            const taking = counted(one);
+            const withdrawn = await askPlugin(page1, "withdraw", { id }, ONE);
+            check(withdrawn.ok, `${ONE} could not withdraw proposal ${id}: ${withdrawn.error}`);
+            const back = await costs(one, taking, { pushes: 1 }, "the withdrawal");
+            const ended = await endOf(id);
+            check(same(ended, { outcome: "withdrawn", by: ONE }), `the chain says of how proposal ${id} ended: ${JSON.stringify(ended)}`);
+            check(same(await recordOf(page1, A), before), `the record of ${A} after the withdrawal: ${JSON.stringify(await recordOf(page1, A))}`);
+            page2 = await backToNew(two);
+            await until(`nothing waiting in ${A} on ${TWO}'s page`, async () => (await page2.locator(`#shared [data-group="${A}"] [data-waiting]`).count()) === 0);
+            check((await ruleOn(page2)) === "2 of 2", `${TWO}'s page says of ${A}: "${await ruleOn(page2)}"`);
+            return `${GHOST} is no account; proposed by ${ONE}: ${proposal}; the notice: ${waits.line}, [${waits.offers.join(", ")}]; Review: ${looking}; "${title}"; the page offers [${offers.join(", ")}]; "Approve and send": ${cost}; the page: "${first.words}", then offers [${then.join(", ")}]; the chain: ${has.approvals} of ${has.needed}, complete, open, nobody invited; "Send now": ${sending}; the page: "${second.words}", still [${stays.join(", ")}]; withdrawn by ${ONE}: ${back}; the chain: ${ended.outcome} by ${ended.by}; nothing waits on ${TWO}'s page`;
         });
     }
 
