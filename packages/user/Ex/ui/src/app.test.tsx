@@ -331,6 +331,14 @@ describe("the page", () => {
         expect(signIn).toHaveBeenCalledTimes(1);
         expect(doc.querySelector("#dlg")).toBeNull();
     });
+    it("a new market while the wallet has not answered yet: nothing to fill in and nothing to press but Cancel", async () => {
+        const doc = await page("markets=none&show=nowallet");
+        const mock = (globalThis as unknown as { exMock: Dummy }).exMock;
+        vi.spyOn(mock, "wallet_tokens").mockImplementation(() => () => {});
+        await act(async () => (doc.querySelector("#firstmarket") as HTMLButtonElement).click());
+        const primary = doc.querySelector("#dlg #ok") as HTMLButtonElement;
+        expect([doc.querySelector("#dlg h3")?.textContent, primary.disabled, doc.querySelector("#m-b"), doc.querySelector("#m-q"), doc.querySelector("#m-fee")]).toEqual(["New market", true, null, null, null]);
+    });
     it("the first market of a network is made from the page: the person's tokens as the wallet lists them, paid in from the wallet with the market; three presses", async () => {
         const doc = await page("markets=none&show=nowallet");
         const mock = (globalThis as unknown as { exMock: Dummy }).exMock;

@@ -127,6 +127,8 @@ tr[data-mark]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .types button{min-height:44px;padding:0 14px;font-weight:550;color:var(--ink2);border-bottom:2px solid transparent}
 .types button[aria-pressed=true]{color:var(--ink);border-bottom-color:var(--accent)}
 .fld{display:block;margin:10px 12px 0}
+/* the form with a price in it (Available, Rests at, You pay) ends above the bottom of a window 800 high under the dock's bar */
+#form>.fld{margin-top:8px}
 .fld>span{display:block;font-size:12px;color:var(--ink2);margin-bottom:4px}
 .inp{display:flex;align-items:center;border:1px solid var(--line);background:var(--field);border-radius:8px;min-height:46px;padding:0 12px}
 .inp:focus-within{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 25%,transparent)}

@@ -284,6 +284,8 @@ export function NewMarket({ shares, close, balances, listed }: Pick<Common, "clo
     const options = tokens.map((t) => <option key={t.id} value={t.id}>{tokenLabel(t, page.markets)}</option>);
     // THE WALLET HAS NOT LET THIS APP READ, and there are no two tokens without it: the one thing to do is to show it.
     const unread = listed === null, show = unread && tokens.length < 2; // prettier-ignore
+    // (Until the wallet has answered, a sheet with no two tokens has nothing to fill in.)
+    const asking = listed === undefined && tokens.length < 2;
     const send = () => {
         if (show) return hooks.request_read();
         if (!tb || !tq) return "Two tokens needed";
@@ -294,12 +296,12 @@ export function NewMarket({ shares, close, balances, listed }: Pick<Common, "clo
         return hooks.create_market(base, quote, x, y, feePpm);
     };
     return (
-        <Frame title="New market" ok={show ? "Show wallet" : "Create"} done={show ? "Wallet shown" : "Market created"} stay={show} disabled={listed === undefined && tokens.length < 2} close={close} send={send} after={() => page.goWhenListed(base, quote, feePpm)}>
+        <Frame title="New market" ok={show ? "Show wallet" : "Create"} done={show ? "Wallet shown" : "Market created"} stay={show} disabled={asking} close={close} send={send} after={() => page.goWhenListed(base, quote, feePpm)}>
             <div className="two">
                 <label className="fld"><span>Token</span><select id="m-base" value={base} disabled={!!shares || show} onChange={(e) => setBase(Number(e.target.value))}>{options}</select></label>
                 <label className="fld"><span>Priced in</span><select id="m-quote" value={quote} disabled={show} onChange={(e) => setQuote(Number(e.target.value))}>{options}</select></label>
             </div>
-            {!show && (
+            {!show && !asking && (
                 <>
                     <div className="two">
                         <AmountField id="m-b" label="Token amount" unit="" dec={tb?.precision ?? 8} value={bt} set={setB} />
