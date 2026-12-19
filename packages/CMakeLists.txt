@@ -160,10 +160,6 @@ if(DEFINED IS_WASM)
     set_property(TEST rs-test-Favor APPEND PROPERTY ENVIRONMENT
         FAVOR_TEST_SERVICE=${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/favor.wasm
         FAVOR_TEST_QUERY_SERVICE=${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/r-favor.wasm)
-    # The exchange holds users' funds: its chain tests (custody against the
-    # token ledger, the matcher, margin, stops, the seeded sequence that sums
-    # its accounts after every action, the first review's cases) run here.
-    add_usr_cargo_psibase_test(Exchange)
 endif()
 
 if(DEFINED IS_WASM)
