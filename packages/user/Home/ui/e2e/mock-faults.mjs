@@ -32,7 +32,8 @@ const pkg = path.join(here, "..");
 
 /**
  * `faults`: each `{ name, file, find, put }` (`find` stands exactly once in `file`; `put` takes its place), and
- * `unseen` where it is said that no walk here can see it. `walk`: the walk's file in this folder, run as
+ * `unseen` where it is said that the walk cannot see it: the reason, or `{ <engine>: the reason }` where that is so
+ * in one engine only. Such a fault is planted all the same, and what it did is said. `walk`: the walk's file in this folder, run as
  * `node <walk> <engine> <page> none`. `me`: the file that was started, for the usage line. `scratchName`: the
  * scratch folder's name begins with it.
  */
@@ -48,6 +49,8 @@ export async function faultRun({ faults: FAULTS, walk: WALK, me, scratchName }) 
         process.exit(2);
     }
 
+    /** Why a fault is said to be unseen in this engine (nothing: the walk is to see it). */
+    const unseenOf = (fault) => (typeof fault.unseen === "string" ? fault.unseen : fault.unseen?.[engine]);
     // (Several parts of names: "a|b".)
     const chosen = only ? FAULTS.filter((fault) => only.split("|").some((part) => fault.name.includes(part))) : FAULTS;
     if (!chosen.length) {
@@ -162,9 +165,9 @@ export async function faultRun({ faults: FAULTS, walk: WALK, me, scratchName }) 
                     const got = await walk(made);
                     const reds = got.red.map((red) => ({ ...red, check: checkOf(red.words) }));
                     const checks = reds.filter((red) => red.check);
-                    for (const red of checks) if (!proof.get(red.check).some((had) => had.fault === fault.name)) proof.get(red.check).push({ fault: fault.name, first: red.first, unseen: Boolean(fault.unseen) });
+                    for (const red of checks) if (!proof.get(red.check).some((had) => had.fault === fault.name)) proof.get(red.check).push({ fault: fault.name, first: red.first, unseen: Boolean(unseenOf(fault)) });
                     const lines = reds.map((red) => `   ${red.first ? "*" : " "} ${red.check ?? `(${red.words})`}`).join("\n");
-                    if (fault.unseen) said.set(fault, `${reds.length ? "RED          " : "NOT SEEN     "} ${fault.name} (said to be unseen here: ${fault.unseen})${reds.length ? `\n${lines}` : ""}`);
+                    if (unseenOf(fault)) said.set(fault, `${reds.length ? "RED          " : "NOT SEEN     "} ${fault.name} (said to be unseen here: ${unseenOf(fault)})${reds.length ? `\n${lines}` : ""}`);
                     else if (!reds.length) {
                         wrong++;
                         said.set(fault, `GREEN         ${fault.name}`);
@@ -201,7 +204,7 @@ export async function faultRun({ faults: FAULTS, walk: WALK, me, scratchName }) 
             console.log(`${table.length - never.length - after} checks are the first red of their part under some fault; ${after} are red only after another red`);
             if (jsonFile) writeFileSync(jsonFile, JSON.stringify({ engine, planted: chosen.map((fault) => fault.name), checks: table }, null, 1));
         }
-        const unseen = chosen.filter((fault) => !fault.unseen).length;
+        const unseen = chosen.filter((fault) => !unseenOf(fault)).length;
         console.log(wrong ? `\nNOT ALL: see GREEN, CANNOT PLANT, NOT BUILT and the checks no fault turned red, above` : `\nevery planted fault turned a check red (${unseen})`);
     } catch (error) {
         wrong++;

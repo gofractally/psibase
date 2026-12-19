@@ -6,8 +6,9 @@
 // fault. The steps are launcher-steps.mjs, the same that are walked in Home on a chain (launcher.mjs); what they
 // expect of the sample (its names, its one lines, its order) is written HERE, not read from the page.
 //
-// WALK_STOP=1: each part of the walk ends at its first check that fails, and the next part is walked (the planted-fault
-// runs, launcher-faults.mjs: what follows a failed check in the same browser says nothing more of the fault).
+// A check that fails is counted and the walk GOES ON: every check that a fault turns red is said (the planted-fault
+// runs, launcher-faults.mjs, read them all; "== part n" is said where a part begins, so that the first red of each
+// part can be told from what followed it). WALK_STOP=1: each part ends at its first check that fails instead.
 // PLAYWRIGHT_CORE: a folder that holds node_modules/playwright-core (nothing is installed or downloaded); not set, it
 // is looked for from the folder the walk is started in, as live.mjs looks for it.
 //
@@ -100,36 +101,51 @@ const open = async (browser, { width, height, scheme = "light", touch = false, r
     return { context, page, t };
 };
 
+/**
+ * THE LOOK, light and then dark, in a browser of its own that shows the mock's sample (a folder, two pages): what a
+ * look checks does not hang on where the walk before it left the page, nor the dark look on the light one.
+ */
+const looks = (size, tag) => async (browser) => {
+    where = `${engine} ${size.width} light`;
+    const { context, page, t } = await open(browser, { ...size, plain: false, tag });
+    try {
+        try {
+            await look(t, "light");
+        } catch (error) {
+            if (error instanceof Stopped) throw error;
+            check(false, `the walk could not go on: ${String(error?.stack ?? error).split("\n").slice(0, 3).join(" | ")}`);
+        }
+        await page.emulateMedia({ colorScheme: "dark" });
+        await t.reload();
+        where = `${engine} ${size.width} dark`;
+        await look(t, "dark");
+    } finally {
+        await context.close();
+    }
+};
+
 /** The parts of the walk: each a person's browser of its own. */
 const parts = [
     async (browser) => {
         where = `${engine} 1280`;
-        const { context, page, t } = await open(browser, { width: 1280, height: 900, tag: "1280" });
+        const { context, t } = await open(browser, { width: 1280, height: 900, tag: "1280" });
         try {
             await wide(t);
-            where = `${engine} 1280 light`;
-            await look(t, "light");
-            await page.emulateMedia({ colorScheme: "dark" });
-            where = `${engine} 1280 dark`;
-            await look(t, "dark");
         } finally {
             await context.close();
         }
     },
+    looks({ width: 1280, height: 900 }, "1280"),
     async (browser) => {
         where = `${engine} 390`;
-        const { context, page, t } = await open(browser, { width: 390, height: 844, touch: true, tag: "390" });
+        const { context, t } = await open(browser, { width: 390, height: 844, touch: true, tag: "390" });
         try {
             await phone(t);
-            where = `${engine} 390 light`;
-            await look(t, "light");
-            await page.emulateMedia({ colorScheme: "dark" });
-            where = `${engine} 390 dark`;
-            await look(t, "dark");
         } finally {
             await context.close();
         }
     },
+    looks({ width: 390, height: 844, touch: true }, "390"),
     async (browser) => {
         where = `${engine} 1280, motion reduced`;
         const { context, t } = await open(browser, { width: 1280, height: 900, reduced: true, tag: "calm" });
@@ -182,7 +198,8 @@ const from = Date.now();
 try {
     browser = await pw[engine].launch();
     console.log(`== ${engine} ${browser.version()}  ${address}`);
-    for (const part of parts) {
+    for (const [n, part] of parts.entries()) {
+        console.log(`== part ${n + 1}`);
         try {
             await part(browser);
         } catch (error) {
