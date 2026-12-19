@@ -151,18 +151,6 @@ def brotli_stored(data):
     assert 0 < len(data) <= 65536
     return (((len(data) - 1) << 4) | (1 << 20)).to_bytes(3, 'little') + data + b'\x03'
 
-def build_package_dir(node):
-    '''The directory of packages (with index.json) that the command line
-    boots and installs from when no source is named.'''
-    beside = os.path.dirname(node.executable)
-    for d in [os.path.join(os.environ.get('PSIBASE_DATADIR', ''), 'packages'),
-              os.path.join(os.environ.get('PSINODE_RS_PREFIX', ''), 'share', 'psibase', 'packages'),
-              os.path.join(beside, 'share', 'psibase', 'packages'),
-              os.path.join(beside, '..', 'share', 'psibase', 'packages')]:
-        if os.path.exists(os.path.join(d, 'index.json')):
-            return d
-    raise RuntimeError('the package directory of this build was not found')
-
 def copy_with_one_changed(source, directory, name, member, contents):
     '''Copies the package directory `source` to `directory` with one
     package's file made again: `member` of its archive holds `contents`,
@@ -307,7 +295,7 @@ class TestPsibase(unittest.TestCase):
         def site_page():
             return a.get('/', 'explorer', headers={'Accept': 'text/html', 'Accept-Encoding': 'br'}, stream=True)
 
-        built = build_package_dir(a)
+        built = testutil.build_package_dir(a)
         with open(os.path.join(built, 'index.json')) as file:
             stated = {e['name']: testutil.handle_bytes(e['ipfs']) for e in json.load(file)}
 

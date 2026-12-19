@@ -36,6 +36,18 @@ def psinode_test(f):
                             node.print_log()
     return result
 
+def build_package_dir(node):
+    '''The directory of packages (with index.json) that the command line
+    boots and installs from when no source is named.'''
+    beside = os.path.dirname(node.executable)
+    for d in [os.path.join(os.environ.get('PSIBASE_DATADIR', ''), 'packages'),
+              os.path.join(os.environ.get('PSINODE_RS_PREFIX', ''), 'share', 'psibase', 'packages'),
+              os.path.join(beside, 'share', 'psibase', 'packages'),
+              os.path.join(beside, '..', 'share', 'psibase', 'packages')]:
+        if os.path.exists(os.path.join(d, 'index.json')):
+            return d
+    raise RuntimeError('the package directory of this build was not found')
+
 def generate_names(n):
     letters = 'abcdefghijklmnopqrstuvwxyz'
     num_letters = MIN_ACCOUNT_LENGTH - 3
