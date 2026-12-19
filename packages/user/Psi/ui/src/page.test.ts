@@ -23,7 +23,7 @@ const open = async (place = "", user = "alice") => {
     await settled();
     const played = stub(user);
     const clock = { now: 12350, tick: () => undefined as void };
-    const unmount = mount(document, {
+    const { go, unmount } = mount(document, {
         plugin: played.plugin,
         now: () => clock.now,
         every: (_ms, work) => {
@@ -50,6 +50,8 @@ const open = async (place = "", user = "alice") => {
             window.location.hash = to;
             await settled();
         },
+        /** The dock names a place of the page. */
+        route: go,
     });
     return page;
 };
@@ -341,6 +343,70 @@ describe("History, Supply, Budget and the write-up", () => {
         await page.go("#budget");
         expect(document.querySelector("h1 .info-tip a")!.getAttribute("href")).toBe("#how/budget");
         expect(document.title).toBe("Budget · psi");
+    });
+});
+
+describe("the places of the page", () => {
+    /** A press on `link`, as the browser hands it over. True: the page took it, so the browser follows no link. */
+    const took = (link: Element, held: MouseEventInit = {}) => {
+        let taken = false;
+        // (Heard after the page: what the page left is not followed here either, there being no browser to follow it.)
+        const after = (event: Event) => {
+            taken = event.defaultPrevented;
+            event.preventDefault();
+        };
+        window.addEventListener("click", after, { once: true });
+        link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ...held }));
+        return taken;
+    };
+    const tab = (id: string) => document.querySelector(`#tabs a[href="#${id}"]`)!;
+
+    // THE FAULTS THIS CATCHES: a link to a section left to the browser (the frame moves: WebKit reports it loaded
+    // again and Home covers it); an entry of the frame's own made in the tab's history (a step back to it is
+    // reported the same way); the section not drawn, or the address not the section's.
+    it("goes to a section by its link without the frame moving, and makes no entry in the tab's history", async () => {
+        page = await open();
+        page.answered();
+        const entries = window.history.length;
+        expect(took(tab("history"))).toBe(true);
+        expect(window.location.hash).toBe("#history");
+        expect(text("#view h1")).toEqual(["History"]);
+        expect(tab("history").getAttribute("aria-current")).toBe("page");
+        // (A link inside a section, and the foot's.)
+        expect(took(document.querySelector('#foot a[href="#how"]')!)).toBe(true);
+        expect(window.location.hash).toBe("#how");
+        expect(document.getElementById("how-auctions")).not.toBeNull();
+        expect(took(tab("supply"))).toBe(true);
+        expect(text("#view h1")[0]).toContain("Supply");
+        expect(window.history.length).toBe(entries);
+    });
+
+    // THE FAULT THIS CATCHES: a press with a key held (a tab of its own, by the browser) taken by the page.
+    it("leaves to the browser a link pressed with a key held, and a link to another page", async () => {
+        page = await open();
+        page.answered();
+        for (const held of [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }]) expect(took(tab("history"), held)).toBe(false);
+        expect(took(document.querySelector('#foot a[href="/token/psi/terms"]')!)).toBe(false);
+        expect(window.location.hash).toBe("");
+        expect(document.querySelector("table.markets")).not.toBeNull();
+    });
+
+    // THE FAULT THIS CATCHES: the place the dock names (Back, a link from another app) not gone to, or gone to by
+    // moving the frame.
+    it("goes where the dock names, the first section for no fragment", async () => {
+        page = await open();
+        page.answered();
+        const entries = window.history.length;
+        page.route("#budget");
+        expect(window.location.hash).toBe("#budget");
+        expect(text("#view h1")[0]).toContain("Budget");
+        page.route("#how/bonds");
+        expect(window.location.hash).toBe("#how/bonds");
+        expect(document.getElementById("how-bonds")).not.toBeNull();
+        page.route("");
+        expect(window.location.hash).toBe("");
+        expect(document.querySelector("table.markets")).not.toBeNull();
+        expect(window.history.length).toBe(entries);
     });
 });
 

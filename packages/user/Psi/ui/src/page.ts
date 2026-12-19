@@ -37,6 +37,14 @@ export type Hooks = {
     every: (ms: number, work: () => void) => () => void;
 };
 
+/** The page, mounted. */
+export type Page = {
+    /** A place of this page, by its fragment ("#history", "#how/bonds", "" for the first section): gone to without the frame moving. */
+    go: (hash: string) => void;
+    /** Everything the page asked for is let go. */
+    unmount: () => void;
+};
+
 export const SECTIONS = [
     ["auctions", "Auctions"],
     ["yours", "Yours"],
@@ -90,7 +98,7 @@ const none = (words: string) => h("span", { class: "muted" }, words);
 const countdown = (now: number, then: bigint | number) => h("span", { "data-left": Number(then) }, left(now, then));
 const matured = () => h("span", { class: "status good" }, h("span", { class: "tick-mark", "aria-hidden": "true" }, "✓"), " Matured");
 
-export const mount = (doc: Document, hooks: Hooks): (() => void) => {
+export const mount = (doc: Document, hooks: Hooks): Page => {
     const { plugin } = hooks;
     const win = doc.defaultView!;
     const $ = (id: string) => doc.getElementById(id)!;
@@ -708,7 +716,25 @@ export const mount = (doc: Document, hooks: Hooks): (() => void) => {
         settle();
     };
     win.addEventListener("hashchange", onHash);
-    const onClick = (e: Event) => !(e.target instanceof win.Element && e.target.closest(".info-wrap")) && closeInfo();
+    /**
+     * A PLACE OF THIS PAGE IS GONE TO WITHOUT THE FRAME MOVING: the address is rewritten in place and the section
+     * drawn. A link to a fragment that the browser follows is a move of the frame in WebKit's eyes (it reports the
+     * frame loaded again), and Home covers a frame that loads without it. A step back to an entry of the frame's own
+     * is reported the same way, so none is made: Back leaves psi for where the person was before it.
+     */
+    const go = (hash: string) => {
+        if (hash !== win.location.hash) win.history.replaceState(win.history.state, "", hash || `${win.location.pathname}${win.location.search}`);
+        onHash();
+    };
+    const onClick = (e: MouseEvent) => {
+        const on = e.target instanceof win.Element ? e.target : null;
+        if (!on?.closest(".info-wrap")) closeInfo();
+        // (A link to a place of this page, pressed plainly. One pressed with a key held is the browser's: a tab of its own.)
+        const link = on?.closest('a[href^="#"]');
+        if (!link || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        go(link.getAttribute("href") ?? "");
+    };
     win.addEventListener("click", onClick);
     // Whose the person's own is: asked while somebody is signed in, and anew when that is somebody else.
     const endState = plugin.onState((state) => {
@@ -726,7 +752,7 @@ export const mount = (doc: Document, hooks: Hooks): (() => void) => {
     const endClock = hooks.every(1000, tick);
     if (place().part) settle();
 
-    return () => {
+    const unmount = () => {
         endClock();
         endState();
         win.removeEventListener("hashchange", onHash);
@@ -734,4 +760,5 @@ export const mount = (doc: Document, hooks: Hooks): (() => void) => {
         for (const stop of Object.values(stops)) stop?.();
         undo.forEach((fn) => fn());
     };
+    return { go, unmount };
 };

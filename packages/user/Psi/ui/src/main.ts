@@ -10,15 +10,12 @@ import { connect } from "./plugin";
 import "./psi.css";
 
 if (!onlyInHome()) {
-    // Back, or a link from another app: the dock names a place of this page.
-    dock.onRoute((path) => {
-        const to = new URL(path, location.origin);
-        if (to.hash !== location.hash) location.hash = to.hash;
-    });
-    mount(document, {
+    const page = mount(document, {
         plugin: connect(),
         now: () => Math.floor(Date.now() / 1000),
         // What the clock moves is redrawn only while the page is shown to the person.
         every: (ms, work) => dock.every(ms, work),
     });
+    // Back, or a link from another app: the dock names a place of this page, and the page goes there itself.
+    dock.onRoute((path) => page.go(new URL(path, location.origin).hash));
 }

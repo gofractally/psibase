@@ -19,13 +19,14 @@
 //      there); the open page (nothing pressed in it, not loaded again) is watched for it;
 //   8. Yours: the page lists the payment under "In the pools";
 //   9. Budget: what a line is due moves by itself (the page asks again with a later time), nothing pressed;
-//  10. a phone's width: every section again, nothing wider than the window.
+//  10. a phone's width: every section again, nothing wider than the window;
+//  11. Home's Appearance set to Dark, then Light: the page, opened again, has the colours of each.
 // Held to: 6 and 7 within 5 s of the other side's "Paid in.", the page not loaded again, its note "not followed"
 // not shown, no error on the page's console. The last line is "<n> ok, <m> FAIL"; the exit code is 0 only with no
 // FAIL. The terminal's broker and vault are stopped by the walk at its end; its home is left for a look.
 // NOT WALKED HERE: btc paid into the day's pool, bonds taken, redeemed or taken out on the page (they need a closing
 // to pass and a maturity; the unit tests in ../src/page.test.ts draw them from recorded answers), a line paid, the
-// page while the node sends no changes, Dark, WebKit's own passkey. WebKit is Playwright's WebKit: NOT Safari.
+// page while the node sends no changes, WebKit's own passkey. WebKit is Playwright's WebKit: NOT Safari.
 //
 //   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> CLPSI=<the clpsi built from this tree>
 //   [WALK_BROWSER=webkit] [VIEW=1280x800] [SHOTS=<dir>]
@@ -98,8 +99,18 @@ home = await until("Home as the new account", async () => {
 }, 150000);
 // (What the page's console and the browser say against it, from here on: an error, a refused load, a broken rule of the site's policy.)
 const problems = [];
-home.on("console", (m) => { if (m.type() === "error" && /psi\./.test(m.location()?.url ?? "")) problems.push(`console: ${m.text().slice(0, 300)}`); else if (/Content Security Policy/i.test(m.text()) && /psi\./.test(`${m.location()?.url} ${m.text()}`)) problems.push(`policy: ${m.text().slice(0, 300)}`); });
+// (WEBKIT, A PICTURE: the tool puts a style element of its own in each frame before it takes one, and the site's policy
+// refuses it there, in words on that frame's console (seen on a bare page with the same policy, one for each picture).
+// Heard only while a picture is taken, and counted apart: it is the tool's and not the page's.)
+let picturing = 0, toolsOwn = 0;
+const picture = async (file) => { picturing += 1; try { await home.screenshot({ path: file }); await home.waitForTimeout(ENGINE === "webkit" ? 300 : 0); } finally { picturing -= 1; } };
+home.on("console", (m) => { if (ENGINE === "webkit" && picturing && m.type() === "error" && /^Refused to apply a stylesheet/.test(m.text())) toolsOwn += 1; else if (m.type() === "error" && /psi\./.test(m.location()?.url ?? "")) problems.push(`console: ${m.text().slice(0, 300)}`); else if (/Content Security Policy/i.test(m.text()) && /psi\./.test(`${m.location()?.url} ${m.text()}`)) problems.push(`policy: ${m.text().slice(0, 300)}`); });
 home.on("pageerror", (e) => problems.push(`pageerror: ${e.message.slice(0, 300)}`));
+// (Each time a frame of psi's under Home goes to an address, and what the dock says over the app's place: a page the dock has covered takes no press.)
+const moves = [];
+home.on("framenavigated", (f) => { if (hostOf(f) === `psi.${root}`) moves.push(`${new Date().toISOString().slice(11, 23)} ${f.url().replace(`https://psi.${root}`, "")}`); });
+const dockSays = () => home.evaluate(() => ({ covered: document.getElementById("cover")?.hidden === false, note: document.getElementById("note")?.hidden ? "" : (document.getElementById("note")?.innerText ?? "") }));
+const uncovered = async (when) => { const dock = await dockSays(); if (!dock.covered) return; say(`WALK STOPPED: ${when}, Home has its cover over psi's page and says "${words(dock.note)}"; psi's frame went to: ${moves.join(" | ")}`); if (shots) await home.screenshot({ path: path.join(shots, "covered.png") }).catch(() => {}); await stop(1); };
 say(`1. ${NAME} signed up in the browser (${ENGINE} ${VW}x${VH}); prompts so far: ${prompts().join(", ")}`);
 
 // 2. the terminal, a home of its own
@@ -162,7 +173,7 @@ const added = await until("psi's page in Home's frame, or the store's page of ps
     const store = home.frames().find((f) => hostOf(f) === `appstore.${root}`);
     if (store && (await store.locator("button:has-text('Add app')").isVisible().catch(() => false))) {
         const card = words(await store.locator("main, body").first().innerText()).slice(0, 110);
-        if (shots) await home.screenshot({ path: path.join(shots, "store.png") });
+        if (shots) await picture(path.join(shots, "store.png"));
         await store.locator("button:has-text('Add app')").click();
         return `the store's page of psi ("${card}"), "Add app" pressed`;
     }
@@ -185,7 +196,7 @@ await view.evaluate(() => {
     note();
 });
 const pageShows = () => view.evaluate(() => ({ mark: window.__probeMark, log: window.__probeLog, now: window.__probeLog.at(-1), standing: document.getElementById("standing").textContent, closes: Number(document.querySelector(".hero [data-left]")?.dataset.left ?? 0), closing: document.querySelector(".hero .eyebrow")?.firstChild?.textContent ?? "" }));
-const shot = async (name) => { if (shots) await home.screenshot({ path: path.join(shots, `${name}-${VW}.png`) }); };
+const shot = async (name) => { if (shots) await picture(path.join(shots, `${name}-${VW}.png`)); };
 await shot("auctions");
 say(`4. THE PAGE in Home (${added}; ${byItself ? "Home then opened psi by itself" : "the link followed again"}): seven pools for @${NAME}; in the dock: ${inDock.dock === "1" ? "yes" : "NO"}, its own top bar ${inDock.chrome.every((d) => d === "none") ? "hidden" : `SHOWN (${inDock.chrome})`}; its standing line: "${(await pageShows()).standing}"`);
 
@@ -209,6 +220,7 @@ const sections = async (label) => {
     return out;
 };
 const first = await sections("");
+await uncovered("after every section was opened");
 await go("supply");
 const reservesPage = words(await view.locator(".tile").filter({ hasText: "Reserves" }).first().locator(".tile-value").innerText());
 await go("auctions");
@@ -233,6 +245,7 @@ const moonRow = (dump) => dump.split("\n").find((l) => /\b1 moon\b/.test(l)) ?? 
 watching.stdout.on("data", (d) => { outC += d; if (!firstDumpAt && outC.includes("----\n")) firstDumpAt = Date.now(); if (!seenAtC && moonRow(outC.split("----\n").at(-2) ?? "").includes(afterPage)) seenAtC = Date.now(); });
 await until("the terminal view, open", async () => firstDumpAt, 60000);
 const promptsBefore = soft.asked.length;
+await uncovered("before the press on the first pool");
 await rows.nth(0).locator("button").click();
 await view.locator("#pay-amount").fill(String(PAGE_PAYS));
 const payButton = view.locator(".panel button.primary");
@@ -298,6 +311,37 @@ const narrow = await sections("narrow-");
 say(`10. at 390 wide: ${narrow.map((s) => `${s.id} ${s.over > 0 ? `${s.over}px WIDER than` : "within"} ${s.width}px`).join("; ")}`);
 
 const last = await pageShows();
+
+// 11. Home's Appearance is the page's: Dark, then Light again (the page is opened anew each time, so this is last)
+await home.setViewportSize({ width: VW, height: VH });
+const colours = (frame) => frame.evaluate(() => {
+    const lum = (rgb) => { const [r, g, b] = (rgb.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number); return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255; };
+    const body = getComputedStyle(document.body), card = getComputedStyle(document.querySelector(".markets") ?? document.body);
+    return { ground: lum(body.backgroundColor), ink: lum(body.color), card: lum(card.backgroundColor), said: `${body.backgroundColor} / ${body.color} / ${card.backgroundColor}` };
+});
+const lookIs = async (which) => {
+    // (Settings are Home's own: Home is loaded for them, and psi's page opened again after.)
+    await home.goto(`${HOME}/`);
+    await until(`Home as ${NAME}, loaded again`, async () => (await home.evaluate(() => window.__home?.account)) === NAME);
+    if (!(await home.locator("#settings").isVisible().catch(() => false))) {
+        if (!(await home.locator("#panel-me.open").isVisible().catch(() => false))) await home.locator("#me").click();
+        await home.locator("#panel-me.open").waitFor({ state: "visible", timeout: T });
+        await home.locator('#panel-me [data-do="me-settings"]').click();
+        await home.locator("#settings").waitFor({ state: "visible", timeout: T });
+    }
+    if (!(await home.locator(`#settings [data-do="look-${which}"]`).isVisible().catch(() => false))) await home.locator('#settings [data-settings-go="general"]').click();
+    await home.locator(`#settings [data-do="look-${which}"]`).click();
+    await until(`Home's appearance ${which}`, async () => (await home.evaluate(() => window.__home?.appearance)) === which);
+    await home.goto(`${HOME}/@psi/`);
+    const again = await until("psi's page in Home's frame, opened again", async () => { const f = psiFrame(); return f && (await f.locator(".markets tbody tr:not(.panel-row)").count()) === 7 ? f : undefined; });
+    await uncovered(`with Home's appearance ${which}`);
+    if (shots) await picture(path.join(shots, `${which}-${VW}.png`));
+    return colours(again);
+};
+const dark = await lookIs("dark");
+const light = await lookIs("light");
+say(`11. Home's Appearance (ground / words / table): Dark, the page is ${dark.said}; Light, ${light.said}`);
+
 const checks = [
     ["4 the page is in Home's frame, drawn for the account, its own top bar hidden", inDock.dock === "1" && inDock.chrome.every((d) => d === "none")],
     ["5 every section draws and says no error", first.every((s) => s.head && !s.notice)],
@@ -311,7 +355,9 @@ const checks = [
     ['the page never said it is not followed', !/not/i.test(last.standing) || /Not yet confirmed/.test(last.standing)],
     ["9 what a line is due moved by itself", dueMoved !== "no line"],
     ["10 nothing is wider than a phone's window", narrow.every((s) => s.over <= 0)],
-    [`no error on the page's console (${problems.length}${problems.length ? `: ${problems.slice(0, 4).join(" | ")}` : ""})`, problems.length === 0],
+    ["11 set to Dark in Home, the page is dark with light words", dark.ground < 0.2 && dark.ink > 0.6 && dark.card < 0.25],
+    ["11 set to Light again, the page is light with dark words", light.ground > 0.8 && light.ink < 0.3 && light.card > 0.85],
+    [`no error on the page's console (${problems.length}${problems.length ? `: ${problems.slice(0, 4).join(" | ")}` : ""}${toolsOwn ? `; apart from ${toolsOwn} refusals of the picture tool's own style element, heard only while it took a picture` : ""})`, problems.length === 0],
 ];
 for (const [what, ok] of checks) say(`${ok ? "ok  " : "FAIL"} ${what}`);
 const bad = checks.filter(([, ok]) => !ok).length;

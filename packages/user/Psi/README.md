@@ -135,6 +135,15 @@ every 15 seconds changes those cells and nothing else. Like the terminal
 view it keeps no figure of its own and has the clock: it counts down to the
 times the plugin told it and asks `open(at)` again when one has passed.
 
+A section is gone to WITHOUT THE FRAME MOVING: a press on a link to a
+place of the page (`#history`) rewrites the address in place
+(`history.replaceState`) and draws the section, and the place the dock
+names is gone to the same way (`Page.go`). A fragment link that the
+browser follows is a move of the frame in WebKit's eyes (it reports the
+frame loaded again, as it does for a step back to an entry the frame made),
+and Home covers a frame that loads without it. So the page makes no entry
+in the tab's history: Back leaves psi for where the person was before.
+
 A press is one method of the plugin. What it changed is drawn when the
 plugin answers, marked "Sent. Not yet confirmed by the chain." until the
 chain has said it. A payment is sent by a button that says the amount, and
@@ -145,7 +154,9 @@ waits for the answer.
 `ui/e2e/live.mjs` walks the page on a running chain beside the terminal
 view: a new account, the store's "Add app", every section at two widths, a
 payment made on the page seen in the open terminal view and one made in
-the terminal seen on the open page with nothing pressed there.
+the terminal seen on the open page with nothing pressed there, then Home's
+Appearance set to Dark and back to Light. Chromium by default;
+`WALK_BROWSER=webkit` for Playwright's WebKit, which is not Safari.
 
 ## Not here yet
 
@@ -158,7 +169,11 @@ the terminal seen on the open page with nothing pressed there.
   takes an amount).
 - The sentence a view says after a press ("Paid in.") is each view's own,
   the same six in both: the plugin should say it.
-- The page was walked in Chromium only, in Light: not in WebKit, not Dark.
+- Back does not step between the page's sections (see "The page": no
+  entry of the frame's own is made). It can when Home no longer covers a
+  frame that WebKit reports loaded on a step back.
+- The page was walked in Chromium and in Playwright's WebKit, not in
+  Safari itself, and with a passkey made by the walk, not the browser's.
 - The day's btc going into a psi/btc market on Ex with matching psi (waits
   for Ex's `inProportion`).
 - The miners' contracts (`minebtc`, `minewasm`) and the producers' own.
