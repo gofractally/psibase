@@ -20,9 +20,16 @@ apps/signing/
 
 ```sh
 ./build.sh                       # the two services, then signing.app/
-./build.sh test                  # core's test and 4 tests on a simulated chain
+./build.sh test                  # core's test, the daemon's 5, and 5 tests on a simulated chain
 ../../tools/check-app signing    # the four checks, on a fresh chain
 ```
+
+The psibase crates come from this repository, not from crates.io:
+`./build.sh` writes `.cargo/config.toml` (`tools/configure.mjs`), which
+points each at the checkout. Run it once before any `cargo` command of your
+own. Without that file cargo takes `psibase 0.29.0` from crates.io, which is
+older than the tree (it knows nothing of long account names) and must not
+be used.
 
 ## What does not fit the shape yet
 

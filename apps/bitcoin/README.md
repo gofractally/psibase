@@ -66,6 +66,14 @@ the crate `btcbridge-core` in `../btc-relay/core`, with their native tests.
 
 On a build tree configured for the Rust tester, `build.sh` runs
 `psitest-rs` (it sets `CARGO_PSIBASE_PSITEST` and `PSIBASE_DATADIR`).
+`build.sh` asks for Node.js 22 and stops on any other.
+
+The psibase crates come from this repository, not from crates.io:
+`./build.sh` writes `.cargo/config.toml` (`tools/configure.mjs`), which
+points each at the checkout. Run it once before any `cargo` command of your
+own. Without that file cargo takes `psibase 0.29.0` from crates.io, which is
+older than the tree (it knows nothing of long account names) and must not
+be used.
 
 ## The page
 

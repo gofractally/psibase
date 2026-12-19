@@ -27,9 +27,16 @@ apps/btc-relay/
 
 ```sh
 ./build.sh                       # the relay, then btc-relay.app/
-./build.sh test                  # core natively (43), the plugin's (8), and 5 tests on a simulated chain
+./build.sh test                  # core natively (43), the plugin's (11), and 5 tests on a simulated chain
 ../../tools/check-app btc-relay  # the four checks, on a fresh chain
 ```
+
+The psibase crates come from this repository, not from crates.io:
+`./build.sh` writes `.cargo/config.toml` (`tools/configure.mjs`), which
+points each at the checkout. Run it once before any `cargo` command of your
+own. Without that file cargo takes `psibase 0.29.0` from crates.io, which is
+older than the tree (it knows nothing of long account names) and must not
+be used.
 
 ## Public interface: actions
 
