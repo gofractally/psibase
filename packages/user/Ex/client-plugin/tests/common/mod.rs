@@ -121,6 +121,11 @@ pub struct Wallet {
     pub opened: Vec<Vec<u32>>,
     /// The wallet cannot read the rows: `heldBy` fails with these words.
     pub fail_held: Option<String>,
+    /// THE WALLET'S TABLES ARE AS OF THE BLOCK IT HEARD LAST (as the real one's are): what it is asked between
+    /// an applied transaction and that block's events is answered as it was before. (Off: it reads the chain.)
+    pub behind: bool,
+    /// The person's balances as the wallet's tables have them, while it is `behind`.
+    seen: Option<Ledger>,
     ids: u64,
 }
 
@@ -452,7 +457,8 @@ pub fn wallet_answer(wallet_state: &mut Wallet, chain: &MockEx, user: &str, txs:
             if wallet_state.read != Some(true) {
                 return (ERROR, psio::to_pssz(&"not-granted: ex may not read your balances".to_string()));
             }
-            let units = chain.model.ledger.balance(&Address::wallet(&user), a.token);
+            let seen = wallet_state.seen.clone().filter(|_| wallet_state.behind);
+            let units = seen.as_ref().unwrap_or(&chain.model.ledger).balance(&Address::wallet(&user), a.token);
             (OK, psio::to_pssz(&vec![wallet::Source { what: "balance".into(), units, ..wallet::Source::default() }]))
         }
         // THE WALLET'S OWN LIST: one line per row of the person's own balance (a line that holds nothing
@@ -464,7 +470,8 @@ pub fn wallet_answer(wallet_state: &mut Wallet, chain: &MockEx, user: &str, txs:
             }
             assert_eq!((a.page.size().unwrap(), &a.page.after), ((100, true), &None), "the wallet's first hundred lines, in one page");
             let me = Address::wallet(&user);
-            let ledger = &chain.model.ledger;
+            let seen = wallet_state.seen.clone().filter(|_| wallet_state.behind);
+            let ledger = seen.as_ref().unwrap_or(&chain.model.ledger);
             let edges = ledger
                 .tokens
                 .keys()
@@ -952,6 +959,8 @@ impl Host {
         }
         // (The wallet's plugin is on the same node: it hears of the block as the exchange's does, or not at all.)
         if self.follows {
+            // (Its tables first, then its word to whoever watches them.)
+            self.wallet.seen = self.wallet.behind.then(|| self.chain.model.ledger.clone());
             self.wallet_lives_again();
         }
         self.serve(None);
@@ -961,6 +970,12 @@ impl Host {
 
     pub fn block(&mut self) {
         self.block_after(1);
+    }
+
+    /// From now on the wallet's plugin answers from its tables as of the block it heard last ([`Wallet::behind`]).
+    pub fn wallet_behind(&mut self) {
+        self.wallet.behind = true;
+        self.wallet.seen = Some(self.chain.model.ledger.clone());
     }
 
     /// Somebody's action in the open block.

@@ -1003,6 +1003,7 @@ fn held_watch(again: bool) {
 /// failed, leaves what was held standing, not followed, and says why.
 fn held_said(asked: &[u32], user: &str, item: Result<Live>) {
     let w = world();
+    let said = matches!(&item, Ok(live) if matches!(seam_held::read(&live.answer), Ok(Some(_))));
     let moved = {
         let mut w = w.borrow_mut();
         let held = &mut w.held;
@@ -1037,6 +1038,17 @@ fn held_said(asked: &[u32], user: &str, item: Result<Live>) {
         if moved {
             // Something moved the person's balance (on any device): newer history may exist.
             w.history.due = true;
+        }
+        // THE WALLET'S OWN TABLES ARE AS OF WHAT IT HAS HEARD BY NOW (this word of it is from them): its figures
+        // of the person's OWN balances, which it sends no event of, are read again here where a balance moved,
+        // and after the person's own payment through it. (Asked at the applied action alone they may be asked
+        // before the wallet heard that block, and are then what they were, for good.)
+        if said && (moved | std::mem::take(&mut w.wallet_due)) && !w.wallet.is_empty() {
+            pcp::spawn(async {
+                wallet_again().await;
+                announce();
+                Ok(())
+            });
         }
         moved && w.history_ready
     };
@@ -1946,6 +1958,8 @@ async fn through_wallet(steps: Vec<Step>) -> Result<Receipt> {
     announce();
     Ok(match result {
         Ok(done) => {
+            // (What the wallet says next of the exchange balances is from tables that have this block.)
+            w.borrow_mut().wallet_due = true;
             applied().await;
             Receipt::applied(done.id)
         }

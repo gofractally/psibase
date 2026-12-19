@@ -251,9 +251,58 @@ fn the_first_market_is_one_transaction_paid_in_from_the_wallet_and_its_tokens_ar
     assert_eq!((market.base, market.quote, market.x, market.y), (BASE, QUOTE, 10_000_000, 2_000_000));
     assert_eq!((host.chain.model.ledger.balance(&Address::spot("dave"), BASE), host.chain.model.ledger.balance(&Address::spot("dave"), QUOTE)), (0, 0));
     // The person's own action applied: the wallet's list is read again (its one call), and says what is left.
+    // (Once at the action, and once when the wallet said its rows as of that block: no more.)
     assert_eq!(host.latest(&listed)["walletTokens"], json!([line(BASE, "issuer.#1", 4, 490_000_000, 0), line(QUOTE, "issuer.#2", 2, 498_000_000, 0)]));
-    assert_eq!(host.wallet.calls.iter().filter(|c| *c == "balances_of_user").count(), 2);
+    assert_eq!(host.wallet.calls.iter().filter(|c| *c == "balances_of_user").count(), 3);
+    host.block();
+    host.block();
+    assert_eq!(host.wallet.calls.iter().filter(|c| *c == "balances_of_user").count(), 3, "a block that moves nothing reads nothing");
     assert!(host.wallet.calls.iter().all(|c| c != "sources_of_user"), "{:?}", host.wallet.calls);
+}
+
+/// THE WALLET'S OWN TABLES MOVE WHEN IT HEARS THE BLOCK, which may be after the person's transaction was applied
+/// and the plugin asked it again: what the wallet then said is what was there before. The figure of what is in
+/// the wallet is the wallet's own once the wallet has heard the block, with no press and no clock: the wallet's
+/// word of the exchange balances (its live answer, from the same tables) has its own figures read again.
+#[test]
+fn what_is_left_in_the_wallet_is_read_when_the_wallet_has_heard_the_block_not_only_at_the_action() {
+    let mut host = newcomer();
+    host.wallet_behind();
+    let listed = host.open(WALLET_TOKENS);
+    let left = |host: &mut Host, listed: &Query| -> Vec<(u64, u64)> { host.latest(listed)["walletTokens"].as_array().unwrap().iter().map(|l| (l["wallet"].as_u64().unwrap(), l["spot"].as_u64().unwrap())).collect() };
+    assert_eq!(left(&mut host, &listed), vec![(500_000_000, 0), (500_000_000, 0)]);
+    // A market paid in from the wallet. (Both rows at the exchange are opened and left at nothing.)
+    let receipt = host.intent("create_market", make_market(BASE, QUOTE, 10_000_000, 2_000_000));
+    assert_eq!(receipt.state, state::APPLIED, "{receipt:?}");
+    // The wallet has not heard the block: asked at the action, it said what it had.
+    assert_eq!(left(&mut host, &listed), vec![(500_000_000, 0), (500_000_000, 0)], "this wallet is behind until the block's events");
+    host.block();
+    assert_eq!(left(&mut host, &listed)[..2], [(490_000_000, 0), (498_000_000, 0)]);
+    // A deposit, and a withdrawal of a part of it: each the same.
+    let receipt = host.intent("deposit", psio::to_pssz(&(BASE, 12_345u64, "SPOT".to_string(), None::<u32>, false)));
+    assert_eq!(receipt.state, state::APPLIED, "{receipt:?}");
+    host.block();
+    assert_eq!(left(&mut host, &listed)[0], (490_000_000 - 12_345, 12_345));
+    let receipt = host.intent("withdraw", psio::to_pssz(&(BASE, 345u64)));
+    assert_eq!(receipt.state, state::APPLIED, "{receipt:?}");
+    host.block();
+    assert_eq!(left(&mut host, &listed)[0], (490_000_000 - 12_000, 12_000));
+    // A MARKET PAID IN WHOLE FROM THE WALLET WHERE BOTH ROWS AT THE EXCHANGE STAND AT NOTHING ALREADY: no balance
+    // at the exchange moves (nothing before, nothing after), and what is left in the wallet is the wallet's own
+    // all the same, when it next says its rows.
+    let receipt = host.intent("withdraw", psio::to_pssz(&(BASE, 12_000u64)));
+    assert_eq!(receipt.state, state::APPLIED, "{receipt:?}");
+    host.block();
+    assert_eq!(left(&mut host, &listed)[..2], [(490_000_000, 0), (498_000_000, 0)]);
+    let receipt = host.intent("create_market", psio::to_pssz(&(BASE, QUOTE, 1_000_000u64, 200_000u64, 4000u32)));
+    assert_eq!(receipt.state, state::APPLIED, "{receipt:?}");
+    host.block();
+    assert_eq!(left(&mut host, &listed)[..2], [(489_000_000, 0), (497_800_000, 0)]);
+    // THE PERSON'S OTHER DEVICE pays in (no action of this plugin's): the wallet says the exchange balance moved,
+    // and what is left in the wallet is read with it.
+    host.chain.model.ledger.transfer("dave", BASE, &Address::wallet("dave"), &Address::spot("dave"), 7_000, 0).expect("the person's own transfer");
+    host.block();
+    assert_eq!(left(&mut host, &listed)[0], (489_000_000 - 7_000, 7_000));
 }
 
 /// What the exchange balance holds is used first, and ONLY WHAT IT LACKS is asked of the wallet: nothing where

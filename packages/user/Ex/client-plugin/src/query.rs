@@ -96,6 +96,9 @@ pub struct World {
     /// The person's own balance per token as the wallet last said it;
     /// none: this app may not read it.
     pub wallet: BTreeMap<u32, Option<u64>>,
+    /// The person paid through the wallet and the wallet has not said its
+    /// rows since: its figures are read again when it does.
+    pub wallet_due: bool,
     /// The wallet's read grant for this app, as last said.
     pub read_grant: bool,
     /// THE WALLET'S OWN LIST of the person's tokens (the lines of its
