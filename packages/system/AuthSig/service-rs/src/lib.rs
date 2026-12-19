@@ -306,6 +306,11 @@ pub mod service {
         if action.service == TRANSACT {
             return action.method == method("runAs");
         }
+        // Who owns an account under auth-delg: sent as an account this
+        // one owns, it is put to this account.
+        if action.service == account!("auth-delg") {
+            return action.method == method("setOwner");
+        }
         false
     }
 

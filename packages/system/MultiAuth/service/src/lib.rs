@@ -174,6 +174,9 @@ pub fn is_control(service: AccountNumber, method: MethodNumber) -> bool {
     (service == SERVICE && (is("setRecord") || is("setDefiner")))
         || (service == accounts::SERVICE && is("setAuthServ"))
         || (service == transact::SERVICE && is("runAs"))
+        // (Who owns an account under auth-delg: sent as an account this
+        // one owns, it is put to this account.)
+        || (service == psibase::services::auth_delegate::SERVICE && is("setOwner"))
 }
 
 /// A claim as one number, for telling claims apart. (Two different

@@ -123,6 +123,10 @@ namespace SystemService
                return action.method == MethodNumber{"setAuthServ"};
             if (action.service == Transact::service)
                return action.method == MethodNumber{"runAs"};
+            // Who owns an account under auth-delg: sent as an account this
+            // one owns, it is put to this account.
+            if (action.service == AccountNumber{"auth-delg"})
+               return action.method == MethodNumber{"setOwner"};
             return false;
          }
 
