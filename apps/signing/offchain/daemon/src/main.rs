@@ -411,16 +411,10 @@ mod tests {
     fn passed(body: &str) -> (Result<()>, Vec<(String, Value)>, Journal, Config) {
         let (c, secret, mut journal) = provider();
         let mut published = vec![];
-        let ended = pass(
-            &c,
-            body,
-            &secret,
-            &mut journal,
-            &mut |method, data| {
-                published.push((method.to_string(), data));
-                Ok(())
-            },
-        );
+        let ended = pass(&c, body, &secret, &mut journal, &mut |method, data| {
+            published.push((method.to_string(), data));
+            Ok(())
+        });
         (ended, published, journal, c)
     }
 
