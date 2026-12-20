@@ -50,6 +50,7 @@ import fs from "node:fs";
 import https from "node:https";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { atRest, press as pressByTheLibrary, reds } from "../../../../system/MultiAuth/ui/e2e/press.mjs";
 import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "../../../Supervisor/ui/e2e/first-contact.mjs";
 import { chainTool } from "./chain-tool.mjs";
@@ -85,7 +86,7 @@ const BLOCK = process.env.WALK_BLOCK;
 const ONE_HOST = `${STORE_APP}.${host}`;
 
 let failed = 0, passed = 0;
-const reds = [];
+// (The reds are kept in the walks' library's list, `reds`: what its press says of a panel's row is among this walk's.)
 const check = (ok, what) => {
     if (!ok) throw new Error(what);
 };
@@ -189,18 +190,13 @@ page = await context.newPage();
 
 // ------------------------------------------------------------------ looking, then pressing where it is drawn
 const inWindow = (box, vp) => !!box && box.y >= 0 && box.y + box.height <= vp.height && box.x >= 0 && box.x + box.width <= vp.width;
-/** Where a thing comes to rest (a menu slides in): its box once two looks agree. */
-const atRest = async (p, loc) => {
-    let box = await loc.boundingBox();
-    for (const end = Date.now() + 3000; Date.now() < end; ) {
-        await p.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
-        const next = await loc.boundingBox();
-        const still = !!box && !!next && box.x === next.x && box.y === next.y && box.width === next.width && box.height === next.height;
-        box = next;
-        if (still) break;
-    }
-    return box;
-};
+// (WHERE A THING COMES TO REST, `atRest`, is the walks' library's (MultiAuth ui/e2e/press.mjs): a menu that slides in
+// is drawn at its closed place for its first frames, and two looks that agree there are not rest.)
+/**
+ * A ROW OF ONE OF HOME'S PANELS is pressed by the library's own press: once its panel is at rest, where the row is
+ * drawn then, and a row the dock drew anew under the look is found again. What it says as a RED is among this walk's.
+ */
+const pressRow = (p, selector, what) => pressByTheLibrary({ tag, presses: 0 }, p, p, selector, what);
 /** `at`: "end" presses near the right end (the account's button: its left part, in a role, is the way back out of the role). */
 const press = async (p, selector, what, at) => {
     const loc = typeof selector === "string" ? p.locator(selector).first() : selector;
@@ -470,7 +466,7 @@ const toFront = async (p = page) => {
     if (!(await p.locator("#desktop:not([hidden])").isVisible().catch(() => false))) {
         await press(p, "#net", "the bar's network button");
         await p.locator("#panel-net.open").waitFor({ state: "visible", timeout: T });
-        await press(p, p.locator('#panel-net.open [data-do="desktop"]:visible').first(), "the network's menu, Home's own page");
+        await pressRow(p, p.locator('#panel-net.open [data-do="desktop"]:visible').first(), "the network's menu, Home's own page");
     }
     await p.locator("#desktop:not([hidden])").waitFor({ state: "visible", timeout: T });
     await p.waitForFunction(() => window.__home?.store?.read === true, null, { timeout: T });

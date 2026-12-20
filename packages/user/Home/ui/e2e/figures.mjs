@@ -56,6 +56,7 @@ import fs from "node:fs";
 import https from "node:https";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { atRest, menuDrawnForGood, press as pressByTheLibrary, reds } from "../../../../system/MultiAuth/ui/e2e/press.mjs";
 import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "../../../Supervisor/ui/e2e/first-contact.mjs";
 import { chainTool } from "./chain-tool.mjs";
@@ -89,7 +90,7 @@ const tag = `[${ENGINE} ${VIEW}]`;
 const { fuel: refill, give } = chainTool({ cli: process.env.PSIBASE, chainDir: process.env.CHAIN_DIR, host });
 
 let failed = 0, passed = 0;
-const reds = [];
+// (The reds are kept in the walks' library's list, `reds`: what its press says of a panel's row is among this walk's.)
 const check = (ok, what) => {
     if (!ok) throw new Error(what);
 };
@@ -224,17 +225,17 @@ page = await context.newPage();
 
 // ------------------------------------------------------------------ looking, then pressing where it is drawn
 const inWindow = (box, vp) => !!box && box.y >= 0 && box.y + box.height <= vp.height && box.x >= 0 && box.x + box.width <= vp.width;
-/** Where a thing comes to rest (a menu slides in): its box once two looks agree. */
-const atRest = async (p, loc) => {
-    let box = await loc.boundingBox();
-    for (const end = Date.now() + 3000; Date.now() < end; ) {
-        await p.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
-        const next = await loc.boundingBox();
-        const still = !!box && !!next && box.x === next.x && box.y === next.y && box.width === next.width && box.height === next.height;
-        box = next;
-        if (still) break;
-    }
-    return box;
+// (WHERE A THING COMES TO REST, `atRest`, is the walks' library's (MultiAuth ui/e2e/press.mjs): a menu that slides in
+// is drawn at its closed place for its first frames, and two looks that agree there are not rest.)
+/**
+ * A ROW OF ONE OF HOME'S PANELS is pressed by the library's own press: once its panel is at rest, where the row is
+ * drawn then, and a row the dock drew anew under the look is found again. What it says as a RED is among this walk's.
+ */
+const pressRow = (p, selector, what) => pressByTheLibrary({ tag, presses: 0 }, p, p, selector, what);
+/** A row of the account's menu: looked for once the menu is drawn for good (the library's wait), then pressed the same way. */
+const pressMenuRow = async (p, selector, what) => {
+    await menuDrawnForGood(p, "#panel-me.open", "the account's menu");
+    return pressRow(p, selector, what);
 };
 /** `at`: "end" presses near the right end (the account's button: its left part, in a role, is the way back out of the role). */
 const press = async (p, selector, what, at) => {
@@ -533,7 +534,7 @@ await step(`3. ${A} pays for a transaction (adds an app by the store's "Add" on 
     // Home's front page, by the bar: the network's button, then its own first row.
     await press(page, "#net", "the bar's network button");
     await page.locator("#panel-net.open").waitFor({ state: "visible", timeout: T });
-    await press(page, page.locator('#panel-net.open [data-do="desktop"]:visible').first(), "the network's menu, Home's own page");
+    await pressRow(page, page.locator('#panel-net.open [data-do="desktop"]:visible').first(), "the network's menu, Home's own page");
     await page.locator("#desktop:not([hidden])").waitFor({ state: "visible", timeout: T });
     await page.waitForFunction(() => window.__home?.store?.read === true, null, { timeout: T });
     // (The store's list is the screen behind the App Store's icon on the home screen.)
@@ -618,7 +619,7 @@ await step(`5. ${A} lets the token in (the Wallet, by the menu's own balance row
     // WHAT A STRANGER SENDS WAITS, held under its sender, until the person accepts it: unless they let the token in.
     // The Wallet's own page, under the dock, by what a person presses there.
     await openMe();
-    await press(page, "#me-money", "the menu's balance row, to the Wallet");
+    await pressMenuRow(page, "#me-money", "the menu's balance row, to the Wallet");
     const wallet = await until("the Wallet's page in the dock, with the account's tokens", async () => {
         const f = frameOf(WALLET_APP);
         return f && (await f.locator(`[data-testid="token-row"][data-token="${own.token}"]`).first().isVisible()) ? f : undefined;
@@ -699,7 +700,7 @@ await step(`6. in another tab ${A} goes to "Log in to another account" and ${B} 
         B,
         async () => {
             await press(tab, "#me", "the other tab's account button", "end");
-            await press(tab, tab.locator('#panel-me.open [data-do="switch"]:visible').first(), "the other tab's menu, another account");
+            await pressMenuRow(tab, tab.locator('#panel-me.open [data-do="switch"]:visible').first(), "the other tab's menu, another account");
         },
         page,
     );
@@ -727,7 +728,7 @@ await step(`8. back to ${A} by its row in this tab's menu ("Switch account"): ${
     const from = heard.length;
     lastOpened = undefined;
     await openMe();
-    await press(page, `#panel-me.open [data-switch="${A}"]`, "the menu's row of the other account");
+    await pressMenuRow(page, `#panel-me.open [data-switch="${A}"]`, "the menu's row of the other account");
     // (The switch is the supervisor's own page's: in a window of its own, and this page stays; or, where the browser
     // gives the page no such window, by a visit of this tab, which comes back to Home loaded again. Either asks:
     // its own "Switch to" is pressed, once the page lets it be.)
