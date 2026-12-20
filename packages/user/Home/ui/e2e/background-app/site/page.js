@@ -5,8 +5,8 @@
 //     `dock.onVisibility`, never a timer) it reads the switch (`bg_on`: `host::background`) and has the plugin arm
 //     ONE send of its own accord (`bg_arm`), whether the switch is on or not. The plugin answers that call at once;
 //     the transaction is sent later, from the host's wake, by a task that serves no call of this page. The page then
-//     asks what became of it (`bg_sent`) and shows exactly what the host answered: the transaction's id, or the
-//     refusal in the host's own words.
+//     asks what became of it (`bg_sent`) and shows exactly what the host answered: that it was applied (with the
+//     transaction's id where the host states one), or the refusal in the host's own words.
 //   - ON A PRESS OF ITS BUTTON the plugin asks the person (`bg_ask`: `host::background_ask`), with this app's own
 //     words for why. Home draws the question; the page shows the answer.
 // It keeps nothing and repeats nothing.
@@ -56,7 +56,8 @@ const start = async () => {
             showSwitch(await plugin.call("bg_on"));
             const number = await plugin.call("bg_arm", { words: WORDS });
             const [applied, said] = await plugin.call("bg_sent", { number });
-            became = applied ? ["added", "One stamp was added by itself. Its transaction:", said] : ["refused", "No stamp was added. The answer was:", said];
+            // (The transaction's id, where the host states one: a browser's states none, "", and then none is shown.)
+            became = applied ? ["added", said ? "One stamp was added by itself. Its transaction:" : "One stamp was added by itself.", said] : ["refused", "No stamp was added. The answer was:", said];
         } catch (error) {
             became = ["failed", "This page could not reach its own app:", error instanceof Error ? error.message : String(error)];
         }

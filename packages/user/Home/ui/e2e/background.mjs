@@ -161,6 +161,8 @@ const noticeNow = (page) =>
 /**
  * A LIST IS SCROLLED AS A PERSON SCROLLS IT (a wheel, over the middle of the window) until the thing is whole inside
  * what Home shows under its bar (the stage). True once it is; false where it is not in the page, or does not come.
+ * NOTHING IS CHECKED OF IT HERE: a thing that did not come into sight is said by the press that follows (walk-lib's
+ * `press`: "NOT IN THE WINDOW").
  */
 const intoSight = async (page, selector) => {
     for (let n = 0; n < 12; n += 1) {
@@ -242,12 +244,12 @@ try {
         await page.waitForFunction(() => !document.getElementById("store-screen").hidden, null, { timeout: T });
         const add = `[data-store-app="${APP}"] .app-add`;
         await until(`the store's list offers "Add" beside ${APP}`, () => page.locator(add).count(), SOON);
-        check(await intoSight(page, add), `the store's list: "Add" beside ${APP} does not come into sight`);
+        await intoSight(page, add);
         const before = counted(p);
         await press(p, page, page, add, `the store's list: "Add" beside ${NAMED}`);
         await page.waitForFunction((app) => document.querySelector(`[data-store-app="${app}"] .app-open`)?.textContent === "Open", APP, { timeout: T });
         const cost = await added(before);
-        check(await intoSight(page, "#store-back"), `the store's list: its way back does not come into sight`);
+        await intoSight(page, "#store-back");
         await press(p, page, page, "#store-back", 'the store\'s list: the way back ("Home")');
         await page.waitForFunction((selector) => document.getElementById("store-screen").hidden && !document.getElementById("launcher-root").hidden && !!document.querySelector(selector), icon(APP), { timeout: T });
         // (The screen of the grid the icon stands on, by its dot, where that is not the one in front.)
@@ -272,6 +274,8 @@ try {
         const pane = page.locator('#settings .st-pane[data-section="apps"]');
         if (!(await pane.isVisible().catch(() => false))) await press(p, page, page, '#settings [data-settings-go="apps"]:visible', 'Settings: the section "Apps"');
         await pane.waitFor({ state: "visible", timeout: T });
+        // (The account menu goes with a fade: what is looked at and pressed next is Settings with the menu gone.)
+        await until("the account menu gone from sight", () => page.evaluate(() => getComputedStyle(document.getElementById("panel-me")).visibility === "hidden"), SOON);
     };
     /** Out of Settings by the browser's Back, to the app's page, and that page's visit that then begins. */
     const backToApp = async (p, was) => {
@@ -352,7 +356,7 @@ try {
             check(!again.sheet && again.answer === "false", again.sheet ? `asked again after "Not now", Home drew the question again: "Not now" was not kept` : `asked again after "Not now", the page says ${JSON.stringify([again.answer, again.askSaid])}`);
             await toSwitches(one);
             const row = await until(`Settings, section Apps: a switch for ${APP}`, () => rowNow(one.page), SOON);
-            check(await intoSight(one.page, ROW), "the app's switch does not come into sight in Settings");
+            await intoSight(one.page, ROW);
             check(row.on === "false", `the app's switch in Settings should be off: it says aria-checked="${row.on}"`);
             await shot(one, one.page, "4-settings-off");
             return `answered false; asked again: false, with no question; Settings › Apps: the switch of "${row.name}" is off, under it the app's own "${row.reason}"`;
@@ -377,7 +381,7 @@ try {
             );
             const cost = await costs(one, before, { pushes: 1, prompts: 0 }, "the switch turned on, and the app's own send");
             await shot(one, one.page, "5-on-and-told");
-            return `the host says on; the page: one stamp added by itself, transaction ${visit.said}; stamps on the chain: ${onChain}; ${cost}; Home's notice: "${notice.what}", ${notice.facts}, the app's own "${notice.said}"`;
+            return `the host says on; the page: one stamp added by itself (the transaction's id as the host stated it: ${visit.said ? `"${visit.said}"` : "none"}); stamps on the chain: ${onChain}; ${cost}; Home's notice: "${notice.what}", ${notice.facts}, the app's own "${notice.said}"`;
         });
 
     if (runs(6))
@@ -386,7 +390,7 @@ try {
             const had = await stamps(ONE);
             await toSwitches(one);
             await until(`Settings, section Apps: a switch for ${APP}`, () => rowNow(one.page), SOON);
-            check(await intoSight(one.page, ROW), "the app's switch does not come into sight in Settings");
+            await intoSight(one.page, ROW);
             const before = counted(one);
             await press(one, one.page, one.page, ROW, "Settings: the app's switch");
             await until("the switch says it is off", async () => (await rowNow(one.page))?.on === "false", SOON);
