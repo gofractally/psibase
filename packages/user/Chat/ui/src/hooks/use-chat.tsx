@@ -1,15 +1,19 @@
 // The plugin, as the page's components reach it: who is signed in, the
 // carriers' module, whether the frame is a phone's width, the people the
 // account knows (for a face in the list), the calls the plugin told of,
-// and the reads every screen makes: the list of conversations, one
+// and what every screen shows of it: the lists of conversations, one
 // conversation's facts, one thread.
 //
-// NOTHING IS KEPT HERE THAT THE PLUGIN DOES NOT SAY: every list is read
-// again when the plugin's `changed` says so, a page at a time, with the
-// plugin's own cursors.
+// NOTHING IS KEPT HERE THAT THE PLUGIN DOES NOT SAY. The lists are LIVE
+// QUERIES (../reads.ts): open for as long as they are shown, answered by
+// the plugin whenever its answer is another, a page at a time with the
+// plugin's own cursors (../lib/chain.ts).
 import { type ReactNode, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 
-import { type CallLine, type ChatPlugin, type Connection, type ConvInfo, type ConvLine, type Edge, type EventName, type Events, type Hex, type MessageLine, type Page, type Person, first, last, why } from "@/plugin";
+import { sameAccount } from "@/lib/account";
+import { Chain, type OpenPage, type Shown, WAITING } from "@/lib/chain";
+import { type CallLine, type ChatPlugin, type Connection, type ConvInfo, type ConvLine, type Edge, type EventName, type Events, type Hex, type MessageLine, type Page, type Person, last, why } from "@/plugin";
+import type { ChatReads, ListName, Place } from "@/reads";
 import type { Rtc } from "@/rtc/types";
 
 /** The dock calls a frame this wide or narrower "narrow": a phone. One pane at a time, the navigation at the bottom. */
@@ -40,11 +44,15 @@ export type Lookup = { kind: "unknown" | "allowed" | "ask" | "declined" } | { ki
 
 type Chat = {
     plugin: ChatPlugin;
-    /** The account signed in (this is only drawn for one). */
+    /** The page's live queries (../reads.ts). */
+    reads: ChatReads;
+    /** The account signed in (this is only drawn for one): its name as it was typed. */
     user: string;
+    /** Whether an account the plugin names is the one signed in: by its number (the plugin words a hashed name otherwise than it was typed). */
+    me: (account: string | null) => boolean;
     rtc: Rtc;
     narrow: boolean;
-    /** A sentence when what the plugin answers may be behind; "": it is current. */
+    /** Why what the plugin answers may be behind; "": it is current. */
     behind: string;
     /** What Contacts and Profiles say of an account the user knows; undefined: not one of them (or not read yet). */
     person: (account: string) => Person | undefined;
@@ -77,16 +85,21 @@ const ENDED_SHOWN_MS = 6000;
 
 export const ChatProvider = ({
     plugin,
+    reads,
     user,
     rtc,
     behind,
+    owed,
     proceed,
     children,
 }: {
     plugin: ChatPlugin;
+    reads: ChatReads;
     user: string;
     rtc: Rtc;
     behind: string;
+    /** The work that waits for a transaction (the standing's `pending`): what it is when this is first drawn is done at once. */
+    owed: number;
     proceed: (hop: string) => void;
     children: ReactNode;
 }) => {
@@ -133,19 +146,17 @@ export const ChatProvider = ({
             });
     };
     useEvent(plugin, "sync_wanted", () => sync.current());
+    const owedAtStart = useRef(owed);
     useEffect(() => {
-        void plugin.call("status", {}).then(
-            (status) => status.pending > 0 && sync.current(),
-            () => undefined,
-        );
+        if (owedAtStart.current > 0) sync.current();
     }, [plugin]);
 
     // The carriers, for as long as the page is shown as this account.
     useEffect(() => rtc.start(plugin, user), [rtc, plugin, user]);
 
     const chat = useMemo<Chat>(
-        () => ({ plugin, user, rtc, narrow, behind, person: (account) => people.get(account), calls, dismissCall, lookup, setLookup, proceed }),
-        [plugin, user, rtc, narrow, behind, people, calls, dismissCall, lookup, proceed],
+        () => ({ plugin, reads, user, me: (account) => account !== null && sameAccount(account, user), rtc, narrow, behind, person: (account) => people.get(account), calls, dismissCall, lookup, setLookup, proceed }),
+        [plugin, reads, user, rtc, narrow, behind, people, calls, dismissCall, lookup, proceed],
     );
     return <Context.Provider value={chat}>{children}</Context.Provider>;
 };
@@ -154,21 +165,6 @@ export const ChatProvider = ({
 
 /** The most rows asked for in one page. */
 const MAX_PAGE = 100;
-
-/** The first `want` rows of a connection, a page at a time. */
-const readFirst = async <T,>(read: (page: Page) => Promise<Connection<T>>, want: number) => {
-    let edges: Edge<T>[] = [];
-    let after: string | null = null;
-    let more = false;
-    for (;;) {
-        const page: Connection<T> = await read(first(Math.min(MAX_PAGE, want - edges.length), after));
-        edges = [...edges, ...page.edges];
-        more = page.pageInfo.hasNextPage;
-        after = page.pageInfo.endCursor || page.edges.at(-1)?.cursor || null;
-        if (!more || !page.edges.length || !after || edges.length >= want) break;
-    }
-    return { edges, more };
-};
 
 /** The last `want` rows of a connection before `before` (null: its end), a page at a time. */
 const readLast = async <T,>(read: (page: Page) => Promise<Connection<T>>, want: number, before: string | null) => {
@@ -184,43 +180,82 @@ const readLast = async <T,>(read: (page: Page) => Promise<Connection<T>>, want: 
     return { edges, earlier };
 };
 
-const LIST_PAGE = 50;
+/** How many lines of each list the page opens with, and how many more a press of "Earlier conversations" asks for. */
+export const LIST_PAGE = 50;
+
+/**
+ * The first `want` rows of a list the plugin gives by pages, each page a live query (../lib/chain.ts), for as long as
+ * the component is shown. Another `turn` opens it anew; what was shown stays until the new answer is here.
+ */
+const useChain = <R, C>(open: OpenPage<R, C>, want: number, turn: number): Shown<R> => {
+    const [shown, setShown] = useState<Shown<R>>(WAITING);
+    const chain = useRef<Chain<R, C> | null>(null);
+    const wanted = useRef(want);
+    wanted.current = want;
+    useEffect(() => {
+        const made = new Chain<R, C>(open, setShown);
+        chain.current = made;
+        made.ask(wanted.current);
+        return () => {
+            chain.current = null;
+            made.close();
+        };
+    }, [open, turn]);
+    useEffect(() => chain.current?.ask(want), [want]);
+    return shown;
+};
 
 export type Conversations = {
+    /** The conversations the person accepted or began, the newest first. */
     lines: ConvLine[];
+    /** Those from somebody they have not accepted, the newest first. */
+    requests: ConvLine[];
     loading: boolean;
     error: string | null;
     hasMore: boolean;
     more: () => void;
+    /** Opens the lists anew: what "Try again" presses. Nothing else calls it. */
+    again: () => void;
+    /** The plugin answered, and says the node sends it no events now: what others send does not arrive by itself. */
+    unfollowed: boolean;
 };
 
-/** The conversations, in the plugin's order (newest first): read again at every `changed`. */
+/**
+ * THE TWO LISTS, in the plugin's order (the newest first): `conversations` and `requests`, each a window of live
+ * pages. An answer comes when a line of it changed, whoever changed it; nothing is read again here.
+ */
 export const useConversations = (): Conversations => {
-    const { plugin } = useChat();
-    const [lines, setLines] = useState<ConvLine[] | null>(null);
-    const [hasMore, setHasMore] = useState(false);
-    const [error, setError] = useState<string | null>(null);
-    const [version, setVersion] = useState(0);
-    const want = useRef(LIST_PAGE);
-    const reading = useRef(0);
-    useEvent(plugin, "changed", () => setVersion((n) => n + 1));
-    useEffect(() => {
-        const mine = ++reading.current;
-        readFirst((page) => plugin.call("conversations", { page }), want.current).then(
-            ({ edges, more }) => {
-                if (mine !== reading.current) return;
-                setLines(edges.map((edge) => edge.node));
-                setHasMore(more);
-                setError(null);
-            },
-            (failure) => mine === reading.current && setError(why(failure)),
-        );
-    }, [plugin, version]);
-    const more = useCallback(() => {
-        want.current += LIST_PAGE;
-        setVersion((n) => n + 1);
-    }, []);
-    return { lines: lines ?? [], loading: lines === null && !error, error, hasMore, more };
+    const { reads } = useChat();
+    const [want, setWant] = useState<Record<ListName, number>>({ conversations: LIST_PAGE, requests: LIST_PAGE });
+    const [turn, setTurn] = useState(0);
+    const openConversations = useCallback<OpenPage<ConvLine, Place>>((size, after, tell) => reads.list("conversations", size, after, tell), [reads]);
+    const openRequests = useCallback<OpenPage<ConvLine, Place>>((size, after, tell) => reads.list("requests", size, after, tell), [reads]);
+    const conversations = useChain(openConversations, want.conversations, turn);
+    const requests = useChain(openRequests, want.requests, turn);
+    const goesOn = useRef({ conversations: false, requests: false });
+    goesOn.current = { conversations: conversations.more, requests: requests.more };
+    // (Each list that goes on is asked for one more page's worth: the window grows, it does not move.)
+    const more = useCallback(
+        () =>
+            setWant((had) => ({
+                conversations: had.conversations + (goesOn.current.conversations ? LIST_PAGE : 0),
+                requests: had.requests + (goesOn.current.requests ? LIST_PAGE : 0),
+            })),
+        [],
+    );
+    const again = useCallback(() => setTurn((n) => n + 1), []);
+    const error = conversations.error ?? requests.error ?? null;
+    const answered = conversations.rows !== null && requests.rows !== null;
+    return {
+        lines: conversations.rows ?? [],
+        requests: requests.rows ?? [],
+        loading: !answered && !error,
+        error,
+        hasMore: conversations.more || requests.more,
+        more,
+        again,
+        unfollowed: answered && !(conversations.followed && requests.followed),
+    };
 };
 
 /** One conversation's facts (`conversation(conv)`), read again when it changed. `reload` for after a command. */

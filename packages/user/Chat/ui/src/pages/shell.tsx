@@ -10,6 +10,11 @@
 //
 // NO BAR IS DRAWN HERE: the one bar is the dock's (the network, which app,
 // the account). Chat is used in Home and nowhere else (main.tsx).
+//
+// NOT LIVE: where what is shown is not being kept current (the plugin's
+// state says so, or the lists' answers say the node sends the plugin no
+// events now), ONE MARK says it, on every screen. Why is the mark's title;
+// no sentence is drawn.
 import { MessageCircle, MessageSquarePlus, UsersRound } from "lucide-react";
 import { Link, Outlet, useLocation } from "react-router-dom";
 
@@ -17,19 +22,24 @@ import { CallBar } from "@/components/call-bar";
 import { useChat, useConversations } from "@/hooks/use-chat";
 import { ConversationList } from "@/pages/list";
 
+/** The mark's title where the plugin itself is current and the node sends it no events. */
+const UNFOLLOWED = "What others send does not arrive by itself right now.";
+
 export const Shell = () => {
     const { narrow, behind } = useChat();
     const { pathname } = useLocation();
     const list = useConversations();
     const atList = pathname === "/";
     const inConversation = pathname.startsWith("/c/");
-    const unread = list.lines.reduce((n, line) => n + (line.request ? 0 : line.unread), 0);
-    const requests = list.lines.filter((line) => line.request).length;
+    const unread = list.lines.reduce((n, line) => n + line.unread, 0);
+    const requests = list.requests.length;
+    const notLive = behind || (list.unfollowed ? UNFOLLOWED : "");
     return (
         <div className="chat" data-testid="shell" data-narrow={narrow ? "1" : "0"}>
-            {behind && (
-                <p role="status" className="behind">
-                    {behind}
+            {notLive && (
+                <p role="status" className="not-live" data-testid="not-live" title={notLive}>
+                    <span className="dot" aria-hidden />
+                    Not live
                 </p>
             )}
             <CallBar />

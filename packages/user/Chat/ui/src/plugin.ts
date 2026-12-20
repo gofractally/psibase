@@ -1,7 +1,8 @@
 // Chat's client plugin, as this page calls it, and NOTHING ELSE this page
-// talks to. The page is a view of it: every read and every command is one
-// of these methods, and what is shown is read again when one of these
-// events says it changed.
+// talks to. The page is a view of it: every command is one of these
+// methods. What the page SHOWS of the lists, of the account's standing and
+// of who knocked is a live query (./reads.ts); one conversation and its
+// thread are still read by these methods, again when `changed` says so.
 //
 // THIS IS THE ONE FILE that knows the plugin's signatures: they are those
 // of the plugin's own `../../client-plugin/api/src/lib.rs` (and of

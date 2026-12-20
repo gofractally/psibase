@@ -4,12 +4,26 @@
 // page asked. It also plays the chain's key row and the plugin's own
 // rules that the page shows the refusals of (only the admin removes; a
 // request has no attachment to give).
+//
+// IT ANSWERS THE PAGE'S LIVE QUERIES TOO (../reads.ts), as the plugin does:
+// each open query at once, and again whenever what it selects is another
+// (and never otherwise), whoever changed it. A test that changes what is
+// in memory by hand says so (`told`), as the plugin's engine does.
+// (The page's own reading of the plugin's bytes is ../reads-live.test.ts,
+// over answers the plugin itself wrote.)
+import { accountName, accountNumber } from "../../../../../shared-ui/lib/account-codec.ts";
 import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import type { ClientPluginState } from "@psibase/common-lib";
 
 import type { ChatPlugin, Connection, ConvInfo, ConvLine, Events, Hex, Member, MessageLine, Methods, Page, Person, PersonState, Status } from "@/plugin";
+import type { ChatReads, ListName, ListPage, Live, Place, Standing } from "@/reads";
 
 export type Call = { method: keyof Methods; args: Record<string, unknown> };
+/** A live query the page opened: which, and with what. */
+export type Asked = { query: "standing" } | { query: ListName; first: number; after: Place | null };
+
+/** How the plugin words an account: its number's own text (the name where it is readable, `#` and 13 letters where it is hashed). */
+export const worded = (account: string) => accountName(accountNumber(account));
 
 type Conv = {
     conv: Hex;
@@ -41,8 +55,21 @@ export const pictureHash = (bytes: Hex): string => {
 export const NOON = Date.UTC(2026, 11, 10, 12);
 export const DAY = 86_400_000;
 
-export class FakePlugin implements ChatPlugin {
+export class FakePlugin implements ChatPlugin, ChatReads {
     calls: Call[] = [];
+    /** Every live query that was opened, in order; `open`: how many are open now. */
+    asked: Asked[] = [];
+    open = 0;
+    /** What every answer says as `followed`: the node sends the plugin the service's events. */
+    followed = true;
+    /** Why every live query ends, at once and saying so; "": they are answered. */
+    ends = "";
+    /** Each open live query: answers again if what it says is another. */
+    private watches = new Set<() => void>();
+    /** Each open live query: ends it, saying why. */
+    private endings = new Set<(why: string) => void>();
+    private session = 1;
+    private stateHandlers = new Set<(state: ClientPluginState) => void>();
     convs: Conv[] = [];
     /** Contacts and Profiles: who the account knows, and every account of the network (`state`: "no-key" never opened Chat). */
     contacts: Person[] = [];
@@ -72,11 +99,16 @@ export class FakePlugin implements ChatPlugin {
     private nextCall = 1;
     now = NOON;
 
+    /** `user`: who is signed in, as it was typed (the plugin's state says it so). */
     constructor(
         public user = "alice",
-        private status_: ClientPluginState["status"] = "live",
+        public status_: ClientPluginState["status"] = "live",
     ) {
-        this.account(user, "", true);
+        this.account(this.me, "", true);
+    }
+    /** The account signed in as THE PLUGIN words it in everything it answers. */
+    get me() {
+        return worded(this.user);
     }
 
     // ---- what a test puts there ----
@@ -111,10 +143,10 @@ export class FakePlugin implements ChatPlugin {
     }
     dm(n: number, peer: string, more: Partial<Conv> = {}) {
         if (!this.accounts.has(peer)) this.account(peer);
-        this.convs.push({ conv: hex16(n), group: false, title: this.shown(peer), admin: null, members: [this.user, peer], request: false, safety_changed: false, waiting: false, left: false, draft: "", picture: null, read_to: 0, messages: [], ...more });
+        this.convs.push({ conv: hex16(n), group: false, title: this.shown(peer), admin: null, members: [this.me, peer], request: false, safety_changed: false, waiting: false, left: false, draft: "", picture: null, read_to: 0, messages: [], ...more });
         return this;
     }
-    group(n: number, title: string, members: string[], admin = this.user, more: Partial<Conv> = {}) {
+    group(n: number, title: string, members: string[], admin = this.me, more: Partial<Conv> = {}) {
         members.forEach((m) => this.accounts.has(m) || this.account(m));
         this.convs.push({ conv: hex16(n), group: true, title, admin, members, request: false, safety_changed: false, waiting: false, left: false, draft: "", picture: null, read_to: 0, messages: [], ...more });
         return this;
@@ -122,7 +154,7 @@ export class FakePlugin implements ChatPlugin {
     /** A line of conversation `n`. `at`: ms; a text of somebody else's counts as unread until `mark_read`. */
     say(n: number, from: string, text: string, at: number, more: Partial<MessageLine & { bytes: Hex[] }> = {}) {
         const conv = this.conv(hex16(n));
-        const line = { id: hex16(this.nextId++), from, mine: from === this.user, sent_ms: at, kind: "text" as const, text, reply_to: null, reply_preview: null, reactions: [], attachments: [], state: "sent" as const, note: "", ...more };
+        const line = { id: hex16(this.nextId++), from, mine: from === this.me, sent_ms: at, kind: "text" as const, text, reply_to: null, reply_preview: null, reactions: [], attachments: [], state: "sent" as const, note: "", ...more };
         conv.messages.push(line);
         return line;
     }
@@ -133,6 +165,12 @@ export class FakePlugin implements ChatPlugin {
     }
     emit<K extends keyof Events>(event: K, args: Events[K]) {
         for (const handler of [...(this.handlers[event] ?? [])]) handler(args);
+        // (What the plugin says by an event it changed in memory first: its open queries answer.)
+        this.told();
+    }
+    /** What is in memory was changed: every open live query whose answer is now another answers again. */
+    told() {
+        for (const answer of [...this.watches]) answer();
     }
     conv(conv: Hex) {
         const found = this.convs.find((c) => c.conv === conv);
@@ -146,11 +184,22 @@ export class FakePlugin implements ChatPlugin {
     // ---- the plugin ----
 
     state(): ClientPluginState {
-        return { status: this.status_, reason: "", user: this.user, service: "chat", session: 1 };
+        return { status: this.status_, reason: "", user: this.user, service: "chat", session: this.session };
     }
     onState(handler: (state: ClientPluginState) => void) {
+        this.stateHandlers.add(handler);
         handler(this.state());
-        return () => {};
+        return () => void this.stateHandlers.delete(handler);
+    }
+    /**
+     * THE PLUGIN WAS STARTED AGAIN: the session the page talked to is over. As common-lib does it, in one turn: every
+     * open live query ends saying so, then the state says the new session. The new plugin has no seed yet.
+     */
+    restart() {
+        this.session++;
+        this.seed = null;
+        for (const end of [...this.endings]) end("the session ended: the plugin was started again");
+        for (const handler of [...this.stateHandlers]) handler(this.state());
     }
     onSession() {
         return () => {};
@@ -161,6 +210,82 @@ export class FakePlugin implements ChatPlugin {
         return () => {
             list.splice(list.indexOf(handler), 1);
         };
+    }
+
+    // ---- its live queries (../reads.ts) ----
+
+    /** One open live query: `says` is asked now and at each `told`, and told on when it is another. */
+    private watch<T>(asked: Asked, says: () => T | undefined, tell: (now: Live<T>) => void): () => void {
+        this.asked.push(asked);
+        this.open++;
+        let said: string | undefined;
+        let over = false;
+        const close = () => {
+            if (over) return;
+            over = true;
+            this.open--;
+            this.watches.delete(answer);
+            this.endings.delete(end);
+        };
+        /** The query is over, and not by the page's own closing: said once, with why. */
+        const end = (why: string) => {
+            if (over) return;
+            close();
+            tell({ data: undefined, error: why, pending: false, followed: false });
+        };
+        const answer = () => {
+            if (over) return;
+            if (this.ends) return end(this.ends);
+            const now: Live<T> = { data: says(), error: undefined, pending: this.sending(), followed: this.followed };
+            const text = JSON.stringify(now);
+            if (text === said) return;
+            said = text;
+            tell(now);
+        };
+        this.watches.add(answer);
+        this.endings.add(end);
+        // (Never while it is being opened: an answer comes to a page as a message.)
+        void Promise.resolve().then(answer);
+        return close;
+    }
+    /** Something of the person's own is on its way to the chain. */
+    private sending() {
+        return this.convs.some((c) => c.messages.some((m) => m.mine && m.state === "sending"));
+    }
+    standing(tell: (now: Live<Standing>) => void) {
+        return this.watch(
+            { query: "standing" },
+            () => {
+                const { user, unlocked, published, mismatch, key_version, pending } = this.statusNow();
+                return { status: { user, unlocked, published, mismatch, key_version, pending }, knocks: [...this.knocked] };
+            },
+            tell,
+        );
+    }
+    /** A line's place in the order of the lists: the time its last line says, then the conversation. */
+    private placeOf(line: ConvLine): Place {
+        return Number(line.last_at_ms).toString(16).padStart(16, "0") + line.conv;
+    }
+    list(which: ListName, first: number, after: Place | null, tell: (now: Live<ListPage>) => void) {
+        const time = (place: Place) => place.slice(0, 16);
+        const conv = (place: Place) => place.slice(16);
+        // The latest first; of the same time, the conversations in the order of their ids.
+        const later = (x: Place, y: Place) => (time(x) !== time(y) ? time(x) > time(y) : conv(x) < conv(y));
+        return this.watch<ListPage>(
+            { query: which, first, after },
+            () => {
+                // (The seed is not open: the plugin says of the lists nothing yet.)
+                if (this.seed === null) return undefined;
+                const all = this.convs
+                    .filter((c) => c.request === (which === "requests"))
+                    .map((c) => this.lineOf(c))
+                    .sort((x, y) => (later(this.placeOf(x), this.placeOf(y)) ? -1 : 1));
+                const rest = after === null ? all : all.filter((line) => later(after, this.placeOf(line)));
+                const rows = rest.slice(0, Math.min(first, 100));
+                return { rows, more: rows.length < rest.length, next: rows.length ? this.placeOf(rows[rows.length - 1]) : null };
+            },
+            tell,
+        );
     }
 
     /** A page of `all`, with the row's place in it as the cursor. */
@@ -177,7 +302,7 @@ export class FakePlugin implements ChatPlugin {
     private lineOf(c: Conv): ConvLine {
         const lastLine = c.messages.at(-1);
         // (The conversation with oneself has one member: its peer is the account itself.)
-        const peer = c.group ? null : (c.members.find((m) => m !== this.user) ?? this.user);
+        const peer = c.group ? null : (c.members.find((m) => m !== this.me) ?? this.me);
         return {
             conv: c.conv,
             group: c.group,
@@ -189,7 +314,7 @@ export class FakePlugin implements ChatPlugin {
             unread: c.messages.filter((m) => !m.mine && m.kind === "text" && Number(m.sent_ms) > c.read_to).length,
             request: c.request,
             safety_changed: c.safety_changed,
-            online: !!peer && peer !== this.user && this.online.has(peer),
+            online: !!peer && peer !== this.me && this.online.has(peer),
             waiting: c.waiting,
             picture: c.group && !c.request ? (c.picture?.hash ?? null) : null,
         };
@@ -201,6 +326,7 @@ export class FakePlugin implements ChatPlugin {
     }
     private statusNow(): Status {
         return {
+            // (Who is signed in, as the host has the name: as it was typed.)
             user: this.user,
             unlocked: this.seed !== null,
             published: this.seed !== null && this.seed === this.chainSeed,
@@ -218,7 +344,9 @@ export class FakePlugin implements ChatPlugin {
         const answer = (): unknown => {
             switch (method as keyof Methods) {
                 case "status":
-                    return this.statusNow();
+                case "knocks":
+                    // (The page shows these by a live query, `standing`.)
+                    throw new Error(`${method}: the page asks this by a live query`);
                 case "make_seed_needed":
                     return this.chainSeed === null;
                 case "unlock":
@@ -238,6 +366,7 @@ export class FakePlugin implements ChatPlugin {
                 case "sync": {
                     const had = this.pending;
                     this.pending = 0;
+                    this.told();
                     return had ? 1 : 0;
                 }
                 case "retry": {
@@ -260,7 +389,7 @@ export class FakePlugin implements ChatPlugin {
                     );
                 case "conversation": {
                     const c = this.conv(a.conv);
-                    return { conv: c.conv, group: c.group, title: c.title, admin: c.admin, members: c.members.map((m) => this.memberOf(m)), request: c.request, safety_changed: c.safety_changed, draft: c.draft, left: c.left, picture: c.group && !c.request ? (c.picture?.hash ?? null) : null, direct: c.members.some((m) => m !== this.user) && c.members.every((m) => m === this.user || this.direct.has(m)) } satisfies ConvInfo;
+                    return { conv: c.conv, group: c.group, title: c.title, admin: c.admin, members: c.members.map((m) => this.memberOf(m)), request: c.request, safety_changed: c.safety_changed, draft: c.draft, left: c.left, picture: c.group && !c.request ? (c.picture?.hash ?? null) : null, direct: c.members.some((m) => m !== this.me) && c.members.every((m) => m === this.me || this.direct.has(m)) } satisfies ConvInfo;
                 }
                 case "messages": {
                     const c = this.conv(a.conv);
@@ -281,10 +410,10 @@ export class FakePlugin implements ChatPlugin {
                     const c = this.conv(s.conv);
                     const answered = s.reply_to ? c.messages.find((m) => m.id === s.reply_to) : undefined;
                     // Nobody else there: a note to self is read, a line in a group of one is sent. To an account with no chat key: it waits.
-                    const others = c.members.filter((m) => m !== this.user);
+                    const others = c.members.filter((m) => m !== this.me);
                     const unopened = others.filter((m) => this.accounts.get(m)?.state === "no-key");
                     if (unopened.length) c.waiting = true;
-                    const line = this.say(Number.parseInt(s.conv, 16), this.user, s.text, (this.now += 1000), {
+                    const line = this.say(Number.parseInt(s.conv, 16), this.me, s.text, (this.now += 1000), {
                         state: others.length === 0 ? (c.group ? "sent" : "read") : unopened.length ? "waiting" : "sending",
                         note: unopened.length ? `${unopened.join(", ")} has not opened Chat yet. This waits on this device and is sent the first time they open Chat.` : "",
                         reply_to: s.reply_to,
@@ -302,8 +431,8 @@ export class FakePlugin implements ChatPlugin {
                     let reaction = line.reactions.find((x) => x.emoji === r.emoji);
                     if (r.on) {
                         if (!reaction) line.reactions.push((reaction = { emoji: r.emoji, by: [] }));
-                        if (!reaction.by.includes(this.user)) reaction.by.push(this.user);
-                    } else if (reaction) reaction.by = reaction.by.filter((by) => by !== this.user);
+                        if (!reaction.by.includes(this.me)) reaction.by.push(this.me);
+                    } else if (reaction) reaction.by = reaction.by.filter((by) => by !== this.me);
                     line.reactions = line.reactions.filter((x) => x.by.length);
                     this.emit("changed", { conv: r.conv });
                     return null;
@@ -326,8 +455,6 @@ export class FakePlugin implements ChatPlugin {
                 case "set_draft":
                     this.conv(a.conv).draft = a.text;
                     return null;
-                case "knocks":
-                    return this.knocked;
                 case "knocks_out":
                     return [];
                 case "peer_in":
@@ -339,7 +466,7 @@ export class FakePlugin implements ChatPlugin {
                 case "open_dm": {
                     const account: string = a.account;
                     if (!this.accounts.has(account)) throw new Error(`there is no account named ${account}`);
-                    const self = account === this.user;
+                    const self = account === this.me;
                     let c = this.convs.find((x) => !x.group && (self ? x.members.every((m) => m === account) : x.members.includes(account)));
                     if (!c) {
                         this.dm(this.nextId++, account, self ? { title: "Notes to self", members: [account] } : {});
@@ -353,12 +480,12 @@ export class FakePlugin implements ChatPlugin {
                     const keyless = g.members.find((m) => this.accounts.get(m)?.state !== "ready");
                     if (keyless) throw new Error(`${keyless} has no chat key yet: an account can be added to a group after it has opened Chat`);
                     const n = this.nextId++;
-                    this.group(n, g.name, [this.user, ...g.members]);
-                    this.say(n, this.user, g.name, (this.now += 1000), { kind: "group", note: "created" });
+                    this.group(n, g.name, [this.me, ...g.members]);
+                    this.say(n, this.me, g.name, (this.now += 1000), { kind: "group", note: "created" });
                     if (g.picture) {
                         if (g.picture.bytes.length / 2 > 8192) throw new Error("a group's picture is 1 to 8192 bytes: the view makes it small before it is set");
                         this.conv(hex16(n)).picture = { hash: pictureHash(g.picture.bytes), ...g.picture };
-                        this.say(n, this.user, pictureHash(g.picture.bytes), (this.now += 1000), { kind: "group", note: "picture" });
+                        this.say(n, this.me, pictureHash(g.picture.bytes), (this.now += 1000), { kind: "group", note: "picture" });
                     }
                     this.emit("changed", { conv: hex16(n) });
                     return hex16(n);
@@ -368,33 +495,33 @@ export class FakePlugin implements ChatPlugin {
                     const c = this.conv(g.conv);
                     if (c.members.length + g.members.length > 32) throw new Error("A group has at most 32 members.");
                     c.members.push(...g.members);
-                    this.say(Number.parseInt(g.conv, 16), this.user, g.members.join(" "), (this.now += 1000), { kind: "group", note: "added" });
+                    this.say(Number.parseInt(g.conv, 16), this.me, g.members.join(" "), (this.now += 1000), { kind: "group", note: "added" });
                     this.emit("changed", { conv: c.conv });
                     return null;
                 }
                 case "remove_members": {
                     const g = args as Methods["remove_members"]["args"];
                     const c = this.conv(g.conv);
-                    if (c.admin !== this.user) throw new Error("Only the group's admin can remove a member.");
+                    if (c.admin !== this.me) throw new Error("Only the group's admin can remove a member.");
                     c.members = c.members.filter((m) => !g.members.includes(m));
-                    this.say(Number.parseInt(g.conv, 16), this.user, g.members.join(" "), (this.now += 1000), { kind: "group", note: "removed" });
+                    this.say(Number.parseInt(g.conv, 16), this.me, g.members.join(" "), (this.now += 1000), { kind: "group", note: "removed" });
                     this.emit("changed", { conv: c.conv });
                     return null;
                 }
                 case "rename_group": {
                     const c = this.conv(a.conv);
                     c.title = a.name;
-                    this.say(Number.parseInt(a.conv, 16), this.user, a.name, (this.now += 1000), { kind: "group", note: "renamed" });
+                    this.say(Number.parseInt(a.conv, 16), this.me, a.name, (this.now += 1000), { kind: "group", note: "renamed" });
                     this.emit("changed", { conv: c.conv });
                     return null;
                 }
                 case "set_group_picture": {
                     const g = args as Methods["set_group_picture"]["args"];
                     const c = this.conv(g.conv);
-                    if (!c.members.includes(this.user)) throw new Error("you are not a member of this group any more");
+                    if (!c.members.includes(this.me)) throw new Error("you are not a member of this group any more");
                     if (g.bytes.length / 2 > 8192) throw new Error("a group's picture is 1 to 8192 bytes: the view makes it small before it is set");
                     c.picture = { hash: pictureHash(g.bytes), mime: g.mime, bytes: g.bytes };
-                    this.say(Number.parseInt(g.conv, 16), this.user, c.picture.hash, (this.now += 1000), { kind: "group", note: "picture" });
+                    this.say(Number.parseInt(g.conv, 16), this.me, c.picture.hash, (this.now += 1000), { kind: "group", note: "picture" });
                     this.emit("changed", { conv: c.conv });
                     return null;
                 }
@@ -402,7 +529,7 @@ export class FakePlugin implements ChatPlugin {
                     const c = this.conv(a.conv);
                     if (c.picture) {
                         c.picture = null;
-                        this.say(Number.parseInt(a.conv, 16), this.user, "", (this.now += 1000), { kind: "group", note: "picture" });
+                        this.say(Number.parseInt(a.conv, 16), this.me, "", (this.now += 1000), { kind: "group", note: "picture" });
                         this.emit("changed", { conv: c.conv });
                     }
                     return null;
@@ -434,13 +561,13 @@ export class FakePlugin implements ChatPlugin {
                     const filter = (a.filter as string).trim().toLowerCase();
                     const found = this.contacts.filter((c) => !filter || [c.account, c.nickname, c.name].some((text) => text.toLowerCase().includes(filter))).map((c) => ({ ...c, state: this.accounts.get(c.account)?.state ?? c.state }));
                     // The account itself, first: "Notes to self".
-                    const own = this.accounts.get(this.user);
-                    if (!filter || this.user.includes(filter) || "notes to self".startsWith(filter)) found.unshift({ account: this.user, nickname: "", name: own?.name ?? "", avatar: own?.avatar ?? "", state: "ready", me: true });
+                    const own = this.accounts.get(this.me);
+                    if (!filter || this.me.includes(filter) || "notes to self".startsWith(filter)) found.unshift({ account: this.me, nickname: "", name: own?.name ?? "", avatar: own?.avatar ?? "", state: "ready", me: true });
                     // The name that was typed: an account (with or without a chat key), or none.
                     const exact = this.accounts.get(filter);
                     const nameLike = accountNamePattern.test(filter);
                     const stands = this.lookup === "allowed" || (method === "people_in_contacts" && this.contactsAnswer === "allow") ? this.book.has(filter) : false;
-                    if (exact && filter !== this.user && !found.some((c) => c.account === filter)) found.push({ account: filter, nickname: "", name: exact.name, avatar: exact.avatar, state: exact.state, me: false });
+                    if (exact && filter !== this.me && !found.some((c) => c.account === filter)) found.push({ account: filter, nickname: "", name: exact.name, avatar: exact.avatar, state: exact.state, me: false });
                     else if (!exact && nameLike && !stands) found.push({ account: filter, nickname: "", name: "", avatar: "", state: "no-account", me: false });
                     if (method === "people_in_contacts") {
                         if (this.lookup === "ask") {
@@ -462,7 +589,7 @@ export class FakePlugin implements ChatPlugin {
                     if (!this.built) throw new Error("not built yet");
                     const s = args as Methods["call_start"]["args"];
                     const call = hex16(0xca11 + this.nextCall++);
-                    this.emit("call", { call, conv: s.conv, from: this.user, video: s.video, state: "ringing-out", reason: "", verified: false, peers: [] });
+                    this.emit("call", { call, conv: s.conv, from: this.me, video: s.video, state: "ringing-out", reason: "", verified: false, peers: [] });
                     return call;
                 }
                 case "call_accept":

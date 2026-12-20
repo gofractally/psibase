@@ -1,0 +1,6 @@
+query($first: Int!, $after: Place) {
+  conversations(first: $first, after: $after) {
+    edges { cursor node { conv group peer title lastText lastAtMs lastFrom unread request safetyChanged online waiting picture } }
+    pageInfo { hasNextPage endCursor }
+  }
+}

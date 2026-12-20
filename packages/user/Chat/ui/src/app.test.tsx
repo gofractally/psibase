@@ -3,8 +3,9 @@
 // The page itself over the plugin mocked at its API (test/fake-plugin.ts),
 // a vault and a file in memory, and an rtc module that only writes down
 // what was pressed: what each screen draws from the plugin's answers, what
-// a press becomes as a call of the plugin, and that the page reads again
-// when the plugin says something changed.
+// a press becomes as a call of the plugin, and that what a live query
+// shows is drawn again when the plugin answers it again, with nothing
+// asked a second time.
 import fs from "node:fs";
 import path from "node:path";
 import { act } from "react";
@@ -15,13 +16,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DRAFT_MS } from "@/components/composer";
 import { WORDS_A_MANAGER_READS } from "@/components/fields";
 import { REACTIONS } from "@/components/message";
-import { THREAD_MAX, THREAD_PAGE } from "@/hooks/use-chat";
+import { LIST_PAGE, THREAD_MAX, THREAD_PAGE } from "@/hooks/use-chat";
 import { type Vault, vaultSeedStore } from "@/identity";
 import { ATTACHMENT_CAP } from "@/lib/attachments";
 import type { CallLine, Hex } from "@/plugin";
 import type { CallMedia, Rtc } from "@/rtc/types";
 import { DAY, FakePlugin, NOON, hex16, pictureHash } from "@/test/fake-plugin";
 
+import { hashedName, readableName } from "../../../Tokens/ui/e2e/names.mjs";
 import { App, type Router, routes } from "./app";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -109,7 +111,7 @@ const show = async (plugin: FakePlugin, path = "/", more: { vault?: FakeVault; s
     const { rtc, pressed, set, routed } = fakeRtc(plugin);
     const stores = new Map<string, ReturnType<typeof vaultSeedStore>>();
     const seeds = (user: string) => stores.get(user) ?? stores.set(user, vaultSeedStore(plugin, vault, user)).get(user)!;
-    await act(async () => root.render(<App plugin={plugin} rtc={rtc} router={router} seeds={seeds} onProceed={() => undefined} />));
+    await act(async () => root.render(<App plugin={plugin} reads={plugin} rtc={rtc} router={router} seeds={seeds} onProceed={() => undefined} />));
     await settle();
     if (more.setup !== false && find("gate-setup")) await press(button("Set up Chat"));
     return { vault, pressed, setMedia: set, routed };
@@ -214,7 +216,9 @@ describe("the list", () => {
         plugin.convs[1].waiting = true;
         await show(plugin);
         expect(rowsOf()).toEqual([hex16(1), hex16(3), hex16(2)]);
-        expect(plugin.made("conversations")[0]).toEqual({ page: { first: 50, after: null, last: null, before: null } });
+        // What is listed is the answer of live queries, each opened once, a page's worth from the beginning: no call reads it.
+        expect(plugin.asked).toEqual([{ query: "standing" }, { query: "conversations", first: LIST_PAGE, after: null }, { query: "requests", first: LIST_PAGE, after: null }]);
+        expect(plugin.made("conversations")).toEqual([]);
         expect(text(find("unread", row(1)!))).toBe("3");
         expect(text(find("unread", row(3)!))).toBe("1");
         expect(find("unread", row(2)!)).toBeNull();
@@ -230,21 +234,127 @@ describe("the list", () => {
         expect(accountsIn(row(3))).toEqual(["carol"]);
     });
 
-    it("is read again when the plugin says a conversation changed", async () => {
+    it("shows a line that arrived by the answer of the query it has open: nothing is asked again", async () => {
         const plugin = talking();
         await show(plugin);
+        const asked = plugin.asked.length;
+        const called = plugin.calls.length;
         await say(() => {
             plugin.say(2, "carol", "new plan", NOON + 1000);
-            plugin.emit("changed", { conv: hex16(2) });
+            plugin.told();
         });
         expect(rowsOf()).toEqual([hex16(2), hex16(1), hex16(3)]);
         expect(text(find("unread", row(2)!))).toBe("1");
+        expect(plugin.asked).toHaveLength(asked);
+        expect(plugin.calls).toHaveLength(called);
+    });
+
+    it("grows by the plugin's cursor, a page of at most 100 at a time, and stays whole when a line moves across its pages", async () => {
+        const plugin = alice();
+        // 130 conversations, each with one line: the 1st the latest.
+        for (let n = 1; n <= 130; n++) {
+            plugin.dm(n, `p${n}`);
+            plugin.say(n, `p${n}`, `line ${n}`, NOON - n * 1000);
+        }
+        const all = Array.from({ length: 130 }, (_, i) => hex16(i + 1));
+        const placeOf = (n: number) => (NOON - n * 1000).toString(16).padStart(16, "0") + hex16(n);
+        await show(plugin);
+        expect(rowsOf()).toEqual(all.slice(0, 50));
+        await press(button("Earlier conversations"));
+        expect(rowsOf()).toEqual(all.slice(0, 100));
+        await press(button("Earlier conversations"));
+        // The third fifty is another page, from where the first hundred's answer ended.
+        expect(plugin.asked.at(-1)).toEqual({ query: "conversations", first: 50, after: placeOf(100) });
+        expect(rowsOf()).toEqual(all);
+        expect(button("Earlier conversations")).toBeUndefined();
+        // (The account's standing, two pages of conversations, one of requests: what was open before is closed.)
+        expect(plugin.open).toBe(4);
+        // The last conversation's line arrives: it is first now, and the first page ends one line earlier.
+        await say(() => {
+            plugin.say(130, "p130", "now", NOON + 1000);
+            plugin.told();
+        });
+        expect(rowsOf()).toEqual([hex16(130), ...all.slice(0, 129)]);
+        expect(plugin.asked.at(-1)).toEqual({ query: "conversations", first: 50, after: placeOf(99) });
+        expect(plugin.open).toBe(4);
+    });
+
+    it("says the plugin's words when a list's query ends, and opens the lists anew on Try again", async () => {
+        const plugin = talking();
+        await show(plugin);
+        await say(() => {
+            plugin.ends = "Chat stopped answering.";
+            plugin.told();
+        });
+        expect(text(find("list")!.querySelector('[role="alert"]'))).toContain("Chat stopped answering.");
+        // (What was listed stays drawn.)
+        expect(rowsOf()).toEqual([hex16(1), hex16(3), hex16(2)]);
+        plugin.ends = "";
+        plugin.say(2, "carol", "new plan", NOON + 1000);
+        await press(button("Try again", find("list")!));
+        expect(find("list")!.querySelector('[role="alert"]')).toBeNull();
+        expect(rowsOf()).toEqual([hex16(2), hex16(1), hex16(3)]);
+        // (Opened anew, not once more: the two lists, and nothing of before.)
+        expect(plugin.open).toBe(2);
     });
 
     it("says so when there is nothing yet", async () => {
         await show(alice());
         expect(text(find("list-empty"))).toContain("No conversations yet");
         expect(find("nothing")).toBeTruthy();
+    });
+});
+
+describe("what is shown is not being kept current", () => {
+    const mark = () => find("not-live");
+
+    it("is said by one mark, with no sentence, while the plugin's answers say the node sends it no events; and no longer when it does", async () => {
+        const plugin = talking();
+        await show(plugin);
+        expect(mark()).toBeNull();
+        await say(() => {
+            plugin.followed = false;
+            plugin.told();
+        });
+        expect(text(mark())).toBe("Not live");
+        expect(mark()!.getAttribute("role")).toBe("status");
+        expect(mark()!.getAttribute("title")).toBeTruthy();
+        // (Still the page of before: what is listed stays.)
+        expect(rowsOf()).toEqual([hex16(1), hex16(3), hex16(2)]);
+        await say(() => {
+            plugin.followed = true;
+            plugin.told();
+        });
+        expect(mark()).toBeNull();
+    });
+
+    it.each(["stale", "not live"] as const)("is said by the same mark when the plugin's own state is `%s`, on a phone in a conversation too", async (status) => {
+        narrow = true;
+        const plugin = talking();
+        plugin.status_ = status;
+        await show(plugin, `/c/${hex16(1)}`);
+        expect(find("conversation")).toBeTruthy();
+        expect(text(mark())).toBe("Not live");
+    });
+});
+
+/** Two accounts' names made anew at each run: one whose number gives the name back, one whose number is a hash (the plugin words that account as `#` and 13 letters, not as it was typed). */
+const NAMES = [
+    ["readable", readableName("al")],
+    ["hashed", hashedName("al")],
+] as const;
+
+describe.each(NAMES)("signed in with a %s name", (kind, user) => {
+    it("knows the person's own last line in the list, which the plugin names by the account's number", async () => {
+        const plugin = new FakePlugin(user).ready().dm(1, "bob").dm(2, "carol");
+        expect(plugin.me === user).toBe(kind === "readable");
+        plugin.say(1, "bob", "lunch?", NOON - 5000);
+        plugin.say(1, plugin.me, "yes", NOON - 4000, { state: "read" });
+        plugin.say(2, "carol", "see you then", NOON - 9000);
+        await show(plugin);
+        expect(rowsOf()).toEqual([hex16(1), hex16(2)]);
+        expect(text(row(1))).toContain("You: yes");
+        expect(text(row(2))).not.toContain("You:");
     });
 });
 
@@ -588,6 +698,12 @@ describe("a conversation", () => {
         expect(plugin.made("sync")).toHaveLength(1);
         await say(() => plugin.emit("sync_wanted", {}));
         expect(plugin.made("sync")).toHaveLength(2);
+        // (Later work is asked for by the plugin's event: a count that the standing says anew starts nothing.)
+        await say(() => {
+            plugin.pending = 3;
+            plugin.told();
+        });
+        expect(plugin.made("sync")).toHaveLength(2);
         await act(async () => root.unmount());
         const quiet = talking();
         await show(quiet);
@@ -717,6 +833,20 @@ describe("a request", () => {
         expect(plugin.made("attachment")).toEqual([{ conv: hex16(9), id: plugin.conv(hex16(9)).messages[0].id, index: 0 }]);
         expect(find("composer")).toBeTruthy();
         expect(plugin.made("mark_read")).toContainEqual({ conv: hex16(9) });
+    });
+
+    it("is all there is: the list does not say that there is nothing", async () => {
+        const plugin = alice().dm(9, "erin", { request: true });
+        plugin.say(9, "erin", "hello, I found your account", NOON - 500);
+        await show(plugin);
+        expect(all("request-row")).toHaveLength(1);
+        expect(find("list-empty")).toBeNull();
+    });
+
+    it("counts as one on the phone's tab, beside what is unread in the conversations", async () => {
+        narrow = true;
+        await show(asked());
+        expect(text(find("tabs"))).toBe("Chats (5)New messageNew group");
     });
 
     it("is gone when deleted", async () => {
@@ -1263,8 +1393,12 @@ describe("the account's chat key", () => {
         expect(text(find("gate-setup"))).toContain("Set up Chat");
         expect(Array.from(find("gate-setup")!.querySelectorAll("button")).map((b) => text(b))).toEqual(["Set up Chat"]);
         // However long the page is open and whatever the plugin says meanwhile.
-        await act(async () => plugin.emit("status", {}));
-        await settle();
+        await say(() => {
+            plugin.pending = 1;
+            plugin.knocked = ["bob"];
+            plugin.told();
+        });
+        expect(find("gate-setup")).toBeTruthy();
         const acted = ["settings_write", "unlock", "publish_keys", "sync", "mark_read"];
         expect(plugin.calls.map((c) => c.method).filter((m) => acted.includes(m))).toEqual([]);
         expect(vault.sealed).toBe(0);
@@ -1367,11 +1501,14 @@ describe("the account's chat key", () => {
         expect(text(find("gate-grant"))).not.toContain("needs-user");
         expect(Array.from(find("gate-grant")!.querySelectorAll("button")).map((b) => text(b))).toEqual(["Ask me again"]);
         expect(plugin.made("unlock")).toEqual([]);
-        // Nothing but the person's press asks again: a `status` event of the plugin's would put Files' question
-        // back over the page the moment they said "Not now" (seen on the scratch chain).
+        // Nothing but the person's press asks again: a check that the account's standing starts (here the chain's
+        // key row is another version) would put Files' question back over the page the moment they said "Not now"
+        // (seen on the scratch chain).
         expect(asked).toBe(1);
-        await act(async () => plugin.emit("status", {}));
-        await settle();
+        await say(() => {
+            plugin.keyVersion = 7;
+            plugin.told();
+        });
         expect(asked).toBe(1);
         expect(find("gate-grant")).toBeTruthy();
         allowed = true;
@@ -1452,6 +1589,52 @@ describe("the account's chat key", () => {
         expect(find("list")).toBeTruthy();
     });
 
+    it("is looked at again when the account stands otherwise without a press: another key is published over this device's, and then this one again", async () => {
+        const plugin = new FakePlugin("alice");
+        await show(plugin);
+        expect(find("list")).toBeTruthy();
+        const mine = plugin.chainSeed;
+        await say(() => {
+            plugin.chainSeed = "ee".repeat(32);
+            plugin.keyVersion = 2;
+            plugin.told();
+        });
+        expect(find("gate-mismatch")).toBeTruthy();
+        expect(find("list")).toBeNull();
+        // (The lists are not drawn, and their queries are closed: the account's standing alone is open.)
+        expect(plugin.open).toBe(1);
+        // (Nothing was published over the other key: that takes the press.)
+        expect(plugin.made("publish_keys")).toHaveLength(1);
+        await say(() => {
+            plugin.chainSeed = mine;
+            plugin.keyVersion = 3;
+            plugin.told();
+        });
+        expect(find("gate-mismatch")).toBeNull();
+        expect(find("list")).toBeTruthy();
+    });
+
+    it("is handed over once more when the plugin was started again, from the new session's standing, and no failure is drawn meanwhile", async () => {
+        const plugin = new FakePlugin("alice").contact("bob").dm(1, "bob");
+        plugin.say(1, "bob", "lunch?", NOON - 5000);
+        await show(plugin);
+        expect(rowsOf()).toEqual([hex16(1)]);
+        expect(plugin.made("unlock")).toHaveLength(1);
+        // (Every failure that is drawn at any moment from here on.)
+        const drawn: string[] = [];
+        const watcher = new MutationObserver(() => {
+            for (const failure of document.querySelectorAll('[data-testid="gate-error"], [role="alert"]')) drawn.push(text(failure));
+        });
+        watcher.observe(document.body, { childList: true, subtree: true });
+        await say(() => plugin.restart());
+        watcher.disconnect();
+        expect(plugin.made("unlock")).toHaveLength(2);
+        expect(rowsOf()).toEqual([hex16(1)]);
+        expect(drawn).toEqual([]);
+        // (The queries of the session before are over: the account's standing and the two lists are open.)
+        expect(plugin.open).toBe(3);
+    });
+
     it("says to sign in when nobody is, with no button of its own (the round is Home's), and asks the plugin nothing", async () => {
         const plugin = new FakePlugin("");
         await show(plugin);
@@ -1459,6 +1642,7 @@ describe("the account's chat key", () => {
         expect(button("Sign in")).toBeUndefined();
         expect(find("gate-signed-out")!.querySelector("button")).toBeNull();
         expect(plugin.calls).toEqual([]);
+        expect(plugin.asked).toEqual([]);
     });
 
     it("waits while the plugin is starting", async () => {
@@ -1466,6 +1650,20 @@ describe("the account's chat key", () => {
         await show(plugin);
         expect(find("gate-starting")).toBeTruthy();
         expect(plugin.calls).toEqual([]);
+        expect(plugin.asked).toEqual([]);
+    });
+
+    it("says the plugin's words when it does not say how the account stands, and asks anew on Try again", async () => {
+        const plugin = alice();
+        plugin.ends = "the app's plugin could not be started";
+        await show(plugin);
+        expect(text(find("gate-error"))).toContain("the app's plugin could not be started");
+        expect(find("list")).toBeNull();
+        plugin.ends = "";
+        await press(button("Try again"));
+        expect(find("gate-error")).toBeNull();
+        expect(find("list")).toBeTruthy();
+        expect(plugin.asked.filter((asked) => asked.query === "standing")).toHaveLength(2);
     });
 
     it("an account that has not opened its chat key on this device is told who knocked, and nothing else", async () => {
@@ -1478,6 +1676,14 @@ describe("the account's chat key", () => {
         expect(text(told)).toContain("bob wants to write to you");
         expect(told?.getAttribute("data-knocks")).toBe("bob");
         expect(find("gate-locked")).toBeTruthy();
+        // Somebody else knocks: said by the same open query, and nothing is called for it.
+        await say(() => {
+            plugin.knocked = ["bob", "carol"];
+            plugin.told();
+        });
+        expect(document.querySelector(".knocks")?.getAttribute("data-knocks")).toBe("bob carol");
+        expect(plugin.asked).toEqual([{ query: "standing" }]);
+        expect(plugin.made("knocks")).toEqual([]);
     });
 });
 
