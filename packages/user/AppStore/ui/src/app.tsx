@@ -1,15 +1,27 @@
 // The App Store: the front page (/) and an app's page (/app/<account>).
-// Everything shown is the client plugin's answer; Add and Remove are its
-// two commands, and the page reads the app again when the plugin says it
-// changed.
+// EVERYTHING SHOWN IS A LIVE QUERY'S ANSWER (gofractally/psibase#2583): the
+// page opens one prepared query of the client plugin for each view (the
+// categories, the featured apps, the list, an app's page, its reviews) and
+// draws the answers, which come again by themselves when what they show
+// changes. It reads nothing with a call, listens to no event of the
+// plugin's, and reads nothing on a clock. Add and Remove, and the account's
+// review, are the plugin's commands: the page sends them and draws nothing
+// from what they return but the sentence that says what was done.
 import { ChevronLeft } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { ClientPluginState } from "@psibase/common-lib";
 
 import { AppView, TermsView } from "@/components/app-view";
 import { Front } from "@/components/front";
 
-import { type AppPage, type Card, type Review, type StorePlugin, firstPage, reviewsPage } from "@/lib/plugin";
+import { appQuery } from "@/generated/app.pql";
+import { appsQuery } from "@/generated/apps.pql";
+import { categoriesQuery } from "@/generated/categories.pql";
+import { featuredQuery } from "@/generated/featured.pql";
+import { reviewsQuery } from "@/generated/reviews.pql";
+import { useLiveQuery } from "@/hooks/use-live-query";
+import { written } from "@/lib/live";
+import { type AppPage, type Card, PAGE_SIZE, REVIEWS_PAGE, type Review, type StorePlugin } from "@/lib/plugin";
 import { type Route, appAddress, pathOf, routeOf, why } from "@/lib/words";
 
 import { AccountMenu } from "@shared/components/account-menu";
@@ -17,11 +29,32 @@ import { useConnectAccount } from "@shared/hooks/use-connect-account";
 import { Button } from "@shared/shadcn/ui/button";
 import { toast } from "@shared/shadcn/ui/sonner";
 
+/** How long the search box is left alone before the list is asked for what was typed (typing is not asking). */
+const TYPED_MS = 200;
+
+/**
+ * Why a view could not be read, and the one thing to do about it: "Try
+ * again" opens its query anew (the plugin then reads again what failed).
+ * Nothing tries by itself.
+ */
+const Unread = ({ id, what, problem, onRetry }: { id: string; what: string; problem: string; onRetry: () => void }) => (
+    <p role="alert" className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-3 px-4 py-8 text-sm" data-testid={id}>
+        <span>
+            {what} could not be read: {problem}
+        </span>
+        <Button variant="outline" size="sm" onClick={onRetry} data-testid="try-again">
+            Try again
+        </Button>
+    </p>
+);
+
 export const App = ({ plugin }: { plugin: StorePlugin }) => {
     const { mutate: signIn } = useConnectAccount();
     const [status, setStatus] = useState<ClientPluginState>(() => plugin.state());
     const user = status.status === "starting" ? undefined : status.user;
-    const ready = status.status !== "starting";
+    // (Whose answers the page shows. Until the plugin says who is signed in, a query is of what is anybody's to see:
+    // it is opened all the same, so that a plugin that cannot be started says why.)
+    const who = user === undefined ? null : user;
 
     const [route, setRoute] = useState<Route>(() => routeOf(window.location.pathname));
     const go = useCallback((to: Route) => {
@@ -30,20 +63,14 @@ export const App = ({ plugin }: { plugin: StorePlugin }) => {
         window.scrollTo(0, 0);
     }, []);
 
-    const [categories, setCategories] = useState<string[]>([]);
-    const [featured, setFeatured] = useState<Card[]>([]);
     const [category, setCategory] = useState("");
     const [search, setSearch] = useState("");
-    const [cards, setCards] = useState<Card[] | undefined>(undefined);
-    const [next, setNext] = useState<string | null>(null);
-    const [listError, setListError] = useState("");
-    const [page, setPage] = useState<AppPage | null | undefined>(undefined);
-    const [pageError, setPageError] = useState("");
+    /** What the list is asked for: the search box, once it was left alone for a moment. */
+    const [typed, setTyped] = useState("");
+    /** How many cards the list shows, and how many reviews: "Show more" asks for more of the same query. */
+    const [cardsShown, setCardsShown] = useState(PAGE_SIZE);
+    const [reviewsShown, setReviewsShown] = useState(REVIEWS_PAGE);
     const [busy, setBusy] = useState(false);
-    const [reviews, setReviews] = useState<Review[] | undefined>(undefined);
-    const [moreReviews, setMoreReviews] = useState<string | null>(null);
-    // Only the newest question's answer is shown.
-    const asked = useRef(0);
 
     useEffect(() => {
         const off = [plugin.onState(setStatus), plugin.onSession(setStatus)];
@@ -55,97 +82,51 @@ export const App = ({ plugin }: { plugin: StorePlugin }) => {
         };
     }, [plugin]);
 
+    // (A timer that waits for the typing to stop. It asks nothing itself: the list's query is what `typed` says.)
     useEffect(() => {
-        if (!ready) return;
-        plugin.call("categories", {}).then(setCategories, () => setCategories([]));
-        plugin.call("featured", {}).then(setFeatured, () => setFeatured([]));
-    }, [plugin, ready]);
-
-    // The front page's list: read again when the category or the search changes.
-    useEffect(() => {
-        if (!ready || route.app) return;
-        const mine = ++asked.current;
-        const timer = setTimeout(
-            () => {
-                plugin.call("apps", { category, search: search.trim(), page: firstPage() }).then(
-                    (got) => {
-                        if (mine !== asked.current) return;
-                        setCards(got.edges.map((edge) => edge.node));
-                        setNext(got.pageInfo.hasNextPage ? (got.pageInfo.endCursor ?? null) : null);
-                        setListError("");
-                    },
-                    (error) => mine === asked.current && setListError(why(error)),
-                );
-            },
-            search ? 200 : 0,
-        );
+        const wanted = search.trim();
+        if (!wanted) return setTyped("");
+        const timer = setTimeout(() => setTyped(wanted), TYPED_MS);
         return () => clearTimeout(timer);
-    }, [plugin, ready, route.app, category, search, user]);
+    }, [search]);
+    useEffect(() => setCardsShown(PAGE_SIZE), [category, typed]);
 
-    const more = () => {
-        if (!next) return;
-        const mine = asked.current;
-        plugin.call("apps", { category, search: search.trim(), page: firstPage(next) }).then(
-            (got) => {
-                if (mine !== asked.current) return;
-                setCards((was) => [...(was ?? []), ...got.edges.map((edge) => edge.node)]);
-                setNext(got.pageInfo.hasNextPage ? (got.pageInfo.endCursor ?? null) : null);
-            },
-            (error) => toast.error(why(error)),
-        );
-    };
-
-    // An app's page.
     const app = route.app;
-    const readApp = useCallback(
-        (account: string) =>
-            plugin.call("app", { account }).then(
-                (got) => {
-                    setPage(got);
-                    setPageError("");
-                },
-                (error) => setPageError(why(error)),
-            ),
-        [plugin],
-    );
-    // Its reviews, newest first: the first page, read again when the plugin says the app changed.
-    const readReviews = useCallback(
-        (account: string) =>
-            plugin.call("reviews", { account, page: reviewsPage() }).then(
-                (got) => {
-                    setReviews(got.edges.map((edge) => edge.node));
-                    setMoreReviews(got.pageInfo.hasNextPage ? (got.pageInfo.endCursor ?? null) : null);
-                },
-                () => setReviews([]),
-            ),
-        [plugin],
-    );
-    useEffect(() => {
-        setPage(undefined);
-        setPageError("");
-        setReviews(undefined);
-        setMoreReviews(null);
-        if (!ready || !app) return;
-        void readApp(app);
-        void readReviews(app);
-        return plugin.on("changed", (event) => {
-            if (event.account !== app) return;
-            void readApp(app);
-            void readReviews(app);
-        });
-    }, [plugin, ready, app, user, readApp, readReviews]);
+    useEffect(() => setReviewsShown(REVIEWS_PAGE), [app]);
 
-    const showMoreReviews = () => {
-        if (!app || !moreReviews) return;
-        plugin.call("reviews", { account: app, page: reviewsPage(moreReviews) }).then(
-            (got) => {
-                setReviews((was) => [...(was ?? []), ...got.edges.map((edge) => edge.node)]);
-                setMoreReviews(got.pageInfo.hasNextPage ? (got.pageInfo.endCursor ?? null) : null);
-            },
-            // (A review the list ended on was changed meanwhile: the list is read from its start.)
-            () => void readReviews(app),
-        );
-    };
+    // THE VIEWS, each a live query. The front page's three are open only while it is shown; an app's two while its
+    // page is.
+    const front = !app;
+    const categories = useLiveQuery(plugin, "categories", categoriesQuery, front ? {} : undefined, null);
+    const featured = useLiveQuery(plugin, "featured", featuredQuery, front ? {} : undefined, null);
+    const list = useLiveQuery(plugin, "apps", appsQuery, front ? { first: cardsShown, category, search: typed } : undefined, null);
+    const page = useLiveQuery(plugin, "app", appQuery, app ? { account: app } : undefined, who);
+    const reviews = useLiveQuery(plugin, "reviews", reviewsQuery, app ? { app, first: reviewsShown } : undefined, null);
+
+    const cards = list.data?.apps ? (written(list.data.apps.edges.map((edge) => edge.node)) as Card[]) : undefined;
+    // (While another answer is on its way the cards shown stay, as they always did: more of the same list, or the
+    // list of another category or of what was typed, is another query, and its answer replaces them when it comes.)
+    const [lastCards, setLastCards] = useState<{ cards: Card[]; more: boolean } | undefined>(undefined);
+    useEffect(() => {
+        if (cards) setLastCards({ cards, more: !!list.data?.apps?.hasNextPage });
+        // (`list.data` is a new object only when an answer came.)
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [list.data]);
+    const shownCards = cards ?? lastCards?.cards;
+    const moreCards = cards ? !!list.data?.apps?.hasNextPage : !!lastCards?.more;
+
+    const read = page.data;
+    /** undefined: not answered yet; null: the app is not in the store. */
+    const shownPage: AppPage | null | undefined = read === undefined || (read.app === null && page.error) ? undefined : read.app === null ? null : (written(read.app) as AppPage);
+    const reviewList = reviews.data?.reviews ? (written(reviews.data.reviews.reviews) as Review[]) : undefined;
+    const [lastReviews, setLastReviews] = useState<{ of: string; list: Review[]; more: boolean } | undefined>(undefined);
+    useEffect(() => {
+        if (reviewList && app) setLastReviews({ of: app, list: reviewList, more: !!reviews.data?.reviews?.hasNextPage });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [reviews.data, app]);
+    const shownReviews = reviewList ?? (lastReviews?.of === app ? lastReviews.list : undefined);
+    const moreReviews = reviewList ? !!reviews.data?.reviews?.hasNextPage : lastReviews?.of === app && lastReviews.more;
+
     /** A command about the account's own review: says what happened, and whether it was done. */
     const reviewing = (what: Promise<string>) =>
         what.then(
@@ -204,26 +185,24 @@ export const App = ({ plugin }: { plugin: StorePlugin }) => {
                                 onClick={() => go(route.terms ? { app } : { app: null })}
                                 data-testid="back"
                             >
-                                <ChevronLeft aria-hidden className="size-4" /> {route.terms ? (page?.card.name ?? "The app") : "All apps"}
+                                <ChevronLeft aria-hidden className="size-4" /> {route.terms ? (shownPage?.card.name ?? "The app") : "All apps"}
                             </button>
                         </div>
-                        {pageError ? (
-                            <p role="alert" className="mx-auto w-full max-w-3xl px-4 py-8 text-sm" data-testid="page-error">
-                                This app could not be read: {pageError}
-                            </p>
-                        ) : page === undefined ? (
+                        {page.error && !shownPage ? (
+                            <Unread id="page-error" what="This app" problem={page.error} onRetry={page.retry} />
+                        ) : shownPage === undefined ? (
                             <p role="status" className="text-muted-foreground mx-auto w-full max-w-3xl px-4 py-8 text-sm">
                                 Reading…
                             </p>
-                        ) : page === null ? (
+                        ) : shownPage === null ? (
                             <p className="mx-auto w-full max-w-3xl px-4 py-8 text-sm" data-testid="not-in-store">
                                 This app is not in the store. An app is listed while it has a site deployed.
                             </p>
                         ) : route.terms ? (
-                            <TermsView page={page} />
+                            <TermsView page={shownPage} />
                         ) : (
                             <AppView
-                                page={page}
+                                page={shownPage}
                                 address={appAddress(app, window.location)}
                                 user={user}
                                 busy={busy}
@@ -232,9 +211,9 @@ export const App = ({ plugin }: { plugin: StorePlugin }) => {
                                 onSignIn={() => signIn()}
                                 onTerms={() => go({ app, terms: true })}
                                 reviews={{
-                                    list: reviews,
+                                    list: shownReviews,
                                     more: !!moreReviews,
-                                    onMore: showMoreReviews,
+                                    onMore: () => setReviewsShown((shown) => shown + REVIEWS_PAGE),
                                     onPost: (stars, text) => reviewing(plugin.call("review", { account: app, stars, text })),
                                     onRemove: () => reviewing(plugin.call("remove_review", { account: app })),
                                 }}
@@ -243,16 +222,17 @@ export const App = ({ plugin }: { plugin: StorePlugin }) => {
                     </>
                 ) : (
                     <Front
-                        featured={featured}
-                        categories={categories}
+                        featured={featured.data?.featured ? (written(featured.data.featured) as Card[]) : []}
+                        categories={categories.data?.categories ?? []}
                         category={category}
                         search={search}
-                        cards={ready ? cards : undefined}
-                        more={!!next}
-                        error={listError}
+                        cards={shownCards}
+                        more={!!moreCards}
+                        error={cards ? "" : (list.error ?? "")}
+                        onRetry={list.retry}
                         onCategory={setCategory}
                         onSearch={setSearch}
-                        onMore={more}
+                        onMore={() => setCardsShown((shown) => shown + PAGE_SIZE)}
                         onOpen={(account) => go({ app: account })}
                     />
                 )}
