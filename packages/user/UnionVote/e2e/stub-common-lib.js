@@ -4,6 +4,15 @@ const said = async (path, body) => (await fetch(path, { method: "POST", body: JS
 const who = new URLSearchParams(location.search).get("as") ?? (await said("/__walk/who", {})).user;
 export const account = { ready: Promise.resolve(who), current: who };
 export const ownsTab = () => window.parent === window;
+// AN APP IS USED IN HOME, NEVER AT ITS OWN ADDRESS, as the network's library does it (`onlyInHome`,
+// `appAddressInDock`: packages/user/CommonApi/common/packages/common-lib/src/dock.ts, whose own code the pages'
+// unit test runs: ../test/only-in-home.test.mjs). Here so that the walk's pages hand their tab to the walk's Home.
+export const appAddressInDock = (path, hash = "") => `${location.protocol}//home.${location.host.slice(location.host.indexOf(".") + 1)}/@${location.host.slice(0, location.host.indexOf("."))}${path}${hash ? `#${hash.replace(/^#/, "")}` : ""}`;
+export const onlyInHome = () => {
+    if (window.top !== window) return false;
+    location.replace(appAddressInDock(`${location.pathname}${location.search}`, location.hash));
+    return true;
+};
 export const dockOrigin = () => `${location.protocol}//home.${location.host.split(".").slice(1).join(".")}`;
 // THE NAMES CODER is not played: it is the tree's own (packages/shared-ui/lib/account-codec.ts, the one the network's
 // library exports), which the walk serves, with what it imports, with the types taken out.
