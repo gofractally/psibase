@@ -408,8 +408,9 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
             } else if (open && !probing) sendQuery(sub, want);
             // THE NODE SAID IT HAS NO PLACE, and this is not a query it was asked in that time: whoever asks has
             // nothing to show for it. Asked at once, whatever the floor: on a new connection, or on the probe's if
-            // one is under way. (One it was asked is held, and a probe stays bare for it: see the top.)
-            else if (noPlace && (!socket || probing)) {
+            // one is under way. (One it was asked is held, and a probe stays bare for it: see the top. Where a
+            // connection that asks is under way and not open yet, there is nothing to take over: it goes at the opening.)
+            else if (noPlace) {
                 const before = asked.get(service);
                 if (before && sameQuery(before, want)) return;
                 if (socket) takeOver();

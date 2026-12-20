@@ -499,14 +499,13 @@ describe("the event socket at a node that has no place (it answers, then closes 
         expect(s.asked(s.made[1])).toEqual([2]);
     });
 
-    it("INSIDE THE FLOOR a page that connects is served at once (it has nothing to show yet): one connection, and none more while that attempt is under way", () => {
+    it("INSIDE THE FLOOR a page that connects is served at once (it has nothing to show yet): one connection, and none more for a new query while that attempt is under way", () => {
         const s = setup();
         s.turnedAway();
         s.socket.subscribe(2, "tokens", "{ q }");
         s.clock.now += 1000;
         s.socket.moment(true);
         expect(s.made.length).toBe(2);
-        s.socket.moment(true);
         s.socket.subscribe(3, "symbol", "{ q }");
         expect(s.made.length).toBe(2);
         expect(s.states).toEqual(NOT_LIVE);
@@ -550,16 +549,18 @@ describe("the event socket at a node that has no place (it answers, then closes 
         expect(s.asked(s.made[1])).toEqual([2]);
     });
 
-    it("a second moment while the attempt is under way makes no second connection", () => {
+    it("a moment while an attempt that asks is under way makes nothing of it: what is subscribed to is asked ONCE on that connection, at its opening", () => {
         const s = setup();
         s.turnedAway();
+        s.socket.subscribe(2, "tokens", "{ q }");
         s.clock.now += NO_PLACE_FLOOR_MS;
         s.socket.moment();
         s.clock.now += NO_PLACE_FLOOR_MS;
         s.socket.moment();
         s.made[1].onopen!({});
         s.socket.moment();
-        expect(s.made.length).toBe(2);
+        s.socket.moment(true);
+        expect(s.asked(s.made[1])).toEqual([2]);
     });
 
     it("the node still has no place at the attempt: what was asked is answered (a new snapshot) and ended again, `not live` is NOT said a second time, and the floor counts from this close", () => {
@@ -605,7 +606,8 @@ describe("the event socket at a node that has no place (it answers, then closes 
         s.clock.now += NO_PLACE_FLOOR_MS;
         s.socket.moment();
         s.socket.moment(true);
-        expect(s.made.length).toBe(2);
+        // (Nothing is asked a second time on the connection the node keeps.)
+        expect(s.asked(s.made[1])).toEqual([2]);
         s.made[1].onclose!(FULL);
         expect(s.states).toEqual([...NOT_LIVE, { status: "live" }, { status: "not live", reason: NO_PLACE }]);
         s.socket.subscribe(3, "tokens", "{ q }");
@@ -730,16 +732,17 @@ describe("the event socket at a node that has no place (it answers, then closes 
         expect(s.made.length).toBe(2);
     });
 
-    it("a moment where the node did not say it has no place makes nothing: before anything connected, while connecting, and while a drop's retry waits", () => {
+    it("a moment where the node did not say it has no place makes nothing: before anything connected (no connection), on a first connection that is open and not yet subscribed (nothing is asked again), and while a drop's retry waits (no connection beside the timer's)", () => {
         const s = setup();
         s.clock.now += NO_PLACE_FLOOR_MS;
         s.socket.moment();
         s.socket.moment(true);
         expect(s.made.length).toBe(0);
         s.socket.subscribe(1, "tokens", "{ q }");
+        s.made[0].onopen!({});
         s.socket.moment();
         s.socket.moment(true);
-        expect(s.made.length).toBe(1);
+        expect(s.asked(s.made[0])).toEqual([1]);
         s.made[0].onclose!({ code: 1006 });
         s.clock.now += NO_PLACE_FLOOR_MS;
         s.socket.moment();
