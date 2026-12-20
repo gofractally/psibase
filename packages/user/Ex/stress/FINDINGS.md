@@ -2,10 +2,11 @@
 
 Package G, 2026-12-18; run again on 2026-12-20 with N6 as the owner ruled it on 19 Dec: the
 least pool is ONE ATOM of each token (before: one whole base token, or 2,048 atoms if that is
-more, and 2,048 quote atoms); and once more the same day on the arithmetic of point 6 (the fee
+more, and 2,048 quote atoms); once more the same day on the arithmetic of point 6 (the fee
 inside what is handed over; the pool priced from the product it keeps; the hand-over to an order
-on that product; a sell's pool leg ending at the pool's last quote atom), which is the run the
-figures below are of. Engine: the model (`packages/user/Ex/model`, contract lists (13)
+on that product; a sell's pool leg ending at the pool's last quote atom); and a last time on
+point 6's third item (an order alone in its generation is paid ALL the generation is due, and
+nothing of proceeds is swept to the pot), which is the run the figures below are of. Engine: the model (`packages/user/Ex/model`, contract lists (13)
 and (14)). The Rust service was not played here: its driver replays the same traces (`ex-stress
 export`, and the files of `vectors/found/`).
 
@@ -14,7 +15,7 @@ The run these figures come from (logged as "ex stress"):
     cd packages/user/Ex/stress
     ./target/aarch64-apple-darwin/release/ex-stress run --steps 15000000 --go-on
 
-15 strategies, 1,000,000 steps each: 15,000,875 actions in 393.3 seconds, one thread. No model
+15 strategies, 1,000,000 steps each: 15,001,053 actions in 382.2 seconds, one thread. No model
 invariant broke and no guard of the service (`fault:`) fired in any of them. ONE strategy breaks
 its own bound: `tape` (F3 below: `px` closes F2, and leaves one cheap far print, at a pool of a
 few base atoms).
@@ -32,6 +33,32 @@ kept product moves only where the shares do; `X * Y` is never under it; its root
 never falls). Two of the new planted faults are found through them and one by `stacked`
 (section 5); the other four move figures and break no invariant and no bound, and are held by
 the vectors (section 5, "Left to the vectors").
+
+What point 6's third item changed here (2026-12-20). The order that is alone in its generation
+is paid all the generation is due, at every claim and at its cancel, so the last order of a
+generation leaves nothing of `due` behind and E5 sweeps `R` alone. No strategy's bound was
+loosened and none broke but `tape` (F3). What moved:
+
+- `claim-race`: the attacker was paid at most 22 atoms over her base sold at the level's price
+  (it was 15). The bound allows one atom a take, for the takers' payments rounded up; within it
+  she is now also paid what the earlier payments out of her generation rounded away, when hers
+  is the order left last (under one atom a payment, hers or another maker's). Before, those
+  atoms went to the pot. Nobody is paid less than before: each payment of an order that shares
+  its generation is still its part rounded down.
+- `cancel-all`: at most 50 transfers and 64 events (68 and 65): the sweeps out of PAID are gone,
+  and with them the pool's event of a `cancelAll` that swept nothing but proceeds. `exhaustion`:
+  `cancelAll` 41 transfers over L (61).
+- `dust`: still nothing left anywhere in 8,645 worlds. Its planted fault `OpenDustKept` (E5 not
+  done for an open generation) now leaves a generation's ROW behind and no atom: the last order
+  of an open generation takes all of its `R` and all of its `due`.
+- F1 below was closed by sweeping the atom of an emptied open generation PAID -> POOL. That atom
+  is now paid to the order that leaves last; the vector `claim-open-generation-swept` holds it.
+- The planted fault `UnclaimedNotLoweredAtE5` is gone (nothing of `due` reaches E5). New:
+  `LastClaimLeavesDue` (the order alone paid by its shares), found by `dust`: the last claim of
+  a generation is refused `fault: due`, so orders cannot be cancelled.
+- "A maker cannot use the sweep against others" (below) now reads: the order left last in a
+  generation collects what the others' payments rounded away, under one atom a payment made out
+  of that generation; each of those payments costs its sender more than an atom to make.
 
 History: the first run (14 strategies, list (11)) found F1 and F2, which became list (12). The
 second (list (12)) showed F2 narrowed and still open, which became list (13): the printed price
@@ -154,7 +181,8 @@ generation sends its one `levelChanged` (R 0, S 0, open false; planted fault
   or `fault: paid`, never an order paid twice, never an atom left.
 - **One more transfer.** A cancel that empties a generation makes up to 4 transfers (the order's
   funds, its proceeds, the two sweeps), `cancelAll` up to 128 by the rules. Measured: 68; the strategies' own bound of 96 was not
-  reached and was left as it was. The
+  reached and was left as it was. (Since point 6, 3: three transfers, one sweep; `cancelAll` up
+  to 96 by the rules; measured 50.) The
   events are unchanged (66 of 67 for `cancelAll`).
 - **Two ways a generation ends, two answers on the wire.** An emptied OPEN generation sends
   `levelChanged(R 0, S 0, open false)`; a CLOSED generation whose last order leaves sends
@@ -217,19 +245,19 @@ first written and are no longer reached.
 | strategy | tries | bound | measured on the correct model |
 |---|---|---|---|
 | `first-entrant` | swell a share on a new market of any size down to one atom of each token, and on a market whose base is a share token, by self-trades, entries and gifts to the pool's row | a second entrant who leaves at once gets back what was paid in, less at most 4 atoms a token, never more; a gift is refused | 27,914 markets, 21,920 entries followed; at most 2 atoms a token lost; 5,994 entries refused, nothing taken |
-| `rounding` | gain by many minimum takes, places, cancels, claims, entries, exits, and takes of 1 to 5 atoms out of a level | flat in base, never more quote; a level pays base x price rounded against the taker | 794,933 accepted attacker actions in flat episodes; never a gain (best episode: 4 atoms lost); the cheapest episode lost 15,217 quote atoms per 100,000 actions; 38,847 takes answered by a level alone, all rounded against the taker |
+| `rounding` | gain by many minimum takes, places, cancels, claims, entries, exits, and takes of 1 to 5 atoms out of a level | flat in base, never more quote; a level pays base x price rounded against the taker | 795,453 accepted attacker actions in flat episodes; never a gain (best episode: 4 atoms lost); the cheapest episode lost 12,245 quote atoms per 100,000 actions; 39,035 takes answered by a level alone, all rounded against the taker |
 | `sandwich` | trade before and after a victim's single-token entry or large take | section 2, items 1 and 2 | 222,180 sandwiches went through, 503 were refused by the victim's bound with nothing of his moved; take: 0.892 of the slack; entry: 1.012 of the victim's loss; the attacker got to `atLeast` exactly (0 ppm over) |
 | `capping` | minimum orders on the next `max_levels` grid positions and up to 3 more | accepted; at most `max_levels` levels; exactly the result moves; no dearer than the pool alone but for rounding | the victim's first take filled as little as 0.08% of his order; he needed at most 5 takes; at most 35 attacker orders per extra take; where the pool can serve the base the attacker ended at most 33 atoms ahead; the victim's funds moved by exactly the results |
 | `queue-jump` | take an earlier order's fills by placing later | pro rata at the same price, joining lowers nobody; ahead costs a grid step | 54,181 joins, 43,615 jumps; a step ahead gives up 0.42 to 6.5 times the fee in price (a step is 0.1% to 0.2%; the fees tried are 0.03% to 0.3%) |
-| `claim-race` | claims and cancels between fills, repeated claims, claims after the close | a repeated claim pays nothing; an order is paid at most its base sold at the level's price plus an atom a take | never paid twice; at most 15 atoms over (one a take); nothing left in PAID |
-| `cancel-all` | more than the bound, or other amounts | min(32, open orders); with no fills every atom back; 96 transfers, 67 events | at most 68 transfers and 65 events (the events by the rules: 2 x 32 + 1) |
+| `claim-race` | claims and cancels between fills, repeated claims, claims after the close | a repeated claim pays nothing; an order is paid at most its base sold at the level's price plus an atom a take | never paid twice; at most 22 atoms over (within one a take; the order left last is also paid what earlier payments rounded away); nothing left in PAID |
+| `cancel-all` | more than the bound, or other amounts | min(32, open orders); with no fills every atom back; 96 transfers, 67 events | at most 50 transfers and 64 events (by the rules 2 x 32 events and one more of the pool where a closed level's rest is swept) |
 | `fee-evasion` | trade through entry and exit, or hold the pool during one's own take | entry and exit gives up at least what a take of the base it sold gives up; holding f of the pool the trader still loses (1 - f) of his fee | the round trip never got more quote than the take and gave up at least 2 base atoms more; (loss / fee) / (1 - f) was never under 1.00006 |
 | `tape` | move the last price cheaply: small takes, the walk, one's own far level, at usual pools and at pools of 1 to 1,001 base atoms | moving `last` by d costs at least what moving the pool / filling the levels to d costs: a print is never over 1% from where it leaves the pool, never cheaper than the walk there; the walk costs at least the fee on its volume | small takes print the pool's price after them (ratio 1); the walk costs at least 2.005 times the fee on its volume; at usual pools one's own level costs at least 1.005 times moving the pool; at a pool of one base atom one's own level printed up to 16 times the pool's price for 2 atoms, at a pool of 2 to 151 up to 4 times for 1 atom (F3, open; 11,875 breaks) |
-| `exhaustion` | make others' actions write without bound | take L + 3 transfers, entry and placing L + 4; events L + 6; 6 new stored rows an action | most seen: take L + 3 transfers and L + 2 events; entry L + 4 and L + 2; placing L + 3 and L + 2; cancelAll 61 and 59 over L; rows written by one take L + 14, by an entry L + 15; an attacker action adds at most 3 stored rows; a victim's take, entry or placing never wrote more generations than `max_levels` |
+| `exhaustion` | make others' actions write without bound | take L + 3 transfers, entry and placing L + 4; events L + 6; 6 new stored rows an action | most seen: take L + 3 transfers and L + 2 events; entry L + 4 and L + 2; placing L + 3 and L + 2; cancelAll 41 and 59 over L; rows written by one take L + 14, by an entry L + 15; an attacker action adds at most 3 stored rows; a victim's take, entry or placing never wrote more generations than `max_levels` |
 | `dust` | leave dust in rows or generations stored | when no order is left every LEVEL and PAID row is zero and no generation is stored | all zero in 8,645 worlds |
-| `precision` | precision 0 and 8, one token near the u64 maximum, pools from one atom of each token, orders of 2^62 joined after deep fills | no invariant breaks; no honest take of one unit (or of half a smaller pool) answers `overflow`; an order takes back what it rested | 5,962 worlds; products of up to 141 bits were needed and held; nothing broke |
-| `stacked` | markets on share tokens two deep, against a twin on plain tokens | the same results, refusals and amounts | 3,517 worlds, no difference |
-| `two-markets` | play two unrelated markets that share a token (as quote of both, as base of both, or as quote of one and base of the other) against each other | an action on one market changes no figure, level, order or row of the other; among passive users the attacker never ends with more of one token and no less of the others | 5,268 worlds, 867,788 accepted actions: no action reached the other market, no gain |
+| `precision` | precision 0 and 8, one token near the u64 maximum, pools from one atom of each token, orders of 2^62 joined after deep fills | no invariant breaks; no honest take of one unit (or of half a smaller pool) answers `overflow`; an order takes back what it rested | 5,998 worlds; products of up to 141 bits were needed and held; nothing broke |
+| `stacked` | markets on share tokens two deep, against a twin on plain tokens | the same results, refusals and amounts | 3,546 worlds, no difference |
+| `two-markets` | play two unrelated markets that share a token (as quote of both, as base of both, or as quote of one and base of the other) against each other | an action on one market changes no figure, level, order or row of the other; among passive users the attacker never ends with more of one token and no less of the others | 5,268 worlds, 867,951 accepted actions: no action reached the other market, no gain |
 | `omniscient` | try 8 candidate actions on a copy of the state, play the best, among random honest traders | no invariant breaks, no alarm | none broke; the attacker won what random traders with no worst price gave away |
 
 ## 4. Observations that are not breaks
@@ -291,8 +319,8 @@ an alarm. "invariant": the strategy reached the state, and only a model invarian
 | `LevelLimitOffByOne` | `capping` | 31 | 1 | bound | the take crossed 9 levels with max_levels = 8 |
 | `JoinRoundsUp` | `queue-jump` | 43,472 | 9 | bound | the attacker's order of 103206060 lowered bob's (remaining, claimable) from (17650740, Some(17680625736)) ... |
 | `CancelPaysTwice` | `claim-race` | 72 | 1 | bound | order 2 was claimed or cancelled after it was gone |
-| `DueNotReduced` | `claim-race` | 78 | 1 | invariant | step 7: I3: market 1: PAID row 438, unclaimed 438, sum of due 1003 |
-| `ClaimFromOtherDue` | `claim-race` | 928 | 1 | bound | step 39: alarm `fault: due` |
+| `DueNotReduced` | `claim-race` | 78 | 1 | bound | step 72: alarm `fault: due` |
+| `ClaimFromOtherDue` | `claim-race` | 78 | 1 | bound | step 72: alarm `fault: due` |
 | `CancelAllBoundOff` | `cancel-all` | 53 | 1 | bound | cancelAll with 46 open orders answered 33 and removed 33 |
 | `CancelKeepsR` | `cancel-all` | 53 | 1 | bound | cancelAll with 46 open orders was refused `insufficient funds` |
 | `MintBeforeFee` | `fee-evasion` | 30 | 1 | bound | entering and leaving gave up 1937252 base for 1903036 quote; a take of the 1935345 it sold gives up 193728... |
@@ -301,18 +329,18 @@ an alarm. "invariant": the strategy reached the state, and only a model invarian
 | `TradedQuoteWithFee` | `tape` | 13 | 1 | bound | the tape says Some((1743169138, 1795560753, 1795561)); 1743169138 base was traded for 1793765192 quote wit... |
 | `LevelLimitOffByOne` | `exhaustion` | 64 | 1 | bound | take with max_levels = 2 made 6 transfers and 5 events (at most 5 and 8) |
 | `DustKept` | `dust` | 851 | 1 | bound | 1 atoms are left in LEVEL rows after every order was cancelled |
-| `OpenDustKept` | `dust` | 3,067 | 1 | bound | 1 atoms are left in PAID rows after every order was cancelled and claimed (24 generations are still stored... |
+| `OpenDustKept` | `dust` | 8 | 1 | bound | 1 generations are still stored after every order was cancelled and claimed |
 | `LastFromAmounts` | `tape` | 21 | 1 | bound | a take of 1 base atoms set the last price to 2.000000 with the pool at 1.000000 before and 1.000000 after ... |
-| `SweepToFirstMarket` | `two-markets` | 135 | 1 | bound | mallory CancelAll { market: 2 } on market 2 changed market 1 |
-| `Product128` | `precision` | 959 | 1 | bound | an order that rested 1216474780231440552 (1216474780231440552 atoms in its level) can take back 5721026703... |
+| `SweepToFirstMarket` | `two-markets` | 486 | 1 | bound | mallory CancelAll { market: 2 } on market 2 changed market 1 |
+| `Product128` | `precision` | 957 | 1 | bound | an order that rested 1216474780231440552 (1216474780231440552 atoms in its level) can take back 5721026703... |
 | `MinPoolIgnored` | `precision` | 836 | 1 | invariant | step 18: I6: market 1: X*Y is under the kept product |
 | `ShareTokenSpecial` | `stacked` | 4 | 1 | bound | alice CreateMarket { base: 3, quote: 2, base_amount: 1460224, quote_amount: 528018421, fee_ppm: 3000 }: on... |
-| `UnclaimedNotLoweredAtE5` | `omniscient` | 42 | 1 | bound | step 41: alarm `fault: paid` |
 | `DueNotGrown` | `omniscient` | 42 | 1 | bound | step 41: alarm `fault: due` |
 | `BurnSkipped` | `omniscient` | 40 | 1 | invariant | step 39: I5: market 1: supply of the share token is not T |
 | `ProductNotSetAtEntry` | `first-entrant` | 52 | 1 | invariant | step 1: share value: market 1: sqrt(k) per share fell |
 | `ProductNotSetAtExit` | `rounding` | 131 | 1 | invariant | step 39: I6: market 1: X*Y is under the kept product |
 | `FreeLeg` | `stacked` | 894 | 1 | bound | bob EnterPool { market: 3, base: 0, quote: 1, at_least: 0 }: on share tokens Enter(EnterResult { shares: 1... |
+| `LastClaimLeavesDue` | `dust` | 310 | 1 | bound | 41 orders could not be cancelled |
 
 Left to the vectors: the two event faults of list (10), `ClosedEventNotFrozen` and
 `EventsOutOfOrder` (family `events`: 1 and 37 vectors fail with them), the two of list (13),
@@ -333,28 +361,28 @@ invariant; `take-pool-minimum` and the model's count of pools under the grid hol
 ## 6. Throughput
 
 One thread, release build, this machine with other builds running beside it (the first run took 437.5 s for 14
-strategies, the second 691.7 s for 15, the third 393.3 s, the fourth 439.8 s; this is the fifth), the model alone. Steps are the actions recorded in a
+strategies, the second 691.7 s for 15, the third 393.3 s, the fourth 439.8 s, the fifth 393.3 s; this is the sixth), the model alone. Steps are the actions recorded in a
 trace; `sandwich`, `tape` and `omniscient` also try many actions on copies of the state, which
 are not counted.
 
 | strategy | steps | accepted | worlds | seconds | steps a second |
 |---|---|---|---|---|---|
-| `first-entrant` | 1,000,033 | 753,581 | 27,914 | 6.6 | 151,228 |
-| `rounding` | 1,000,116 | 892,602 | 4,299 | 14.2 | 70,486 |
-| `sandwich` | 1,000,000 | 998,280 | 222,683 | 82.8 | 12,074 |
-| `capping` | 1,000,010 | 1,000,010 | 38,352 | 15.2 | 65,590 |
-| `queue-jump` | 1,000,001 | 779,118 | 173,804 | 6.9 | 144,506 |
-| `claim-race` | 1,000,052 | 608,327 | 19,103 | 4.6 | 217,846 |
-| `cancel-all` | 1,000,042 | 978,148 | 21,894 | 25.3 | 39,458 |
-| `fee-evasion` | 1,000,000 | 997,966 | 286,899 | 9.5 | 105,244 |
-| `tape` | 1,000,011 | 939,741 | 75,097 | 96.4 | 10,374 |
-| `exhaustion` | 1,000,127 | 959,553 | 5,634 | 17.7 | 56,373 |
-| `dust` | 1,000,142 | 901,591 | 8,645 | 11.5 | 87,014 |
-| `precision` | 1,000,034 | 622,289 | 5,962 | 17.1 | 58,363 |
-| `stacked` | 1,000,099 | 474,619 | 3,517 | 11.1 | 90,352 |
-| `two-markets` | 1,000,120 | 867,788 | 5,268 | 35.3 | 28,335 |
-| `omniscient` | 1,000,088 | 958,410 | 4,403 | 39.0 | 25,667 |
-| all | 15,000,875 | | | 393.3 | 38,141 |
+| `first-entrant` | 1,000,033 | 753,581 | 27,914 | 6.5 | 153,257 |
+| `rounding` | 1,000,189 | 893,634 | 4,327 | 13.5 | 73,855 |
+| `sandwich` | 1,000,000 | 998,280 | 222,683 | 79.9 | 12,509 |
+| `capping` | 1,000,010 | 1,000,010 | 38,352 | 13.5 | 74,210 |
+| `queue-jump` | 1,000,001 | 779,120 | 173,804 | 7.4 | 135,960 |
+| `claim-race` | 1,000,065 | 608,554 | 19,095 | 4.6 | 216,797 |
+| `cancel-all` | 1,000,042 | 978,148 | 21,894 | 25.2 | 39,689 |
+| `fee-evasion` | 1,000,000 | 997,966 | 286,899 | 10.1 | 99,182 |
+| `tape` | 1,000,011 | 939,741 | 75,097 | 91.6 | 10,915 |
+| `exhaustion` | 1,000,127 | 959,550 | 5,634 | 17.5 | 57,194 |
+| `dust` | 1,000,115 | 902,053 | 8,645 | 11.8 | 84,484 |
+| `precision` | 1,000,179 | 625,958 | 5,998 | 16.4 | 60,902 |
+| `stacked` | 1,000,125 | 475,374 | 3,546 | 10.9 | 91,370 |
+| `two-markets` | 1,000,068 | 867,951 | 5,268 | 34.6 | 28,880 |
+| `omniscient` | 1,000,088 | 958,544 | 4,403 | 38.6 | 25,940 |
+| all | 15,001,053 | | | 382.2 | 39,249 |
 
 ## 7. What was not done
 

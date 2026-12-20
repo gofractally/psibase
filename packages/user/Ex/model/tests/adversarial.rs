@@ -273,24 +273,25 @@ fn claim_races() {
     let v = run("adv-claim-races");
     let n = steps(&v);
     let mut paid_in = 0u128; // by takers, into PAID
-    let (mut takes, mut dust) = (0u128, 0u128);
+    let mut takes = 0u128;
     for i in 0..n {
         let e = &v["steps"][i]["expect"];
         if let Some(text) = e["refused"].as_str() {
             assert!(!text.starts_with("fault:"), "step {i}: {text}");
             continue;
         }
-        for (j, (from, to, token, amount)) in transfers(&v, i).into_iter().enumerate() {
+        for (from, to, token, amount) in transfers(&v, i) {
             let amount: u128 = amount.parse().unwrap();
             if to == "ex.ex.22.1" {
                 assert_eq!(token, 2);
                 paid_in += amount;
                 takes += 1;
             }
-            if from == "ex.ex.22.1" && to == "ex.ex.18.1" {
-                assert_eq!(e["transfers"][j]["data"]["w"], "dust");
-                dust += amount;
-            }
+            // Point 6, 3: nothing of what the takers paid goes to the pot.
+            assert!(
+                !(from == "ex.ex.22.1" && to == "ex.ex.18.1"),
+                "step {i}: proceeds were swept to the pool"
+            );
         }
     }
     assert_eq!(takes, 7);
@@ -311,11 +312,21 @@ fn claim_races() {
     // Carol's cancel gave her back exactly what was not sold.
     assert_eq!(net(&v, 17..=17, "carol", 1), 1525);
     assert_eq!(net(&v, 17..=17, "carol", 2), 0);
-    // Every atom the takers paid went to an order or, at the end, to the pot.
-    assert_eq!(out + dust, paid_in);
-    // Rule 8's last line: each PAYMENT is rounded down once, so the dust is under an atom a payment
-    // (bob's 7, carol's 3, dave's 1).
-    assert!(dust <= 7 + 3 + 1, "{dust}");
+    // Every atom the takers paid went to an order: bob's, alone in the generation at the end, is
+    // paid all that is left of its `due`.
+    assert_eq!(out, paid_in);
+    // Rule 8's last line: each PAYMENT is rounded down once, so what the earlier payments left for
+    // the last one is under an atom a payment (bob's own 6 before it, carol's 3, dave's 1): 38,410,
+    // where his shares of what was paid in since his last payment came to 38,404.
+    assert_eq!(
+        transfers(&v, n - 2),
+        vec![(
+            "ex.ex.22.1".to_string(),
+            "ex.bob.16.0".to_string(),
+            2,
+            "38410".to_string()
+        )]
+    );
     assert_eq!(row(&v, "ex.ex.22.1", 2), "0");
     // A second claim, and a claim after the order is gone.
     assert_eq!(refused(&v, 7), "nothing done");

@@ -2,7 +2,7 @@
   "v": 1,
   "name": "claim-partial",
   "rules": ["8", "E4", "E5", "E6", "I3", "TS A5", "TS A6"],
-  "note": "Rule 8: two makers of 13 and 14 atoms in one ask generation; a part fill; claims that pay and keep the order; a claim with nothing to pay (`nothing done`); the fill of the rest closes the generation; the claims then remove the orders, and with the last the rounding dust of `due` goes PAID -> POOL into the pot.",
+  "note": "Rule 8: two makers of 13 and 14 atoms in one ask generation; a part fill; claims that pay and keep the order; a claim with nothing to pay (`nothing done`); the fill of the rest closes the generation; the claims then remove the orders, and the last, alone by then, is paid what is left of `due`, the atom the other's rounding left with it (point 6, 3): nothing goes PAID -> POOL.",
   "config": { "max_levels": 32 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -262,14 +262,9 @@
         "refused": null,
         "result": null,
         "transfers": [
-          { "token": 2, "from": "ex.ex.22.1", "to": "ex.bob.16.0", "amount": "819", "memo": "Proceeds of an order", "data": { "v": 1, "w": "claim", "mk": 1, "s": 1, "m": 801, "x": -3, "o": "1", "b": "0", "q": "819" } },
-          { "token": 2, "from": "ex.ex.22.1", "to": "ex.ex.18.1", "amount": "2", "memo": "Rounding to the pool", "data": { "v": 1, "w": "dust", "mk": 1 } }
+          { "token": 2, "from": "ex.ex.22.1", "to": "ex.bob.16.0", "amount": "821", "memo": "Proceeds of an order", "data": { "v": 1, "w": "claim", "mk": 1, "s": 1, "m": 801, "x": -3, "o": "1", "b": "0", "q": "821" } }
         ],
         "events": [
-          {
-            "name": "poolChanged",
-            "fields": [1, "999375586", "100062480414", "1000000000", "0", "62549", 1009]
-          },
           {
             "name": "levelChanged",
             "fields": [1, 1, 801, -3, 0, "0", "0", "1848090471088308782268", false]
@@ -289,13 +284,13 @@
       { "address": "ex.alice.16.0", "token": 2, "amount": "9900000000000", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 3, "amount": "1000000000", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 1, "amount": "9999999999987", "terms": 35 },
-      { "address": "ex.bob.16.0", "token": 2, "amount": "10000000001301", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 2, "amount": "10000000001303", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 1, "amount": "10000000624441", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 2, "amount": "9999937454334", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 1, "amount": "9999999999986", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 2, "amount": "10000000001402", "terms": 35 },
       { "address": "ex.ex.18.1", "token": 1, "amount": "999375586", "terms": 33 },
-      { "address": "ex.ex.18.1", "token": 2, "amount": "100062542963", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 2, "amount": "100062542961", "terms": 33 },
       { "address": "ex.ex.22.1", "token": 2, "amount": "0", "terms": 33 }
     ],
     "queries": [
@@ -303,7 +298,7 @@
         "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "999375586", "quote": "100062480414", "feeBase": "0", "feeQuote": "62549", "shares": "1000000000", "product": "100000000000000000000" } }
+            "market": { "pool": { "base": "999375586", "quote": "100062480414", "feeBase": "0", "feeQuote": "62547", "shares": "1000000000", "product": "100000000000000000000" } }
           }
         }
       },

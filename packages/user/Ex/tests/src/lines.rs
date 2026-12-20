@@ -63,6 +63,26 @@ fn figures(b: &Bench, who: AccountNumber, order: u64) -> (u64, u64) {
     )
 }
 
+/// What a claim or a cancel of an order PAYS now, from the service's own
+/// rows: the figure by its shares that its row says while it shares its
+/// generation, and ALL the generation is due when it is alone in it
+/// (point 6, 3: the figure by shares may be an atom of rounding under it).
+fn to_be_paid(b: &Bench, who: AccountNumber, order: u64) -> u64 {
+    let o = b.order(order).expect("the order");
+    let g = b
+        .gens()
+        .into_iter()
+        .find(|g| (g.market, g.side, g.rank, g.g) == (o.market, o.side, o.rank, o.g))
+        .expect("the order's generation");
+    let by_shares = figures(b, who, order).1;
+    if g.n == 1 {
+        assert!(by_shares <= g.due && g.due <= by_shares + 1);
+        g.due
+    } else {
+        by_shares
+    }
+}
+
 /// The line of a trade the sender made as the taker: the trade's event's
 /// own figures (its fee too, which the tape does not hold), the market's
 /// tokens, and the order the placing left.
@@ -165,10 +185,11 @@ fn a_persons_lines_are_their_own_takes_and_their_orders_payouts(chain: Chain) ->
         "the ask is to be filled in part: {remaining} left, {claimable} to claim"
     );
     let had = b.spot(bob, base);
+    let pays = to_be_paid(&b, bob, a1);
     at(&b, d + 600);
     b.cancel(bob, a1).ok();
     assert_eq!(b.spot(bob, base), had + remaining);
-    let p1 = paid(1, d + 600, market, tokens, (0, claimable), Some(a1));
+    let p1 = paid(1, d + 600, market, tokens, (0, pays), Some(a1));
     assert_eq!(history(&b, bob), lines(&[&p1, &p0]));
 
     // `cancelAll`: ONE line, the proceeds of the orders it cancelled summed by token, and no order.
@@ -179,7 +200,7 @@ fn a_persons_lines_are_their_own_takes_and_their_orders_payouts(chain: Chain) ->
     let t3 = b.take(alice, market, 0, 0, 100_000, ratio(801, 8), 100_000);
     at(&b, d + 900);
     let t4 = b.take(alice, market, 0, 1, 1_400_000, ratio(799, 8), 0);
-    let (quote_due, base_due) = (figures(&b, bob, a2).1, figures(&b, bob, b2).1);
+    let (quote_due, base_due) = (to_be_paid(&b, bob, a2), to_be_paid(&b, bob, b2));
     assert!(
         quote_due > 0 && base_due > 0,
         "both orders are to be filled: {quote_due}, {base_due}"

@@ -31,7 +31,6 @@ faults! {
     CancelPaysTwice = "cancel", "cancel pays claimable twice";
     MintBeforeFee = "enter", "minting before the fee is in the pot";
     PotLeftOut = "exit", "pot left out of the payment";
-    UnclaimedNotLoweredAtE5 = "paid", "unclaimed not lowered at E5";
     MakerSpotDebit = "spot", "a fill debiting a maker's spot row (stopped by the guard S1)";
     Product128 = "rounding", "a 128-bit product where 256 is needed";
     PayOwnBalance = "rejected", "paying a person's own balance instead of SPOT";
@@ -49,6 +48,7 @@ faults! {
     FreeLeg = "take-pool", "a buy inside the pool's rounding costs nothing";
     HandOverOff = "take-level", "a pool leg before a level ends one atom past the hand-over";
     SellPastLastAtom = "take-pool", "a sell hands the pool base past where it is down to its last quote atom";
+    LastClaimLeavesDue = "paid", "an order alone in its generation paid by its shares, not all of its `due` (the rule before point 6, 3)";
     ProductNotSetAtEntry = "enter", "the kept product not set again after an entry";
     ProductNotSetAtExit = "exit", "the kept product not set again after an exit";
     LevelLimitOffByOne = "take-limit", "one level more than max_levels";

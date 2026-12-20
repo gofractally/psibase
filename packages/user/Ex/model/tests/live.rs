@@ -126,9 +126,15 @@ fn a_maker_follows_a_fill_from_level_changed_alone() {
             common::t("ex.ex.22.1", "ex.bob.16.0", 2, "600743992")
         ]
     );
+    // Dave is then ALONE in the generation and is paid ALL that is left
+    // of its `due` (point 6, 3): 1,001,239,988 - 600,743,992 = 400,495,996,
+    // the 400,495,995 he derives by his shares and the atom the two
+    // roundings left. The events do not carry `due`: what a maker derives
+    // from them is never more than he is paid, and at most the
+    // generation's rounding under it.
     assert_eq!(
         common::transfers(&v, 7)[0],
-        common::t("ex.ex.22.1", "ex.dave.16.0", 2, "400495995")
+        common::t("ex.ex.22.1", "ex.dave.16.0", 2, "400495996")
     );
     assert_eq!(
         common::transfers(&v, 7)[1],
@@ -257,8 +263,8 @@ fn every_transfer_of_a_trade_names_it_and_no_other_does() {
         "place",
         "the rest of a placing that traded names the trade"
     );
-    // The creation, a placing that did not trade, a cancel, a claim (with its dust): no trade, no `t`.
-    for (step, transfers) in [(0, 3), (1, 1), (7, 1), (8, 1), (9, 2)] {
+    // The creation, a placing that did not trade, a cancel, two claims: no trade, no `t`.
+    for (step, transfers) in [(0, 3), (1, 1), (7, 1), (8, 1), (9, 1)] {
         assert_eq!(
             (seq(&v, step), named(&v, step)),
             (None, vec![None; transfers]),

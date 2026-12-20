@@ -908,6 +908,58 @@ pinned figures of the others wrong).
   - the query's `product` answered from the reserves: `pool-leg-pinned`, the final query
     (100,000,000,000,354,772,604 where 100,000,000,000,000,000,000 is stated).
 
+### 3. An order alone in its generation is paid all the generation is due (2026-12-20)
+
+The rule, why it holds at every claim and not only at the last, what it means where several
+orders share a generation, and where that differs from the tested model: the model's notes, the
+section of the same number. What the service has of it:
+
+- NO DECLARED SHAPE CHANGED: no row, query type, event, action, argument or refusal text
+  (`fault: due` was there). What no longer happens: a transfer PAID -> POOL (`data.w = "dust"`).
+  A transfer with that word is now always LEVEL -> POOL, what is left of a closed level's `R`.
+- WHAT CHANGED IN `service/`, all of it, in `rules.rs`:
+  - `Act::figures` (what `claim`, `cancel` and `cancelAll` PAY an order): `order_figures` first,
+    so `overflow` and `fault: due` refuse as before; then all of `g.due` where `g.n == 1`, the
+    figure by shares otherwise. Both callers ask it before they lower `n`.
+  - `Act::sweep` (E5): refuses `fault: due` where anything is left of the generation's `due`,
+    before it sends or removes anything; sends what is left of `R` (LEVEL -> POOL) and adds it
+    to the pot. Gone from it: the transfer PAID -> POOL, the pot's gain of `due`, the lowering
+    of `unclaimed` and the mark that PAID was touched (E4 is still run by the claim or cancel
+    that paid).
+  - `order_figures` (public: what the query service answers as `remaining` and `claimable`) is
+    NOT changed: the figure by shares.
+- SO WHAT AN ORDER IS SHOWN TO HAVE EARNED CAN BE UNDER WHAT IT IS PAID, by the rounding (an
+  atom after nearly every fill of an order alone). The walk over the chain through the terminal
+  view holds the figures as they are (`tests/src/join/walk.rs`: the row says 316.12, the claim
+  pays 316.13 and the history line says 316.13). The coordinator's ruling (2026-12-20): shown
+  must equal paid; that is the commit after this one, not this one.
+- READINGS 5 AND 8 ABOVE: "then the dust" and "E5 (dust to the pool)" are the LEVEL's `R` alone
+  now. THE COST STATED UNDER "Rule 8's last line" ("that dust stays in the generation's `due`
+  and goes to the pot with its last order") is no longer so: it goes to the generation's last
+  order.
+- TESTS:
+  - `rules::tests::a_generation_emptied_with_proceeds_unpaid_is_refused` (new): the sweep of a
+    generation with `due` 5 and `R` 3 is refused `fault: due` and sends nothing.
+  - `direct::an_emptied_open_generation_is_swept_and_removed`, with typed figures: a level
+    paid 1,001 base; bob, a third of the shares, 333; alice, then alone, 668 (667 by her
+    shares); nothing from PAID to the pool, the pot unchanged, PAID at 0.
+  - `lines::a_persons_lines_are_their_own_takes_and_their_orders_payouts`: a payout's line says
+    what was paid, read from the generation's own row where the order is alone.
+  - `join::walk::a_person_trades_on_the_chain_through_the_terminal_view`: as said above.
+  - the vectors through the driver: 23 files moved (the model's notes).
+- PLANTED in `service/src/rules.rs`, each run alone and put back, each red:
+  - the order alone paid by its shares (the last order's claim leaving `due` to the sweep):
+    `adv-claim-races` step 34, bob's last claim, is refused `fault: due` where 38,410 is
+    stated; `direct::an_emptied_open_generation_is_swept_and_removed`, the `lines` test and
+    the walk over the chain are refused the same way at the cancel of the order alone;
+  - the rule before, whole (by shares, and the sweep sends what is left of `due` to the pot):
+    `adv-claim-races` step 34 pays 38,404 and sends 6 PAID -> POOL where one transfer of
+    38,410 is stated; the `direct` test sees 667 and one atom to the pool where 668 is stated;
+  - the sweep's test of `due` removed: `rules::tests::a_generation_emptied_with_proceeds_unpaid_is_refused`
+    (the sweep goes on to remove the row);
+  - "alone" taken for "with one other" (`n <= 2`): `adv-claim-races` step 20, bob is paid
+    125,873, all the generation is due, where 12,609 is stated.
+
 ## Building and testing
 
 - The tests are compiled into the service crate (`#[path]` module in `service/src/lib.rs`): the

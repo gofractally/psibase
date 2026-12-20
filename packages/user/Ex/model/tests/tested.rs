@@ -34,24 +34,7 @@ fn file(name: &str) -> Value {
 /// figure that differs, pinned. Each line leaves with the commit that aligns
 /// its rule (the name in brackets); a line that no longer holds fails the
 /// test, so the list cannot go stale.
-const NOT_YET: [(&str, &str); 5] = [
-    // [3: a maker alone in his generation is paid all that was paid for his fills]
-    (
-        "tested-orders-as-found",
-        "step 3: balance of maker, token 2: ours 274828229920, tested 274828229921",
-    ),
-    (
-        "tested-orders-in-part",
-        "step 3: balance of maker, token 2: ours 274828229770, tested 274828229771",
-    ),
-    (
-        "tested-hand-over",
-        "step 2: balance of maker, token 2: ours 274888079920, tested 274888079921",
-    ),
-    (
-        "tested-ask-filled-whole",
-        "step 2: balance of maker, token 2: ours 274922982995, tested 274922982996",
-    ),
+const NOT_YET: [(&str, &str); 1] = [
     // [(a): a bid taken whole gets the base its whole locked quote buys]
     (
         "tested-bid-filled-whole",
@@ -127,7 +110,7 @@ fn a_file_of_another_form_is_refused_not_run() {
 /// the file that bears on it.
 #[test]
 fn each_planted_fault_parts_the_two() {
-    let cases: [(Fault, &str, &str); 6] = [
+    let cases: [(Fault, &str, &str); 10] = [
         (Fault::FeeOnTop, "tested-first-buy", "fill.fee"),
         (Fault::LegFromReserves, "tested-pool-legs", "fill.quote"),
         (
@@ -142,6 +125,31 @@ fn each_planted_fault_parts_the_two() {
             "fill.pool.base",
         ),
         (Fault::TakeFeeNotTaken, "tested-first-sell", "fill.fee"),
+        // Point 6, 3: a maker alone in his generation, paid by his shares,
+        // is an atom short of what the taker paid for his fills.
+        (
+            Fault::LastClaimLeavesDue,
+            "tested-orders-as-found",
+            "step 3: balance of maker, token 2: ours 274828229920, tested 274828229921",
+        ),
+        (
+            Fault::LastClaimLeavesDue,
+            "tested-orders-in-part",
+            "step 3: balance of maker, token 2: ours 274828229770, tested 274828229771",
+        ),
+        (
+            Fault::LastClaimLeavesDue,
+            "tested-hand-over",
+            "step 2: balance of maker, token 2: ours 274888079920, tested 274888079921",
+        ),
+        (
+            Fault::LastClaimLeavesDue,
+            "tested-ask-filled-whole",
+            // Filled whole, the generation is closed: its last claim would leave
+            // an atom of `due`, which nothing sweeps any more, so it is refused
+            // (`fault: due`) and the maker is paid nothing.
+            "step 2: balance of maker, token 2: ours 274877906944, tested 274922982996",
+        ),
     ];
     for (fault, name, figure) in cases {
         let got = tested::run(&file(name), Faults::NONE.with(fault));

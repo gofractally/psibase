@@ -592,6 +592,17 @@ impl Model {
         Some((remaining(o.s, r, s), earned(o.s, g.acc, o.acc0)))
     }
 
+    /// What a claim or a cancel of the order PAYS now (point 6, 3): ALL
+    /// its generation is due when it is alone in it, the figure by its
+    /// shares ([`Self::order_figures`]) while it shares it. Nothing where
+    /// the action would be refused (`overflow`, `fault: due`).
+    pub fn order_pays(&self, id: u64) -> Option<u64> {
+        let o = self.orders.get(&id)?;
+        let g = &self.levels[&(o.market, o.side, o.price.rank())].gens[&o.g];
+        let by_shares = earned(o.s, g.acc, o.acc0).filter(|e| *e <= g.due)?;
+        Some(if g.n == 1 { g.due } else { by_shares })
+    }
+
     /// TS 6, A2, H1: whether an order resting at `p` would trade there.
     pub fn crosses(&self, market: u32, side: u8, p: Price) -> bool {
         let m = &self.markets[&market];
@@ -1011,8 +1022,11 @@ impl Run {
     }
 
     /// E5: when the last order of a generation is gone, open or closed
-    /// (list 12), what is left of its `R` and of its `due` goes to the
-    /// pool's fee pot and the generation's row is removed.
+    /// (list 12), what is left of its `R` goes to the pool's fee pot and the
+    /// generation's row is removed. NOTHING IS LEFT OF ITS `due` (point 6,
+    /// 3): the order that went last was alone in the generation and was
+    /// paid all of it (`settle`). A generation emptied with proceeds unpaid
+    /// is a fault, and the action that would leave it so is refused.
     fn sweep(&mut self, key: LevelKey, g: u32) -> R<()> {
         let gen = self.gen(key, g).clone();
         if gen.n > 0 || (gen.open && self.f().has(Fault::OpenDustKept)) {
@@ -1021,6 +1035,9 @@ impl Run {
         let (mk, side, rank) = key;
         if self.f().has(Fault::DustKept) {
             return Ok(());
+        }
+        if gen.due != 0 {
+            return no("fault: due");
         }
         self.m.levels.get_mut(&key).unwrap().gens.remove(&g);
         if self.m.levels[&key].gens.is_empty() && !self.f().has(Fault::GenerationPerLevel) {
@@ -1033,43 +1050,26 @@ impl Run {
         }
         let m = self.mk(mk).clone();
         // A bid offers quote and is paid base; an ask the other way.
-        let (offered, proceeds) = if side == BID {
-            (m.quote, m.base)
-        } else {
-            (m.base, m.quote)
-        };
+        let offered = if side == BID { m.quote } else { m.base };
         let data = Data::new("dust", mk);
         self.send(
             offered,
             Address::level(mk, side, rank),
             Address::pool(mk),
             gen.r,
-            data.clone(),
-        )?;
-        self.send(
-            proceeds,
-            Address::paid(mk),
-            Address::pool(mk),
-            gen.due,
             data,
         )?;
-        let lower = !self.f().has(Fault::UnclaimedNotLoweredAtE5);
         // PLANTED (SweepToFirstMarket): the figures of market 1 take it.
         let pot = if self.f().has(Fault::SweepToFirstMarket) {
             1
         } else {
             mk
         };
-        if lower {
-            self.mk(mk).unclaimed[if side == BID { 0 } else { 1 }] -= gen.due;
-        }
         let m = self.mk(pot);
         if side == BID {
             m.fy = add(m.fy, gen.r)?;
-            m.fx = add(m.fx, gen.due)?;
         } else {
             m.fx = add(m.fx, gen.r)?;
-            m.fy = add(m.fy, gen.due)?;
         }
         Ok(())
     }
@@ -1652,15 +1652,26 @@ impl Run {
         // A claim and a cancel do not move the level's `acc`: what the order stands at once it is paid.
         let stands_at = gen.acc;
         let (remaining, claimable) = self.m.order_figures(id).unwrap();
-        let claimable = claimable.ok_or("overflow")?;
-        let goes = cancel || (!gen.open && !f.has(Fault::ClaimKeepsClosed));
-        if !goes && claimable == 0 {
-            return Ok(false);
-        }
-        if claimable > gen.due && !f.has(Fault::DueCheckRemoved) && !f.has(Fault::ClaimFromOtherDue)
+        let by_shares = claimable.ok_or("overflow")?;
+        if by_shares > gen.due && !f.has(Fault::DueCheckRemoved) && !f.has(Fault::ClaimFromOtherDue)
         {
             // D 1.4: a level never draws on another's proceeds.
             return no("fault: due");
+        }
+        // POINT 6, 3: an order ALONE in its generation is paid ALL the
+        // generation is due, by every claim and by its cancel: the takers
+        // paid it for this order's fills and for nobody else's (each part
+        // fill is paid for rounded up to an atom, and the figure by shares
+        // rounds that atom away again). With several orders in the
+        // generation each is paid by its shares, as before, and the one
+        // that is left alone in the end is paid what the others' rounding
+        // left: nothing of `due` is left to sweep (E5 sweeps `R` alone).
+        // PLANTED (LastClaimLeavesDue): by its shares, whatever it is.
+        let alone = gen.n == 1 && !f.has(Fault::LastClaimLeavesDue);
+        let claimable = if alone { gen.due } else { by_shares };
+        let goes = cancel || (!gen.open && !f.has(Fault::ClaimKeepsClosed));
+        if !goes && claimable == 0 {
+            return Ok(false);
         }
         let m = self.m.markets[&o.market].clone();
         let (offered, proceeds, un) = if o.side == BID {

@@ -496,6 +496,20 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
     );
 
     // ---- collect what it earned, cancel what is left
+    // Her order is ALONE in its generation, so the claim pays ALL the generation is due (point 6, 3): the
+    // whole of what the buyer paid for the fill, which was rounded up to an atom. The row shows the figure
+    // by her shares, which rounds that atom away: the events carry `acc`, not `due`, so a view cannot know
+    // it. What is collected is one atom more than what the row said.
+    let due: u64 = open
+        .rig
+        .mock
+        .model
+        .levels
+        .values()
+        .flat_map(|l| l.gens.values())
+        .map(|g| g.due)
+        .sum();
+    assert_eq!(due, claimable + 1);
     open.press("l");
     assert_eq!(open.model.message, "Collected");
     open.block().press("c");
@@ -505,14 +519,11 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
     assert!(open.text().contains("No open orders"), "{}", open.text());
     assert_eq!(
         (held(&open, base), held(&open, quote)),
-        (
-            (1_246_5000 + remaining, 0, 0),
-            (200_000_00 + claimable, 0, 0)
-        )
+        ((1_246_5000 + remaining, 0, 0), (200_000_00 + due, 0, 0))
     );
     assert_eq!(
         (open.rig.b.spot(alice, base), open.rig.b.spot(alice, quote)),
-        (1_246_5000 + remaining, 200_000_00 + claimable),
+        (1_246_5000 + remaining, 200_000_00 + due),
         "the token service's own rows"
     );
 

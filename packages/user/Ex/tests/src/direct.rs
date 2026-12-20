@@ -1,7 +1,7 @@
 //! Direct tests: what a vector cannot express.
 
 use super::bench::*;
-use crate::rules::{level_row, paid_row, pool_row};
+use crate::rules::{level_row, paid_row, pool_row, spot};
 use crate::OrderInput;
 use psibase::services::tokens::Address;
 use psibase::*;
@@ -541,10 +541,12 @@ fn what_nobody_has_a_share_of_in_a_closed_level_goes_to_the_pot(chain: Chain) ->
     Ok(())
 }
 
-/// E5 for an OPEN generation (list 12): when its last order leaves, the
-/// rounding atom it still owes goes to the pot, its row is removed, one
-/// event says it is gone (R 0, S 0, closed), and the next order at the
-/// price starts a new generation.
+/// E5 for an OPEN generation (list 12): when its last order leaves, its
+/// row is removed, one event says it is gone (R 0, S 0, closed), and the
+/// next order at the price starts a new generation. POINT 6, 3: that last
+/// order, alone in the generation, is paid ALL the generation is still
+/// due, the atom the rounding of the others left with it: nothing goes
+/// from PAID to the pool's pot.
 #[psibase::test_case(packages("Tokens", "Ex"))]
 fn an_emptied_open_generation_is_swept_and_removed(chain: Chain) -> Result<(), Error> {
     let (mut b, alice, bob, base, quote) = world(chain);
@@ -560,24 +562,30 @@ fn an_emptied_open_generation_is_swept_and_removed(chain: Chain) -> Result<(), E
     let second = b.post(alice, market, 0, 2000, ratio(799, 8)).u64("order");
     b.take(alice, market, 0, 1, 1001, ratio(799, 8), 1001).ok();
     b.sound();
-    b.cancel(bob, first).ok();
+    // The level was paid 1,001 base. Bob has a third of the shares:
+    // floor(333.67) = 333, and he shares the generation, so that is it.
+    let c = b.cancel(bob, first);
+    let paid = |c: &Done| -> Vec<(Address, u64)> {
+        c.sent
+            .iter()
+            .filter(|s| s.from == paid_row(EX, market))
+            .map(|s| (s.to.clone(), s.amount))
+            .collect()
+    };
+    assert_eq!(paid(c.ok()), vec![(spot(EX, bob), 333)]);
     assert_eq!(b.gens().len(), 1);
+    assert_eq!((b.gens()[0].due, b.gens()[0].n), (668, 1));
     let pot = b.pool(market).fx;
+    // Alice's order is alone now: by its shares it earned floor(667.33) =
+    // 667; it is paid all 668, and the pot gets nothing.
     let c = b.cancel(alice, second);
-    let dust: Vec<&Sent> = c
-        .ok()
-        .sent
-        .iter()
-        .filter(|s| s.from == paid_row(EX, market))
-        .filter(|s| s.to == pool_row(EX, market))
-        .collect();
     assert_eq!(
-        dust.len(),
-        1,
-        "what the generation still owed goes to the pool: {:#?}",
+        paid(c.ok()),
+        vec![(spot(EX, alice), 668)],
+        "the order alone in its generation is paid all it is due: {:#?}",
         c.sent
     );
-    assert_eq!(b.pool(market).fx, pot + dust[0].amount);
+    assert_eq!(b.pool(market).fx, pot);
     assert_eq!(b.at(base, paid_row(EX, market)), 0);
     assert!(
         b.gens().is_empty(),

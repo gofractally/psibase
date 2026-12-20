@@ -178,7 +178,7 @@
         "refused": null,
         "result": null,
         "transfers": [
-          { "token": 2, "from": "ex.ex.22.1", "to": "ex.bob.16.0", "amount": "60074", "memo": "Proceeds of an order", "data": { "v": 1, "w": "claim", "mk": 1, "s": 1, "m": 801, "x": -3, "o": "1", "b": "0", "q": "60074" } }
+          { "token": 2, "from": "ex.ex.22.1", "to": "ex.bob.16.0", "amount": "60075", "memo": "Proceeds of an order", "data": { "v": 1, "w": "claim", "mk": 1, "s": 1, "m": 801, "x": -3, "o": "1", "b": "0", "q": "60075" } }
         ],
         "events": [
           {
@@ -230,7 +230,7 @@
       { "address": "ex.alice.16.0", "token": 2, "amount": "9900000000000", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 3, "amount": "1000000000", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 1, "amount": "9999999997998", "terms": 35 },
-      { "address": "ex.bob.16.0", "token": 2, "amount": "10000000160199", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 2, "amount": "10000000160200", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 1, "amount": "10000000625014", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 2, "amount": "9999937396907", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
@@ -238,7 +238,7 @@
       { "address": "ex.ex.18.1", "token": 1, "amount": "999376588", "terms": 33 },
       { "address": "ex.ex.18.1", "token": 2, "amount": "100062442893", "terms": 33 },
       { "address": "ex.ex.19.4315743009", "token": 1, "amount": "400", "terms": 1 },
-      { "address": "ex.ex.22.1", "token": 2, "amount": "1", "terms": 33 }
+      { "address": "ex.ex.22.1", "token": 2, "amount": "0", "terms": 33 }
     ],
     "queries": [
       {
@@ -275,7 +275,7 @@
         "query": "public { audit(market: 1) { summed { base quote } unclaimed { base quote } held { base quote } complete } }",
         "answer": {
           "public": {
-            "audit": { "summed": { "base": "0", "quote": "1" }, "unclaimed": { "base": "0", "quote": "1" }, "held": { "base": "0", "quote": "1" }, "complete": true }
+            "audit": { "summed": { "base": "0", "quote": "0" }, "unclaimed": { "base": "0", "quote": "0" }, "held": { "base": "0", "quote": "0" }, "complete": true }
           }
         }
       },

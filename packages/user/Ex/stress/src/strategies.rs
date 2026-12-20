@@ -234,10 +234,12 @@ pub const PLANTED: &[Planted] = &[
         strategy: "dust",
         want: Some("LEVEL rows"),
     },
+    // (Since point 6, 3 nothing of `due` is left behind by the last order,
+    // so what the unswept open generation leaves is its row.)
     Planted {
         fault: Fault::OpenDustKept,
         strategy: "dust",
-        want: Some("PAID rows"),
+        want: Some("generations are still stored"),
     },
     Planted {
         fault: Fault::LastFromAmounts,
@@ -248,7 +250,6 @@ pub const PLANTED: &[Planted] = &[
     planted(Fault::Product128, "precision"),
     planted(Fault::MinPoolIgnored, "precision"),
     planted(Fault::ShareTokenSpecial, "stacked"),
-    planted(Fault::UnclaimedNotLoweredAtE5, "omniscient"),
     planted(Fault::DueNotGrown, "omniscient"),
     planted(Fault::BurnSkipped, "omniscient"),
     // Point 6: the pool's kept product.
@@ -257,6 +258,8 @@ pub const PLANTED: &[Planted] = &[
     // (`stacked` plays its twin on the correct model, so it sees any figure
     // that differs: a leg that costs nothing breaks no bound of its own.)
     planted(Fault::FreeLeg, "stacked"),
+    // Point 6, 3: the order alone in its generation is paid all of its `due`.
+    planted(Fault::LastClaimLeavesDue, "dust"),
 ];
 
 /// How a planted fault was found.

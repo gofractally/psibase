@@ -663,29 +663,27 @@ impl<'a, W: World> Act<'a, W> {
     }
 
     /// E5: the last order of a generation went. What is left of its `R`
-    /// and of its `due` goes to the pool's fee pot, and its row is removed.
+    /// goes to the pool's fee pot, and its row is removed. NOTHING IS LEFT
+    /// OF ITS `due` (point 6, 3): the order that went last was alone in
+    /// the generation and was paid all of it ([`Self::figures`]). A
+    /// generation emptied with proceeds unpaid is a fault, and the action
+    /// that would leave it so is refused.
     fn sweep(&mut self, g: &GenRow) -> R<()> {
-        let leg = Leg {
-            w: "dust",
-            mk: self.id(),
-            ..Default::default()
-        };
-        let to = self.pool_at();
+        if g.due != 0 {
+            return Err("fault: due");
+        }
         if g.r != 0 {
+            let leg = Leg {
+                w: "dust",
+                mk: self.id(),
+                ..Default::default()
+            };
+            let to = self.pool_at();
             let token = self.offered(g.side);
             let from = self.level(g.side, g.rank);
             send(self.w, token, &from, &to, g.r, TERMS_POOL, &leg);
             let pot = self.pot(token);
             *pot = add(*pot, g.r)?;
-        }
-        if g.due != 0 {
-            let token = self.proceeds(g.side);
-            let from = self.paid_at();
-            send(self.w, token, &from, &to, g.due, TERMS_POOL, &leg);
-            let pot = self.pot(token);
-            *pot = add(*pot, g.due)?;
-            *self.unclaimed(g.side) -= g.due;
-            self.paid_touched = true;
         }
         self.w.del_gen(g);
         // A swept generation always says so (list 13): R 0, S 0, closed.
@@ -720,9 +718,10 @@ impl<'a, W: World> Act<'a, W> {
     fn settle(&mut self, g: GenRow) -> R<()> {
         if g.open && g.n == 0 {
             // E5 (list 12): the last order left an OPEN generation. It is
-            // off the book, what is left of its R and its due goes to the
-            // pot, its row is removed, and the next order at the level
-            // starts a new generation. One event: R = 0, S = 0, closed.
+            // off the book, its row is removed, and the next order at the
+            // level starts a new generation. One event: R = 0, S = 0,
+            // closed. (Nothing is left of it to go to the pot: the order
+            // took all of its `R` and, alone, all of its `due`.)
             self.w.book_del(g.market, g.side, g.rank);
             self.w.del_head(g.market, g.side, g.rank);
             self.sweep(&g)
@@ -746,10 +745,22 @@ impl<'a, W: World> Act<'a, W> {
             .ok_or("fault: generation")
     }
 
-    /// What a LIVE order has left in its generation and has earned and
-    /// not been paid: (remaining, claimable).
+    /// What a LIVE order has left in its generation and what a claim or
+    /// a cancel PAYS it now: (remaining, paid).
+    ///
+    /// POINT 6, 3: an order ALONE in its generation is paid ALL the
+    /// generation is due, by every claim and by its cancel: the takers
+    /// paid it for this order's fills and for nobody else's (each part
+    /// fill is paid for rounded up to an atom, and the figure by shares
+    /// rounds that atom away again). With several orders in the
+    /// generation each is paid by its shares ([`order_figures`]), and
+    /// the one that is left alone in the end is paid what the others'
+    /// rounding left: nothing of `due` is left to sweep. The test of
+    /// [`order_figures`] comes first: `overflow` and `fault: due` are
+    /// refused as before.
     fn figures(o: &OrderRow, g: &GenRow) -> R<(u64, u64)> {
-        order_figures(o, g)
+        let (left, by_shares) = order_figures(o, g)?;
+        Ok((left, if g.n == 1 { g.due } else { by_shares }))
     }
 
     /// `offered` of a side's own asset and `proceeds` of the other, as
@@ -2276,5 +2287,39 @@ mod tests {
         };
         assert_eq!(cancel_all(&mut w, 1), Err(NOTHING));
         assert_eq!(w.asked, vec![(alice, 1, 65)]);
+    }
+
+    /// E5 since point 6, 3: nothing of a generation's `due` is swept. A
+    /// generation emptied with proceeds unpaid is refused before anything
+    /// of it is sent or removed. (No action reaches it: the last order of
+    /// a generation is alone in it and is paid all of its `due`. This
+    /// world answers no row of a generation, so a sweep that went on
+    /// would fail on the removal.)
+    #[test]
+    fn a_generation_emptied_with_proceeds_unpaid_is_refused() {
+        let mut w = Sender {
+            sender: account("alice"),
+            ..Default::default()
+        };
+        let mut act = Act::new(&mut w, 1).unwrap();
+        let unpaid = GenRow {
+            market: 1,
+            side: 1,
+            rank: 7,
+            g: 0,
+            open: false,
+            r: 3,
+            r0: 3,
+            s: 9,
+            acc: 0,
+            due: 5,
+            n: 0,
+        };
+        assert_eq!(act.sweep(&unpaid), Err("fault: due"));
+        assert!(
+            w.sent.is_empty(),
+            "a generation that was refused sent its dust: {:?}",
+            w.sent
+        );
     }
 }

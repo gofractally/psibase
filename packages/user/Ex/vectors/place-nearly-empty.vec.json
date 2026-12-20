@@ -2,7 +2,7 @@
   "v": 1,
   "name": "place-nearly-empty",
   "rules": ["6", "8", "E5", "TS A4", "TS A5"],
-  "note": "TS A4: an open generation with S > R * 65536 is closed as it is when the next order would join it, and a new one is opened; the old order gets its last R back by claim, and with it gone the dust goes to the pot (E5).",
+  "note": "TS A4: an open generation with S > R * 65536 is closed as it is when the next order would join it, and a new one is opened; the old order gets its last R back by claim and, alone in its generation, all the level was paid; with it gone the generation is removed (E5) and nothing is left for the pot.",
   "config": { "max_levels": 32 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -183,15 +183,10 @@
         "refused": null,
         "result": null,
         "transfers": [
-          { "token": 2, "from": "ex.ex.22.1", "to": "ex.bob.16.0", "amount": "1001239987", "memo": "Proceeds of an order", "data": { "v": 1, "w": "claim", "mk": 1, "s": 1, "m": 801, "x": -3, "o": "1", "b": "100", "q": "1001239987" } },
-          { "token": 1, "from": "ex.ex.19.4315743009", "to": "ex.bob.16.0", "amount": "100", "memo": "Proceeds of an order", "data": { "v": 1, "w": "claim", "mk": 1, "s": 1, "m": 801, "x": -3, "o": "1", "b": "100", "q": "1001239987" } },
-          { "token": 2, "from": "ex.ex.22.1", "to": "ex.ex.18.1", "amount": "1", "memo": "Rounding to the pool", "data": { "v": 1, "w": "dust", "mk": 1 } }
+          { "token": 2, "from": "ex.ex.22.1", "to": "ex.bob.16.0", "amount": "1001239988", "memo": "Proceeds of an order", "data": { "v": 1, "w": "claim", "mk": 1, "s": 1, "m": 801, "x": -3, "o": "1", "b": "100", "q": "1001239988" } },
+          { "token": 1, "from": "ex.ex.19.4315743009", "to": "ex.bob.16.0", "amount": "100", "memo": "Proceeds of an order", "data": { "v": 1, "w": "claim", "mk": 1, "s": 1, "m": 801, "x": -3, "o": "1", "b": "100", "q": "1001239988" } }
         ],
         "events": [
-          {
-            "name": "poolChanged",
-            "fields": [1, "999375586", "100062480414", "1000000000", "0", "1064787", 1005]
-          },
           {
             "name": "levelChanged",
             "fields": [1, 1, 801, -3, 0, "0", "0", "1846961781500002257548", false]
@@ -219,7 +214,7 @@
         "events": [
           {
             "name": "poolChanged",
-            "fields": [1, "999375586", "100062480414", "1000000000", "0", "1069799", 1006]
+            "fields": [1, "999375586", "100062480414", "1000000000", "0", "1069798", 1006]
           },
           {
             "name": "levelChanged",
@@ -273,13 +268,13 @@
       { "address": "ex.alice.16.0", "token": 2, "amount": "9900000000000", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 3, "amount": "1000000000", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 1, "amount": "9999990000100", "terms": 35 },
-      { "address": "ex.bob.16.0", "token": 2, "amount": "10001001239987", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 2, "amount": "10001001239988", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 1, "amount": "10000010674314", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 2, "amount": "9998930203550", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 1, "amount": "9999999950000", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 2, "amount": "10000005006250", "terms": 35 },
       { "address": "ex.ex.18.1", "token": 1, "amount": "999375586", "terms": 33 },
-      { "address": "ex.ex.18.1", "token": 2, "amount": "100063550213", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 2, "amount": "100063550212", "terms": 33 },
       { "address": "ex.ex.22.1", "token": 2, "amount": "0", "terms": 33 }
     ],
     "queries": [
@@ -287,7 +282,7 @@
         "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "999375586", "quote": "100062480414", "feeBase": "0", "feeQuote": "1069799", "shares": "1000000000", "product": "100000000000000000000" } }
+            "market": { "pool": { "base": "999375586", "quote": "100062480414", "feeBase": "0", "feeQuote": "1069798", "shares": "1000000000", "product": "100000000000000000000" } }
           }
         }
       },

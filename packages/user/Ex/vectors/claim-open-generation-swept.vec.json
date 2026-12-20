@@ -2,7 +2,7 @@
   "v": 1,
   "name": "claim-open-generation-swept",
   "rules": ["7", "E5", "6"],
-  "note": "E5 as of list 12 (the stress driver's finding F1, once `found/found-dust-4`): mallory's ask of 2,229,304 at 2,512 is partly sold (the level sells 467,492 for 1,174,339,904 quote) and cancelled while its generation is still OPEN. She is paid her remaining base and `floor(s * acc)` of quote, one atom less than the level took in. That atom is swept PAID -> POOL into the quote fee pot (`data.w = \"dust\"`), `unclaimed` is 0, PAID holds nothing, the generation's row is gone, and ONE `levelChanged` says generation 0 with R = 0, S = 0, open = false. Bob's ask at the same price then starts generation 1: a number is not used twice.",
+  "note": "E5 as of list 12 (the stress driver's finding F1, once `found/found-dust-4`): mallory's ask of 2,229,304 at 2,512 is partly sold (the level sells 467,492 for 1,174,339,904 quote) and cancelled while its generation is still OPEN. She is paid her remaining base and, being alone in the generation, ALL the level took in (point 6, 3; by her shares, `floor(s * acc)`, it was one atom less, and that atom was swept PAID -> POOL). `unclaimed` is 0, PAID holds nothing, the generation's row is gone, and ONE `levelChanged` says generation 0 with R = 0, S = 0, open = false. Bob's ask at the same price then starts generation 1: a number is not used twice.",
   "config": { "max_levels": 32 },
   "tokens": [
     { "id": 1, "precision": 8, "listable": true },
@@ -153,14 +153,9 @@
         "result": null,
         "transfers": [
           { "token": 1, "from": "ex.ex.19.4316070516", "to": "ex.mallory.16.0", "amount": "1761812", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 1, "m": 628, "x": 2, "o": "1" } },
-          { "token": 2, "from": "ex.ex.22.1", "to": "ex.mallory.16.0", "amount": "1174339903", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 1, "m": 628, "x": 2, "o": "1" } },
-          { "token": 2, "from": "ex.ex.22.1", "to": "ex.ex.18.1", "amount": "1", "memo": "Rounding to the pool", "data": { "v": 1, "w": "dust", "mk": 1 } }
+          { "token": 2, "from": "ex.ex.22.1", "to": "ex.mallory.16.0", "amount": "1174339904", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 1, "m": 628, "x": 2, "o": "1" } }
         ],
         "events": [
-          {
-            "name": "poolChanged",
-            "fields": [1, "1496412909", "3758989224278", "1500000000", "0", "10173741", 1004]
-          },
           {
             "name": "levelChanged",
             "fields": [1, 1, 628, 2, 0, "0", "0", "9717269454786177106673", false]
@@ -207,18 +202,18 @@
       { "address": "ex.carol.16.0", "token": 1, "amount": "4054583", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 2, "amount": "9989826262078", "terms": 35 },
       { "address": "ex.ex.18.1", "token": 1, "amount": "1496412909", "terms": 33 },
-      { "address": "ex.ex.18.1", "token": 2, "amount": "3758999398019", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 2, "amount": "3758999398018", "terms": 33 },
       { "address": "ex.ex.19.4316070516", "token": 1, "amount": "2229304", "terms": 1 },
       { "address": "ex.ex.22.1", "token": 2, "amount": "0", "terms": 33 },
       { "address": "ex.mallory.16.0", "token": 1, "amount": "9999999532508", "terms": 35 },
-      { "address": "ex.mallory.16.0", "token": 2, "amount": "1174339903", "terms": 35 }
+      { "address": "ex.mallory.16.0", "token": 2, "amount": "1174339904", "terms": 35 }
     ],
     "queries": [
       {
         "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "1496412909", "quote": "3758989224278", "feeBase": "0", "feeQuote": "10173741", "shares": "1500000000", "product": "5625000000000000000000" } }
+            "market": { "pool": { "base": "1496412909", "quote": "3758989224278", "feeBase": "0", "feeQuote": "10173740", "shares": "1500000000", "product": "5625000000000000000000" } }
           }
         }
       },

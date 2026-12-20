@@ -353,7 +353,7 @@ fn book() -> Vec<(String, Value)> {
             .step("dave", post(1, SELL, 50_000, p(801)))
             .step("bob", claim(1))
             .done(),
-        vec("place-nearly-empty", &["6", "8", "E5", "TS A4", "TS A5"], "TS A4: an open generation with S > R * 65536 is closed as it is when the next order would join it, and a new one is opened; the old order gets its last R back by claim, and with it gone the dust goes to the pot (E5).")
+        vec("place-nearly-empty", &["6", "8", "E5", "TS A4", "TS A5"], "TS A4: an open generation with S > R * 65536 is closed as it is when the next order would join it, and a new one is opened; the old order gets its last R back by claim and, alone in its generation, all the level was paid; with it gone the generation is removed (E5) and nothing is left for the pot.")
             .usual()
             .step("carol", take(1, BUY, 624_414, p(801), 0))
             .step("bob", post(1, SELL, 10_000_000, p(801)))
@@ -378,7 +378,7 @@ fn book() -> Vec<(String, Value)> {
             .step("bob", post(1, BUY, 1000, (1, 36028797018963968)))
             .step("bob", post(1, SELL, 1000, (u64::MAX, 1)))
             .done(),
-        vec("claim-partial", &["8", "E4", "E5", "E6", "I3", "TS A5", "TS A6"], "Rule 8: two makers of 13 and 14 atoms in one ask generation; a part fill; claims that pay and keep the order; a claim with nothing to pay (`nothing done`); the fill of the rest closes the generation; the claims then remove the orders, and with the last the rounding dust of `due` goes PAID -> POOL into the pot.")
+        vec("claim-partial", &["8", "E4", "E5", "E6", "I3", "TS A5", "TS A6"], "Rule 8: two makers of 13 and 14 atoms in one ask generation; a part fill; claims that pay and keep the order; a claim with nothing to pay (`nothing done`); the fill of the rest closes the generation; the claims then remove the orders, and the last, alone by then, is paid what is left of `due`, the atom the other's rounding left with it (point 6, 3): nothing goes PAID -> POOL.")
             .usual()
             .step("carol", take(1, BUY, 624_414, p(801), 0))
             .step("bob", post(1, SELL, 13, p(801)))
@@ -1067,7 +1067,7 @@ fn edges() -> Vec<(String, Value)> {
             .step("carol", take(1, BUY, 50_000, p(801), 50_000))
             .step("alice", claim(3))
             .done(),
-        vec("claim-open-generation-swept", &["7", "E5", "6"], "E5 as of list 12 (the stress driver's finding F1, once `found/found-dust-4`): mallory's ask of 2,229,304 at 2,512 is partly sold (the level sells 467,492 for 1,174,339,904 quote) and cancelled while its generation is still OPEN. She is paid her remaining base and `floor(s * acc)` of quote, one atom less than the level took in. That atom is swept PAID -> POOL into the quote fee pot (`data.w = \"dust\"`), `unclaimed` is 0, PAID holds nothing, the generation's row is gone, and ONE `levelChanged` says generation 0 with R = 0, S = 0, open = false. Bob's ask at the same price then starts generation 1: a number is not used twice.")
+        vec("claim-open-generation-swept", &["7", "E5", "6"], "E5 as of list 12 (the stress driver's finding F1, once `found/found-dust-4`): mallory's ask of 2,229,304 at 2,512 is partly sold (the level sells 467,492 for 1,174,339,904 quote) and cancelled while its generation is still OPEN. She is paid her remaining base and, being alone in the generation, ALL the level took in (point 6, 3; by her shares, `floor(s * acc)`, it was one atom less, and that atom was swept PAID -> POOL). `unclaimed` is 0, PAID holds nothing, the generation's row is gone, and ONE `levelChanged` says generation 0 with R = 0, S = 0, open = false. Bob's ask at the same price then starts generation 1: a number is not used twice.")
             .token(1, 8)
             .token(2, 0)
             .fund("alice", 1, RICH)
@@ -1159,7 +1159,7 @@ fn edges() -> Vec<(String, Value)> {
         timeless("timeless-ten-years-apart", 315_360_000),
     ];
     // I3 and E4 over a long mixed sequence.
-    let mut v = vec("paid-long-mixed", &["E4", "E5", "I1", "I2", "I3", "6", "7", "8", "9"], "I3 and E4 across a long mixed sequence: three makers on six levels, a taker crossing them both ways, claims and cancels in between; PAID equals `unclaimed` equals the sum of `due` at every step, and every closed generation's dust ends in the pot.").usual();
+    let mut v = vec("paid-long-mixed", &["E4", "E5", "I1", "I2", "I3", "6", "7", "8", "9"], "I3 and E4 across a long mixed sequence: three makers on six levels, a taker crossing them both ways, claims and cancels in between; PAID equals `unclaimed` equals the sum of `due` at every step; what is left of a generation's `R` ends in the pot, and nothing of its `due` is left when its last order has gone (it is paid all of it).").usual();
     let makers = ["bob", "carol", "dave"];
     let mut id = 0u64;
     for round in 0..6u64 {
@@ -1188,7 +1188,7 @@ fn edges() -> Vec<(String, Value)> {
     }
     out.push(v.done());
     out.push(
-        vec("paid-dust", &["E5", "E4", "I3"], "E5 and `unclaimed`: two asks of 13 and 14 atoms are filled by one take; each claim is rounded down, so one atom of `due` is nobody's. When the second order goes, that atom is sent PAID -> POOL into the pot and `unclaimed` falls to 0 with it.")
+        vec("paid-dust", &["E5", "E4", "I3"], "`due` and `unclaimed` to the last atom (point 6, 3): two asks of 13 and 14 atoms are filled by one take for 2,704. Bob's claim is paid by its shares, 13/27 of 2,704 rounded down: 1,301. Dave's order is then alone in its generation and is paid ALL that is left of `due`, 1,403: its own 14/27, 1,402, and the atom the rounding left. Nothing goes PAID -> POOL, and `unclaimed` falls to 0 with that claim.")
             .usual()
             .step("carol", take(1, BUY, 624_414, p(801), 0))
             .step("bob", post(1, SELL, 13, p(801)))
@@ -1352,7 +1352,7 @@ fn adversarial() -> Vec<(String, Value)> {
     );
 
     // Claim races.
-    let mut v = vec("adv-claim-races", &["7", "8", "E5", "I3"], "adv-claim: three makers in one ask generation; fills in pieces with claims, double claims and a cancel between them, across blocks; claims after the generation closed. Nobody is paid more than floor(s * (acc - acc0) / 2^64) of what the level was paid since the order joined or was last paid (rule 8's last line: each payment is rounded down once), `fault: due` never fires, a second claim is `nothing done`, and the dust ends in the pot.").usual().step("alice", take(1, BUY, 624_414, p(801), 0));
+    let mut v = vec("adv-claim-races", &["7", "8", "E5", "I3"], "adv-claim: three makers in one ask generation; fills in pieces with claims, double claims and a cancel between them, across blocks; claims after the generation closed. While it shares the generation nobody is paid more than floor(s * (acc - acc0) / 2^64) of what the level was paid since the order joined or was last paid (rule 8's last line: each payment is rounded down once), `fault: due` never fires and a second claim is `nothing done`. The order that is left alone at the end is paid ALL that is left of `due`, the atoms the others' payments rounded away with it (point 6, 3): nothing goes from PAID to the pot.").usual().step("alice", take(1, BUY, 624_414, p(801), 0));
     v = v
         .step("bob", post(1, SELL, 1013, p(801)))
         .step("carol", post(1, SELL, 2027, p(801)))

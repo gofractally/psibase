@@ -574,13 +574,13 @@ fn the_stream_is_deterministic() {
 #[test]
 fn the_stream_finds_each_planted_fault() {
     let cases: [(&[Fault], &[&str]); 18] = [
+        (&[Fault::LastClaimLeavesDue], &["fault: due"]),
         (&[Fault::FeeNotInPot], &["I1"]),
         (&[Fault::CancelKeepsR], &["I2"]),
         (&[Fault::DustKept], &["E5"]),
         (&[Fault::DueNotGrown], &["I3"]),
         (&[Fault::DueNotReduced], &["I3"]),
         (&[Fault::ClaimKeepsAcc0], &["I3"]),
-        (&[Fault::UnclaimedNotLoweredAtE5], &["fault: paid", "I3"]),
         (&[Fault::MintExtra], &["I4", "I5"]),
         (&[Fault::BurnSkipped], &["I5"]),
         (&[Fault::MinPoolIgnored], &["share value", "I6"]),

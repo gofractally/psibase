@@ -732,9 +732,10 @@ fn a_payout_is_a_line_that_names_its_order_and_a_cancel_all_is_one_line_with_the
         (vec![bought.clone()], current()),
         "a maker's fill is no line"
     );
+    // (What a claim or a cancel PAYS each: all its generation is due, each being alone in its own.)
     let earned: Vec<u64> = asks
         .iter()
-        .map(|id| host.chain.model.order_figures(*id).unwrap().1.unwrap())
+        .map(|id| host.chain.model.order_pays(*id).unwrap())
         .collect();
     assert!(
         earned[0] > 0 && earned[1] > 0 && earned[0] != earned[1],
@@ -756,7 +757,7 @@ fn a_payout_is_a_line_that_names_its_order_and_a_cancel_all_is_one_line_with_the
     // bid's (base) are paid in ONE line, which names no order.
     host.act("carol", take(1, 1, 900_000, 1, 1_000)).unwrap();
     host.block();
-    let got = host.chain.model.order_figures(bid[0]).unwrap().1.unwrap();
+    let got = host.chain.model.order_pays(bid[0]).unwrap();
     assert!(got > 0, "the bid earned base");
     let receipt = host.intent("cancel_all", psio::to_pssz(&(1u32,)));
     assert_eq!(receipt.state, api::state::APPLIED, "{receipt:?}");
@@ -803,8 +804,9 @@ fn of_the_transfers_only_a_deposit_and_a_withdrawal_are_lines_and_the_list_is_on
     let id = host.latest(&orders)["orders"][0]["id"].as_u64().unwrap();
     host.act("bob", take(1, 0, 400_000, 1_000, 1)).unwrap();
     host.block();
-    let (rests, earned) = host.chain.model.order_figures(id).unwrap();
-    let earned = earned.unwrap();
+    let (rests, _) = host.chain.model.order_figures(id).unwrap();
+    // What the claim pays: the order is alone in its generation, so all the generation is due.
+    let earned = host.chain.model.order_pays(id).unwrap();
     assert!(rests > 0 && earned > 0, "filled in part: {rests} {earned}");
     let receipt = host.intent("claim", psio::to_pssz(&(id,)));
     assert_eq!(receipt.state, api::state::APPLIED, "{receipt:?}");

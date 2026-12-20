@@ -655,9 +655,10 @@ claimed (the tested model pays a maker when he is filled), and every figure of t
 still resting, and the step's own answer with what went through the pool and through the
 orders. A file with `extended` keys (stage 2) or of another form is REFUSED, not run in part.
 With 1, 2 and 4: `tested-first-buy`, `tested-first-sell`, `tested-pool-legs` and
-`tested-entry-first` agree in every figure. The other five differ in ONE place each, pinned in
-`tests/tested.rs` (`NOT_YET`) so that a second difference fails: four at a maker who is one atom
-short after his claim (3), one at a bid taken whole (the first addition).
+`tested-entry-first` agree in every figure. The other five differed in ONE place each, pinned in
+`tests/tested.rs` (`NOT_YET`) so that a second difference fails: four at a maker who was one atom
+short after his claim (3: built since, below, and those four agree now), one at a bid taken
+whole (the first addition: still pinned).
 
 **Planted faults** (`fault.rs`), each caught by its family's vectors and by the tested files:
 `FeeOnTop` (`tested-first-buy`: the fee), `LegFromReserves` (`tested-pool-legs`),
@@ -674,3 +675,67 @@ cases by hand. `tests/hand.rs` and `tests/adversarial.rs` hold the figures the m
 moved after the tested files agreed; the three-level take there was worked again independently.
 The stream's coverage floor in `tests/fuzz.rs` is 35,000 derived checks (38,915 now; it was
 40,000: the stream takes another path).
+
+### 3. An order alone in its generation is paid ALL the generation is due (2026-12-20)
+
+The tested model pays a maker when he is filled, and a maker alone at his price gets all the
+taker paid for the fill. Ours pays at the claim, by shares, rounded down, so a maker alone was
+one atom short wherever a fill's payment had been rounded up (the taker pays `ceil`, the figure
+by shares gives the atom away again), and that atom went to the pool's pot with the
+generation's last order (E5). Now:
+
+- **The rule** (`settle`, rules 7 and 8). The figure by shares is worked out and tested as
+  before (`overflow`; `fault: due` when it is more than the generation's `due`). Then: an order
+  that is ALONE in its generation (`n == 1`) is paid ALL of `due`, by every claim and by its
+  cancel; an order that shares its generation is paid the figure by shares.
+- **Every claim, not only the one that removes the order.** The tested files need it: in
+  `tested-orders-as-found` and `tested-orders-in-part` the maker is filled in part, rests on, and
+  has the whole payment.
+- **Several orders in a generation** are paid as before while they share it. The one that is
+  left alone in the end is paid what is left of `due`: its own share and what the earlier
+  payments out of that generation rounded away (each payment rounds down once, so under an atom a
+  payment: `adv-claim-races` 38,410 where the shares give 38,404, after ten payments;
+  `paid-dust` 1,403 for 1,402; `claim-partial` 821 for 819). Before, those atoms went to the pot.
+  The coordinator's ruling (2026-12-20): so it stays; the makers of a generation together get all
+  the takers paid, and nothing of it goes to the pot. IT IS A DIFFERENCE FROM THE TESTED MODEL
+  where a level has several makers: its `fill_level` pays each maker `floor(in * shares / level
+  shares)` at the fill and adds what is left over to `fill_dust`, a named account of the contract
+  that nobody is paid from ("what a fill's proceeds leave over when shared among makers"). In
+  `paid-dust`' case (13 and 14 atoms, one fill paid 2,704) the tested model pays 1,301 and 1,402
+  and keeps 1; ours pays 1,301 and 1,403. None of the nine tested files has two makers at a
+  price, so no file shows it.
+- **`Model::order_pays`** answers what a claim or a cancel of an order pays now (the rule above,
+  nothing where the action would be refused): what a test compares a payout's line to.
+- **E5 sweeps `R` alone.** Nothing of `due` is left when the last order has gone, so the
+  transfer PAID -> POOL (`data.w = "dust"`) no longer exists and `unclaimed` falls only by claims
+  and cancels. A generation emptied with `due` not 0 is a fault: the action is refused
+  `fault: due` (no action reaches it). An OPEN generation's last order takes all of its `R` too,
+  so its sweep is the removal of its row and its one event; a CLOSED generation can still leave
+  atoms of `R` (LEVEL -> POOL, as before). A cancel that empties a generation makes at most three
+  transfers now (it was four), a `cancelAll` at most 96.
+- **What an order is SHOWN to have earned** (`order_figures`: the `me.orders` query, a picture)
+  is still the figure by shares. The events carry `acc`, not `due`, so a picture cannot know the
+  rest; the figure shown is never more than what is paid, and it is under it by the rounding only
+  (`tests/live.rs`: dave derives 400,495,995 and is paid 400,495,996).
+- **The planted fault** is `LastClaimLeavesDue` (family `paid`): the order alone is paid by its
+  shares. Held by the vectors of its family, by the stream (`tests/fuzz.rs`: `fault: due`, the
+  last claim of a closed generation is refused), by the four tested files
+  (`tests/tested.rs`) and by the stress driver's `dust` strategy (orders that cannot be
+  cancelled). `UnclaimedNotLoweredAtE5` is gone: nothing of `due` reaches E5, so there is nothing
+  to plant. `DueCheckRemoved` (`tests/hand.rs`) is now shown on a generation that two orders
+  share: an order alone is paid its `due` and no more, test or no test.
+- **Planted in the model's own code** (not the fault flags), each run alone and put back, each
+  red: the sweep's test of `due` removed (`tests/fuzz.rs`: the stream then finds `I3` where
+  `fault: due` is stated; `tests/tested.rs`: the pinned figure of `tested-ask-filled-whole`
+  moves); "alone" taken for "with one other" (`tests/hand.rs`, `tests/adversarial.rs`, the vector
+  files); the order alone let past the test of `due` (`tests/hand.rs`:
+  `a_claim_cannot_exceed_its_generations_due`); `order_pays` answering the figure by shares
+  (the plugin's and the terminal view's history tests: 316.12 where 316.13 was paid).
+- **The vectors.** 23 files moved: the claim or cancel of an order alone is higher by the
+  rounding (one atom in most), and the `dust` transfer out of PAID with its `poolChanged` is
+  gone, so the pot is lower by the same atoms. `claim-open-generation-swept`: the last order of
+  the open generation is paid the atom; no transfer reaches the pot and the generation's event
+  is unchanged.
+- **The tested files.** `tested-orders-as-found`, `tested-orders-in-part`, `tested-hand-over`
+  and `tested-ask-filled-whole` now agree in every figure: eight of the nine. Left:
+  `tested-bid-filled-whole` (the first addition).

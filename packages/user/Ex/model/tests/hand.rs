@@ -120,20 +120,17 @@ fn a_take_crossing_three_levels() {
             t("ex.ex.18.1", "ex.carol.16.0", 1, "1869742"),
         ]
     );
-    // Each order is paid floor of its share; the atom of rounding of each
-    // closed generation goes to the pot (E5).
-    for (step, paid) in [(5, "100225"), (6, "200800"), (7, "301225")] {
+    // Each order is alone in its generation and is paid ALL the taker
+    // paid for it (point 6, 3): nothing is left to go to the pot (E5).
+    for (step, paid) in [(5, "100226"), (6, "200801"), (7, "301226")] {
         assert_eq!(
             transfers(&v, step),
-            vec![
-                t("ex.ex.22.1", "ex.bob.16.0", 2, paid),
-                t("ex.ex.22.1", "ex.ex.18.1", 2, "1")
-            ]
+            vec![t("ex.ex.22.1", "ex.bob.16.0", 2, paid)]
         );
     }
     assert_eq!(
         pool(&v),
-        [998_130_258, 100_187_324_449, 0, 188_121, 1_000_000_000]
+        [998_130_258, 100_187_324_449, 0, 188_118, 1_000_000_000]
     );
     assert_eq!(row(&v, "ex.ex.22.1", 2), "0");
 }
@@ -294,13 +291,89 @@ fn a_claim_cannot_exceed_its_generations_due() {
     );
     // The other orders are not held up by it.
     assert!(m.step(2000, "bob", &Action::Claim { order: 3 }).is_ok());
-    // PLANTED: without the test the claim is paid from the other level's
-    // proceeds, and the invariants say so.
+    // An order ALONE in its generation is paid its `due` and no more
+    // (point 6, 3), so without the test it still draws on nobody: the
+    // test is what says the state is wrong.
     m.faults = Faults::one(Fault::DueCheckRemoved);
     let act = Action::Claim { order: 1 };
     let (next, out) = m
         .step(2000, "bob", &act)
         .expect("the fault lets it through");
+    check_invariants(&m, "bob", &act, &next, &out).unwrap();
+    assert_eq!(
+        out.transfers
+            .iter()
+            .map(|t| (t.from.to_string(), t.amount))
+            .collect::<Vec<_>>(),
+        vec![("ex.ex.22.1".to_string(), 100_000)]
+    );
+
+    // An order that SHARES its generation is paid by its shares: there
+    // the test is what keeps it from another level's proceeds. Dave's
+    // ask of 1,001 joins bob's at 100.125 before the take: the two are
+    // filled for ceil(2,002 * 801 / 8) = 200,451, 100,225 each by shares.
+    let m = state("take-level-three", 4);
+    let post = Action::PlaceLimit(OrderInput {
+        market: 1,
+        mode: 0,
+        side: 1,
+        amount: 1001,
+        limit: Ratio {
+            quote: 801,
+            base: 8,
+        },
+        kind: 1,
+    });
+    let (m, _) = m.step(2000, "dave", &post).unwrap();
+    let take = Action::Take {
+        market: 1,
+        mode: 0,
+        side: 0,
+        amount: 2_000_000,
+        worst_price: Ratio {
+            quote: 803,
+            base: 8,
+        },
+        at_least: 0,
+    };
+    let (mut m, _) = m.step(2000, "carol", &take).unwrap();
+    {
+        let gen = &m.levels[&(1, 1, rank(801))].gens[&0];
+        assert_eq!((gen.due, gen.n), (200_451, 2));
+    }
+    m.levels
+        .get_mut(&(1, 1, rank(801)))
+        .unwrap()
+        .gens
+        .get_mut(&0)
+        .unwrap()
+        .due = 100_000;
+    m.levels
+        .get_mut(&(1, 1, rank(802)))
+        .unwrap()
+        .gens
+        .get_mut(&1)
+        .unwrap()
+        .due += 100_451;
+    assert_eq!(
+        m.step(2000, "bob", &Action::Claim { order: 1 })
+            .unwrap_err(),
+        "fault: due"
+    );
+    // PLANTED: without the test the claim is paid from the other level's
+    // proceeds (100,225 out of a generation that is due 100,000), and the
+    // invariants say so.
+    m.faults = Faults::one(Fault::DueCheckRemoved);
+    let (next, out) = m
+        .step(2000, "bob", &act)
+        .expect("the fault lets it through");
+    assert_eq!(
+        out.transfers
+            .iter()
+            .map(|t| (t.from.to_string(), t.amount))
+            .collect::<Vec<_>>(),
+        vec![("ex.ex.22.1".to_string(), 100_225)]
+    );
     let trouble = check_invariants(&m, "bob", &act, &next, &out).unwrap_err();
     assert!(trouble.starts_with("I3"), "{trouble}");
 }
@@ -1299,16 +1372,14 @@ fn an_order_is_paid_what_it_earned_since_it_was_last_paid() {
         vec![t("ex.ex.22.1", "ex.dave.16.0", 2, "1402")]
     );
     // bob, 13 of 27 shares of the 1,703 paid in since he was paid: 819.96. (Of all 2,705 it is 1,302.40:
-    // the figure since he joined, less the 482, would be 820.) And the dust, 2,705 - 482 - 1,402 - 819 = 2,
-    // goes to the pot with the last order.
+    // the figure since he joined, less the 482, would be 820.) He is ALONE in the generation now, so he is
+    // paid all that is left of its `due` (point 6, 3): 2,705 - 482 - 1,402 = 821, his 819 and the two atoms
+    // the rounding left. Nothing goes to the pot.
     assert_eq!(
         transfers(&v, 9),
-        vec![
-            t("ex.ex.22.1", "ex.bob.16.0", 2, "819"),
-            t("ex.ex.22.1", "ex.ex.18.1", 2, "2")
-        ]
+        vec![t("ex.ex.22.1", "ex.bob.16.0", 2, "821")]
     );
-    assert_eq!(482 + 1402 + 819 + 2, 1002 + 1703);
+    assert_eq!(482 + 1402 + 821, 1002 + 1703);
     assert_eq!(row(&v, "ex.ex.22.1", 2), "0");
 
     // PLANTED: the order stays where it stood. Its next figure holds the fills it was paid for.
