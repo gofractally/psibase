@@ -6574,3 +6574,75 @@ e. WHAT OF THE TESTED DESIGN `ex` CANNOT HOLD AS IT IS, each with the reason.
    gives notice; 24 hours pass and nobody acts for the borrower. r4:256-257 proposes "the
    positions that still need the order are covered by section 5 (weakest first, minimum
    cover)" and marks it "NOT decided".
+
+## 19 Dec, 22:45: READINGS NOTED AFTER STEP 1 (nothing of these is built)
+
+The coordinator's message after step 1, kept as it was given. "READINGS THAT ARE NOT MINE TO
+CHOOSE (they follow from r4's text and the owner's first-hand words; note them, build nothing
+yet)":
+
+- COORDINATOR, a.1: "the margin balance of the token that is not owed is the collateral ("the
+  funds in the margin account are collateral"; "your margin ratio should be your debt /
+  collateral"); the position is filed on the level at or below what it really has; what lies
+  above the level's ratio stays the person's and is not counted."
+- COORDINATOR, a.3: "a full level takes no new debt (r4 section 3): the borrow is refused,
+  saying what the next level up needs."
+- COORDINATOR, a.4: "the borrowed token in the margin row is not collateral there either; it
+  leaves to spot "so long as maintenance margin invariants are not violated" (owner, 18 Dec),
+  which for an uncounted token is always."
+- COORDINATOR, a.5: "one debt per market (r4 section 1; model.rs:1368): owing both tokens is
+  refused."
+- COORDINATOR, b: "the tested custody is ONE holding per market and token. In `ex` the
+  market's own rows together are that holding: what the market owes is paid from them in a
+  fixed order and never waits; `owed`, `claimDue` and "pool is lent out" go. The two checker
+  lines (cash never negative; reserve plus resting orders at least the debt) stay checker
+  lines: a stream that breaks one is a failed test and goes to the owner with its play."
+- COORDINATOR, e.8: "the notice is the owner's (sixth and ninth additions), tested by nobody;
+  what happens at its end is r4:256-257 as written (those who still need the order are covered
+  by section 5, weakest first, least cover), marked "designed, not tested" wherever it is
+  said."
+- COORDINATOR, c: "where table P differs from `Params::r4()` and the owner did not set P's
+  value himself, the tested number is the default."
+- COORDINATOR: "The three corrections of the tested model (a cover carries the average; covers
+  before the action that causes them; the margin 1.1 times the speed limit) are part of what
+  was tested and are taken with it. The round bound (your "after the 72nd round the action
+  runs untested") and the write-off line (model.rs:2259-2262) are NOT taken silently: a stream
+  that reaches either is a failed test."
+
+WAITING AT THE OWNER (the coordinator's words): a level closed in one batch at one price needs
+its members' collateral in one hand at that moment; the custody words of 18 Dec keep margin
+funds in each person's own one-way row. "Either collateral that stands behind a loan is held
+per level in the exchange's hands (the tested shape whole), or it stays in each person's row
+and covers go person by person with a waiting line." Neither is built until he answers.
+
+A THIRD WAY, asked for and answered: none that needs no new rule.
+- Left in the members' rows and moved at the close: as many moves as the level has members.
+  Not bounded work.
+- Left in the members' rows and moved later, the close written as one line (price and cost
+  per unit of the level): until the rows are emptied the market's rows are short by what is
+  still in them. The play: a level of 1,000 members is closed against a resting sell order for
+  1,200,000,000 quote atoms; the maker claims in the next block; the level's row holds only
+  what the rows emptied so far have brought. That is the waiting line again.
+- The one shape that meets all three conditions: a level takes at most a small fixed number
+  of members (say 16), so a close is at most 16 moves at one price and nothing is owed after
+  it. r4 limits a level by its debt (section 3), not by heads: this would be a NEW rule, and
+  it refuses borrowers or spreads them over more levels. Noted, not proposed.
+
+WHICH OF TABLE P'S DIFFERING VALUES ARE THE OWNER'S OWN, by P's own Source column
+(`actions-2.md`, table P) and the 18 Dec words:
+- The owner's: `notice_secs` 86,400 ([owner r4:L330]; T has a lock and no notice). The
+  market's fee is set when the market is created (owner, 18 Dec; T has one `taker_fee_ppm` of
+  1,000 for all). The two the coordinator names: 5% a day of leaving (T's `redeem_limit_ppm`
+  is the same 50,000, so no difference in the number), stops by the client.
+- `equity_cut_ppm` 250,000 is the owner's ([owner r4:L31]) and is the same in T.
+- NOT the owner's, so the tested number becomes the default: `speed_ppm` 25,000 (COORDINATOR
+  2026-12-18 (ii); T 50,000); the surcharge and the no-chase window switched off (D4, D7b; T:
+  cap 30,000, window 600); `accrue_max` 3,600 (D22; T charges the whole gap in virtual time);
+  `creation_margin_ppm` 1,250,000 (D1; T has no such figure, the level is the ratio);
+  `cover_step_ppm`, `covers_per_action`, `cover_max`, `cover_levels_max`, `cover_reward_ppm`
+  (D6, D21; T covers a level whole in one batch, penalty to the pool's owners);
+  `edge_walk_max` 32 (D3; T 64 levels a side); `min_debt_ppm`, `min_lend_ppm` (D20; T: 10,000
+  atoms); `exit_generations_max` 8 (rule 18 (g); T has no generations: every waiting request
+  is filled by the same part in each payout, `redeem_fifo` false); `position_cap_ppm`,
+  `protect_weakest` (D7a, D25; both off here, absent in T). `exit_gap_cap` 600 (D9) is the
+  same number as T's `redeem_gap_cap`.
