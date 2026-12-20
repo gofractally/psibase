@@ -1,0 +1,3 @@
+query {
+    inbox { letters { id from to subject firstLine timeMs inReplyTo unread pending } unopened readMs }
+}

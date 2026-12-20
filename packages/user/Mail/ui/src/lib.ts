@@ -1,7 +1,7 @@
 // What the page works out itself, as plain code: a name as it is typed,
 // what was typed checked before the plugin is asked, the words for what
 // became of a send, a time as a person reads it, and a reply's draft.
-import { KEY_CHANGED, type Message, NO_ACCOUNT, NO_KEY, SENT } from "@/plugin";
+import { KEY_CHANGED, NO_ACCOUNT, NO_KEY, type Row, SENT } from "@/plugin";
 
 /** The most characters of a subject and of a letter (the plugin's `MAX_SUBJECT`, `MAX_BODY`, in bytes). */
 export const MAX_SUBJECT = 200;
@@ -43,7 +43,7 @@ export const replySubject = (subject: string): string => {
 };
 
 /** The draft of an answer to a letter of the inbox: to its writer, and it names the letter it answers. */
-export const replyTo = (letter: Message): Draft => ({
+export const replyTo = (letter: Row): Draft => ({
     to: letter.from,
     subject: replySubject(letter.subject).slice(0, MAX_SUBJECT),
     body: "",
@@ -66,9 +66,9 @@ export const sentWords = (to: string, state: number): string => {
     }
 };
 
-export const subjectOf = (letter: Pick<Message, "subject">): string => letter.subject.trim() || "(no subject)";
+export const subjectOf = (letter: Pick<Row, "subject">): string => letter.subject.trim() || "(no subject)";
 
-export const unreadCount = (letters: Message[] | null): number => (letters ?? []).filter((letter) => letter.unread).length;
+export const unreadCount = (letters: Row[] | null): number => (letters ?? []).filter((letter) => letter.unread).length;
 
 const ms = (time: number | string): number => Number(time);
 
@@ -78,6 +78,8 @@ const ms = (time: number | string): number => Number(time);
  */
 export const listTime = (time: number | string, now: number, locale?: string, zone?: string): string => {
     const at = new Date(ms(time));
+    // (A letter's time is its writer's word: one that is no time at all is shown as none, and breaks nothing.)
+    if (Number.isNaN(at.getTime())) return "";
     const today = new Date(now);
     const day = (d: Date) => new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
     if (day(at) === day(today)) return new Intl.DateTimeFormat(locale, { timeZone: zone, hour: "numeric", minute: "2-digit" }).format(at);
@@ -87,10 +89,13 @@ export const listTime = (time: number | string, now: number, locale?: string, zo
 
 /** A time on a letter's own page: the whole of it. */
 export const fullTime = (time: number | string, locale?: string, zone?: string): string =>
-    new Intl.DateTimeFormat(locale, { timeZone: zone, dateStyle: "medium", timeStyle: "short" }).format(new Date(ms(time)));
+    Number.isNaN(new Date(ms(time)).getTime()) ? "" : new Intl.DateTimeFormat(locale, { timeZone: zone, dateStyle: "medium", timeStyle: "short" }).format(new Date(ms(time)));
 
 /**
  * A LETTER'S OWN PLACE in the app: `/l/<id>`, the id's 32 hex digits. A notice of the app's icon leads there (the
  * plugin's `badge`). The id an address asks for, or null: any other address is the app's front.
  */
 export const letterAt = (pathname: string): string | null => /^\/l\/([0-9a-f]{32})\/?$/.exec(pathname)?.[1] ?? null;
+
+/** When what is shown was last read, as the mark beside "Not live" says it. */
+export const asOf = (readMs: number, now: number, locale?: string, zone?: string): string => `as of ${listTime(readMs, now, locale, zone)}`;

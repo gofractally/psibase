@@ -19,6 +19,29 @@ const INBOX: &str = "query { inbox { letters { id from to subject firstLine time
 const SENT: &str = "query { sent { letters { to subject pending } readMs } }";
 const LETTER: &str = "query($id: String!) { letter(id: $id) { row { id subject unread } body } }";
 
+/// The page's own queries, as its build prepares them.
+const PAGE_INBOX: &str = include_str!("../../ui/src/queries/inbox.graphql");
+const PAGE_SENT: &str = include_str!("../../ui/src/queries/sent.graphql");
+const PAGE_LETTER: &str = include_str!("../../ui/src/queries/letter.graphql");
+
+/// The requests' bytes and some answers are kept beside the page's tests
+/// (`ui/src/fixtures/`, written again with `PSIO_WRITE_FIXTURES=1`), which
+/// make the same requests and read these very answers.
+fn kept(name: &str, bytes: &[u8]) {
+    let file = format!(
+        "{}/../ui/src/fixtures/{name}.bin",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    if std::env::var_os("PSIO_WRITE_FIXTURES").is_some() {
+        std::fs::write(&file, bytes).unwrap();
+    }
+    assert_eq!(
+        std::fs::read(&file).unwrap_or_else(|_| panic!("{file} (PSIO_WRITE_FIXTURES=1 writes it)")),
+        bytes,
+        "{name}: what the plugin says changed; write the file again and run the page's tests"
+    );
+}
+
 /// The device's clock when the tests read: 1 January 2024, 00:00:00 UTC, in milliseconds.
 const NOW: u64 = 1_704_067_200_000;
 
@@ -677,4 +700,119 @@ fn a_live_query_and_a_check_are_for_mails_own_view() {
             assert_eq!(world.log, Vec::<String>::new());
         }
     }
+}
+
+/// WHAT THE PAGE ASKS AND IS ANSWERED, kept for the page's own tests
+/// (`ui/src/live.test.ts`): alice wrote "One" to bob, in two lines; carol's
+/// file for bob holds a letter bob cannot open; bob wrote "Two" to alice;
+/// and bob reads on a device whose clock says NOW.
+#[test]
+fn the_pages_queries_are_answered_and_the_bytes_are_kept_for_its_tests() {
+    let c = &casts()[0];
+    let mut world = World::with(&[c.alice, c.bob, c.carol]);
+    let mut first = letter(c.alice, c.bob, one(), THEN_MS, "One");
+    first.body = "The first line of One.\nIts second line.".into();
+    put(&mut world, c.alice, c.bob, &[first]);
+    // (Sealed to alice's key and found in carol's file for bob: bob's vault opens nothing of it.)
+    put(
+        &mut world,
+        c.carol,
+        c.alice,
+        &[letter(
+            c.carol,
+            c.alice,
+            id([0, 0, 0x40], 4),
+            THEN_MS,
+            "Not for bob",
+        )],
+    );
+    let stray = world
+        .files
+        .remove(&(c.carol.to_string(), format!("to/{}", c.alice)))
+        .unwrap();
+    world
+        .files
+        .insert((c.carol.to_string(), format!("to/{}", c.bob)), stray);
+    world
+        .notices
+        .insert((c.bob.to_string(), c.carol.to_string()));
+    put(
+        &mut world,
+        c.bob,
+        c.alice,
+        &[letter(c.bob, c.alice, two(), THEN_MS + 60_000, "Two")],
+    );
+    world.fresh(c.bob);
+    broker::set_now(NOW);
+    let row_one = json!({
+        "id": hex(&one()), "from": c.alice, "to": c.bob, "subject": "One",
+        "firstLine": "The first line of One.", "timeMs": THEN_MS,
+        "inReplyTo": "", "unread": true, "pending": false,
+    });
+    let (inbox, sent, text) = (
+        Prepared::new(PAGE_INBOX),
+        Prepared::new(PAGE_SENT),
+        Prepared::new(PAGE_LETTER),
+    );
+    let of_one = json!({"id": hex(&one())}).to_string();
+    kept("inbox.request", &inbox.request("{}"));
+    kept("sent.request", &sent.request("{}"));
+    kept("letter.request", &text.request(&of_one));
+
+    let open = world.open(c.bob, inbox.request("{}"));
+    let item = world.item(c.bob, open);
+    assert_eq!(
+        inbox.read(&item.answer),
+        json!({"data": {"inbox": {
+            "letters": [row_one], "unopened": 1, "readMs": NOW,
+        }}})
+    );
+    kept("inbox.answer", &item.answer);
+
+    let open = world.open(c.bob, sent.request("{}"));
+    let item = world.item(c.bob, open);
+    assert_eq!(
+        sent.read(&item.answer),
+        json!({"data": {"sent": {"letters": [{
+            "id": hex(&two()), "from": c.bob, "to": c.alice, "subject": "Two",
+            "firstLine": "The body of Two.", "timeMs": THEN_MS + 60_000,
+            "inReplyTo": "", "unread": false, "pending": false,
+        }], "readMs": NOW}}})
+    );
+    kept("sent.answer", &item.answer);
+
+    let open = world.open(c.bob, text.request(&of_one));
+    let item = world.item(c.bob, open);
+    assert_eq!(
+        text.read(&item.answer),
+        json!({"data": {"letter": {"row": row_one, "body": "The first line of One.\nIts second line."}}})
+    );
+    kept("letter.answer", &item.answer);
+    let open = world.open(
+        c.bob,
+        text.request(&json!({"id": hex(&id([0, 0, 0x30], 3))}).to_string()),
+    );
+    let item = world.item(c.bob, open);
+    assert_eq!(text.read(&item.answer), json!({"data": {"letter": null}}));
+    kept("letter.none.answer", &item.answer);
+
+    // Nobody signed in, and a vault that is locked: the inbox is null with the reason.
+    let mut world = World::with(&["alice", "bob"]);
+    world.fresh("");
+    let open = world.open("", inbox.request("{}"));
+    let item = world.item("", open);
+    assert_eq!(
+        inbox.read(&item.answer)["errors"][0]["message"],
+        "not-signed-in"
+    );
+    kept("inbox.nobody.answer", &item.answer);
+    let mut world = bob_with_one(c);
+    world.vault_locked = true;
+    let open = world.open(c.bob, inbox.request("{}"));
+    let item = world.item(c.bob, open);
+    assert_eq!(
+        inbox.read(&item.answer)["errors"][0]["message"],
+        "vault-locked"
+    );
+    kept("inbox.locked.answer", &item.answer);
 }

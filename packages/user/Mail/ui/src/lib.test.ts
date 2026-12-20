@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { MAX_BODY, MAX_SUBJECT, cleanTo, emptyDraft, fullTime, letterAt, listTime, replySubject, replyTo, sentWords, subjectOf, unreadCount, whyNot } from "@/lib";
+import { MAX_BODY, MAX_SUBJECT, asOf, cleanTo, emptyDraft, fullTime, letterAt, listTime, replySubject, replyTo, sentWords, subjectOf, unreadCount, whyNot } from "@/lib";
 import { KEY_CHANGED, NO_ACCOUNT, NO_KEY, SENT } from "@/plugin";
 import { NOON, letter } from "@/test/fake-plugin";
 
@@ -81,5 +81,26 @@ describe("a letter's own place", () => {
         for (const other of ["", "/", "/l/", `/l/${id.slice(1)}`, `/l/${id}0`, `/l/${id.toUpperCase()}`, `/l/${id}/x`, `/x/l/${id}`, `l/${id}`, `/l/${id.slice(0, 31)}g`, `/c/${id}`]) {
             expect(letterAt(other), other).toBeNull();
         }
+    });
+});
+
+describe("when what is shown was read", () => {
+    it("is said as a time in a list is: the hour today, the day before that", () => {
+        const noon = Date.UTC(2026, 11, 10, 12);
+        expect(asOf(Date.UTC(2026, 11, 10, 9, 5), noon, "en-US", "UTC")).toBe("as of 9:05 AM");
+        expect(asOf(Date.UTC(2026, 11, 8, 9, 5), noon, "en-US", "UTC")).toBe("as of Dec 8");
+    });
+});
+
+describe("a letter whose writer gave it no time at all", () => {
+    it("is shown with none, in the list and on its own page: a stranger's number breaks nothing", () => {
+        const noon = Date.UTC(2026, 11, 10, 12);
+        // (The most a letter can say, 2^64 - 1 milliseconds, is past every date there is.)
+        for (const time of [2 ** 64, "18446744073709551615", 8.64e15 + 1]) {
+            expect(listTime(time, noon, "en-US", "UTC")).toBe("");
+            expect(fullTime(time, "en-US", "UTC")).toBe("");
+        }
+        // The last date there is, is one.
+        expect(listTime(8.64e15, noon, "en-US", "UTC")).toBe("Sep 13, 275760");
     });
 });

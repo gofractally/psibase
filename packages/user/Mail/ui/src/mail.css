@@ -213,6 +213,29 @@ textarea:focus-visible {
 .unopened {
     padding: 12px;
 }
+/* As of when: the mark for what is not kept current, and the time of the read that is shown. */
+.as-of {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 0 12px 6px;
+    font-size: 0.85rem;
+    color: var(--muted-foreground);
+}
+.not-live {
+    padding: 1px 6px;
+    border: 1px solid var(--muted-foreground);
+    border-radius: 6px;
+    font-size: 0.78rem;
+}
+.as-of .trouble {
+    flex-basis: 100%;
+    margin: 4px 0 0;
+}
+.row[data-pending] {
+    opacity: 0.7;
+}
 .said {
     margin: 4px 12px;
     padding: 10px 12px;

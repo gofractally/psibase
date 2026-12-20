@@ -169,72 +169,53 @@ async fn waited(user: &str, which: Which) -> bool {
     any
 }
 
-/// THE INBOX OF `user` IS HELD after this, or it says why not. `again`:
-/// it is read though one is held (a view said so); else only where none
-/// is. Where a read fails and an inbox is held, that one stays. `say`:
-/// the keeper is handed the badge of what was read (a view's read; the
-/// badge's own read answers its asker and is no event).
-pub async fn load_inbox(user: &str, again: bool, say: bool) -> Result<()> {
-    if waited(user, Which::Inbox).await {
-        return match held(user, |held| held.inbox.clone()) {
-            Some(Ok(Some(_))) => Ok(()),
+/// Whether `which` is held (`Ok(true)`), was not read, or why it could not be read.
+fn state(held: &Held, which: Which) -> std::result::Result<bool, String> {
+    match which {
+        Which::Inbox => held.inbox.as_ref().map(Option::is_some),
+        Which::Sent => held.sent.as_ref().map(Option::is_some),
+    }
+    .map_err(String::clone)
+}
+
+/// What a read brought.
+enum Brought {
+    Inbox(Inbox),
+    Sent(Vec<Message>),
+}
+
+/// THE FOLDER `which` OF `user` IS HELD after this, or it says why not.
+/// `again`: it is read though one is held (a view said so); else only
+/// where none is. Where a read fails and the folder is held, that one
+/// stays. ONE FUNCTION FOR BOTH FOLDERS: what holds for one holds for
+/// the other.
+async fn load(user: &str, which: Which, again: bool) -> Result<()> {
+    if waited(user, which).await {
+        return match held(user, |held| state(held, which)) {
+            Some(Ok(true)) => Ok(()),
             Some(Err(why)) => Err(Error::new(why)),
             _ => Err(Error::new("it could not be read")),
         };
     }
-    if !again && inbox(user).is_some() {
+    if !again && held(user, |held| state(held, which)) == Some(Ok(true)) {
         return Ok(());
     }
-    of(user, |held| held.reading_inbox = true);
-    let reading = Reading(user.to_string(), Which::Inbox);
-    let read = crate::read_inbox(user).await;
+    of(user, |held| *reading(held, which) = true);
+    let reading = Reading(user.to_string(), which);
+    let read = match which {
+        Which::Inbox => crate::read_inbox(user).await.map(Brought::Inbox),
+        Which::Sent => crate::read_sent(user).await.map(Brought::Sent),
+    };
     // (Another account signed in meanwhile: nothing is held of this one, and what was read is nobody's.)
     let outcome = held(user, |held| match read {
-        Ok(inbox) => {
+        Ok(Brought::Inbox(inbox)) => {
             held.inbox = Ok(Some(Read {
                 what: Rc::new(inbox),
                 read_ms: now_ms(),
             }));
             Ok(())
         }
-        Err(error) => {
-            if !matches!(held.inbox, Ok(Some(_))) {
-                held.inbox = Err(reason(&error));
-            }
-            Err(error)
-        }
-    });
-    drop(reading);
-    match outcome {
-        Some(Ok(())) => {
-            if say {
-                // (The event goes out only where the value is another than the account was last told.)
-                pcp_badge::say(user, &badge::now(user)?);
-            }
-            Ok(())
-        }
-        Some(Err(error)) => Err(error),
-        None => Err(Error::new("another account signed in")),
-    }
-}
-
-/// THE LETTERS `user` SENT ARE HELD after this, or it says why not: as [`load_inbox`].
-pub async fn load_sent(user: &str, again: bool) -> Result<()> {
-    if waited(user, Which::Sent).await {
-        return match held(user, |held| held.sent.clone()) {
-            Some(Ok(Some(_))) => Ok(()),
-            Some(Err(why)) => Err(Error::new(why)),
-            _ => Err(Error::new("it could not be read")),
-        };
-    }
-    if !again && sent(user).is_some() {
-        return Ok(());
-    }
-    of(user, |held| held.reading_sent = true);
-    let reading = Reading(user.to_string(), Which::Sent);
-    let read = crate::read_sent(user).await;
-    let outcome = held(user, |held| match read {
-        Ok(letters) => {
+        Ok(Brought::Sent(letters)) => {
             held.sent = Ok(Some(Read {
                 what: Rc::new(letters),
                 read_ms: now_ms(),
@@ -242,14 +223,34 @@ pub async fn load_sent(user: &str, again: bool) -> Result<()> {
             Ok(())
         }
         Err(error) => {
-            if !matches!(held.sent, Ok(Some(_))) {
-                held.sent = Err(reason(&error));
+            if state(held, which) != Ok(true) {
+                match which {
+                    Which::Inbox => held.inbox = Err(reason(&error)),
+                    Which::Sent => held.sent = Err(reason(&error)),
+                }
             }
             Err(error)
         }
     });
     drop(reading);
     outcome.unwrap_or_else(|| Err(Error::new("another account signed in")))
+}
+
+/// THE INBOX OF `user` IS HELD after this, or it says why not ([`load`]).
+/// `say`: the keeper is handed the badge of what was read (a view's read;
+/// the badge's own read answers its asker and is no event).
+pub async fn load_inbox(user: &str, again: bool, say: bool) -> Result<()> {
+    load(user, Which::Inbox, again).await?;
+    if say {
+        // (The event goes out only where the value is another than the account was last told.)
+        pcp_badge::say(user, &badge::now(user)?);
+    }
+    Ok(())
+}
+
+/// THE LETTERS `user` SENT ARE HELD after this, or it says why not ([`load`]).
+pub async fn load_sent(user: &str, again: bool) -> Result<()> {
+    load(user, Which::Sent, again).await
 }
 
 /// A folder that could not be read is one that was not read: the next
