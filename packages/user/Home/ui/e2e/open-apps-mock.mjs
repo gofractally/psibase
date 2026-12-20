@@ -82,7 +82,7 @@ const open = async (browser, { width, height, scheme = "light", touch = false, h
         errors,
         names: NAMES,
         network: NETWORK,
-        first: "Page 1",
+        firstPlace: () => "Page 1",
         picture: async (name) => {
             if (shots) await page.screenshot({ path: path.join(shots, `${engine}-${tag}-${name}.png`) });
         },

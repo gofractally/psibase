@@ -1,6 +1,7 @@
 // THE OPEN APPS IN THE NETWORK'S PANEL, WALKED AS A PERSON DOES IT (src/net-panel.ts, src/open-apps.ts): what the bar's
 // first button drops down, which apps it lists and in what order, the close of each, and what a close takes away.
-// The steps are given the page by their runner (`t`): the dummy-hooks page today (open-apps-mock.mjs).
+// The steps are given the page by their runner (`t`): the dummy-hooks page (open-apps-mock.mjs), or Home itself on a
+// chain (open-apps.mjs). They know of neither: what an app's page is, and how a person moves on in it, is the runner's.
 //
 // A CONTROL IS PRESSED ONLY WHERE A PERSON CAN SEE IT: `pressOn` and `seen` (launcher-steps.mjs) find it whole in the
 // window, at rest, with nothing over it, and press it there with the pointer. What the panel lists is READ AS IT IS
@@ -12,10 +13,10 @@
 //                  (`frames`: the apps whose page is in the document)
 //   place(app)     where the app's page is at, as its own page says it
 //   moveOn(app)    the app in front goes on to another place of its own (the person's press in its page)
-//   first          the place an app's page is at when it is loaded anew
+//   firstPlace(app) the place the app's page is at when it is loaded anew
 //   homeShown()    the home screen is what the stage shows
 //   storeShown()   the store's list is what the stage shows
-import { icon, pressOn, seen, until } from "./launcher-steps.mjs";
+import { icon, pressOn, seen, toScreenOf, until } from "./launcher-steps.mjs";
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const NET = "#net";
@@ -110,6 +111,16 @@ const openPanel = async (t) => {
 };
 /** The panel is put away as a person does it: the bar's button again. */
 const putAway = async (t) => (await pressOn(t, NET, "the bar's network button, to put its panel away")) && (await until(t.page, () => !document.getElementById("panel-net").classList.contains("open")));
+/** What the runner is asked comes to be so (asked again until it is, five seconds at the most): whether it did. */
+const comes = async (ask) => {
+    for (const end = Date.now() + 5000; ; ) {
+        if (await ask()) return true;
+        if (Date.now() > end) return false;
+        await new Promise((next) => setTimeout(next, 40));
+    }
+};
+/** The app is the one in front, as the runner says it of the page. */
+const inFront = (t, app) => comes(async () => (await t.state()).front === app);
 const named = (t, apps) => apps.map((app) => t.names[app]);
 const says = (t, apps) => named(t, apps).join(", ");
 
@@ -171,10 +182,12 @@ export const wide = async (t, start) => {
 
     // ---- opened again ----
     await putAway(t);
-    await pressOn(t, icon(second), `${t.names[second]}'s icon on the home screen`);
-    await until(t.page, (app) => document.documentElement.dataset.open && JSON.parse(document.documentElement.dataset.open).front === app, second);
+    // (By its icon, on the screen it stands on: that screen's dot first, where another is in front.)
+    if (await toScreenOf(t, second)) await pressOn(t, icon(second), `${t.names[second]}'s icon on the home screen`);
+    await inFront(t, second);
     const again = await t.place(second);
-    t.check((await t.state()).front === second && again === t.first && moved !== t.first, `opened again, ${t.names[second]} is loaded anew at its first page (it was closed at "${moved}": "${again}")`);
+    const anew = t.firstPlace(second);
+    t.check((await t.state()).front === second && again === anew && moved !== anew, `opened again, ${t.names[second]} is loaded anew at its first page (it was closed at "${moved}": "${again}")`);
 
     // ---- with no app open ----
     p = await openPanel(t);
@@ -222,7 +235,7 @@ export const phone = async (t, start) => {
 
     // ---- the app in front, in the grid ----
     await pressOn(t, rowOf(third), `${t.names[third]}'s cell in the panel`);
-    await until(t.page, (app) => JSON.parse(document.documentElement.dataset.open).front === app, third);
+    await inFront(t, third);
     p = await openPanel(t);
     if (!p) return;
     t.check(same(p.order, ["home", third, first]) && same(p.marked, [third]) && same(p.current, [third]), `on a phone the app in front is the first after Home and the one cell that is marked (${p.order.join(", ")}; ${p.marked.join(", ")})`);
