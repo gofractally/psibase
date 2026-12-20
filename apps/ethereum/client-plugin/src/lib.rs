@@ -1,121 +1,55 @@
-//! The ETH bridge's client plugin: `eth`'s `/client-plugin.wasm`.
+//! The Ethereum bridge's client plugin: `eth`'s `/client/client-plugin.wasm`.
 //!
-//! What it holds of the chain is one row, the bridge's state, tagged with
-//! the block it is as of. For a signed-in user it is LIVE: one
-//! subscription answers the state at a block and then carries the
-//! bridge's events, which are folded in (`stateChanged`) or passed on as
-//! "read that list again" (`depositCredited`, `withdrawalChanged`,
-//! `batchChanged`). Lists (the user's deposits and withdrawals, the
-//! batches) are read from the node a page at a time, at a block, and are
-//! not kept. Nothing polls.
+//! WHAT A VIEW SHOWS it reads through live queries (`live.rs`): the
+//! plugin reads the bridge's query service once, keeps what it read, and
+//! from then on applies what the service says (`ethbridge::ui::BridgeUi`)
+//! with no read. What the user did here and the chain has not said yet
+//! shows at once, as pending.
 //!
-//! What is the user's own (their deposits, their withdrawals, what the
-//! bridge holds for them, who they are) is answered to this app's own
-//! view and to nobody else (`commanding`, `for_caller`): another app that
-//! calls this plugin is told only what the bridge tells anybody.
-//!
-//! What no event of the bridge's says (a subscription carries ONE
-//! service's events): that a signing provider published its signature
-//! (`signhash`), and that Ethereum's finality moved (`ethrelay`). Both are
-//! read when asked for (a batch that is opened; `refresh`).
+//! WHAT THE USER DOES is an intent of this interface: one transaction of
+//! the bridge's own action (and, for a withdrawal that needs it, the
+//! wallet's action that puts what is missing into what the bridge holds
+//! for the user, which the wallet's plugin adds). Each answers the
+//! transaction's id.
 //!
 //! A proof of what happened on Ethereum (finality, a deposit, a batch's
 //! execution) is published by `prove`: one transaction of the bridge's
-//! action WITH ITS EVIDENCE (`host.submit_with`), the claim checked by
-//! the relay's validator (`ethrelay+255`). The plugin is handed the proof; it has no source of one.
+//! action WITH ITS EVIDENCE, the claim checked by the relay's validator
+//! (`ethrelay+255`). The plugin is handed the proof; it has no source of
+//! one.
 //!
 //! It holds no Ethereum key and sends nothing to Ethereum: see
 //! `ethereum_client_api::EthCall`.
 
 pub use ethereum_client_api as api;
+pub mod live;
 pub mod logic;
+pub mod queries;
 
-use api::{events, ApiHandler, Batch, Deposit, EthCall, Held, Receipt, Summary, Withdrawal};
-use logic::{Event, State};
-use psibase_client_plugin::{
-    self as pcp, envelope, host, kind, stamp, table, Connection, Error, Notify, Page, Remote,
-    Result, Table,
-};
-use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
-use std::cell::RefCell;
-
-/// The type of the escrow the bridge holds for an account at the token
-/// service (`eth.<account>.16`), which a withdrawal is taken from.
-pub const HELD_KIND: u8 = 16;
-
-/// The bridge's state as held, as a row: a table that is written says to
-/// the client that this app's card may have changed.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct HeldState {
-    pub key: u8,
-    pub summary: Summary,
-}
-table!(HeldState as "State", transient, u8, |row| row.key);
-
-#[derive(Default)]
-struct Memory {
-    state: Option<State>,
-    /// The block the state is as of.
-    stamp: Option<stamp::Stamp>,
-    /// Followed: events keep it current.
-    live: bool,
-    /// Why what is held can no longer be trusted, if so.
-    stale: Option<String>,
-    /// The first read has come back, with an answer or a failure.
-    read_once: bool,
-}
-
-thread_local! {
-    static MEMORY: RefCell<Memory> = RefCell::new(Memory::default());
-    /// Announced when the first read has come back.
-    static FIRST_READ: pcp::Signal = pcp::Signal::new();
-}
-
-/// Until the first read has come back: a read asked for before then waits
-/// for it instead of answering "nothing yet" (or asking the node twice).
-async fn first_read() {
-    if !MEMORY.with(|m| m.borrow().read_once) {
-        FIRST_READ.with(|s| s.wait()).await;
-    }
-}
-
-fn read_came_back() {
-    MEMORY.with(|m| m.borrow_mut().read_once = true);
-    FIRST_READ.with(|s| s.notify_all());
-}
-
-/// Forgets what is held: a new instance, for a test that starts the
-/// plugin twice in one thread (an instance lives in a module's memory).
-pub fn forget_for_tests() {
-    MEMORY.with(|m| *m.borrow_mut() = Memory::default());
-}
+use api::{ApiHandler, EthCall};
+// (The service's word: `queries.rs` names it as its parent does, so that
+// the service's own tests can hold the same file.)
+pub(crate) use ethbridge::ui::BridgeUi;
+use ethbridge::Wrapper as Service;
+use live::{Did, Need, Value};
+use psibase::ServiceWrapper;
+use psibase_client_plugin::{self as pcp, host, kind, Error, Remote, Result};
 
 struct Bridge;
 
-fn emit() -> events::api::Proxy<Notify> {
-    events::api::Proxy(Notify::views())
-}
+// ---------------------------------------------------------------------------
+// WHO IS ASKING
+// ---------------------------------------------------------------------------
 
-fn own_view() -> bool {
-    host::origin() == host::service() && envelope::is_view(&host::sender())
-}
-
-/// What a caller is told of the bridge's state: who is signed in is said
-/// to this app's own view and to nobody else (the rest is the bridge's
-/// own, the same for everybody).
-fn for_caller(mut summary: Summary) -> Summary {
-    if !own_view() {
-        summary.user.clear();
+fn own_view_only() -> Result<()> {
+    if live::own_view() {
+        Ok(())
+    } else {
+        Err(Error::new("this is for the Ethereum bridge's own view"))
     }
-    summary
 }
 
-/// A command, and anything that is the user's own, is this app's own
-/// view's to ask for, for a signed-in user.
-fn commanding() -> Result<String> {
-    if !own_view() {
-        return Err(Error::new("this is for the ETH bridge's own view"));
-    }
+fn signed_in() -> Result<String> {
     let user = host::user();
     if user.is_empty() {
         return Err(Error::of(kind::NOT_SIGNED_IN, "sign in first"));
@@ -123,317 +57,143 @@ fn commanding() -> Result<String> {
     Ok(user)
 }
 
-/// A read of this app's own service, with the block the answer is of,
-/// and never of a block before the one the state is as of: what an event
-/// of block N said is in an answer of N or later, and a node can answer
-/// a moment behind its own events.
-///
-/// A host may lack the newer services (they are additions: a browser
-/// host has no `read_at` yet, an older one no `read`), and says so in its
-/// own words, so any failure falls through to the service before it: the
-/// plain read, then the plain query, which says no block. The last
-/// failure is the caller's.
-async fn read(query: String) -> Result<stamp::Stamped> {
-    let known = MEMORY.with(|m| m.borrow().stamp.as_ref().map_or(0, |s| s.number));
-    if known > 0 {
-        if let Ok(answer) = host::read_at(query.clone(), known).await {
-            return Ok(answer);
+// ---------------------------------------------------------------------------
+// THE READS
+// ---------------------------------------------------------------------------
+
+/// The text of the query a read is made by. `user` is an account name the
+/// host gave: it is checked all the same, so that nothing can end the
+/// query's string.
+pub fn query_of(need: &Need, user: &str) -> Result<String> {
+    match need {
+        Need::Public => Ok(queries::PUBLIC_QUERY.to_string()),
+        Need::Mine => {
+            if user.is_empty()
+                || !user
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            {
+                return Err(Error::new("not an account name"));
+            }
+            Ok(queries::mine_query(user))
         }
+        Need::Batch(nonce) => Ok(queries::batch_query(*nonce)),
+        Need::Credited(ids) => Ok(queries::credited_query(ids)),
     }
-    if let Ok(answer) = host::read(query.clone()).await {
-        return Ok(answer);
-    }
-    Ok(stamp::Stamped {
-        body: host::query(query).await?.into_bytes(),
-        block: None,
-    })
 }
 
-fn block_of(read: &stamp::Stamped) -> u32 {
-    read.block.as_ref().map_or(0, |b| b.number)
-}
-
-fn summary() -> Summary {
-    MEMORY.with(|m| {
-        let m = m.borrow();
-        let mut summary = match &m.state {
-            Some(state) => state.summary.clone(),
-            None => Summary {
-                user: host::user(),
-                sync: api::sync::STARTING.to_string(),
-                ..Summary::default()
-            },
-        };
-        if m.state.is_some() {
-            summary.sync = if m.live {
-                api::sync::LIVE
+/// What the query service's answer to a read says.
+pub fn value_of(need: &Need, text: &str) -> Result<Value> {
+    match need {
+        Need::Public => queries::public_of(text).map(Value::Public),
+        Need::Mine => queries::mine_of(text).map(Value::Mine),
+        Need::Batch(_) => queries::batch_of(text).map(Value::Batch),
+        Need::Credited(ids) => queries::credited_of(text).and_then(|credited| {
+            if credited.len() == ids.len() {
+                Ok(Value::Credited(credited))
             } else {
-                api::sync::READ
+                Err("the bridge's answer could not be read".to_string())
             }
-            .to_string();
-        }
-        if let Some(reason) = &m.stale {
-            summary.sync = api::sync::STALE.to_string();
-            summary.reason = reason.clone();
-        }
-        summary
+        }),
+    }
+    .map_err(Error::new)
+}
+
+/// Makes one read, for `user`: its value and the block it was read at (0:
+/// the node did not say).
+pub async fn read(need: &Need, user: &str) -> Result<(Value, u32)> {
+    let asked = query_of(need, user)?;
+    let stamped = match host::read(asked.clone()).await {
+        Ok(read) => read,
+        // (A client without that service: the plain query, whose answer
+        // says no block.)
+        Err(e) if e.is_unknown_method() => psibase_client_plugin::stamp::Stamped {
+            body: host::query(asked).await?.into_bytes(),
+            block: None,
+        },
+        Err(e) => return Err(e),
+    };
+    let text = String::from_utf8(stamped.body)
+        .map_err(|_| Error::new("the bridge's answer could not be read"))?;
+    Ok((
+        value_of(need, &text)?,
+        stamped.block.map_or(0, |block| block.number),
+    ))
+}
+
+/// The bridge's terms and totals: as they are kept for the open queries,
+/// or (nothing kept) by one read. None: the bridge is not set up.
+async fn bridge_now() -> Result<Option<queries::Bridge>> {
+    if live::public_kept() {
+        return Ok(live::bridge_kept());
+    }
+    match read(&Need::Public, &host::user()).await?.0 {
+        Value::Public(public) => Ok(public.bridge),
+        _ => Err(Error::new("the bridge's answer could not be read")),
+    }
+}
+
+/// What the plugin HOLDS of the bridge's terms: an Ethereum call is said
+/// from that, and nothing is read for it.
+fn bridge_held() -> Result<queries::Bridge> {
+    live::bridge_kept().ok_or_else(|| {
+        Error::new("nothing is known of the bridge yet: it is shown first, then this is asked")
     })
 }
 
-fn went_stale(reason: &str) {
-    MEMORY.with(|m| {
-        let mut m = m.borrow_mut();
-        m.stale = Some(reason.to_string());
-        m.live = false;
-    });
-    read_came_back();
-    emit().stale(reason.to_string());
-}
-
-/// Keeps a state that was read, unless what is held is of a later block
-/// (an answer that was on its way while a newer one arrived). `fresh`: it
-/// is the answer of a new subscription, which stands whatever its block
-/// (what was held is from before a reset or a gap) and is followed.
-async fn keep(state: State, block: Option<stamp::Stamp>, fresh: bool) -> Result<()> {
-    let kept = MEMORY.with(|m| {
-        let mut m = m.borrow_mut();
-        m.stale = None;
-        if fresh {
-            m.live = true;
-            m.stamp = block.clone();
-        } else if stamp::apply_if_newer(&mut m.stamp, block.as_ref()) == stamp::Order::Older
-            && m.state.is_some()
-        {
-            return None;
-        }
-        // The same state at a later block is not a change: only its tag moves.
-        let same = |a: &Summary, b: &Summary| {
-            Summary {
-                block: 0,
-                now: String::new(),
-                ..a.clone()
-            } == Summary {
-                block: 0,
-                now: String::new(),
-                ..b.clone()
-            }
-        };
-        let changed = !m
-            .state
-            .as_ref()
-            .is_some_and(|held| same(&held.summary, &state.summary));
-        m.state = Some(state.clone());
-        Some(changed)
-    });
-    read_came_back();
-    let Some(changed) = kept else { return Ok(()) };
-    if changed {
-        Table::<HeldState>::new()
-            .put(&HeldState {
-                key: 0,
-                summary: state.summary.clone(),
-            })
-            .await?;
-        emit().state_changed();
+/// What the bridge holds for `user`: as it is kept for the open queries
+/// (the wallet's word, where it is in force), or (nothing kept) by one
+/// read.
+async fn held_now(user: &str) -> Result<u64> {
+    if let Some(held) = live::held_kept() {
+        return Ok(held);
     }
-    emit().synced(state.summary.block);
-    Ok(())
+    match read(&Need::Mine, user).await?.0 {
+        Value::Mine(mine) => Ok(mine.held),
+        _ => Err(Error::new("the bridge's answer could not be read")),
+    }
 }
 
-/// Reads the bridge's state once, at a block.
-async fn read_state() -> Result<()> {
-    let user = host::user();
-    match read(logic::state_query(&user)).await.and_then(|read| {
-        Ok((
-            logic::state_from_json(&read.body, &user, block_of(&read))?,
-            read.block,
-        ))
-    }) {
-        Ok((state, block)) => keep(state, block, false).await,
+// ---------------------------------------------------------------------------
+// THE COMMANDS
+// ---------------------------------------------------------------------------
+
+/// One transaction of one action of the bridge's service. What it changed
+/// reaches the views through their live queries: the service's events say
+/// it, or, where no events are sent, it is read again.
+async fn send(action: psibase::Action) -> Result<String> {
+    let mut transaction = host::transaction();
+    transaction.add(action.method.to_string(), action.rawData.to_vec());
+    let applied = transaction.submit().await?;
+    live::own_command();
+    Ok(applied.id)
+}
+
+/// The same, for something the user did that shows at once: it shows as
+/// pending until the service says it, and is taken back if the
+/// transaction is refused.
+async fn send_shown(action: psibase::Action, did: Did) -> Result<String> {
+    let mut transaction = host::transaction();
+    transaction.add(action.method.to_string(), action.rawData.to_vec());
+    let shown = live::begin(did);
+    match transaction.submit().await {
+        Ok(applied) => {
+            live::applied(shown, applied.block.as_ref().map(|block| block.number));
+            Ok(applied.id)
+        }
         Err(error) => {
-            went_stale(error.text());
+            live::refused(shown);
             Err(error)
         }
     }
 }
 
-/// One block of the bridge's events, folded into what is held.
-async fn fold(block: u32, bodies: &[Vec<u8>]) -> Result<()> {
-    let mut state_changed = false;
-    let mut activity = false;
-    let mut unknown = false;
-    for body in bodies {
-        match logic::event(body) {
-            Some(Event::StateChanged {
-                reserve,
-                escrow,
-                active,
-                paused,
-            }) => {
-                MEMORY.with(|m| {
-                    if let Some(state) = m.borrow_mut().state.as_mut() {
-                        logic::apply_state(&mut state.summary, reserve, escrow, active, paused);
-                    }
-                });
-                state_changed = true;
-            }
-            Some(event) => {
-                if let Some(text) = logic::notice(&event) {
-                    emit().notice(text);
-                }
-                activity = true;
-            }
-            // An event a later version of the service emits: what it
-            // changed is not known here, so the state is read again.
-            None => {
-                pcp::log(&format!(
-                    "an event of the bridge's this plugin does not know: {}",
-                    body.iter().map(|b| format!("{b:02x}")).collect::<String>()
-                ));
-                unknown = true;
-            }
-        }
-    }
-    let summary = MEMORY.with(|m| {
-        let mut m = m.borrow_mut();
-        let number = m.stamp.as_ref().map_or(0, |s| s.number).max(block);
-        m.stamp = Some(stamp::Stamp {
-            number,
-            id: String::new(),
-        });
-        m.state.as_mut().map(|state| {
-            state.summary.block = number;
-            state.summary.clone()
-        })
-    });
-    if state_changed {
-        if let Some(summary) = summary {
-            Table::<HeldState>::new()
-                .put(&HeldState { key: 0, summary })
-                .await?;
-        }
-        emit().state_changed();
-    }
-    if activity || state_changed {
-        emit().activity_changed();
-    }
-    emit().synced(block);
-    if unknown {
-        let _ = read_state().await;
-    }
-    Ok(())
-}
-
-/// One subscription, from its query's answer to its end. Returns why it
-/// ended.
-async fn follow() -> Result<String> {
-    let user = host::user();
-    let mut updates = host::subscribe(logic::state_query(&user));
-    while let Some(update) = updates.next().await {
-        let update = match update {
-            Ok(update) => update,
-            Err(error) => return Ok(error.to_string()),
-        };
-        match &update.answer {
-            Some(answer) => {
-                // An answer that cannot be read is no answer: the stream
-                // is let go of, and the failure is the reason.
-                let state = logic::state_from_json(answer, &user, update.block)
-                    .map_err(|e| Error::of(kind::REFUSED, e.text()))?;
-                keep(
-                    state,
-                    Some(stamp::Stamp {
-                        number: update.block,
-                        id: String::new(),
-                    }),
-                    true,
-                )
-                .await?;
-            }
-            None => fold(update.block, &update.events).await?,
-        }
-    }
-    Ok("the subscription ended".to_string())
-}
-
-/// Keeps the state current for as long as the instance lives: subscribe,
-/// follow, and when that can no longer be trusted say so and start again
-/// AT ONCE. The host answers the next subscription when the node can be
-/// asked (and paces one that came to nothing): this waits on the host and
-/// never on a timer.
-async fn keep_current() -> Result<()> {
-    loop {
-        let reason = match follow().await {
-            Ok(reason) => reason,
-            Err(error) => error.to_string(),
-        };
-        let (failure, text) = pcp::failure_parts(&reason);
-        if failure == kind::NO_PLACE && MEMORY.with(|m| m.borrow().state.is_some()) {
-            // Answered and not followed: what was read stands, as of its block.
-            MEMORY.with(|m| m.borrow_mut().live = false);
-            read_came_back();
-            emit().state_changed();
-        } else {
-            went_stale(if text.is_empty() { &reason } else { text });
-        }
-    }
-}
-
-/// The state: what is held, or read now if the first read failed.
-async fn state() -> Result<State> {
-    first_read().await;
-    if let Some(state) = MEMORY.with(|m| m.borrow().state.clone()) {
-        return Ok(state);
-    }
-    read_state().await?;
-    MEMORY
-        .with(|m| m.borrow().state.clone())
-        .ok_or_else(|| Error::new("the bridge's state could not be read"))
-}
-
-fn receipt(applied: host::Applied, text: String) -> Receipt {
-    Receipt {
-        transaction: applied.id,
-        block: applied.block.map_or(0, |b| b.number),
-        text,
-    }
-}
-
-/// After a command of the user's own was applied: where the state is
-/// followed its effect arrives by the bridge's events; where it is not
-/// (`read`) the state is read again once (the host answers no read of
-/// this session with a block before the one the transaction was applied
-/// in).
-async fn after_command() {
-    if !MEMORY.with(|m| m.borrow().live) {
-        let _ = read_state().await;
-        emit().activity_changed();
-    }
-}
-
-/// One transaction of one action of this service.
-async fn command(method: &str, args: Vec<u8>, text: String) -> Result<Receipt> {
-    let mut transaction = host::transaction();
-    transaction.add(method, args);
-    let applied = transaction.submit().await?;
-    after_command().await;
-    Ok(receipt(applied, text))
-}
-
-async fn held_units(user: &str) -> Result<(u64, u32)> {
-    let read = read(logic::held_query(user)?).await?;
-    Ok((logic::held_from_json(&read.body)?, block_of(&read)))
-}
-
 impl ApiHandler for Bridge {
-    async fn login(&self, user: String, _service: String, _chain: String) -> Result<()> {
-        if user.is_empty() {
-            // Nobody is signed in: a host sends no subscription of a
-            // service's query for a guest. Read once; `refresh` reads again.
-            let _ = read_state().await;
-        } else {
-            pcp::spawn(keep_current());
-        }
+    async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
+        // Another account: every open query is answered for who is signed
+        // in, and the service's events are followed for them.
+        live::all_changed();
+        live::start();
         Ok(())
     }
 
@@ -441,130 +201,63 @@ impl ApiHandler for Bridge {
         if !pcp::card::for_this_caller() {
             return Err(Error::new("a card is for the landing page"));
         }
-        first_read().await;
-        let s = summary();
         let mut card = pcp::card::Card {
             title: "ETH Bridge".to_string(),
             ..Default::default()
         };
-        if s.sync == api::sync::STARTING {
-            card.lines.push("Reading the bridge…".to_string());
-        } else if !s.initialized {
-            card.lines
-                .push("The bridge is not set up on this network".to_string());
-        } else {
-            card.lines.push(format!(
-                "{} in the vault  ·  Ethereum chain {}",
-                s.reserve_text, s.chain_id
-            ));
-            card.lines.push(match s.active_batch.is_empty() {
-                true => "No batch is outstanding".to_string(),
-                false => format!("Batch {} is outstanding", s.active_batch),
-            });
-            if s.paused || s.relay_paused {
-                card.notice = "The bridge is paused".to_string();
+        match bridge_now().await? {
+            None => card
+                .lines
+                .push("The bridge is not set up on this network".to_string()),
+            Some(bridge) => {
+                card.lines.push(format!(
+                    "{} in the vault  ·  Ethereum chain {}",
+                    api::eth(bridge.reserve),
+                    bridge.chain_id
+                ));
+                card.lines.push(match bridge.batch {
+                    None => "No batch is outstanding".to_string(),
+                    Some(batch) => format!("Batch {batch} is outstanding"),
+                });
+                if bridge.paused {
+                    card.notice = "The bridge is paused".to_string();
+                }
             }
         }
         Ok(card)
     }
 
-    async fn summary(&self) -> Result<Summary> {
-        first_read().await;
-        Ok(for_caller(summary()))
+    async fn live(&self, query: Vec<u8>) -> Result<psibase_client_plugin::live::Live> {
+        live::serve(query).await
     }
 
-    async fn refresh(&self) -> Result<Summary> {
-        read_state().await?;
-        emit().activity_changed();
-        Ok(for_caller(summary()))
-    }
-
-    async fn deposits(&self, page: Page) -> Result<Connection<Deposit>> {
-        // The user's own rows: for this app's own view, nobody else. (The
-        // service answers them to nobody but the user either.)
-        let user = commanding()?;
-        let read = read(logic::deposits_query(&user, &page)?).await?;
-        logic::deposits_from_json(&read.body, block_of(&read))
-    }
-
-    async fn deposit(&self, id: String) -> Result<Option<Deposit>> {
-        commanding()?;
-        let read = read(logic::deposit_query(logic::id(&id)?)).await?;
-        logic::deposit_from_json(&read.body)
-    }
-
-    async fn withdrawals(&self, page: Page) -> Result<Connection<Withdrawal>> {
-        let user = commanding()?;
-        let read = read(logic::withdrawals_query(&user, &page)?).await?;
-        logic::withdrawals_from_json(&read.body, &user, block_of(&read))
-    }
-
-    async fn batches(&self, page: Page) -> Result<Connection<Batch>> {
-        let read = read(logic::batches_query(&page)?).await?;
-        logic::batches_from_json(&read.body, block_of(&read))
-    }
-
-    async fn batch(&self, nonce: String) -> Result<Option<Batch>> {
-        let read = read(logic::batch_query(logic::id(&nonce)?)).await?;
-        Ok(logic::batch_from_json(&read.body)?.map(|(batch, _)| batch))
-    }
-
-    async fn held(&self) -> Result<Held> {
-        // The user's own figure: for this app's own view, nobody else.
-        let user = commanding()?;
-        let (units, block) = held_units(&user).await?;
-        Ok(Held {
-            units: units.to_string(),
-            text: logic::eth(units),
-            block,
-        })
-    }
-
-    async fn deposit_request(&self, amount: String) -> Result<EthCall> {
-        // It names the signed-in account (the deposit's recipient): for
-        // this app's own view.
-        commanding()?;
-        let units = logic::units(&amount)?;
-        logic::deposit_call(&state().await?, units)
-    }
-
-    async fn batch_call(&self, nonce: String) -> Result<EthCall> {
-        let read = read(logic::batch_query(logic::id(&nonce)?)).await?;
-        let Some((batch, calldata)) = logic::batch_from_json(&read.body)? else {
-            return Err(Error::new(format!("there is no batch {nonce}")));
-        };
-        logic::execute_call(&state().await?, &batch, &calldata)
-    }
-
-    async fn claim_call(&self, recipient: String) -> Result<EthCall> {
-        logic::claim_call(&state().await?, &recipient)
-    }
-
-    async fn withdraw(&self, address: String, amount: String) -> Result<Receipt> {
-        let user = commanding()?;
+    async fn withdraw(&self, address: String, amount: u64) -> Result<String> {
+        own_view_only()?;
+        let user = signed_in()?;
         let address = logic::address(&address)?;
-        let units = logic::units(&amount)?;
-        let state = state().await?;
-        if !state.summary.initialized || state.summary.paused || state.summary.relay_paused {
-            return Err(Error::new("the bridge is not taking withdrawals now"));
+        if amount == 0 {
+            return Err(Error::new("an amount is more than nothing"));
         }
-        let fee: u64 = state.summary.withdrawal_fee.parse().unwrap_or(0);
-        let locked = units
-            .checked_add(fee)
+        let bridge = bridge_now()
+            .await?
+            .filter(|bridge| !bridge.paused)
+            .ok_or_else(|| Error::new("the bridge is not taking withdrawals now"))?;
+        let locked = amount
+            .checked_add(bridge.withdrawal_fee)
             .ok_or_else(|| Error::new("that is more than the bridge's token can hold"))?;
         // What the bridge already holds for the user counts: only what is
-        // missing is put in. (Read now; the service TAKES the amount in the
-        // action that records the lock, so a figure that moved in between
-        // fails the transaction and loses nothing.)
-        let (held, _) = held_units(&user).await?;
-        let text = format!(
-            "Withdrawal of {} to 0x{address} asked for",
-            logic::eth(units)
-        );
-        // The service's `withdraw(address: String, amount: u64)`.
-        let args = psio::to_pssz(&(address, units));
+        // missing is put in. (As it is known now; the service TAKES the
+        // amount in the action that records the lock, so a figure that
+        // moved in between fails the transaction and loses nothing.)
+        let held = held_now(&user).await?;
+        let action = Service::pack().withdraw(address.clone(), amount);
+        let did = Did::Withdraw {
+            address,
+            amount,
+            fee: bridge.withdrawal_fee,
+        };
         if held >= locked {
-            return command("withdraw", args, text).await;
+            return send_shown(action, did).await;
         }
         // One transaction across two apps: the wallet's plugin adds the
         // user's payment into what this app holds for them (its own
@@ -578,19 +271,19 @@ impl ApiHandler for Bridge {
         // balance into what this app holds for them. It decides on the
         // user's permission (or asks them) and adds ITS OWN action; this
         // plugin never builds a transfer. The bridge's token has 8 decimals.
-        let amount = format!("{}.{:08}", missing / 100_000_000, missing % 100_000_000);
+        let text = format!("{}.{:08}", missing / 100_000_000, missing % 100_000_000);
         let from = tokens_client_api::Address::own(user.clone());
         let to = tokens_client_api::Address {
             trustee: api::SERVICE.to_string(),
             beneficiary: user.clone(),
-            kind: HELD_KIND,
+            kind: ethbridge::HELD.value() as _,
             ..Default::default()
         };
         match wallet
             .request_payment(
                 transaction.handle(),
-                state.summary.token,
-                amount,
+                bridge.token,
+                text,
                 from,
                 to,
                 "ETH withdrawal".to_string(),
@@ -614,61 +307,52 @@ impl ApiHandler for Bridge {
                 return Err(error);
             }
         }
-        transaction.add("withdraw", args).await?;
-        let applied = transaction.submit().await?;
-        after_command().await;
-        Ok(receipt(applied, text))
-    }
-
-    async fn cancel(&self, request: String) -> Result<Receipt> {
-        commanding()?;
-        let id = logic::id(&request)?;
-        // The service's `cancel(request: u64)`.
-        command(
-            "cancel",
-            psio::to_pssz(&(id,)),
-            format!("Withdrawal {id} cancelled: what was locked is held for you again"),
-        )
-        .await
-    }
-
-    async fn make_batch(&self) -> Result<Receipt> {
-        commanding()?;
-        // The service's `makeBatch()`.
-        command(
-            "makeBatch",
-            psio::to_pssz(&()),
-            "A batch was made of the queued withdrawals".to_string(),
-        )
-        .await
-    }
-
-    async fn gather(&self, batch: String, signer: u32) -> Result<Receipt> {
-        commanding()?;
-        let nonce = logic::id(&batch)?;
-        if signer > 2 {
-            return Err(Error::new("a signer is 1, 2 or 3"));
+        transaction
+            .add(action.method.to_string(), action.rawData.to_vec())
+            .await?;
+        // (Shown from here: the wallet has agreed, and the request is sent.)
+        let shown = live::begin(did);
+        match transaction.submit().await {
+            Ok(applied) => {
+                live::applied(shown, applied.block.as_ref().map(|block| block.number));
+                Ok(applied.id)
+            }
+            Err(error) => {
+                live::refused(shown);
+                Err(error)
+            }
         }
-        // The service's `gather(batch: u64, signer: u8)`.
-        command(
-            "gather",
-            psio::to_pssz(&(nonce, signer as u8)),
-            format!(
-                "Signer {}'s signature gathered for batch {nonce}",
-                signer + 1
-            ),
-        )
-        .await
     }
 
-    async fn prove(&self, steps: String) -> Result<Vec<Receipt>> {
-        commanding()?;
+    async fn cancel(&self, request: u64) -> Result<String> {
+        own_view_only()?;
+        signed_in()?;
+        send_shown(Service::pack().cancel(request), Did::Cancel { request }).await
+    }
+
+    async fn make_batch(&self) -> Result<String> {
+        own_view_only()?;
+        signed_in()?;
+        send(Service::pack().makeBatch()).await
+    }
+
+    async fn gather(&self, batch: u64, signer: u8) -> Result<String> {
+        own_view_only()?;
+        signed_in()?;
+        if signer > 2 {
+            return Err(Error::new("a signer is 0, 1 or 2"));
+        }
+        send(Service::pack().gather(batch, signer)).await
+    }
+
+    async fn prove(&self, steps: String) -> Result<Vec<String>> {
+        own_view_only()?;
+        signed_in()?;
         // Read whole before anything is sent: a step that cannot be
         // published stops all of them.
         let proofs = logic::proofs(&steps)?;
         let count = proofs.len();
-        let mut receipts = Vec::with_capacity(count);
-        let mut relayed = false;
+        let mut ids = Vec::with_capacity(count);
         let mut failure = None;
         for (n, proof) in proofs.into_iter().enumerate() {
             // One transaction of this service's one action, with the
@@ -681,10 +365,7 @@ impl ApiHandler for Bridge {
             transaction.add(proof.method, proof.args);
             transaction.evidence(logic::VERIFY_SERVICE, proof.claim, proof.proof);
             match transaction.submit().await {
-                Ok(applied) => {
-                    relayed |= proof.method == "relay";
-                    receipts.push(receipt(applied, proof.text));
-                }
+                Ok(applied) => ids.push(applied.id),
                 Err(error) => {
                     // The same kind of failure, saying where it stopped.
                     let said = |text: String| {
@@ -710,24 +391,46 @@ impl ApiHandler for Bridge {
                 }
             }
         }
-        if relayed {
-            // Ethereum's finality is the relay's and in no event of the
-            // bridge's: read once (never of a block before the last one's).
-            let _ = read_state().await;
-            emit().activity_changed();
-        } else if !receipts.is_empty() {
-            after_command().await;
+        // (What a step changed the service says, and the relay's own app
+        // says the relay's; where no events are sent, it is read again.)
+        if !ids.is_empty() {
+            live::own_command();
         }
         match failure {
             Some(error) => Err(error),
-            None => Ok(receipts),
+            None => Ok(ids),
         }
+    }
+
+    async fn deposit_call(&self, amount: u64) -> Result<EthCall> {
+        // It names the signed-in account (the deposit's recipient).
+        own_view_only()?;
+        let user = signed_in()?;
+        logic::deposit_call(&bridge_held()?, &user, amount)
+    }
+
+    async fn batch_call(&self, nonce: u64) -> Result<EthCall> {
+        own_view_only()?;
+        let bridge = bridge_held()?;
+        match live::batch_kept(nonce) {
+            (Some(batch), Some(detail)) => logic::batch_call(&bridge, &batch, &detail),
+            _ => Err(Error::new(format!(
+                "nothing is known of batch {nonce} yet: it is shown first, then this is asked"
+            ))),
+        }
+    }
+
+    async fn claim_call(&self, recipient: String) -> Result<EthCall> {
+        own_view_only()?;
+        logic::claim_call(&bridge_held()?, &recipient)
     }
 }
 
 psibase_client_plugin::export! {
-    interfaces: [api::api::Tag, api::events::api::Tag],
-    tables: [HeldState],
+    // (It answers live queries: a request answered more than once.)
+    contract: 2,
+    interfaces: [api::api::Tag],
+    tables: [],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&Bridge, &m.method, &m.body).await
     },

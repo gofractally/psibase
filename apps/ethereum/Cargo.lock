@@ -1005,6 +1005,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "ethereum-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "ethereum-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "ethbridge",
+ "ethereum-client-api",
+ "ethrelay-core",
+ "psibase",
+ "psibase_client_plugin",
+ "psio",
+ "psio-pql-macros",
+ "serde",
+ "serde_json",
+ "tokens-client-api",
+]
+
+[[package]]
 name = "ethrelay"
 version = "0.29.0"
 dependencies = [
@@ -2308,6 +2332,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "824a4a32ab0318fedcd1c101a8d644d157741c9de1cf716a94368e6447a67946"
 
 [[package]]
+name = "psibase_client_plugin"
+version = "0.29.0"
+dependencies = [
+ "paste",
+ "psio",
+]
+
+[[package]]
 name = "psibase_macros"
 version = "0.29.0"
 dependencies = [
@@ -2348,6 +2380,16 @@ name = "psio-macros"
 version = "0.1.0"
 dependencies = [
  "proc-macro2",
+ "quote",
+ "syn 1.0.109",
+]
+
+[[package]]
+name = "psio-pql-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "psio",
  "quote",
  "syn 1.0.109",
 ]
@@ -3290,6 +3332,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
+name = "tokens-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
 name = "tokio"
 version = "1.54.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4129,7 +4179,3 @@ dependencies = [
  "log",
  "simd-adler32",
 ]
-
-[[patch.unused]]
-name = "psibase_client_plugin"
-version = "0.29.0"

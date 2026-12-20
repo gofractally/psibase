@@ -1,15 +1,14 @@
-# The Ethereum bridge: one Cargo workspace holding its Rust that runs on the
-# chain (service, query) and the rules both share with the tests (core).
-# The client plugin (client-plugin/) and the terminal view (cli/) are
-# workspaces of their own: they are built for another target and link none
-# of the chain's crates. So is the generator of the Ethereum test evidence
+# The Ethereum bridge: one Cargo workspace holding its Rust: what runs on
+# the chain (service, query), the rules both share with the tests (core),
+# and the client plugin. The terminal view (cli/) is a workspace of its
+# own for now. So is the generator of the Ethereum test evidence
 # (offchain/fixtures/): a native program with an EVM in it, which nothing
 # here depends on.
 
 [workspace]
 resolver = "2"
-members = ["service", "query", "core"]
-exclude = ["client-plugin", "cli", "offchain/fixtures"]
+members = ["service", "query", "core", "client-plugin", "client-plugin/api"]
+exclude = ["cli", "offchain/fixtures"]
 
 [workspace.package]
 version = "0.29.0"
@@ -23,7 +22,9 @@ publish = false
 psibase = "0.29.0"
 psibase_macros = "0.29.0"
 psibase_service = "0.29.0"
+psibase_client_plugin = "0.29.0"
 psio = "0.1.0"
+psio-pql-macros = "0.1.0"
 serde = { version = "1.0.208", features = ["derive"] }
 serde_json = "1.0.120"
 

@@ -568,6 +568,239 @@ fn every_change_is_said_once_to_whom_it_concerns(chain: Chain) -> Result<(), Err
     Ok(())
 }
 
+/// The client plugin's own query texts, its readers of the answers and
+/// its fold of the service's events (see that file's head): the replay
+/// test below asks the real query service with them, and applies the
+/// events the service really emitted with them.
+#[allow(dead_code)]
+#[path = "../../client-plugin/src/queries.rs"]
+mod plugin;
+
+/// One account's client, as its plugin holds the bridge: what it read
+/// once, and from then on every event it was sent, folded.
+struct Client {
+    account: AccountNumber,
+    public: plugin::Public,
+    mine: plugin::Mine,
+    /// How many of the events it was sent are one account's own.
+    own: usize,
+}
+
+/// What a NEW client of `account` reads of the query service now: the
+/// plugin's two queries, asked signed in on the bridge's own host, and
+/// read as the plugin reads them.
+fn read_as(chain: &Chain, account: AccountNumber) -> (plugin::Public, plugin::Mine) {
+    let session = chain.login(account, SERVICE).expect("a session");
+    let public = ask(chain, SERVICE, Some(&session), plugin::PUBLIC_QUERY);
+    let mine = ask(
+        chain,
+        SERVICE,
+        Some(&session),
+        &plugin::mine_query(&account.to_string()),
+    );
+    (
+        plugin::public_of(&public.to_string()).unwrap_or_else(|e| panic!("{account}: {e}")),
+        plugin::mine_of(&mine.to_string()).unwrap_or_else(|e| panic!("{account}: {e}")),
+    )
+}
+
+/// THE EVENTS ARE ENOUGH: a client that read the bridge ONCE (before it
+/// was even set up) and from then on only applied the events it was sent,
+/// with the client plugin's own fold, holds after every action exactly
+/// what a new client reads from the query service then. For the depositor
+/// who withdraws, a publisher, the treasury and an outsider; and nobody
+/// but the depositor is sent anything that is one account's.
+///
+/// The faults this catches: a change no event says (the open view would
+/// be wrong until it is opened anew), an event that says less than the
+/// row (a member the query service answers and the event lacks, or maps
+/// otherwise), the fold putting a member in the wrong place or a row in
+/// the wrong order, the query service and the plugin disagreeing on a
+/// field's name or a number's form, and an account's deposit or
+/// withdrawal sent to somebody else.
+#[psibase::test_case(packages("EthBridge", "EthRelay", "Signing"))]
+fn a_client_that_folds_the_events_it_is_sent_holds_what_a_new_client_reads(
+    chain: Chain,
+) -> Result<(), Error> {
+    let f = fixture();
+    let (alice, treasury, publisher, outsider) = (
+        account!("alice"),
+        account!("treasury"),
+        account!("publisher"),
+        account!("outsider"),
+    );
+    let providers = set_up(&chain, &f)?;
+    chain.new_account(outsider)?;
+    assert_eq!(ui_events(&chain), vec![]);
+
+    // Each opens its client before the bridge is set up: ONE read.
+    let mut clients: Vec<Client> = [alice, publisher, treasury, outsider]
+        .into_iter()
+        .map(|account| {
+            let (public, mine) = read_as(&chain, account);
+            assert_eq!(public, plugin::Public::default(), "not set up: nothing");
+            assert_eq!(mine, plugin::Mine::default());
+            Client {
+                account,
+                public,
+                mine,
+                own: 0,
+            }
+        })
+        .collect();
+
+    // After an action: every client applies the events it was sent, and
+    // holds what a new client of the same account reads now.
+    let step = |what: &str, clients: &mut Vec<Client>| {
+        let events = ui_events(&chain);
+        assert!(!events.is_empty(), "{what}: something was said");
+        for (readers, event) in &events {
+            for client in clients.iter_mut() {
+                // (To everybody, or to these accounts.)
+                if readers
+                    .as_ref()
+                    .is_some_and(|to| !to.contains(&client.account))
+                {
+                    continue;
+                }
+                if matches!(event, BridgeUi::Credited { .. } | BridgeUi::Request { .. }) {
+                    client.own += 1;
+                }
+                client.public.take(event);
+                client.mine.take(client.account, event);
+            }
+        }
+        for client in clients.iter_mut() {
+            let (public, mine) = read_as(&chain, client.account);
+            // (What the bridge holds for an account is a row of the token
+            // service, which the wallet's plugin says: no event of the
+            // bridge's carries it, and the fold leaves it as it was.)
+            client.mine.held = mine.held;
+            assert_eq!(client.public, public, "{what}: {}", client.account);
+            assert_eq!(client.mine, mine, "{what}: {}", client.account);
+        }
+    };
+
+    bind(&chain, &f).ok()?;
+    step("init", &mut clients);
+    assert!(
+        clients[3].public.bridge.is_some(),
+        "an outsider sees the bridge"
+    );
+
+    at(&chain, 9014);
+    push(
+        &chain,
+        vec![ethrelay::Wrapper::pack_from(publisher).update(fact(&f, "deposit_update"))],
+        &[f["proofs"]["deposit_update"].clone()],
+    )
+    .ok()?;
+    let block = f["evm"]["deposit"]["block"]["hash"].as_str().unwrap();
+    push(
+        &chain,
+        vec![Wrapper::pack_from(publisher).deposit(block.into(), fact(&f, "deposit"))],
+        &[f["proofs"]["deposit"].clone()],
+    )
+    .ok()?;
+    step("deposit", &mut clients);
+
+    let address = f["evm"]["payments"][0]["address"].as_str().unwrap();
+    Wrapper::push_from(&chain, alice)
+        .withdraw(address.into(), 100_000)
+        .get()?;
+    step("withdraw", &mut clients);
+    Wrapper::push_from(&chain, alice).cancel(1).get()?;
+    step("cancel", &mut clients);
+    Wrapper::push_from(&chain, alice)
+        .withdraw(address.into(), 800_000)
+        .get()?;
+    step("withdraw again", &mut clients);
+    Wrapper::push_from(&chain, publisher).makeBatch().get()?;
+    step("makeBatch", &mut clients);
+    chain.start_block();
+    sign(&chain, &providers, 1)?;
+    Wrapper::push_from(&chain, publisher).gather(0, 1).get()?;
+    step("gather", &mut clients);
+    sign(&chain, &providers, 0)?;
+    Wrapper::push_from(&chain, publisher).gather(0, 0).get()?;
+    step("gather, the second", &mut clients);
+    at(&chain, 9024);
+    push(
+        &chain,
+        vec![ethrelay::Wrapper::pack_from(publisher).update(fact(&f, "completed_update"))],
+        &[f["proofs"]["completed_update"].clone()],
+    )
+    .ok()?;
+    push(
+        &chain,
+        vec![Wrapper::pack_from(publisher).complete(
+            0,
+            f["evm"]["completed"]["block"]["hash"]
+                .as_str()
+                .unwrap()
+                .into(),
+            fact(&f, "completed"),
+        )],
+        &[f["proofs"]["completed"].clone()],
+    )
+    .ok()?;
+    step("complete", &mut clients);
+
+    // What the depositor holds at the end is the whole story: the deposit,
+    // and both withdrawals, the newest first, as they ended.
+    let hers = &clients[0];
+    assert_eq!(hers.mine.deposits.len(), 1);
+    assert_eq!(
+        hers.mine
+            .withdrawals
+            .iter()
+            .map(|w| (w.id, w.status, w.batch))
+            .collect::<Vec<_>>(),
+        vec![
+            (2, ui::status::PAID, Some(0)),
+            (1, ui::status::CANCELLED, None)
+        ]
+    );
+    // (The deposit; and a withdrawal asked for, cancelled, another asked
+    // for, put into a batch, paid.)
+    assert_eq!(hers.own, 6);
+    let settled = hers.public.clone();
+    assert_eq!(
+        (
+            settled
+                .bridge
+                .as_ref()
+                .map(|b| (b.reserve, b.locked, b.batch)),
+            settled
+                .batches
+                .iter()
+                .map(|b| (b.nonce, b.status, b.gathered, b.ready))
+                .collect::<Vec<_>>()
+        ),
+        (
+            Some((200_000, 0, None)),
+            vec![(0, ui::batch_status::SETTLED, 0b011, true)]
+        )
+    );
+    // Everybody else holds the same of what is everybody's, and was sent
+    // NOTHING that is one account's: the publisher who proved her deposit
+    // and made her batch, the treasury that was paid her fees, an outsider.
+    for other in &clients[1..] {
+        assert_eq!(other.public, settled, "{}", other.account);
+        assert_eq!(
+            other.own, 0,
+            "{} was sent what is one account's",
+            other.account
+        );
+        assert!(
+            other.mine.deposits.is_empty() && other.mine.withdrawals.is_empty(),
+            "{}",
+            other.account
+        );
+    }
+    Ok(())
+}
+
 /// AN EVENT'S DATA IS BOUNDED BY ITS TYPE: each text member has its most
 /// bytes, so the largest of each event is this, and all are far below the
 /// 2,048 bytes an event's data may be (`psibase/UiEvent.hpp`).

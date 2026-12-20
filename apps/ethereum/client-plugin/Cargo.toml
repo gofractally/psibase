@@ -1,36 +1,37 @@
 [package]
 name = "ethereum-client-plugin"
-description = "The ETH bridge's client plugin (eth's /client-plugin.wasm): the bridge's state, the user's deposits and withdrawals, and the commands a user gives"
-version = "0.29.0"
-edition = "2021"
-publish = false
+description = "The Ethereum bridge's client plugin (/client/client-plugin.wasm): the bridge, the signed-in account's deposits and withdrawals and the batches, kept and answered live, and what a user does"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
 
 [lib]
+# cdylib: the wasm file. rlib: so the tests can link it natively.
 crate-type = ["cdylib", "rlib"]
 doctest = false
 
 [dependencies]
-psio = { path = "../../../external/psio/rust/psio" }
-psibase_client_plugin = { path = "../../../rust/psibase_client_plugin" }
 ethereum-client-api = { path = "api" }
-# The wallet's client plugin adds the user's deposit into what the bridge
+# The service crate, for two things: the UI events the service says, as
+# the service itself declares them, and packing an action's arguments with
+# the service's own declaration.
+ethbridge = { path = "../service" }
+# The facts and witnesses of Ethereum evidence, as the bridge's service and
+# the relay's validator read them: the claim of a proof is the commitment
+# of its fact, computed by the same code. (A witness is checked on the
+# chain, by the validator, not here.)
+ethrelay-core = { path = "../../eth-relay/core" }
+# The wallet's client plugin adds the user's payment into what the bridge
 # holds for them: a plugin adds only its own service's actions.
 tokens-client-api = { path = "../../../packages/user/Tokens/client-plugin/api" }
-# The facts and witnesses of Ethereum evidence, as the bridge's service and
-# `verify-eth` read them: the claim of a proof is the commitment of its
-# fact, computed by the same code. Plain Rust (no BLS: a witness is checked
-# on the chain, by `verify-eth`, not here).
-ethrelay-core = { path = "../../eth-relay/core" }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-
-[profile.release]
-opt-level = "s"
-lto = true
-strip = true
-
-# A workspace of its own (as packages/system/VirtualServer/client-plugin):
-# a plain wasm module for wasm32-unknown-unknown, with no dependency on the
-# chain's crates: actions are packed by hand.
-[workspace]
-members = ["api"]
+psibase.workspace = true
+psibase_client_plugin.workspace = true
+psio.workspace = true
+# `pql_query!`: the queries of the wallet's plugin (what the bridge holds
+# for the account) and of the relay's plugin are prepared when the plugin
+# is built, against the schemas they publish (wallet-schema.bin and
+# relay-schema.bin, which ./build.sh puts here).
+psio-pql-macros.workspace = true
+serde.workspace = true
+serde_json.workspace = true

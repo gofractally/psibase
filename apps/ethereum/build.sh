@@ -1,15 +1,15 @@
 #!/bin/sh
 # Builds the Ethereum bridge and puts together the folder to deploy.
 #
-#   ./build.sh          build the service, the query service, the client
-#                       plugin and the terminal view; the result is ethereum.app/
+#   ./build.sh          build the service, the query service and the client
+#                       plugin; the result is ethereum.app/
 #   ./build.sh test     run every test (no node needed)
 #   ./build.sh fixtures write the Ethereum test evidence again: this app's
 #                       core/fixtures/vault-fixture.json (offchain/fixtures
 #                       runs the checked-in vault in an EVM) and, from it,
 #                       the relay's core/fixtures/relay-fixture.json
 #
-# It needs, on PATH: cargo (with the targets wasm32-wasip1 and wasm32-unknown-unknown), node 22, unzip,
+# It needs, on PATH: cargo (with the target wasm32-wasip1), node 22, unzip,
 # and psibase's own tools `cargo-psibase` and `psitest`. Two settings, both
 # optional inside the psibase repository:
 #
@@ -62,9 +62,10 @@ test)
     # generator writes now, and the vault's code hash is its code's. Native,
     # in a workspace of its own (the EVM is linked into nothing else).
     (cd offchain/fixtures && cargo test)
-    # The client plugin against a scripted host, and the terminal view's screen.
-    (cd client-plugin && cargo test)
-    (cd cli && cargo test)
+    # The client plugin: plain Rust tests, run on this computer. They play
+    # the node, the wallet's plugin and the relay's plugin, and hold the
+    # published schema to what the plugin answers.
+    cargo test -p ethereum-client-api -p ethereum-client-plugin
     # The service and the query service on a simulated chain, with the
     # relay's and the signing app's packages beside them (service/src/tests.rs).
     cargo psibase test -p ethbridge
@@ -77,9 +78,10 @@ fixtures)
     ;;
 esac
 
-# The client plugin and the terminal view: plain wasm, no crate of the chain's.
-(cd client-plugin && cargo build --release --target wasm32-unknown-unknown)
-(cd cli && cargo build --release --target wasm32-unknown-unknown)
+# The client plugin. (It links the service's crate, for packing its actions
+# and for the events the service says, and so the psibase crate, which
+# needs the WASI target.)
+cargo build --release --target wasm32-wasip1 -p ethereum-client-plugin
 
 # The service and the query service, as the package the tests install.
 cargo psibase package -p ethbridge-pkg

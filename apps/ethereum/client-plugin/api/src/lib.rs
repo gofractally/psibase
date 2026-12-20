@@ -1,323 +1,515 @@
-//! The interface of the ETH bridge's client plugin (`eth`'s
-//! `/client-plugin.wasm`): everything a view shows and everything a user
-//! does with the bridge.
+//! The interface of the Ethereum bridge's client plugin (`eth`'s
+//! `/client/client-plugin.wasm`): what a view links.
 //!
-//! Amounts are in the bridge token's smallest unit (eight decimal places:
-//! one unit is 10 gwei), as digits in a string, and as a person writes
-//! them (`*_text`, a decimal with "ETH"). Ids, nonces and slots are digits
-//! in a string. An Ethereum address or hash is hex without `0x` where it
-//! comes from the chain, and with `0x` in what a person is to copy.
+//! WHAT A VIEW SHOWS it reads through LIVE QUERIES: it prepares its
+//! queries against the schema this crate carries ([`live::SCHEMA`], the
+//! file `schema.bin`; the same as text, with every field described, is
+//! `schema.graphql`), opens each with `live`, and is handed the first
+//! answer at once and the next whenever what the query selects changed. A
+//! view keeps no event handler, no cache and no timer, and never asks
+//! again by itself.
 //!
-//! A proof of what happened on Ethereum is published by `prove`: the
-//! plugin is handed the proof (it has no source of one: it reaches
-//! nothing outside its host) and sends it with the bridge's action.
+//! WHAT THE USER DOES is a typed intent of this interface: amounts are the
+//! token's units (one is 10 gwei), a request and a batch are their
+//! numbers. Each answers the id of the transaction that was applied; what
+//! it changed reaches the views through their live queries.
 //!
-//! NOTHING HERE HOLDS OR USES AN ETHEREUM KEY. Three things happen on
-//! Ethereum and need a transaction there: the deposit, executing a signed
-//! batch, and collecting what a batch allocated. For each the plugin says
-//! exactly what the transaction is ([`EthCall`]: to, value, data, chain),
-//! and the user's own Ethereum wallet sends it.
+//! WHAT HAPPENS ON ETHEREUM is said, not done: `deposit_call`,
+//! `batch_call` and `claim_call` answer an [`EthCall`], which the user's
+//! own Ethereum wallet sends. The plugin holds no Ethereum key and reaches
+//! no Ethereum node.
 
-use psibase_client_plugin::{interface, Connection, Page};
-use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+use psibase_client_plugin::interface;
+use psio::{GraphqlObject, JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
+/// The bridge's account, and its app.
 pub const SERVICE: &str = "eth";
 
-/// How current what the plugin holds is.
-pub mod sync {
-    /// Nothing was read yet.
-    pub const STARTING: &str = "starting";
-    /// Read at a block and followed: the bridge's events keep it current.
-    pub const LIVE: &str = "live";
-    /// Read at a block and not followed (nobody is signed in, or the node
-    /// is at its limit of subscribers): as of that block until `refresh`.
-    pub const READ: &str = "read";
-    /// The last read failed: what is shown is from before.
-    pub const STALE: &str = "stale";
-}
-
-/// One of the three custody signers.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Signer {
-    pub index: u32,
-    pub provider: String,
-    /// `0x` and 40 hex digits; empty before the bridge is initialized.
-    pub address: String,
-}
-
-/// The bridge, the relay, and who is signed in.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Summary {
-    /// Empty: nobody is signed in, or the caller is not this app's own
-    /// view (who is signed in is not another app's to be told here).
-    pub user: String,
-    /// `sync::*`
-    pub sync: String,
-    /// Why it is stale, when it is.
-    pub reason: String,
-    /// The block this is as of; 0: not read yet.
-    pub block: u32,
-    pub initialized: bool,
-    pub paused: bool,
-    pub chain_id: String,
-    /// `0x` and 40 hex digits.
-    pub vault: String,
-    pub token: u32,
-    /// Hundredths of a percent.
-    pub fee_bps: u32,
-    /// The publisher's share of the fee, hundredths of a percent.
-    pub publisher_bps: u32,
-    pub withdrawal_fee: String,
-    pub withdrawal_fee_text: String,
-    /// A batch is made at this many queued requests, or after five minutes.
-    pub batch_size: u32,
-    /// The batch that is outstanding; empty: none.
-    pub active_batch: String,
-    pub reserve: String,
-    pub reserve_text: String,
-    pub liability_text: String,
-    /// What is locked for withdrawals that were asked for.
-    pub escrow_text: String,
-    pub finalized_slot: String,
-    pub relay_paused: bool,
-    pub relay_reason: String,
-    pub signers: Vec<Signer>,
-    /// The chain's time when this was read: seconds since 1970.
-    pub now: String,
-}
-
-/// A credited deposit.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Deposit {
-    pub id: String,
-    pub owner: String,
-    pub amount: String,
-    pub amount_text: String,
-    pub credited_text: String,
-    pub fee_text: String,
-    pub bounty_text: String,
-    pub publisher: String,
-    /// The Ethereum block of its receipt: 64 hex digits.
-    pub block: String,
-}
-
-/// `Withdrawal::status`
+/// A withdrawal's `status`.
 pub mod status {
-    pub const QUEUED: u32 = 0;
-    pub const COMMITTED: u32 = 1;
-    pub const ALLOCATED: u32 = 2;
-    pub const CANCELLED: u32 = 3;
-    pub fn text(status: u32) -> &'static str {
-        match status {
-            QUEUED => "queued",
-            COMMITTED => "in a batch",
-            ALLOCATED => "allocated on Ethereum",
-            CANCELLED => "cancelled",
-            _ => "unknown",
-        }
+    /// Waiting for the next batch: its owner may still cancel it.
+    pub const QUEUED: u8 = 0;
+    /// In a batch: the bridge fixed the payment the vault is to make.
+    pub const IN_BATCH: u8 = 1;
+    /// The vault's execution of its batch is proven: paid on Ethereum (or
+    /// kept by the vault for its recipient to collect).
+    pub const PAID: u8 = 2;
+    /// Cancelled: what was locked for it is held for its owner again.
+    pub const CANCELLED: u8 = 3;
+}
+
+/// A batch's `status`.
+pub mod batch_status {
+    /// Made: being signed, or signed and not yet proven executed.
+    pub const OUTSTANDING: u8 = 0;
+    /// The vault's execution of it is proven: settled.
+    pub const SETTLED: u8 = 1;
+}
+
+/// Wei in one unit of the bridge's token (10 gwei).
+pub const WEI_PER_UNIT: u128 = 10_000_000_000;
+
+/// Units as a person reads them: `1.50000000 ETH`.
+pub fn eth(units: u64) -> String {
+    format!("{}.{:08} ETH", units / 100_000_000, units % 100_000_000)
+}
+
+/// A decimal a person typed, in units: at most eight places, more than
+/// nothing, within what the token can hold. Otherwise why not, in words.
+pub fn units(text: &str) -> Result<u64, String> {
+    let text = text.trim();
+    let text = text
+        .strip_suffix("ETH")
+        .or_else(|| text.strip_suffix("eth"))
+        .unwrap_or(text)
+        .trim();
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    let plain = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    if whole.is_empty()
+        || !plain(whole)
+        || !plain(fraction)
+        || (text.contains('.') && fraction.is_empty())
+    {
+        return Err("an amount is a number of ETH, like 0.1".to_string());
     }
+    if fraction.len() > 8 {
+        return Err("an amount has at most eight decimal places (one unit is 10 gwei)".to_string());
+    }
+    let too_much = || "that is more than the bridge's token can hold".to_string();
+    let whole: u64 = whole.parse().map_err(|_| too_much())?;
+    let fraction: u64 = format!("{fraction:0<8}").parse().map_err(|_| too_much())?;
+    let units = whole
+        .checked_mul(100_000_000)
+        .and_then(|n| n.checked_add(fraction))
+        .ok_or_else(too_much)?;
+    if units == 0 {
+        return Err("an amount is more than nothing".to_string());
+    }
+    Ok(units)
 }
 
-/// A withdrawal request.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Withdrawal {
-    pub id: String,
-    pub owner: String,
-    /// `0x` and 40 hex digits.
+/// One of the vault's three signers.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct Signer {
+    /// 0, 1 or 2.
+    pub index: u32,
+    /// The signing provider whose key it is.
+    pub provider: String,
+    /// The key's Ethereum address (40 hex digits, no `0x`).
     pub address: String,
-    pub amount: String,
-    pub amount_text: String,
-    pub fee_text: String,
-    /// Seconds since 1970.
-    pub created: String,
-    /// `status::*`
-    pub status: u32,
-    pub status_text: String,
-    /// The batch it is in; empty: none.
-    pub batch: String,
-    /// The signed-in user may cancel it (theirs, and still queued).
-    pub can_cancel: bool,
 }
 
-/// One payment of a batch, as Ethereum will see it. It does not say
-/// whose it is: a user finds their own by their withdrawal's `batch`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Payment {
-    pub address: String,
-    pub amount_text: String,
+/// The bridge: its terms and its totals.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct Bridge {
+    /// The bridge's token: one unit is 10 gwei.
+    pub token: u32,
+    /// The Ethereum network the vault is on.
+    pub chain_id: u64,
+    /// The vault's address there (40 hex digits, no `0x`).
+    pub vault: String,
+    /// The bridge is stopped: it takes no deposit proof and no withdrawal.
+    pub paused: bool,
+    /// The share of a deposit kept as its fee, in hundredths of a percent.
+    pub fee_bps: u32,
+    /// The share of that fee paid to whoever published the deposit's
+    /// proof, in hundredths of a percent; the rest is the treasury's.
+    pub publisher_bps: u32,
+    /// What a withdrawal costs, in units.
+    pub withdrawal_fee: u64,
+    /// How many queued withdrawals make a batch at once (fewer wait five
+    /// minutes).
+    pub batch_size: u32,
+    /// The account the bridge's fees are held for.
+    pub treasury: String,
+    /// The vault's three signers, two of whom must sign a batch.
+    pub signers: Vec<Signer>,
+    /// The units in the vault.
+    pub reserve: u64,
+    /// Of them, locked for withdrawals asked for and not yet paid.
+    pub locked: u64,
+    /// The one batch outstanding; null: none is.
+    pub batch: Option<u64>,
 }
 
-/// A batch of withdrawals: what two of the three signers sign.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Batch {
-    pub nonce: String,
-    pub total_text: String,
-    pub payments: Vec<Payment>,
-    pub digest: String,
-    /// For each signer: its provider has published its signature.
-    pub published: Vec<bool>,
-    /// For each signer: the bridge has gathered it.
-    pub gathered: Vec<bool>,
-    /// Two signatures are gathered: the batch can be executed on Ethereum.
-    pub ready: bool,
-    /// Its execution on Ethereum was proved here.
-    pub finalized: bool,
-    /// In words: what it waits for.
-    pub stage: String,
-    /// The Ethereum block that finalized it; empty before.
+/// A deposit that was proven and credited.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct Deposit {
+    /// The vault's number of the deposit.
+    pub id: u64,
+    /// What was deposited, in units.
+    pub amount: u64,
+    /// What of it is held for the account.
+    pub credited: u64,
+    /// What was kept as the fee.
+    pub fee: u64,
+    /// What of the fee went to whoever published the proof.
+    pub bounty: u64,
+    /// Who published the proof.
+    pub publisher: String,
+    /// The Ethereum block it was proven in (64 hex digits).
     pub block: String,
+}
+
+/// A withdrawal as it is now.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct Withdrawal {
+    /// The request's number; 0 for one asked here that the chain has not
+    /// said yet (`pending`).
+    pub id: u64,
+    /// The Ethereum address it pays (40 hex digits, no `0x`).
+    pub address: String,
+    /// What is paid, in units.
+    pub amount: u64,
+    /// What it costs, in units.
+    pub fee: u64,
+    /// When it was asked (seconds since 1970); 0 while `pending`.
+    pub created: u64,
+    /// 0 waiting for a batch; 1 in a batch; 2 paid; 3 cancelled
+    /// ([`status`]).
+    pub status: u8,
+    /// The batch it is in; null: none.
+    pub batch: Option<u64>,
+    /// Its owner may still cancel it: it waits for a batch.
+    pub can_cancel: bool,
+    /// What the user did here and the chain has not yet said: asked for
+    /// (the row is new), or cancelled (its status is 3). Replaced by the
+    /// chain's word, or taken back if the transaction is refused.
+    pub pending: bool,
+}
+
+/// What is the signed-in account's own.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct Mine {
+    /// What the bridge holds for the account, in units: what a withdrawal
+    /// is taken from, and the account's to take into its own balance.
+    pub held: u64,
+    /// Its credited deposits, the newest (the vault's highest number)
+    /// first: at most 50.
+    pub deposits: Vec<Deposit>,
+    /// Its withdrawals, whatever became of them, the newest first: at
+    /// most 50.
+    pub withdrawals: Vec<Withdrawal>,
+}
+
+/// A batch of withdrawals as it is now.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct Batch {
+    /// The batch's number: the vault executes them in order.
+    pub nonce: u64,
+    /// 0 outstanding; 1 settled ([`batch_status`]).
+    pub status: u8,
+    /// Bit `i` is set when signer `i`'s signature is gathered.
+    pub gathered: u8,
+    /// Two are: the batch's call can be sent to the vault.
+    pub ready: bool,
+    /// How many payments it makes.
+    pub count: u32,
+    /// Their sum, in units.
+    pub total: u64,
+    /// The Ethereum block whose proof settled it; empty before.
+    pub block: String,
+}
+
+/// One payment of a batch, as Ethereum will see it. Whose it is, is its
+/// owner's to know: it is not said.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct Payment {
+    /// The Ethereum address paid (40 hex digits, no `0x`).
+    pub address: String,
+    /// In units.
+    pub amount: u64,
+}
+
+/// What a batch pays and how it is signed.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct BatchDetail {
+    pub nonce: u64,
+    /// Its payments, in the order the vault makes them.
+    pub payments: Vec<Payment>,
+    /// What the three signers sign (64 hex digits).
+    pub digest: String,
+    /// For each of the three signers: its provider has published its
+    /// signature, so it can be gathered. THE SIGNING APP'S, AS OF WHEN
+    /// THE BATCH WAS READ: the bridge is not told when one is published.
+    pub published: Vec<bool>,
+    /// The call to the vault that executes the batch (hex, no `0x`), once
+    /// two signatures are gathered; empty before.
+    pub call: String,
+}
+
+/// An execution header the Ethereum relay holds.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct Header {
+    /// The block's number.
+    pub number: u64,
+    /// The block's hash (64 hex digits).
+    pub hash: String,
+}
+
+/// The Ethereum relay, as the relay's own app says it.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct Relay {
+    /// The relay's app is told each change as the relay makes it. False:
+    /// this is as of when the relay's app last read it.
+    pub current: bool,
+    /// Which Ethereum network: its genesis validators root (64 hex
+    /// digits).
+    pub network: String,
+    /// The slot of the finalized beacon block, and that block's root.
+    pub slot: u64,
+    pub root: String,
+    /// That slot's time (seconds since 1970).
+    pub time: u64,
+    /// The sync-committee period the relay is in.
+    pub period: u64,
+    /// How many execution headers the relay holds, and the most it holds.
+    pub kept: u32,
+    pub capacity: u32,
+    /// From this time on (seconds since 1970) the relay is stale, until
+    /// finality moves on: no proof counts.
+    pub stale_at: u64,
+    /// From this time on no finality update is taken.
+    pub expires_at: u64,
+    /// The relay is stopped, and why (empty while it runs).
+    pub paused: bool,
+    pub reason: String,
+    /// The execution headers the relay took last, the newest taken first:
+    /// a deposit's or a batch's proof names one of the blocks the relay
+    /// holds.
+    pub headers: Vec<Header>,
 }
 
 /// A transaction for the user's own Ethereum wallet to send. The plugin
-/// sends nothing to Ethereum and holds no Ethereum key.
+/// says what it is; it sends nothing to Ethereum.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct EthCall {
-    /// What it does, in words.
-    pub what: String,
-    pub chain_id: String,
-    /// `0x` and 40 hex digits: the vault.
+    /// The Ethereum network it is for.
+    pub chain_id: u64,
+    /// The contract called: the vault (40 hex digits, no `0x`).
     pub to: String,
-    /// Wei, as digits; "0" where the call carries none.
+    /// The ETH sent with it, in wei, as digits.
     pub value_wei: String,
-    /// The value as a person writes it; empty where there is none.
-    pub value_text: String,
-    /// `0x` and the call's data.
-    pub data: String,
-    /// A ready command line for Foundry's `cast` (the key and the node are
-    /// the user's: `--rpc-url` and a signer are left to them).
-    pub command: String,
+    /// The call's data.
+    pub data: Vec<u8>,
+    /// What it does, in words for a person.
+    pub text: String,
 }
 
-/// What the bridge holds for the signed-in account (`eth.<account>.16`
-/// at the token service): what a withdrawal is taken from. It is the
-/// account's own: deposits credited by the bridge arrive here, and the
-/// account takes it into its balance with the wallet.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Held {
-    pub units: String,
-    pub text: String,
-    /// The block it was read at; 0: the node did not say.
-    pub block: u32,
-}
-
-/// What a command did.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Receipt {
-    /// The transaction's id, in hex.
-    pub transaction: String,
-    /// The block it was applied in; 0: the node did not say.
-    pub block: u32,
-    /// What it was, in words.
-    pub text: String,
+pub mod live {
+    /// The schema the plugin publishes: what queries are prepared against.
+    /// (Kept the plugin's own by a test of the plugin's crate.)
+    pub const SCHEMA: &[u8] = include_bytes!("../schema.bin");
+    /// The most deposits one `credited` asks about.
+    pub const MAX_IDS: usize = 32;
 }
 
 interface! {
     pub trait Api = "eth" {
+        /// Sent once by the host when the plugin starts.
         fn login(user: String, service: String, chain: String);
+
         /// What the app says of itself on the landing page.
         fn card() -> psibase_client_plugin::card::Card;
 
-        // WHO MAY CALL WHAT. "Anybody": any app's view or plugin; the
-        // answer is the bridge's own and says nothing of the user. "Own
-        // view": this app's own view (a page or terminal view of
-        // `eth`, with no other app in the chain of calls), for a
-        // signed-in user; anybody else is refused, so no other app learns
-        // what is the user's or acts for them.
+        // Every method below is for THIS APP'S OWN VIEW (a page or a
+        // terminal view of `eth`, with no other app in the chain of
+        // calls): another app that calls is refused, so none learns what
+        // is the account's own or acts for it.
 
-        // ---- reads: anybody (the bridge's own state) ----
-        /// The bridge and the relay, as last read. `user` is said to this
-        /// app's own view only.
-        fn summary() -> Summary;
-        /// Reads the bridge's state again from the node: how a view learns
-        /// of what no event of the bridge's says (Ethereum's finality).
-        fn refresh() -> Summary;
-        /// Batches by nonce: status, signatures, and the payments as
-        /// Ethereum will see them (not whose they are).
-        fn batches(page: Page) -> Connection<Batch>;
-        fn batch(nonce: String) -> Option<Batch>;
+        /// Opens a live query: `query` is a request a view prepared
+        /// against the plugin's schema ([`live::SCHEMA`]). Answered at
+        /// once, and again whenever what it selects changed.
+        fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
 
-        // ---- reads: own view (the signed-in user's own) ----
-        /// The signed-in user's credited deposits, newest last. There is
-        /// no list of everybody's.
-        fn deposits(page: Page) -> Connection<Deposit>;
-        /// One deposit of the signed-in user's, by the vault's id.
-        fn deposit(id: String) -> Option<Deposit>;
-        /// The signed-in user's withdrawal requests. There is no list of
-        /// everybody's.
-        fn withdrawals(page: Page) -> Connection<Withdrawal>;
-        /// What the bridge holds for the signed-in account.
-        fn held() -> Held;
+        /// Asks the bridge to pay `amount` units to the Ethereum
+        /// `address`. The amount and the fee are taken out of what the
+        /// bridge holds for the user; what is missing there is put in
+        /// from the user's own balance by the wallet's plugin, in the same
+        /// transaction (the wallet may ask the user first). The request
+        /// shows among the user's withdrawals at once, as `pending`.
+        /// Answers the transaction's id.
+        fn withdraw(address: String, amount: u64) -> String;
 
-        // ---- what happens on Ethereum: said, not done ----
-        /// The deposit of `amount` (a decimal of ETH with at most eight
-        /// places) for the signed-in account: `vault.deposit(account)`.
-        /// Own view: it names the account.
-        fn deposit_request(amount: String) -> EthCall;
-        // The next two: anybody (a batch's call and a recipient's claim
-        // are the same for everybody).
-        /// Executing a batch that has two signatures: `vault.execute(...)`.
-        /// Anybody may send it and pays its gas.
-        fn batch_call(nonce: String) -> EthCall;
-        /// Collecting what batches allocated to `recipient`:
-        /// `vault.claimFor(recipient)`. Anybody may send it.
+        /// Cancels the user's own withdrawal that still waits for a batch:
+        /// what was locked for it is held for the user again. Shows at
+        /// once, as `pending`. Answers the transaction's id.
+        fn cancel(request: u64) -> String;
+
+        /// Makes a batch of the queued withdrawals (anybody may, once
+        /// enough wait or the oldest waited five minutes). Answers the
+        /// transaction's id.
+        fn make_batch() -> String;
+
+        /// Gathers signer `signer`'s (0, 1 or 2) published signature of
+        /// batch `batch` into the bridge (anybody may). Answers the
+        /// transaction's id.
+        fn gather(batch: u64, signer: u8) -> String;
+
+        /// Publishes proof steps: `steps` is one step, a list of steps or
+        /// a proof source's answer, as JSON (a fact and its witness
+        /// each). Each step is one transaction of the bridge's own action
+        /// with its evidence, sent after the one before was applied.
+        /// Answers the transactions' ids, in order.
+        fn prove(steps: String) -> Vec<String>;
+
+        /// The deposit of `amount` units into the vault for the signed-in
+        /// account, as a call for the user's Ethereum wallet. Answered
+        /// from what the plugin holds; refused while it holds nothing of
+        /// the bridge yet.
+        fn deposit_call(amount: u64) -> EthCall;
+
+        /// The call that executes batch `nonce` on the vault, once two
+        /// signatures are gathered. Answered from what the plugin holds
+        /// of that batch (a view shows the batch first); refused while it
+        /// holds nothing of it.
+        fn batch_call(nonce: u64) -> EthCall;
+
+        /// The call that collects what batches allocated to `recipient`
+        /// and the vault could not pay out at once.
         fn claim_call(recipient: String) -> EthCall;
-
-        // ---- commands: one transaction each. Own view. ----
-        /// Asks for `amount` (a decimal of ETH) to be paid to `address` on
-        /// Ethereum. The amount and the bridge's fee are taken from what
-        /// the bridge holds for the user; what is missing there is put in
-        /// first, by the wallet's plugin, IN THE SAME TRANSACTION (which
-        /// then crosses apps: the client shows it to the user).
-        fn withdraw(address: String, amount: String) -> Receipt;
-        /// Cancels a queued withdrawal of the user's.
-        fn cancel(request: String) -> Receipt;
-        /// Makes a batch of the queued withdrawals, when one is due.
-        fn make_batch() -> Receipt;
-        /// Has the bridge take in signer `signer`'s published signature.
-        fn gather(batch: String, signer: u32) -> Receipt;
-
-        // ---- proofs: transactions that carry evidence. Own view. ----
-        /// Publishes proofs of what happened on Ethereum. `steps` is JSON
-        /// text as a proof source makes it: one step
-        /// `{"fact": …, "witness": …, "block": …, "batch": …, "child": …}`
-        /// (the last three as the step needs them), a list of steps, or
-        /// the source's whole answer `{"steps": [...]}`. Each step is one
-        /// transaction, sent when the one before it was applied; what a
-        /// step is decides the bridge's action:
-        ///   a finality update, or a block header (`child`: the known
-        ///   block it is the parent of)                       -> `relay`
-        ///   a receipt with `block` and no `batch`            -> `deposit`
-        ///   a receipt with `block` and `batch`               -> `complete`
-        /// A transaction carries the evidence its action requires: the
-        /// claim (the fact's commitment, 32 bytes) and the witness as its
-        /// proof (at most 196608 bytes, the chain's own bound), checked by
-        /// the chain's the relay's validator (`ethrelay+255`) before the action runs. Anybody signed
-        /// in may publish (a deposit's publisher earns its bounty); the
-        /// plugin checks nothing of a witness and has no source of one.
-        /// Everything is read before anything is sent; a step the chain
-        /// refuses stops the rest, and the failure says how many were
-        /// published. A host that cannot carry evidence yet (a browser's,
-        /// today) refuses in its own words and nothing is sent.
-        fn prove(steps: String) -> Vec<Receipt>;
     }
 }
 
-pub mod events {
+#[cfg(test)]
+mod tests {
     use super::*;
-    interface! {
-        pub trait Api = "eth.events" {
-            /// What the plugin holds was read at `block`.
-            fn synced(block: u32);
-            /// A read failed: what is shown is from before.
-            fn stale(reason: String);
-            /// The bridge's state as held changed.
-            fn state_changed();
-            /// Deposits, withdrawals or batches may have changed: a view
-            /// reads the page it shows again.
-            fn activity_changed();
-            /// Something the user would want to know, in words (the
-            /// client shows it on its frame when this app is not in front).
-            fn notice(text: String);
+
+    #[test]
+    fn amounts_are_exact_integers_of_ten_gwei() {
+        assert_eq!(units("0.1"), Ok(10_000_000));
+        assert_eq!(units(" 1 ETH "), Ok(100_000_000));
+        assert_eq!(units("0.00000001"), Ok(1));
+        assert_eq!(units("184467440737.09551615"), Ok(u64::MAX));
+        for bad in [
+            "",
+            ".",
+            "1.",
+            ".5",
+            "-1",
+            "1e3",
+            "0x10",
+            "1,5",
+            "0",
+            "0.0",
+            "0.000000001",
+            "184467440737.09551616",
+            "99999999999999999999999",
+        ] {
+            assert!(units(bad).is_err(), "{bad}");
         }
+        assert_eq!(eth(1), "0.00000001 ETH");
+        assert_eq!(eth(150_000_000), "1.50000000 ETH");
+        assert_eq!(units(&eth(123_456_789)), Ok(123_456_789));
     }
 }

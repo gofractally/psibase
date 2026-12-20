@@ -1,0 +1,1513 @@
+//! The Ethereum bridge's live schema: what a view reads of the bridge, as
+//! queries that are answered again when their answer changes
+//! (gofractally/psibase#2583).
+//!
+//! A view prepares its queries against the schema this module's [`Root`]
+//! publishes (`api/schema.bin`; the same as text, with every field's
+//! description, is `api/schema.graphql`), opens each with `live`, and is
+//! handed the first answer at once and the next whenever what the query
+//! selects changed. It keeps no event handler, no timer, and never decides
+//! when to read again.
+//!
+//! HOW AN ANSWER IS MADE. A resolver never waits and asks nobody. Each
+//! field is answered from a read of the bridge's own query service: the
+//! resolver NOTES the read it needs ([`Need`]) and answers null for the
+//! moment; [`evaluate`] makes the noted reads and runs the query once more
+//! over what they answered, until nothing is missing: an answer is given
+//! whole. What was read is kept FOR EVERY OPEN QUERY (one read however
+//! many views show it), with the block it was read at.
+//!
+//! WHEN IT IS MADE AGAIN, AND WHAT IS READ FOR IT. Nothing is read because
+//! time passed. What says that something changed is THE BRIDGE'S UI EVENTS
+//! (`ethbridge::ui::BridgeUi`), which the plugin follows for a signed-in
+//! account, each put into what is kept WITH NO READ ([`took`]; the fold
+//! itself is `queries.rs`'s, which the service's tests run too):
+//! - `Terms`, `Totals` (to everybody): the bridge's terms and totals.
+//! - `Batch` (to everybody): the batch as it is now, first among the
+//!   batches or in place of what was held of it. What the batch pays and
+//!   the signers' published signatures are too much to say, and the
+//!   latter is the signing app's: a view that selects `batch(nonce)` has
+//!   it read, and read again at this word.
+//! - `Credited` (to the account alone): the deposit, first among its
+//!   deposits.
+//! - `Request` (to the account alone): its withdrawal as it is now, whole.
+//! An event of a block that what is kept was read at or after says
+//! nothing new, and is dropped.
+//!
+//! WHAT THE USER DID AND THE CHAIN HAS NOT SAID YET is the plugin's
+//! ([`Pending`]): a withdrawal asked for here shows first among the
+//! account's withdrawals at once, and one cancelled here shows as
+//! cancelled, each marked `pending` (and the answer `Live.pending`). The
+//! entry is dropped when the service says the request, and when the
+//! transaction is refused.
+//!
+//! WHAT THE BRIDGE HOLDS FOR THE ACCOUNT is a row of the token service,
+//! which the account may take from without the bridge being called: the
+//! bridge's events do not say it. The plugin keeps ONE live query of the
+//! wallet's plugin open (`heldBy`, what this app holds for the signed-in
+//! account: no grant is needed), and while the wallet is kept current its
+//! word is what `mine.held` says. Otherwise the figure is as of when the
+//! account's rows were read, and is read again after an event that moves
+//! it.
+//!
+//! THE ETHEREUM RELAY (`relay`) is another app's, which says it itself:
+//! the plugin keeps ONE live query of the relay's plugin open (anybody's
+//! to ask) while a view selects the field. This plugin follows no events
+//! but its own service's.
+//!
+//! Everything is read again when the subscription was lost and made again
+//! (events may have been missed), when another account signed in, and,
+//! while the node sends this plugin NO events (a visitor), when a query is
+//! opened anew and after the plugin's own command.
+//!
+//! WHO MAY OPEN ONE: anybody may open what is the bridge's own (it is
+//! public). What is one account's (`user`, `mine`) is for this app's own
+//! view: opened by anybody else, those fields fail.
+//!
+//! A read that failed FAILS ITS FIELD: it is null and its reason is among
+//! the answer's errors, in the plugin's words. The failure is KEPT, and
+//! the read is made again when the view opens the query anew (its "Try
+//! again"), or when something is said to have changed.
+
+use crate::api::live::MAX_IDS;
+use crate::api::{self, status};
+use crate::queries;
+use ethbridge::ui::BridgeUi;
+use psibase::UiEvents;
+use psibase_client_plugin::live::Live;
+use psibase_client_plugin::{self as pcp, envelope, host, Result, Signal};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The most headers of the relay's that are shown (the relay's own bound).
+pub const MAX_HEADERS: usize = 100;
+/// The wallet's app: whose plugin says what this app holds for an account.
+pub const WALLET: &str = "tokens";
+/// The Ethereum relay's app: whose plugin says the relay's state.
+pub const RELAY: &str = "ethrelay";
+
+thread_local! {
+    /// Something a live query may select changed.
+    static CHANGED: Signal = Signal::new();
+    /// What was read, for every open query.
+    static KEPT: RefCell<Kept> = RefCell::default();
+    /// The node sends this plugin its service's events now.
+    static FOLLOWED: Cell<bool> = const { Cell::new(false) };
+    /// The newest block anything kept is known to be as of.
+    static BLOCK: Cell<u32> = const { Cell::new(0) };
+    /// How many events were taken, and the block of the newest: a read
+    /// that was on its way meanwhile may lack them, and is made again.
+    static FOLDS: Cell<u64> = const { Cell::new(0) };
+    static EVENT_BLOCK: Cell<u32> = const { Cell::new(0) };
+    /// The one subscription is being kept.
+    static LISTENING: Cell<bool> = const { Cell::new(false) };
+    /// The reads that are on their way, and the word that one of them
+    /// came back: a query that selects one of them waits for it, and
+    /// does not make it again.
+    static READING: RefCell<BTreeSet<Need>> = const { RefCell::new(BTreeSet::new()) };
+    static READ: Signal = Signal::new();
+    /// The relay's word: its plugin's live query, kept open. (Not part
+    /// of what is kept for an account: it is the same for everybody.)
+    static RELAY_WATCH: RefCell<Option<Relay>> = const { RefCell::new(None) };
+}
+
+/// A new client: nothing is kept, followed or on its way. For this
+/// crate's tests, which start more than one client on a thread.
+#[doc(hidden)]
+pub fn reset() {
+    KEPT.with(|kept| *kept.borrow_mut() = Kept::default());
+    FOLLOWED.with(|f| f.set(false));
+    BLOCK.with(|b| b.set(0));
+    FOLDS.with(|n| n.set(0));
+    EVENT_BLOCK.with(|b| b.set(0));
+    LISTENING.with(|l| l.set(false));
+    READING.with(|r| r.borrow_mut().clear());
+    RELAY_WATCH.with(|r| *r.borrow_mut() = None);
+}
+
+/// One read of the bridge's query service that a field is answered from.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Need {
+    /// What is everybody's: the bridge's terms and totals, and the batches.
+    Public,
+    /// What is the signed-in account's own.
+    Mine,
+    /// What this batch pays and how it is signed.
+    Batch(u64),
+    /// Whether each of these deposits of the vault's is credited.
+    Credited(Vec<u64>),
+}
+
+/// What a read answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Value {
+    Public(queries::Public),
+    Mine(queries::Mine),
+    Batch(Option<queries::BatchDetail>),
+    Credited(Vec<bool>),
+}
+
+/// A read as it is kept: the count of changes and the block it is as of,
+/// and its value or the failure's words.
+struct Read {
+    count: u64,
+    block: u32,
+    value: std::result::Result<Value, String>,
+}
+
+/// What the user did here that the chain has not said yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Did {
+    /// Asked the bridge to pay `amount` units to `address`, for `fee`.
+    Withdraw {
+        address: String,
+        amount: u64,
+        fee: u64,
+    },
+    /// Cancelled the withdrawal `request`.
+    Cancel { request: u64 },
+}
+
+/// One of them, as it is kept.
+struct Pending {
+    key: u64,
+    did: Did,
+    /// The block its transaction was applied in, once it was and the
+    /// node said: a read of that block or a later one has it.
+    applied: Option<u32>,
+}
+
+/// The wallet's word on what the bridge holds for the account: its live
+/// query, kept open, and what it last answered.
+struct Wallet {
+    user: String,
+    token: u32,
+    /// (Kept: dropped, the query is withdrawn.)
+    _watch: pcp::live::Watch,
+    last: Option<Vec<u8>>,
+    /// In units; none: the wallet has not said, or said nothing usable.
+    held: Option<u64>,
+    /// The wallet is kept current by its own service's events.
+    followed: bool,
+    /// The wallet ended the query: it is opened again with the next query
+    /// a view opens.
+    ended: bool,
+}
+
+/// The relay's word: its plugin's live query, kept open, and what it last
+/// answered.
+struct Relay {
+    /// (Kept: dropped, the query is withdrawn.)
+    _watch: pcp::live::Watch,
+    last: Option<Vec<u8>>,
+    /// None: the relay's plugin has not said, said that the relay is not
+    /// set up, or said nothing usable. (`current` is not kept here.)
+    said: Option<api::Relay>,
+    /// The relay's plugin is kept current by its own service's events.
+    followed: bool,
+    /// The relay's plugin ended the query: it is opened again with the
+    /// next query a view opens.
+    ended: bool,
+}
+
+/// What the `relay` field is answered from.
+enum RelayShown {
+    /// The relay's plugin has not answered yet, or the relay is not set up.
+    Nothing,
+    /// The relay's plugin ended the query.
+    Ended,
+    /// What it last said, and whether it is kept current.
+    Said(bool, api::Relay),
+}
+
+fn relay_shown() -> RelayShown {
+    RELAY_WATCH
+        .try_with(|relay| match relay.borrow().as_ref() {
+            Some(r) if r.ended => RelayShown::Ended,
+            Some(r) => match &r.said {
+                Some(said) => RelayShown::Said(r.followed, said.clone()),
+                None => RelayShown::Nothing,
+            },
+            None => RelayShown::Nothing,
+        })
+        .unwrap_or(RelayShown::Nothing)
+}
+
+#[derive(Default)]
+struct Kept {
+    /// Who the reads were made for.
+    user: String,
+    reads: BTreeMap<Need, Read>,
+    /// Whether a deposit is credited, as far as it was read or said.
+    credited: BTreeMap<u64, bool>,
+    /// How many times each was said to need reading: everything, and what
+    /// is the account's own.
+    all: u64,
+    mine: u64,
+    wallet: Option<Wallet>,
+    /// What the user did here and the chain has not said, oldest first.
+    pending: Vec<Pending>,
+    next_pending: u64,
+}
+
+impl Kept {
+    /// The count of changes a read of `need` is as of.
+    fn count(&self, need: &Need) -> u64 {
+        self.all
+            + match need {
+                Need::Mine => self.mine,
+                Need::Public | Need::Batch(_) | Need::Credited(_) => 0,
+            }
+    }
+
+    /// The wallet's word, where it is in force: the wallet is kept
+    /// current and has said what is held for this account.
+    fn wallet_held(&self) -> Option<u64> {
+        self.wallet
+            .as_ref()
+            .filter(|w| w.user == self.user && w.followed && !w.ended)
+            .and_then(|w| w.held)
+    }
+
+    /// What is held of what is everybody's, where it was read.
+    fn public(&self) -> Option<&queries::Public> {
+        match self.reads.get(&Need::Public) {
+            Some(Read {
+                value: Ok(Value::Public(public)),
+                ..
+            }) => Some(public),
+            _ => None,
+        }
+    }
+}
+
+fn tell() {
+    let _ = CHANGED.try_with(Signal::notify_all);
+}
+
+fn kept<R>(f: impl FnOnce(&mut Kept) -> R) -> Option<R> {
+    KEPT.try_with(|kept| f(&mut kept.borrow_mut())).ok()
+}
+
+/// Everything is to be read again by the queries that select it.
+pub fn all_changed() {
+    kept(|k| {
+        k.all += 1;
+        k.credited.clear();
+    });
+    tell();
+}
+
+/// The plugin's own command was applied. While the service's events are
+/// followed the events say it, and nothing is read; otherwise everything
+/// is read again (a command may change what is everybody's and what is
+/// the account's own).
+pub fn own_command() {
+    if FOLLOWED.try_with(Cell::get).unwrap_or(false) {
+        return;
+    }
+    all_changed();
+}
+
+/// Whether the node sends the plugin its service's events now.
+pub fn followed(now: bool) {
+    if FOLLOWED.try_with(|f| f.replace(now)).unwrap_or(now) != now {
+        tell();
+    }
+}
+
+/// A block something kept is as of.
+pub fn at_block(block: u32) {
+    let _ = BLOCK.try_with(|b| b.set(b.get().max(block)));
+}
+
+/// The bridge's terms and totals as they are kept for the signed-in
+/// account; `None`: nothing is kept of them (they are to be read), or
+/// the bridge is not set up.
+pub fn bridge_kept() -> Option<queries::Bridge> {
+    let user = host::user();
+    KEPT.with(|kept| {
+        let k = kept.borrow();
+        (k.user == user)
+            .then(|| k.public().and_then(|public| public.bridge.clone()))
+            .flatten()
+    })
+}
+
+/// Whether what is everybody's is kept for the signed-in account.
+pub fn public_kept() -> bool {
+    let user = host::user();
+    KEPT.with(|kept| {
+        let k = kept.borrow();
+        k.user == user && k.public().is_some()
+    })
+}
+
+/// What is kept of batch `nonce`: its row among the batches, and its
+/// detail where a view had it read.
+pub fn batch_kept(nonce: u64) -> (Option<queries::Batch>, Option<queries::BatchDetail>) {
+    let user = host::user();
+    KEPT.with(|kept| {
+        let k = kept.borrow();
+        if k.user != user {
+            return (None, None);
+        }
+        let row = k
+            .public()
+            .and_then(|public| public.batches.iter().find(|b| b.nonce == nonce).cloned());
+        let detail = match k.reads.get(&Need::Batch(nonce)) {
+            Some(Read {
+                value: Ok(Value::Batch(detail)),
+                ..
+            }) => detail.clone(),
+            _ => None,
+        };
+        (row, detail)
+    })
+}
+
+/// What the bridge holds for the signed-in account, as far as it is kept:
+/// the wallet's word where it is in force, else as the account's rows
+/// were read. `None`: nothing is kept (it is to be read).
+pub fn held_kept() -> Option<u64> {
+    let user = host::user();
+    KEPT.with(|kept| {
+        let k = kept.borrow();
+        if k.user != user {
+            return None;
+        }
+        k.wallet_held().or(match k.reads.get(&Need::Mine) {
+            Some(Read {
+                count,
+                value: Ok(Value::Mine(mine)),
+                ..
+            }) if *count == k.count(&Need::Mine) => Some(mine.held),
+            _ => None,
+        })
+    })
+}
+
+/// Whether a withdrawal in this state may still be cancelled: the
+/// service's own rule (`cancel`), in no batch yet.
+pub fn can_cancel(state: u8) -> bool {
+    state == status::QUEUED
+}
+
+// --------------------------------------- what the user did, not yet said
+
+/// THE USER DID THIS HERE: it shows at once, as not yet said by the chain.
+/// Answers the entry's key, for [`refused`] and [`applied`].
+pub fn begin(did: Did) -> u64 {
+    let key = kept(|k| {
+        k.next_pending += 1;
+        let key = k.next_pending;
+        k.pending.push(Pending {
+            key,
+            did,
+            applied: None,
+        });
+        key
+    })
+    .unwrap_or(0);
+    tell();
+    key
+}
+
+/// Its transaction was refused: the entry is dropped, and what is shown
+/// goes back.
+pub fn refused(key: u64) {
+    kept(|k| k.pending.retain(|p| p.key != key));
+    tell();
+}
+
+/// Its transaction was applied (in `block`, where the node said). While
+/// the service's events are followed the entry stays until the service
+/// says the request (it may have already), or a read as of that block or
+/// a later one is kept; otherwise it is dropped now and what it changed
+/// is read ([`own_command`]).
+pub fn applied(key: u64, block: Option<u32>) {
+    let followed = FOLLOWED.try_with(Cell::get).unwrap_or(false);
+    kept(|k| {
+        let read_at = match k.reads.get(&Need::Mine) {
+            Some(Read {
+                block,
+                value: Ok(Value::Mine(_)),
+                ..
+            }) => *block,
+            _ => 0,
+        };
+        let has_it = block.is_some_and(|block| block != 0 && block <= read_at);
+        if !followed || has_it {
+            k.pending.retain(|p| p.key != key);
+        } else if let Some(entry) = k.pending.iter_mut().find(|p| p.key == key) {
+            entry.applied = block;
+        }
+    });
+    tell();
+    own_command();
+}
+
+/// THE SERVICE SAID THE REQUEST `id` (as `state`, to `address` of
+/// `amount`): what the user did here about it is no longer pending. A
+/// request that was not held and waits for a batch is the one asked for
+/// here, where one of that address and amount was.
+fn said_request(k: &mut Kept, held: bool, id: u64, address: &str, amount: u64, state: u8) -> bool {
+    let before = k.pending.len();
+    k.pending.retain(|p| p.did != Did::Cancel { request: id });
+    if !held && state == status::QUEUED {
+        if let Some(at) = k.pending.iter().position(|p| {
+            matches!(&p.did, Did::Withdraw { address: a, amount: n, .. } if a == address && *n == amount)
+        }) {
+            k.pending.remove(at);
+        }
+    }
+    k.pending.len() != before
+}
+
+/// ONE EVENT OF THE SERVICE, as a subscriber is sent it (its type bits and
+/// its data), of `block`, for the signed-in `user`: put into what is kept
+/// with no read. Whether anything a query may select changed.
+pub fn took(user: &str, block: u32, type_bits: u64, data: &[u8]) -> bool {
+    let Some(event) = BridgeUi::decode(type_bits, data) else {
+        return false;
+    };
+    at_block(block);
+    let _ = FOLDS.try_with(|n| n.set(n.get() + 1));
+    let _ = EVENT_BLOCK.try_with(|b| b.set(b.get().max(block)));
+    kept(|k| {
+        if k.user != user {
+            return false;
+        }
+        // (Sent to the account alone: another's is nobody's here. Told
+        // apart BY NUMBER: `queries.rs`.)
+        let Ok(me) = psibase::AccountNumber::from_exact(user) else {
+            return false;
+        };
+        match &event {
+            BridgeUi::Terms { .. } | BridgeUi::Totals { .. } | BridgeUi::Batch { .. } => {
+                // What is everybody's, where it is kept and was read
+                // BEFORE this event's block: the event changes it.
+                let mut changed = match k.reads.get_mut(&Need::Public) {
+                    Some(Read {
+                        block: read_at,
+                        value: Ok(Value::Public(public)),
+                        ..
+                    }) if *read_at < block => public.take(&event),
+                    _ => false,
+                };
+                if let BridgeUi::Batch { nonce, .. } = &event {
+                    // The batch's detail as it was read before this
+                    // block: its call may be whole now, and the signers
+                    // may have published. Read again by who selects it.
+                    let need = Need::Batch(*nonce);
+                    if k.reads.get(&need).is_some_and(|read| read.block < block) {
+                        k.reads.remove(&need);
+                        changed = true;
+                    }
+                }
+                changed
+            }
+            BridgeUi::Credited { owner, id, .. } | BridgeUi::Request { owner, id, .. }
+                if *owner == me =>
+            {
+                // What is the account's own, where it is kept and was
+                // read BEFORE this event's block: the event changes it.
+                let wallet_says = k.wallet_held().is_some();
+                let fresh = match k.reads.get_mut(&Need::Mine) {
+                    Some(Read {
+                        block: read_at,
+                        value: Ok(Value::Mine(mine)),
+                        ..
+                    }) if *read_at < block => Some(mine),
+                    _ => None,
+                };
+                let held = fresh
+                    .as_ref()
+                    .is_some_and(|mine| mine.withdrawals.iter().any(|w| w.id == *id));
+                let is_fresh = fresh.is_some();
+                let mut changed = fresh.is_some_and(|mine| mine.take(me, &event));
+                // (What is held moved, and the wallet does not say it:
+                // the account's rows are read again.)
+                let unsaid = is_fresh && !wallet_says;
+                let moves = match &event {
+                    BridgeUi::Credited { .. } => {
+                        changed |= k.credited.insert(*id, true) != Some(true);
+                        unsaid
+                    }
+                    BridgeUi::Request {
+                        address,
+                        amount,
+                        status: state,
+                        ..
+                    } => {
+                        changed |= said_request(k, held, *id, address.as_str(), *amount, *state);
+                        // (Asked, cancelled or paid: what is held moved.
+                        // Put into a batch: it did not.)
+                        *state != status::IN_BATCH && unsaid
+                    }
+                    _ => false,
+                };
+                if moves {
+                    k.mine += 1;
+                }
+                changed || moves
+            }
+            _ => false,
+        }
+    })
+    .unwrap_or(false)
+}
+
+// ------------------------------------------------ what the wallet says
+
+/// The wallet's prepared query of what THIS app holds for the signed-in
+/// account in the bridge's token.
+mod wallet {
+    psio_pql_macros::pql_query! {
+        pub mod held,
+        schema = "wallet-schema.bin",
+        query = "query($tokens: [Int!]!) { heldBy(tokens: $tokens) { rows { tokenId kind tag amount } more } }",
+    }
+}
+
+/// An answer of the wallet's plugin to the query above, as it writes one:
+/// these rows (token, kind, tag, amount). For this crate's tests, which
+/// play the wallet.
+#[doc(hidden)]
+pub fn wallet_answer(rows: &[(u32, u8, u64, &str)]) -> Vec<u8> {
+    let data = psio::to_pssz(&wallet::held::Data {
+        held_by: Some(Some(wallet::held::DataHeldBy {
+            rows: rows
+                .iter()
+                .map(|(token, kind, tag, amount)| wallet::held::DataHeldByRows {
+                    token_id: *token as _,
+                    kind: *kind as _,
+                    tag: *tag,
+                    amount: amount.to_string(),
+                })
+                .collect(),
+            more: false,
+        })),
+    });
+    let mut answer = vec![0u8];
+    answer.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    answer.extend_from_slice(&data);
+    answer.extend_from_slice(&psio::to_pssz(&Vec::<psio::graphql::FieldError>::new()));
+    answer
+}
+
+/// An amount as the wallet writes it ("0.00990000", the token's eight
+/// places) in units.
+pub fn units_said(amount: &str) -> Option<u64> {
+    let (whole, part) = amount.split_once('.').unwrap_or((amount, ""));
+    if whole.is_empty()
+        || part.len() > 8
+        || !whole
+            .bytes()
+            .chain(part.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let part: u64 = format!("{part:0<8}").parse().ok()?;
+    whole
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(100_000_000)?
+        .checked_add(part)
+}
+
+/// What an answer of the wallet's query says the bridge holds for the
+/// account: the row of the kind the bridge holds by (`eth.<account>.16`);
+/// no such row is nothing held. `None`: the answer says nothing usable.
+fn held_said(answer: &[u8], token: u32) -> Option<u64> {
+    let Ok(wallet::held::Answer::Data {
+        data: Some(wallet::held::Data {
+            held_by: Some(Some(held)),
+        }),
+        ..
+    }) = wallet::held::read(answer)
+    else {
+        return None;
+    };
+    let kind = ethbridge::HELD.value() as u64;
+    match held
+        .rows
+        .iter()
+        .find(|row| row.token_id as u64 == token as u64 && row.kind as u64 == kind && row.tag == 0)
+    {
+        Some(row) => units_said(&row.amount),
+        None => Some(0),
+    }
+}
+
+/// An answer of the wallet's live query, or its end.
+fn wallet_said(user: &str, token: u32, item: Result<Live>) {
+    let changed = kept(|k| {
+        let was = k.wallet_held();
+        let Some(wallet) = k
+            .wallet
+            .as_mut()
+            .filter(|w| w.user == user && w.token == token)
+        else {
+            return false;
+        };
+        match item {
+            Ok(item) => {
+                wallet.followed = item.followed;
+                if wallet.last.as_ref() != Some(&item.answer) {
+                    wallet.held = held_said(&item.answer, token);
+                    wallet.last = Some(item.answer);
+                }
+            }
+            // (Ended: nothing retries on a clock. It is opened again with
+            // the next query a view opens.)
+            Err(_) => {
+                wallet.ended = true;
+                wallet.held = None;
+            }
+        }
+        let now = k.wallet_held();
+        if now.is_none() && was.is_some() {
+            // The wallet's word is no longer in force: the figure is read.
+            k.mine += 1;
+        }
+        now != was
+    })
+    .unwrap_or(false);
+    if changed {
+        tell();
+    }
+}
+
+/// KEEPS THE WALLET'S LIVE ANSWER OF WHAT THE BRIDGE HOLDS open for the
+/// signed-in account (once), where the bridge's token is known.
+fn watch_wallet() {
+    let user = host::user();
+    if user.is_empty() {
+        return;
+    }
+    let token = KEPT.with(|kept| {
+        let k = kept.borrow();
+        (k.user == user)
+            .then(|| k.public().and_then(|public| public.bridge.as_ref()))
+            .flatten()
+            .map(|bridge| bridge.token)
+    });
+    let Some(token) = token else {
+        return;
+    };
+    // (One that ended stays ended until a view opens a query anew
+    // ([`serve`]): an end is not answered by asking again at once.)
+    let open = KEPT.with(|kept| {
+        kept.borrow()
+            .wallet
+            .as_ref()
+            .is_some_and(|w| w.user == user && w.token == token)
+    });
+    if open {
+        return;
+    }
+    let Ok(request) = (wallet::held::Variables {
+        tokens: vec![token as _],
+    })
+    .request() else {
+        return;
+    };
+    let of = user.clone();
+    let watch = pcp::live::watch(WALLET, request, move |item| wallet_said(&of, token, item));
+    KEPT.with(|kept| {
+        kept.borrow_mut().wallet = Some(Wallet {
+            user,
+            token,
+            _watch: watch,
+            last: None,
+            held: None,
+            followed: false,
+            ended: false,
+        })
+    });
+}
+
+// -------------------------------------------------- what the relay says
+
+/// The relay's prepared query of its own state and of the headers it took
+/// last, against the schema the relay's plugin publishes.
+mod relay {
+    psio_pql_macros::pql_query! {
+        pub mod state,
+        schema = "relay-schema.bin",
+        query = "{ relay { ready network slot root time period kept capacity staleAt expiresAt paused reason } headers { number hash } }",
+    }
+}
+
+/// An answer of the relay's plugin to the query above, as it writes one:
+/// a relay whose finalized slot is `slot`, holding the headers `first` to
+/// `last` (the newest first). For this crate's tests, which play the
+/// relay's plugin.
+#[doc(hidden)]
+pub fn relay_answer(ready: bool, slot: u64, first: u64, last: u64, paused: bool) -> Vec<u8> {
+    let headers = (first..=last)
+        .rev()
+        .map(|number| relay::state::DataHeaders {
+            number: number as _,
+            hash: format!("{number:064x}"),
+        })
+        .collect::<Vec<_>>();
+    let data = psio::to_pssz(&relay::state::Data {
+        relay: Some(Some(relay::state::DataRelay {
+            ready,
+            network: "01".repeat(32),
+            slot: slot as _,
+            root: format!("{slot:064x}"),
+            time: (1_700_000_000 + slot * 12) as _,
+            period: (slot / 8192) as _,
+            kept: headers.len() as _,
+            capacity: 32,
+            stale_at: (1_700_000_000 + (slot + 257) * 12) as _,
+            expires_at: (1_700_000_000 + (slot + 57344) * 12) as _,
+            paused,
+            reason: if paused {
+                "stopped for a test".to_string()
+            } else {
+                String::new()
+            },
+        })),
+        headers: Some(headers),
+    });
+    let mut answer = vec![0u8];
+    answer.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    answer.extend_from_slice(&data);
+    answer.extend_from_slice(&psio::to_pssz(&Vec::<psio::graphql::FieldError>::new()));
+    answer
+}
+
+/// What an answer of the relay's query says. `None`: the relay is not set
+/// up, or the answer says nothing usable.
+fn relay_state(answer: &[u8]) -> Option<api::Relay> {
+    let Ok(relay::state::Answer::Data {
+        data:
+            Some(relay::state::Data {
+                relay: Some(Some(relay)),
+                headers,
+            }),
+        ..
+    }) = relay::state::read(answer)
+    else {
+        return None;
+    };
+    relay.ready.then(|| api::Relay {
+        current: false,
+        network: relay.network,
+        slot: relay.slot as u64,
+        root: relay.root,
+        time: relay.time as u64,
+        period: relay.period as u64,
+        kept: relay.kept as u32,
+        capacity: relay.capacity as u32,
+        stale_at: relay.stale_at as u64,
+        expires_at: relay.expires_at as u64,
+        paused: relay.paused,
+        reason: relay.reason,
+        headers: headers
+            .unwrap_or_default()
+            .into_iter()
+            .take(MAX_HEADERS)
+            .map(|h| api::Header {
+                number: h.number as u64,
+                hash: h.hash,
+            })
+            .collect(),
+    })
+}
+
+/// An answer of the relay's live query, or its end.
+fn relay_said(item: Result<Live>) {
+    // (What the `relay` field shows: whether it is kept current, that it
+    // ended, and what it said.)
+    let shown = |r: &Relay| (r.followed, r.ended, r.said.clone());
+    let changed = RELAY_WATCH
+        .try_with(|watch| {
+            let mut watch = watch.borrow_mut();
+            let Some(relay) = watch.as_mut() else {
+                return false;
+            };
+            let before = shown(relay);
+            match item {
+                Ok(item) => {
+                    relay.followed = item.followed;
+                    if relay.last.as_ref() != Some(&item.answer) {
+                        relay.said = relay_state(&item.answer);
+                        relay.last = Some(item.answer);
+                    }
+                }
+                // (Ended: nothing retries on a clock. It is opened again with
+                // the next query a view opens.)
+                Err(_) => {
+                    relay.ended = true;
+                    relay.said = None;
+                }
+            }
+            shown(relay) != before
+        })
+        .unwrap_or(false);
+    if changed {
+        tell();
+    }
+}
+
+/// KEEPS THE RELAY'S LIVE ANSWER open (once), from when a view first
+/// selects it.
+fn watch_relay() {
+    // (One that ended stays ended until a view opens a query anew
+    // ([`serve`]): an end is not answered by asking again at once.)
+    if RELAY_WATCH.with(|relay| relay.borrow().is_some()) {
+        return;
+    }
+    let Ok(request) = (relay::state::Variables {}).request() else {
+        return;
+    };
+    let watch = pcp::live::watch(RELAY, request, relay_said);
+    RELAY_WATCH.with(|relay| {
+        *relay.borrow_mut() = Some(Relay {
+            _watch: watch,
+            last: None,
+            said: None,
+            followed: false,
+            ended: false,
+        })
+    });
+}
+
+// ------------------------------------------------------- what is selected
+
+/// What one run of a query is answered from.
+#[derive(Default)]
+pub struct Root {
+    /// The query was opened by this app's own view: what is one account's
+    /// is answered.
+    own: bool,
+    /// What this run selected and is not kept.
+    needs: RefCell<Vec<Need>>,
+    /// This run selected the relay's word.
+    relay: Cell<bool>,
+    /// This run's answer shows what the chain has not said yet.
+    pending: Cell<bool>,
+}
+
+impl Root {
+    /// A root for this app's own view. (For this crate's schema tests.)
+    #[doc(hidden)]
+    pub fn of_own_view() -> Root {
+        Root {
+            own: true,
+            ..Root::default()
+        }
+    }
+
+    /// The read's value; `None`: it is not kept (noted, and made before
+    /// the next run).
+    fn get(&self, need: Need) -> std::result::Result<Option<Value>, String> {
+        let held = KEPT.with(|kept| {
+            kept.borrow()
+                .reads
+                .get(&need)
+                .map(|read| read.value.clone())
+        });
+        match held {
+            Some(Ok(value)) => Ok(Some(value)),
+            Some(Err(why)) => Err(why),
+            None => {
+                self.needs.borrow_mut().push(need);
+                Ok(None)
+            }
+        }
+    }
+
+    /// What is one account's is for this app's own view.
+    fn own(&self) -> std::result::Result<(), String> {
+        if self.own {
+            Ok(())
+        } else {
+            Err("this is the account's own: for the Ethereum bridge's own view".to_string())
+        }
+    }
+}
+
+fn withdrawal_shown(w: queries::Withdrawal) -> api::Withdrawal {
+    api::Withdrawal {
+        can_cancel: can_cancel(w.status),
+        id: w.id,
+        address: w.address,
+        amount: w.amount,
+        fee: w.fee,
+        created: w.created,
+        status: w.status,
+        batch: w.batch,
+        pending: false,
+    }
+}
+
+fn batch_shown(b: queries::Batch) -> api::Batch {
+    api::Batch {
+        nonce: b.nonce,
+        status: b.status,
+        gathered: b.gathered,
+        ready: b.ready,
+        count: b.count,
+        total: b.total,
+        block: b.block,
+    }
+}
+
+// THE `///` LINES OF THE RESOLVERS BELOW ARE PUBLISHED: each is its field's
+// description for whoever reads this plugin's query schema. Notes on how
+// it is answered are `//`.
+#[psio::graphql_object(name = "Query")]
+impl Root {
+    /// The account this answer is of: who is signed in where the plugin
+    /// runs; empty for nobody. FOR THIS APP'S OWN VIEW: asked by anybody
+    /// else, this field fails. A view that shows what is one account's
+    /// (`mine`) selects it with what it shows, and shows nothing of an
+    /// answer that names another.
+    fn user(&self) -> std::result::Result<String, String> {
+        self.own()?;
+        Ok(host::user())
+    }
+
+    /// The bridge: its token, the Ethereum network and the vault it is
+    /// bound to, whether it is stopped, its fees, its batch size, its
+    /// treasury and the vault's three signers (its terms); and what is in
+    /// the vault, what of it is locked for withdrawals, and the one batch
+    /// outstanding (its totals). Null where the bridge is not set up on
+    /// this network. Anybody's to see. Answered again when the bridge is
+    /// set up and each time a deposit, a withdrawal, a cancellation or a
+    /// batch moves a total (the service says its terms and its totals to
+    /// everybody, whole; no read).
+    fn bridge(&self) -> std::result::Result<Option<api::Bridge>, String> {
+        Ok(match self.get(Need::Public)? {
+            Some(Value::Public(public)) => public.bridge.map(|b| api::Bridge {
+                token: b.token,
+                chain_id: b.chain_id,
+                vault: b.vault,
+                paused: b.paused,
+                fee_bps: b.fee_bps,
+                publisher_bps: b.publisher_bps,
+                withdrawal_fee: b.withdrawal_fee,
+                batch_size: b.batch_size,
+                treasury: b.treasury,
+                signers: b
+                    .signers
+                    .into_iter()
+                    .map(|s| api::Signer {
+                        index: s.index,
+                        provider: s.provider,
+                        address: s.address,
+                    })
+                    .collect(),
+                reserve: b.reserve,
+                locked: b.locked,
+                batch: b.batch,
+            }),
+            _ => None,
+        })
+    }
+
+    /// What is the signed-in account's own at the bridge: what the bridge
+    /// holds for it (`held`, units), its credited deposits (the newest
+    /// first, at most 50) and its withdrawals, whatever became of them
+    /// (the newest first, at most 50). Nobody signed in: nothing held, no
+    /// rows. FOR THIS APP'S OWN VIEW: asked by anybody else, this field
+    /// fails. Answered again when a deposit of the account's is credited
+    /// and as a withdrawal of its own is asked for, cancelled, put into a
+    /// batch or paid, here or on another device (the service says each to
+    /// the account, whole; no read); at once, marked `pending`, when the
+    /// user asks for or cancels one here; `held` follows the wallet's word
+    /// on what this app holds for the account, as it changes.
+    fn mine(&self) -> std::result::Result<Option<api::Mine>, String> {
+        self.own()?;
+        if host::user().is_empty() {
+            return Ok(Some(api::Mine::default()));
+        }
+        // (What is held is a row of the bridge's token, which the wallet
+        // is asked to follow: the token is the bridge's to say. A failure
+        // of that read is the bridge field's, not this one's.)
+        let _ = self.get(Need::Public);
+        Ok(match self.get(Need::Mine)? {
+            Some(Value::Mine(mine)) => {
+                let (held, pending) = KEPT.with(|kept| {
+                    let k = kept.borrow();
+                    (
+                        k.wallet_held(),
+                        k.pending.iter().map(|p| p.did.clone()).collect::<Vec<_>>(),
+                    )
+                });
+                let mut shown = api::Mine {
+                    held: held.unwrap_or(mine.held),
+                    deposits: mine
+                        .deposits
+                        .into_iter()
+                        .map(|d| api::Deposit {
+                            id: d.id,
+                            amount: d.amount,
+                            credited: d.credited,
+                            fee: d.fee,
+                            bounty: d.bounty,
+                            publisher: d.publisher,
+                            block: d.block,
+                        })
+                        .collect(),
+                    withdrawals: mine.withdrawals.into_iter().map(withdrawal_shown).collect(),
+                };
+                // What the user did here and the chain has not said yet,
+                // oldest first: the newest asked for ends up first.
+                for did in pending {
+                    self.pending.set(true);
+                    match did {
+                        Did::Withdraw {
+                            address,
+                            amount,
+                            fee,
+                        } => shown.withdrawals.insert(
+                            0,
+                            api::Withdrawal {
+                                id: 0,
+                                address,
+                                amount,
+                                fee,
+                                created: 0,
+                                status: status::QUEUED,
+                                batch: None,
+                                can_cancel: false,
+                                pending: true,
+                            },
+                        ),
+                        Did::Cancel { request } => {
+                            if let Some(row) =
+                                shown.withdrawals.iter_mut().find(|w| w.id == request)
+                            {
+                                row.status = status::CANCELLED;
+                                row.can_cancel = false;
+                                row.pending = true;
+                            }
+                        }
+                    }
+                }
+                Some(shown)
+            }
+            _ => None,
+        })
+    }
+
+    /// The batches of withdrawals, the newest first (at most 20): each
+    /// with its number, whether it is settled, which signers' signatures
+    /// are gathered, whether its call can be sent to the vault, how many
+    /// payments it makes and their sum, and the Ethereum block whose
+    /// proof settled it. Anybody's to see: a batch is what the vault is
+    /// asked to pay, public on Ethereum. Answered again when a batch is
+    /// made, a signature gathered, and a batch's execution proven (the
+    /// service says the batch to everybody, whole; no read).
+    fn batches(&self) -> std::result::Result<Option<Vec<api::Batch>>, String> {
+        Ok(match self.get(Need::Public)? {
+            Some(Value::Public(public)) => {
+                Some(public.batches.into_iter().map(batch_shown).collect())
+            }
+            _ => None,
+        })
+    }
+
+    /// What the batch `nonce` pays and how it is signed: its payments as
+    /// Ethereum will see them (address and amount; never whose), the
+    /// digest the signers sign, for each of the three signers whether its
+    /// provider has published its signature, and the call to the vault
+    /// once two signatures are gathered. Null for no batch. Anybody's to
+    /// see. `published` is the SIGNING APP'S, AS OF WHEN THE BATCH WAS
+    /// READ: the bridge is not told when a signature is published. Read
+    /// when a view selects it, and again when the bridge says the batch
+    /// changed (a signature gathered, its execution proven).
+    fn batch(&self, nonce: u64) -> std::result::Result<Option<api::BatchDetail>, String> {
+        Ok(match self.get(Need::Batch(nonce))? {
+            Some(Value::Batch(detail)) => detail.map(|d| api::BatchDetail {
+                nonce: d.nonce,
+                payments: d
+                    .payments
+                    .into_iter()
+                    .map(|p| api::Payment {
+                        address: p.address,
+                        amount: p.amount,
+                    })
+                    .collect(),
+                digest: d.digest,
+                published: d.published,
+                call: d.call,
+            }),
+            _ => None,
+        })
+    }
+
+    /// For each of the vault's deposits (its number on the vault), in the
+    /// order given: whether the bridge has credited it. At most 32; more
+    /// is this field's failure. The vault's deposits are public on
+    /// Ethereum; this says nothing of whose they are. Answered again when
+    /// a deposit of the signed-in account's is credited (the service says
+    /// it to the account; no read); another account's is as of when it
+    /// was read.
+    fn credited(&self, ids: Vec<u64>) -> std::result::Result<Option<Vec<bool>>, String> {
+        if ids.len() > MAX_IDS {
+            return Err(format!("at most {MAX_IDS} deposits at a time"));
+        }
+        let known = KEPT.with(|kept| {
+            let k = kept.borrow();
+            ids.iter()
+                .map(|id| k.credited.get(id).copied())
+                .collect::<Vec<Option<bool>>>()
+        });
+        let mut missing: Vec<u64> = ids
+            .iter()
+            .zip(&known)
+            .filter(|(_, known)| known.is_none())
+            .map(|(id, _)| *id)
+            .collect();
+        if missing.is_empty() {
+            return Ok(Some(known.into_iter().flatten().collect()));
+        }
+        missing.sort();
+        missing.dedup();
+        // (Noted; or, if the read of them failed, the field's failure.)
+        self.get(Need::Credited(missing))?;
+        Ok(None)
+    }
+
+    /// The Ethereum relay the bridge's proofs are checked against, as the
+    /// relay's own app says it: the network it follows, the beacon block
+    /// it holds as final, when it goes stale, whether it is stopped, and
+    /// the execution headers it took last (at most 100, the newest taken
+    /// first). `current`: the relay's app is told each change as it
+    /// happens. Anybody's to see. Null until the relay's app has
+    /// answered, and where the relay is not set up; this field's failure
+    /// when the relay's app stopped answering. Answered again as the
+    /// relay's finality moves on and as it takes each header (the relay's
+    /// app's live answer; no read).
+    fn relay(&self) -> std::result::Result<Option<api::Relay>, String> {
+        self.relay.set(true);
+        match relay_shown() {
+            RelayShown::Nothing => Ok(None),
+            RelayShown::Ended => Err("the Ethereum relay's app stopped answering".to_string()),
+            RelayShown::Said(current, said) => Ok(Some(api::Relay { current, ..said })),
+        }
+    }
+}
+
+/// The most rounds of reads one answer takes: the reads, and one more for
+/// each made again because an event came while it was on its way.
+const MAX_ROUNDS: u32 = 8;
+
+/// Before a query is run: another account's reads are nobody's now, and
+/// what was read before the last change is read again if a query selects
+/// it.
+fn settle_kept() {
+    let user = host::user();
+    KEPT.with(|kept| {
+        let mut k = kept.borrow_mut();
+        if k.user != user {
+            *k = Kept {
+                user,
+                ..Kept::default()
+            };
+        }
+        let stale: Vec<Need> = k
+            .reads
+            .iter()
+            .filter(|(need, read)| read.count != k.count(need))
+            .map(|(need, _)| need.clone())
+            .collect();
+        for need in stale {
+            k.reads.remove(&need);
+        }
+    });
+}
+
+/// One answer of a live query: the query run over the reads it selects,
+/// each made when it was first selected and again when something was said
+/// to have changed it. `own`: it was opened by this app's own view.
+pub async fn evaluate(query: &[u8], own: bool) -> Result<Live> {
+    for _ in 0..MAX_ROUNDS {
+        // (Each round: who is signed in may have changed while a read was on its way.)
+        settle_kept();
+        let (answer, needs, relay, pending) = {
+            let root = Root {
+                own,
+                ..Root::default()
+            };
+            let answer =
+                psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
+            (
+                answer,
+                root.needs.take(),
+                root.relay.get(),
+                root.pending.get(),
+            )
+        };
+        watch_wallet();
+        if relay {
+            watch_relay();
+        }
+        if needs.is_empty() {
+            return Ok(Live {
+                block: BLOCK.with(Cell::get),
+                pending,
+                followed: FOLLOWED.with(Cell::get),
+                answer,
+            });
+        }
+        // (Made before anything is asked: a read that comes back while this
+        // run's own are on their way is not missed.)
+        let came_back = READ.with(Signal::wait);
+        let mut waits = false;
+        for need in needs {
+            if KEPT.with(|kept| kept.borrow().reads.contains_key(&need)) {
+                continue;
+            }
+            // Another open query is reading it: its answer is waited for.
+            if !READING.with(|reading| reading.borrow_mut().insert(need.clone())) {
+                waits = true;
+                continue;
+            }
+            let _reading = Reading(need.clone());
+            // (The counts as they were before the read was asked: a change
+            // said while it is on its way makes it be read again.)
+            let (count, folds) = (
+                KEPT.with(|kept| kept.borrow().count(&need)),
+                FOLDS.with(Cell::get),
+            );
+            let asked_for = host::user();
+            let read = crate::read(&need, &asked_for).await;
+            let (block, value) = match read {
+                Ok((value, block)) => (block, Ok(value)),
+                Err(e) => (0, Err(e.text().to_string())),
+            };
+            // An event was taken meanwhile that this read may lack (it is
+            // of a later block than the read, or the node did not say the
+            // read's block): it is made again in the next round.
+            let lacks = match block {
+                0 => folds != FOLDS.with(Cell::get),
+                block => block < EVENT_BLOCK.with(Cell::get) && folds != FOLDS.with(Cell::get),
+            };
+            if lacks && value.is_ok() {
+                continue;
+            }
+            at_block(block);
+            KEPT.with(|kept| {
+                let mut k = kept.borrow_mut();
+                // (An answer for an account that has since signed out is nobody's.)
+                if k.user != asked_for || host::user() != asked_for {
+                    return;
+                }
+                match (&need, value) {
+                    // Whether a deposit is credited is kept by deposit: a
+                    // view that asks about one more is read that one.
+                    (Need::Credited(ids), Ok(Value::Credited(credited))) => {
+                        for (id, credited) in ids.iter().zip(credited) {
+                            // (An event may have said it meanwhile.)
+                            let known = k.credited.entry(*id).or_insert(false);
+                            *known |= credited;
+                        }
+                    }
+                    (_, value) => {
+                        if need == Need::Mine && value.is_ok() {
+                            // What the user did here, applied in a block
+                            // this read is as of: the read has it.
+                            k.pending.retain(|p| {
+                                !p.applied
+                                    .is_some_and(|applied| applied != 0 && applied <= block)
+                            });
+                        }
+                        k.reads.insert(
+                            need,
+                            Read {
+                                count,
+                                block,
+                                value,
+                            },
+                        );
+                    }
+                }
+            });
+        }
+        if waits {
+            came_back.await;
+        }
+    }
+    Err(pcp::Error::new("what the query selects could not be read"))
+}
+
+/// A read that is on its way: no longer so when this is dropped (the read
+/// came back, or the query that made it was let go), and whoever waits
+/// for it is told.
+struct Reading(Need);
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        let _ = READING.try_with(|reading| reading.borrow_mut().remove(&self.0));
+        let _ = READ.try_with(Signal::notify_all);
+    }
+}
+
+/// Whether who is calling is this app's own view.
+pub fn own_view() -> bool {
+    host::origin() == host::service() && envelope::is_view(&host::sender())
+}
+
+/// Serves the live query the running task was asked: see the module.
+///
+/// An item's `block` is the newest block the plugin knew of when this
+/// answer was FIRST given: an answer that is the same as the one before
+/// is the same item, and is not sent again because blocks went by.
+pub async fn serve(query: Vec<u8>) -> Result<Live> {
+    // (Said once, as the query is opened: who opened it does not change.)
+    let own = own_view();
+    // OPENED (ANEW): a read that failed is made again (this is what a
+    // view's "Try again" does; nothing else retries), and a wallet's or
+    // the relay's query that ended is opened again. While the node sends
+    // no events, opening is also the one moment anything is read again.
+    let followed = FOLLOWED.with(Cell::get);
+    KEPT.with(|kept| {
+        let mut k = kept.borrow_mut();
+        k.reads.retain(|_, read| read.value.is_ok());
+        if k.wallet.as_ref().is_some_and(|w| w.ended) {
+            k.wallet = None;
+        }
+        RELAY_WATCH.with(|relay| {
+            let mut relay = relay.borrow_mut();
+            if relay.as_ref().is_some_and(|r| r.ended) {
+                *relay = None;
+            }
+        });
+        if !followed && !k.reads.is_empty() {
+            k.all += 1;
+            k.credited.clear();
+        }
+    });
+    tell();
+    start();
+    let changed = CHANGED.with(Signal::clone);
+    let last: RefCell<Option<Live>> = RefCell::new(None);
+    pcp::live::serve(&changed, || async {
+        let mut item = evaluate(&query, own).await?;
+        let mut last = last.borrow_mut();
+        if let Some(was) = last.as_ref() {
+            if (was.pending, was.followed, &was.answer)
+                == (item.pending, item.followed, &item.answer)
+            {
+                item.block = was.block;
+            }
+        }
+        *last = Some(item.clone());
+        Ok(item)
+    })
+    .await
+}
+
+// ------------------------------------------------- the service's events
+
+/// The type bits and the data of a UI event of the service in what a
+/// subscriber is sent (a packed body: the service, the type, the data),
+/// if that is what the body is: a UI event is the kind bit 56.
+pub fn ui_event(body: &[u8]) -> Option<(u64, &[u8])> {
+    let u16_at =
+        |at: usize| Some(u16::from_le_bytes(body.get(at..at + 2)?.try_into().ok()?) as usize);
+    if u16_at(0)? < 18 {
+        return None;
+    }
+    let service = u64::from_le_bytes(body.get(2..10)?.try_into().ok()?);
+    if psibase::AccountNumber::from_exact(&host::service())
+        .ok()
+        .map(|s| s.value)
+        != Some(service)
+    {
+        return None;
+    }
+    let ty = u64::from_le_bytes(body.get(10..18)?.try_into().ok()?);
+    if ty & psibase::UI_EVENT_KIND_BIT == 0 {
+        return None;
+    }
+    Some((
+        ty & psibase::UI_EVENT_TYPE_BITS,
+        body.get(2 + u16_at(18)?..)?,
+    ))
+}
+
+/// One subscription to the service as `user`: every event it is sent is
+/// put into what is kept. Returns when the stream ends.
+async fn listen(user: &str, again: bool) -> Result<()> {
+    // (The query is what a subscription starts with, and the least the
+    // bridge answers: what the open queries select is read by itself.)
+    let mut updates = host::subscribe("query { bridge { token } }");
+    let mut first = true;
+    while let Some(update) = updates.next().await {
+        let update = update?;
+        // (Another account signed in: this subscription is the one before's.)
+        if host::user() != user {
+            return Ok(());
+        }
+        at_block(update.block);
+        if std::mem::take(&mut first) {
+            // FOLLOWED from here on. After a subscription that was lost,
+            // events may have been missed: everything is read again.
+            followed(true);
+            if again {
+                all_changed();
+            }
+        }
+        let mut changed = false;
+        for body in &update.events {
+            if let Some((type_bits, data)) = ui_event(body) {
+                changed |= took(user, update.block, type_bits, data);
+            }
+        }
+        if changed {
+            tell();
+        }
+    }
+    Ok(())
+}
+
+/// Follows the service's events for as long as somebody is signed in:
+/// subscribe, listen, and when the stream ends subscribe again (the host
+/// holds the next subscription until the node can be asked; nothing here
+/// pauses, and nothing here reads because time passed).
+async fn follow() -> Result<()> {
+    let mut again = false;
+    loop {
+        let user = host::user();
+        if user.is_empty() {
+            LISTENING.with(|l| l.set(false));
+            followed(false);
+            return Ok(());
+        }
+        let heard = listen(&user, again).await;
+        // (The stream ended: nothing is sent until it is made again.)
+        followed(false);
+        again = true;
+        if let Err(error) = heard {
+            pcp::log(&format!("the bridge's events are not being heard: {error}"));
+            // Refused (the query is not this node's): nothing to listen
+            // to until the next sign-in or the next query opened.
+            if error.kind() == pcp::kind::REFUSED {
+                LISTENING.with(|l| l.set(false));
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// Starts following the service's events, once, where somebody is signed
+/// in. A visitor follows nothing.
+pub fn start() {
+    if host::user().is_empty() {
+        return;
+    }
+    if !LISTENING.with(|l| l.replace(true)) {
+        pcp::spawn(follow());
+    }
+}

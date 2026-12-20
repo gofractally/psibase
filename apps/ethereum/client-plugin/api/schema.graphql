@@ -1,0 +1,296 @@
+scalar UInt64
+
+type Query {
+  """
+  The account this answer is of: who is signed in where the plugin
+  runs; empty for nobody. FOR THIS APP'S OWN VIEW: asked by anybody
+  else, this field fails. A view that shows what is one account's
+  (`mine`) selects it with what it shows, and shows nothing of an
+  answer that names another.
+  """
+  user: String
+  """
+  The bridge: its token, the Ethereum network and the vault it is
+  bound to, whether it is stopped, its fees, its batch size, its
+  treasury and the vault's three signers (its terms); and what is in
+  the vault, what of it is locked for withdrawals, and the one batch
+  outstanding (its totals). Null where the bridge is not set up on
+  this network. Anybody's to see. Answered again when the bridge is
+  set up and each time a deposit, a withdrawal, a cancellation or a
+  batch moves a total (the service says its terms and its totals to
+  everybody, whole; no read).
+  """
+  bridge: Bridge
+  """
+  What is the signed-in account's own at the bridge: what the bridge
+  holds for it (`held`, units), its credited deposits (the newest
+  first, at most 50) and its withdrawals, whatever became of them
+  (the newest first, at most 50). Nobody signed in: nothing held, no
+  rows. FOR THIS APP'S OWN VIEW: asked by anybody else, this field
+  fails. Answered again when a deposit of the account's is credited
+  and as a withdrawal of its own is asked for, cancelled, put into a
+  batch or paid, here or on another device (the service says each to
+  the account, whole; no read); at once, marked `pending`, when the
+  user asks for or cancels one here; `held` follows the wallet's word
+  on what this app holds for the account, as it changes.
+  """
+  mine: Mine
+  """
+  The batches of withdrawals, the newest first (at most 20): each
+  with its number, whether it is settled, which signers' signatures
+  are gathered, whether its call can be sent to the vault, how many
+  payments it makes and their sum, and the Ethereum block whose
+  proof settled it. Anybody's to see: a batch is what the vault is
+  asked to pay, public on Ethereum. Answered again when a batch is
+  made, a signature gathered, and a batch's execution proven (the
+  service says the batch to everybody, whole; no read).
+  """
+  batches: [Batch!]
+  """
+  What the batch `nonce` pays and how it is signed: its payments as
+  Ethereum will see them (address and amount; never whose), the
+  digest the signers sign, for each of the three signers whether its
+  provider has published its signature, and the call to the vault
+  once two signatures are gathered. Null for no batch. Anybody's to
+  see. `published` is the SIGNING APP'S, AS OF WHEN THE BATCH WAS
+  READ: the bridge is not told when a signature is published. Read
+  when a view selects it, and again when the bridge says the batch
+  changed (a signature gathered, its execution proven).
+  """
+  batch(nonce: UInt64!): BatchDetail
+  """
+  For each of the vault's deposits (its number on the vault), in the
+  order given: whether the bridge has credited it. At most 32; more
+  is this field's failure. The vault's deposits are public on
+  Ethereum; this says nothing of whose they are. Answered again when
+  a deposit of the signed-in account's is credited (the service says
+  it to the account; no read); another account's is as of when it
+  was read.
+  """
+  credited(ids: [UInt64!]!): [Boolean!]
+  """
+  The Ethereum relay the bridge's proofs are checked against, as the
+  relay's own app says it: the network it follows, the beacon block
+  it holds as final, when it goes stale, whether it is stopped, and
+  the execution headers it took last (at most 100, the newest taken
+  first). `current`: the relay's app is told each change as it
+  happens. Anybody's to see. Null until the relay's app has
+  answered, and where the relay is not set up; this field's failure
+  when the relay's app stopped answering. Answered again as the
+  relay's finality moves on and as it takes each header (the relay's
+  app's live answer; no read).
+  """
+  relay: Relay
+}
+
+"The bridge: its terms and its totals."
+type Bridge {
+  "The bridge's token: one unit is 10 gwei."
+  token: Int!
+  "The Ethereum network the vault is on."
+  chainId: UInt64!
+  "The vault's address there (40 hex digits, no `0x`)."
+  vault: String!
+  "The bridge is stopped: it takes no deposit proof and no withdrawal."
+  paused: Boolean!
+  "The share of a deposit kept as its fee, in hundredths of a percent."
+  feeBps: Int!
+  """
+  The share of that fee paid to whoever published the deposit's
+  proof, in hundredths of a percent; the rest is the treasury's.
+  """
+  publisherBps: Int!
+  "What a withdrawal costs, in units."
+  withdrawalFee: UInt64!
+  """
+  How many queued withdrawals make a batch at once (fewer wait five
+  minutes).
+  """
+  batchSize: Int!
+  "The account the bridge's fees are held for."
+  treasury: String!
+  "The vault's three signers, two of whom must sign a batch."
+  signers: [Signer!]!
+  "The units in the vault."
+  reserve: UInt64!
+  "Of them, locked for withdrawals asked for and not yet paid."
+  locked: UInt64!
+  "The one batch outstanding; null: none is."
+  batch: UInt64
+}
+
+"One of the vault's three signers."
+type Signer {
+  "0, 1 or 2."
+  index: Int!
+  "The signing provider whose key it is."
+  provider: String!
+  "The key's Ethereum address (40 hex digits, no `0x`)."
+  address: String!
+}
+
+"What is the signed-in account's own."
+type Mine {
+  """
+  What the bridge holds for the account, in units: what a withdrawal
+  is taken from, and the account's to take into its own balance.
+  """
+  held: UInt64!
+  """
+  Its credited deposits, the newest (the vault's highest number)
+  first: at most 50.
+  """
+  deposits: [Deposit!]!
+  """
+  Its withdrawals, whatever became of them, the newest first: at
+  most 50.
+  """
+  withdrawals: [Withdrawal!]!
+}
+
+"A deposit that was proven and credited."
+type Deposit {
+  "The vault's number of the deposit."
+  id: UInt64!
+  "What was deposited, in units."
+  amount: UInt64!
+  "What of it is held for the account."
+  credited: UInt64!
+  "What was kept as the fee."
+  fee: UInt64!
+  "What of the fee went to whoever published the proof."
+  bounty: UInt64!
+  "Who published the proof."
+  publisher: String!
+  "The Ethereum block it was proven in (64 hex digits)."
+  block: String!
+}
+
+"A withdrawal as it is now."
+type Withdrawal {
+  """
+  The request's number; 0 for one asked here that the chain has not
+  said yet (`pending`).
+  """
+  id: UInt64!
+  "The Ethereum address it pays (40 hex digits, no `0x`)."
+  address: String!
+  "What is paid, in units."
+  amount: UInt64!
+  "What it costs, in units."
+  fee: UInt64!
+  "When it was asked (seconds since 1970); 0 while `pending`."
+  created: UInt64!
+  """
+  0 waiting for a batch; 1 in a batch; 2 paid; 3 cancelled
+  ([`status`]).
+  """
+  status: Int!
+  "The batch it is in; null: none."
+  batch: UInt64
+  "Its owner may still cancel it: it waits for a batch."
+  canCancel: Boolean!
+  """
+  What the user did here and the chain has not yet said: asked for
+  (the row is new), or cancelled (its status is 3). Replaced by the
+  chain's word, or taken back if the transaction is refused.
+  """
+  pending: Boolean!
+}
+
+"A batch of withdrawals as it is now."
+type Batch {
+  "The batch's number: the vault executes them in order."
+  nonce: UInt64!
+  "0 outstanding; 1 settled ([`batch_status`])."
+  status: Int!
+  "Bit `i` is set when signer `i`'s signature is gathered."
+  gathered: Int!
+  "Two are: the batch's call can be sent to the vault."
+  ready: Boolean!
+  "How many payments it makes."
+  count: Int!
+  "Their sum, in units."
+  total: UInt64!
+  "The Ethereum block whose proof settled it; empty before."
+  block: String!
+}
+
+"What a batch pays and how it is signed."
+type BatchDetail {
+  nonce: UInt64!
+  "Its payments, in the order the vault makes them."
+  payments: [Payment!]!
+  "What the three signers sign (64 hex digits)."
+  digest: String!
+  """
+  For each of the three signers: its provider has published its
+  signature, so it can be gathered. THE SIGNING APP'S, AS OF WHEN
+  THE BATCH WAS READ: the bridge is not told when one is published.
+  """
+  published: [Boolean!]!
+  """
+  The call to the vault that executes the batch (hex, no `0x`), once
+  two signatures are gathered; empty before.
+  """
+  call: String!
+}
+
+"""
+One payment of a batch, as Ethereum will see it. Whose it is, is its
+owner's to know: it is not said.
+"""
+type Payment {
+  "The Ethereum address paid (40 hex digits, no `0x`)."
+  address: String!
+  "In units."
+  amount: UInt64!
+}
+
+"The Ethereum relay, as the relay's own app says it."
+type Relay {
+  """
+  The relay's app is told each change as the relay makes it. False:
+  this is as of when the relay's app last read it.
+  """
+  current: Boolean!
+  """
+  Which Ethereum network: its genesis validators root (64 hex
+  digits).
+  """
+  network: String!
+  "The slot of the finalized beacon block, and that block's root."
+  slot: UInt64!
+  root: String!
+  "That slot's time (seconds since 1970)."
+  time: UInt64!
+  "The sync-committee period the relay is in."
+  period: UInt64!
+  "How many execution headers the relay holds, and the most it holds."
+  kept: Int!
+  capacity: Int!
+  """
+  From this time on (seconds since 1970) the relay is stale, until
+  finality moves on: no proof counts.
+  """
+  staleAt: UInt64!
+  "From this time on no finality update is taken."
+  expiresAt: UInt64!
+  "The relay is stopped, and why (empty while it runs)."
+  paused: Boolean!
+  reason: String!
+  """
+  The execution headers the relay took last, the newest taken first:
+  a deposit's or a batch's proof names one of the blocks the relay
+  holds.
+  """
+  headers: [Header!]!
+}
+
+"An execution header the Ethereum relay holds."
+type Header {
+  "The block's number."
+  number: UInt64!
+  "The block's hash (64 hex digits)."
+  hash: String!
+}
