@@ -7985,3 +7985,235 @@ chain suite (`tests/run.sh` builds and runs in another tree with that tree's psi
 NOT TOUCHED, AND STALE BY ONE WORD: `packages/user/Ex/README.md`, "Not built", says rule 4c is
 built "without what stage 2 puts before its figure, the action's own clock step and its
 covers": the covers are gone from this model; the line is the service's to change.
+
+## 20 Dec, 16:24: MARGIN PART 2: THE DECLARED SHAPES (positions, interest, the rate; only the shapes are built)
+
+`model/src/margin.rs` holds every shape below as a type or a constant; nothing reads them yet
+(every margin action still answers `margin not open`). The service and the page are built
+from this section. The arithmetic follows in later commits and its vectors pin it; a shape
+that has to move after this commit is said at the top of the commit that moves it.
+
+FROM: the coordinator's brief of 20 Dec (the owner's words are in the section of 16:07) and
+the tested model T (`Params::r4()`). Words: `d` the token a position owes, `c` the market's
+other token; `u` the position's units; `sd`, `shares` of the token's `Debt` row; `R(s)` the
+ladder's figure of step `s` (over 2^48; the step's own `ratio` where that is not 0); `x_d`,
+`x_c` the pool's reserves; `k` its kept product; `F` = 1,000,000 + the market's `feePpm` +
+`penaltyPpm` + `maintMarginPpm` (T `fee_factor`: 1,057,000 at the defaults and a fee of 0.1%).
+
+### The bit
+
+Bit 1 of `open` and `built` (`params::bit::MARGIN`, the name the crate already had). Closed:
+every margin action answers `margin not open` as today. `setOpen` with bit 1 and without
+bit 2 is `missing part` (T's margin was tested with its protections; the 5.5% is 1.1 times
+the speed limit). Never cleared once set (`missing part`), as bits 2 and 32.
+
+### The actions: NONE IS ADDED
+
+There is no borrow action, no repay action, no level and no leverage (the owner, 20 Dec).
+- `take(market, mode 1, side, amount, worstPrice, atLeast)`: a margin take. The same fills,
+  fee, least take and refusals as mode 0, paid from and into the sender's MARGIN rows. It
+  hands over the token `h` (quote for a buy, base for a sell). What the margin row of `h`
+  lacks is BORROWED from the pool's row first. What it receives pays the debt back first if
+  it is the token owed.
+- `placeLimit(market, mode 1, side, amount, limit, kind)`: a margin order. The part that
+  trades at once is a margin take. The part that rests is funded from the margin row of `h`,
+  and what the row lacks is borrowed WHEN THE ORDER IS POSTED. The order's row and event 4
+  say `kind + 2` (2, 3). It never lends.
+- `claim`, `cancel`, `cancelAll` of an order whose `kind` is 2 or 3: what they pay goes to
+  the owner's margin row of the market, then pays debt back if it is the token owed.
+- `toMargin(market, token, amount)`: spot row to margin row; pays debt back first if `token`
+  is the token owed. Never refused for the position.
+- `toSpot(market, token, amount)`, `withdrawMargin(market, token, amount)`: margin row to the
+  spot row, or to the sender's own balance. Must leave 1.25.
+- Every one of these makes the market's clock step first (C1; for `claim`, `cancel` and
+  `cancelAll` this is new, and only for a margin order), so the debt is up to the second
+  before it is read.
+- After every one of these the sender's position is FILED AGAIN. Nobody else's action files
+  it (a fill of a resting margin order is paid to the PAID row, as every maker's; it reaches
+  the margin row with the owner's own claim or cancel).
+
+### The rows
+
+- MARGIN BALANCE: the Tokens row `ex.<account>.17.<market>`, one a token, terms 0x25, as
+  `Address::margin` has it. No row of `ex`. Collateral is this row: never pooled, also while
+  it backs a loan.
+- `Position`, by (account, market): `token` (the one owed), `step` i32, `units` u128,
+  `principal` u64, `cost` u64. No row when nothing is owed. One a person a market, so one
+  debt in one token.
+- `Step`, by (market, token owed, step): `units` u128, `locked` u64 (the members' counted
+  collateral, which stays in their own rows), `members` u32, `ratio` u128 (0 in this part;
+  T `RatioLevel.ratio`, written by part 3). No row when nobody is filed there.
+- `Debt`, by (market, token): `sd` u128 (all owed with interest, atoms times 2^32), `shares`
+  u128, `rate` u128 (a second, times 2^64), `rateTime` u32, `time` u32 (up to when interest
+  is in `sd`), `earned` u128 (interest charged so far, times 2^32: the pool's, outside the
+  curve), `residual` u128 (rounding of payments, times 2^32), `steps` u32 (occupied steps).
+  Both rows of a market are made with the market, or by its first clock step with bit 1
+  open: `rate` = `rateInitialPpm` a year, `rateTime` = `time` = that moment.
+- THE POOL'S ROW holds `X + FX` less what is lent: exactly
+  `X + FX + (earned + residual - sd) / 2^32` (a whole number at all times).
+- An order's row: `kind` 2 or 3 for a margin order. No other row changes.
+
+### The ladder (constants of the port, not parameters: stored steps are indices into it)
+
+T `tick_table(1, 100, 700)`: step 0 is 2^48, upward `p + floor(p / 100)`, downward
+`floor(p * 100 / 101)`, steps -700 to 700. Positions are filed on even steps only (T
+`ratio_stride` 2: about 2% apart). A unit is 2^-16 of an atom at the first loan of a token.
+- counted collateral of a position: `ceil(u * R(step) / 2^64)` atoms of `c`.
+- FILED AT the greatest even step whose counted collateral is at most the margin row of `c`.
+  What the row holds above it stays the person's and is not counted.
+- owed: `ceil(ceil(u * sd / shares) / 2^32)` atoms of `d`.
+
+### The parameters, appended to `MarginParams` after part 1's two, in this order (u32 each)
+
+| name | default | what |
+|---|---|---|
+| `openMarginPpm` | 1,250,000 | the 1.25: collateral counts at 1,000,000 / this in the opening test |
+| `maintMarginPpm` | 55,000 | T `maint_margin_ppm`: in `F` |
+| `penaltyPpm` | 1,000 | T `penalty_ppm`: in `F` (the charge itself is part 3's) |
+| `debtLimitPpm` | 500,000 | T `debt_limit_ppm`: a token's debt against the pool's reserve of it; 0 none |
+| `stepCapPpm` | 1,000,000 | T `level_cap_ppm`: scale of a step's capacity; 0 none |
+| `stepsMax` | 32 | T `max_ratio_levels`: occupied steps a token |
+| `minBorrow` | 10,000 | T `min_borrow`: least loan of one action, atoms |
+| `ratePeriod` | 3,600 | T `rate_period`, seconds |
+| `rateGainPpm` | 125,000 | T `rate_gain_ppm` |
+| `rateMaxStepPpm` | 50,000 | T `rate_max_step_ppm`: 5% of the rate a period |
+| `rateTargetPpm` | 105,573 | T `util_target_ppm`: the part of the reserve lent at which the rate rests |
+| `rateFloorPpm` | 5,000 | T `rate_floor`: 0.5% a year |
+| `rateCeilingPpm` | 5,000,000 | T `rate_ceiling`: 500% a year |
+| `rateInitialPpm` | 50,000 | T `rate_initial`: 5% a year |
+| `rateCatchupMax` | 512 | T `max_catchup_steps` |
+
+A rate a year in parts per million is `(ppm << 64) / (1,000,000 * 31,536,000)` a second.
+`bad params`: `openMarginPpm` under 1,000,000; `ratePeriod`, `rateTargetPpm`, `rateFloorPpm`
+or `stepsMax` 0; not floor <= initial <= ceiling.
+
+### The tests (all T's; `z` is never 0 or less)
+
+- THE OPENING TEST (T `creation_ok`, collateral counted at 1/1.25), against the pool alone,
+  as it stands BEFORE the action's own trade (in T the borrow precedes the trade), the new
+  loan already in `sd` and `shares`: `z = x_d - ceil(sd / 2^32)`;
+  `shares * R(step) * z^2 * 10^6 * 10^6 >= k * F * sd * 2^32 * openMarginPpm`.
+- THE DEBT LIMIT: `ceil(sd / 2^32) <= floor(x_d * debtLimitPpm / 10^6)`.
+- A STEP'S CAPACITY (T `level_cap`): `m = floor(floor(shares * R * 2^16 / sd) * x_d * 10^6 /
+  (x_c * 2^48))`; the step's debt `ceil(ceil(stepUnits * sd / shares) / 2^32)` is at most
+  `floor(stepCapPpm * x_d * (m - 10^6) / (2 * m * 10^6))`, and 0 when `m <= 10^6`.
+- THE LINE (T `r4_failing_levels` with nobody lending by order): `z = ref_d - ceil(sd /
+  2^32)`, `ref_d` the reserve of `d` a pool of product `k` holds at the slow average (T
+  `ref_reserve`); `shares * R * z^2 * 10^6 >= k * F * sd * 2^32`.
+- WHEN: a loan new or enlarged: `too many steps`, the opening test, the debt limit, the
+  step's capacity, the line. Anything that takes from the margin row of `c` while a debt
+  stands (`toSpot`, `withdrawMargin`, the resting part of an order): `too many steps`, the
+  opening test (its refusal is `collateral in use`), the capacity, the line. What adds
+  collateral or pays debt back is never tested. A margin TAKE that borrows nothing is never
+  refused by the opening test, whatever it leaves (the owner: under 1.25 "I cannot access
+  collatearl except for market sells").
+
+### Interest and the rate, at the market's clock step (the first action of a later second)
+
+After the average moves and before the exit queue's slice, for each token, with `dt` the
+seconds since the row's `time`: `charged = floor(sd * rate * dt / 2^64)`; `sd` and `earned`
+grow by it. Then, `periods = floor((now - rateTime) / ratePeriod)` whole periods:
+`util = min(floor(ceil(sd / 2^32) * 10^6 / x_d), 10^7)`; at most `min(periods,
+rateCatchupMax)` steps, ending at the first that changes nothing:
+- debt at its limit (`shares > 0` and `ceil(sd / 2^32) >= floor(x_d * debtLimitPpm / 10^6)`):
+  `rate + floor(rate * rateMaxStepPpm / 10^6)`, held to [floor, max(ceiling, rate)];
+- else `dev = rateGainPpm * (util - rateTargetPpm) / rateTargetPpm` (toward 0), held to
+  plus and minus `rateMaxStepPpm`; `next = rate + rate * dev / 10^6` (toward 0), held to
+  [floor, max(ceiling, min(rate, next))].
+`rateTime` grows by `periods * ratePeriod`. The rate steps also while nothing is owed.
+WHO IS PAID: T books interest to relay equity outside the curve (`equity_interest`) and no
+action of T pays it out. Here it is `Debt.earned`, with T's figure. Moving it to where
+share-holders are paid is NOT built and is asked of the coordinator.
+
+### A payment of debt (T `do_repay`, by parts per million of the units)
+
+Whenever the sender's own action leaves its margin row of `d` holding `P` atoms while it
+owes `O`: `ppm = min(10^6, floor(P * 10^6 / O))`; `n` = all units at 10^6, else
+`floor(u * ppm / 10^6)`; nothing when `n` is 0; `removed` = `sd` when `n` is all shares,
+else `min(ceil(n * sd / shares), sd)`; `pay = ceil(removed / 2^32)` atoms go from the margin
+row to the pool's row; `sd -= removed`, `shares -= n`, `residual += pay * 2^32 - removed`.
+(T's parts per million leave up to a millionth of the debt in the row beside it.)
+
+### Events (8 and 9 are part 1's; 12, 14, 16, 17 stay)
+
+- 10 `positionChanged`, to the account only: `account`, `market`, `held` [base, quote] (the
+  margin rows after the action), `token` (owed; 0 with `units` 0: nothing owed), `units`,
+  `step`, `principal`, `cost`. Once for the sender when its margin rows or position changed.
+- 11 `debtChanged`, to everybody: `market`, `token`, then the `Debt` row whole in its field
+  order. Once for each token whose row changed.
+- No event for a `Step` row: r4 section 9 gives no debt per step, and nothing a page shows
+  needs it.
+- In the fixed order of one action 11 follows 1 and 10 follows 3 (where the old model's 7
+  and 10 stood): 0, 16, 8, 12, 1, 11, 2, 4, 3, 10, 14, 5, 6, 17. Part 1 says where its 9 goes.
+
+### Answers and transfers
+
+- `take`'s answer gains, after `stopped` and part 1's `surcharge`: `borrowed` u64 (atoms of
+  the token handed over that were borrowed), `repaid` u64 (atoms of debt paid back).
+  `placeLimit`'s answer gains the same two after `returned`. Both 0 in mode 0.
+- Transfers (`w`, label), each naming the market only: `move` "Margin transfer" (the three
+  moves); `borrow` "Margin borrow" (pool row to margin row, before the trade or placement
+  that hands it on); `repay` "Margin repayment" (margin row to pool row, after what brought
+  the token). A margin take's and order's own transfers are stage 1's with the margin row in
+  the spot row's place.
+
+### Refusal texts (T's text beside each; the order is the order they are tested in)
+
+After stage 1's own for the action, and `margin not open` (bit closed, or `mode` above 1):
+`not this market's token` (a move); `insufficient funds` (a move of more than the row
+holds); `owes the other token` (T "borrow: the account owes the other token");
+`borrow too small` (T "borrow: amount or level": under `minBorrow`); `off the ladder` (the
+collateral reaches no step for this debt: T's level out of its grid, "position: collateral
+funds"); `too many steps` (T "position: ratio level cap"); `under the opening margin` (T
+"borrow: below the creation bound"); `collateral in use` (T "withdraw: below the creation
+bound"); `over the debt limit` (T "borrow: above the debt limit"); `step full` (T "... the
+level is at its capacity ..."); `under the maintenance margin` (T "... its own level would
+be past the edge"); `pool is lent out` (a payment the pool's row cannot make for what it has
+lent: a take, a loan, an exit, a claim of the exit queue; in a stream through the judge it
+is a failed test, T never lets a reserve fall under its debt); and, UNTIL PART 3,
+`a cover is due and part 3 is not built` (after the action some step is past its line: no
+vector holds it, a stream that meets it is a failed test).
+
+### What the page shows a trader: stored or computed
+
+1. WHAT THEY OWE: computed, `ceil(ceil(units * sd / shares) / 2^32)`, from `Position.units`
+   and the token's `Debt` (event 11). Between events it grows by
+   `floor(sd * rate * seconds / 2^64)` on `sd`.
+2. THEIR COLLATERAL: stored, the margin row of the other token (event 10's `held`). The
+   counted part is computed, `ceil(units * R(step) / 2^64)`.
+3. THE INTEREST THEY PAY NOW: computed, what they owe times `rate * 86,400 / 2^64` a day
+   (`Debt.rate` is the present rate).
+4. THE PRICE AT WHICH SOME COLLATERAL WOULD BE SOLD TO COVER: computed from `Position.step`
+   and the `Debt` row, T's line (break-even with `F`), quote atoms a base atom:
+   owing quote (collateral base): at or under `sd * 2^32 * F / (shares * R(step) * 10^6)`;
+   owing base (collateral quote): at or over `shares * R(step) * 10^6 / (2^32 * sd * F)`.
+5. UNDER 1.25: computed, the opening test above on the step as filed, from `Position`,
+   `Debt`, the pool (event 1) and the parameters. It moves with the pool and with interest,
+   so it is stored nowhere.
+The step itself is shown to nobody; the page needs it for 4 and 5 only.
+
+### What the position cost
+
+`principal`: atoms of the token owed that were borrowed and are not yet paid back (interest
+is never in it). `cost`: atoms of the other token those were traded for. Entry price, quote
+a base: owing base `cost / principal`; owing quote `principal / cost`.
+- a take that borrows `B` of the `need` it hands over and receives `got`: `principal += B`,
+  `cost += floor(got * B / need)`;
+- a loan of `B` taken when an order is posted: `principal += B`, `cost +=` what `B` fetches
+  at the order's price, rounded down (an ask: quote; a bid: base);
+- a payment of `n` of the position's `u` units, by whatever brought it: both fall by
+  `floor(figure * n / u)`; at the last unit both are 0 and the row is gone;
+- interest, moves of collateral, other people's trades: neither moves.
+
+### Readings where T's shape and the owner's words had to be joined (none is a new rule; each is asked)
+
+- T borrows, then trades in a second action. Here one take does both, so the step is filed
+  from the margin row AFTER the trade's receipt, and T's tests read the pool BEFORE the
+  trade, as T's borrow does.
+- A move of the token owed into the margin row pays back (T's repay with the person's own
+  funds). The old model did the same (its M2).
+- T's withdrawal is its `SetLevel` downward and is tested by its creation bound: so "must
+  leave 1.25" is the opening test, not a second figure.
+- THE LADDER'S SPAN is T's: 1.01^-700 to 1.01^700, a factor of 1,059 either side of one atom
+  of collateral for one atom of debt. A market whose price in atoms lies outside it can file
+  no position (`off the ladder`). T's markets were all inside. Asked, not mended.

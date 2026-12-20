@@ -20,6 +20,9 @@ pub mod clock;
 pub mod params;
 pub mod stage2;
 
+// Margin, part 2: positions on the tested ladder, interest, the rate.
+pub mod margin;
+
 #[cfg(feature = "vectors")]
 pub mod scenarios;
 #[cfg(feature = "vectors")]
