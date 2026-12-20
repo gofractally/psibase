@@ -6937,3 +6937,300 @@ tick off; a bid's quote rounded down; a take one atom over the least; the locked
 out; the fee pots read without their scale; every balance read from the next account. A
 seventh slip takes the reader's refusals out and is seen by
 `the_reader_writes_nothing_the_tested_model_did_not_test`.
+
+## 19 Dec, 23:57: THE TESTED SPOT PROTECTIONS, for the stage 2 rebuild (nothing is built here)
+
+COORDINATOR (19 Dec): "T's spot protections exactly, as you did for 1 to 4: the averages
+(what is averaged, over what, when it moves, rounding), the speed limit (what the pool refuses
+or stops, the 50,000, what a take gets back), the surcharge of 5 (formula, the cap 30,000,
+`v_lim_fee`, who is booked it), the no-chase window 600, a take filled in part (what returns),
+several makers at a price and an order filled whole (where ours can and cannot be to the atom,
+as 3). For each: T's lines, OUR functions and params it meets (table P's row), and whether a
+declared shape of the stage 1 service or of stage 2's rows as they stand would change."
+
+T's lines are of `exchange-model/packages/user/Exchange/margin-model/src` at `43d171db86`:
+`model.rs`, `model/r4.rs` (written r4.rs), `dirfee.rs`, `params.rs`. Words as in the section
+of 23:33; `lq` is the logarithm to base 2 of the pool's price (quote per base) times 2^32.
+The figures are of plays on T alone under `Params::r4()` (first pool 1,000,000,000 base and
+150,000,000,000 quote, fee 0.1%, nobody borrowing); T's own `check::invariants` (check.rs:13)
+held after every step of them.
+
+THE QUESTION ASKED FIRST: can T's speed limit book a loss to anyone, or leave atoms with no
+owner beyond the four accounts of 23:33 (`fees`, `surcharge`, `fill_dust`, the dust in
+`rq.held`)? NO.
+- By reading: the limit ends a pool leg (model.rs:1002-1011) and, with no order resting
+  beyond, ends the take (:1044). What the taker offered and was not used is never taken from
+  him (`r4_trade`, r4.rs:388-396; `settle_trade` takes `used`, model.rs:1059). A take writes
+  the taker's and the makers' balances, the reserves, the orders, `fees`, `surcharge` and
+  `fill_dust`, and no other account (:714-725, :1019-1020, :1059-1064). `loss` is written by a cover alone
+  (:2262, :2296), and a cover does not read the limit (B).
+- By play: at the limit and past it, both ways, `loss`, `penalty`, `residual`, `surplus_dust`,
+  `equity_interest` and the queue's holding stayed 0 for both tokens.
+- What it does leave: the surcharge is not dust. ONE buy to the limit books 88,065,498 quote
+  atoms to `surcharge` (C), an account no action of T pays out, as `fees` (7). Who receives
+  it was never tested; r4 section 7 says relay equity.
+
+### A. THE AVERAGES
+
+- WHAT: `lq = log2_q32(quote reserve) - log2_q32(base reserve)` (model.rs:830-832), each
+  logarithm rounded down to 2^-32 (dirfee.rs:50-63). Three averages of it are kept, times
+  2^16 more (`Averages`, dirfee.rs:221-232): `slow` (window 600 s, params.rs:410), `fast`
+  (300 s, dirfee.rs:191), `reference` (600 s, params.rs:468). When the pool is made all three
+  are `lq << 16`, the variance is 0 and the last sample is `lq` (model.rs:458-461).
+- WHEN: at the first action of a block (`step`, model.rs:2115-2124; `NewBlock` only moves the
+  time, :2799-2803), with `dt` the seconds since the last such step, from the pool as it
+  stands then: the price the last action of an earlier block left ("the averages see the
+  price before this block's trades", :2122). A refused action keeps nothing, its step
+  included (:2825-2827).
+- HOW: `avg = ema(avg, lq << 16, pow_q64(decay(window), dt))` (:846-848). `decay` is
+  1 - 1/window a second, times 2^64 (dirfee.rs:105-108); the power is by squaring, each
+  product rounded down (:110-130); the distance to the price is multiplied by it and rounded
+  toward zero (:133-137). After 600 s the slow average has gone 63.2% of the way.
+- THE DEVIATION, what the surcharge's bands are measured in. `vol_twap` is on
+  (params.rs:418): chain time is cut in samples of 300 s (`vol_sample`). `vol_acc` adds `lq`
+  times the seconds it stood. At a sample's end: twap = vol_acc / 300 (toward zero);
+  r = |twap - last|; `var = var * g + r * r * (1 - g)`, g = `decay(3,600 / 300)` = 11/12, each
+  product rounded down; `last = twap`; `vol_acc = 0` (model.rs:853-881). A gap over more than
+  two ends: the first two as said, each further one only multiplies `var` by g (:866-869).
+  One deviation: `sigma_q32 = max(isqrt(var * 3,600 / 300), 2,500 * 6,196, 1)` (:912-915;
+  6,196 is `LQ_PER_PPM`, 2^32 / (10^6 ln 2) rounded down, dirfee.rs:195). At the floor,
+  15,490,000, a deviation is 0.25% of the price.
+- WHAT READS THEM in a stream with no borrow: the slow average and the deviation make the
+  fee's bands and the limit (B, C); the slow average makes the grid an order may be placed
+  on (`grid_bits`, `grid_ok`, r4.rs:211-233; "post: the price is not on the grid at this
+  distance from the average"): within 1% of it every ten-bit price, one bit fewer for each
+  doubling of the distance, never fewer than 4. Seen at the first pool: asks at 632/4 and
+  640/4 taken; at 631/4, 633/4 and 636/4 refused (over 4% away: every 8th price). `fast` and
+  `reference` are moved and read by nothing of rules r4 in such a stream (model.rs:928 is
+  another fee mode; :894-910 the earlier trade rule).
+- A COVER moves all three averages by as much as it moved the price (`nc_note`,
+  r4.rs:283-289; `TriggerRef::AverageWithCovers`, params.rs:412). Not in a no-borrow stream.
+- FIGURES. At the start `lq` 31,047,539,865; `slow` 2,034,731,572,592,640. A buy to the
+  limit at second 1 leaves `lq` 31,357,339,862; then a sell of 1,000,000 base and, at second
+  2, a buy to the limit again (`lq` 31,357,835,051). At second 601: `slow >> 16`
+  31,243,770,934; `var` 7,304,028,743,654,232; one deviation 296,054,631, 19 times the floor
+  (4.8% of the price). After one more buy to the limit there (`lq` 31,553,570,931), at second
+  4,201: `slow >> 16` 31,552,806,847; `var` 3,788,827,310,681,189; one deviation 213,227,408.
+- OURS. `model/src/clock.rs` lines 17-136 are T's integer functions bit for bit (`isqrt`,
+  `log2_q32`, `exp2_q32`, `exp2_int`, `decay`, `pow_q64`, `ema`); `lq`, `slow_at`,
+  `slow_after` (:144-161) are T's slow average, moved by the clock step of the first action
+  of a later block from the pool as it stands (C2; stage2.rs:1280-1294). Table P:
+  `slow_window` 600, T's value. NOT in ours: the variance (`var`, `last`, `vol_acc`) and so
+  the deviation; `fast`; `reference`; a grid that depends on the average (ours is stage 1's
+  fixed grid). One reading differs: the reference reserves are worked out from x * y as the
+  pool stands (`ref_reserves`, clock.rs:167-175), in T from the kept product (r4.rs:114,
+  :335); the same once 2's kept product is in.
+- DECLARED SHAPES. Stage 1: none (it has no clock). Stage 2 as it stands: `Clock`
+  (service-2.schema: `time`, `slow`, `coverTurn` stored) gains three stored figures for the
+  deviation: the variance (128 bits), the last sample (64, signed), the running sum (128,
+  signed). Event 8 (`clockChanged(market, slow, time, coverTurn)`) gains them or a reader
+  cannot follow the bands. `MarginParams` has no row for the sample (300), the variance's
+  window (3,600), its horizon (3,600) or the floor (2,500): see C.
+
+### B. THE SPEED LIMIT
+
+- T, `r4_schedule` (r4.rs:346-349): `stop`, the pool's reserve of the token HANDED IN at
+  which the pool stops: `exp2_int((e0 + 50,000 * 6,196) >> 1, 2^40 - 1)`, with
+  `e0 = log2_q32(k) + (slow >> 16)` when quote is handed in (a buy) and
+  `log2_q32(k) - (slow >> 16)` when base is (a sell) (:334-336). In words: the reserve the
+  pool holds where its price is 50,000 millionths, as a natural logarithm, past the slow
+  average. A buy can lift the pool's price to e^0.05, 5.127% over the average; a sell can
+  lower it to 4.877% under. Both powers round down. 50,000 is `speed_ppm` (params.rs:416).
+- WHAT THE POOL DOES THERE (`route_dir`, model.rs:998-1047). A pool leg never takes the
+  reserve past `stop` (:1009-1011): it ends with the reserve exactly at it. With the reserve
+  at or past it the pool trades nothing that way (`halted`, :1002-1003); the other way it
+  trades, at the base fee. Orders resting beyond are filled, each at its own price and the
+  base fee (:1031-1043). Pool halted and no order: the take ends (:1044).
+- WHAT A TAKE GETS BACK: what it offered and the pool did not use is not taken (`used =
+  amount - left`, r4.rs:389, :396); the trade's event says how much (`stopped`). Fees are of
+  the used part alone.
+- REFUSED: a take of which nothing is filled, "trade: nothing fills: the relay is at its
+  speed limit and no order rests beyond it" (r4.rs:390-392). A least amount asked is held for
+  the part: "trade: output below the least asked" unless out * amount >= min_out * used
+  (:393-395). A take handing under 10,000 atoms: "trade: below the least order" (`min_trade`,
+  model.rs:2817-2821).
+- A COVER is not stopped: it buys through `buy_exact` (model.rs:732-745; r4.rs:450), which
+  reads no bands and no stop. Stage 2's; said here because it is the other half of the
+  question asked first.
+- FIGURES.
+  A buy offering 10,000,000,000 quote at second 1: 3,889,019,040 taken; 3,797,064,531 to the
+  pool; fee 91,954,509, of it surcharge 88,065,498; 24,688,797 base received; 6,110,980,960
+  not taken. The pool after: 975,311,203 base and 153,797,064,531 quote, the limit. A second
+  buy in the same block: refused, "trade: nothing fills ...". A sell of 1,000,000 base right
+  after: taken whole at the base fee (fee 1,000; 157,371,389 quote received).
+  A sell offering 100,000,000 base at second 1: 25,926,803 taken; 25,313,763 to the pool; fee
+  613,040, of it surcharge 587,119; 3,703,319,497 quote received; 74,073,197 not taken. The
+  pool after: 1,025,313,763 base, the limit, and 146,296,680,503 quote.
+  With time (the play of A): a second later the buy's limit is 153,803,210,105 quote (a buy
+  from 153,639,693,142 takes 168,574,189 for 1,037,971 base, fee 5,057,226); at second 601 it
+  is 156,251,741,624 (2,451,015,311 taken for 15,282,932 base, fee 2,483,792, of it surcharge
+  32,777: the deviation is wide, the surcharge starts only just before the limit); at second
+  4,201 it is 160,197,183,766 (3,949,753,024 taken for 23,643,251 base, fee 4,310,882, of it
+  surcharge 361,128).
+  An ask beyond the limit, 2,000,000 base at 158 (632/4), and a buy of 4,200,000,000 quote:
+  all taken; 3,791,889,234 to the pool for 24,655,976 base; the ask whole for 316,000,000;
+  fee 92,110,766, of it surcharge 87,910,773. (The ask is reached before the limit: C.)
+- OURS: rule 9b. `Band` (clock.rs:182-224), `band2` (stage2.rs:1147), read in `legs`
+  (model.rs:1327, :1358-1364, :1404-1406) and in `enter`'s conversion (:2145); the bit BAND.
+  The same in both: only pool legs are bounded; orders beyond are filled; a pool past its
+  bound trades nothing that way and freely the other; the part not filled is not taken.
+  What differs, each moving the place of the limit:
+  (1) the form. Ours bounds the PRICE after the leg in a straight line: at most the
+  reference price times (1 + speed / 10^6) for a buy, at least times (1 - speed / 10^6) for a
+  sell. T's is a reserve at e^(+-speed / 10^6): at 50,000, +5.127% and -4.877% there, +5% and
+  -5% here.
+  (2) table P's `speed_ppm`: 25,000 here (run 4, the coordinator's (ii)); 50,000 there, which
+  P's first row had.
+  (3) the last leg. Ours takes the largest whole number of BASE atoms whose leg stays inside.
+  T ends the leg with the reserve of the token handed in exactly at the limit, so a buy's
+  last leg is whole in quote.
+  (4) the reference reserves, from x * y here and from k there (A).
+  Our take answers the base it filled (`TakeResult.base`, less than asked), refuses
+  `filled too little` under `at_least` and `nothing done` when nothing trades. T has no worst
+  price; ours keeps its own.
+- DECLARED SHAPES: none in stage 1; none in stage 2 as it stands (`speed_ppm` is a row of P,
+  `slow` is in `Clock`, the take's answer says what was filled). To the atom, the bound of
+  9b changes its form: a rule, no row.
+
+### C. THE SURCHARGE (5)
+
+- THE BANDS (`r4_schedule`, r4.rs:329-345), over the pool's reserve of the token handed in.
+  Band j (0, 1, 2, ...) starts at the reserve `exp2_int((e0 + j * sig / 4) >> 1, 2^40)`: where
+  the price is j quarter deviations past the slow average (`sig` the deviation of A, `e0` as
+  in B; 4 is `steps_per_dev`). Under the first band's start, that is toward the average, the
+  rate is the base fee f.
+- THE RATE of band j (`DirFee::rate`, dirfee.rs:214-216): `min(f + surcharge(j + 1), 30,000,
+  500,000)`. `surcharge(o)` (:199-212): 0 while o <= 4 (`start_steps`: the first whole
+  deviation is free of it); beyond, `unit * (2^((o - 4) / 4) - 1)`, the power in 32-bit
+  fixed point and the product rounded down, at most the cap; `unit` is the base fee
+  (`unit_ppm` 0), the growth one doubling a deviation (`growth_milli` 1,000). A band pays the
+  rate of its OUTER edge. The bands end at the first one at the cap (r4.rs:342): every
+  reserve beyond pays 30,000.
+  THE CAP 30,000 (`cap_ppm`, dirfee.rs:183, :191) is on the whole rate, base fee and
+  surcharge together: at f = 1,000 the surcharge alone is at most 29,000.
+  Seen at the first pool, a buy (quote handed in): f = 1,000 up to a reserve of
+  150,187,607,292 (the price 0.25% over the average); then 1,189; 1,414; 1,681; 2,000; 2,378;
+  2,828; 3,363; 4,000; 4,756; 5,656; 6,727; 8,000; 9,513; 11,313; 13,454; 16,000; 19,027;
+  22,627; 26,908; and 30,000 from 151,081,951,320 (1.44% over) to the limit. A sell: the same
+  rates from a base reserve of 1,001,250,715 to 1,007,213,008.
+- THE FEE of a pool leg is 1's form with the band's rate in place of f, band by band
+  (`split`, model.rs:989-997, called with `rate` at :1013): a band used whole of `cap` net
+  pays ceil(cap * rate / (PPM - rate)); the last part of `rem`: net =
+  floor(rem * (PPM - rate) / PPM), fee = rem - net. A pool leg ends at a band's end (:1006-
+  1008). An order's fill pays f (:1035).
+- WHO IS BOOKED IT (:1025-1027, :1061-1062): of each pool leg's fee,
+  floor(fee * f / rate) goes to `fees` and the rest to `surcharge` (a leg at rate f: all of
+  it to `fees`). `surcharge` is written by that one line and read by the balance sheet alone
+  (check.rs:30): booked, paid by no action. In the plays it held whole atoms.
+- `v_lim_fee` (model.rs:965-974; `route_fee_aware`, params.rs:410): in a band whose rate is
+  over f, the reserve of the token the order holds under which the pool WITH its surcharge is
+  dearer to the taker than the order with the base fee:
+  for a bid: isqrt(floor(floor(k * p / 2^48) * (PPM - f) / (PPM - rate))) + 1;
+  for an ask: isqrt(floor(floor(k * 2^48 / p) * (PPM - f) / (PPM - rate))) + 1;
+  never under 4's `v_lim`, and 4's `v_lim` itself in a band at f. The pool leg ends there, at
+  the band's end or at the limit, whichever comes first (:1003-1011); the band is read again
+  after every leg (:1000), so the place of the hand-over moves band by band. An order is
+  therefore taken BEFORE the pool's price reaches the order's.
+  Seen: an ask of 300,000 base at 151 and a buy of 600,000,000 quote: 553,618,088 to the
+  pool for 3,677,215 base, the ask whole for 45,300,000, fee 1,081,912, of it surcharge
+  481,914; 3,977,215 base received. With no ask the same buy receives 3,975,831 (fee
+  1,244,708, of it surcharge 644,710).
+- OURS: none. A pool leg's fee is the market's `fee_ppm` wherever the pool stands
+  (`leg_fee`, model.rs:1376, :1418). Table P: `surcharge_cap_ppm` 0 (2g, off); rule 29 names
+  T's `r4_schedule`, `nc_sched`, `surcharge`, `rate` as what is to be ported and is not
+  built. Rule 29's words "a surcharge ... up to `surcharge_cap_ppm`" read as a cap on the
+  surcharge alone; T's 30,000 caps fee and surcharge together.
+  To the atom the port needs: A's deviation; 1's fee form per band; pool legs that end at a
+  band's edge (a reserve of the token handed in); this hand-over; and where the surcharge is
+  booked. By 7 ("ours kept") our fee pots are counted in a share's worth; nothing says
+  whether a surcharge goes there with the fee. A vector made by T states `fees` and
+  `surcharge` apart, as T has them.
+- DECLARED SHAPES. Stage 1: none (its fee stays flat). Stage 2 as it stands:
+  `MarginParams` has ONE of the numbers T's bands are made of (`surcharge_cap_ppm`). The
+  others are constants of the port or new rows (38 rows now; event 16 carries them): the
+  sample 300, the variance's window 3,600, the horizon 3,600, the floor 2,500, 4 bands a
+  deviation, the surcharge from the 5th band, growth 1,000, the unit (the base fee), the
+  fee-aware hand-over (on). `Clock`: A's three figures. The take's answer (`base`, `quote`,
+  `fee`, `levels`) can carry the surcharge inside `fee`; T's event states it apart.
+
+### D. NO CHASE (the window 600)
+
+- T keeps, a side, `NoChase { top, low, t0 }` (model.rs:335), set ONLY by a cover that
+  bought from the pool (`nc_note`, r4.rs:278-302, called at r4.rs:454 and model.rs:2254):
+  `top` the pool's price before the cover (or the price still standing from an earlier one,
+  if further), `low` the price after, `t0` the time.
+- For 600 s (`nochase_window`, params.rs:417) the price a reversal trades at stands at
+  `top` and falls in a straight line to `low` (`nc_now`, r4.rs:268-276:
+  low + (top - low) * (600 - age) / 600, as `lq`).
+- As fee bands (`nc_sched`, :306-325): 16 equal bands between the pool's reserve now and its
+  reserve at the standing price `ua`; a band starting at reserve b pays
+  f + (10^6 - floor(b * b * 10^6 / (ua * ua))), at most 900,000; none when the two reserves
+  are within 16 atoms. A take pays the greater of this and C's rate at every reserve; the
+  limit is C's (`max_with`, dirfee.rs:244-253; r4.rs:350-352). So this charge is not under
+  the cap 30,000. It is booked as C's is: the part over f to `surcharge`.
+- With no cover there is none: `nc` stayed empty in every play. NOT WRITTEN AS VECTORS: it
+  needs a borrow and a cover.
+- OURS: `nochase_window` 0 (table P, 2g, off); nothing built.
+- DECLARED SHAPES (stage 2, when built): three figures a side in the clock's row; a cover
+  step that sets them says so (event 8 today carries `slow`, `time`, `coverTurn`).
+
+### E. A TAKE FILLED IN PART
+
+- In T a take is filled in part in ONE case: the pool is at its limit and no order rests
+  beyond (model.rs:1044). Otherwise it is filled whole or refused: "trade: no liquidity"
+  (:1045), "trade: amount limit" (a reserve past 2^40 - 1, :1016), "trade: funds"
+  (r4.rs:385). T's take has no worst price, only a least amount out.
+- WHAT RETURNS: B. Nothing of the part not filled is taken or charged.
+- OURS fills in part also at the taker's worst price, at `max_levels` and, in stage 2, at the
+  cuts of K1 and K2 and at what the pool has lent (`Band.sd`). Those have no counterpart in
+  T's take and no vector made by T.
+- THE MAPPING for a vector: our take names base atoms; T's names what is handed. Past the
+  limit T's fill is the same whatever more is handed, so the reader hands T more than it
+  will use, and checks that handing exactly what it used fills the same with nothing left.
+  The vector states what was filled and the base atoms that were not.
+
+### F. SEVERAL MAKERS AT A PRICE; AN ORDER FILLED WHOLE
+
+- T's LEVEL is one pot a price and side: `out` (what it still offers), `shares`, each
+  maker's shares (`PriceLevel`). The first maker gets amount * 2^16 shares; a later one
+  floor(amount * shares / out) (`do_post`, model.rs:1275): he joins what is left pro rata,
+  there is no order of arrival. A second order of one account at the price adds to its
+  first (:1284). Least order: 10,000 atoms of the token held (`min_order`, :1255).
+- A FILL (`fill_level`, :711-726) pays each maker floor(in * his shares / all shares) at
+  once; the rest goes to `fill_dust`. When `out` reaches 0 the level and every order on it
+  are gone (:721-723): a cancel after it is "cancel: no such order".
+- WHAT THE TAKER PAYS (:1033-1036). A level taken whole: ceil of its price for all of `out`
+  (`lvl_in`, :507-510: an ask ceil(out * p / 2^48) quote, a bid ceil(out * 2^48 / p) base),
+  and he gets all of `out`. In part: he gets floor of what he hands (`lvl_out`, :502-505).
+- A CANCEL returns floor(out * his shares / all shares); the last maker gets all of `out`
+  (`do_cancel`, :1296).
+- SEEN. Two makers, 300,001 and 200,002 base at 150.25: a buy takes 498,183 of it for
+  74,852,055 quote; they get 44,911,113 and 29,940,941; 1 atom to `fill_dust`. A third joins
+  with 100,000 beside the 1,820 left; a buy takes the level whole, 101,820 for 15,298,455;
+  the three get 164,072, 109,382 and 15,024,999; 2 atoms to `fill_dust`.
+  ONE maker, 300,007 base at 150.25, taken whole for 45,076,052: he gets all of it; nothing
+  to `fill_dust`.
+  ONE maker, a bid for 300,011 base at 149.75 (it holds 44,926,648 quote), taken whole: the
+  taker hands 300,012 base for it, one atom more than the order names, and the maker gets
+  them.
+- OURS: the orders of a price share a GENERATION pro rata as T's share a level
+  (`shares_for`, math.rs:314; `acc`, `earned`); a generation filled whole is closed and the
+  next order at the price opens another (stage 1's list 13); makers are paid by claim.
+  WHERE IT CAN BE TO THE ATOM:
+  (i) one maker, an ASK, in part or whole: yes, with 3. Both charge the taker
+  ceil(d * price) and the maker gets all of it.
+  (ii) one maker, a BID in part: yes. The taker hands d base and gets floor(d * price) in
+  both.
+  (iii) one maker, a BID WHOLE whose quote is not a whole number of base atoms at its price:
+  NOT as ours stands. T takes ceil(out / price) base and pays out all of `out`. Ours takes
+  `max_base` = floor(out / price) base (math.rs:301; `legs`, model.rs:1466-1477), pays
+  floor(d * price), and the quote atom left in the level goes to the fee pot when the
+  generation is swept (E5). To the atom, the level leg of a sell changes for the whole fill:
+  a rule of stage 1's rule 9, no declared shape. A bid whose quote divides (at 600/4)
+  agrees today.
+  (iv) several makers: no (3). T rounds down a maker a fill and books the rest to
+  `fill_dust`; ours rounds a claim over the generation's `acc`. Vectors made by T keep one
+  maker a price.
+  (v) after a whole fill T has no order. Ours keeps the order's row until its claim or
+  cancel pays it. A driver claims after each take (23:42), then neither has one.
+- DECLARED SHAPES: none.
