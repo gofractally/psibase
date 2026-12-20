@@ -89,47 +89,27 @@ pub struct Session {
     pub key: Option<String>,
 }
 
-/// Why a kept session was dropped ([`Session::load`]).
-pub const NAMED_BY_NUMBER: &str =
-    "the kept session named its account by number; sign in with the account's name";
-
 impl Session {
-    /// The home's kept session. Says, on the error stream, what
-    /// [`Session::read`] has to say.
-    pub fn load(home: &Home) -> Session {
-        let (session, said) = Session::read(home);
-        if let Some(said) = said {
-            eprintln!("{said}");
-        }
-        session
-    }
-
-    /// The home's kept session, and what is to be said of it.
+    /// The home's kept session.
     ///
-    /// A SESSION WHOSE USER IS NOT AN ACCOUNT'S NAME IS NOT USED. An
-    /// earlier clpsi took the text of an account's number at `clpsi login`
-    /// (`#...`) and kept that text as the user, so that one account was
-    /// two users on this terminal: the name's and the number's. Such a
-    /// session is dropped as a sign-out drops one (the user, the token and
-    /// the key's name go; the home's network and chain stay), and the file
-    /// is written back so: that is why it is said ONCE, by whichever
-    /// command meets the file first. The name is not guessed, and nothing
-    /// of the one user is moved over to the other.
-    pub(crate) fn read(home: &Home) -> (Session, Option<String>) {
+    /// A SESSION WHOSE USER IS NOT AN ACCOUNT'S NAME IS NOBODY'S. A sign-in
+    /// takes an account's name and nothing else, and this file is one
+    /// anybody can write by hand: a user that is the text of an account's
+    /// number (`#...`) would make that one account two users on this
+    /// terminal, the name's and the number's. Such a session is read as
+    /// not signed in: no user, no token, no key; its network and its chain
+    /// as they are written. The file is left as it is, and nothing is said.
+    pub fn load(home: &Home) -> Session {
         let mut session: Session = fs::read(home.path("session.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
-        if !session.names_no_account() {
-            return (session, None);
+        if session.names_no_account() {
+            session.user = None;
+            session.token = None;
+            session.key = None;
         }
-        session.user = None;
-        session.token = None;
-        session.key = None;
-        // (A home that cannot be written: dropped all the same, and said
-        // again by the next command.)
-        let _ = session.save(home);
-        (session, Some(format!("signed out: {NAMED_BY_NUMBER}")))
+        session
     }
 
     /// Whether somebody is signed in under a text that is no account's name.
@@ -159,52 +139,20 @@ mod tests {
         Home(dir)
     }
 
-    /// A session.json as a clpsi wrote it after a sign-in as `user`.
-    fn kept(home: &Home, user: &str) -> Vec<u8> {
+    /// A session.json as it is after a sign-in as `user`: what was loaded from it.
+    fn kept(home: &Home, user: &str) -> Session {
         let bytes = format!(
             r#"{{"api":"https://localhost:1","proxy":null,"ca":null,"chain":"c0ffee","user":"{user}","token":"a-token","key":"k1"}}"#
-        )
-        .into_bytes();
-        fs::write(home.path("session.json"), &bytes).unwrap();
-        bytes
+        );
+        fs::write(home.path("session.json"), bytes).unwrap();
+        Session::load(home)
     }
 
     #[test]
-    fn a_kept_session_that_names_its_account_by_number_is_dropped_and_that_is_said_once() {
-        // tkbznonku's number's text, as `clpsi login '#lahl5g6q6hxia' --key k1` kept it.
+    fn a_kept_session_whose_user_is_no_accounts_name_is_read_as_not_signed_in() {
         let home = home("by-number");
-        kept(&home, "#lahl5g6q6hxia");
-        let (session, said) = Session::read(&home);
-        assert_eq!(
-            said.as_deref(),
-            Some("signed out: the kept session named its account by number; sign in with the account's name")
-        );
-        // Signed out as after `clpsi logout`: nobody, no token, no key; the network and the chain stay.
-        assert_eq!(
-            (session.user, session.token, session.key),
-            (None, None, None)
-        );
-        assert_eq!(
-            (session.api.as_deref(), session.chain.as_deref()),
-            (Some("https://localhost:1"), Some("c0ffee"))
-        );
-        // The file says so too, and so the next command has nothing to say.
-        let (again, said) = Session::read(&home);
-        assert_eq!(said, None, "said a second time");
-        assert_eq!(
-            (again.user, again.token, again.key, again.api.as_deref()),
-            (None, None, None, Some("https://localhost:1"))
-        );
-        assert_eq!(Session::load(&home).user, None);
-        let _ = fs::remove_dir_all(&home.0);
-    }
-
-    #[test]
-    fn a_kept_session_that_names_its_account_by_name_is_loaded_as_it_is() {
-        let home = home("by-name");
-        let written = kept(&home, "tkbznonku");
-        let (session, said) = Session::read(&home);
-        assert_eq!(said, None);
+        // By name: loaded as it is.
+        let session = kept(&home, "tkbznonku");
         assert_eq!(
             (
                 session.user.as_deref(),
@@ -213,10 +161,16 @@ mod tests {
             ),
             (Some("tkbznonku"), Some("a-token"), Some("k1"))
         );
+        // By the text of tkbznonku's number, written by hand: nobody, with
+        // no token and no key; the network and the chain as written.
+        let session = kept(&home, "#lahl5g6q6hxia");
         assert_eq!(
-            fs::read(home.path("session.json")).unwrap(),
-            written,
-            "the file was written"
+            (session.user, session.token, session.key),
+            (None, None, None)
+        );
+        assert_eq!(
+            (session.api.as_deref(), session.chain.as_deref()),
+            (Some("https://localhost:1"), Some("c0ffee"))
         );
         let _ = fs::remove_dir_all(&home.0);
     }
