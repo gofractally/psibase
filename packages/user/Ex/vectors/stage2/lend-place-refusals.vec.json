@@ -296,7 +296,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["dave", "1", 1, 0, 792, -3, 0, "101010195", "0", "0", 2, true]
+            "fields": ["dave", "1", 1, 0, 792, -3, 0, "101010195", "0", 2, true]
           },
           {
             "name": "lendOrderChanged",
@@ -333,7 +333,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["alice", "2", 1, 0, 792, -3, 0, "101010195", "0", "0", 2, true]
+            "fields": ["alice", "2", 1, 0, 792, -3, 0, "101010195", "0", 2, true]
           },
           {
             "name": "lendOrderChanged",
@@ -391,7 +391,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["dave", "3", 1, 1, 840, -3, 1, "990000", "0", "0", 2, true]
+            "fields": ["dave", "3", 1, 1, 840, -3, 1, "990000", "0", 2, true]
           },
           {
             "name": "lendOrderChanged",
@@ -477,13 +477,13 @@
         }
       },
       {
-        "query": "me(user: \"alice\") { orders { edges { node { id market side kind price { m x } generation shares acc0 taken remaining claimable open } } } }",
+        "query": "me(user: \"alice\") { orders { edges { node { id market side kind price { m x } generation shares acc0 remaining claimable open } } } }",
         "answer": {
           "me": {
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 792, "x": -3 }, "generation": 0, "shares": "101010195", "acc0": "0", "taken": "0", "remaining": "101010195", "claimable": "0", "open": true }
+                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 792, "x": -3 }, "generation": 0, "shares": "101010195", "acc0": "0", "remaining": "101010195", "claimable": "0", "open": true }
                 }
               ]
             }
@@ -491,16 +491,16 @@
         }
       },
       {
-        "query": "me(user: \"dave\") { orders { edges { node { id market side kind price { m x } generation shares acc0 taken remaining claimable open } } } }",
+        "query": "me(user: \"dave\") { orders { edges { node { id market side kind price { m x } generation shares acc0 remaining claimable open } } } }",
         "answer": {
           "me": {
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "1", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 792, "x": -3 }, "generation": 0, "shares": "101010195", "acc0": "0", "taken": "0", "remaining": "101010195", "claimable": "0", "open": true }
+                  "node": { "id": "1", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 792, "x": -3 }, "generation": 0, "shares": "101010195", "acc0": "0", "remaining": "101010195", "claimable": "0", "open": true }
                 },
                 {
-                  "node": { "id": "3", "market": 1, "side": "SELL", "kind": "LEND", "price": { "m": 840, "x": -3 }, "generation": 1, "shares": "990000", "acc0": "0", "taken": "0", "remaining": "990000", "claimable": "0", "open": true }
+                  "node": { "id": "3", "market": 1, "side": "SELL", "kind": "LEND", "price": { "m": 840, "x": -3 }, "generation": 1, "shares": "990000", "acc0": "0", "remaining": "990000", "claimable": "0", "open": true }
                 }
               ]
             }

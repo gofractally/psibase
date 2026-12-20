@@ -118,7 +118,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["alice", "1", 1, 1, 801, -3, 0, "100000000", "0", "0", 1, true]
+            "fields": ["alice", "1", 1, 1, 801, -3, 0, "100000000", "0", 1, true]
           }
         ]
       }
@@ -151,7 +151,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["alice", "2", 1, 0, 792, -3, 1, "1980000000", "0", "0", 2, true]
+            "fields": ["alice", "2", 1, 0, 792, -3, 1, "1980000000", "0", 2, true]
           },
           {
             "name": "lendOrderChanged",
@@ -1071,16 +1071,16 @@
         }
       },
       {
-        "query": "me(user: \"alice\") { orders { edges { node { id market side kind price { m x } generation shares acc0 taken remaining claimable open } } } }",
+        "query": "me(user: \"alice\") { orders { edges { node { id market side kind price { m x } generation shares acc0 remaining claimable open } } } }",
         "answer": {
           "me": {
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 801, "x": -3 }, "generation": 0, "shares": "100000000", "acc0": "0", "taken": "0", "remaining": "85624414", "claimable": "1439355548", "open": true }
+                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 801, "x": -3 }, "generation": 0, "shares": "100000000", "acc0": "0", "remaining": "85624414", "claimable": "1439355548", "open": true }
                 },
                 {
-                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 792, "x": -3 }, "generation": 1, "shares": "1980000000", "acc0": "0", "taken": "0", "remaining": "1955683620", "claimable": "245619", "open": true }
+                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 792, "x": -3 }, "generation": 1, "shares": "1980000000", "acc0": "0", "remaining": "1955683620", "claimable": "245619", "open": true }
                 }
               ]
             }

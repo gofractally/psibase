@@ -118,7 +118,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["alice", "1", 1, 1, 801, -3, 0, "100000000", "0", "0", 1, true]
+            "fields": ["alice", "1", 1, 1, 801, -3, 0, "100000000", "0", 1, true]
           }
         ]
       }
@@ -318,7 +318,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["dave", "2", 1, 0, 769, -3, 1, "9612500", "0", "0", 1, true]
+            "fields": ["dave", "2", 1, 0, 769, -3, 1, "9612500", "0", 1, true]
           }
         ]
       }
@@ -343,7 +343,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["dave", "3", 1, 0, 768, -3, 2, "9600000", "0", "0", 1, true]
+            "fields": ["dave", "3", 1, 0, 768, -3, 2, "9600000", "0", 1, true]
           }
         ]
       }
@@ -368,7 +368,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["dave", "4", 1, 0, 767, -3, 3, "9587500", "0", "0", 1, true]
+            "fields": ["dave", "4", 1, 0, 767, -3, 3, "9587500", "0", 1, true]
           }
         ]
       }
@@ -600,13 +600,13 @@
         }
       },
       {
-        "query": "me(user: \"alice\") { orders { edges { node { id market side kind price { m x } generation shares acc0 taken remaining claimable open } } } }",
+        "query": "me(user: \"alice\") { orders { edges { node { id market side kind price { m x } generation shares acc0 remaining claimable open } } } }",
         "answer": {
           "me": {
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 801, "x": -3 }, "generation": 0, "shares": "100000000", "acc0": "0", "taken": "0", "remaining": "80624414", "claimable": "1939980548", "open": true }
+                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 801, "x": -3 }, "generation": 0, "shares": "100000000", "acc0": "0", "remaining": "80624414", "claimable": "1939980548", "open": true }
                 }
               ]
             }
@@ -614,19 +614,19 @@
         }
       },
       {
-        "query": "me(user: \"dave\") { orders { edges { node { id market side kind price { m x } generation shares acc0 taken remaining claimable open } } } }",
+        "query": "me(user: \"dave\") { orders { edges { node { id market side kind price { m x } generation shares acc0 remaining claimable open } } } }",
         "answer": {
           "me": {
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 769, "x": -3 }, "generation": 1, "shares": "9612500", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "99999", "open": false }
+                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 769, "x": -3 }, "generation": 1, "shares": "9612500", "acc0": "0", "remaining": "0", "claimable": "99999", "open": false }
                 },
                 {
-                  "node": { "id": "3", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 768, "x": -3 }, "generation": 2, "shares": "9600000", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "99999", "open": false }
+                  "node": { "id": "3", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 768, "x": -3 }, "generation": 2, "shares": "9600000", "acc0": "0", "remaining": "0", "claimable": "99999", "open": false }
                 },
                 {
-                  "node": { "id": "4", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 767, "x": -3 }, "generation": 3, "shares": "9587500", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "99999", "open": false }
+                  "node": { "id": "4", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 767, "x": -3 }, "generation": 3, "shares": "9587500", "acc0": "0", "remaining": "0", "claimable": "99999", "open": false }
                 }
               ]
             }

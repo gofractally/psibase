@@ -164,7 +164,8 @@ const text = (e: unknown) => (e instanceof Error ? e.message : typeof e === "obj
  */
 export const intent = <K extends keyof Methods & string>(method: K, args: Methods[K]["args"]): Promise<Receipt> =>
     (plugin().call as (method: K, args: Methods[K]["args"]) => Promise<Receipt>)(method, args).then(
-        (r) => ({ state: r.state, id: r.id ?? null, refused: r.refused ?? null }),
+        // (`more`: only where the plugin said it, which is after an applied `cancel_all`.)
+        (r) => ({ state: r.state, id: r.id ?? null, refused: r.refused ?? null, ...(typeof r.more === "boolean" ? { more: r.more } : {}) }),
         (e) => ({ state: "REFUSED" as const, id: null, refused: text(e) }),
     );
 

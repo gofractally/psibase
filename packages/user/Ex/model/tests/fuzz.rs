@@ -387,7 +387,7 @@ fn the_stream_is_deterministic() {
 /// invariant that fault breaks. One fault per invariant at least.
 #[test]
 fn the_stream_finds_each_planted_fault() {
-    let cases: [(&[Fault], &[&str]); 16] = [
+    let cases: [(&[Fault], &[&str]); 17] = [
         (&[Fault::FeeNotInPot], &["I1"]),
         // (19 Dec: the first sign is the alarm `fault: row` since the model answers it where
         // the ledger refuses a transfer that is not the sender's own payment: the second order
@@ -397,6 +397,7 @@ fn the_stream_finds_each_planted_fault() {
         (&[Fault::DustKept], &["E5"]),
         (&[Fault::DueNotGrown], &["I3"]),
         (&[Fault::DueNotReduced], &["I3"]),
+        (&[Fault::ClaimKeepsAcc0], &["I3"]),
         (&[Fault::UnclaimedNotLoweredAtE5], &["fault: paid", "I3"]),
         (&[Fault::MintExtra], &["I4", "I5"]),
         (&[Fault::BurnSkipped], &["I5"]),

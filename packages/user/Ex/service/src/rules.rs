@@ -227,6 +227,9 @@ fn pool_record(p: &PoolRow, time: u32) -> crate::index::Record {
         quote: p.y.saturating_add(p.fy),
         shares: p.t,
         time,
+        sender: AccountNumber::new(0),
+        line: crate::index::LINE_NONE,
+        order: 0,
     }
 }
 
@@ -447,6 +450,15 @@ pub struct Legs {
     pub last_level: Option<Price>,
 }
 
+/// What `cancelAll` did (rule 7b): how many orders it cancelled, and
+/// whether an order of the sender's in the market lies beyond the last one
+/// it judged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct CancelAllOut {
+    pub cancelled: u32,
+    pub more: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct TakeOut {
     pub base: u64,
@@ -509,13 +521,28 @@ pub fn order_figures(o: &OrderRow, g: &GenRow) -> R<(u64, u64)> {
     } else {
         math::remaining(o.s, g.r0, g.s).min(g.r)
     };
-    let earned = math::earned(o.s, g.acc, o.acc0).ok_or(OVERFLOW)?;
-    let claimable = earned - o.taken;
+    // What it earned since it joined or was last paid ([`paid_up`]).
+    let claimable = math::earned(o.s, g.acc, o.acc0).ok_or(OVERFLOW)?;
     if claimable > g.due {
         // A level never draws on another's proceeds (D 1.4).
         return Err("fault: due");
     }
     Ok((left, claimable))
+}
+
+/// RULE 8's LAST LINE (2026-12-19): an order that was PAID stands at its
+/// level's `acc` from then on. So what [`order_figures`] works out is
+/// only what the order earned since it was last paid: a part of the
+/// generation's `due`, which fits a u64. A figure "since it joined" is
+/// never formed (it passes a u64 honestly: an ask of 3 atoms at the
+/// grid's top earns up to 3 times a u64's worth, and `claim` and `cancel`
+/// of that order were `overflow` for good). There is no "taken so far" to
+/// take off: the row holds none. (A claim that would pay nothing is
+/// `nothing done` and writes nothing, so the part of an atom an order has
+/// earned goes on adding up. An order that leaves says the level's `acc`
+/// in its last event, paid or not.)
+fn paid_up(o: &mut OrderRow, acc: u128) {
+    o.acc0 = acc;
 }
 
 /// ONE ACTION ON ONE MARKET: the market's rows in hand, written once when
@@ -538,6 +565,14 @@ pub struct Act<'a, W: World> {
     tape: Option<Event>,
     /// The seq of the action's trade, once it is known to trade ([`Act::trade`]).
     seq: Option<u64>,
+    /// The SENDER's own line for the index service (`index::Record.line`):
+    /// a take or a placing that traded, or proceeds paid to them.
+    line: u8,
+    /// The order of that line: the one a placing left resting, or the one
+    /// a claim or a cancel paid. 0: none, and the orders of a `cancelAll`.
+    line_order: u64,
+    /// The proceeds this action paid the sender from PAID: (base, quote).
+    paid: (u64, u64),
     /// Without funds, PAID check or transfers: the query's "what would it do".
     pub dry: bool,
 }
@@ -561,6 +596,9 @@ impl<'a, W: World> Act<'a, W> {
             orders: Vec::new(),
             tape: None,
             seq: None,
+            line: crate::index::LINE_NONE,
+            line_order: 0,
+            paid: (0, 0),
             dry: false,
         })
     }
@@ -723,14 +761,27 @@ impl<'a, W: World> Act<'a, W> {
         }
     }
 
+    /// Proceeds of an order of the sender's were paid to them from PAID:
+    /// their line (`index::LINE_PAID`), summed over the action by token. (An
+    /// order is cancelled or claimed by its owner alone: `own_order`,
+    /// `orders_of(sender)`.)
+    fn paid_out(&mut self, side: u8, proceeds: u64) -> R<()> {
+        let (base, quote) = self.as_pair(side, 0, proceeds);
+        self.paid = (add(self.paid.0, base)?, add(self.paid.1, quote)?);
+        self.line = crate::index::LINE_PAID;
+        Ok(())
+    }
+
     /// The action is done: the pool's row and `poolChanged` if it
     /// changed, the levels' events, and E4.
     pub fn done(mut self) -> R<()> {
         let mut pool_changed = false;
         // A record goes to the index service when the action traded or
-        // changed the pool's figures: counted in the row before it is written.
+        // changed the pool's figures, or paid the sender proceeds (their
+        // line): counted in the row before it is written.
         if !self.dry
             && (self.tape.is_some()
+                || self.line == crate::index::LINE_PAID
                 || (self.p.x, self.p.y, self.p.t, self.p.fx, self.p.fy)
                     != (
                         self.before.x,
@@ -791,8 +842,10 @@ impl<'a, W: World> Act<'a, W> {
                 seq,
             });
             // One record for the index service: the trade, and the pool as
-            // the action left it.
+            // the action left it; with the sender's line where they took
+            // (a pool entry that traded leaves none).
             if !self.dry {
+                let took = self.line == crate::index::LINE_TOOK;
                 let r = crate::index::Record {
                     kind: crate::index::TRADED,
                     px,
@@ -801,12 +854,33 @@ impl<'a, W: World> Act<'a, W> {
                     traded_quote: quote,
                     fee,
                     seq,
+                    sender: if took {
+                        self.sender
+                    } else {
+                        AccountNumber::new(0)
+                    },
+                    line: if took {
+                        crate::index::LINE_TOOK
+                    } else {
+                        crate::index::LINE_NONE
+                    },
+                    order: if took { self.line_order } else { 0 },
                     ..pool_record(&self.p, time)
                 };
                 self.w.index(r);
             }
-        } else if pool_changed && !self.dry {
-            let r = pool_record(&self.p, self.w.now());
+        } else if (pool_changed || self.line == crate::index::LINE_PAID) && !self.dry {
+            let mut r = pool_record(&self.p, self.w.now());
+            if self.line == crate::index::LINE_PAID {
+                // Proceeds were paid to the sender: their line. Where the
+                // action changed nothing the index keeps of the market, the
+                // record is for the line alone.
+                if !pool_changed {
+                    r.kind = crate::index::PAID;
+                }
+                (r.traded_base, r.traded_quote) = self.paid;
+                (r.sender, r.line, r.order) = (self.sender, self.line, self.line_order);
+            }
             self.w.index(r);
         }
         if self.paid_touched && !self.dry {
@@ -1131,6 +1205,8 @@ impl<'a, W: World> Act<'a, W> {
                 time: self.now,
                 seq: 0,
             });
+            // The sender traded as the taker: their line rides the trade's record.
+            self.line = crate::index::LINE_TOOK;
         }
     }
 
@@ -1257,7 +1333,6 @@ impl<'a, W: World> Act<'a, W> {
             g: g.g,
             s: r.shares,
             acc0: g.acc,
-            taken: 0,
         };
         g.r += r.offered;
         g.s += r.shares;
@@ -1362,6 +1437,7 @@ impl<'a, W: World> Act<'a, W> {
             out.returned = 0;
             out.rests_at = Some(g);
             out.order = self.rest(plan, o.kind)?;
+            self.line_order = out.order;
         }
         self.traded(o.side, &l);
         Ok(out)
@@ -1393,9 +1469,10 @@ impl<'a, W: World> Act<'a, W> {
             g.due -= claimable;
             *self.unclaimed(o.side) -= claimable;
             self.paid_touched = true;
+            self.paid_out(o.side, claimable)?;
         }
         self.w.del_order(&o);
-        o.taken = add(o.taken, claimable)?;
+        paid_up(&mut o, g.acc);
         self.orders.push((o, false));
         self.settle(g)
     }
@@ -1406,6 +1483,7 @@ impl<'a, W: World> Act<'a, W> {
         let Some(mut o) = self.w.order(id) else {
             return Err("no order");
         };
+        self.line_order = id;
         if !claim {
             return self.remove(o);
         }
@@ -1430,8 +1508,9 @@ impl<'a, W: World> Act<'a, W> {
             g.due -= claimable;
             *self.unclaimed(o.side) -= claimable;
             self.paid_touched = true;
+            self.paid_out(o.side, claimable)?;
         }
-        o.taken = add(o.taken, claimable)?;
+        paid_up(&mut o, g.acc);
         if g.open {
             self.w.put_order(&o);
             self.w.put_gen(&g);
@@ -1449,18 +1528,42 @@ impl<'a, W: World> Act<'a, W> {
         self.settle(g)
     }
 
-    /// Rule 7b.
-    pub fn cancel_all(&mut self) -> R<u32> {
-        let mine = self
+    /// Rule 7b. THE BOUND ON WHAT IT READS: the first `CANCEL_ALL_EXAMINED`
+    /// (64) of the sender's orders of the market, in the order of their
+    /// ids, and one row more to say whether an order lies beyond them: one
+    /// seek of the index (owner, market, order id) and at most 65 entries,
+    /// however many orders the sender has. Of the 64 it cancels what may
+    /// leave, in that order, until `CANCEL_ALL_MAX` (32) are cancelled.
+    /// `more`: an order of the sender's in the market lies beyond the last
+    /// one it judged (past the 64, or past the one at which the 32 were
+    /// reached). STAGE 1: every order may leave, so it judges 32 and
+    /// `more` says a 33rd was there.
+    pub fn cancel_all(&mut self) -> R<CancelAllOut> {
+        let mut mine = self
             .w
-            .orders_of(self.sender, self.id(), math::CANCEL_ALL_MAX);
-        for o in &mine {
-            self.remove(o.clone())?;
+            .orders_of(self.sender, self.id(), math::CANCEL_ALL_EXAMINED + 1);
+        // The one row more.
+        let beyond = mine.len() > math::CANCEL_ALL_EXAMINED;
+        mine.truncate(math::CANCEL_ALL_EXAMINED);
+        let mut done = 0usize;
+        // An examined order the limit left unjudged.
+        let mut left = false;
+        for o in mine {
+            if done >= math::CANCEL_ALL_MAX {
+                left = true;
+                break;
+            }
+            self.remove(o)?;
+            done += 1;
         }
-        if mine.is_empty() {
+        let more = beyond || left;
+        if done == 0 && !more {
             return Err(NOTHING);
         }
-        Ok(mine.len() as u32)
+        Ok(CancelAllOut {
+            cancelled: done as u32,
+            more,
+        })
     }
 
     /// Rule 4, after `zero amount`.
@@ -2067,21 +2170,25 @@ pub fn cancel_or_claim<W: World>(w: &mut W, order: u64, claim: bool) -> R<()> {
 }
 
 /// Rule 7b.
-pub fn cancel_all<W: World>(w: &mut W, market: u32) -> R<u32> {
+pub fn cancel_all<W: World>(w: &mut W, market: u32) -> R<CancelAllOut> {
     let mut act = Act::new(w, market)?;
-    let n = act.cancel_all()?;
+    let out = act.cancel_all()?;
     act.done()?;
-    Ok(n)
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A world that only says who sent the action and records transfers.
+    /// A world that only says who sent the action, has one market (1) with
+    /// nobody's orders in it, and records transfers and what was asked of
+    /// the index of an account's orders.
+    #[derive(Default)]
     struct Sender {
         sender: AccountNumber,
         sent: Vec<(Address, Address, u64)>,
+        asked: Vec<(AccountNumber, u32, usize)>,
     }
 
     fn account(name: &str) -> AccountNumber {
@@ -2093,12 +2200,12 @@ mod tests {
         fn ex(&self) -> AccountNumber { account("ex") }
         fn sender(&self) -> AccountNumber { self.sender }
         fn now(&self) -> u32 { 0 }
-        fn config(&mut self) -> ConfigRow { unimplemented!() }
+        fn config(&mut self) -> ConfigRow { ConfigRow { next_market: 2, next_order: 1, max_levels: 32 } }
         fn put_config(&mut self, _: &ConfigRow) { unimplemented!() }
-        fn market(&mut self, _: u32) -> Option<MarketRow> { unimplemented!() }
+        fn market(&mut self, id: u32) -> Option<MarketRow> { (id == 1).then_some(MarketRow { id, base: 1, quote: 2, bp: 4, fee_ppm: 0, share_token: 3, lo: 1, hi: 2 }) }
         fn put_market(&mut self, _: &MarketRow) { unimplemented!() }
         fn market_of_pair(&mut self, _: u32, _: u32, _: u32) -> bool { unimplemented!() }
-        fn pool(&mut self, _: u32) -> Option<PoolRow> { unimplemented!() }
+        fn pool(&mut self, id: u32) -> Option<PoolRow> { (id == 1).then_some(PoolRow { id, x: 0, y: 0, fx: 0, fy: 0, t: 0, unclaimed_base: 0, unclaimed_quote: 0, next_g: 1, handed: 0 }) }
         fn put_pool(&mut self, _: &PoolRow) { unimplemented!() }
         fn accepted(&mut self, _: u32) -> bool { unimplemented!() }
         fn set_accepted(&mut self, _: u32, _: u32) { unimplemented!() }
@@ -2116,7 +2223,7 @@ mod tests {
         fn order(&mut self, _: u64) -> Option<OrderRow> { unimplemented!() }
         fn put_order(&mut self, _: &OrderRow) { unimplemented!() }
         fn del_order(&mut self, _: &OrderRow) { unimplemented!() }
-        fn orders_of(&mut self, _: AccountNumber, _: u32, _: usize) -> Vec<OrderRow> { unimplemented!() }
+        fn orders_of(&mut self, owner: AccountNumber, market: u32, limit: usize) -> Vec<OrderRow> { self.asked.push((owner, market, limit)); Vec::new() }
         fn token(&mut self, _: u32) -> Option<TokenInfo> { unimplemented!() }
         fn accept(&mut self, _: u32) { unimplemented!() }
         fn look(&mut self, _: u32, _: &Address) -> Look { unimplemented!() }
@@ -2137,7 +2244,7 @@ mod tests {
         let (alice, bob) = (account("alice"), account("bob"));
         let mut w = Sender {
             sender: alice,
-            sent: Vec::new(),
+            ..Default::default()
         };
         let to = pool_row(account("ex"), 1);
         assert_eq!(
@@ -2154,5 +2261,21 @@ mod tests {
             Ok(())
         );
         assert_eq!(w.sent, vec![(spot(account("ex"), alice), to, 5)]);
+    }
+
+    /// Rule 7b's bound on what it reads: `cancelAll` asks the index of the
+    /// sender's orders of the market once, for 64 entries and the one more,
+    /// whatever the sender has. (An answer cannot show a read: where every
+    /// order may leave, 32 are cancelled wherever the read stops. So the
+    /// bound is held where the rule asks the world.)
+    #[test]
+    fn cancel_all_asks_the_index_for_sixty_four_of_the_senders_orders_and_one() {
+        let alice = account("alice");
+        let mut w = Sender {
+            sender: alice,
+            ..Default::default()
+        };
+        assert_eq!(cancel_all(&mut w, 1), Err(NOTHING));
+        assert_eq!(w.asked, vec![(alice, 1, 65)]);
     }
 }

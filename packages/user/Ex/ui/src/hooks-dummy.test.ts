@@ -66,6 +66,37 @@ describe("a limit order", () => {
     });
 });
 
+describe("cancel all", () => {
+    const ids = async (d: Dummy, market: number) => (await now(d.orders(market))).map((o) => o.id);
+    /** The dummy's person has three orders in market 1 and one in market 2: `n` more in market 1. */
+    const more = async (d: Dummy, n: number) => {
+        for (let i = 0; i < n; i++) expect((await d.place_limit(limit("BUY", "60000", 1_000_000n))).state).toBe("APPLIED");
+    };
+    it("cancels the 32 lowest of the person's orders of the market, and its receipt says whether more of them are still open", async () => {
+        const d = dummy();
+        await more(d, 30);
+        const before = await ids(d, 1), other = await ids(d, 2); // prettier-ignore
+        expect([before.length, other.length]).toEqual([33, 1]);
+        const first = await d.cancel_all(1);
+        expect([first.state, first.more]).toEqual(["APPLIED", true]);
+        // The one left is the newest; the order in the other market is not touched.
+        expect([await ids(d, 1), await ids(d, 2)]).toEqual([before.slice(32), other]);
+        const second = await d.cancel_all(1);
+        expect([second.state, second.more]).toEqual(["APPLIED", false]);
+        expect([await ids(d, 1), await ids(d, 2)]).toEqual([[], other]);
+        // None left: the service's refusal, which says nothing of more.
+        expect(await d.cancel_all(1)).toStrictEqual({ state: "REFUSED", id: null, refused: "nothing done" });
+    });
+    it("of exactly 32 leaves none and says so; no other intent's receipt says anything of it", async () => {
+        const d = dummy();
+        await more(d, 29);
+        expect((await ids(d, 1)).length).toBe(32);
+        expect(await d.cancel((await ids(d, 2))[0])).toStrictEqual({ state: "APPLIED", id: expect.any(String), refused: null });
+        const all = await d.cancel_all(1);
+        expect([all.state, all.more, await ids(d, 1)]).toEqual(["APPLIED", false, []]);
+    });
+});
+
 describe("a market order", () => {
     // just over the pool's price (64,000) and under the best offer: only the pool trades, and only a little
     const tight = price("64010", "BUY");

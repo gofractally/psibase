@@ -71,7 +71,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["bob", "1", 1, 0, 802, -3, 0, "25521746", "0", "0", 0, true]
+            "fields": ["bob", "1", 1, 0, 802, -3, 0, "25521746", "0", 0, true]
           },
           {
             "name": "traded",
@@ -123,7 +123,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["carol", "2", 1, 1, 798, -3, 1, "245393", "0", "0", 0, true]
+            "fields": ["carol", "2", 1, 1, 798, -3, 1, "245393", "0", 0, true]
           },
           {
             "name": "traded",
@@ -201,13 +201,13 @@
         }
       },
       {
-        "query": "me(user: \"bob\") { orders { edges { node { id market side kind price { m x } generation shares acc0 taken remaining claimable open } } } }",
+        "query": "me(user: \"bob\") { orders { edges { node { id market side kind price { m x } generation shares acc0 remaining claimable open } } } }",
         "answer": {
           "me": {
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "1", "market": 1, "side": "BUY", "kind": "STANDARD", "price": { "m": 802, "x": -3 }, "generation": 0, "shares": "25521746", "acc0": "0", "taken": "0", "remaining": "1", "claimable": "254580", "open": false }
+                  "node": { "id": "1", "market": 1, "side": "BUY", "kind": "STANDARD", "price": { "m": 802, "x": -3 }, "generation": 0, "shares": "25521746", "acc0": "0", "remaining": "1", "claimable": "254580", "open": false }
                 }
               ]
             }
@@ -215,13 +215,13 @@
         }
       },
       {
-        "query": "me(user: \"carol\") { orders { edges { node { id market side kind price { m x } generation shares acc0 taken remaining claimable open } } } }",
+        "query": "me(user: \"carol\") { orders { edges { node { id market side kind price { m x } generation shares acc0 remaining claimable open } } } }",
         "answer": {
           "me": {
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "2", "market": 1, "side": "SELL", "kind": "STANDARD", "price": { "m": 798, "x": -3 }, "generation": 1, "shares": "245393", "acc0": "0", "taken": "0", "remaining": "245393", "claimable": "0", "open": true }
+                  "node": { "id": "2", "market": 1, "side": "SELL", "kind": "STANDARD", "price": { "m": 798, "x": -3 }, "generation": 1, "shares": "245393", "acc0": "0", "remaining": "245393", "claimable": "0", "open": true }
                 }
               ]
             }

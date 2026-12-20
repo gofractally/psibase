@@ -118,7 +118,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["alice", "1", 1, 1, 801, -3, 0, "250000000", "0", "0", 1, true]
+            "fields": ["alice", "1", 1, 1, 801, -3, 0, "250000000", "0", 1, true]
           }
         ]
       }
@@ -402,13 +402,13 @@
         }
       },
       {
-        "query": "me(user: \"alice\") { orders { edges { node { id market side kind price { m x } generation shares acc0 taken remaining claimable open } } } }",
+        "query": "me(user: \"alice\") { orders { edges { node { id market side kind price { m x } generation shares acc0 remaining claimable open } } } }",
         "answer": {
           "me": {
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 801, "x": -3 }, "generation": 0, "shares": "250000000", "acc0": "0", "taken": "0", "remaining": "30624414", "claimable": "21964980548", "open": true }
+                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 801, "x": -3 }, "generation": 0, "shares": "250000000", "acc0": "0", "remaining": "30624414", "claimable": "21964980548", "open": true }
                 }
               ]
             }

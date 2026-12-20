@@ -153,7 +153,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["carol", "1", 1, 1, 802, -3, 0, "1000", "0", "0", 1, true]
+            "fields": ["carol", "1", 1, 1, 802, -3, 0, "1000", "0", 1, true]
           }
         ]
       }
@@ -182,7 +182,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["carol", "2", 1, 1, 804, -3, 1, "1000", "0", "0", 1, true]
+            "fields": ["carol", "2", 1, 1, 804, -3, 1, "1000", "0", 1, true]
           }
         ]
       }
@@ -211,7 +211,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["carol", "3", 1, 1, 806, -3, 2, "1000", "0", "0", 1, true]
+            "fields": ["carol", "3", 1, 1, 806, -3, 2, "1000", "0", 1, true]
           }
         ]
       }
@@ -240,7 +240,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["carol", "4", 1, 1, 808, -3, 3, "1000", "0", "0", 1, true]
+            "fields": ["carol", "4", 1, 1, 808, -3, 3, "1000", "0", 1, true]
           }
         ]
       }
@@ -541,22 +541,22 @@
         }
       },
       {
-        "query": "me(user: \"carol\") { orders { edges { node { id market side kind price { m x } generation shares acc0 taken remaining claimable open } } } }",
+        "query": "me(user: \"carol\") { orders { edges { node { id market side kind price { m x } generation shares acc0 remaining claimable open } } } }",
         "answer": {
           "me": {
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 802, "x": -3 }, "generation": 0, "shares": "1000", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "100250", "open": false }
+                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 802, "x": -3 }, "generation": 0, "shares": "1000", "acc0": "0", "remaining": "0", "claimable": "100250", "open": false }
                 },
                 {
-                  "node": { "id": "2", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 804, "x": -3 }, "generation": 1, "shares": "1000", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "100500", "open": false }
+                  "node": { "id": "2", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 804, "x": -3 }, "generation": 1, "shares": "1000", "acc0": "0", "remaining": "0", "claimable": "100500", "open": false }
                 },
                 {
-                  "node": { "id": "3", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 806, "x": -3 }, "generation": 2, "shares": "1000", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "100750", "open": false }
+                  "node": { "id": "3", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 806, "x": -3 }, "generation": 2, "shares": "1000", "acc0": "0", "remaining": "0", "claimable": "100750", "open": false }
                 },
                 {
-                  "node": { "id": "4", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 808, "x": -3 }, "generation": 3, "shares": "1000", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "101000", "open": false }
+                  "node": { "id": "4", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 808, "x": -3 }, "generation": 3, "shares": "1000", "acc0": "0", "remaining": "0", "claimable": "101000", "open": false }
                 }
               ]
             }

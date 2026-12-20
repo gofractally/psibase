@@ -22,24 +22,34 @@
 //! | points | (market, interval, start) | the newest 1,440 of each of 6 intervals | 6 rows of 76 bytes: 456, likewise |
 //! | markets | market | 1 | 1 row, 111 bytes, in place |
 //! | head | (one row for the service) | 1 | 16 bytes, in place |
+//! | people | account | (per account) 1 head row for an account that took or was paid ([`person`]) | the SENDER's head where the record carries their line: 36 bytes (19 + 17) |
+//! | lines | (account, slot) | (per account) its newest 148 lines, a row a line | ONE row, the sender's line: 87 bytes (21 + 66); a new row only for an account's first 148 lines |
 //!
-//! A trade: 15 rows written, 9,264 bytes, none of them new after the
-//! market's first trade but for the candle and the point of an interval
-//! that starts (160 bytes each interval, until its 1,440 are full). A pool
-//! change without a trade: 8 rows, 583 bytes (the points, the market, the
-//! head). A market at its bounds holds its ring, 8,640 candles and 8,640
-//! points: 1.39 MB, whatever is traded. The record `ex` hands over is 74
-//! bytes in the block (it was 86 with `poolBase` and `levels`, which the
-//! index no longer keeps).
+//! A trade: 17 rows written, 9,387 bytes (the taker's head and line row
+//! among them: 123), none of them new after the market's first trade but
+//! for the candle and the point of an interval that starts (160 bytes each
+//! interval, until its 1,440 are full) and for the taker's line (their
+//! head once; a line row for each of their first 148 lines). A pool change
+//! without a trade: 8 rows, 583 bytes (the points, the market, the head).
+//! A record handed for the sender's line alone (proceeds paid to them): 4
+//! rows, 250 bytes (the market, the sender's head and line row, the head).
+//! A market at its bounds holds its ring, 8,640 candles and 8,640 points:
+//! 1.39 MB, whatever is traded. A person holds 123 bytes at one line and
+//! 12,912 at 148, and never more. The record `ex` hands over is 91 bytes
+//! in the block (74 before it named its sender, their line and the order).
 //!
-//! THE WORK OF ONE RECORD IS FIXED: at most 15 rows written and 12 removed,
-//! each of a fixed size, whatever the record holds and however many trades
+//! THE WORK OF ONE RECORD IS FIXED: at most 17 rows written and 12 removed,
+//! each of a fixed size, whatever the record holds, however many trades
 //! the ring holds (a trade overwrites one record of the row where it lies;
-//! none is unpacked). Its gas limit, `ex::index::GAS`, is derived from the
-//! measured worst record, which the test
+//! none is unpacked) and however many lines the sender has (one row put
+//! where it lies). Its gas limit, `ex::index::GAS` (`GAS_PAID` for a
+//! record handed for a line alone), is derived from the measured worst
+//! record, which the test
 //! `only_the_newest_trades_candles_and_points_are_kept` runs.
 
+pub mod person;
 pub mod tape;
+pub use person::LINES;
 pub use tape::TAPE;
 
 /// The intervals of candles and points, in seconds.
@@ -206,6 +216,56 @@ pub mod tables {
         #[primary_key]
         fn pk(&self) {}
     }
+
+    /// A person's head: how many lines of the account were ever written
+    /// ([`crate::person`] has the layout). Written only from a record of
+    /// the account's OWN action (`ex::index::Record.sender`), and read by
+    /// `ex+1` for that account alone (`me.history`).
+    #[table(name = "PersonTable", index = 5)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+    )]
+    pub struct PersonRow {
+        #[primary_key]
+        pub account: psibase::AccountNumber,
+        /// The lines of this account ever written: line `k` (from 0) is
+        /// the row of slot `k mod LINES`.
+        pub written: u64,
+    }
+
+    /// One line of a person, in the slot of its number
+    /// ([`crate::person::slot`]). Written and read as [`PersonRow`] is.
+    #[table(name = "LineTable", index = 6)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+    )]
+    pub struct LineRow {
+        pub account: psibase::AccountNumber,
+        pub slot: u16,
+        pub line: crate::person::Line,
+    }
+    impl LineRow {
+        #[primary_key]
+        fn pk(&self) -> (psibase::AccountNumber, u16) {
+            (self.account, self.slot)
+        }
+    }
 }
 
 /// Whether the price `a` is over `b`: by `x`, then `m` (list 14: a `Px`
@@ -218,8 +278,8 @@ pub fn higher(a: ex::Px, b: ex::Px) -> bool {
 #[allow(non_snake_case)]
 pub mod service {
     use crate::tables::*;
-    use crate::{higher, tape, DAY, INTERVALS, KEPT};
-    use ex::index::{Record, POOL, TRADED};
+    use crate::{higher, person, tape, DAY, INTERVALS, KEPT};
+    use ex::index::{Record, LINE_NONE, LINE_PAID, PAID, TRADED};
     use psibase::*;
 
     /// One record of `ex`.
@@ -244,7 +304,7 @@ pub mod service {
         let Ok(r) = psio::from_pssz::<Record>(&value) else {
             abort_message("not a record")
         };
-        if r.kind != TRADED && r.kind != POOL {
+        if r.kind > PAID || r.line > LINE_PAID {
             abort_message("not a record");
         }
         // The time `ex` put in its events (list 11), not this thread's own.
@@ -333,9 +393,15 @@ pub mod service {
         }
 
         // The pool's points: the pool as this action left it, and the fee
-        // of a trade in the token it was taken in (quote for a buy).
+        // of a trade in the token it was taken in (quote for a buy). (A
+        // record handed for the sender's line alone changed no pool.)
         let points = PointTable::new();
-        for (i, interval) in INTERVALS.iter().enumerate() {
+        let intervals = if r.kind == PAID {
+            &[][..]
+        } else {
+            &INTERVALS[..]
+        };
+        for (i, interval) in intervals.iter().enumerate() {
             let start = now - now % interval;
             let mut point = match points.get_index_pk().get(&(r.market, *interval, start)) {
                 Some(p) => p,
@@ -372,6 +438,41 @@ pub mod service {
                 }
             }
             points.put(&point).unwrap();
+        }
+        // The sender's own line: their head read, ONE line row put in the
+        // slot of the line's number, the head put. Nobody else's rows are
+        // touched: a fill's makers are in no record.
+        if r.line != LINE_NONE {
+            let who = r.sender;
+            let people = PersonTable::new();
+            let mut head = people.get_index_pk().get(&who).unwrap_or(PersonRow {
+                account: who,
+                written: 0,
+            });
+            LineTable::new()
+                .put(&LineRow {
+                    account: who,
+                    slot: person::slot(head.written),
+                    line: person::Line {
+                        seq: r.seq,
+                        time: now,
+                        kind: r.line,
+                        market: r.market,
+                        side: r.side,
+                        px: if r.kind == TRADED {
+                            r.px.into()
+                        } else {
+                            tape::TapePx::default()
+                        },
+                        base: r.traded_base,
+                        quote: r.traded_quote,
+                        fee: r.fee,
+                        order: r.order,
+                    },
+                })
+                .unwrap();
+            head.written += 1;
+            people.put(&head).unwrap();
         }
         m.records += 1;
         markets.put(&m).unwrap();

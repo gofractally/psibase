@@ -2,7 +2,7 @@
 // preview's made-up rows); this file turns each into the supervisor's `signed` (the network's page library,
 // `clientPlugin().signedLog`, asked through Home's frame). It holds no key, makes no frame and keeps nothing.
 //
-// Activity has no service and no plugin of its own: the log is the supervisor's, on this device, and the supervisor
+// Activity has no service and no plugin of its own: the log is the supervisor's, in this browser, and the supervisor
 // hands it only to an app the person gave leave (packages/user/Supervisor/ui/src/host/signed-reader.ts).
 import { account, clientPlugin, dock, onlyInHome } from "/common/common-lib.js";
 

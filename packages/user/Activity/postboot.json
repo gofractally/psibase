@@ -6,7 +6,7 @@
         "data": {
             "folder": "/site",
             "name": "Activity",
-            "line": "Every transaction this device sent as you, and what the network answered.",
+            "line": "Every transaction this browser sent as you, and what the network answered.",
             "category": "tools"
         }
     }

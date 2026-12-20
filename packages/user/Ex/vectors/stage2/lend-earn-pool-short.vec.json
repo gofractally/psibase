@@ -122,7 +122,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["dave", "1", 1, 0, 792, -3, 0, "297000000", "0", "0", 2, true]
+            "fields": ["dave", "1", 1, 0, 792, -3, 0, "297000000", "0", 2, true]
           },
           {
             "name": "lendOrderChanged",
@@ -500,7 +500,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["dave", "1", 1, 0, 792, -3, 0, "297000000", "0", "2999999", 2, false]
+            "fields": ["dave", "1", 1, 0, 792, -3, 0, "297000000", "186330748219288400", 2, false]
           },
           {
             "name": "lendOrderChanged",

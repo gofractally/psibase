@@ -66,7 +66,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["bob", "1", 1, 1, 801, -3, 0, "6000000", "0", "0", 1, true]
+            "fields": ["bob", "1", 1, 1, 801, -3, 0, "6000000", "0", 1, true]
           }
         ]
       }
@@ -91,7 +91,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["erin", "2", 1, 1, 803, -3, 1, "900000000", "0", "0", 1, true]
+            "fields": ["erin", "2", 1, 1, 803, -3, 1, "900000000", "0", 1, true]
           }
         ]
       }
@@ -278,13 +278,13 @@
         }
       },
       {
-        "query": "me(user: \"bob\") { orders { edges { node { id market side kind price { m x } generation shares acc0 taken remaining claimable open } } } }",
+        "query": "me(user: \"bob\") { orders { edges { node { id market side kind price { m x } generation shares acc0 remaining claimable open } } } }",
         "answer": {
           "me": {
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 801, "x": -3 }, "generation": 0, "shares": "6000000", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "600750000", "open": false }
+                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 801, "x": -3 }, "generation": 0, "shares": "6000000", "acc0": "0", "remaining": "0", "claimable": "600750000", "open": false }
                 }
               ]
             }
@@ -292,13 +292,13 @@
         }
       },
       {
-        "query": "me(user: \"erin\") { orders { edges { node { id market side kind price { m x } generation shares acc0 taken remaining claimable open } } } }",
+        "query": "me(user: \"erin\") { orders { edges { node { id market side kind price { m x } generation shares acc0 remaining claimable open } } } }",
         "answer": {
           "me": {
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "2", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 803, "x": -3 }, "generation": 1, "shares": "900000000", "acc0": "0", "taken": "0", "remaining": "890664312", "claimable": "937069682", "open": true }
+                  "node": { "id": "2", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 803, "x": -3 }, "generation": 1, "shares": "900000000", "acc0": "0", "remaining": "890664312", "claimable": "937069682", "open": true }
                 }
               ]
             }

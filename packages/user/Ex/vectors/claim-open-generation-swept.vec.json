@@ -62,7 +62,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["mallory", "1", 1, 1, 628, 2, 0, "2229304", "0", "0", 1, true]
+            "fields": ["mallory", "1", 1, 1, 628, 2, 0, "2229304", "0", 1, true]
           }
         ]
       }
@@ -167,7 +167,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["mallory", "1", 1, 1, 628, 2, 0, "2229304", "0", "1174339903", 1, false]
+            "fields": ["mallory", "1", 1, 1, 628, 2, 0, "2229304", "9717269454786177106673", 1, false]
           }
         ]
       }
@@ -192,7 +192,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["bob", "2", 1, 1, 628, 2, 1, "2229304", "0", "0", 1, true]
+            "fields": ["bob", "2", 1, 1, 628, 2, 1, "2229304", "0", 1, true]
           }
         ]
       }
@@ -253,13 +253,13 @@
         }
       },
       {
-        "query": "me(user: \"bob\") { orders { edges { node { id market side kind price { m x } generation shares acc0 taken remaining claimable open } } } }",
+        "query": "me(user: \"bob\") { orders { edges { node { id market side kind price { m x } generation shares acc0 remaining claimable open } } } }",
         "answer": {
           "me": {
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "2", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 628, "x": 2 }, "generation": 1, "shares": "2229304", "acc0": "0", "taken": "0", "remaining": "2229304", "claimable": "0", "open": true }
+                  "node": { "id": "2", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 628, "x": 2 }, "generation": 1, "shares": "2229304", "acc0": "0", "remaining": "2229304", "claimable": "0", "open": true }
                 }
               ]
             }

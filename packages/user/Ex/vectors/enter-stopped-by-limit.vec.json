@@ -65,7 +65,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["carol", "1", 1, 0, 799, -3, 0, "99875000", "0", "0", 1, true]
+            "fields": ["carol", "1", 1, 0, 799, -3, 0, "99875000", "0", 1, true]
           }
         ]
       }
@@ -90,7 +90,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["carol", "2", 1, 0, 798, -3, 1, "99750000", "0", "0", 1, true]
+            "fields": ["carol", "2", 1, 0, 798, -3, 1, "99750000", "0", 1, true]
           }
         ]
       }
@@ -195,16 +195,16 @@
         }
       },
       {
-        "query": "me(user: \"carol\") { orders { edges { node { id market side kind price { m x } generation shares acc0 taken remaining claimable open } } } }",
+        "query": "me(user: \"carol\") { orders { edges { node { id market side kind price { m x } generation shares acc0 remaining claimable open } } } }",
         "answer": {
           "me": {
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "1", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 799, "x": -3 }, "generation": 0, "shares": "99875000", "acc0": "0", "taken": "0", "remaining": "0", "claimable": "999999", "open": false }
+                  "node": { "id": "1", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 799, "x": -3 }, "generation": 0, "shares": "99875000", "acc0": "0", "remaining": "0", "claimable": "999999", "open": false }
                 },
                 {
-                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 798, "x": -3 }, "generation": 1, "shares": "99750000", "acc0": "0", "taken": "0", "remaining": "99750000", "claimable": "0", "open": true }
+                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 798, "x": -3 }, "generation": 1, "shares": "99750000", "acc0": "0", "remaining": "99750000", "claimable": "0", "open": true }
                 }
               ]
             }

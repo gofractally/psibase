@@ -82,8 +82,8 @@ pub struct Order {
     pub price: Price,
     pub g: u32,
     pub s: u128,
+    /// The level's `acc` when the order joined or was last paid.
     pub acc0: u128,
-    pub taken: u64,
     pub kind: u8,
 }
 
@@ -388,7 +388,6 @@ pub enum Event {
         generation: u32,
         s: u128,
         acc0: u128,
-        taken: u64,
         kind: u8,
         open: bool,
     },
@@ -435,6 +434,21 @@ pub(crate) fn narrow(v: u128) -> R<u64> {
     u64::try_from(v).map_err(|_| "overflow".to_string())
 }
 
+/// RULE 8's LAST LINE (2026-12-19): an order that was PAID stands at its level's `acc` from then on.
+/// So what `claim` and `cancel` work out is only what the order earned since it was last paid, which
+/// is a part of the generation's `due` and fits a u64; a figure "since it joined" is never formed (it
+/// passes a u64 honestly: an ask of 3 atoms at the grid's top earns up to 3 times a u64's worth, and
+/// `claim` and `cancel` of that order were `overflow` for good). There is no "taken so far" to take
+/// off: the row holds none. (A claim that would pay nothing is `nothing done` and changes nothing, so
+/// the part of an atom an order has earned goes on adding up. An order that leaves says the level's
+/// `acc` in its last event, paid or not.)
+fn paid_up(o: &mut Order, acc: u128, f: Faults) {
+    // PLANTED (ClaimKeepsAcc0): the order stays where it stood, so its next figure holds the same fills again.
+    if !f.has(Fault::ClaimKeepsAcc0) {
+        o.acc0 = acc;
+    }
+}
+
 /// What the legs of a take did.
 #[derive(Default, Debug)]
 pub(crate) struct Legs {
@@ -475,7 +489,7 @@ pub(crate) struct Run {
     paid: BTreeSet<u32>,
     /// Generations closed in this action, with their last figures.
     closed: Vec<(LevelKey, u32, Gen)>,
-    /// Orders that went, with their last `taken`.
+    /// Orders that went, as they stood when they went (paid: at the level's `acc`).
     gone: Vec<(u64, Order)>,
     pub(crate) traded: Option<Event>,
     created: Option<Event>,
@@ -614,10 +628,7 @@ impl Model {
         } else {
             (g.final_r, g.final_s)
         };
-        Some((
-            remaining(o.s, r, s),
-            earned(o.s, g.acc, o.acc0).map(|e| e - o.taken),
-        ))
+        Some((remaining(o.s, r, s), earned(o.s, g.acc, o.acc0)))
     }
 
     /// TS 6, A2, H1: whether an order resting at `p` would trade there.
@@ -1261,7 +1272,6 @@ impl Run {
                 g,
                 s,
                 acc0,
-                taken: 0,
                 kind,
             },
         );
@@ -1826,6 +1836,8 @@ impl Run {
         let o = self.m.orders[&id].clone();
         let key = (o.market, o.side, o.price.rank());
         let gen = self.m.levels[&key].gens[&o.g].clone();
+        // A claim and a cancel do not move the level's `acc`: what the order stands at once it is paid.
+        let stands_at = gen.acc;
         let (remaining, claimable) = self.m.order_figures(id).unwrap();
         let claimable = claimable.ok_or("overflow")?;
         let goes = cancel || (!gen.open && !f.has(Fault::ClaimKeepsClosed));
@@ -1907,17 +1919,15 @@ impl Run {
             gen.n -= 1;
             // List 12: the last order of an OPEN generation went: it is swept and removed.
             let emptied = gen.open && gen.n == 0 && !f.has(Fault::OpenDustKept);
-            let acc = gen.acc;
             let leftover = gen.open && gen.s == 0 && gen.r > 0;
             let stays_closed = !gen.open && gen.n > 0;
             let mut last = o.clone();
-            last.taken += claimable;
+            paid_up(&mut last, stands_at, f);
             self.m.orders.remove(&id);
             self.gone.push((id, last));
             if stays_closed {
                 self.left_closed.push((key, o.g));
             }
-            let _ = acc;
             if emptied {
                 self.sweep(key, o.g)?;
             } else if leftover {
@@ -1927,7 +1937,7 @@ impl Run {
                 self.sweep(key, o.g)?;
             }
         } else {
-            self.m.orders.get_mut(&id).unwrap().taken += claimable;
+            paid_up(self.m.orders.get_mut(&id).unwrap(), stands_at, f);
         }
         Ok(true)
     }
@@ -1973,6 +1983,8 @@ impl Run {
     // (past the 64, or past the one at which the 32 were reached). Whatever decides its
     // clock step and its K1 is read among the 64, never by a search of all.
     // PLANTED (CancelAllReadsOn): it reads on past the 64, as it did.
+    // STAGE 1: every order may leave, so it judges the first 32 and no further: `cancelled`
+    // is what it was before the answer had two parts, and `more` says a 33rd was there.
     fn cancel_all(&mut self, mk: u32) -> R<CancelAllResult> {
         if !self.m.markets.contains_key(&mk) {
             return no("no market");
@@ -2717,7 +2729,6 @@ impl Run {
             generation: o.g,
             s: o.s,
             acc0: o.acc0,
-            taken: o.taken,
             kind: o.kind,
             open,
         };

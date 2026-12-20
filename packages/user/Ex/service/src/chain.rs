@@ -295,7 +295,12 @@ impl World for OnChain {
 
     fn index(&mut self, r: crate::index::Record) {
         psibase::index_event(
-            crate::index::GAS,
+            // A record handed for the sender's line alone has its own limit.
+            if r.kind == crate::index::PAID {
+                crate::index::GAS_PAID
+            } else {
+                crate::index::GAS
+            },
             crate::index::THREAD,
             crate::index::SERVICE,
             &[],
@@ -391,7 +396,6 @@ impl World for OnChain {
                     generation: o.g,
                     s: o.s,
                     acc0: o.acc0,
-                    taken: o.taken,
                     kind: o.kind,
                     open,
                 };

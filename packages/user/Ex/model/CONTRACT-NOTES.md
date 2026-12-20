@@ -451,6 +451,30 @@ no leg; the sender's rows fall by `paidIn` and nothing else; the seven planted f
 the five `proportion-enter-` vectors. In a vector the action is `enterInProportion` with
 `market`, `token`, `amount`, `atMost`; its result is rule 4's.
 
+## Rule 8's last line: a paid order stands at its level's figure (2026-12-19)
+
+The rule, the play that found the fault, the two shapes not taken and the costs are written once,
+in `service/CONTRACT-NOTES.md` under the same heading. What is the model's own:
+
+- `Order` has no `taken`; `order_figures` answers `floor(s * (acc - acc0) / 2^64)` and nothing is
+  subtracted; `settle` (rules 7 and 8) rewrites `acc0` to the level's `acc` for an order that is
+  paid or that leaves (`paid_up`).
+- THE VECTOR FORMAT: `orderChanged` has eleven fields (`account, order, market, side, m, x,
+  generation, s, acc0, kind, open`), and the `me.orders` query of `final` asks and answers no
+  `taken`. Every vector with an order event is rewritten (52 files and `found/found-tape-1`); in
+  three of them amounts moved by an atom a payment (listed in the service's notes).
+- TWO VECTORS: `claim-past-u64-ask` (the play) and `claim-past-u64-bid` (its mirror for a bid, whose
+  proceeds are base). Both hold three `tokens.transfer` steps: a spot row to its owner's wallet,
+  that wallet to another person's, and that one to its owner's spot row. In the bid's play mallory
+  comes with 2^40 of the base, which the play does not need: the real Tokens refuses a transfer
+  to an account that has not accepted the token (`the account has not accepted this token`), and
+  the driver has an account accept the tokens it is funded with. The model's ledger does not
+  know that refusal.
+- THE PLANTED FAULT: `ClaimKeepsAcc0` (family `claim`): the order stays where it stood. Held by
+  `tests/hand.rs` (three typed tests), by the faults table (30 vectors fail, 6 of its family) and
+  by the random stream (`tests/fuzz.rs`: I3). `adv-claim-races`' bound on the dust is now an atom
+  a payment (11), where it was an atom an order (3).
+
 ## Stage 2, run 1 (package A2, 2026-12-18): 2a, 2b, 2f and rules 20, 21
 
 The contract is `mocks/trade/build2/` (`actions-2.md`, `vectors-2.md`, `live-2.md`), written and
@@ -5736,6 +5760,54 @@ both-guards tests. LineFloorUnread: `a_pool_left_under_its_floor...`, T3. DebtLi
 ClockK1ChargedOnly: T4 (no cover follows the paying slice, she stays outside).
 InterestPastSellable: the stream, seed 2. LegReadsWholeReserve: the stream, seed 1, by the
 line.
+
+### 19 Dec: the merge of claude/exchange at d3ae46d3e6: a paid order stands at its level's figure (rule 8's last line) under stage 2
+
+The coordinator's order: ONE merge by hash, after (a) and ruling C. `d3ae46d3e6` is stage 1's
+mend `de82d6a1bf` with the head `47f386a4ab` merged in and one docs-tool commit. Stage 1's
+rules are taken AS ON THEIR SIDE; the stage 1 service, plugin and page are theirs and are not
+touched here. The rule itself, the play that found the fault and the shapes not taken are in
+`service/CONTRACT-NOTES.md` and in this file's section "Rule 8's last line".
+
+**What met, and how each was resolved** (four files; everything else merged by itself):
+- `src/model.rs`, rule 7b (`cancel_all`), four hunks. Their side had ported the answer
+  `{cancelled, more}` and the bound of 64 to stage 1 (every order may leave); ours is the same
+  rule with 7L in it (the lend orders' clock step, K1 before something is taken out, an order
+  that is held, the interest and the due figure). OURS is kept whole; their sentence on
+  stage 1 ("every order may leave, so it judges the first 32 and no further") is kept in the
+  comment. With no lend order the two are the same statements in the same order.
+- `src/check.rs`: both sides added the call of `cancelled_all` and the function itself, word
+  for word. The call met beside our `entered_after_covers` (kept, both); the FUNCTION was
+  merged in twice without a conflict (the build said so): one copy removed after comparing
+  the two as text.
+- `src/vector.rs`, the `me.orders` answer: theirs has no `taken`; ours names the kind by
+  `kind_name` (LEND). Both: our kind, no `taken`.
+- `CONTRACT-NOTES.md`: their section "Rule 8's last line" and all of stage 2's sections were
+  added at the same place; both kept, theirs first.
+Nothing under `packages/user/Ex` outside the model and the vectors met.
+
+**What stage 2 had to change for it: nothing in its rules.** No stage 2 code read an
+order's `taken` or its `acc0` (the lend order's own figures are `itaken`, `gacc0`; the exit
+row's `taken[2]` is another thing and stays until its own piece). A lend order is paid its
+stage 1 part by `settle` as any order, so it stands at its level's `acc` after a `claim`
+too.
+
+**The vectors** (`ex-vec gen`; 232 now: their two, `claim-past-u64-ask` and
+`claim-past-u64-bid`).
+- Stage 1's files: every one is byte for byte theirs but `place-refusals` (ours since stage 2
+  has a kind 2: `bad kind` is asked with kind 3), `README.md` and `clock-functions.txt`
+  (stage 2's own additions).
+- Stage 2's files: 69 of 144 reprinted. 563 changed lines only lose the field (`orderChanged`
+  has eleven fields; the `me.orders` query asks and answers no `taken`); 18 more also show an
+  order's `acc0` at its level's `acc` after it was paid.
+- ONE STAGE 2 VECTOR MOVED IN ITS AMOUNTS, by the rule's atom a payment:
+  `due-claim-filled`: dave's second `claim` of the filled lend order 1 is paid 88,999,999
+  base (before 89,000,000); the level's dust to the pool is 2 (before 1); the pool's fee pot
+  of base ends at 90,308 (before 90,307) and dave's spot row at 10,000,089,999,998.
+
+**Fault -> red.** `ClaimKeepsAcc0` (family `claim`) is theirs and is caught by the table on
+the merged tree, by `tests/hand.rs` and by the stage 1 stream as on their side. Nothing was
+added by the merge itself.
 
 ### For the service builder and the page builder: the list (declared shapes as run 5 leaves them)
 

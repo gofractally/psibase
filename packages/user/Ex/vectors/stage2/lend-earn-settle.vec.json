@@ -122,7 +122,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["dave", "1", 1, 0, 792, -3, 0, "297000000", "0", "0", 2, true]
+            "fields": ["dave", "1", 1, 0, 792, -3, 0, "297000000", "0", 2, true]
           },
           {
             "name": "lendOrderChanged",
@@ -338,7 +338,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["carol", "2", 1, 0, 792, -3, 0, "148500000", "0", "0", 2, true]
+            "fields": ["carol", "2", 1, 0, 792, -3, 0, "148500000", "0", 2, true]
           },
           {
             "name": "lendOrderChanged",
@@ -443,7 +443,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["dave", "1", 1, 0, 792, -3, 0, "297000000", "0", "1308123", 2, true]
+            "fields": ["dave", "1", 1, 0, 792, -3, 0, "297000000", "81247866487703202", 2, true]
           },
           {
             "name": "lendOrderChanged",
@@ -566,7 +566,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["carol", "2", 1, 0, 792, -3, 0, "148500000", "0", "1499999", 2, false]
+            "fields": ["carol", "2", 1, 0, 792, -3, 0, "148500000", "186330748219288400", 2, false]
           },
           {
             "name": "lendOrderChanged",
@@ -610,7 +610,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["dave", "1", 1, 0, 792, -3, 0, "297000000", "0", "2999999", 2, false]
+            "fields": ["dave", "1", 1, 0, 792, -3, 0, "297000000", "186330748219288400", 2, false]
           },
           {
             "name": "lendOrderChanged",

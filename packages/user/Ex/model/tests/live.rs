@@ -99,14 +99,12 @@ fn a_maker_follows_a_fill_from_level_changed_alone() {
         at: (1, 1, 801, -3, 0),
         s: 4_000_000,
         acc0: 0,
-        taken: 0,
     };
     let bob = MyOrder {
         account: "bob".into(),
         at: (1, 1, 801, -3, 0),
         s: 6_000_000,
         acc0: 0,
-        taken: 0,
     };
     // The take of 9,999,900 at 100.125 paid the level 1,001,239,988.
     let (r, s, acc, open, g) = level(4, 0);

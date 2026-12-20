@@ -151,7 +151,6 @@ fn an_order_event_is_the_persons_only_if_it_names_their_number() {
         generation: 1,
         s: 40_000,
         acc0: 0,
-        taken: 0,
         kind: 0,
         open: true,
     };

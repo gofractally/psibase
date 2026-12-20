@@ -25,7 +25,14 @@
 #
 #   alice, bob, carol, dave   accounts on auth-any (nothing signs for them)
 #   acme                      under auth-multi: 2 of alice, bob, carol approve;
-#                             dave views
+#                             dave views. PUT THERE THE WAY AN ACCOUNT GETS
+#                             ITS PEOPLE (a record does not add an account as
+#                             a member: "<name> is not a member: invite them"):
+#                             its first record holds one scratch key, made
+#                             here and gone with this script's work folder;
+#                             signed with it, acme invites the four; each
+#                             accepts; then its record is the four of them
+#                             and the key is out of it
 #   proposal "expired"        by alice, 60 seconds to live, never approved by a second
 #   proposal "executed"       by alice, approved by bob, SENT by an unsigned
 #                             transaction whose one action is acme -> sendPreApproved
@@ -38,8 +45,9 @@
 # they are what the services pack).
 #
 # It takes a little over a minute: the first proposal has to run out.
-# Nothing is signed, so it is for a chain booted WITHOUT BOOT_KEY. It
-# stops at the first step that fails and says which.
+# Nothing is signed for the people (they are on auth-any), so it is for
+# a chain booted WITHOUT BOOT_KEY. It stops at the first step that fails
+# and says which.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 USAGE="usage: roles-demo.sh <build-dir> <chain-dir> [packages-dir]"
@@ -117,14 +125,40 @@ else
     echo "   (no network token: billing is not on, nothing to buy)"
 fi
 
-step "acme: 2 of alice, bob, carol approve; dave views"
+step "acme: under auth-multi with one scratch key; it invites alice, bob, carol (approve) and dave (view); each accepts; then 2 of alice, bob, carol approve, dave views, and the key is out"
+# The scratch key: the one thing signed here. As the account's only member it stands for the account while the
+# account has no people (auth-multi's tests put an account under the service the same way: `role_over`). It is
+# a secp256k1 key, named to the chain as the command line's signature names it: its public key as DER, checked
+# by verify-k1.
+"$CLI" key generate --pem -o "$WORK/first.pem" > /dev/null
+FIRST=$(openssl pkey -in "$WORK/first.pem" -pubout -outform DER | python3 -c 'import sys; print(sys.stdin.buffer.read().hex())')
+[ -n "$FIRST" ] || { echo "no scratch key was made" >&2; exit 1; }
+as_acme() { # the actions on stdin, as one transaction signed with the scratch key
+    if ! P push --sign "$WORK/first.pem" - > "$WORK/push.json" 2> "$WORK/push.err"; then
+        cat "$WORK/push.err" "$WORK/push.json" >&2
+        return 1
+    fi
+}
 m() { printf '{"account":"%s","key":null,"level":%s,"label":"%s"}' "$1" "$2" "$3"; }
+i() { printf '{"person":"%s","level":%s,"label":"%s"}' "$1" "$2" "$3"; }
+# (While acme is on auth-any nothing signs for it: its first record, and the service.)
 cat <<JSON | push
 [{"sender":"acme","service":"auth-multi","method":"setRecord","data":{"account":"acme",
+  "members":[{"account":null,"key":{"service":"verify-k1","rawData":"$FIRST"},"level":3,"label":""}],
+  "needed":1,"control":1,"public":false,"lifetime":604800}},
+ {"sender":"acme","service":"accounts","method":"setAuthServ","data":{"authService":"auth-multi"}}]
+JSON
+cat <<JSON | as_acme
+[{"sender":"acme","service":"auth-multi","method":"inviteMembers","data":{"account":"acme",
+  "invites":[$(i alice 3 ""),$(i bob 3 ""),$(i carol 3 ""),$(i dave 1 "auditor")]}}]
+JSON
+for a in alice bob carol dave; do
+    printf '[{"sender":"%s","service":"auth-multi","method":"acceptInvite","data":{"account":"acme"}}]' "$a" | push
+done
+cat <<JSON | as_acme
+[{"sender":"acme","service":"auth-multi","method":"setRecord","data":{"account":"acme",
   "members":[$(m alice 3 ""),$(m bob 3 ""),$(m carol 3 ""),$(m dave 1 "auditor")],
-  "needed":2,"control":2,"public":false,"lifetime":604800}},
- {"sender":"acme","service":"accounts","method":"setAuthServ","data":{"authService":"auth-multi"}},
- {"sender":"alice","service":"auth-multi","method":"refresh","data":{"account":"acme"}}]
+  "needed":2,"control":2,"public":false,"lifetime":604800}}]
 JSON
 
 propose() { # who, reason, action key, lifetime (JSON: a number or null) -> id
@@ -143,7 +177,7 @@ EXECUTED=$(propose alice "Mint the membership badge" mint null)
 approve bob "$EXECUTED"
 printf '[{"sender":"acme","service":"auth-multi","method":"sendPreApproved","data":{"id":%s}}]' "$EXECUTED" | push
 
-step "an open proposal that waits for bob"
+step "an open proposal that waits for bob or carol"
 OPEN=$(propose alice "Mint a badge for the new office" mint null)
 
 step "an open change of control that waits for alice or bob"

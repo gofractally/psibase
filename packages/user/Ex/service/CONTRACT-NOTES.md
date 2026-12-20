@@ -64,6 +64,27 @@ both builds had to choose, they chose the same, and the shared vectors hold the 
     funds`: the sum is only compared with a balance, never paid as one amount (TS A3; vector
     `rounding-grid-top`). The service answered `overflow` before the vector showed the model's
     reading; the model's is the contract's.
+13. **`cancelAll` answers `CancelAllResult { cancelled: u32, more: bool }` and reads at most 65
+    entries of one index (2026-12-19; the model's change, its commit d54388dc04, accepted by the
+    coordinator: a DECLARED SHAPE of a stage 1 action changed, it answered the count).** It
+    examines the first 64 (`math::CANCEL_ALL_EXAMINED`, twice the cancel limit) of the sender's
+    orders of the market in the order of their ids: one seek of the index (owner, market, order
+    id) and 64 entries and one more (`rules::Act::cancel_all` asks the world for 65;
+    `chain.rs` `orders_of` takes that many of the range), however many orders the sender has.
+    Of the 64 it cancels what may leave, lowest id first, until 32 are cancelled. `more`: an
+    order of the sender's in the market lies beyond the last one it judged (past the 64, or past
+    the one at which the 32 were reached). `nothing done` only when nothing was cancelled and
+    `more` is false. IN STAGE 1 EVERY ORDER MAY LEAVE: it judges 32 and no further, `cancelled`
+    is the count it answered before, and `more` says a 33rd was there. Two parts of the rule
+    therefore have no state in stage 1 and are written as the model has them for stage 2, which
+    reaches both (its vector `lend-leave-bound`): `{ 0, true }` (the `&& !more` of `nothing
+    done`), and a difference between reading 65 entries and reading on (no answer shows a read
+    where 32 leave wherever it stops). The bound is held where the rule asks the world
+    (`rules::tests::cancel_all_asks_the_index_for_sixty_four_of_the_senders_orders_and_one`);
+    the answer by `tests/src/direct.rs`, `cancel_all_answers_how_many_and_whether_more_remain`
+    (exactly 32, and 33), and by the five vectors the model reprinted (`cancel-all`,
+    `adv-time-crowd`, `paid-long-mixed`, `timeless-a-second-apart`, `timeless-ten-years-apart`),
+    taken byte for byte from that commit. No transfer, event or row of any vector moved.
 
 ## Choices of this build for list (8)
 
@@ -380,8 +401,10 @@ in 8kb circular buffer in a single row in the DB".
 - The rule from here on: no change may add an account to one of the five. No test stands for
   it: a test that the types lack a field could go red only from a change of the interface,
   which is the very thing the rule is about. It is a rule for whoever changes `mod ui`.
-- The tape names nobody either: neither the hand-over record nor the ring's record holds an
-  account.
+- The tape names nobody either: the ring's record holds no account. THE HAND-OVER RECORD DOES
+  SINCE 2026-12-19: it names its sender (the sender of the transaction it is in, and nobody
+  else), for the sender's own line, and only `ex+2`'s writer reads it ("A person's own
+  lines", below).
 
 ### Can a record be lost? (the hand-over to `ex+2`)
 
@@ -393,25 +416,32 @@ in 8kb circular buffer in a single row in the DB".
   not take the request, and then the whole action is refused).
 - So it is made impossible by construction, not caught afterwards:
   1. The work of one record is FIXED: one market row read and, for a trade, the market's ring
-     row (8,162 bytes from its first trade on); at most 15 rows written and 12 removed, every
-     key and value of a fixed size. Nothing a trader chooses adds work: not the levels crossed,
-     not amounts, not the market, not the time, not how many trades the ring holds (one record
-     is overwritten where it lies). A record only selects among the branches (trade or pool
-     change; the market's first trade or a later one; candle and point of each interval new or
-     there; each list full or not).
+     row (8,162 bytes from its first trade on); where the record carries the sender's line,
+     their head read; at most 17 rows written and 12 removed, every key and value of a fixed
+     size. Nothing a trader chooses adds work: not the levels crossed, not amounts, not the
+     market, not the time, not how many trades the ring holds (one record is overwritten where
+     it lies), not how many lines the sender has (one row is put where it lies). A record only
+     selects among the branches (trade, pool change or a line alone; the market's first trade
+     or a later one; candle and point of each interval new or there; each list full or not;
+     the sender's first line or a later one).
   2. The WORST record takes the dearest branch of each, and there are two to measure, because
      a market's first trade cannot have a list of candles to trim:
      (a) a trade that starts a new candle and a new point in all six intervals with all twelve
      lists full: 15 rows written, 12 removed, the ring written in place;
      (b) a market's FIRST trade, which packs the ring row whole, with its six lists of points
      full (pool changes only, before): 15 rows written, 6 removed.
-     MEASURED by bisection on the stated gas (`build/runs/gas.py`), with the ring and the
-     74-byte record: (a) recorded at 678,750 gas, lost at 677,500; (b) recorded at 615,078,
-     lost at 611,406. With one row a trade (500 kept) the worst was (a) at 691,250. (A pool
-     change is cheaper than either: no candle, no ring.)
-  3. `ex` states 1,000,000 gas a record (`index::GAS`), as before the ring: the measured worst
-     and 47%. The margin is for the compiled code, the only thing the count depends on:
-     another compiler or library version moves it; no data does.
+     MEASURED by bisection on the stated gas (`build/runs/gas2.txt`, 2026-12-19), with the
+     ring, the 91-byte record and the taker's own line (bob takes every trade of the test, so
+     in (a) his line goes over his oldest, and (b) is also his first line): (a) recorded at
+     722,500 gas, lost at 721,250; (b) recorded at 662,890, lost at 662,031. Before the line
+     (the 74-byte record) they were 678,750 and 615,078; with one row a trade (500 kept) the
+     worst was (a) at 691,250. (A pool change is cheaper than either: no candle, no ring. A
+     record handed for a line alone is measured below, "A person's own lines".)
+  3. `ex` states 1,000,000 gas a record (`index::GAS`), as before the ring. THE RULE FOR A
+     LIMIT: the measured worst leaves at least a quarter of the limit unused. Here it leaves
+     27.75% (the limit is the measured worst and 38%). The margin is for the compiled code,
+     the only thing the count depends on: another compiler or library version moves it; no
+     data does.
   4. The test `only_the_newest_trades_candles_and_points_are_kept` runs (a) five times (1,445
      trades a day apart) and fails if one is missing from the ring, the candles or the points;
      `a_markets_first_trade_makes_its_ring_when_its_points_are_full` runs (b). Each is red
@@ -422,10 +452,13 @@ in 8kb circular buffer in a single row in the DB".
      `ex+2`'s own code and not reachable by a record `ex` makes: it aborts only for a record
      that is not `ex`'s or does not unpack, sums saturate, and it calls nothing but its tables.
 - What grows with something an attacker controls: NOTHING in a record's work. What an attacker
-  does control is how many records there are (one per action that trades or changes a pool,
-  each billed its stated gas to the sender) and how many markets exist (1.39 MB each at most,
-  made by `createMarket`, which has no fee of its own in stage 1; the ring's 8 KB of it only
-  once the market has traded).
+  does control is how many records there are (one per action that trades, changes a pool or
+  pays its sender proceeds, each stating its gas), how many markets exist (1.39 MB each at
+  most, made by `createMarket`, which has no fee of its own in stage 1; the ring's 8 KB of it
+  only once the market has traded), and how many accounts take or are paid (12,912 bytes each
+  at most: "A person's own lines"). WHO IS BILLED for the gas a record states and for the
+  rows it leaves is said there too: on this head, nobody. (These notes said "billed its
+  stated gas to the sender": that is the design, not what the node and the services do yet.)
 - THE CHECK THAT SHOWS A LOSS (built): `ex` counts the records it hands over, per market
   (`PoolRow.handed`; not the seq counter, which is one number for the service and counts
   trades only), and `ex+2` counts the records it indexed (`MarketRow.records`). The query
@@ -447,6 +480,200 @@ in 8kb circular buffer in a single row in the DB".
   transaction) writes to the service's chain rows, which no query reads; a request to the index
   thread by another service is refused ("not ex"). The second is not tested: it needs another
   service that emits.
+
+### A person's own lines: the history (`ex+2` tables 5 and 6; 2026-12-19)
+
+- WHAT IS KEPT. For each account that ever took or was paid: ONE HEAD ROW (`PersonTable`, key the
+  account: how many lines it ever wrote) and ONE ROW A LINE (`LineTable`, key (account, slot),
+  slot = the line's number mod 148): the account's newest 148 lines (`ex_index::person::LINES`,
+  the one place that says how many). A line is one of two things the account itself did that no
+  row of `ex` keeps: it traded as the TAKER (a take; a placing that traded: the trade's own
+  figures as on the tape, and the order the placing left resting), or proceeds of its orders
+  were PAID to it (a claim, a cancel, a `cancelAll`: what was paid of each token; the one order,
+  or none for the sums of a `cancelAll`). NO LINE for a placing that only rests, for a cancel or
+  a `cancelAll` that pays no proceeds (what a cancel gives back unfilled is no proceeds), and
+  NONE FOR A MAKER'S FILL: what an order was filled for is its own row (`remaining`,
+  `claimable`), and the single fills of a resting order are kept by nobody.
+- WHAT WRITES IT: the record the account's OWN action hands over, and nothing else. The record
+  gained `sender`, `line` (0 none, 1 took, 2 paid) and `order`: 91 bytes in the block, was 74.
+  An action that paid proceeds and changed nothing the index keeps of the market hands a record
+  of a kind of its own (`PAID`); before, it handed none. So a claim, and a cancel or a
+  `cancelAll` that pays proceeds, now put 91 bytes in the block and state `index::GAS_PAID`,
+  where they put 0 and stated nothing. A cancel that pays nothing still hands nothing.
+  `PoolRow.handed` counts these records as it counts the others, so `indexed { handed done }`
+  shows a lost one.
+- WHO IS NAMED WHERE. The five public events and the tape row name nobody. The record that
+  names an account is read only by `ex+2`'s own writer (`index`): no query, event or table of
+  `ex` or `ex+1` gives a record, and it names nobody but the sender of the transaction it is in.
+  The person's rows are answered only under `me` to that person: `me(user)` refuses unless the
+  request's user is `user`, `history` takes no account, and nothing under `public` reads tables
+  5 and 6. Test: `me(user: "alice") { history }` asked by bob, and with no session, is
+  "permission denied" (`a_persons_lines_are_their_own_takes_and_their_orders_payouts`).
+- THE READ: `me(user) { history(last, before) }`, newest first, at most `last` and at most 100;
+  `before`: a line's `n` (its number among the account's lines, from 0), for the page of older
+  ones; empty under the oldest line held. It reads the head by its key, then the page's line
+  rows by a range of their keys (two ranges where the page lies across the wrap), each cut to
+  the rows asked for: for `last: 20`, 1 head row and 20 line rows, and one row of `ex` for each
+  market the lines name (its tokens). No scan, and no row that is not answered. The answer does
+  not show the layout: keeping another number of lines is an upgrade of `ex+2` with its rows.
+- THE BYTES, measured in the index thread's database, keys and values
+  (`a_persons_first_line_adds_their_head_and_one_row`,
+  `a_persons_newest_lines_are_held_and_read_across_the_wrap`): the head 36 (key 19 + value 17);
+  a line row 87 (key 21 + value 66: the row holds its key, as every table row does; the line
+  itself is 55). A person holds 123 bytes at one line and 12,912 at 148, AND NEVER MORE (held at
+  149, 153, 178 and 1,445 lines). WHAT A RECORD ADDS FOLLOWS USE: at most 123 bytes (a person's
+  first line, with their head), then 87 a line up to their 148th, then 0 (a row is replaced).
+  123 bytes is the disk reserve `ex` will state for a record when index billing exists.
+- WHO PAYS FOR THESE ROWS. TODAY NOBODY: a write to an index thread's database is not charged
+  to anyone (`rust/node/psinode-native/src/db_mode.rs`, `get_db_write`: `Events1..3` are
+  `chargeable: false`), and the gas `ex` states for a record is summed by the node
+  (`indexGasStated`) and read by no service (`INDEX-THREADS.md` rule 5 and point 17: the node's
+  open item). THE DESIGN (`psibase/index-billing.md` PB-I4, PB-I12) charges the transaction of
+  the SENDER for the gas stated and for the bytes the index in fact added, against a reserve
+  stated with the event. Neither today nor then does `ex` or `ex+2` pay for a person's rows.
+  THESE ARE THE FIRST ROWS OF `ex+2` THAT GROW WITH THE NUMBER OF ACCOUNTS and not with the
+  number of markets (the tape, the candles and the points are bounded per market): until index
+  billing is built, each account that takes or is paid once leaves 123 bytes on every node, and
+  up to 12,912 if it goes on, paid by nobody. A record adds at most one line and, once, the
+  head.
+- THE GAS, measured by bisection on the stated figure (`build/runs/gas2.txt`), the record of 91
+  bytes and the sender's line with it:
+  (a) the worst record (a trade that starts a new candle and a new point in all six intervals
+  with all twelve lists full, the tape's ring and the taker's lines wrapping): recorded at
+  722,500, lost at 721,250 (it was 678,750 before the line);
+  (b) a market's first trade with its six lists of points full, which is also the taker's first
+  line: recorded at 662,890, lost at 662,031 (it was 615,078);
+  (c) a record of kind `PAID` (the market's row, the head, one line row, the service's head
+  row): a person's first line recorded at 100,156, lost at 100,000; every line of a
+  person up to one that takes the place of their oldest (149 payouts) recorded at 100,625,
+  lost at 100,468.
+  The work of a line is the same for a person's first and for every later one (the head read,
+  one row put, the head put): it does not depend on 148 or on what the person holds.
+  THE RULE FOR A LIMIT: the measured worst leaves at least a quarter of the limit unused.
+  `index::GAS` stays 1,000,000: (a) leaves 27.75% of it unused. `index::GAS_PAID` is 140,000:
+  (c) leaves 28.1% of it unused. A claim's sender states 140,000 gas where it stated none (a
+  record of this kind would otherwise state 1,000,000).
+- THE TESTS (`tests/src/lines.rs`; the bounds test in `tests/src/indexed.rs`, where bob takes
+  all 1,445 trades), each with the planted faults that turn it red:
+  - `a_persons_lines_are_their_own_takes_and_their_orders_payouts` (a chain; every figure
+    against the action's own answer and the order's own row): the line written under the
+    MAKER's account; a payout line for a cancel that paid nothing ("a cancel that paid nothing
+    handed a record"); the order a placing left resting not named; a `cancelAll`'s proceeds
+    not summed; a record of kind `PAID` not counted in `handed`; a line's base and quote
+    swapped; `me` answered to anybody (the read of alice's lines by bob is then answered).
+  - `a_persons_first_line_adds_their_head_and_one_row` (a chain; the rows and bytes of the
+    index thread's database): more rows than the line's own made at a person's first line.
+  - `a_persons_newest_lines_are_held_and_read_across_the_wrap` (a chain; 1, 2, 147, 148, 149,
+    153 and 178 lines: the rows held, the whole answer page after page, a page of 20 from the
+    top and under a cursor, across the wrap): the slot not wrapped (149 rows after 149
+    lines); the read begun at slot 0; the second run answered before the first; `before`
+    taken as "up to and with"; a run's rows not all read; the page answered oldest first.
+  - `a_page_reads_the_slots_of_its_lines_and_no_other` (no chain; `person::page` over 9 counts
+    of lines, 7 cursors and 6 page sizes): the first four of those, and a run that reads a row
+    more than was asked.
+  - `a_payout_alone_writes_a_persons_first_line`,
+    `a_payout_alone_writes_a_line_over_a_persons_oldest` (a chain; 1 and 149 payouts, each a
+    record of its own): `GAS_PAID` under the measured cost (100,000: "records were lost").
+  - `only_the_newest_trades_candles_and_points_are_kept` and
+    `a_markets_first_trade_makes_its_ring_when_its_points_are_full`: `GAS` under (a) and
+    under (b) ("records were lost").
+- NOT TESTED, and why: that no timer reads the history (nothing can show the absence of one;
+  where the reads are made is in the plugin's notes); that the five public events carry no
+  account (a rule for whoever changes `mod ui`, as above).
+
+## Rule 8's last line: an order that is paid stands at its level's figure (2026-12-19)
+
+- THE FAULT (found 2026-12-19 by the stage 2 model's play; stage 1 actions only). `claim` and
+  `cancel` worked out what an order had earned SINCE IT JOINED, `floor(s * (acc - acc0) / 2^64)`,
+  and took off `taken`, what it had been paid so far. That first figure passes a u64 honestly. A
+  take was ACCEPTED after which it did not fit; from then on `claim` and `cancel` of that order
+  were `overflow` for good, and its proceeds and what it still offered could not leave.
+- THE PLAY (vector `claim-past-u64-ask`; base precision 0, quote precision 8; P = the grid's top,
+  (1023, 54) = 18,428,729,675,200,069,632 quote atoms a base atom; fee 100 ppm; the pool 1,000,000
+  and 1,000,000):
+  1. mallory rests an ask of 3 atoms at P: R 3, S 3.
+  2. bob buys 997,953: 997,952 from the pool (down to its floor of 2,048) and ONE atom at the
+     level for P. `acc` = floor(P * 2^64 / 3) = 113,316,686,640,664,078,165,049,551,888,899,375,104.
+  3. mallory claims: P.
+  4. The quote goes back to bob: three transfers of Tokens of 18,428,730,774,711,697,408 (2^40 + P),
+     her spot row to her wallet, her wallet to bob's, bob's wallet to his spot row.
+  5. mallory rests a second ask of 1 atom at P: it joins with floor(1 * 3 / 2) = 1 share: R 3, S 4.
+  6. bob buys 1: ACCEPTED, P more. `acc` = 198,304,201,621,162,136,788,836,715,805,573,906,432.
+     Order 1 (3 shares) has earned P + 3 P / 4 = 1.75 P since it joined: about 3.2 * 10^19, over
+     u64::MAX. Before: `claim(1)` and `cancel(1)` `overflow`; order 2 paid P / 4; 3 P / 4 held for
+     good with order 1's part of the two atoms still resting.
+  NOW: `claim(1)` pays 3 * (P / 4) = 13,821,547,256,400,052,224; `claim(2)` pays P / 4 =
+  4,607,182,418,800,017,408; `cancel(1)` gives back 1 atom (floor(3 * 2 / 4)) and `cancel(2)` the
+  other; nothing stays unclaimed.
+- THE RULE NOW. An order that is PAID (a claim or a cancel) stands at its level's `acc` from then
+  on: its `acc0` is rewritten. What `order_figures` works out is `floor(s * (acc - acc0) / 2^64)`
+  and nothing is taken off: only what the order earned since it joined or was last paid. That is
+  its part of fills still held in the generation's `due`, which Tokens' supply bounds, so it fits
+  a u64: no fill, no claim and no cancel is refused for it. (`order_figures` still answers
+  `overflow` where the figure would not fit; no play reaches it.) A claim that would pay nothing
+  is `nothing done` as before and writes nothing, so the part of an atom an order has earned goes
+  on adding up. An order that LEAVES says the level's `acc` in its last event, paid or not.
+- NOT the two other shapes. Refusing the ASK at placing where the quote of its amount does not
+  fit (as a bid is checked) does not bound the figure: shares are rounded down at a join, so in
+  the play order 1 holds 3 of 4 shares over 3 atoms (2.25 atoms where it had 2). Refusing the
+  FILL where `floor(S * acc / 2^64)` would not fit makes a wall at an ordinary price: that figure
+  is what the generation would have been paid had today's shares stood through every fill, and
+  each join multiplies it (A4 lets a generation be joined while S <= 65,536 * R).
+- `taken` IS GONE from the order row (table 7), from `orderChanged`, from `me.orders` and from the
+  plugin's picture: nothing subtracts it and it would be 0 in every row. Stage 1 has not landed
+  and no chain that is meant to live holds `ex`, so the shape was still free (asked and answered,
+  2026-12-19). BYTES, measured (`MEASURE` lines of `only_an_orders_owner_cancels_or_claims_it`):
+  an order's row is 82 bytes, key 19 + value 63, where the value was 71 (90); `orderChanged` is
+  63 bytes where it was 71. (The old shapes were packed beside the new ones once, for the figure.)
+  `acc0` keeps its name: the level's figure when the order joined or was last paid.
+- WHAT A PERSON SEES is unchanged: `remaining` and `claimable` mean what they meant. No answer
+  says "paid so far" or "sold so far": the row holds no size and no sum. A payout's sum is in its
+  transfer's data and in the person's history line (the record of the action that paid).
+- THE COST. Each payment is rounded down once, so n payments of one order can come to less than
+  one payment would, by under one atom a payment. That dust stays in the generation's `due` and
+  goes to the pot with its last order (E5), as the rounding dust did before. Three vectors moved,
+  by an atom a payment (before -> now):
+  - `claim-partial`: bob's last claim 820 -> 819; the dust to the pot 1 -> 2.
+  - `claim-two-generations`: dave's last claim 250,313 -> 250,312; the dust 1 -> 2.
+  - `adv-claim-races`: carol's claim of step 12: 16,755 -> 16,754; bob's of steps 14, 24 and 28:
+    8,390 -> 8,389, 12,635 -> 12,634, 12,660 -> 12,659; the dust to the pot 2 -> 6.
+  In every other vector only the pins of `acc0` and the missing `taken` changed (49 files).
+- A BID has the mirrored figure in BASE and is mended by the same lines (`order_figures` and the
+  claim are one piece of code for both sides). It passes with ONE order: vector
+  `claim-past-u64-bid`. A bid for 2^64 - 1 base atoms at the grid's bottom, (512, -64), one quote
+  atom for 2^55 base atoms, rests 512 quote atoms. bob sells 487,519,785 through the pool (down to
+  its floor of 2,048 quote) and 2^63 + 2^55 - 1 = 9,259,400,833,873,739,775 into the level for 256
+  of them; mallory claims that base and passes it back by three transfers of Tokens; bob sells
+  2^63 - 1 = 9,223,372,036,854,775,807 more for 255. Since it joined the order has earned
+  2^64 + 2^55 - 2 base. Before: `claim` and `cancel` `overflow`. Now: the claim pays 2^63 - 1 and
+  the cancel gives back the quote atom still resting.
+- TESTS, each with the fault that turns it red:
+  - the model, typed (`model/tests/hand.rs`): `an_ask_that_earned_more_than_a_u64_since_it_joined_is_paid`,
+    `a_bid_that_earned_more_than_a_u64_since_it_joined_is_paid`,
+    `an_order_is_paid_what_it_earned_since_it_was_last_paid`. The planted fault is the model's
+    `ClaimKeepsAcc0` (the order stays where it stood): in the plays the take is accepted all the
+    same, the checker says "claimable does not fit" and `claim` and `cancel` are `overflow`; in
+    `claim-partial` the checker says I3 after the first claim and the second claim is paid the
+    same 482 again. The random stream finds it too (I3). Faults table: 30 vectors fail under it.
+  - the service on the tester, with the real Tokens (the three transfers are real transfers of
+    Tokens): the two plays typed, `tests/src/direct.rs`
+    `an_ask_that_earned_more_than_a_u64_since_it_joined_is_paid` and
+    `a_bid_that_earned_more_than_a_u64_since_it_joined_is_paid`, and as vectors, every transfer
+    and event of them (`vector_claim_past_u64_ask`, `vector_claim_past_u64_bid`), with the 86
+    other vectors. Planted: `acc0` not rewritten -> in each typed play the take is accepted and
+    the claim after it is refused `overflow`; the vectors are red at the first paid claim (the
+    event's `acc0` is 0 where the level's figure is expected: `claim-past-u64-ask` step 3,
+    `claim-partial` step 5).
+  - the plugin (`client-plugin/tests/intents.rs`):
+    `a_paid_order_keeps_what_rests_and_can_claim_only_what_it_earns_after`: a claim of an open
+    generation sends the person's `orderChanged` and no `levelChanged`; the plugin takes it as the
+    same order with nothing earned since. Planted: the figure it held kept -> claimable is not 0
+    after the claim; the paid order taken as a new one -> what rests reads 0.
+- FOR STAGE 2, which is stacked on this: its code meets the change where it builds or matches an
+  order row (`OrderRow { .., acc0, taken }` in the service, `Order { .., acc0, taken }` in the
+  model), where it matches or sends `orderChanged` (`Event::OrderChanged`, eleven fields now), and
+  where it calls `order_figures` (same answer, nothing subtracted). Its own exit rows have the
+  same form (the whole since the exit began, less `taken`): not looked at here.
 
 ## Rule 4b: the read `inProportion` (2026-12-19)
 

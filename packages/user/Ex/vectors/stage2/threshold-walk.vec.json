@@ -122,7 +122,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["dave", "1", 1, 0, 792, -3, 0, "198000000", "0", "0", 2, true]
+            "fields": ["dave", "1", 1, 0, 792, -3, 0, "198000000", "0", 2, true]
           },
           {
             "name": "lendOrderChanged",
@@ -163,7 +163,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["dave", "2", 1, 0, 784, -3, 1, "196000000", "0", "0", 2, true]
+            "fields": ["dave", "2", 1, 0, 784, -3, 1, "196000000", "0", 2, true]
           },
           {
             "name": "lendOrderChanged",
@@ -204,7 +204,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["dave", "3", 1, 0, 776, -3, 2, "194000000", "0", "0", 2, true]
+            "fields": ["dave", "3", 1, 0, 776, -3, 2, "194000000", "0", 2, true]
           },
           {
             "name": "lendOrderChanged",
@@ -245,7 +245,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["dave", "4", 1, 0, 768, -3, 3, "192000000", "0", "0", 2, true]
+            "fields": ["dave", "4", 1, 0, 768, -3, 3, "192000000", "0", 2, true]
           },
           {
             "name": "lendOrderChanged",
@@ -286,7 +286,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["dave", "5", 1, 0, 760, -3, 4, "190000000", "0", "0", 2, true]
+            "fields": ["dave", "5", 1, 0, 760, -3, 4, "190000000", "0", 2, true]
           },
           {
             "name": "lendOrderChanged",
@@ -327,7 +327,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["dave", "6", 1, 0, 752, -3, 5, "188000000", "0", "0", 2, true]
+            "fields": ["dave", "6", 1, 0, 752, -3, 5, "188000000", "0", 2, true]
           },
           {
             "name": "lendOrderChanged",
@@ -821,28 +821,28 @@
         }
       },
       {
-        "query": "me(user: \"dave\") { orders { edges { node { id market side kind price { m x } generation shares acc0 taken remaining claimable open } } } }",
+        "query": "me(user: \"dave\") { orders { edges { node { id market side kind price { m x } generation shares acc0 remaining claimable open } } } }",
         "answer": {
           "me": {
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "1", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 792, "x": -3 }, "generation": 0, "shares": "198000000", "acc0": "0", "taken": "0", "remaining": "198000000", "claimable": "0", "open": true }
+                  "node": { "id": "1", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 792, "x": -3 }, "generation": 0, "shares": "198000000", "acc0": "0", "remaining": "198000000", "claimable": "0", "open": true }
                 },
                 {
-                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 784, "x": -3 }, "generation": 1, "shares": "196000000", "acc0": "0", "taken": "0", "remaining": "196000000", "claimable": "0", "open": true }
+                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 784, "x": -3 }, "generation": 1, "shares": "196000000", "acc0": "0", "remaining": "196000000", "claimable": "0", "open": true }
                 },
                 {
-                  "node": { "id": "3", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 776, "x": -3 }, "generation": 2, "shares": "194000000", "acc0": "0", "taken": "0", "remaining": "194000000", "claimable": "0", "open": true }
+                  "node": { "id": "3", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 776, "x": -3 }, "generation": 2, "shares": "194000000", "acc0": "0", "remaining": "194000000", "claimable": "0", "open": true }
                 },
                 {
-                  "node": { "id": "4", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 768, "x": -3 }, "generation": 3, "shares": "192000000", "acc0": "0", "taken": "0", "remaining": "192000000", "claimable": "0", "open": true }
+                  "node": { "id": "4", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 768, "x": -3 }, "generation": 3, "shares": "192000000", "acc0": "0", "remaining": "192000000", "claimable": "0", "open": true }
                 },
                 {
-                  "node": { "id": "5", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 760, "x": -3 }, "generation": 4, "shares": "190000000", "acc0": "0", "taken": "0", "remaining": "190000000", "claimable": "0", "open": true }
+                  "node": { "id": "5", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 760, "x": -3 }, "generation": 4, "shares": "190000000", "acc0": "0", "remaining": "190000000", "claimable": "0", "open": true }
                 },
                 {
-                  "node": { "id": "6", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 752, "x": -3 }, "generation": 5, "shares": "188000000", "acc0": "0", "taken": "0", "remaining": "188000000", "claimable": "0", "open": true }
+                  "node": { "id": "6", "market": 1, "side": "BUY", "kind": "LEND", "price": { "m": 752, "x": -3 }, "generation": 5, "shares": "188000000", "acc0": "0", "remaining": "188000000", "claimable": "0", "open": true }
                 }
               ]
             }

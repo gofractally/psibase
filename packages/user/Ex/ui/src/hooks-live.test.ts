@@ -310,6 +310,20 @@ describe("an intent", () => {
         expect(host.opened.length).toBe(0);
     });
 
+    it("cancel_all's receipt hands on whether the plugin said orders are still open, and says nothing of it where the plugin did not", async () => {
+        const host = play();
+        host.answers.next = { state: "APPLIED", id: "8", refused: null, more: true };
+        expect(await hooks.cancel_all(3)).toStrictEqual({ state: "APPLIED", id: "8", refused: null, more: true });
+        expect(host.calls).toEqual([["cancel_all", { market: 3 }]]);
+        host.answers.next = { state: "APPLIED", id: "9", refused: null, more: false };
+        expect(await hooks.cancel_all(3)).toStrictEqual({ state: "APPLIED", id: "9", refused: null, more: false });
+        // The plugin's "not said" (the read after the action could not be had), and a refusal.
+        host.answers.next = { state: "APPLIED", id: "10", refused: null, more: null };
+        expect(await hooks.cancel_all(3)).toStrictEqual({ state: "APPLIED", id: "10", refused: null });
+        host.answers.next = { state: "REFUSED", id: null, refused: "nothing done", more: null };
+        expect(await hooks.cancel_all(3)).toStrictEqual({ state: "REFUSED", id: null, refused: "nothing done" });
+    });
+
     it("that could not be answered is a refusal with the reason, never a rejection", async () => {
         const host = play();
         host.answers.next = new Error("the plugin did not answer in time");

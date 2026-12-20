@@ -70,6 +70,21 @@ view opening a query (next point).
   event after midnight reaches this plugin; nothing is re-read for it.
 - `orderChanged` with `open = false` means the order is gone; the model and
   the service send its last `s` with it (the text of live.md says `s = 0`).
+- RULE 8's LAST LINE (2026-12-19; `service/CONTRACT-NOTES.md` has the rule and the
+  play): an order that is paid stands at its level's `acc` from then on, and
+  `orderChanged` has no `taken`. The picture keeps `acc0` and what the order
+  earned since (`floor(s * (acc - acc0) / 2^64)`), and THAT is `claimable`:
+  nothing is subtracted. A claim of an open generation sends the person's
+  `orderChanged` with `acc0` moved and no `levelChanged`: the plugin takes it
+  as the SAME order (same shares, same generation), with nothing earned since
+  and what rests as it held it; it does not look for the level's figures of
+  the block (there are none) and reads nothing. The answer to a view is
+  `remaining`, `claimable`, `open` as before; nothing says "paid so far" or
+  "sold so far" (the service's row holds neither). Held by
+  `tests/intents.rs`
+  `a_paid_order_keeps_what_rests_and_can_claim_only_what_it_earns_after`
+  (planted: the earned figure kept -> 62,016 claimable after the claim where
+  it is 0; the paid order taken as a new one -> 0 resting where it is 378,575).
 - A maker's `remaining` and `claimable` come from `levelChanged` of its
   generation (live.md 3), also for a market that is not open. A swept
   generation (R 0, S 0, open false) removes that generation only: the event
@@ -816,3 +831,66 @@ Safari).
   and presses nothing between the market and the look; at the first
   market the Balances tab is pressed once to have the rows drawn, which
   asks the plugin nothing. `STOP=figure` ends a run there.
+
+## 12. `cancel_all`: the receipt says whether orders are still open (2026-12-19)
+
+THE SERVICE'S ACTION CHANGED ITS ANSWER (the coordinator's decision of
+19 Dec; `service/CONTRACT-NOTES.md` 13): `cancelAll` cancels 32 orders at
+the most and answers `{ cancelled, more }`. A person with more than 32
+orders in a market must be told that some are still open and that the
+same press takes the next ones.
+
+THE HOST HANDS A PLUGIN NO ACTION'S ANSWER: a transaction that was applied
+answers its id and its block (`psibase_client_plugin::host::Applied`) and
+nothing an action returned. So the plugin does not have the service's
+`more`. What it says instead is its own reading:
+
+- `Receipt.more: Option<bool>`, a trailing optional of the receipt. After
+  an APPLIED `cancel_all` the plugin makes ONE read, of ONE row:
+  `me { orders(market: M, first: 1) { edges { node { id } } } }`, which
+  the query service answers from the index (owner, market, order id).
+  `Some(true)`: an order of the person's is open in that market.
+  `Some(false)`: none is.
+- WHERE THE TWO SAY THE SAME, AND WHERE NOT. In stage 1 every order may
+  leave, so "an order of the person's is left there" and the service's
+  `more` are one statement. Where an order may be judged and left (stage
+  2: a lend order that may not leave now), the service's `more` is false
+  for it ("calling again would only meet it again") and this reading is
+  true. The stage 2 plugin must not offer the press again on this reading
+  alone; that is for whoever builds it, and it is the reason the field is
+  worded "orders are still open" and not "call again".
+- THE READ IS CAUSED BY THE PERSON'S OWN ACTION AND BY NOTHING ELSE: no
+  timer, and no other intent makes it. The client asks every read for the
+  block of the user's last transaction or later (`host::read`), so the
+  answer is as of the cancel or later.
+- NOT SAID IS NOT "NONE". `None`: any other intent; a refusal (the
+  service's `nothing done` when the person has no order there); or the
+  read could not be had. The orders are cancelled all the same: a failed
+  read never turns an applied receipt into a refusal.
+- THE PICTURE IS NOT TOUCHED by the read: the person's orders in view
+  change by the service's events as before.
+
+THE PAGE (`ui/src/components/account.tsx`, `Orders`): where the receipt
+says `more`, the word at the foot is "Orders cancelled, more are still
+open", and beside the button stands "More orders are still open. Press
+Cancel all again.", with the button there even when one order is left
+(it is otherwise offered from two). The note is said of that market only,
+goes with the next answer that says none is left (before the list has
+moved: the receipt is ahead of the event), goes when the orders it was
+said of are gone, and an order placed after does not bring it back.
+
+THE TERMINAL VIEW has no cancel-all (its orders screen cancels one order,
+`c`): nothing there names the action, before this change or after.
+
+TESTS. `tests/intents.rs`: 33 orders, then one, then none (with an order
+of the person's in another market and another person's in this one, which
+are not "more"); exactly 32; no other intent's receipt says it; a failed
+read. The join (`tests/src/join/fold.rs`,
+`every_intents_bytes_are_accepted_by_the_service_and_do_what_the_intent_means`)
+holds the same two answers on the tester, where the REAL query service
+answers the read. The page: `ui/src/app.test.tsx` (two tests named
+"Cancel all ..."), `hooks-live.test.ts`, `hooks-dummy.test.ts`. Planted
+in the implementation alone, one at a time, each red and put back: nine
+in the plugin, thirteen in the page, and two on the tester (a query that
+names a field the service has not, which the mock refuses as well, and
+`more` always false).

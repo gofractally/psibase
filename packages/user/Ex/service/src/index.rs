@@ -3,6 +3,23 @@
 //! action that traded or changed a pool, as an index request
 //! (`psibase::index_event`). The index service keeps the tape, the
 //! candles and the pool's points from them; `ex` itself stores none.
+//!
+//! THE SENDER'S OWN LINE (the person's history). No row of `ex` names a
+//! taker, and an order's row is gone once it is paid out, so what a person
+//! did is told to the index service in the record their own action hands
+//! over: `sender`, `line` and `order`. A take, and a placing that traded,
+//! ride the record the action hands anyway. A claim, or a cancel, that
+//! PAID PROCEEDS hands one record for it (kind [`PAID`] where the action
+//! changed nothing else the index keeps). Nothing is handed for a maker's
+//! fill (no fill knows its makers), for a placing that only rests, or for
+//! a cancel that paid no proceeds.
+//!
+//! WHO IS NAMED WHERE. The five public events and the tape name nobody,
+//! as before. This record names the sender of the action that hands it,
+//! whom the block already names as that action's sender. It is read by the
+//! index service's own writer and by nothing else; what the writer keeps
+//! of it under the sender's account is answered to that account alone
+//! (`ex+1`, `me.history`).
 
 use psibase::AccountNumber;
 
@@ -12,35 +29,77 @@ pub const SERVICE: AccountNumber = AccountNumber::new(psibase::account_raw!("ex+
 /// The index thread the requests name (one of `psibase::INDEX_THREADS`).
 pub const THREAD: u32 = 2;
 
-/// The most gas the indexing of one record may use (the sender is billed
-/// this much, used or not).
+/// The most gas the indexing of one record may use: what `ex` states with
+/// the record (`indexEvent`). (Who is billed for it: CONTRACT-NOTES, "A
+/// person's own lines". The node sums what a transaction states; on this
+/// head no service reads the sum.)
 ///
-/// MEASURED (build/runs/gas.py, by bisection on the two tests named), with
-/// the tape as one ring row a market (list (16)):
-/// the worst record is recorded at 678,750 gas and lost at 677,500. It is
+/// MEASURED (build/runs/gas2.txt, by bisection on the two tests named),
+/// with the record of 91 bytes and the sender's own line (`ex+2`: the head
+/// read, one line row put, the head put):
+/// the worst record is recorded at 722,500 gas and lost at 721,250. It is
 /// a trade that starts a new candle and a new point in all six intervals
-/// with all twelve lists full: 15 rows written and 12 removed, the ring's
-/// 8 KB row read and put back with one record changed (the test of the
-/// bounds, `only_the_newest_trades_candles_and_points_are_kept`). The
-/// other dear record, a market's first trade, which packs its ring row
-/// whole, with its six lists of points full, is recorded at 615,078 and
-/// lost at 611,406 (`a_markets_first_trade_makes_its_ring_when_its_points_are_full`).
-/// With one row a trade the worst was 691,250. The work is a fixed number
-/// of rows of fixed size: nothing a record holds (amounts, the market, the
-/// time) and nothing the ring holds adds to it; a record only chooses
-/// between the branches, and these take the dearest of each. The limit is
-/// the measured figure and 47%: the count is the compiled code's, so a new
-/// compiler or library moves it, and the two tests fail if it ever passes
-/// the limit.
+/// with all twelve lists full: 17 rows written and 12 removed, the ring's
+/// 8 KB row read and put back with one record changed, the taker's line
+/// over their oldest (the test of the bounds,
+/// `only_the_newest_trades_candles_and_points_are_kept`). The other dear
+/// record, a market's first trade, which packs its ring row whole, with
+/// its six lists of points full, and is the taker's first line, is
+/// recorded at 662,890 and lost at 662,031
+/// (`a_markets_first_trade_makes_its_ring_when_its_points_are_full`).
+/// Before the line the two were 678,750 and 615,078. The work is a fixed
+/// number of rows of fixed size: nothing a record holds (amounts, the
+/// market, the time), nothing the ring holds and nothing the sender holds
+/// adds to it; a record only chooses between the branches, and these take
+/// the dearest of each. THE RULE FOR A LIMIT: the measured worst leaves at
+/// least a quarter of the limit unused. Here it leaves 27.75% (the limit
+/// is the measured figure and 38%): the count is the compiled code's, so a
+/// new compiler or library moves it, and the two tests fail if it ever
+/// passes the limit.
 pub const GAS: u64 = 1_000_000;
+
+/// The most gas the indexing of a record of kind [`PAID`] may use: a
+/// record handed for the sender's line alone (a claim, a cancel or a
+/// `cancelAll` that paid proceeds and changed nothing the index keeps of
+/// the market). Its work is the market's row read and put, the sender's
+/// head read, one line row put, the head put, and the service's head row:
+/// no tape, no candle, no point.
+///
+/// MEASURED (build/runs/gas2.txt): a person's first line (their head is
+/// made) is recorded at 100,156 and lost at 100,000
+/// (`a_payout_alone_writes_a_persons_first_line`); every line of a person
+/// up to one over their oldest (149 payouts) is recorded at 100,625 and
+/// lost at 100,468 (`a_payout_alone_writes_a_line_over_a_persons_oldest`).
+/// By the rule of [`GAS`]: the measured worst leaves 28.1% of this limit
+/// unused (the limit is the measured figure and 39%). The two tests fail
+/// if a rebuild ever passes it.
+pub const GAS_PAID: u64 = 140_000;
 
 pub const TRADED: u8 = 0;
 pub const POOL: u8 = 1;
+/// Nothing the index keeps of a market changed: the record is handed for
+/// the sender's line alone (proceeds paid by a claim or a cancel).
+pub const PAID: u8 = 2;
+
+/// `Record.line`: the action leaves no line of the sender's.
+pub const LINE_NONE: u8 = 0;
+/// The sender traded as the taker (a take, or a placing that traded): the
+/// record's `side`, `traded_base`, `traded_quote`, `fee`, `px` and `seq`
+/// are the line's; `order` is the order the placing left resting, 0: none.
+pub const LINE_TOOK: u8 = 1;
+/// Proceeds were paid to the sender (a claim, a cancel, a `cancelAll`):
+/// `traded_base` and `traded_quote` are the proceeds paid, of each token
+/// (what an order bought or sold for, never what a cancel gives back
+/// unfilled); `order` is the one order, 0: the orders of a `cancelAll`,
+/// summed.
+pub const LINE_PAID: u8 = 2;
 
 /// One record. `TRADED`: a trade (event 3, but `poolBase` and `levels`,
 /// which the index does not keep: list (16)) with the pool as the action
 /// left it. `POOL`: a pool changed without a trade (event 1); `side`,
-/// `traded_base`, `traded_quote`, `fee` and `seq` are 0.
+/// `fee` and `seq` are 0, and so are `traded_base` and `traded_quote`
+/// unless `line` is [`LINE_PAID`]. `PAID`: as `POOL`, and the index keeps
+/// nothing of the market from it.
 #[derive(
     Debug,
     Clone,
@@ -70,4 +129,11 @@ pub struct Record {
     /// The block's time, seconds: what `poolChanged` and `traded` say.
     /// The index service takes every interval from this, and reads no clock.
     pub time: u32,
+    /// The action's sender where it leaves a line of theirs (`line`); 0
+    /// with [`LINE_NONE`].
+    pub sender: AccountNumber,
+    /// What the sender's line is: [`LINE_NONE`], [`LINE_TOOK`], [`LINE_PAID`].
+    pub line: u8,
+    /// The order of the line (see `line`); 0: none.
+    pub order: u64,
 }

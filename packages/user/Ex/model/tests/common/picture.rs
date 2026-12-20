@@ -17,7 +17,6 @@ pub struct MyOrder {
     pub at: GenKey,
     pub s: u128,
     pub acc0: u128,
-    pub taken: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -54,7 +53,7 @@ pub fn derive(o: &MyOrder, gen: (u64, u128, u128, bool)) -> (u64, u64) {
         .shr(64)
         .to_u64()
         .expect("earned fits");
-    (remaining, earned - o.taken)
+    (remaining, earned)
 }
 
 impl Picture {
@@ -96,7 +95,6 @@ impl Picture {
                     at: (o.market, o.side, o.price.m, o.price.x, o.g),
                     s: o.s,
                     acc0: o.acc0,
-                    taken: o.taken,
                 },
             );
         }
@@ -162,7 +160,6 @@ impl Picture {
                 generation,
                 s,
                 acc0,
-                taken,
                 open,
                 ..
             } => {
@@ -174,7 +171,6 @@ impl Picture {
                             at: (*market, *side, *m, *x, *generation),
                             s: *s,
                             acc0: *acc0,
-                            taken: *taken,
                         },
                     );
                 } else {

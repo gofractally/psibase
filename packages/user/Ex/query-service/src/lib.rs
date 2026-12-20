@@ -355,6 +355,38 @@ mod service {
         px: Px,
         time: u32,
     }
+    /// What a line of the person's own history is.
+    #[derive(Enum, Copy, Clone, Eq, PartialEq)]
+    enum LineKind {
+        /// The person traded as the taker.
+        Took,
+        /// Proceeds of the person's orders were paid to them.
+        Paid,
+    }
+    /// One line of the person's own history: `ex+2`'s row of the account
+    /// (`ex_index::person`). `n`: the line's number, from 0, over every
+    /// line of the account ever written (the cursor of `me.history`). TOOK: `seq`, `side`, `base`,
+    /// `quote`, `fee` and `px` are the trade's own (as on the tape);
+    /// `order` is the order the placing left resting. PAID: `base` and
+    /// `quote` are the proceeds paid, of each token; `order` is the one
+    /// order paid, none: the orders of a `cancelAll`, summed. The tokens
+    /// are the market's.
+    #[derive(SimpleObject)]
+    struct HistoryLine {
+        n: u64,
+        kind: LineKind,
+        time: u32,
+        market: u32,
+        base_token: u32,
+        quote_token: u32,
+        side: Side,
+        base: u64,
+        quote: u64,
+        fee: u64,
+        px: Px,
+        order: Option<u64>,
+        seq: u64,
+    }
     /// A market's records for the index service: handed over by `ex`, and
     /// indexed by `ex+2` (read one block late). Equal a block after the
     /// market's last action unless a record was lost.
@@ -390,8 +422,8 @@ mod service {
         price: Price,
         generation: i32,
         shares: String,
+        /// The level's figure when the order joined or was last paid.
         acc0: String,
-        taken: u64,
         remaining: u64,
         claimable: u64,
         open: bool,
@@ -635,7 +667,6 @@ mod service {
             generation: o.g as i32,
             shares: o.s.to_string(),
             acc0: o.acc0.to_string(),
-            taken: o.taken,
             remaining,
             claimable,
             open: g.open,
@@ -1262,6 +1293,66 @@ mod service {
                 up_to: page.last.0,
                 more: page.more,
             })
+        }
+
+        /// What the person did that no row of `ex` keeps: their trades as
+        /// the taker and the payouts of their orders, newest first, at most
+        /// 100; `before`: a line's `n`, for the page of older ones (empty
+        /// once it is older than the oldest line kept). Rows of `ex+2`
+        /// read by their keys, THE ACCOUNT THAT ASKS: this root is answered
+        /// to `user` alone and the account is no argument here, so nobody
+        /// is told another's. The account's head, then the lines of the
+        /// page by a range of their keys (two where the page crosses the
+        /// wrap): no row is read that is not answered. Each line's tokens
+        /// are its market's: one row of `ex` read by its key for each
+        /// market the lines name. The index is read a block late: a line
+        /// is here a block after its action.
+        async fn history(&self, last: Option<i32>, before: Option<u64>) -> Vec<HistoryLine> {
+            let Some(head) = indexed::<_, ex_index::tables::PersonTable>()
+                .get_index_pk()
+                .get(&self.user)
+            else {
+                return Vec::new();
+            };
+            let lines = indexed::<_, ex_index::tables::LineTable>().get_index_pk();
+            let markets = MarketTable::with_service(EX);
+            let mut tokens = std::collections::BTreeMap::new();
+            let mut page = Vec::new();
+            for run in ex_index::person::page(head.written, before, last_of(last, MAX_ROWS)) {
+                let rows = lines
+                    .range((self.user, run.low)..=(self.user, run.high))
+                    .rev()
+                    .take(run.rows());
+                for row in rows {
+                    let l = row.line;
+                    let (base_token, quote_token) = *tokens.entry(l.market).or_insert_with(|| {
+                        markets
+                            .get_index_pk()
+                            .get(&l.market)
+                            .map_or((0, 0), |m| (m.base, m.quote))
+                    });
+                    page.push(HistoryLine {
+                        n: run.line(row.slot),
+                        kind: if l.kind == ex::index::LINE_TOOK {
+                            LineKind::Took
+                        } else {
+                            LineKind::Paid
+                        },
+                        time: l.time,
+                        market: l.market,
+                        base_token,
+                        quote_token,
+                        side: side_of(l.side),
+                        base: l.base,
+                        quote: l.quote,
+                        fee: l.fee,
+                        px: px(l.px.into()),
+                        order: (l.order != 0).then_some(l.order),
+                        seq: l.seq,
+                    });
+                }
+            }
+            page
         }
 
         /// STAGE 2: always empty.

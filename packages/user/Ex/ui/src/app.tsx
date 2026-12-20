@@ -119,9 +119,9 @@ export function App() {
             markets: markets ?? [],
             toast: say,
             // (Where the wallet must ask the person first, Home shows the wallet's page over this one and the intent waits.)
-            async act(intent: Promise<Receipt>, done: string) {
+            async act(intent: Promise<Receipt>, done: string | ((applied: Receipt) => string)) {
                 const r = await intent.catch((e: unknown): Receipt => ({ state: "REFUSED", id: null, refused: e instanceof Error ? e.message : String(e) }));
-                if (r.state === "APPLIED") return say(done), null;
+                if (r.state === "APPLIED") return say(typeof done === "string" ? done : done(r)), null;
                 const refused = words(r.refused ?? "refused");
                 say(refused);
                 return refused;

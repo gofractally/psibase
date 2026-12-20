@@ -220,8 +220,10 @@ export type Permission = { read: boolean; deposit: boolean };
 /**
  * APPLIED: in a block. REFUSED: `refused` is the service's or the wallet's text. (Where the wallet must ask the person
  * first, Home shows the wallet's page over this one and the intent waits for the answer: the page sees only the end.)
+ * `more`: said after an applied `cancel_all` and by nothing else. One press cancels 32 orders at the most: whether
+ * orders of the person's are still open in that market after it. Absent: not said.
  */
-export type Receipt = { state: ReceiptState; id: string | null; refused: string | null };
+export type Receipt = { state: ReceiptState; id: string | null; refused: string | null; more?: boolean };
 export type OrderInput = { market: MarketId; mode: Mode; side: Side; /** Base atoms. */ amount: Quantity; limit: RatioInput; kind: OrderKind;
     /** CLIENT side: not sent to the service. Null: until cancelled. A time already past is refused by the plugin, `expired`. */
     expires: Time | null;

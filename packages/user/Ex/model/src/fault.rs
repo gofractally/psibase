@@ -60,6 +60,7 @@ faults! {
     DueCheckRemoved = "", "claimable not tested against the generation's due";
     ClaimKeepsClosed = "claim", "a claim of a closed generation keeps the order";
     DustKept = "claim", "E5 not done: dust stays in the level's row";
+    ClaimKeepsAcc0 = "claim", "a paid order's acc0 not moved to the level's acc: its next figure holds the same fills again (paid twice; and past a u64, claim and cancel answer overflow for good)";
     CancelKeepsR = "cancel", "cancel does not lower R";
     CancelAnyOwner = "cancel", "cancel does not test the owner";
     CancelAllBoundOff = "cancel", "cancelAll removes one more than its bound";

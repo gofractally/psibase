@@ -199,7 +199,6 @@ fn planted(rng: &mut Rng) -> Model {
                             g,
                             s: r as u128,
                             acc0: 0,
-                            taken: 0,
                             kind: 1,
                         },
                     );

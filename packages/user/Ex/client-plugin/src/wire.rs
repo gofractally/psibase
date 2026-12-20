@@ -111,7 +111,6 @@ pub struct OrderChanged {
     pub generation: u32,
     pub s: u128,
     pub acc0: u128,
-    pub taken: u64,
     pub kind: u8,
     pub open: bool,
 }
@@ -193,7 +192,6 @@ pub fn event(body: &[u8], service: u64) -> Option<Ev> {
                 generation: e.generation,
                 s: e.s,
                 acc0: e.acc0,
-                taken: e.taken,
                 kind: e.kind,
                 open: e.open,
             }
@@ -217,7 +215,7 @@ const LEVEL: &str =
     "edges { node { price { m x } generation remaining shares acc } } pageInfo { hasNextPage }";
 const TRADE: &str = "seq side base quote fee px { m x } time";
 const ORDER: &str =
-    "id market side kind price { m x } generation shares acc0 taken remaining claimable open";
+    "id market side kind price { m x } generation shares acc0 remaining claimable open";
 
 /// The list's subscription: the configuration and the first page of markets.
 pub fn base_query() -> String {
@@ -340,6 +338,13 @@ pub fn mine_query(user: u64) -> String {
 pub fn orders_query(user: u64, after: &str) -> String {
     let user = crate::names::text(user);
     format!("query {{ me(user: \"{user}\") {{ orders(first: 100, after: \"{after}\") {{ edges {{ node {{ {ORDER} }} }} pageInfo {{ hasNextPage endCursor }} }} }} }}")
+}
+
+/// Whether the person has an order in `market`: ONE row of theirs there,
+/// asked of the service's index (owner, market, order id).
+pub fn order_left_query(user: u64, market: u32) -> String {
+    let user = crate::names::text(user);
+    format!("query {{ me(user: \"{user}\") {{ orders(market: {market}, first: 1) {{ edges {{ node {{ id }} }} }} }} }}")
 }
 
 /// One page of the person's transfers with `ex`, newest first.
@@ -583,8 +588,6 @@ struct JOrder {
     #[serde(deserialize_with = "u128_text")]
     acc0: u128,
     #[serde(deserialize_with = "u64_any")]
-    taken: u64,
-    #[serde(deserialize_with = "u64_any")]
     remaining: u64,
     #[serde(deserialize_with = "u64_any")]
     claimable: u64,
@@ -601,10 +604,9 @@ impl JOrder {
             generation: self.generation,
             s: self.shares,
             acc0: self.acc0,
-            taken: self.taken,
             kind: self.kind,
             remaining: self.remaining,
-            earned: self.claimable.saturating_add(self.taken),
+            earned: self.claimable,
             open: self.open,
         }
     }
@@ -930,6 +932,22 @@ pub fn orders_page(body: &[u8]) -> Result<(Vec<MyOrder>, Option<String>), String
         .then(|| orders.page_info.end_cursor.clone())
         .flatten();
     Ok((orders.edges.iter().map(|e| e.node.order()).collect(), next))
+}
+
+/// The answer of [`order_left_query`]: whether a row came.
+pub fn order_left(body: &[u8]) -> Result<bool, String> {
+    let answer: serde_json::Value =
+        serde_json::from_slice(body).map_err(|e| format!("the exchange's answer: {e}"))?;
+    if !answer["errors"].is_null() {
+        return Err(format!(
+            "the exchange refused the query: {}",
+            answer["errors"]
+        ));
+    }
+    answer["data"]["me"]["orders"]["edges"]
+        .as_array()
+        .map(|rows| !rows.is_empty())
+        .ok_or_else(|| missing("orders"))
 }
 
 pub fn transfers(body: &[u8]) -> Result<TransferPage, String> {

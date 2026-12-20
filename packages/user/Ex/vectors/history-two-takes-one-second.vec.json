@@ -67,7 +67,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["bob", "1", 1, 1, 801, -3, 0, "6000000", "0", "0", 1, true]
+            "fields": ["bob", "1", 1, 1, 801, -3, 0, "6000000", "0", 1, true]
           }
         ]
       }
@@ -250,7 +250,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["frank", "2", 1, 0, 801, -3, 1, "207819651", "0", "0", 0, true]
+            "fields": ["frank", "2", 1, 0, 801, -3, 1, "207819651", "0", 0, true]
           },
           {
             "name": "traded",
@@ -290,7 +290,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["frank", "3", 1, 0, 790, -3, 2, "4937500", "0", "0", 0, true]
+            "fields": ["frank", "3", 1, 0, 790, -3, 2, "4937500", "0", 0, true]
           }
         ]
       }
@@ -313,7 +313,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["frank", "3", 1, 0, 790, -3, 2, "4937500", "0", "0", 0, false]
+            "fields": ["frank", "3", 1, 0, 790, -3, 2, "4937500", "0", 0, false]
           }
         ]
       }
@@ -341,7 +341,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["bob", "1", 1, 1, 801, -3, 0, "6000000", "0", "600750000", 1, false]
+            "fields": ["bob", "1", 1, 1, 801, -3, 0, "6000000", "1846980253454626201169", 1, false]
           }
         ]
       }
@@ -407,13 +407,13 @@
         }
       },
       {
-        "query": "me(user: \"frank\") { orders { edges { node { id market side kind price { m x } generation shares acc0 taken remaining claimable open } } } }",
+        "query": "me(user: \"frank\") { orders { edges { node { id market side kind price { m x } generation shares acc0 remaining claimable open } } } }",
         "answer": {
           "me": {
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "STANDARD", "price": { "m": 801, "x": -3 }, "generation": 1, "shares": "207819651", "acc0": "0", "taken": "0", "remaining": "207819651", "claimable": "0", "open": true }
+                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "STANDARD", "price": { "m": 801, "x": -3 }, "generation": 1, "shares": "207819651", "acc0": "0", "remaining": "207819651", "claimable": "0", "open": true }
                 }
               ]
             }

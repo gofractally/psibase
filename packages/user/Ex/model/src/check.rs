@@ -280,63 +280,6 @@ pub fn check_step(
     crate::check2::check_step(before, sender, action, after, out, named)
 }
 
-/// Rule 7b (run 5, the coordinator's decision of 19 Dec): `cancelAll` EXAMINES the first
-/// `CANCEL_ALL_EXAMINED` of the sender's orders of the market, in the order of their ids,
-/// cancels at most `CANCEL_ALL_MAX` of them, and its answer says how many and whether an
-/// order of the sender's lies beyond the last one it judged. Held by the rows alone: the
-/// orders that are gone are among the first 64 the sender had, as many as the answer says,
-/// and `more` is what the sender's orders as the action found them make it (where the 32
-/// were reached: an order after the last one cancelled; else: a 65th).
-fn cancelled_all(
-    before: &Model,
-    sender: &str,
-    market: u32,
-    after: &Model,
-    out: &Outcome,
-) -> Result<(), String> {
-    let Answer::CancelAll(said) = out.result else {
-        return fail(format!(
-            "7b: cancelAll answers {:?}, not how many it cancelled and whether more remain",
-            out.result
-        ));
-    };
-    let mine: Vec<u64> = before
-        .orders
-        .iter()
-        .filter(|(_, o)| o.market == market && o.owner == sender)
-        .map(|(id, _)| *id)
-        .collect();
-    let gone: Vec<usize> = (0..mine.len())
-        .filter(|i| !after.orders.contains_key(&mine[*i]))
-        .collect();
-    if gone.len() != said.cancelled as usize || gone.len() > CANCEL_ALL_MAX {
-        return fail(format!(
-            "7b: cancelAll says {} cancelled; {} of the sender's orders are gone; at most {CANCEL_ALL_MAX}",
-            said.cancelled,
-            gone.len()
-        ));
-    }
-    if let Some(i) = gone.iter().find(|i| **i >= CANCEL_ALL_EXAMINED) {
-        return fail(format!(
-            "7b: cancelAll took order {}, number {} of the sender's in the market: it examines the first {CANCEL_ALL_EXAMINED} and reads no further",
-            mine[*i],
-            i + 1
-        ));
-    }
-    let judged = match gone.last() {
-        Some(last) if gone.len() == CANCEL_ALL_MAX => last + 1,
-        _ => mine.len().min(CANCEL_ALL_EXAMINED),
-    };
-    if said.more != (judged < mine.len()) {
-        return fail(format!(
-            "7b: cancelAll says more = {}; the sender had {} orders in the market and it judged the first {judged}",
-            said.more,
-            mine.len()
-        ));
-    }
-    Ok(())
-}
-
 /// THE FIRST HALF OF AN ENTRY under stage 2 (rule 4 and rule 4c): the
 /// action's clock step and then K1, made by `rules` from the state before
 /// the action, at the action's time. An ACCEPTED entry whose first half
@@ -422,6 +365,63 @@ fn entered_after_covers(
     if out.more.covers.len() < steps || out.more.covers[..steps] != firsts.more.covers[..] {
         return fail(format!(
             "4: an entry's cover steps do not begin with the {steps} its clock step and K1 make"
+        ));
+    }
+    Ok(())
+}
+
+/// Rule 7b (run 5, the coordinator's decision of 19 Dec): `cancelAll` EXAMINES the first
+/// `CANCEL_ALL_EXAMINED` of the sender's orders of the market, in the order of their ids,
+/// cancels at most `CANCEL_ALL_MAX` of them, and its answer says how many and whether an
+/// order of the sender's lies beyond the last one it judged. Held by the rows alone: the
+/// orders that are gone are among the first 64 the sender had, as many as the answer says,
+/// and `more` is what the sender's orders as the action found them make it (where the 32
+/// were reached: an order after the last one cancelled; else: a 65th).
+fn cancelled_all(
+    before: &Model,
+    sender: &str,
+    market: u32,
+    after: &Model,
+    out: &Outcome,
+) -> Result<(), String> {
+    let Answer::CancelAll(said) = out.result else {
+        return fail(format!(
+            "7b: cancelAll answers {:?}, not how many it cancelled and whether more remain",
+            out.result
+        ));
+    };
+    let mine: Vec<u64> = before
+        .orders
+        .iter()
+        .filter(|(_, o)| o.market == market && o.owner == sender)
+        .map(|(id, _)| *id)
+        .collect();
+    let gone: Vec<usize> = (0..mine.len())
+        .filter(|i| !after.orders.contains_key(&mine[*i]))
+        .collect();
+    if gone.len() != said.cancelled as usize || gone.len() > CANCEL_ALL_MAX {
+        return fail(format!(
+            "7b: cancelAll says {} cancelled; {} of the sender's orders are gone; at most {CANCEL_ALL_MAX}",
+            said.cancelled,
+            gone.len()
+        ));
+    }
+    if let Some(i) = gone.iter().find(|i| **i >= CANCEL_ALL_EXAMINED) {
+        return fail(format!(
+            "7b: cancelAll took order {}, number {} of the sender's in the market: it examines the first {CANCEL_ALL_EXAMINED} and reads no further",
+            mine[*i],
+            i + 1
+        ));
+    }
+    let judged = match gone.last() {
+        Some(last) if gone.len() == CANCEL_ALL_MAX => last + 1,
+        _ => mine.len().min(CANCEL_ALL_EXAMINED),
+    };
+    if said.more != (judged < mine.len()) {
+        return fail(format!(
+            "7b: cancelAll says more = {}; the sender had {} orders in the market and it judged the first {judged}",
+            said.more,
+            mine.len()
         ));
     }
     Ok(())
