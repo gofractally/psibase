@@ -1,8 +1,8 @@
 {
   "v": 1,
   "name": "rounding-precision-8",
-  "rules": ["3", "6", "N5", "N6"],
-  "note": "Tokens' largest precision, 8, as base: one whole unit is 10^8 atoms, so MINX = 10^8, and the minimum order at (901, -20) is ceil(10^8 / 901) = 110,988 atoms: one atom under is `order too small`.",
+  "rules": ["3", "6", "N5"],
+  "note": "Tokens' largest precision, 8, as base: one whole unit is 10^8 atoms, and the minimum order at (901, -20) is ceil(10^8 / 901) = 110,988 atoms: one atom under is `order too small`.",
   "config": { "max_levels": 32 },
   "tokens": [
     { "id": 1, "precision": 8, "listable": true },

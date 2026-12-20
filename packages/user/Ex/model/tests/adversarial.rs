@@ -90,17 +90,24 @@ fn first_entrant_inflation() {
             out[i]
         );
     }
-    // All he lost is the conversion he asked for: its fee and the two atoms.
+    // All he lost is the conversion he asked for (its fee with it) and
+    // that rounding.
     let fee = num(&r["fee"]) as i128;
     let sold = num(&r["sold"]["quote"]) as i128;
-    assert_eq!(net(&v, 43..=44, "victor", 2), -(sold + fee) - 2);
+    assert_eq!(
+        net(&v, 43..=44, "victor", 2),
+        -(sold + fee) - (paid[1] - out[1])
+    );
     assert_eq!(
         net(&v, 43..=44, "victor", 1),
-        num(&r["bought"]["base"]) as i128 - 2
+        num(&r["bought"]["base"]) as i128 - (paid[0] - out[0])
     );
+    // His shares were minted whole, 36 of them, beside the ONE share that
+    // was all the pool (N6: one atom of the base is a pool).
+    assert_eq!(num(&result(&v, 43)["shares"]), 36);
     assert_eq!(row(&v, "ex.victor.16.0", 3), "0");
-    // Mallory's shares did not grow, and nothing came to her in his actions.
-    assert_eq!(row(&v, "ex.mallory.16.0", 3), "20000");
+    // Mallory's share did not grow, and nothing came to her in his actions.
+    assert_eq!(row(&v, "ex.mallory.16.0", 3), "1");
     assert_eq!(
         (
             net(&v, 42..=44, "mallory", 1),

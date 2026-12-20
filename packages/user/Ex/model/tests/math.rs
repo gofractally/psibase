@@ -242,9 +242,6 @@ fn the_minimum_order() {
     let p = Price { m: 801, x: -3 };
     assert!(too_small(12, p, 4, NONE) && !too_small(13, p, 4, NONE));
     assert_eq!(min_base(p, 4), 13);
-    assert_eq!(MIN_Y, 2048);
-    assert_eq!(min_x(4), 10_000);
-    assert_eq!(min_x(0), 2048);
     assert_eq!(largest(1000, |v| v * v <= 5000), 70);
     assert_eq!(largest(1000, |_| false), 0);
     assert_eq!(largest(1000, |_| true), 1000);
@@ -346,25 +343,67 @@ fn the_printed_price_by_hand() {
             x: -94
         }
     );
-    // The pool at its base floor (N6: 2048 atoms at precision 0) against
-    // all the quote there is: just under 2^53.
-    assert_eq!(min_x(0), 2048);
-    assert_eq!(
-        px(u64::MAX, 2048),
-        Px {
-            m: 4_294_967_295,
-            x: 21
-        }
-    );
-    // ... and at precision 8 against the quote floor of 2048 atoms.
-    let floor8 = min_x(8) as u64;
-    let got = px(MIN_ATOMS, floor8);
+    // Those are pools there may be (N6: one atom is the least of a reserve).
+    // Anywhere between, the price printed is the largest not above the ratio.
+    let got = px(2048, 100_000_000);
     assert!(
-        px_not_above(got.m as u128, got.x, MIN_ATOMS, floor8)
-            && !px_not_above(got.m as u128 + 1, got.x, MIN_ATOMS, floor8)
+        px_not_above(got.m as u128, got.x, 2048, 100_000_000)
+            && !px_not_above(got.m as u128 + 1, got.x, 2048, 100_000_000)
     );
     assert_eq!(Px::floor(0, 5), None);
     assert_eq!(Px::floor(5, 0), None);
+}
+
+/// N6: one atom of each token is the least a pool holds, and no rule keeps
+/// more. The last atom of the base is not for sale; a sell is paid under
+/// all the quote there is, whatever is sold; nothing else bounds a leg.
+#[test]
+fn the_least_pool() {
+    let any_buy = [Bound::Ratio(Ratio {
+        quote: u64::MAX,
+        base: 1,
+    })];
+    let any_sell = [Bound::Ratio(Ratio {
+        quote: 1,
+        base: u64::MAX,
+    })];
+    // A buy of all there is takes all but one atom, down from any size.
+    for (x, y) in [
+        (2u64, 1u64),
+        (5, 7),
+        (2048, 2048),
+        (10_000, 3),
+        (1 << 40, 5),
+    ] {
+        assert_eq!(
+            buy_pool_leg(x, y, u64::MAX, &any_buy, NONE, |_, _| true),
+            x - 1,
+            "a buy of all of {x} : {y}"
+        );
+        // The cost of that leg leaves the product no smaller (I6).
+        let dy = buy_cost(x, y, x - 1, NONE);
+        assert!(y as u128 + dy >= x as u128 * y as u128, "{x} : {y}");
+    }
+    // The last atom has no price: nothing is bought from a pool of one.
+    assert_eq!(
+        buy_pool_leg(1, 1 << 40, u64::MAX, &any_buy, NONE, |_, _| true),
+        0
+    );
+    let top = Price { m: M_MAX, x: X_MAX };
+    assert!(!bid_crosses_pool(1, 1, top, NONE));
+    // Two atoms at 1 : 1: one is bought for ceil(1 * 1 / 1) = 1, and the
+    // pool then stands at 2: a bid at 2 crosses it, a bid under 2 rests.
+    assert!(bid_crosses_pool(2, 1, Price { m: 512, x: -8 }, NONE));
+    assert!(!bid_crosses_pool(2, 1, Price { m: 1023, x: -9 }, NONE));
+    // A sell is paid floor(y * dx / (x + dx)): always under y. However much
+    // is sold, one atom of the quote at least stays.
+    for (x, y) in [(1u64, 1u64), (1, 2), (3, 2048), (2048, 1 << 40)] {
+        let dx = sell_pool_leg(x, y, u64::MAX, &any_sell, NONE, |_, _| true);
+        assert_eq!(dx, u64::MAX - x, "all there is to sell into {x} : {y}");
+        let dy = sell_proceeds(x, y, dx, NONE);
+        assert_eq!(dy, y - 1, "{x} : {y}: all but the last atom");
+        assert!((x as u128 + dx as u128) * (y - dy) as u128 >= x as u128 * y as u128);
+    }
 }
 
 /// A grid price is exact in the printed form, and a pool that stands

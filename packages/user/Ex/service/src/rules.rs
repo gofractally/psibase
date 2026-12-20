@@ -368,7 +368,7 @@ pub fn create_market<W: World>(
         return Err("market exists");
     }
     let bp = tb.precision;
-    if base_amount < math::minx(bp) || quote_amount < math::MINY {
+    if base_amount < math::MIN_RESERVE || quote_amount < math::MIN_RESERVE {
         return Err("pool too small");
     }
     if has_base.amount < base_amount || has_quote.amount < quote_amount {
@@ -981,7 +981,6 @@ impl<'a, W: World> Act<'a, W> {
             left: amount,
             ..Default::default()
         };
-        let minx = math::minx(self.m.bp);
         while l.left > 0 && l.levels + l.passed < self.max_levels {
             let level = self.best_for(buy, l.levels, &mut l.passed)?;
             if l.levels + l.passed >= self.max_levels {
@@ -1013,7 +1012,7 @@ impl<'a, W: World> Act<'a, W> {
                     None => Bound::Exact(limit),
                 };
                 if buy {
-                    let dx = math::buy_pool_leg(x, y, l.left, bound, minx);
+                    let dx = math::buy_pool_leg(x, y, l.left, bound);
                     if dx > 0 {
                         let dy = amount_of(math::buy_cost(x, y, dx))?;
                         let fee = self.fee(dy);
@@ -1247,9 +1246,7 @@ impl<'a, W: World> Act<'a, W> {
         let other = self.w.best(self.id(), side ^ 1);
         let rank = price.rank();
         if side == BID {
-            if math::bid_crosses_pool(x, y, price, math::minx(self.m.bp))
-                || other.is_some_and(|ask| rank >= ask)
-            {
+            if math::bid_crosses_pool(x, y, price) || other.is_some_and(|ask| rank >= ask) {
                 return Err(CROSS);
             }
         } else if math::ask_crosses_pool(x, y, price) || other.is_some_and(|bid| rank <= bid) {
@@ -1570,7 +1567,6 @@ impl<'a, W: World> Act<'a, W> {
     pub fn enter(&mut self, base: u64, quote: u64, at_least: u64) -> R<EnterOut> {
         self.need(self.m.base, base)?;
         self.need(self.m.quote, quote)?;
-        let minx = math::minx(self.m.bp);
         // The entrant's holding as the conversion goes.
         let (mut a, mut b) = (base as u128, quote as u128);
         let mut out = EnterOut {
@@ -1674,7 +1670,7 @@ impl<'a, W: World> Act<'a, W> {
                                 && math::cmp_mul(b - s, rx - dx as u128, a + dx as u128, ry + s)
                                     != Ordering::Less
                         };
-                        let hi = x.saturating_sub(minx);
+                        let hi = x.saturating_sub(math::MIN_RESERVE);
                         let dx =
                             math::largest(hi, |dx| math::buy_fits(x, y, dx, bound) && even(dx));
                         let stopped = dx < hi && !even(dx + 1);
@@ -1944,7 +1940,7 @@ impl<'a, W: World> Act<'a, W> {
         let dy = math::mul_div_floor64(y, shares, t) as u64;
         let dfx = math::mul_div_floor64(fx, shares, t) as u64;
         let dfy = math::mul_div_floor64(fy, shares, t) as u64;
-        if x - dx < math::minx(self.m.bp) || y - dy < math::MINY {
+        if x - dx < math::MIN_RESERVE || y - dy < math::MIN_RESERVE {
             return Err("pool too small");
         }
         let gets = (add(dx, dfx)?, add(dy, dfy)?);

@@ -20,8 +20,11 @@ pub const M_MIN: u16 = 1 << (GRID_BITS - 1);
 pub const M_MAX: u16 = (1 << GRID_BITS) - 1;
 pub const X_MIN: i8 = -64;
 pub const X_MAX: i8 = 64;
-/// N6: the quote floor of a pool, and the atoms part of the base floor.
-pub const MIN_ATOMS: u64 = 1 << (GRID_BITS + 1);
+/// N6: no reserve is ever empty: one atom of each token is the least a pool
+/// holds. No policy is in it. The last atom of the base has no price (a buy
+/// of `dx` costs `Y * dx / (X - dx)`), a sell's proceeds are under `Y` by
+/// their own formula, and leaving is refused where it would empty a reserve.
+pub const MIN_RESERVE: u64 = 1;
 pub const CANCEL_ALL_MAX: usize = 32;
 /// Rule 7b: how many of the sender's orders of the market `cancelAll` examines (twice what
 /// it may cancel), in the order of their ids. One row more is read to answer `more`.
@@ -291,12 +294,6 @@ impl Px {
     }
 }
 
-/// N6.
-pub fn min_x(bp: u8) -> u128 {
-    pow10(bp).max(MIN_ATOMS as u128)
-}
-pub const MIN_Y: u64 = MIN_ATOMS;
-
 /// `floor(r / price)`: the most base `r` quote atoms buy at `p`, held to `u64`.
 pub fn max_base(r: u64, p: Price) -> u64 {
     w(r).shl(64)
@@ -375,10 +372,15 @@ pub fn buy_cost(x: u64, y: u64, dx: u64, f: Faults) -> u128 {
     p / d + (p % d != 0) as u128
 }
 
-/// A sell of `dx` into the pool `(x, y)` pays `floor(y * dx / (x + dx))`.
+/// A sell of `dx` into the pool `(x, y)` pays `floor(y * dx / (x + dx))`:
+/// under `y` whatever `dx` is, so a sell never empties the quote (N6).
 pub fn sell_proceeds(x: u64, y: u64, dx: u64, f: Faults) -> u64 {
     let p = y as u128 * dx as u128;
     let d = x as u128 + dx as u128;
+    if d == 0 {
+        // Nothing sold into a base reserve that only a planted fault empties.
+        return 0;
+    }
     if f.has(Fault::PoolSellRoundsUp) {
         return (p / d + (p % d != 0) as u128) as u64;
     }
@@ -413,25 +415,26 @@ pub fn sell_within(x: u64, y: u64, dx: u64, b: Bound, f: Faults) -> bool {
     }
 }
 
-/// The pool leg of a buy: the largest `dx <= cap`, `dx <= x - MINX`, after
-/// which the pool is within every bound and `more(dx, dy)` holds.
+/// The pool leg of a buy: the largest `dx <= cap`, `dx <= x - 1` (N6: the
+/// pool's last atom is not for sale), after which the pool is within every
+/// bound and `more(dx, dy)` holds.
 pub fn buy_pool_leg(
     x: u64,
     y: u64,
     cap: u64,
-    bp: u8,
     bounds: &[Bound],
     f: Faults,
     more: impl Fn(u64, u128) -> bool,
 ) -> u64 {
-    let room = (x as u128).saturating_sub(min_x(bp)).min(cap as u128) as u64;
+    let room = x.saturating_sub(MIN_RESERVE).min(cap);
     largest(room, |dx| {
         bounds.iter().all(|b| buy_within(x, y, dx, *b, f)) && more(dx, buy_cost(x, y, dx, f))
     })
 }
 
-/// The pool leg of a sell: the largest `dx <= cap` that leaves `y >= MINY`,
-/// the pool within every bound, and `more(dx, dy)`.
+/// The pool leg of a sell: the largest `dx <= cap` that leaves the pool
+/// within every bound, and `more(dx, dy)`. N6 asks nothing of it: what a
+/// sell is paid is under `y`.
 pub fn sell_pool_leg(
     x: u64,
     y: u64,
@@ -442,18 +445,14 @@ pub fn sell_pool_leg(
 ) -> u64 {
     let room = cap.min(u64::MAX - x);
     largest(room, |dx| {
-        let dy = sell_proceeds(x, y, dx, f);
-        dy <= y
-            && y - dy >= MIN_Y
-            && bounds.iter().all(|b| sell_within(x, y, dx, *b, f))
-            && more(dx, dy)
+        bounds.iter().all(|b| sell_within(x, y, dx, *b, f)) && more(dx, sell_proceeds(x, y, dx, f))
     })
 }
 
 /// TS A2: a bid at `p` crosses the pool when a buy of one atom bounded by
 /// `p` is possible.
-pub fn bid_crosses_pool(x: u64, y: u64, bp: u8, p: Price, f: Faults) -> bool {
-    (x as u128) > min_x(bp) && buy_within(x, y, 1, Bound::Price(p), f)
+pub fn bid_crosses_pool(x: u64, y: u64, p: Price, f: Faults) -> bool {
+    x > MIN_RESERVE && buy_within(x, y, 1, Bound::Price(p), f)
 }
 
 /// TS A2: an ask at `p` crosses the pool when a sell of one atom bounded by
@@ -462,8 +461,7 @@ pub fn ask_crosses_pool(x: u64, y: u64, p: Price, f: Faults) -> bool {
     if x == u64::MAX {
         return false;
     }
-    let dy = sell_proceeds(x, y, 1, f);
-    y - dy >= MIN_Y && sell_within(x, y, 1, Bound::Price(p), f)
+    sell_within(x, y, 1, Bound::Price(p), f)
 }
 
 /// `ceil(a * b / d)`, three amounts.

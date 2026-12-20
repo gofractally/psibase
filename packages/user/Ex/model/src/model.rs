@@ -592,7 +592,7 @@ impl Model {
     pub fn crosses(&self, market: u32, side: u8, p: Price) -> bool {
         let m = &self.markets[&market];
         if side == BID {
-            bid_crosses_pool(m.x, m.y, m.bp, p, self.faults)
+            bid_crosses_pool(m.x, m.y, p, self.faults)
                 || self.best(market, ASK).is_some_and(|(k, _)| p.rank() >= k.2)
         } else {
             ask_crosses_pool(m.x, m.y, p, self.faults)
@@ -908,7 +908,7 @@ impl Run {
             return no("market exists");
         }
         let bp = self.m.ledger.tokens[&base].precision;
-        if (x0 as u128) < min_x(bp) || y0 < MIN_Y {
+        if x0 < MIN_RESERVE || y0 < MIN_RESERVE {
             return no("pool too small");
         }
         if self.spot(base) < x0 || self.spot(quote) < y0 {
@@ -1160,7 +1160,7 @@ impl Run {
     /// Rule 9's legs (TS 9 with A1, A8, G1, H2, N1, Q1, X2).
     fn legs(&mut self, mk: u32, buy: bool, amount: u64, limit: Ratio) -> R<Legs> {
         let f = self.f();
-        let (ppm, bp, pays) = {
+        let (ppm, pays) = {
             let m = &self.m.markets[&mk];
             (
                 if f.has(Fault::TakeFeeNotTaken) {
@@ -1168,7 +1168,6 @@ impl Run {
                 } else {
                     m.fee_ppm
                 },
-                m.bp,
                 if buy { m.quote } else { m.base },
             )
         };
@@ -1212,20 +1211,13 @@ impl Run {
                     bounds.push(Bound::Price(Price::from_rank(k.2)));
                 }
                 if buy {
-                    let low = if f.has(Fault::MinPoolIgnored) {
-                        255
-                    } else {
-                        bp
-                    };
-                    let dx = if low == 255 {
-                        largest(l.left.min(x - 1), |dx| {
-                            bounds.iter().all(|b| buy_within(x, y, dx, *b, f))
-                        })
-                    } else {
-                        buy_pool_leg(x, y, l.left, low, &bounds, f, |_, _| true)
-                    };
+                    let mut dx = buy_pool_leg(x, y, l.left, &bounds, f, |_, _| true);
                     if dx > 0 {
                         let dy = narrow(buy_cost(x, y, dx, f))?;
+                        if f.has(Fault::MinPoolIgnored) && dx == x - 1 && l.left > dx {
+                            // PLANTED: the pool's last atom goes with the leg, for nothing more.
+                            dx = x;
+                        }
                         let fee = fee(dy, ppm);
                         spent += dy as u128 + fee as u128;
                         if spent > funds {
@@ -1834,7 +1826,7 @@ impl Run {
             return no("zero amount");
         }
         let before = self.m.markets[&mk].clone();
-        let (ppm, bp) = (before.fee_ppm, before.bp);
+        let ppm = before.fee_ppm;
         if self.spot(before.base) < base || self.spot(before.quote) < quote {
             return no("insufficient funds");
         }
@@ -1911,7 +1903,7 @@ impl Run {
                         && w(b as u128 - s).mul(w(rx - dx as u128))
                             >= w(a as u128 + dx as u128).mul(w(ry + s))
                 };
-                let dx = buy_pool_leg(m.x, m.y, u64::MAX, bp, &bounds, f, more);
+                let dx = buy_pool_leg(m.x, m.y, u64::MAX, &bounds, f, more);
                 stop = dx + 1 >= m.x || !more(dx + 1, buy_cost(m.x, m.y, dx + 1, f));
                 if dx > 0 {
                     let dy = narrow(buy_cost(m.x, m.y, dx, f))?;
@@ -2230,8 +2222,7 @@ impl Run {
         } else {
             (part(m.fx), part(m.fy))
         };
-        if (((m.x - ox) as u128) < min_x(m.bp) || m.y - oy < MIN_Y) && !f.has(Fault::ExitMinIgnored)
-        {
+        if (m.x - ox < MIN_RESERVE || m.y - oy < MIN_RESERVE) && !f.has(Fault::ExitMinIgnored) {
             return no("pool too small");
         }
         let (gx, gy) = (add(ox, ofx)?, add(oy, ofy)?);

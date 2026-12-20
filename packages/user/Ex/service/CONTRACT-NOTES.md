@@ -610,8 +610,8 @@ in 8kb circular buffer in a single row in the DB".
   (1023, 54) = 18,428,729,675,200,069,632 quote atoms a base atom; fee 100 ppm; the pool 1,000,000
   and 1,000,000):
   1. mallory rests an ask of 3 atoms at P: R 3, S 3.
-  2. bob buys 997,953: 997,952 from the pool (down to its floor of 2,048) and ONE atom at the
-     level for P. `acc` = floor(P * 2^64 / 3) = 113,316,686,640,664,078,165,049,551,888,899,375,104.
+  2. bob buys 1,000,000: 999,999 from the pool (all but its last atom: N6 as of 2026-12-19) and
+     ONE atom at the level for P. `acc` = floor(P * 2^64 / 3) = 113,316,686,640,664,078,165,049,551,888,899,375,104.
   3. mallory claims: P.
   4. The quote goes back to bob: three transfers of Tokens of 18,428,730,774,711,697,408 (2^40 + P),
      her spot row to her wallet, her wallet to bob's, bob's wallet to his spot row.
@@ -659,9 +659,9 @@ in 8kb circular buffer in a single row in the DB".
 - A BID has the mirrored figure in BASE and is mended by the same lines (`order_figures` and the
   claim are one piece of code for both sides). It passes with ONE order: vector
   `claim-past-u64-bid`. A bid for 2^64 - 1 base atoms at the grid's bottom, (512, -64), one quote
-  atom for 2^55 base atoms, rests 512 quote atoms. bob sells 487,519,785 through the pool (down to
-  its floor of 2,048 quote) and 2^63 + 2^55 - 1 = 9,259,400,833,873,739,775 into the level for 256
-  of them; mallory claims that base and passes it back by three transfers of Tokens; bob sells
+  atom for 2^55 base atoms, rests 512 quote atoms. bob sells 2^55 - 1,000,000 through the pool (down to
+  the bid's own price: one quote atom is left in it) and 2^63 + 2^55 - 1 =
+  9,259,400,833,873,739,775 into the level for 256 of them; mallory claims that base and passes it back by three transfers of Tokens; bob sells
   2^63 - 1 = 9,223,372,036,854,775,807 more for 255. Since it joined the order has earned
   2^64 + 2^55 - 2 base. Before: `claim` and `cancel` `overflow`. Now: the claim pays 2^63 - 1 and
   the cancel gives back the quote atom still resting.
@@ -773,6 +773,50 @@ under the two amounts, and why its two texts (`too much`, `fault: leg`) are this
   not code that calls `ex` from an action of its own. Here nothing depends on it: the
   transaction's arguments are the amount and the bound, and the figure is the action's.
 
+## N6: the least pool is one atom of each token (2026-12-19)
+
+The owner's ruling (first hand): no minimum reserve beyond what the arithmetic itself needs.
+`MINX = max(2^11, 10^bp)` and `MINY = 2^11` are gone; the model's notes (the last section of
+`model/CONTRACT-NOTES.md`) say what the evidence was and what follows from it.
+
+- WHAT CHANGED IN `service/`, all of it:
+  - `math.rs`: `MINY` and `minx(bp)` are gone; `MIN_RESERVE = 1`. `buy_pool_leg` and
+    `bid_crosses_pool` lost their `minx` argument and hold `x - 1` (the pool's last atom is not
+    for sale: `buy_cost` divides by `x - dx`). `sell_fits` lost its test of the quote that is
+    left: `floor(y * dx / (x + dx))` is under `y` whatever `dx` is, so the test could not fail.
+  - `rules.rs`: `createMarket` refuses `pool too small` for an amount of 0 and nothing else; the
+    take and the entry's conversion pass no floor; `exitPool` refuses `pool too small` where a
+    reserve would be left with nothing, which is leaving with every share there is.
+  - `lib.rs`: one comment (the base's precision is read for N5 alone now).
+  No table, action, argument, event or refusal text changed. `MarketRow.bp` stays (N5).
+- WHAT IS NO LONGER REFUSED: pools under a whole base unit or under 2,048 atoms a side, at
+  creation and when leaving; a buy below the old base floor; a sell below the old quote floor.
+- VECTORS: `create-refusals`, `create-precisions`, `take-pool-minimum`, `exit-with-pot` (two
+  steps more), `adv-first-inflation`, `rounding-grid-top`, `claim-past-u64-ask`,
+  `claim-past-u64-bid` re-scripted (the last three reached their far level through a pool that
+  stopped at its floor; it now sells all but its last atom, or down to the bid's own price);
+  `place-least-pool` is new; `found/found-tape-1` is the stress driver's finding F3 as it is
+  now (a pool of one base atom). No other vector's figures moved.
+- TESTS: `math::tests::the_least_pool` (the legs and the crossing test by hand), the vectors
+  above through the driver, and `direct::` (the two plays past a u64 with their new figures).
+- PLANTED in `service/src`, each run alone and put back, each red:
+  - a buy may take the pool's last atom (`x - 0`): `take-pool-minimum` step 2, refused
+    `attempt to divide by zero` where it succeeds;
+  - the old floor on a buy's pool leg: `take-pool-minimum` step 2 buys 2,952 where 4,999 are
+    stated;
+  - the old quote floor on a sell: `take-pool-minimum` step 4 sells 39,080 where 1,000,000 are
+    stated;
+  - `bid_crosses_pool` without its guard for a pool of one base atom: `place-least-pool` step
+    1, `attempt to divide by zero`; with the old floor in its place: step 3 rests where
+    `would cross` is stated;
+  - `createMarket` without its test of the base amount: `create-precisions` step 0 answers
+    Tokens' `amount must be more than zero` where `pool too small` is stated; without its test
+    of the quote amount: step 2 succeeds; with the old floors: step 1 is refused;
+  - `exitPool` may empty the pool: `exit-with-pot` step 11 succeeds where `pool too small` is
+    stated; with the old floors: step 13 is refused where it succeeds;
+  - the entry's conversion may buy the last atom: `adv-first-inflation` step 42,
+    `attempt to divide by zero`; with the old floor: step 43 gives 27 shares where 36 are
+    stated.
 ## Building and testing
 
 - The tests are compiled into the service crate (`#[path]` module in `service/src/lib.rs`): the

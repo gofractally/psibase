@@ -2,7 +2,7 @@
   "v": 1,
   "name": "create-refusals",
   "rules": ["3", "N6", "E2"],
-  "note": "Rule 3: every refusal in the order written; then a market; `market exists` in both orientations; the same pair at another fee is a market of its own.",
+  "note": "Rule 3: every refusal in the order written (`pool too small`: no atom of the base, no atom of the quote); then a market, of one atom of each (N6: the least there is); `market exists` in both orientations; the same pair at another fee is a market of its own.",
   "config": { "max_levels": 32 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -28,22 +28,22 @@
     { "time": 1003, "sender": "alice", "action": "createMarket", "args": { "base": 5, "quote": 2, "baseAmount": "1000000", "quoteAmount": "1000000", "feePpm": 1000 }, "expect": { "refused": "token not listable" } },
     { "time": 1004, "sender": "alice", "action": "createMarket", "args": { "base": 1, "quote": 5, "baseAmount": "1000000", "quoteAmount": "1000000", "feePpm": 1000 }, "expect": { "refused": "token not listable" } },
     { "time": 1005, "sender": "alice", "action": "createMarket", "args": { "base": 1, "quote": 2, "baseAmount": "1000000", "quoteAmount": "1000000", "feePpm": 100001 }, "expect": { "refused": "bad fee" } },
-    { "time": 1006, "sender": "alice", "action": "createMarket", "args": { "base": 1, "quote": 2, "baseAmount": "9999", "quoteAmount": "1000000", "feePpm": 1000 }, "expect": { "refused": "pool too small" } },
-    { "time": 1007, "sender": "alice", "action": "createMarket", "args": { "base": 1, "quote": 2, "baseAmount": "10000", "quoteAmount": "2047", "feePpm": 1000 }, "expect": { "refused": "pool too small" } },
+    { "time": 1006, "sender": "alice", "action": "createMarket", "args": { "base": 1, "quote": 2, "baseAmount": "0", "quoteAmount": "1000000", "feePpm": 1000 }, "expect": { "refused": "pool too small" } },
+    { "time": 1007, "sender": "alice", "action": "createMarket", "args": { "base": 1, "quote": 2, "baseAmount": "1000000", "quoteAmount": "0", "feePpm": 1000 }, "expect": { "refused": "pool too small" } },
     { "time": 1008, "sender": "alice", "action": "createMarket", "args": { "base": 1, "quote": 2, "baseAmount": "10000000000001", "quoteAmount": "1000000", "feePpm": 1000 }, "expect": { "refused": "insufficient funds" } },
     { "time": 1009, "sender": "alice", "action": "createMarket", "args": { "base": 1, "quote": 2, "baseAmount": "1000000", "quoteAmount": "10000000000001", "feePpm": 1000 }, "expect": { "refused": "insufficient funds" } },
     {
       "time": 1010,
       "sender": "alice",
       "action": "createMarket",
-      "args": { "base": 1, "quote": 2, "baseAmount": "10000", "quoteAmount": "2048", "feePpm": 1000 },
+      "args": { "base": 1, "quote": 2, "baseAmount": "1", "quoteAmount": "1", "feePpm": 1000 },
       "expect": {
         "refused": null,
         "result": 1,
         "transfers": [
-          { "token": 1, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "10000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "10000", "q": "2048" } },
-          { "token": 2, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "2048", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "10000", "q": "2048" } },
-          { "token": 6, "from": "ex.ex.0.0", "to": "ex.alice.16.0", "amount": "10000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "10000", "q": "2048" } }
+          { "token": 1, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "1", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1", "q": "1" } },
+          { "token": 2, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "1", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1", "q": "1" } },
+          { "token": 6, "from": "ex.ex.0.0", "to": "ex.alice.16.0", "amount": "1", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1", "q": "1" } }
         ],
         "events": [
           {
@@ -52,7 +52,7 @@
           },
           {
             "name": "poolChanged",
-            "fields": [1, "10000", "2048", "10000", "0", "0", 1010]
+            "fields": [1, "1", "1", "1", "0", "0", 1010]
           }
         ]
       }
@@ -112,10 +112,10 @@
   ],
   "final": {
     "rows": [
-      { "address": "ex.alice.16.0", "token": 1, "amount": "9999999990000", "terms": 35 },
-      { "address": "ex.alice.16.0", "token": 2, "amount": "9999999997952", "terms": 35 },
+      { "address": "ex.alice.16.0", "token": 1, "amount": "9999999999999", "terms": 35 },
+      { "address": "ex.alice.16.0", "token": 2, "amount": "9999999999999", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 5, "amount": "10000000000000", "terms": 35 },
-      { "address": "ex.alice.16.0", "token": 6, "amount": "10000", "terms": 35 },
+      { "address": "ex.alice.16.0", "token": 6, "amount": "1", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 1, "amount": "9999998000000", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 2, "amount": "9999998000000", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 7, "amount": "1000000", "terms": 35 },
@@ -124,8 +124,8 @@
       { "address": "ex.carol.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
-      { "address": "ex.ex.18.1", "token": 1, "amount": "10000", "terms": 33 },
-      { "address": "ex.ex.18.1", "token": 2, "amount": "2048", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 1, "amount": "1", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 2, "amount": "1", "terms": 33 },
       { "address": "ex.ex.18.2", "token": 1, "amount": "1000000", "terms": 33 },
       { "address": "ex.ex.18.2", "token": 2, "amount": "1000000", "terms": 33 },
       { "address": "ex.ex.18.3", "token": 1, "amount": "1000000", "terms": 33 },
@@ -136,7 +136,7 @@
         "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "10000", "quote": "2048", "feeBase": "0", "feeQuote": "0", "shares": "10000" } }
+            "market": { "pool": { "base": "1", "quote": "1", "feeBase": "0", "feeQuote": "0", "shares": "1" } }
           }
         }
       },

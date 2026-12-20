@@ -1192,8 +1192,9 @@ fn the_service_enters_in_proportion_what_the_model_enters() {
     let mut seen = Compared::default();
     for _ in 0..500 {
         let bp = rng.below(9) as u8;
-        let x = rng.sized(62).max(ex_model::math::min_x(bp) as u64);
-        let y = rng.sized(62).max(ex_model::math::MIN_Y);
+        // N6: a reserve of any size from one atom up.
+        let x = rng.sized(62);
+        let y = rng.sized(62);
         let mut pot = |of: u64| match rng.below(4) {
             0 => 0,
             1 => 1,

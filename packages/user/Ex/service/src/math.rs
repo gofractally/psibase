@@ -21,8 +21,10 @@ pub const M_MIN: u16 = 1 << (GRID_BITS - 1);
 pub const M_MAX: u16 = (1 << GRID_BITS) - 1;
 pub const X_MIN: i8 = -64;
 pub const X_MAX: i8 = 64;
-/// N6: the quote floor of a pool, and the grid part of the base floor.
-pub const MINY: u64 = 1 << (GRID_BITS + 1);
+/// N6: no reserve is ever empty: one atom of each token is the least a pool
+/// holds, and no rule keeps more. The pool's last atom of the base is not
+/// for sale; a sell is paid under all the quote there is by its own formula.
+pub const MIN_RESERVE: u64 = 1;
 /// B5: the largest fee a market may have.
 pub const MAX_FEE_PPM: u32 = 100_000;
 pub const CANCEL_ALL_MAX: usize = 32;
@@ -246,11 +248,6 @@ pub fn px_of_grid(p: Price) -> crate::Px {
     }
 }
 
-/// N6: the base floor of a pool: `max(2^(GRID_BITS+1), 10^bp)`.
-pub fn minx(bp: u8) -> u64 {
-    MINY.max(10u64.pow(bp as u32))
-}
-
 /// N2: whether the price `p` is within the limit `l` of a buy (`p <= l`)
 /// or of a sell (`p >= l`), by cross-multiplication.
 pub fn within(buy: bool, p: Price, l: Ratio) -> bool {
@@ -407,25 +404,23 @@ pub fn buy_fits(x: u64, y: u64, dx: u64, bound: Bound) -> bool {
     }
 }
 
-/// The pool leg of a buy: the largest `dx <= left`, `dx <= x - minx`,
-/// after which the pool is not dearer than `bound`.
-pub fn buy_pool_leg(x: u64, y: u64, left: u64, bound: Bound, minx: u64) -> u64 {
-    let hi = left.min(x.saturating_sub(minx));
+/// The pool leg of a buy: the largest `dx <= left`, `dx <= x - 1` (N6: the
+/// pool's last atom is not for sale), after which the pool is not dearer
+/// than `bound`.
+pub fn buy_pool_leg(x: u64, y: u64, left: u64, bound: Bound) -> u64 {
+    let hi = left.min(x.saturating_sub(MIN_RESERVE));
     largest(hi, |dx| buy_fits(x, y, dx, bound))
 }
 
-/// A sell of `dx` into the pool `(x, y)` pays `floor(y * dx / (x + dx))`.
+/// A sell of `dx` into the pool `(x, y)` pays `floor(y * dx / (x + dx))`:
+/// under `y` whatever `dx` is, so a sell never empties the quote (N6).
 pub fn sell_proceeds(x: u64, y: u64, dx: u64) -> u64 {
     (y as u128 * dx as u128 / (x as u128 + dx as u128)) as u64
 }
 
-/// Whether a sell of `dx` leaves `y >= MINY` and the pool not cheaper
-/// than `bound`.
+/// Whether a sell of `dx` leaves the pool not cheaper than `bound`.
 pub fn sell_fits(x: u64, y: u64, dx: u64, bound: Bound) -> bool {
     let rest = y - sell_proceeds(x, y, dx);
-    if rest < MINY {
-        return false;
-    }
     let xn = x as u128 + dx as u128;
     if xn > u64::MAX as u128 {
         return false;
@@ -439,8 +434,8 @@ pub fn sell_fits(x: u64, y: u64, dx: u64, bound: Bound) -> bool {
     }
 }
 
-/// The pool leg of a sell: the largest `dx <= left` that leaves
-/// `y >= MINY` and the pool not cheaper than `bound`.
+/// The pool leg of a sell: the largest `dx <= left` that leaves the pool
+/// not cheaper than `bound`.
 pub fn sell_pool_leg(x: u64, y: u64, left: u64, bound: Bound) -> u64 {
     let hi = left.min(u64::MAX - x);
     largest(hi, |dx| sell_fits(x, y, dx, bound))
@@ -468,8 +463,8 @@ pub fn pool_better_than_limit(x: u64, y: u64, l: Ratio) -> bool {
 
 /// TS A2: a bid at `p` crosses the pool when a buy of one atom bounded by
 /// `p` is possible.
-pub fn bid_crosses_pool(x: u64, y: u64, p: Price, minx: u64) -> bool {
-    x > minx && buy_fits(x, y, 1, Bound::Grid(p))
+pub fn bid_crosses_pool(x: u64, y: u64, p: Price) -> bool {
+    x > MIN_RESERVE && buy_fits(x, y, 1, Bound::Grid(p))
 }
 
 /// An ask at `p` crosses the pool when a sell of one atom bounded by `p`
@@ -554,21 +549,49 @@ mod tests {
             quote: 801,
             base: 8,
         };
-        let dx = buy_pool_leg(x, y, 1_000_000, Bound::Exact(l), minx(4));
+        let dx = buy_pool_leg(x, y, 1_000_000, Bound::Exact(l));
         assert_eq!(dx, 624_414);
         let dy = buy_cost(x, y, dx) as u64;
         assert_eq!(dy, 62_480_414);
         assert_eq!(fee(dy, 1000), 62_481);
         assert_eq!(
-            buy_pool_leg(
-                x,
-                y,
-                1_000_000,
-                Bound::Grid(Price { m: 801, x: -3 }),
-                minx(4)
-            ),
+            buy_pool_leg(x, y, 1_000_000, Bound::Grid(Price { m: 801, x: -3 })),
             624_414
         );
+    }
+
+    /// N6: one atom of each token is the least a pool holds, and no rule
+    /// keeps more: the last atom of the base is not for sale, and a sell is
+    /// paid under all the quote there is, whatever is sold.
+    #[test]
+    fn the_least_pool() {
+        for (x, y) in [
+            (2u64, 1u64),
+            (5, 7),
+            (2048, 2048),
+            (10_000, 3),
+            (1 << 40, 5),
+        ] {
+            assert_eq!(
+                buy_pool_leg(x, y, u64::MAX, Bound::None),
+                x - 1,
+                "a buy of all of {x} : {y}"
+            );
+            // I6: what that leg costs leaves the product no smaller.
+            assert!(y as u128 + buy_cost(x, y, x - 1) >= x as u128 * y as u128);
+        }
+        assert_eq!(buy_pool_leg(1, 1 << 40, u64::MAX, Bound::None), 0);
+        let top = Price { m: M_MAX, x: X_MAX };
+        assert!(!bid_crosses_pool(1, 1, top));
+        // Two atoms at 1 : 1: one is bought for 1 and the pool then stands
+        // at 2: a bid at 2 crosses it, a bid under 2 rests.
+        assert!(bid_crosses_pool(2, 1, Price { m: 512, x: -8 }));
+        assert!(!bid_crosses_pool(2, 1, Price { m: 1023, x: -9 }));
+        for (x, y) in [(1u64, 1u64), (1, 2), (3, 2048), (2048, 1 << 40)] {
+            let dx = sell_pool_leg(x, y, u64::MAX, Bound::None);
+            assert_eq!(dx, u64::MAX - x, "all there is to sell into {x} : {y}");
+            assert_eq!(sell_proceeds(x, y, dx), y - 1, "{x} : {y}");
+        }
     }
 
     #[test]
@@ -640,7 +663,5 @@ mod tests {
         assert!(!too_small(13, Price { m: 801, x: -3 }, 4));
         // One base atom is worth less than one quote atom here.
         assert!(too_small(1, Price { m: 512, x: -10 }, 0));
-        assert_eq!(minx(4), 10_000);
-        assert_eq!(minx(0), 2048);
     }
 }

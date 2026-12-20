@@ -690,10 +690,10 @@ impl Bench {
             if own != 0 {
                 faults.push(format!("I4 market {}: ISSUER holds {own} shares", m.id));
             }
-            // I6: the pool's floors.
-            if p.x < math::minx(m.bp) || p.y < math::MINY {
+            // I6: no reserve is empty.
+            if p.x < math::MIN_RESERVE || p.y < math::MIN_RESERVE {
                 faults.push(format!(
-                    "I6 market {}: reserves ({}, {}) under the floor",
+                    "I6 market {}: reserves ({}, {}): one is empty",
                     m.id, p.x, p.y
                 ));
             }

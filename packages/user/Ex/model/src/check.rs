@@ -27,8 +27,8 @@ pub fn check_state(m: &Model) -> Result<(), String> {
             ));
         }
         // I6.
-        if (mk.x as u128) < min_x(mk.bp) || mk.y < MIN_Y {
-            return fail(format!("I6: market {id}: a reserve is under its minimum"));
+        if mk.x < MIN_RESERVE || mk.y < MIN_RESERVE {
+            return fail(format!("I6: market {id}: a reserve is empty"));
         }
         // I3.
         let mut due = [0u128; 2];

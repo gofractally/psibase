@@ -375,8 +375,8 @@ fn the_invariants_report_a_bent_state() {
             .rows
             .get_mut(&(Address::pool(1), 1))
             .unwrap()
-            .amount -= mk.x - 5;
-        mk.x = 5;
+            .amount -= mk.x;
+        mk.x = 0;
     })
     .starts_with("I6"));
     assert!(bent(&|m| m
@@ -1343,12 +1343,16 @@ fn an_ask_that_earned_more_than_a_u64_since_it_joined_is_paid() {
     let v = run("claim-past-u64-ask");
     // 1: mallory's ask of 3 atoms rests: R 3, S 3.
     assert_eq!(transfers(&v, 1), vec![t("ex.mallory.16.0", level, 1, "3")]);
-    // 2: bob buys 997,953: 997,952 from the pool, down to its floor of 2,048, for 487,281,250, and ONE
-    // atom at the level for P. The fee: 100 ppm of the quote, rounded up for each leg.
+    // 2: bob buys 1,000,000: 999,999 from the pool, all but its last atom (N6), for 1,000,000 * 999,999,
+    // and ONE atom at the level for P. The fee: 100 ppm of the quote, rounded up for each leg.
     let r = result(&v, 2);
     assert_eq!(
         [num(&r["base"]), num(&r["quote"]), num(&r["fee"])],
-        [997_953, P + 487_281_250, 1_842_872_967_520_007 + 48_729]
+        [
+            1_000_000,
+            P + 999_999_000_000,
+            1_842_872_967_520_007 + 99_999_900
+        ]
     );
     // 3: all three shares are hers: P.
     assert_eq!(
@@ -1442,12 +1446,13 @@ fn a_bid_that_earned_more_than_a_u64_since_it_joined_is_paid() {
         transfers(&v, 1),
         vec![t("ex.mallory.16.0", level, 2, "512")]
     );
-    // 2: bob sells 487,519,785 through the pool (997,952 quote: down to its floor of 2,048) and D1 into
-    // the level for floor(D1 / 2^55) = 256 quote atoms.
+    // 2: bob sells 2^55 - 1,000,000 through the pool (999,999 quote: the pool then stands at the bid's
+    // own price, 2^55 base atoms to its last quote atom) and D1 into the level for floor(D1 / 2^55) =
+    // 256 quote atoms.
     let r = result(&v, 2);
     assert_eq!(
         [num(&r["base"]), num(&r["quote"])],
-        [487_519_785 + D1, 997_952 + 256]
+        [(1 << 55) - 1_000_000 + D1, 999_999 + 256]
     );
     assert_eq!(D1 >> 55, 256);
     let legs = transfers(&v, 2);

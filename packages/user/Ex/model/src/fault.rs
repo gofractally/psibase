@@ -46,7 +46,7 @@ faults! {
     TakeFeeNotTaken = "take-pool", "no fee on a take";
     LevelLimitOffByOne = "take-limit", "one level more than max_levels";
     AtLeastIgnored = "take-limit", "atLeast not tested";
-    MinPoolIgnored = "take-pool", "a buy may take the pool under MINX";
+    MinPoolIgnored = "take-pool", "a buy may take the pool's last atom of the base";
     RestBuyRoundsUp = "rest", "a buy remainder rests at the price above its limit";
     RestAfterLimit = "rest", "a remainder rests although max_levels stopped the take";
     RestUnderMinimum = "rest", "a remainder under the minimum rests";
@@ -65,7 +65,7 @@ faults! {
     EnterIgnoresLevels = "enter", "single-token entry converts through the pool only";
     EnterAtLeastIgnored = "enter", "atLeast of enterPool not tested";
     ExitRoundsUp = "exit", "leaving receives rounded up";
-    ExitMinIgnored = "exit", "leaving may take the pool under its minimum";
+    ExitMinIgnored = "exit", "leaving may empty the pool";
     BurnSkipped = "exit", "shares not burnt";
     MintExtra = "create", "one share minted and not delivered";
     MarketExistsOneWay = "create", "market exists tested in one orientation only";

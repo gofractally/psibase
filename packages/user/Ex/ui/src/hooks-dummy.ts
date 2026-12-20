@@ -840,7 +840,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             if (!tokens.some((t) => t.id === base) || !tokens.some((t) => t.id === quote)) return "no token";
             if (fee > 100_000) return "bad fee";
             if (listedMarkets().some((m) => m.fee === fee && ((m.base === base && m.quote === quote) || (m.base === quote && m.quote === base)))) return "market exists";
-            if (baseAmount < B(Math.max(2048, unit(base))) || quoteAmount < 2048n) return "pool too small";
+            if (baseAmount < 1n || quoteAmount < 1n) return "pool too small";
             // What the exchange balance lacks is paid in from the wallet first (the person's own transfers; no wallet to ask here).
             const lacks = (id: TokenId, amount: bigint) => (amount > get(spot, id) ? amount - get(spot, id) : 0n);
             const paid: [TokenId, bigint][] = [[base, lacks(base, baseAmount)], [quote, lacks(quote, quoteAmount)]];

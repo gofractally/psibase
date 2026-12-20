@@ -43,7 +43,7 @@ pub fn words(refused: &str) -> String {
         "filled too little" => "Not filled whole at that price",
         "nothing done" => "Nothing to trade at this price",
         "too many orders" => "Order limit reached",
-        "pool too small" => "Amounts too small for a pool",
+        "pool too small" => "A pool cannot be left empty",
         other => {
             let mut c = other.chars();
             return c

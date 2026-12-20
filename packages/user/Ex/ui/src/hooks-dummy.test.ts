@@ -356,13 +356,17 @@ describe("the pool", () => {
         expect((await spot(d, BTC)).spot - btc.spot).toBeGreaterThanOrEqual((m.pool.base * 100_000_000n) / m.pool.shares);
         expect((await spot(d, USD)).spot - usd.spot).toBeGreaterThanOrEqual((m.pool.quote * 100_000_000n) / m.pool.shares);
     });
-    it("a market is made by anybody: listed with an unnamed share token; too small a pool and a twin are refused", async () => {
+    it("a market is made by anybody: listed with an unnamed share token; a pool with none of a token and a twin are refused", async () => {
         const d = dummy(), count = (await now(d.markets(100, null))).length; // prettier-ignore
-        expect(await d.create_market(4, USD, 10n, 10n, 3000)).toMatchObject({ state: "REFUSED", refused: "pool too small" });
+        expect(await d.create_market(4, USD, 0n, 10n, 3000)).toMatchObject({ state: "REFUSED", refused: "pool too small" });
+        expect(await d.create_market(4, USD, 10n, 0n, 3000)).toMatchObject({ state: "REFUSED", refused: "pool too small" });
+        // one atom of each is a pool: no whole token is asked for, and no number of atoms
+        expect((await d.create_market(4, USD, 1n, 1n, 500)).state).toBe("APPLIED");
+        expect((await now(d.markets(100, null))).at(-1)).toMatchObject({ fee_ppm: 500, pool: { base: 1n, quote: 1n, shares: 1n } });
         expect(await d.create_market(4, 4, 100_000_000n, 3_200_000n, 3000)).toMatchObject({ state: "REFUSED", refused: "same token" });
         expect((await d.create_market(4, USD, 100_000_000n, 3_200_000n, 3000)).state).toBe("APPLIED");
         const all = await now(d.markets(100, null)), m = all.at(-1)!; // prettier-ignore
-        expect(all.length).toBe(count + 1);
+        expect(all.length).toBe(count + 2);
         expect(m).toMatchObject({ fee_ppm: 3000, pool: { base: 100_000_000n, quote: 3_200_000n, shares: 100_000_000n } });
         expect((await spot(d, m.share_token)).token.name).toBeNull();
         expect((await spot(d, m.share_token)).spot).toBe(100_000_000n);

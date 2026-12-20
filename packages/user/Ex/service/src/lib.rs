@@ -425,7 +425,7 @@ pub mod tables {
         pub id: u32,
         pub base: u32,
         pub quote: u32,
-        /// The base token's precision, read once at creation (N5, N6).
+        /// The base token's precision, read once at creation (N5).
         pub bp: u8,
         pub fee_ppm: u32,
         pub share_token: u32,

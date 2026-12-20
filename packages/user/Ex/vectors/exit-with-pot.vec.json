@@ -2,7 +2,7 @@
   "v": 1,
   "name": "exit-with-pot",
   "rules": ["5", "N6", "I5", "TS 5", "TS A1"],
-  "note": "Rule 5: after trades have filled the pot, leaving receives floor of the reserves AND of the pot per share; `insufficient shares` (0; more than held; a stranger), `too little` (either side), `pool too small` (the last shares cannot all leave), `no market`.",
+  "note": "Rule 5: after trades have filled the pot, leaving receives floor of the reserves AND of the pot per share; `insufficient shares` (0; more than held; a stranger), `too little` (either side), `pool too small` (N6: the shares there are cannot ALL leave, for that would empty the pool; all but one can, and the pool is then 2 base atoms and 100 quote atoms under the one share, which cannot leave), `no market`.",
   "config": { "max_levels": 32 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -255,6 +255,34 @@
           }
         ]
       }
+    },
+    {
+      "time": 1013,
+      "sender": "carol",
+      "action": "exitPool",
+      "args": { "market": 1, "shares": "998992", "atLeast": { "base": "0", "quote": "0" } },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [
+          { "token": 3, "from": "ex.carol.16.0", "to": "ex.ex.0.0", "amount": "998992", "memo": "Pool exit", "data": { "v": 1, "w": "exit", "mk": 1, "b": "999614", "q": "99837117" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.carol.16.0", "amount": "999614", "memo": "Pool exit", "data": { "v": 1, "w": "exit", "mk": 1, "b": "999614", "q": "99837117" } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.carol.16.0", "amount": "99837117", "memo": "Pool exit", "data": { "v": 1, "w": "exit", "mk": 1, "b": "999614", "q": "99837117" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "2", "100", "1", "1", "1", 1013]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1014,
+      "sender": "carol",
+      "action": "exitPool",
+      "args": { "market": 1, "shares": "1", "atLeast": { "base": "0", "quote": "0" } },
+      "expect": { "refused": "pool too small" }
     }
   ],
   "final": {
@@ -264,20 +292,20 @@
       { "address": "ex.alice.16.0", "token": 3, "amount": "0", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 1, "amount": "9999999373164", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 2, "amount": "10000062457007", "terms": 35 },
-      { "address": "ex.carol.16.0", "token": 1, "amount": "9999999003495", "terms": 35 },
-      { "address": "ex.carol.16.0", "token": 2, "amount": "9999899851558", "terms": 35 },
-      { "address": "ex.carol.16.0", "token": 3, "amount": "998993", "terms": 35 },
+      { "address": "ex.carol.16.0", "token": 1, "amount": "10000000003109", "terms": 35 },
+      { "address": "ex.carol.16.0", "token": 2, "amount": "9999999688675", "terms": 35 },
+      { "address": "ex.carol.16.0", "token": 3, "amount": "1", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
-      { "address": "ex.ex.18.1", "token": 1, "amount": "999617", "terms": 33 },
-      { "address": "ex.ex.18.1", "token": 2, "amount": "99837218", "terms": 33 }
+      { "address": "ex.ex.18.1", "token": 1, "amount": "3", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 2, "amount": "101", "terms": 33 }
     ],
     "queries": [
       {
         "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "999615", "quote": "99837155", "feeBase": "2", "feeQuote": "63", "shares": "998993" } }
+            "market": { "pool": { "base": "2", "quote": "100", "feeBase": "1", "feeQuote": "1", "shares": "1" } }
           }
         }
       },

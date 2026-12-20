@@ -689,9 +689,10 @@ fn an_ask_that_earned_more_than_a_u64_since_it_joined_is_paid(chain: Chain) -> R
         .u64("order")
     };
     let first = ask(&mut b, 3);
-    // 997,952 from the pool for 487,281,250, and ONE atom at the level for P.
-    let t = b.take(bob, market, 0, 0, 997_953, ratio(P, 1), 0);
-    assert_eq!(t.u64("quote"), P + 487_281_250);
+    // 999,999 from the pool, all but its last atom (N6), for 1,000,000 * 999,999, and ONE atom at the
+    // level for P.
+    let t = b.take(bob, market, 0, 0, 1_000_000, ratio(P, 1), 0);
+    assert_eq!(t.u64("quote"), P + 999_999_000_000);
     let had = b.spot(mallory, quote);
     b.claim(mallory, first).ok();
     assert_eq!(b.spot(mallory, quote) - had, P);
@@ -763,11 +764,13 @@ fn a_bid_that_earned_more_than_a_u64_since_it_joined_is_paid(chain: Chain) -> Re
         )
         .u64("order");
     assert_eq!(had - b.spot(mallory, quote), 512);
-    // 487,519,785 through the pool (997,952 quote: down to its floor of 2,048) and D1 into the level for 256.
-    let t = b.take(bob, market, 0, 1, 487_519_785 + D1, bottom(), 0);
+    // 2^55 - 1,000,000 through the pool (999,999 quote: it then stands at the bid's own price, 2^55 base
+    // atoms to its last quote atom) and D1 into the level for 256.
+    let through = (1u64 << 55) - 1_000_000;
+    let t = b.take(bob, market, 0, 1, through + D1, bottom(), 0);
     assert_eq!(
         (t.u64("base"), t.u64("quote")),
-        (487_519_785 + D1, 997_952 + 256)
+        (through + D1, 999_999 + 256)
     );
     let had = b.spot(mallory, base);
     b.claim(mallory, order).ok();

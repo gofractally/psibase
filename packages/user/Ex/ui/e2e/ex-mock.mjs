@@ -405,7 +405,7 @@ async function stage1(context, narrow, scheme, tag) {
     await w.press('#picker [data-mk="2"]');
     await w.atab("pool");
     await w.press('[data-pool="join"]');
-    await w.type("#p-quote", "8000"); // (a market's first pool is at least one whole token: more than one share is entered for)
+    await w.type("#p-quote", "8000"); // (8,000 USD: more than one share is entered for)
     await w.until("the entry's preview", async () => /shares$/.test(await w.text("#p-shares")) && (await w.text("#p-conv")).endsWith("USD"));
     await w.press("#ok");
     await w.toast("Entered pool");

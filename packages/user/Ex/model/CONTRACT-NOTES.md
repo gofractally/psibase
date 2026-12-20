@@ -106,9 +106,10 @@ follow and the entry goes.
     (`rejected-listing` step 7). For a step whose refusal is Tokens' own
     (`tokens.transfer`, and that one) a driver compares only THAT it was refused: the model's
     Tokens texts (`NoDeposits`, `MayNotWithdraw`, `NotOpen`, `HolderRejected`) are placeholders.
-19. **A pool at the floor cannot trade.** With `X = MINX` exactly, every buy is `nothing done` and
-    the pool can only grow by a sell or an entry (`adv-first-inflation` starts at twice the floor
-    for that reason; `take-pool-minimum` holds the edge).
+19. **A pool of one base atom sells nothing.** N6 is one atom a reserve since 2026-12-19 (the
+    section at the end of this file); with `X = 1` every buy is `nothing done` and the pool can
+    only grow by a sell or an entry (`take-pool-minimum` holds both edges; `adv-first-inflation`
+    starts from one base atom).
 20. **Share value.** `actions.md` states no case in which a share's value may fall, and the
     model found none. What is checked after every action: `X * Y / T^2` on the RESERVES does not
     fall, `FX / T` and `FY / T` do not fall, and `X * Y` does not fall while `T` is unchanged.
@@ -173,7 +174,7 @@ follow and the entry goes.
   proxied tokens have no settings).
 - Rule 3's proxy clause (`may_proxy & (TRANSFER | ACCEPT) = 0`) cannot be reached on chain by
   itself. It is held in the model only: `rejected-proxy-rule` (marked `modelOnly`) and
-  `tests/live.rs::what_tokens_would_not_create`. N5 and N6 for precisions over 8 are dead text.
+  `tests/live.rs::what_tokens_would_not_create`. N5 for precisions over 8 is dead text (N6 names no precision since 2026-12-19).
 
 ## The vector format: additions to `vectors/README.md`
 
@@ -275,8 +276,8 @@ Planted fault `LastFromAmounts` (family `events`): `px` from the trade's quote /
 
 - **The exponent fits an i8.** A grid price has `x - 22`: -86 to 42. A pool of u64 reserves is
   from just over 2^-64 to just under 2^64: -95 to 32. Typed in `tests/math.rs`
-  (`the_printed_price_by_hand`: 1/(2^64-1) is (2^31, -95); (2^64-1)/1 is (2^32-1, 32); the base
-  floor of precision 0 against all the quote is (2^32-1, 21)).
+  (`the_printed_price_by_hand`: 1/(2^64-1) is (2^31, -95); (2^64-1)/1 is (2^32-1, 32); both are
+  pools there may be, N6 being one atom a reserve).
 - **The floor and the grid.** A grid price is exact, and a pool standing exactly on a grid price
   prints that grid price's bytes (`a_grid_price_prints_exactly`). The floor alone therefore
   never puts `last` a step from a grid price it equals. But a pool almost never stands ON a grid
@@ -474,3 +475,85 @@ in `service/CONTRACT-NOTES.md` under the same heading. What is the model's own:
   `tests/hand.rs` (three typed tests), by the faults table (30 vectors fail, 6 of its family) and
   by the random stream (`tests/fuzz.rs`: I3). `adv-claim-races`' bound on the dust is now an atom
   a payment (11), where it was an atom an order (3).
+
+## N6: the least pool is one atom of each token (2026-12-19; the owner's ruling, first hand)
+
+"There is no need for a minimum reserve because the math should always balance out". Before:
+`MINX = max(2^11, 10^bp)` base atoms and `MINY = 2^11` quote atoms, the first a builder default
+for a policy nobody had set, the second an arithmetic floor. Now `math::MIN_RESERVE = 1` and
+nothing else:
+
+- **A buy** takes at most `X - 1` from the pool: its last atom has no price (`buy_cost` divides by
+  `X - dx`). `buy_pool_leg` and `bid_crosses_pool` no longer take the base's precision.
+- **A sell** has NO bound of N6. It is paid `floor(Y * dx / (X + dx))`, under `Y` whatever `dx`
+  is: one quote atom at least stays by the formula. The test `y - dy >= MINY` of `sell_pool_leg`
+  and `ask_crosses_pool` could no longer fail and is gone.
+- **Leaving** is refused (`pool too small`) where it would take a reserve's last atom. That is
+  leaving with EVERY share there is and nothing else: with fewer, `X - floor(X * sh / T) >= 1`.
+  So the last share of a pool never leaves (`exit-with-pot`: all but one leave, and 2 base atoms
+  and 100 quote atoms stay under the one share).
+- **Creating** is refused (`pool too small`) for an amount of 0 and for nothing else. The first
+  shares are still the base amount: a pool of ONE base atom is one share that is the whole pool.
+- **I6**: `X >= 1`, `Y >= 1` (`check.rs`: "a reserve is empty").
+
+What the evidence was (the stream of `tests/fuzz.rs` over pools of a few atoms, 12,000 actions,
+every invariant after each; the stress driver's strategies on pools of 1 to 1,000 atoms):
+
+- `X * Y` never falls in a take at any size: a buy pays `ceil`, a sell is paid `floor`.
+- A pool always has a price that can be told (`Px`, down to 2^-64 and up to 2^64). It need not
+  be ON THE GRID: with under 512 quote atoms against over 2^55 times as many of the base it
+  stands under the lowest grid price (the old 2^11 kept it inside). No rule turns the pool's
+  price into a grid price: crossing, the legs and the walk only compare. 248 of the 12,000 steps
+  left a pool there, and nothing broke. Two helpers of the stress driver did assume it.
+- The first entrant chooses no price a later entrant pays. Rule 4 mints whole shares and takes
+  what THOSE cost, rounded up, and no more: leaving at once gives back what was paid in less at
+  most 2 atoms a token, however coarse the shares are (measured: 2). `adv-first-inflation` is
+  that play from one base atom: one share swollen to 100,001 base atoms and 30,000 of the pot;
+  the second entrant is minted 36 whole shares and gets back every atom paid in for them.
+  So stage 1 needs no locked first shares (the tested model's 1,000): there an entrant pays
+  his whole amounts and is minted rounded-down shares; here he pays for the shares minted.
+- What stays in a pool for good is ONE share's worth (it was `MINX` and `MINY` and their
+  counterparts): the creator of a pool of one base atom cannot take that share out.
+
+What follows from it and is not a break:
+
+- **A buy with no worst price of all a pool sells** costs `Y * (X - 1)`. Where that does not fit
+  a u64 the take is `overflow`; where the sender cannot pay it, `insufficient funds`; nothing is
+  taken either way. Before, a whole unit stayed and a buy of one unit could not meet this. (The
+  stress driver's "small honest take" is therefore one unit or half the pool, whichever is less.)
+- **A pool of a few atoms moves by much for one atom**, so an order can rest far from where the
+  pool stands and a print can stand far from it: FINDINGS F3, which was "a pool at its base
+  floor" and is now "a pool of one base atom, or a few".
+
+Planted faults: `MinPoolIgnored` is now "a buy may take the pool's last atom of the base"
+(caught by `take-pool-minimum`, and by the stream over the least pools as `share value` or
+`I6`); `ExitMinIgnored` "leaving may empty the pool" (`exit-with-pot`; the stream: `I6`). The
+usual stream does not reach either (nobody there holds every share); the stream over the least
+pools does, and also values every entry (`rule 4`: fault `PotLeftOut`).
+
+Planted in the sources themselves, each run alone and put back, each red (the service's are in
+`service/CONTRACT-NOTES.md`):
+
+- `check.rs` without the test of I6: `hand::the_invariants_report_a_bent_state`, and
+  `fuzz::the_stream_finds_each_planted_fault` (with `ExitMinIgnored` the emptied pool is no
+  longer reported and the next action divides by zero);
+- `createMarket` with the old floors: `vectors::every_vector_passes` (`adv-first-inflation`
+  step 0 is refused) and `files_are_what_the_model_writes`;
+- `bid_crosses_pool` without its guard for a pool of one base atom: `math::the_least_pool` and
+  the vectors (a division by zero at `place-least-pool`);
+- the old floor on a buy's pool leg: `math::the_least_pool` ("a buy of all of 2 : 1": 0 where 1
+  is right), the vectors (`adv-first-inflation` step 43: 34 shares where 36 are stated) and the
+  stream (`MinPoolIgnored` is no longer reached in 6,000 actions);
+- the page's dummy with the old floor, and with no test at all: `hooks-dummy.test.ts` (a market
+  of one atom of each is refused; a market with none of the base is made);
+- the terminal's words for `pool too small` other than the page's:
+  `screen::the_words_are_the_pages`.
+
+`place-least-pool` (new) pins what a bid meets at the least pools: at a pool of 1 : 1 a
+post-only bid at 4 rests (the pool sells nothing); at 2 : 1 with a fee of 0.2% a post-only bid
+at 2 is refused `would cross`, one at 1023/512 rests, and a plain limit at 2 takes the one atom
+the pool sells for 1 and a fee of 1 and rests the other 99.
+
+The stress driver's long run on this model (15,000,935 actions, 15 strategies): no invariant
+broke and no guard fired; `tape` alone breaks its own bound, F3 as said above (`stress/FINDINGS.md`
+has the figures of the run).
