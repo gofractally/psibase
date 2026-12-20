@@ -406,12 +406,20 @@ impl Node {
 
     /// A GraphQL query of a service, as the signed-in user. The answer's text.
     pub async fn query(&self, service: &str, content_type: &str, body: Vec<u8>) -> Result<Vec<u8>> {
-        Ok(self.read(service, content_type, body).await?.body)
+        Ok(self.read(service, content_type, body, 0).await?.body)
     }
 
     /// A query's answer with the block it was read at: the node's reply
     /// headers `Psibase-Block` and `Psibase-Block-Id` (a node that does
     /// not send them: none).
+    ///
+    /// `at_least`: the block the answer is to be of, or a later one (0: of
+    /// whichever). The node is told so at whichever door the query goes
+    /// to (`Psibase-At-Least-Block`, [`conditions`]): a node that honours
+    /// it waits for that block itself, for a bounded time, and answers
+    /// with what it then has. It is a request to wait and never a
+    /// condition: the answer's stamp says which block it is of, and the
+    /// caller judges that ([`crate::driver`], `answer_at_least`).
     ///
     /// GraphQL text is compiled HERE for a service that publishes a pql
     /// schema, sent to its `/pql`, and the answer written as the JSON a
@@ -422,13 +430,14 @@ impl Node {
         service: &str,
         content_type: &str,
         body: Vec<u8>,
+        at_least: u32,
     ) -> Result<psibase_client_plugin::stamp::Stamped> {
         if content_type == psibase_client_plugin::host::GRAPHQL {
             if let Ok(text) = std::str::from_utf8(&body) {
-                return self.read_text(service, text).await;
+                return self.read_text(service, text, at_least).await;
             }
         }
-        self.send_query(service, content_type, body).await
+        self.send_query(service, content_type, body, at_least).await
     }
 
     /// GraphQL text posted to `service`'s `/graphql` AS IT IS, as the
@@ -436,16 +445,19 @@ impl Node {
     /// nothing is asked or kept of how the service takes a query
     /// ([`Node::door`], which every app of a session shares): the request
     /// is the same whoever it is made for and whatever was read before.
-    /// For the host's own read of what accounts are called.
+    /// For the host's own read of what accounts are called. `at_least`:
+    /// as for [`Node::read`].
     pub async fn read_text_as_is(
         &self,
         service: &str,
         text: &str,
+        at_least: u32,
     ) -> Result<psibase_client_plugin::stamp::Stamped> {
         self.send_query(
             service,
             psibase_client_plugin::host::GRAPHQL,
             text.as_bytes().to_vec(),
+            at_least,
         )
         .await
     }
@@ -486,6 +498,7 @@ impl Node {
         &self,
         service: &str,
         text: &str,
+        at_least: u32,
     ) -> Result<psibase_client_plugin::stamp::Stamped> {
         use crate::pql::{self, Answer, Door, Text};
         use psibase_client_plugin::stamp::Stamped;
@@ -497,6 +510,7 @@ impl Node {
                         service,
                         psibase_client_plugin::host::GRAPHQL,
                         text.as_bytes().to_vec(),
+                        at_least,
                     )
                     .await;
             };
@@ -508,13 +522,13 @@ impl Node {
                 Ok(Text::Answered(body)) => return Ok(Stamped { body, block: None }),
                 Ok(Text::Compiled(compiled)) => compiled,
                 Err(why) if fresh || self.doors.lacks(service, held) => {
-                    return self.text_door(service, text, held, &why).await
+                    return self.text_door(service, text, held, &why, at_least).await
                 }
                 Err(why) => {
                     door = self.ask_door(service).await?;
                     fresh = true;
                     if matches!(&door, Door::Pql(now) if now.hash == held) {
-                        return self.text_door(service, text, held, &why).await;
+                        return self.text_door(service, text, held, &why, at_least).await;
                     }
                     continue;
                 }
@@ -524,6 +538,7 @@ impl Node {
                     service,
                     psibase_client_plugin::host::PQL,
                     compiled.body.clone(),
+                    at_least,
                 )
                 .await?;
             match compiled
@@ -570,6 +585,7 @@ impl Node {
         text: &str,
         held: u32,
         why: &str,
+        at_least: u32,
     ) -> Result<psibase_client_plugin::stamp::Stamped> {
         self.doors.set_lacking(service, held);
         match self
@@ -577,6 +593,7 @@ impl Node {
                 service,
                 psibase_client_plugin::host::GRAPHQL,
                 text.as_bytes().to_vec(),
+                at_least,
             )
             .await
         {
@@ -599,7 +616,35 @@ impl Node {
         service: &str,
         content_type: &str,
         body: Vec<u8>,
+        at_least: u32,
     ) -> Result<psibase_client_plugin::stamp::Stamped> {
+        let request = self.query_request(service, content_type, body, at_least)?;
+        let reply = request.send().await?;
+        let status = reply.status();
+        let block = stamp_of(reply.headers());
+        let body = reply.bytes().await?.to_vec();
+        if !status.is_success() {
+            // (The plain words: of a run that failed the refusal's, refusal.rs.)
+            bail!(
+                "{service}: query refused ({status}): {}",
+                query_refused_words(status.as_u16(), &body)
+            );
+        }
+        Ok(psibase_client_plugin::stamp::Stamped { body, block })
+    }
+
+    /// The request [`Node::send_query`] sends: to the door of the query's
+    /// content type, as the signed-in user, and naming the block the
+    /// answer is to be of where there is one ([`conditions`]). At EVERY
+    /// door: which requests a node waits for a block with is the node's
+    /// to say, not this client's.
+    fn query_request(
+        &self,
+        service: &str,
+        content_type: &str,
+        body: Vec<u8>,
+        at_least: u32,
+    ) -> Result<reqwest::RequestBuilder> {
         let request = match psibase_client_plugin::host::door(content_type) {
             None => self
                 .client
@@ -621,18 +666,11 @@ impl Node {
                 )
                 .body(body),
         };
-        let reply = self.authorized(request).send().await?;
-        let status = reply.status();
-        let block = stamp_of(reply.headers());
-        let body = reply.bytes().await?.to_vec();
-        if !status.is_success() {
-            // (The plain words: of a run that failed the refusal's, refusal.rs.)
-            bail!(
-                "{service}: query refused ({status}): {}",
-                query_refused_words(status.as_u16(), &body)
-            );
+        let mut request = self.authorized(request);
+        for (name, value) in conditions(None, at_least) {
+            request = request.header(name, value);
         }
-        Ok(psibase_client_plugin::stamp::Stamped { body, block })
+        Ok(request)
     }
 
     /// A file of an app's site: the file itself, whatever it was sent as.
@@ -960,8 +998,8 @@ fn hex_bytes(text: &str) -> Vec<u8> {
         .collect()
 }
 
-/// What a request for a site's file says beside the file's address, as
-/// headers. `If-None-Match`: not if the file is still what `etag` names.
+/// What a request for a site's file, or a query, says beside its address,
+/// as headers. `If-None-Match`: not if the file is still what `etag` names.
 /// `Psibase-At-Least-Block`: the answer is to be of block `at_least` or a
 /// later one (0: of whichever). That is a request to wait, as for a
 /// query, and never a condition: a node that honours it waits for the
@@ -1019,6 +1057,46 @@ mod tests {
         assert_eq!(said(Some("\"v1\""), 0), ["If-None-Match: \"v1\""]);
         assert_eq!(said(None, 57), ["Psibase-At-Least-Block: 57"]);
         assert_eq!(said(None, 0), [] as [&str; 0]);
+    }
+
+    /// A QUERY MADE FOR A BLOCK NAMES THAT BLOCK TO THE NODE, at whichever
+    /// door it goes to (`Psibase-At-Least-Block`, once), and one made for
+    /// none says nothing of a block. The request is built and looked at:
+    /// nothing is sent.
+    ///
+    /// FAULTS CAUGHT: the header not put on a query; put on with a block
+    /// when none is asked for.
+    #[test]
+    fn a_query_made_for_a_block_names_it_at_every_door_and_one_made_for_none_names_none() {
+        use psibase_client_plugin::host;
+        let mut node = Node::new("https://psibase.example", None, None, false).unwrap();
+        node.token = Some("the-session".into());
+        let asked = |content_type: &str, body: &[u8], at_least: u32| -> (String, Vec<String>) {
+            let request = node
+                .query_request("forum", content_type, body.to_vec(), at_least)
+                .unwrap()
+                .build()
+                .unwrap();
+            let named = request.headers().get_all("Psibase-At-Least-Block");
+            (
+                format!("{} {}", request.method(), request.url().path()),
+                named
+                    .iter()
+                    .map(|block| block.to_str().unwrap().to_string())
+                    .collect(),
+            )
+        };
+        for (content_type, body, door) in [
+            (host::GRAPHQL, &b"{ mine }"[..], "POST /graphql"),
+            (host::PQL, &[0xffu8, 0x00][..], "POST /pql"),
+            (host::PQL_SCHEMA, &[][..], "GET /pql-schema"),
+        ] {
+            assert_eq!(
+                asked(content_type, body, 57),
+                (door.to_string(), vec!["57".to_string()])
+            );
+            assert_eq!(asked(content_type, body, 0), (door.to_string(), vec![]));
+        }
     }
 
     /// A certificate of nobody's (self-signed, made for these tests).
@@ -1429,6 +1507,8 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     /// service's own host, as the signed-in user, and its answer comes back
     /// as it is with the block it was read at: GraphQL text to `/graphql`
     /// as before, a pql request to `/pql`, the pql schema from `/pql-schema`.
+    /// Each names the block it is made for, and so does the host's own
+    /// text; a query made for none names none.
     #[tokio::test]
     async fn a_query_goes_to_the_door_of_its_content_type_with_the_session() {
         use psibase_client_plugin::host;
@@ -1443,20 +1523,28 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         node.doors.set("forum", crate::pql::Door::Text);
         let pql = vec![0xffu8, 0x00, 0xc3, 0x28, 0x80];
         let text = node
-            .read("forum", host::GRAPHQL, b"{ mine }".to_vec())
+            .read("forum", host::GRAPHQL, b"{ mine }".to_vec(), 57)
             .await
             .unwrap();
-        let compiled = node.read("forum", host::PQL, pql.clone()).await.unwrap();
-        let schema = node.read("forum", host::PQL_SCHEMA, vec![]).await.unwrap();
+        let compiled = node
+            .read("forum", host::PQL, pql.clone(), 57)
+            .await
+            .unwrap();
+        let schema = node
+            .read("forum", host::PQL_SCHEMA, vec![], 57)
+            .await
+            .unwrap();
+        let as_is = node.read_text_as_is("forum", "{ mine }", 57).await.unwrap();
         assert_eq!(
             *seen.lock().unwrap(),
             [
                 "POST /graphql HTTP/1.1",
                 "POST /pql HTTP/1.1",
-                "GET /pql-schema HTTP/1.1"
+                "GET /pql-schema HTTP/1.1",
+                "POST /graphql HTTP/1.1"
             ]
         );
-        for answer in [text, compiled, schema] {
+        for answer in [text, compiled, schema, as_is] {
             assert_eq!(
                 (
                     answer.body.as_slice(),
@@ -1466,6 +1554,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             );
         }
         // (A copy: the node keeps what it is asked next under the same lock.)
+        let requests = whole.clone();
         let whole = whole.lock().unwrap().clone();
         let heads: Vec<String> = whole
             .iter()
@@ -1477,6 +1566,10 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                 "{head}"
             );
             assert!(head.contains("\r\nhost: forum.psibase.localhost"), "{head}");
+            assert!(
+                head.contains("\r\npsibase-at-least-block: 57\r\n"),
+                "{head}"
+            );
         }
         assert!(heads[0].contains("content-type: application/graphql\r\n"));
         assert!(heads[1].contains("content-type: application/octet-stream\r\n"));
@@ -1484,12 +1577,18 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         // The compiled query's bytes arrive as they are.
         assert!(whole[1].ends_with(&pql));
         // The schema is fetched with no body, and `query` is `read` without the stamp.
-        assert!(node.read("forum", host::PQL_SCHEMA, vec![1]).await.is_err());
+        assert!(node
+            .read("forum", host::PQL_SCHEMA, vec![1], 57)
+            .await
+            .is_err());
         assert_eq!(
             node.query("forum", host::PQL, pql).await.unwrap(),
             b"the answer"
         );
-        assert_eq!(seen.lock().unwrap().len(), 4);
+        let whole = requests.lock().unwrap().clone();
+        assert_eq!(whole.len(), 5);
+        let last = String::from_utf8_lossy(&whole[4]).to_ascii_lowercase();
+        assert!(!last.contains("psibase-at-least-block"), "{last}");
     }
 
     /// The body of a request the test node kept.
@@ -1528,7 +1627,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         .await;
         let ask = |node: Node, text: &'static str| async move {
             let answer = node
-                .read("forum", host::GRAPHQL, text.as_bytes().to_vec())
+                .read("forum", host::GRAPHQL, text.as_bytes().to_vec(), 0)
                 .await
                 .unwrap();
             (
@@ -1591,6 +1690,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     /// `history`, for which the Wallet's Activity read "could not be
     /// loaded"). Such a text goes to the text door, and the schema is not
     /// asked for again for each one; a text the schema has still goes to `/pql`.
+    /// The block a text is read for is named at whichever of the two.
     #[tokio::test]
     async fn a_text_the_published_schema_does_not_have_is_sent_to_the_text_door() {
         use crate::pql::tests::{answer_of_root, schema_of_root};
@@ -1612,7 +1712,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         .await;
         for _ in 0..2 {
             let answer = node
-                .read("tokens", host::GRAPHQL, b"{ nothing }".to_vec())
+                .read("tokens", host::GRAPHQL, b"{ nothing }".to_vec(), 57)
                 .await
                 .unwrap();
             assert_eq!(
@@ -1627,6 +1727,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                     "tokens",
                     host::GRAPHQL,
                     br#"{ owner(account: "alice") }"#.to_vec(),
+                    57,
                 )
                 .await
                 .unwrap();
@@ -1643,6 +1744,13 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             ]
         );
         assert_eq!(body_of(&whole.lock().unwrap()[1]), b"{ nothing }");
+        for (at, request) in whole.lock().unwrap().iter().enumerate().skip(1) {
+            let head = String::from_utf8_lossy(request).to_ascii_lowercase();
+            assert!(
+                head.contains("\r\npsibase-at-least-block: 57\r\n"),
+                "request {at}: {head}"
+            );
+        }
     }
 
     /// A service that publishes no schema is asked for one once, and is
@@ -1666,7 +1774,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             .await;
             for _ in 0..3 {
                 let answer = node
-                    .read("tokens", host::GRAPHQL, b"{ old }".to_vec())
+                    .read("tokens", host::GRAPHQL, b"{ old }".to_vec(), 0)
                     .await
                     .unwrap();
                 assert_eq!(
@@ -1706,7 +1814,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         .await;
         for _ in 0..2 {
             assert_eq!(
-                node.read("accounts", host::GRAPHQL, b"{ old }".to_vec())
+                node.read("accounts", host::GRAPHQL, b"{ old }".to_vec(), 0)
                     .await
                     .unwrap()
                     .body,
@@ -1740,7 +1848,12 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             crate::pql::Door::Pql(crate::pql::published(&schema_of_root()).unwrap()),
         );
         let answer = node
-            .read("forum", host::GRAPHQL, b"{ thing(id: 7) { id } }".to_vec())
+            .read(
+                "forum",
+                host::GRAPHQL,
+                b"{ thing(id: 7) { id } }".to_vec(),
+                0,
+            )
             .await
             .unwrap();
         assert_eq!(answer.body, br#"{"data":{"thing":{"id":7}}}"#);
@@ -1754,6 +1867,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                 "forum",
                 host::GRAPHQL,
                 b"{ thing(id: 7, more: 1) { id } }".to_vec(),
+                0,
             )
             .await
             .unwrap();
@@ -1780,7 +1894,12 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         })
         .await;
         let answer = node
-            .read("forum", host::GRAPHQL, b"{ thing(id: 7) { id } }".to_vec())
+            .read(
+                "forum",
+                host::GRAPHQL,
+                b"{ thing(id: 7) { id } }".to_vec(),
+                0,
+            )
             .await
             .unwrap();
         let answer: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
@@ -1872,7 +1991,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         ] {
             let (node, _) = node_answering(status, body).await;
             let error = node
-                .send_query("forum", "application/octet-stream", vec![1])
+                .send_query("forum", "application/octet-stream", vec![1], 0)
                 .await
                 .unwrap_err();
             assert_eq!(error.to_string(), said);

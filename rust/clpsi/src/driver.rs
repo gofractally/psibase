@@ -910,13 +910,20 @@ async fn read_at_least(
     why: &str,
     waits: Waits,
 ) -> Result<psibase_client_plugin::stamp::Stamped> {
-    answer_at_least(service, at_least, why, waits, || {
-        node.read(service, &request.content_type, request.body.clone())
+    answer_at_least(service, at_least, why, waits, |block| {
+        node.read(service, &request.content_type, request.body.clone(), block)
     })
     .await
 }
 
-/// [`read_at_least`], whichever way the node is asked (`read`).
+/// [`read_at_least`], whichever way the node is asked (`read`, which is
+/// given the block to ask for).
+///
+/// EVERY ASK NAMES THE BLOCK TO THE NODE (`Psibase-At-Least-Block`, as
+/// the browser's host sends it: [`Node::read`]). A node that honours it
+/// waits for the block itself and answers with it: then there is no
+/// early answer, and nothing of what follows happens. What follows is
+/// for the answer a node did not wait for, or waited for in vain.
 ///
 /// AN ANSWER THE NODE STAMPS WITH A BLOCK BELOW `at_least` IS ASKED FOR
 /// ONCE MORE, AND ON NO CLOCK. The node says its blocks on the event
@@ -940,10 +947,10 @@ async fn answer_at_least<Read, Answer>(
     read: Read,
 ) -> Result<psibase_client_plugin::stamp::Stamped>
 where
-    Read: Fn() -> Answer,
+    Read: Fn(u32) -> Answer,
     Answer: std::future::Future<Output = Result<psibase_client_plugin::stamp::Stamped>>,
 {
-    let mut answer = read().await?;
+    let mut answer = read(at_least).await?;
     if let Some(block) = under(&answer, at_least) {
         // (Said for whoever looks: a read made for a block was answered
         // as of an earlier one.)
@@ -955,7 +962,7 @@ where
             .await
             .is_ok_and(|says| !says.down);
         if said {
-            answer = read().await?;
+            answer = read(at_least).await?;
         }
     }
     if at_least != 0 {
@@ -3943,7 +3950,7 @@ impl Driver {
                 at_least,
                 "the session's own last transaction, or --at-least-block",
                 waits,
-                || node.read_text_as_is(names::ACCOUNTS, &query),
+                |block| node.read_text_as_is(names::ACCOUNTS, &query, block),
             )
             .await
             .and_then(|answer| names_said(&answer.body));
@@ -10113,12 +10120,14 @@ pub(crate) mod tests {
     use psibase_client_plugin::stamp::{Stamp, Stamped};
 
     /// A NODE THAT IS PLAYED: it answers every read as of the block it is
-    /// at, and counts how often it was asked. (It fails the read that
-    /// comes after forty: no test waits for a client that goes on asking.)
+    /// at, counts how often it was asked, and keeps the block each ask
+    /// named (0: none). (It fails the read that comes after forty: no
+    /// test waits for a client that goes on asking.)
     #[derive(Clone, Default)]
     struct PlayedNode {
         at: std::rc::Rc<std::cell::Cell<u32>>,
         asks: std::rc::Rc<std::cell::Cell<u32>>,
+        named: std::rc::Rc<std::cell::RefCell<Vec<u32>>>,
     }
 
     impl PlayedNode {
@@ -10128,8 +10137,9 @@ pub(crate) mod tests {
             node
         }
 
-        async fn read(&self) -> Result<Stamped> {
+        async fn read(&self, at_least: u32) -> Result<Stamped> {
             self.asks.set(self.asks.get() + 1);
+            self.named.borrow_mut().push(at_least);
             if self.asks.get() > 40 {
                 return Err(anyhow!("the node was asked {} times", self.asks.get()));
             }
@@ -10208,13 +10218,13 @@ pub(crate) mod tests {
     /// THE LOOP THIS REPLACED, as it was: the node asked again every
     /// 300 ms, up to 34 times. Kept here to be measured against.
     async fn the_loop_before(node: &PlayedNode, at_least: u32) -> Result<Stamped> {
-        let mut answer = node.read().await?;
+        let mut answer = node.read(0).await?;
         for _ in 0..34 {
             if under(&answer, at_least).is_none() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(300)).await;
-            answer = node.read().await?;
+            answer = node.read(0).await?;
         }
         Ok(answer)
     }
@@ -10249,7 +10259,7 @@ pub(crate) mod tests {
             let node = PlayedNode::at(76);
             let waits = driver.waits("shop");
             let start = Instant::now();
-            let read = answer_at_least("shop", 77, "a test", waits, || node.read());
+            let read = answer_at_least("shop", 77, "a test", waits, |block| node.read(block));
             let (answer, _) = tokio::join!(ended(read), async {
                 tokio::time::sleep(after).await;
                 node.at.set(77);
@@ -10276,9 +10286,35 @@ pub(crate) mod tests {
         let (mut driver, _home) = a_driver_that_heard("early-none", 76);
         let node = PlayedNode::at(76);
         let waits = driver.waits("shop");
-        ended(answer_at_least("shop", 0, "a test", waits, || node.read())).await;
+        ended(answer_at_least("shop", 0, "a test", waits, |block| {
+            node.read(block)
+        }))
+        .await;
         assert_eq!(node.asks.get(), 1);
         assert_eq!(the_reads_told(&mut driver), (0, vec![]));
+    }
+
+    /// EVERY ASK OF A READ MADE FOR A BLOCK NAMES THAT BLOCK TO THE NODE:
+    /// the first, and the one more. A read made for no block names none.
+    ///
+    /// FAULTS CAUGHT: the first ask, or the one more, names no block.
+    #[tokio::test]
+    async fn every_ask_of_a_read_made_for_a_block_names_the_block_to_the_node() {
+        let (driver, _home) = a_driver_that_heard("early-named", 77);
+        let node = PlayedNode::at(76);
+        let waits = driver.waits("shop");
+        ended(answer_at_least("shop", 77, "a test", waits, |block| {
+            node.read(block)
+        }))
+        .await;
+        assert_eq!(*node.named.borrow(), [77, 77], "asked, and once more");
+        let node = PlayedNode::at(76);
+        let waits = driver.waits("shop");
+        ended(answer_at_least("shop", 0, "a test", waits, |block| {
+            node.read(block)
+        }))
+        .await;
+        assert_eq!(*node.named.borrow(), [0]);
     }
 
     /// The one more answer is of too early a block too (the socket said
@@ -10297,7 +10333,10 @@ pub(crate) mod tests {
         let lines = error_stream(&mut driver);
         let node = PlayedNode::at(76);
         let waits = driver.waits("shop");
-        let answer = ended(answer_at_least("shop", 77, "a test", waits, || node.read())).await;
+        let answer = ended(answer_at_least("shop", 77, "a test", waits, |block| {
+            node.read(block)
+        }))
+        .await;
         assert_eq!(answer.block.unwrap().number, 76, "given as it is");
         assert_eq!(node.asks.get(), 2, "asked once more, and no third time");
         assert_eq!(
@@ -10369,7 +10408,10 @@ pub(crate) mod tests {
             driver.socket_event(down);
             let node = PlayedNode::at(76);
             let waits = driver.waits("shop");
-            let answer = ended(answer_at_least("shop", 77, "a test", waits, || node.read())).await;
+            let answer = ended(answer_at_least("shop", 77, "a test", waits, |block| {
+                node.read(block)
+            }))
+            .await;
             assert_eq!((answer.block.unwrap().number, node.asks.get()), (76, 1));
             early(&mut driver);
         }
@@ -10378,7 +10420,7 @@ pub(crate) mod tests {
         let (mut driver, _home) = a_driver_that_heard("early-lost", 76);
         let node = PlayedNode::at(76);
         let waits = driver.waits("shop");
-        let read = answer_at_least("shop", 77, "a test", waits, || node.read());
+        let read = answer_at_least("shop", 77, "a test", waits, |block| node.read(block));
         let (answer, _) = tokio::join!(ended(read), async {
             assert_eq!(node.asks.get(), 1);
             node.at.set(77);
@@ -10392,7 +10434,7 @@ pub(crate) mod tests {
         driver.socket_event(events::Event::State(Connection::Connecting));
         let node = PlayedNode::at(76);
         let waits = driver.waits("shop");
-        let read = answer_at_least("shop", 77, "a test", waits, || node.read());
+        let read = answer_at_least("shop", 77, "a test", waits, |block| node.read(block));
         let (answer, _) = tokio::join!(ended(read), async {
             assert_eq!(node.asks.get(), 1);
             driver.socket_event(events::Event::State(Connection::Live));
@@ -10417,7 +10459,7 @@ pub(crate) mod tests {
         let node = PlayedNode::at(76);
         let (read, polls) = Polled::of({
             let (node, waits) = (node.clone(), driver.waits("shop"));
-            async move { answer_at_least("shop", 77, "a test", waits, || node.read()).await }
+            async move { answer_at_least("shop", 77, "a test", waits, |block| node.read(block)).await }
         });
         let outside = async {
             let read = tokio::task::spawn_local(read);

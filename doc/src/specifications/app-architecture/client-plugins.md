@@ -900,12 +900,19 @@ transpiling in a browser. The typed interface is the psio schema.
   state a client shows emits a UI event when it changes.
 - **Reading one's own write from another process** (`clpsi call` after `clpsi call`): the
   first says the block its transaction was applied in, the second passes it
-  (`--at-least-block N`) and the CLIENT asks once more where the node's answer is of an
-  earlier block: when the node's event socket has said block N as its head, and on no clock
-  (issue 2776; an app that only reads has the socket opened for this). An answer that is
-  early again is given as it is and the terminal says that it is ("not live" on its title
-  bar, a line on a command's error stream); so is the first answer while the socket is down.
-  The node holds nothing.
+  (`--at-least-block N`). Every read made for a block names it to the node
+  (`Psibase-At-Least-Block: N`, issue 2425, as the browser's host does): a node that honours
+  the header waits for block N itself, for a bounded time, and answers with it. (A query
+  this client compiles goes to `/pql`, which no node waits with yet: issue 2791.) Where the
+  answer is of an earlier block all the same, the CLIENT asks once more: when the node's
+  event socket has said block N as its head, and on no clock (issue 2776). An app that only
+  reads has the socket opened for this. It costs the node one socket for a terminal that
+  ever met an early answer, and its block event on that socket each block from then on; the
+  socket closes when the terminal ends, as a subscription's does, and not sooner. An answer
+  that is early again is given as it is and the terminal says that it is ("not live" on its
+  title bar, a line on a command's error stream); so is the first answer while the socket is
+  down.
+  The node keeps nothing of it but the request it waits with.
 - **A transaction is trial-run against the node's last head**, always, in parallel with
   others; that head can be older than the block whose events this client already has. What a
   trial says is speculative: nothing is shown to the user from it but "not applied", with the
@@ -2165,8 +2172,9 @@ tests):
   they move onto the event socket with the protocol revision that adds the pql body
   (gofractally/psibase#2311). No refused transaction is re-sent: a push names the block it is
   to be tried at or after, and the node holds it until then (#2368). `host.read_at(query, block)`
-  is a read of that block or later (the client asks once more where the node answers below
-  it, when the node's blocks say that block); a session never reads below the block of its
+  is a read of that block or later (it names the block to the node, which waits for it; the
+  client asks once more where the node answers below it all the same, when the node's blocks
+  say that block); a session never reads below the block of its
   own last applied transaction. No timed
   re-read remains in the wallet: its owned tokens follow the service's `OwnedSet` event (a
   token new to the list is read with `read_at` for the event's block), its list pages past
