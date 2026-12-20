@@ -638,6 +638,9 @@
         if (!state.view) return h("main", { class: "main" });
         if (state.view.kind !== "conversation") return listView();
         const c = conversation(state.view.id);
+        // No such conversation, and none to show in its place (`refresh` goes to the team's first one): the pane
+        // says so, and has the way back.
+        if (!c) return h("main", { class: "main" }, h("header", {}, back("side")), h("p", { class: "empty" }, "No channels yet."));
         const lines = h("div", { class: "lines", role: "log", "aria-label": `Messages in ${label(c)}` }, state.lines.length ? drawLines(state.lines, c.id, false) : h("p", { class: "empty" }, c.direct ? `This is the start of your messages with ${c.name}.` : `This is the start of # ${c.name}.`));
         following(lines);
         const key = `${state.team.id}/${c.id}`;
@@ -669,7 +672,7 @@
                 h(
                     "button",
                     { class: "entry", onclick: open },
-                    h("small", {}, label(c)),
+                    h("small", {}, c ? label(c) : `# ${entry.conversation}`),
                     shown ? h("span", { class: "first" }, h("b", {}, person(shown.author).name), " ", shown.text) : h("span", { class: "first" }, entry.text),
                     entry.last ? h("span", { class: "last" }, h("b", {}, person(entry.last.author).name), " ", entry.last.text, h("time", {}, rows.ago(entry.last.at, " · "))) : null,
                 ),
@@ -751,18 +754,27 @@
             const answer = await data.team(team);
             if (still()) state.team = answer;
         }
+        // A CONVERSATION THAT IS NOT THERE (an address that names one the team has not; a channel whose maker's
+        // files could not be read this time): the team's first one is shown in its place. Nothing kept for it on
+        // this device (what was typed and not sent) is touched.
+        const first = still() && view && view.kind === "conversation" && !conversation(view.id) ? firstOf(state.team) : "";
+        if (first) return openConversation(first, true);
         if (team && thread) {
             const answer = await data.thread(team, thread.conversation, thread.root.id);
             if (still() && state.thread === thread) state.thread = Object.assign({ conversation: thread.conversation }, answer);
         }
         draw();
     };
+    // The conversation a team opens in: general, else its first channel. "": it has none (that can be read now).
+    const firstOf = (team) => {
+        const first = team && (team.channels.find((c) => c.name === "general") || team.channels[0]);
+        return first ? first.id : "";
+    };
     const openTeam = async (id) => {
         state.team = await data.team(id);
         state.thread = null;
         state.view = null;
-        const first = state.team.channels.find((c) => c.name === "general") || state.team.channels[0];
-        await openConversation(first.id, true);
+        await openConversation(firstOf(state.team), true);
     };
     const openConversation = async (id, quiet) => {
         state.view = { kind: "conversation", id };

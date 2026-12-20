@@ -419,3 +419,68 @@ each("the teams at the edge: a team whose button cannot be drawn says so, cannot
     assert.deepEqual(drawn(page, ".main").map((row) => row.at(-1)), ["Today", "Hello."]);
     assert.deepEqual(noticeOf(page), ["This team cannot be shown.", "a name that cannot be read"]);
 });
+
+// ---- a conversation that is not there ----
+//
+// What reading shows can happen: an address that names a conversation the team has not (`?open=`); a team none of
+// whose channels can be read at this start (a channel is in its maker's files, and a member whose files could not
+// be read is left out); a draft kept on this device for a channel that is not in the team's list now.
+
+const titleOf = (page) => page.all(".main > header h2").map(words).join();
+
+each("an address that names a conversation the team has not: the team's first one is shown; one it has is opened", async (me) => {
+    const lines = { general: [line(BOBBY, noon(0), "Hello.")], plans: [line(CAROL, noon(0), "The plan.")] };
+    const page = await open(layerOf(me, lines), "?open=no-such-channel");
+    assert.deepEqual(page.failures, []);
+    assert.equal(noticeOf(page), null);
+    assert.equal(titleOf(page), "# general");
+    assert.deepEqual(drawn(page, ".main").map((row) => row.at(-1)), ["Today", "Hello."]);
+    assert.equal(page.page.state.view.id, "general");
+    assert.equal(page.all(".main form.composer textarea").length, 1);
+    // (The address is still followed where it names one that is there.)
+    const asked = await open(layerOf(me, lines), "?open=plans");
+    assert.equal(titleOf(asked), "# plans");
+    assert.deepEqual(drawn(asked, ".main").map((row) => row.at(-1)), ["Today", "The plan."]);
+});
+
+each("a team none of whose channels can be read: its lists are drawn, the pane says there are none and has the way back, nothing is thrown", async (me) => {
+    for (const search of ["", "?open=plans"]) {
+        const layer = layerOf(me, {});
+        (await layer.team()).channels.length = 0;
+        const page = await open(layer, search);
+        assert.deepEqual(page.failures, [], search);
+        assert.equal(noticeOf(page), null, search);
+        assert.deepEqual(page.all(".rail .team").map((team) => team.getAttribute("aria-label")), ["Garden Club", "Create a team"], search);
+        assert.equal(words(page.all(".side h1")[0]), "Garden Club", search);
+        assert.deepEqual(page.all(".side .channels > li > button").map(words), ["Add channels"], search);
+        assert.deepEqual(page.all(".main")[0].children.map((part) => [part.tagName, words(part)]), [["header", ""], ["p", "No channels yet."]], search); // prettier-ignore
+        assert.deepEqual(page.all(".main > header > button").map((button) => button.getAttribute("aria-label")), ["Back"], search);
+    }
+});
+
+each("a draft kept for a channel that is not in the team now: it is listed with what was typed, opens the team's first conversation, and is not thrown away", async (me) => {
+    const kept = [{ conversation: "old-channel", text: "Half a sentence" }, { conversation: "general", text: "Another one" }];
+    const dropped = [];
+    const page = await open(layerOf(me, { general: [line(BOBBY, noon(0), "Hello.")] }, { drafts: async () => kept, setDraft: async (...asked) => void dropped.push(asked) }));
+    await page.page.openList("drafts");
+    assert.deepEqual(page.all(".main .entries > li").map(words), ["# old-channelHalf a sentence", "# generalAnother one"]);
+    await page.press(page.all(".main .entries > li > button")[0]);
+    assert.equal(titleOf(page), "# general");
+    assert.deepEqual(dropped, []);
+    assert.deepEqual(page.failures, []);
+});
+
+each("a channel that is open, with a thread, and is not in what the team answers next: the team's first conversation is shown and the thread is closed", async (me) => {
+    const root = line(CAROL, noon(0), "The plan.");
+    const layer = layerOf(me, { general: [line(BOBBY, noon(0), "Hello.")], plans: [root] }, { thread: async () => ({ root, replies: [line(BOBBY, noon(0) + MIN, "Good.", { parent: root.id })] }) });
+    const page = await open(layer);
+    await page.page.openConversation("plans");
+    await page.page.openThread("plans", root.id);
+    assert.deepEqual([titleOf(page), page.all(".thread").length], ["# plans", 1]);
+    (await layer.team()).channels.pop();
+    layer.tell("changed");
+    await page.settle();
+    assert.deepEqual(page.failures, []);
+    assert.deepEqual([titleOf(page), page.all(".thread").length], ["# general", 0]);
+    assert.deepEqual(drawn(page, ".main").map((row) => row.at(-1)), ["Today", "Hello."]);
+});
