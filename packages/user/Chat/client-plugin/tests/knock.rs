@@ -6,7 +6,7 @@
 mod common;
 
 use chat_client_api::PeerOut;
-use chat_core::schema::{self, Carrier, ChatWire, Messages};
+use chat_core::schema::{self, Carrier, ChatWire};
 use chat_core::wire::{Knock, KnockSigned};
 use common::*;
 use psibase_client_plugin::message::{open_envelope, MessageEnvelope};

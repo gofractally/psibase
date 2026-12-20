@@ -106,7 +106,14 @@ fn only_an_account_name_goes_into_a_query() {
             .trim(),
         r#"account(name: "alice")"#
     );
-    for bad in ["", "Alice", "a\") { x }", "a b", "aaaaaaaaaaaaaaaaaaa"] {
+    // (The last: 25 characters, one more than a name may have.)
+    for bad in [
+        "",
+        "Alice",
+        "a\") { x }",
+        "a b",
+        "aaaaaaaaaaaaaaaaaaaaaaaaa",
+    ] {
         assert!(status_query(bad).is_err(), "{bad:?} went into a query");
         assert!(
             partner_query("accountsByPartner", bad, None).is_err(),
@@ -135,4 +142,78 @@ fn a_keys_ending_is_of_its_body_alone() {
         ending("-----BEGIN PUBLIC KEY-----\nAB\n-----END PUBLIC KEY-----\n"),
         "AB"
     );
+}
+
+// ------------------------------ an account whose name does not fit its number
+//
+// gofractally/psibase#2718 item 9. An account is a NUMBER. A name that does
+// not fit the number is hashed: the number's own text is `#` and 13
+// characters, and is never the name. The status is asked by the NAME (who is
+// signed in, or a name a person typed); auth-sig's query service writes the
+// record's account as the text of its NUMBER. Whether the answer is about
+// the account that was asked is therefore said by comparing numbers.
+
+/// The names of issue 2718's rule: one that is hashed, one that reads back.
+const HASHED: &str = "tkbznonku";
+const READABLE: &str = "tkaghnhqw";
+/// Another account whose name is hashed.
+const OTHER_HASHED: &str = "mhcfhrdpw";
+
+/// An account as the query service writes it: the text of its number.
+fn written(name: &str) -> String {
+    psibase_client_plugin::AccountNumber::from_text(name)
+        .unwrap()
+        .text()
+}
+
+/// `ANSWER`, about `name`'s record.
+fn answer_about(name: &str) -> String {
+    let answer = ANSWER.replace(
+        r#""account":"alice""#,
+        &format!(r#""account":"{}""#, written(name)),
+    );
+    assert_ne!(answer, ANSWER);
+    answer
+}
+
+/// THE FAULT THIS CATCHES (`read_status`): the answer's account, the text
+/// of the record's number, compared with the name that was asked. For an
+/// account whose name is hashed the two are different texts of one
+/// account, so its own status (Sign-in & security: its keys, its partner,
+/// whether it is paused) was refused: "not the account that was asked
+/// about".
+#[test]
+fn the_status_of_an_account_is_read_whether_or_not_its_name_is_hashed() {
+    assert!(written(HASHED).starts_with('#') && written(OTHER_HASHED).starts_with('#'));
+    assert_eq!(written(READABLE), READABLE);
+    for name in [READABLE, HASHED] {
+        let s = read_status(name, &answer_about(name))
+            .unwrap_or_else(|e| panic!("{name}, written {}: {}", written(name), e.text()));
+        assert!(s.found);
+        // Said under the name it was asked by, as "no record" is.
+        assert_eq!(s.account, name);
+        assert_eq!(
+            (s.state.as_str(), s.partner.as_str(), s.sign_in.sequence),
+            ("normal", "bob", 7)
+        );
+        let none = read_status(name, r#"{"data":{"account":null}}"#).unwrap();
+        assert!(!none.found);
+        assert_eq!(none.account, name);
+        // Another account's record is never shown under this one's name,
+        // hashed or not.
+        for other in [OTHER_HASHED, "alice"] {
+            assert!(
+                read_status(name, &answer_about_or_alice(other)).is_err(),
+                "{other}'s record under {name}"
+            );
+        }
+    }
+}
+
+fn answer_about_or_alice(name: &str) -> String {
+    if name == "alice" {
+        ANSWER.to_string()
+    } else {
+        answer_about(name)
+    }
 }

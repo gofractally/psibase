@@ -50,6 +50,12 @@
 //   - WHICH APPS: the record's own entries (`enteredIn`), read by this frame. No list of apps is kept here, and
 //     nothing a page says names one. An app entered as ANOTHER account is that account's, and is not touched:
 //     neither by the record's word nor, where the two differ, by the key store's (`endSessionAs`).
+//   - AND THIS HOST'S OWN, ALWAYS, whatever the record says and where there is none (`SUPERVISOR_APP`, last). The
+//     sign-in pages sign this host in as every account they bring to the browser (sign-in/device.ts `claimByName`,
+//     `syncAccounts`: "signed in to the supervisor only"), and their record of which app is entered as whom never
+//     lists it. Left standing, this host went on answering as the account that left, with a token the node still
+//     took (seen on a node: `/common/whoami` here named the account after the dock's sign-out). It is ended as
+//     any other app's is: by the key store's word of who it is entered as, noted until it is, once.
 //   - WHO MAY HAVE IT DONE: the page whose ORIGIN is the dock's, as the browser gave it for the window that
 //     posted, and no other. Any other app's page is answered for its own app alone, as before, whatever the
 //     record says of other apps. The account is never a page's word either: the key store's, else the record's.
@@ -74,8 +80,13 @@
 //   - WHERE THIS FRAME DOES NOT SEE THE RECORD (kept apart) it cannot know the apps. The account is noted as
 //     before, and the sign-in pages, taking the note up, leave every app THEIR record says is entered as it
 //     (sign-in/main.ts, sign-in/device.ts `appsEnteredAs`). Until one of them is opened those hosts' cookies
-//     stand; nobody signs in on this browser without passing one.
-import { DOCK_APP, originOfApp, serviceFromOrigin } from "./origin";
+//     stand; nobody signs in on this browser without passing one. THIS HOST'S OWN session is ended here there
+//     too, as far as this frame can: its cookie is dropped (the cookie is the browser's, whoever's storage this
+//     is). The token is retired only where THIS frame's key store holds it (`endSessionAs`: a key store that
+//     knows nobody at the app has no token to give up); one the sign-in pages' own key store holds is not
+//     retired from here. THEY retire it: a sign-in page, as it starts, logs this host out where its key store
+//     has it entered as an account its record marks as signed out (../left-list.ts `endOwn`).
+import { DOCK_APP, originOfApp, serviceFromOrigin, SUPERVISOR_APP } from "./origin";
 
 /** The sign-in pages' record of accounts (sign-in/device.ts). */
 const DEVICE_RECORD = "psibase.accounts.v1";
@@ -83,7 +94,7 @@ const DEVICE_RECORD = "psibase.accounts.v1";
 export type SignOutDoors = {
     /** The key store's part, for the app of `origin`. Rejects if it was not done. Answers the account the app was entered as, where it knew one. */
     logout(origin: string): Promise<string | undefined | void>;
-    /** THE DOCK ONLY: `account`'s session at another app, `app`, is ended as that app's own "Log out" ends it; a session there that is another account's is left as it is. Rejects if it was not ended. */
+    /** THE DOCK ONLY: `account`'s session at another app, `app` (this host's own among them), is ended as that app's own "Log out" ends it; a session there that is another account's is left as it is. Rejects if it was not ended. */
     end(app: string, account: string): Promise<void>;
     /** THE DOCK ONLY: drops the note of `app`, whose session was ended (left-list.ts `forgetLeft`). */
     settled(app: string): void;
@@ -165,7 +176,10 @@ export const signOutOf = async (origin: string, doors: SignOutDoors, mine: strin
         // THE PERSON'S: the other apps the record says are entered as the account that leaves (the header says
         // which, by whose word, and what becomes of one whose session is not ended). Each is noted until it is,
         // BEFORE the record forgets which they are.
-        const others = account === undefined || record === null ? [] : enteredIn(record, account, app);
+        // AND THIS HOST'S OWN, which the record never lists and which is the account's all the same: always, with
+        // a record or without one, once (last: a note that is full drops its oldest names, and this is the newest).
+        const listed = account === undefined || record === null ? [] : enteredIn(record, account, app);
+        const others = account === undefined ? [] : [...listed.filter((other) => other !== SUPERVISOR_APP), SUPERVISOR_APP];
         for (const other of others) doors.note(other);
         // (Never a record made here where there is none: a frame that is kept apart tells that it is by having none.)
         if (left !== undefined) doors.write(left);

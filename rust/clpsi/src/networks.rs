@@ -85,11 +85,15 @@ fn file(home: &Home, address: &str) -> PathBuf {
         .join(format!("{}.json", address.replace(':', "_")))
 }
 
-/// The session beside the home's own for the network at `address`.
+/// The session beside the home's own for the network at `address`. (One
+/// whose user is no account's name is nobody's, as the home's own is:
+/// [`Session::load`].)
 pub fn side(home: &Home, address: &str) -> Option<Session> {
     let session: Session =
         serde_json::from_slice(&std::fs::read(file(home, address)).ok()?).ok()?;
-    (session.api.as_deref().map(address_of).as_deref() == Some(address)).then_some(session)
+    (session.api.as_deref().map(address_of).as_deref() == Some(address)
+        && !session.names_no_account())
+    .then_some(session)
 }
 
 pub fn save_side(home: &Home, address: &str, session: &Session) -> Result<()> {
@@ -130,6 +134,7 @@ pub fn signed_in(home: &Home) -> Vec<Place> {
             let address = address_of(api);
             // (The file is the address's own: a copy under another name is nobody's.)
             if entry.path() == file(home, &address)
+                && !session.names_no_account()
                 && !places.iter().any(|place: &Place| place.address == address)
             {
                 sides.push(Place {
@@ -274,6 +279,45 @@ mod tests {
         assert!(name_at("bob@closed").is_err());
         assert!(name_at("bob@10.0.0.1").is_err());
         assert!(name_at("bob@closed.localhost/x").is_err());
+    }
+
+    /// A home with two sessions beside its own: one whose user is the
+    /// text of tkbznonku's number (no sign-in writes that: a file written
+    /// by hand), and one by name.
+    fn by_number_and_by_name(name: &str) -> Home {
+        let home = home(name);
+        for (address, user) in [
+            ("closed.localhost:8843", "#lahl5g6q6hxia"),
+            ("third.example", "tkbznonku"),
+        ] {
+            save_side(&home, address, &session(&api_of(address), user)).unwrap();
+        }
+        home
+    }
+
+    #[test]
+    fn a_side_session_whose_user_is_no_accounts_name_is_no_session_for_its_network() {
+        let home = by_number_and_by_name("side-by-number");
+        assert!(side(&home, "closed.localhost:8843").is_none());
+        assert_eq!(
+            side(&home, "third.example")
+                .and_then(|session| session.user)
+                .as_deref(),
+            Some("tkbznonku")
+        );
+        let _ = std::fs::remove_dir_all(&home.0);
+    }
+
+    #[test]
+    fn nobody_is_signed_in_where_a_side_sessions_user_is_no_accounts_name() {
+        let home = by_number_and_by_name("signed-in-by-number");
+        let places = signed_in(&home);
+        let named: Vec<(&str, &str)> = places
+            .iter()
+            .map(|place| (place.address.as_str(), place.user()))
+            .collect();
+        assert_eq!(named, [("third.example", "tkbznonku")]);
+        let _ = std::fs::remove_dir_all(&home.0);
     }
 
     #[test]

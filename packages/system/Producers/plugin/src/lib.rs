@@ -14,8 +14,6 @@ use exports::producers::plugin::api::Guest as Api;
 use exports::producers::plugin::authorized::Guest as Authorized;
 use producers::plugin::types::*;
 
-use psibase::account;
-
 use psibase::services;
 use serde::Deserialize;
 use services::producers::action_structs as Actions;

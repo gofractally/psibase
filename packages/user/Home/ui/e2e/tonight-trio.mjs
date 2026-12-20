@@ -133,7 +133,6 @@ await context.addInitScript(() => {
         asked ||= /[?&]welcome(=|&|$)/.test(location.search);
         const tiles = document.getElementById("tiles");
         const lead = document.getElementById("lead");
-        const hello = document.getElementById("hello");
         const on = document.querySelector("#stage > iframe.on");
         let front = "";
         try {
@@ -146,9 +145,9 @@ await context.addInitScript(() => {
             view: body.dataset.view ?? "",
             // THE LANDING PAGE, or any piece of it, drawn.
             landing: drawn(document.getElementById("desktop")),
-            tiles: drawn(tiles) ? tiles.childElementCount : 0,
+            // (The account's apps are the home screen's icons, `#track .slot`; `#tiles` holds the store's reason where it has none to show.)
+            tiles: (drawn(tiles) ? tiles.childElementCount : 0) + [...document.querySelectorAll("#track .slot")].filter(drawn).length,
             lead: drawn(lead) ? (lead.textContent ?? "") : "",
-            hello: drawn(hello) ? (hello.textContent ?? "") : "",
             find: drawn(document.getElementById("find")),
             front,
             frontShown: !!on && !on.hasAttribute("data-waiting"),
@@ -320,7 +319,7 @@ await step(`3. ${NAME} SIGNS UP BY THE HOST'S INVITATION and arrives in Home: be
     }
     picturing = false;
     const { looks, seen } = await recorded();
-    const line = (s) => `+${s.at}ms x${s.looks} ${s.signed || "?"}${s.asked ? " welcome-asked" : ""} ${s.known || "-"} ${s.landing ? `LANDING(tiles ${s.tiles}, "${s.lead}", "${s.hello}"${s.find ? ", search" : ""})` : "ground"}${s.front ? ` front=${s.front}${s.frontShown ? "" : "(not drawn yet)"}` : ""}`;
+    const line = (s) => `+${s.at}ms x${s.looks} ${s.signed || "?"}${s.asked ? " welcome-asked" : ""} ${s.known || "-"} ${s.landing ? `LANDING(tiles ${s.tiles}, "${s.lead}"${s.find ? ", search" : ""})` : "ground"}${s.front ? ` front=${s.front}${s.frontShown ? "" : "(not drawn yet)"}` : ""}`;
     console.log(`     what Home showed, each change (${looks} looks in all; ${pictures.length} pictures${shots ? ` in ${shots}` : " not kept: no SHOTS"}):`);
     for (const s of seen) console.log(`       ${line(s)}`);
     if (pictures.length) console.log(`     pictures: ${pictures.map((x) => `${x.n}@${x.at}ms(${x.took}ms)${x.landing ? "LANDING" : ""}${x.front ? `:${x.front}` : ""}`).join(" ")}`);
@@ -332,7 +331,7 @@ await step(`3. ${NAME} SIGNS UP BY THE HOST'S INVITATION and arrives in Home: be
     const stepAt = seen.findIndex((s, i) => i >= signedAt && s.front !== "");
     check(stepAt >= 0, `NO WELCOME STEP CAME TO THE FRONT after the sign-up (is Profile one of a new account's apps on this network?): the last look: ${line(seen[seen.length - 1])}`);
     check(seen[stepAt].front === "profiles", `the app in front after the sign-up is ${seen[stepAt].front}, not Profile`);
-    const flashes = seen.slice(0, stepAt + 1).filter((s) => s.landing || s.tiles > 0 || s.lead !== "" || s.hello !== "" || s.find);
+    const flashes = seen.slice(0, stepAt + 1).filter((s) => s.landing || s.tiles > 0 || s.lead !== "" || s.find);
     check(flashes.length === 0, `HOME'S LANDING PAGE WAS DRAWN BEFORE THE WELCOME STEP, ${flashes.length} time(s): ${flashes.map(line).join(" | ")}`);
     const after = seen.slice(stepAt).filter((s) => s.landing);
     check(after.length === 0, `Home's landing page was drawn AFTER Profile came to the front: ${after.map(line).join(" | ")}`);

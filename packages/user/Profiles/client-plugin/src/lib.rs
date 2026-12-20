@@ -274,15 +274,16 @@ fn signed_in() -> Result<String> {
     Ok(user)
 }
 
-fn account_name(account: &str) -> Result<String> {
-    Ok(AccountNumber::from_exact(account)
-        .map_err(|_| Error::new(format!("{account} is not an account")))?
-        .to_string())
+/// The account `text` says. What is held of an account is held by its
+/// NUMBER (see `picture`), whichever of its texts it was asked for by.
+fn account_of(text: &str) -> Result<AccountNumber> {
+    AccountNumber::from_exact(text).map_err(|_| Error::new(format!("{text} is not an account")))
 }
 
-/// The profile held of `name`, if the account has made one.
-fn held(name: &str) -> Option<Profile> {
-    picture::row(name)
+/// The profile held of `account`, if the account has made one, said
+/// under `name`.
+fn held(account: AccountNumber, name: &str) -> Option<Profile> {
+    picture::row(account)
         .filter(|row| row.found)
         .map(|row| Profile {
             account: name.to_string(),
@@ -295,25 +296,25 @@ fn held(name: &str) -> Option<Profile> {
 /// The account's profile: from what is held while the service's events
 /// are followed, from the node otherwise.
 async fn read(account: &str) -> Result<Option<Profile>> {
-    let name = account_name(account)?;
+    let account = account_of(account)?;
     picture::current(&Reads {
-        profiles: [name.clone()].into(),
+        profiles: [account].into(),
         ..Reads::default()
     })
     .await?;
-    Ok(held(&name))
+    Ok(held(account, &account.to_string()))
 }
 
 /// The account's preferred provider: from what is held while the
 /// service's events are followed, from the node otherwise.
 async fn read_provider(account: &str) -> Result<String> {
-    let name = account_name(account)?;
+    let account = account_of(account)?;
     picture::current(&Reads {
-        providers: [name.clone()].into(),
+        providers: [account].into(),
         ..Reads::default()
     })
     .await?;
-    Ok(picture::provider(&name).unwrap_or_default())
+    Ok(picture::provider(account).unwrap_or_default())
 }
 
 /// Another app's plugin, asking for its own page: the request is sent by
@@ -618,18 +619,19 @@ impl ApiHandler for Profiles {
         }
         // A name that is no account has no profile: the entry is empty,
         // and the others are still answered. All of them are one read.
-        let named = |account: &String| AccountNumber::from_exact(account).is_ok();
+        // (Each is held by its account's number and answered under the
+        // text it was asked for by.)
+        let named = |account: &String| AccountNumber::from_exact(account).ok();
         picture::current(&Reads {
-            profiles: accounts.iter().filter(|a| named(a)).cloned().collect(),
+            profiles: accounts.iter().filter_map(named).collect(),
             ..Reads::default()
         })
         .await?;
         Ok(accounts
             .into_iter()
             .map(|account| {
-                Some(&account)
-                    .filter(|a| named(a))
-                    .and_then(|a| held(a))
+                named(&account)
+                    .and_then(|number| held(number, &account))
                     .unwrap_or_else(|| Profile {
                         account,
                         ..Profile::default()

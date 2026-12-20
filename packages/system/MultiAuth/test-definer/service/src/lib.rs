@@ -10,6 +10,10 @@
 //! - AN AUTH SERVICE THAT IS NOT `auth-multi`: any account may select
 //!   it, it authorizes everything, and it answers the roles menu's
 //!   question (`roles::RoleInfo`) with a count a test sets.
+//! - A MEMBER THAT IS ITS OWN AUTH SERVICE, WITH CODE THAT RUNS BEFORE
+//!   ITS ACTION: armed by a test (`sendInCheck`), its auth check sends
+//!   one proposal of `auth-multi` as this service, from inside the check
+//!   of whatever transaction comes next. What `auth-multi` must refuse.
 #![allow(non_snake_case)]
 
 /// The types a test names when it sets what this service answers.
@@ -53,6 +57,24 @@ pub mod tables {
         pub role: AccountNumber,
         pub waiting: u32,
         pub ready: u32,
+    }
+
+    /// The proposal of `auth-multi` that the next auth check inside a
+    /// transaction sends as this service, once (`sendInCheck`).
+    #[table(name = "InCheckTable", index = 3)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct InCheck {
+        #[primary_key]
+        pub id: u64,
     }
 
     /// A matter some other auth service holds open, and who agreed.
@@ -99,6 +121,11 @@ pub mod service {
     }
 
     /// As an auth service: yes to everything, for anybody. A test service.
+    ///
+    /// Armed (`sendInCheck`), and asked while a transaction runs: first
+    /// sends that proposal of `auth-multi` as this service, once. That is
+    /// code of a member's own, run in the transaction BEFORE the action
+    /// the check is about.
     #[action]
     #[allow(unused_variables)]
     fn checkAuthSys(
@@ -107,7 +134,22 @@ pub mod service {
         action: psibase::services::transact::ServiceMethod,
         claims: Vec<Claim>,
     ) -> bool {
+        if psibase::services::transact::Wrapper::call().isTransaction() {
+            let table = InCheckTable::read_write();
+            let armed = table.get_index_pk().iter().next();
+            if let Some(row) = armed {
+                table.erase(&row.id);
+                auth_multi::Wrapper::call().sendPreApproved(row.id);
+            }
+        }
         true
+    }
+
+    /// Arms `checkAuthSys` with the proposal `id`. Anybody may: a test
+    /// service.
+    #[action]
+    fn sendInCheck(id: u64) {
+        InCheckTable::read_write().put(&InCheck { id }).unwrap();
     }
 
     #[action]

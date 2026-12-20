@@ -475,7 +475,9 @@ fn the_cost_of_exactness_on_a_block_of_a_thousand_transactions() {
             psibase::exact_pssz::<SignedBlock>(&packed).unwrap(),
         ))
     });
-    let hash = time(&|| drop(std::hint::black_box(sha256(&packed))));
+    let hash = time(&|| {
+        let _ = std::hint::black_box(sha256(&packed));
+    });
     println!(
         "a block of 1,000 transactions, {} bytes: read {read:.0} us, read and held to its packing {exact:.0} us (+{:.0} us); sha256 of its bytes for scale {hash:.0} us",
         packed.len(),

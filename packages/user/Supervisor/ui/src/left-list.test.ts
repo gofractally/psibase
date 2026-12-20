@@ -2,7 +2,7 @@
 // sign-in pages where their records could not be written (left-list.ts).
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { endLeft, forgetLeft, namesIn, noteLeft, noteSignedOut, takeLeft, takeSignedOut, takeUpLeft } from "./left-list";
+import { endLeft, endOwn, forgetLeft, namesIn, noteLeft, noteSignedOut, takeLeft, takeSignedOut, takeUpLeft } from "./left-list";
 
 describe("the note of apps that were left", () => {
     beforeEach(() => void takeLeft());
@@ -162,5 +162,67 @@ describe("the sessions a sign-in page then ends (`endLeft`)", () => {
         expect(takeLeft()).toEqual(["chat"]);
         expect(await endLeft(["chat"], world())).toEqual([]);
         expect(takeLeft()).toEqual([]);
+    });
+});
+
+describe("this host's own session, where it is a signed-out account's (`endOwn`)", () => {
+    /** `marked`: the accounts the record marks as signed out. `entered`: who the page's key store has this host entered as (an Error: it cannot be read). `fails`: the key store's part is not done. */
+    const world = (marked: string[], entered: string | undefined | Error, fails = false) => {
+        const done = { read: 0, logout: 0 };
+        return {
+            done,
+            signedOut: () => marked,
+            entered: async () => {
+                ++done.read;
+                if (entered instanceof Error) throw entered;
+                return entered;
+            },
+            logout: async () => {
+                ++done.logout;
+                if (fails) throw new Error("the host did not answer");
+            },
+        };
+    };
+
+    it("ENTERED AS AN ACCOUNT THE RECORD MARKS AS SIGNED OUT: this host is logged out in the page's key store, once, and the account is answered", async () => {
+        const w = world(["alice"], "alice");
+        expect(await endOwn(w)).toBe("alice");
+        expect(w.done).toEqual({ read: 1, logout: 1 });
+    });
+
+    it("whichever of the marked accounts it is, not the first alone", async () => {
+        const w = world(["alice", "carol", "dave"], "dave");
+        expect(await endOwn(w)).toBe("dave");
+        expect(w.done.logout).toBe(1);
+    });
+
+    it("ENTERED AS AN ACCOUNT THAT IS NOT MARKED: that session is its own, and stands", async () => {
+        const w = world(["alice"], "bob");
+        expect(await endOwn(w)).toBeUndefined();
+        expect(w.done).toEqual({ read: 1, logout: 0 });
+    });
+
+    it("entered as nobody: nothing is logged out", async () => {
+        const w = world(["alice"], undefined);
+        expect(await endOwn(w)).toBeUndefined();
+        expect(w.done).toEqual({ read: 1, logout: 0 });
+    });
+
+    it("NOBODY IS MARKED: the key store is not even read, whoever this host is entered as", async () => {
+        const w = world([], "alice");
+        expect(await endOwn(w)).toBeUndefined();
+        expect(w.done).toEqual({ read: 0, logout: 0 });
+    });
+
+    it("IT COULD NOT BE ENDED: said, not swallowed (the page says so in its console, and the next page finds it again)", async () => {
+        const w = world(["alice"], "alice", true);
+        await expect(endOwn(w)).rejects.toThrow(/the host did not answer/);
+        expect(w.done.logout).toBe(1);
+    });
+
+    it("WHO IT IS ENTERED AS COULD NOT BE READ: that is not nobody, and it is not a reason to log anybody out", async () => {
+        const w = world(["alice"], new Error("the record does not open"));
+        await expect(endOwn(w)).rejects.toThrow(/the record does not open/);
+        expect(w.done.logout).toBe(0);
     });
 });
