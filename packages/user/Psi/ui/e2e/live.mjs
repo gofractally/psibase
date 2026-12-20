@@ -224,7 +224,9 @@ const moonOf = () => view.evaluate(() => {
     return { rx: Number(/A([\d.]+),15 0 0,[01] 0,-15Z$/.exec(d)?.[1] ?? NaN), sky: Math.abs(Math.cos(2 * Math.PI * Math.min(f, 1 - f))) * 15, phase: f, waxing: !!document.querySelector(".moon .moon-dark")?.getAttribute("transform"), note: [...document.querySelectorAll("#test-calendar .badge, #test-calendar .words")].map((part) => part.textContent.trim()).join(": ") };
 });
 const moonFirst = await moonOf();
-const forSalePage = words(await view.evaluate(() => document.querySelector('.markets tbody tr td[data-label="For sale"]')?.firstChild?.textContent ?? ""));
+// (What the page says the first pool has for sale. It is read beside the terminal view's figure, just before and just
+// after the terminal's dump: what a pool did not sell is for sale in the next, so the figure moves at a closing.)
+const forSaleOnPage = async () => words(await view.evaluate(() => document.querySelector('.markets tbody tr td[data-label="For sale"]')?.firstChild?.textContent ?? ""));
 const pageShows = () => view.evaluate(() => ({ mark: window.__probeMark, log: window.__probeLog, now: window.__probeLog.at(-1), standing: document.getElementById("standing").textContent, closes: Number(document.querySelector(".hero [data-left]")?.dataset.left ?? 0), closing: document.querySelector(".hero .eyebrow")?.firstChild?.textContent ?? "" }));
 const shot = async (name) => { if (shots) await picture(path.join(shots, `${name}-${VW}.png`)); };
 await shot("auctions");
@@ -305,7 +307,9 @@ if (due.columns) {
 }
 await go("auctions");
 await unlock();
+const forSaleBefore = await forSaleOnPage();
 const termA = await clpsi(["open", "psi", "--headless", "--size", "130x44", "--keys", "until:Bond_pools until:Reserves wait:2500 dump"]);
+const forSaleAfter = await forSaleOnPage();
 const reservesTerm = words(termA.out.split("----\n")[0]).match(/Reserves ([\d,.]+)/)?.[1] ?? "?";
 const supplyTerm = words(termA.out.split("----\n")[0]).match(/Liquid ([\d,.]+) \S+ in bonds ([\d,.]+) \S+ retired ([\d,.]+) /)?.slice(1) ?? [];
 // (Its line of what falls due: what has matured, the next closing's, and all that is to come; a part that is nothing is not said.)
@@ -317,6 +321,7 @@ const dueTerm = { matured: /matured ([\d,.]+)/.exec(dueLine)?.[1] ?? "0.0000", n
 // (What the terminal view says the first pool has for sale: the first figure of its row.)
 const moonRowA = termA.out.split("----\n")[0].split("\n").find((l) => /\b1 moon\b/.test(l)) ?? "";
 const forSaleTerm = words(moonRowA).split("moon ")[1]?.split(" ")[0] ?? "?";
+const forSalePage = forSaleAfter === forSaleTerm ? forSaleAfter : forSaleBefore;
 // (What the terminal view says of the calendar on the line of the closing: nothing on a network that closes at each
 // full moon, "Test calendar: a closing every ..." on a chain started with a calendar of its own.)
 const calendarTerm = /Test calendar: a closing every .*$/.exec(words(termA.out.split("----\n")[0].split("\n").find((l) => /Bond pools/.test(l)) ?? ""))?.[0] ?? "";
