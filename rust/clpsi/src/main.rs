@@ -1284,9 +1284,24 @@ async fn sign_in(context: &mut Context_, account: &str, key: &str) -> Result<Str
     Ok(session.chain.unwrap_or_default())
 }
 
+/// The account a sign-in is for, from what was typed: an account's NAME,
+/// and nothing else. A number's text (`#...`) names the same account to
+/// the node, which signs it in; but what was typed is what this terminal
+/// keeps as the user (the session's, the broker's, the folder of what the
+/// user allowed), so that account would be two users here: the name's and
+/// the number's.
+fn signs_in_as(account: &str) -> Result<psibase::AccountNumber> {
+    account
+        .parse::<psibase::AccountName>()
+        .map(|name| name.number())
+        .map_err(|_| anyhow!("not an account name: {account}"))
+}
+
 /// The sign-in itself: the context's session is the signed-in one
 /// afterwards, and is returned; it is saved nowhere.
 async fn sign_in_to(context: &mut Context_, account: &str, key: &str) -> Result<Session> {
+    // Before the vault or the node is asked anything.
+    let user = signs_in_as(account)?;
     let vault = VaultClient::new(&context.home);
     vault
         .public_key(key)
@@ -1301,8 +1316,6 @@ async fn sign_in_to(context: &mut Context_, account: &str, key: &str) -> Result<
             &format!("The passphrase of the key `{key}`: "),
         )?;
     }
-    let user = psibase::AccountNumber::from_exact(account)
-        .map_err(|_| anyhow!("not an account name: {account}"))?;
     context.args.token = None;
     let node = context.args.node()?;
     let chain = node
@@ -1350,6 +1363,9 @@ async fn sign_in_beside(
     key: &str,
     network: &str,
 ) -> Result<String> {
+    // Before this home's vault is asked for the key (and so before the
+    // advice to import one under the name that was typed).
+    signs_in_as(account)?;
     if let Some(why) = networks::fault(network) {
         bail!("`{network}`: {why}");
     }
@@ -2132,6 +2148,108 @@ mod tests {
             Some((true, 1)),
             "the other app's switch is as it was"
         );
+    }
+
+    /// A context on a home of the test's own with nothing in it: no vault
+    /// process runs for it (a test's program starts none), and the node's
+    /// address is one nothing listens on.
+    fn a_new_home(name: &str) -> (Context_, crate::driver::tests::OwnHome) {
+        let dir =
+            std::env::temp_dir().join(format!("clpsi-main-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let api = "https://localhost:1".to_string();
+        let context = Context_ {
+            home: Home(dir.clone()),
+            session: Session {
+                api: Some(api.clone()),
+                ..Session::default()
+            },
+            args: apps::NodeArgs {
+                api,
+                proxy: None,
+                ca: None,
+                local: false,
+                token: None,
+            },
+            dev: HashMap::new(),
+            at_least: 0,
+            floor_file: None,
+        };
+        (context, crate::driver::tests::OwnHome(dir))
+    }
+
+    /// What a home holds, by name.
+    fn held_by(home: &Home) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&home.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// `clpsi login <account>` (and the sign-in screen's last step, which
+    /// ends in the same function): tkbznonku is the account whose number's
+    /// text is #lahl5g6q6hxia.
+    #[tokio::test]
+    async fn a_sign_in_is_for_an_accounts_name_and_a_numbers_text_is_refused_before_the_vault_is_asked(
+    ) {
+        let (mut context, _home) = a_new_home("login-name");
+        for text in ["#lahl5g6q6hxia", ""] {
+            let refused = sign_in_to(&mut context, text, "k1").await.unwrap_err();
+            assert_eq!(
+                format!("{refused:#}"),
+                format!("not an account name: {text}"),
+                "{text:?}"
+            );
+        }
+        // The account's name gets past that, to the vault (which a test's
+        // program does not have): what was refused above is the text, and
+        // it was refused before the key was asked for.
+        let named = sign_in_to(&mut context, "tkbznonku", "k1")
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{named:#}").starts_with("`clpsi key import <file> --name=k1` first"),
+            "{named:#}"
+        );
+        assert!(context.session.user.is_none(), "somebody is signed in");
+        assert_eq!(held_by(&context.home), [""; 0], "something was kept");
+    }
+
+    /// `clpsi login <account> --network <address>`.
+    #[tokio::test]
+    async fn a_sign_in_on_another_network_is_for_an_accounts_name_too() {
+        let (context, _home) = a_new_home("beside-name");
+        let options = Cli::try_parse_from(["clpsi", "whoami"])
+            .unwrap_or_else(|e| panic!("{e}"))
+            .node;
+        let network = "closed.localhost:1";
+        let beside = |account: &'static str| {
+            sign_in_beside(
+                &options,
+                &context.home,
+                &context.session,
+                account,
+                "k1",
+                network,
+            )
+        };
+        let refused = beside("#lahl5g6q6hxia").await.unwrap_err();
+        assert_eq!(
+            format!("{refused:#}"),
+            "not an account name: #lahl5g6q6hxia"
+        );
+        // The account's name gets past that, to this home's vault, which
+        // holds no key: the advice that follows names a key that can be
+        // imported.
+        let named = beside("tkbznonku").await.unwrap_err();
+        assert_eq!(
+            format!("{named:#}"),
+            networks::no_key_here("tkbznonku", "k1", network)
+        );
+        assert_eq!(held_by(&context.home), [""; 0], "something was kept");
     }
 }
 
