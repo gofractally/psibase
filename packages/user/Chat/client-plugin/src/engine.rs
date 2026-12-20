@@ -289,12 +289,12 @@ pub fn mine() -> Result<()> {
 
 /// The accounts that knocked at the signed-in account since this plugin
 /// started.
-pub fn knocks_of_me() -> Vec<String> {
+pub fn knocks_of_me(say: crate::Words) -> Vec<String> {
     with(|core| {
         core.knocks
             .iter()
             .filter(|(at, _)| *at == core.me)
-            .map(|(_, from)| name(*from))
+            .map(|(_, from)| say(*from))
             .collect()
     })
 }
@@ -929,10 +929,11 @@ pub async fn ensure_dm(identity: &Identity, peer: Account, by_me: bool) -> Resul
         let request = !by_me && !core.known(peer);
         core.convs.insert(
             id,
+            // (No title: a conversation of two is called by the other account when an answer is made,
+            // `title_of`.)
             ConvRow {
                 id,
                 peer,
-                title: name(peer),
                 request,
                 ..ConvRow::default()
             },

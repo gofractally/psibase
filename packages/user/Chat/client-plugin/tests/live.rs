@@ -26,9 +26,24 @@ const CAROL: &str = "carol-5503";
 const DANA: &str = "dana-6614";
 const ERIN: &str = "erin-2290";
 
-/// How the plugin words an account: its number's own text.
+/// Two accounts more whose numbers do not read back: the text of each number is `#...`, which is no name.
+const LONG: &str = "barnaby-longname-7302";
+const LONGER: &str = "clement-longname-5503";
+
+/// How the plugin words an account in the answer of a CALL: its number's own text (the host spells a
+/// call's answer).
 fn worded(user: &str) -> String {
     name(account(user))
+}
+
+/// How a LIVE answer says the account that a call's answer words as `text`: by its NAME, which the host
+/// gives for its number. (The people of this file are the chain's accounts; any other text stands.)
+fn named(text: &str) -> String {
+    [READABLE, HASHED, BOBBY, CAROL, DANA, ERIN, LONG, LONGER]
+        .into_iter()
+        .find(|known| worded(known) == text)
+        .unwrap_or(text)
+        .to_string()
 }
 
 fn both(test: fn(&str)) {
@@ -135,15 +150,17 @@ fn status_json(status: &Status) -> Value {
     })
 }
 
+/// A row of a list as a LIVE answer says it, from what the call says: each account by its name. (A
+/// group's title is what somebody gave it, and no account.)
 fn line_json(line: &ConvLine) -> Value {
     json!({
         "conv": line.conv,
         "group": line.group,
-        "peer": line.peer,
-        "title": line.title,
+        "peer": line.peer.as_deref().map(named),
+        "title": if line.group { line.title.clone() } else { named(&line.title) },
         "lastText": line.last_text,
         "lastAtMs": line.last_at_ms,
-        "lastFrom": line.last_from,
+        "lastFrom": line.last_from.as_deref().map(named),
         "unread": line.unread,
         "request": line.request,
         "safetyChanged": line.safety_changed,
@@ -389,8 +406,8 @@ fn the_lists_are_pages_of_an_order_that_follows_each_conversation() {
         let said = all.said(&me);
         let page = &said["data"]["conversations"];
         assert_eq!(page["nodes"], lines_json(&me, &[&with_carol, &with_bobby]));
-        assert_eq!(page["nodes"][0]["peer"], json!(worded(CAROL)));
-        assert_eq!(page["nodes"][0]["lastFrom"], json!(worded(user)));
+        assert_eq!(page["nodes"][0]["peer"], json!(CAROL));
+        assert_eq!(page["nodes"][0]["lastFrom"], json!(user));
         assert_eq!(
             page["pageInfo"],
             json!({"hasPreviousPage": false, "hasNextPage": false,
@@ -456,7 +473,7 @@ fn the_lists_are_pages_of_an_order_that_follows_each_conversation() {
         let page = asked.last(&me).1["data"]["requests"].clone();
         assert_eq!(page["nodes"], lines_json(&me, &[&from_dana]));
         assert_eq!(page["nodes"][0]["request"], json!(true));
-        assert_eq!(page["nodes"][0]["lastFrom"], json!(worded(DANA)));
+        assert_eq!(page["nodes"][0]["lastFrom"], json!(DANA));
         all.nothing(&me);
         top.nothing(&me);
 
@@ -659,10 +676,7 @@ fn somebody_who_knocks_is_said_once_also_while_the_seed_is_not_open() {
             out[0].bytes.clone(),
         );
         me.done("peer_in", knock.clone());
-        assert_eq!(
-            knocks.said(&me),
-            json!({"data": {"knocks": [worded(BOBBY)]}})
-        );
+        assert_eq!(knocks.said(&me), json!({"data": {"knocks": [BOBBY]}}));
         // The same knock again is nothing new.
         me.done("peer_in", knock);
         knocks.nothing(&me);
@@ -829,14 +843,15 @@ fn an_item_says_whether_the_node_sends_the_services_events_now() {
 const INFO: &str = "conv group title admin members { account name nickname avatar online } request safetyChanged draft left picture direct";
 const MESSAGE: &str = "id from mine sentMs kind text replyTo replyPreview reactions { emoji by } attachments { index name mime size } state note";
 
+/// A conversation as a LIVE answer says it, from what the call says: each account by its name.
 fn info_json(info: &ConvInfo) -> Value {
     json!({
         "conv": info.conv,
         "group": info.group,
-        "title": info.title,
-        "admin": info.admin,
+        "title": if info.group { info.title.clone() } else { named(&info.title) },
+        "admin": info.admin.as_deref().map(named),
         "members": info.members.iter().map(|member| json!({
-            "account": member.account,
+            "account": named(&member.account),
             "name": member.name,
             "nickname": member.nickname,
             "avatar": member.avatar,
@@ -851,10 +866,11 @@ fn info_json(info: &ConvInfo) -> Value {
     })
 }
 
+/// A line as a LIVE answer says it, from what the call says: each account by its name.
 fn message_json(line: &MessageLine) -> Value {
     json!({
         "id": line.id,
-        "from": line.from,
+        "from": named(&line.from),
         "mine": line.mine,
         "sentMs": line.sent_ms,
         "kind": line.kind,
@@ -863,7 +879,7 @@ fn message_json(line: &MessageLine) -> Value {
         "replyPreview": line.reply_preview,
         "reactions": line.reactions.iter().map(|reaction| json!({
             "emoji": reaction.emoji,
-            "by": reaction.by,
+            "by": reaction.by.iter().map(|by| named(by)).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
         "attachments": line.attachments.iter().map(|file| json!({
             "index": file.index,
@@ -948,10 +964,7 @@ fn a_conversation_is_answered_from_what_is_held_and_again_when_it_is_another() {
             .as_array()
             .unwrap();
         assert_eq!(members.len(), 3);
-        assert_eq!(
-            of_group["data"]["conversation"]["admin"],
-            json!(worded(user))
-        );
+        assert_eq!(of_group["data"]["conversation"]["admin"], json!(user));
 
         // What the person writes and has not sent is said.
         me.done("set_draft", (with_bobby.clone(), "Half a li".to_string()));
@@ -1425,6 +1438,543 @@ fn a_read_whose_call_was_withdrawn_leaves_the_call_that_waited_to_read() {
         assert_eq!(
             (asked_the_node(&me)[before..].to_vec(), stand(&me, calls)),
             (vec!["keysOf", "keysOf", "inbox"], (None, Some(Ok(()))))
+        );
+    });
+}
+
+// ------------------------------------------------ accounts, by their names
+
+/// Every `account_names` this device's plugin asked its host: the numbers of each.
+fn names_asked(peer: &Peer) -> Vec<Vec<u64>> {
+    peer.on(|host| host.name_calls.clone())
+}
+
+/// These accounts' numbers, in the order of the numbers.
+fn numbers(names: &[&str]) -> Vec<u64> {
+    let mut numbers: Vec<u64> = names.iter().map(|name| account(name)).collect();
+    numbers.sort();
+    numbers
+}
+
+/// What a list's rows say of their accounts: (peer, title, lastFrom) of each.
+fn accounts_of(page: &Value) -> Vec<(Value, Value, Value)> {
+    page["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .map(|node| {
+            (
+                node["peer"].clone(),
+                node["title"].clone(),
+                node["lastFrom"].clone(),
+            )
+        })
+        .collect()
+}
+
+/// The accounts a list's rows say they are with.
+fn peers_of(page: &Value) -> Vec<Value> {
+    accounts_of(page).into_iter().map(|row| row.0).collect()
+}
+
+#[test]
+fn a_list_says_each_account_by_the_name_the_host_gives_for_its_number() {
+    both(|user| {
+        assert!(worded(LONG).starts_with('#') && worded(LONGER).starts_with('#'));
+        let world = World::new();
+        let (me, others) = me_and(&world, user, &[BOBBY, LONG, LONGER]);
+        let long = &others[1];
+        let with_bobby = me.open_dm(BOBBY);
+        me.send(&with_bobby, "one");
+        let with_long = me.open_dm(LONG);
+        // (The other account began it too: what the person writes there is no request of its.)
+        assert_eq!(long.open_dm(user), with_long);
+        me.send(&with_long, "two");
+        let with_longer = me.open_dm(LONGER);
+        me.send(&with_longer, "three");
+        world.settle(&[&me, long]);
+        // (What a call answers asks the host for no name.)
+        let called = me.conv(&with_long).expect("the conversation");
+        assert_eq!(names_asked(&me), Vec::<Vec<u64>>::new());
+
+        // THE LIVE ANSWER is one item, and it says the names: nothing was said before the host had answered.
+        let all = open(&me, &list("conversations", "(first: 10)"));
+        let page = all.said(&me)["data"]["conversations"].clone();
+        assert_eq!(
+            accounts_of(&page),
+            [
+                (json!(LONGER), json!(LONGER), json!(user)),
+                (json!(LONG), json!(LONG), json!(user)),
+                (json!(BOBBY), json!(BOBBY), json!(user)),
+            ]
+        );
+        // THE HOST WAS ASKED ONCE, for the two whose numbers do not read back, together: not for the account
+        // whose number is its name, and not for the user's own.
+        assert_eq!(names_asked(&me), [numbers(&[LONG, LONGER])]);
+        // THE CALL says each account by the text of its number, as it did before any name was had and as it
+        // does now: a call's answer is the host's to spell.
+        let line = me.conv(&with_long).expect("the conversation");
+        assert_eq!(
+            (line.clone(), line.peer, line.title, line.last_from),
+            (called, Some(worded(LONG)), worded(LONG), Some(worded(user)))
+        );
+
+        // THE OTHER WRITES: the last line is said to be that account's, by its name. The host is not asked
+        // again: a name it gave is kept.
+        long.level_with(&me);
+        long.wait(1_000);
+        long.send(&with_long, "four");
+        world.settle(&[&me, long]);
+        let page = all.last(&me).1["data"]["conversations"].clone();
+        assert_eq!(
+            (accounts_of(&page)[0].clone(), names_asked(&me).len()),
+            ((json!(LONG), json!(LONG), json!(LONG)), 1)
+        );
+    });
+}
+
+#[test]
+fn a_conversation_says_its_title_its_admin_and_its_members_by_name() {
+    both(|user| {
+        let world = World::new();
+        let (me, others) = me_and(&world, user, &[BOBBY, LONG]);
+        let long = &others[1];
+        // (The person knows the account: what it begins is no request.)
+        let with_long = me.open_dm(LONG);
+        me.send(&with_long, "Hello");
+        world.settle(&[&me, long]);
+        // That account makes a group of the three, and GIVES it a name that is the text of a number.
+        let club: String = long.call(
+            "create_group",
+            (
+                worded(LONG),
+                vec![user.to_string(), BOBBY.to_string()],
+                None::<chat_client_plugin::api::OutPicture>,
+            ),
+        );
+        world.settle(&[&me, long]);
+
+        let (two, group) = (open(&me, &info_of(&with_long)), open(&me, &info_of(&club)));
+        let of_two = two.said(&me)["data"]["conversation"].clone();
+        let of_group = group.said(&me)["data"]["conversation"].clone();
+        // OF TWO: called by the other account, which is its one member.
+        assert_eq!(
+            (&of_two["title"], &of_two["members"]),
+            (
+                &json!(LONG),
+                &json!([{"account": LONG, "name": "", "nickname": "", "avatar": "", "online": false}])
+            )
+        );
+        // A GROUP: its admin and each member by name (they stand in the order they joined: the one who made
+        // it, and the two as they were given). THE TITLE SOMEBODY GAVE stays what it is, also where it is
+        // the text of an account's number.
+        let members = [LONG, user, BOBBY];
+        let said: Vec<Value> = of_group["members"]
+            .as_array()
+            .expect("members")
+            .iter()
+            .map(|member| member["account"].clone())
+            .collect();
+        assert_eq!(
+            (&of_group["title"], &of_group["admin"], said),
+            (
+                &json!(worded(LONG)),
+                &json!(LONG),
+                members.iter().map(|name| json!(name)).collect::<Vec<_>>()
+            )
+        );
+        // One account of the two answers had a name to ask for, once.
+        assert_eq!(names_asked(&me), [[account(LONG)]]);
+
+        // THE CALL says the accounts by the texts of their numbers, as it did.
+        let called = me.info(&club);
+        assert_eq!(
+            (
+                called.title,
+                called.admin,
+                called
+                    .members
+                    .into_iter()
+                    .map(|member| member.account)
+                    .collect::<Vec<_>>()
+            ),
+            (
+                worded(LONG),
+                Some(worded(LONG)),
+                members.iter().map(|name| worded(name)).collect::<Vec<_>>()
+            )
+        );
+    });
+}
+
+/// The device is switched off, and its row of the conversation `conv` is opened under `user`'s key: the
+/// title it holds. With `write`, the row is sealed again with that title, as a plugin that stored one wrote
+/// it. Then the device is switched on over what it keeps.
+fn row_title(
+    world: &World,
+    peer: Peer,
+    user: &str,
+    conv: &str,
+    write: Option<String>,
+) -> (Peer, String) {
+    use chat_client_plugin::store::{self, Conv, ConvRow};
+    use psibase_client_plugin::Row;
+    let identity = chat_core::Identity::from_seed(
+        &<[u8; 32]>::try_from(seed(user)).unwrap(),
+        &[0xc0, 0xff, 0xee],
+    );
+    let key = identity.store_key();
+    let mut kept = peer.stop();
+    let table = kept
+        .tables
+        .get_mut(Conv::NAME)
+        .expect("the table of conversations");
+    let mut found = Vec::new();
+    for packed in table.values_mut() {
+        let sealed: Conv = psio::from_pssz(packed).unwrap();
+        let Ok(plain) = chat_core::store::open_row(key, Conv::NAME, &sealed.key, &sealed.value)
+        else {
+            continue;
+        };
+        let mut row: ConvRow = store::unpack(&plain).unwrap();
+        if psio::hex::to_hex_lower(&row.id) != conv {
+            continue;
+        }
+        found.push(row.title.clone());
+        if let Some(title) = &write {
+            row.title = title.clone();
+            let value = chat_core::store::seal_row(
+                key,
+                Conv::NAME,
+                &sealed.key,
+                &store::pack(&row),
+                &[9; 12],
+            )
+            .unwrap();
+            *packed = psio::to_pssz(&Conv {
+                key: sealed.key,
+                value,
+            });
+        }
+    }
+    assert_eq!(found.len(), 1, "the conversation's one row");
+    let peer = Peer::start(&world.chain, user, kept);
+    peer.unlock();
+    (peer, found.remove(0))
+}
+
+#[test]
+fn a_conversation_of_two_is_called_by_the_other_account_whatever_its_row_holds() {
+    both(|user| {
+        let world = World::new();
+        let (me, _others) = me_and(&world, user, &[LONG]);
+        let with_long = me.open_dm(LONG);
+        me.send(&with_long, "Hello");
+        world.settle(&[&me]);
+        // NOTHING IS STORED AS ITS TITLE: the row on the device holds none.
+        let (me, stored) = row_title(&world, me, user, &with_long, None);
+        assert_eq!(stored, "");
+
+        // A ROW AN EARLIER PLUGIN WROTE holds the text of the other account's number there. The device is
+        // switched on over such a row: the conversation is called by the account's name all the same, in
+        // the list and by itself, and the call says the text of the number as it did.
+        let (me, _) = row_title(&world, me, user, &with_long, Some(worded(LONG)));
+        let rows = open(&me, &list("conversations", "(first: 10)"));
+        let info = open(&me, &info_of(&with_long));
+        assert_eq!(
+            (
+                &rows.said(&me)["data"]["conversations"]["nodes"][0]["title"],
+                &info.said(&me)["data"]["conversation"]["title"],
+                me.info(&with_long).title
+            ),
+            (&json!(LONG), &json!(LONG), worded(LONG))
+        );
+    });
+}
+
+#[test]
+fn a_line_says_who_wrote_it_and_who_reacted_by_name() {
+    both(|user| {
+        let world = World::new();
+        let (me, others) = me_and(&world, user, &[LONG]);
+        let long = &others[0];
+        let conv = me.open_dm(LONG);
+        // (The other account began it too: what the person writes there is no request of its.)
+        assert_eq!(long.open_dm(user), conv);
+        let mine = me.send(&conv, "Shall we?");
+        world.settle(&[&me, long]);
+        long.level_with(&me);
+        long.wait(1_000);
+        long.send(&conv, "Yes");
+        long.react(&conv, &mine, "+1", true);
+        world.settle(&[&me, long]);
+        me.react(&conv, &mine, "+1", true);
+        world.settle(&[&me, long]);
+
+        let lines = open(&me, &thread(&conv, ""));
+        let said = lines.said(&me);
+        let nodes = &said["data"]["messages"]["nodes"];
+        // (Who reacted, as the call says them: by the texts of the numbers.)
+        let called = me.line(&conv, &mine);
+        let by = called.reactions[0].by.clone();
+        assert_eq!(
+            by.iter().cloned().collect::<BTreeSet<String>>(),
+            BTreeSet::from([worded(LONG), worded(user)])
+        );
+        // THE LIVE ANSWER: each line's writer and each reaction's accounts by name, in the call's order.
+        assert_eq!(
+            (&nodes[0]["from"], &nodes[1]["from"], &nodes[0]["reactions"]),
+            (
+                &json!(user),
+                &json!(LONG),
+                &json!([{"emoji": "+1", "by": by.iter().map(|text| named(text)).collect::<Vec<_>>()}])
+            )
+        );
+        assert_eq!(
+            (called.from, names_asked(&me)),
+            (worded(user), vec![vec![account(LONG)]])
+        );
+    });
+}
+
+#[test]
+fn somebody_who_knocks_is_said_by_name() {
+    both(|user| {
+        let world = World::new();
+        let writer = world.member(LONG);
+        world.account(user);
+        let me = Peer::start(&world.chain, user, Store::default());
+        let knocks = open(&me, "{ knocks }");
+        // (Nobody has knocked: the first answer.)
+        knocks.said(&me);
+
+        let conv = writer.open_dm(user);
+        writer.send(&conv, "Do you have Chat?");
+        let out: Vec<PeerOut> = writer.call("knocks_out", ());
+        me.done(
+            "peer_in",
+            (
+                LONG.to_string(),
+                "00000000000000a1".to_string(),
+                out[0].bytes.clone(),
+            ),
+        );
+        assert_eq!(
+            (knocks.said(&me), names_asked(&me)),
+            (
+                json!({"data": {"knocks": [LONG]}}),
+                vec![vec![account(LONG)]]
+            )
+        );
+        // The call says the text of the number, as it did.
+        let called: Vec<String> = me.call("knocks", ());
+        assert_eq!(called, [worded(LONG)]);
+    });
+}
+
+#[test]
+fn a_name_is_taken_only_if_it_gives_back_the_number_it_was_asked_for() {
+    both(|user| {
+        let world = World::new();
+        let (me, _others) = me_and(&world, user, &[LONG, LONGER]);
+        let with_long = me.open_dm(LONG);
+        me.send(&with_long, "one");
+        let with_longer = me.open_dm(LONGER);
+        me.send(&with_longer, "two");
+        world.settle(&[&me]);
+        // THIS HOST answers ANOTHER account's name for the first, and for the second text that is no name.
+        me.on(|host| {
+            host.names_say = [
+                (account(LONG), BOBBY.to_string()),
+                (account(LONGER), "Not A Name".to_string()),
+            ]
+            .into()
+        });
+        let all = open(&me, &list("conversations", "(first: 10)"));
+        let page = all.said(&me)["data"]["conversations"].clone();
+        // Neither is taken: each account is said by the text of its number, and was asked for once.
+        assert_eq!(
+            (peers_of(&page), names_asked(&me)),
+            (
+                vec![json!(worded(LONGER)), json!(worded(LONG))],
+                vec![numbers(&[LONG, LONGER])]
+            )
+        );
+
+        // NOTHING OF IT WAS KEPT: the next answer asks again, and a host that gives each account's own name
+        // is taken at its word.
+        me.on(|host| host.names_say.clear());
+        me.send(&with_long, "three");
+        world.settle(&[&me]);
+        let page = all.last(&me).1["data"]["conversations"].clone();
+        assert_eq!(
+            (peers_of(&page), names_asked(&me)),
+            (
+                vec![json!(LONG), json!(LONGER)],
+                vec![numbers(&[LONG, LONGER]), numbers(&[LONG, LONGER])]
+            )
+        );
+    });
+}
+
+#[test]
+fn an_account_the_host_has_no_name_for_is_said_by_its_numbers_text_and_asked_for_again() {
+    both(|user| {
+        let world = World::new();
+        let (me, _others) = me_and(&world, user, &[LONG]);
+        let with_long = me.open_dm(LONG);
+        me.send(&with_long, "one");
+        world.settle(&[&me]);
+        // The host has no name for the number: it answers the text of the number.
+        world.chain(|chain| chain.spellings.remove(&account(LONG)));
+        let all = open(&me, &list("conversations", "(first: 10)"));
+        let page = all.said(&me)["data"]["conversations"].clone();
+        assert_eq!(
+            (peers_of(&page), names_asked(&me)),
+            (vec![json!(worded(LONG))], vec![vec![account(LONG)]])
+        );
+        // It has one later. What changes the answer asks again, and the name is said.
+        world.chain(|chain| chain.spellings.insert(account(LONG), LONG.to_string()));
+        me.send(&with_long, "two");
+        world.settle(&[&me]);
+        let page = all.last(&me).1["data"]["conversations"].clone();
+        assert_eq!(
+            (peers_of(&page), names_asked(&me).len()),
+            (vec![json!(LONG)], 2)
+        );
+    });
+}
+
+#[test]
+fn a_host_that_names_no_account_fails_the_answer_that_had_one_to_name_and_no_other() {
+    both(|user| {
+        let world = World::new();
+        let (me, _others) = me_and(&world, user, &[BOBBY, LONG]);
+        let with_bobby = me.open_dm(BOBBY);
+        me.send(&with_bobby, "one");
+        let with_long = me.open_dm(LONG);
+        me.send(&with_long, "two");
+        world.settle(&[&me]);
+        me.on(|host| host.names_fail = Some("this host names no account".to_string()));
+
+        // What says only accounts whose numbers are their names, and the user's own, is answered: the host
+        // is not asked.
+        let of_bobby = open(&me, &info_of(&with_bobby));
+        let lines = open(&me, &thread(&with_long, ""));
+        assert_eq!(
+            (
+                &of_bobby.said(&me)["data"]["conversation"]["title"],
+                &lines.said(&me)["data"]["messages"]["nodes"][0]["from"],
+                names_asked(&me)
+            ),
+            (&json!(BOBBY), &json!(user), Vec::new())
+        );
+        // What has such an account to name fails, with the host's words: no item says the text of a number
+        // in a name's place.
+        let of_long = open(&me, &info_of(&with_long));
+        let ended = of_long.ended(&me).unwrap_or_default();
+        assert_eq!(
+            (
+                of_long.items(&me),
+                ended.contains("this host names no account")
+            ),
+            (Vec::new(), true),
+            "{ended}"
+        );
+    });
+}
+
+#[test]
+fn a_host_that_answers_fewer_names_than_it_was_asked_fails_the_answer() {
+    both(|user| {
+        let world = World::new();
+        let (me, _others) = me_and(&world, user, &[LONG, LONGER]);
+        me.open_dm(LONG);
+        me.open_dm(LONGER);
+        me.on(|host| host.names_short = true);
+        let all = open(&me, &list("conversations", "(first: 10)"));
+        let ended = all.ended(&me).unwrap_or_default();
+        assert_eq!(
+            (
+                all.items(&me),
+                ended.contains("another number of account names than were asked")
+            ),
+            (Vec::new(), true),
+            "{ended}"
+        );
+    });
+}
+
+#[test]
+fn the_accounts_of_one_answer_are_asked_for_together_sixty_four_to_a_call() {
+    both(|user| {
+        let world = World::new();
+        let me = world.member(user);
+        let mut people = Vec::new();
+        for n in 0..70 {
+            let who = format!("writer-longname-{}", 1000 + n);
+            assert!(worded(&who).starts_with('#'), "{who}");
+            world.account(&who);
+            me.open_dm(&who);
+            people.push(who);
+        }
+        let all = open(&me, "{ conversations(first: 100) { nodes { peer } } }");
+        let said = all.said(&me);
+        let peers: BTreeSet<String> = said["data"]["conversations"]["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .map(|node| node["peer"].as_str().expect("an account").to_string())
+            .collect();
+        let asked: Vec<u64> = numbers(&people.iter().map(String::as_str).collect::<Vec<_>>());
+        // Every one by its name, from two calls: the first sixty-four by their numbers, and the rest.
+        assert_eq!(
+            (peers, names_asked(&me)),
+            (
+                people.iter().cloned().collect::<BTreeSet<String>>(),
+                vec![asked[..64].to_vec(), asked[64..].to_vec()]
+            )
+        );
+    });
+}
+
+#[test]
+fn an_answer_asks_only_for_the_accounts_it_says() {
+    both(|user| {
+        let world = World::new();
+        let (me, others) = me_and(&world, user, &[LONG]);
+        let long = &others[0];
+        let with_long = me.open_dm(LONG);
+        // (The other account began it too: what the person writes there is no request of its.)
+        assert_eq!(long.open_dm(user), with_long);
+        me.send(&with_long, "one");
+        world.settle(&[&me, long]);
+        // The host has no name for the account that writes now: the badge asks for it, and words the
+        // conversation by the text of the number.
+        world.chain(|chain| chain.spellings.remove(&account(LONG)));
+        long.level_with(&me);
+        long.wait(1_000);
+        long.send(&with_long, "two");
+        world.settle(&[&me, long]);
+        let badge: psibase_client_plugin::badge::Badge = me.call("badge", ());
+        let asked = names_asked(&me);
+        assert_eq!(
+            (
+                badge.notices[0].title.clone(),
+                asked.iter().all(|call| call == &[account(LONG)]),
+                asked.is_empty()
+            ),
+            (worded(LONG), true, false)
+        );
+        // A query that says no account asks the host nothing: what the badge had no name for is not this
+        // answer's to ask for.
+        let status = open(&me, STATUS);
+        assert_eq!(
+            (
+                &status.said(&me)["data"]["status"]["unlocked"],
+                names_asked(&me).len()
+            ),
+            (&json!(true), asked.len())
         );
     });
 }

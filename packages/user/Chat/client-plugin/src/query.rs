@@ -6,6 +6,7 @@
 use crate::api::live::{Place, DEFAULT_PAGE, LOCKED, MAX_PAGE};
 use crate::api::{self, ConvInfo, ConvLine, MessageLine, Status};
 use crate::engine::{self, with};
+use crate::names;
 use crate::store::{code, ChunkRow, ConvRow, CHUNK};
 use chat_core::Id;
 use psio::graphql::{Connection, Edge, PageInfo};
@@ -181,7 +182,7 @@ impl Root {
                         .outbox
                         .values()
                         .any(|out| out.conv == row.id && out.state == code::SENDING);
-                    (cursor_of(spot), crate::conv_line(core, row))
+                    (cursor_of(spot), crate::conv_line(core, row, names::written))
                 })
                 .collect();
             (rows, more, sending)
@@ -258,11 +259,17 @@ impl Root {
         let Some((id, row)) = crate::held_conv(&conv) else {
             return Ok(None);
         };
-        Ok(Some(crate::conv_info(conv, &id, &row, |account| {
-            with(|core| core.names.get(account).cloned())
-                .map(|held| (held.0, held.1))
-                .unwrap_or_default()
-        })))
+        Ok(Some(crate::conv_info(
+            conv,
+            &id,
+            &row,
+            |account| {
+                with(|core| core.names.get(account).cloned())
+                    .map(|held| (held.0, held.1))
+                    .unwrap_or_default()
+            },
+            names::written,
+        )))
     }
 
     /// The lines of one conversation, the oldest first: the `last` of
@@ -317,8 +324,13 @@ impl Root {
                     .messages
                     .get((seq % CHUNK) as usize)
                     .filter(|msg| !msg.deleted)?;
-                let node =
-                    crate::message_line(msg.clone(), engine::time_of(&id, msg), me, row.request);
+                let node = crate::message_line(
+                    msg.clone(),
+                    engine::time_of(&id, msg),
+                    me,
+                    row.request,
+                    names::written,
+                );
                 Some(Edge { node, cursor: seq })
             })
             .collect();
@@ -335,6 +347,6 @@ impl Root {
     /// write to the person, who has no chat key yet. Answered also before
     /// the seed is open.
     fn knocks(&self) -> Vec<String> {
-        engine::knocks_of_me()
+        engine::knocks_of_me(names::written)
     }
 }

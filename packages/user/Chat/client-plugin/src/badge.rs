@@ -30,6 +30,7 @@
 
 use crate::engine::{self, hex, lock, with};
 use crate::store::{code, ChunkRow, ConvRow, Msg, CHUNK};
+use chat_core::wire::Account;
 use chat_core::{Id, Identity};
 use psibase_client_plugin::badge::{self, Badge, Notice};
 use psibase_client_plugin::{self as pcp, host, Result};
@@ -175,6 +176,17 @@ pub async fn now() -> Result<(String, Badge)> {
             .map(|row| row.id)
             .collect()
     });
+    // A CONVERSATION OF TWO IS CALLED BY THE OTHER ACCOUNT, by its name: the host is asked for the names
+    // of those that are hashed and not known yet, together, before any is worded. (A group's row has no
+    // other account: nobody, 0, which is asked of no host.)
+    let others: Vec<Account> = with(|core| {
+        waiting
+            .iter()
+            .filter_map(|conv| core.convs.get(conv))
+            .map(|row| row.peer)
+            .collect()
+    });
+    crate::names::learn_of(others).await?;
     let mut notices: Vec<Notice> = Vec::new();
     for conv in &waiting {
         let line = match with(|core| core.noticed.get(conv).cloned()) {
@@ -189,7 +201,7 @@ pub async fn now() -> Result<(String, Badge)> {
             let (row, line) = (core.convs.get(conv)?, line?);
             Some(Notice {
                 id: notice_id(line.sent_ms, &line.id),
-                title: crate::title_of(core.me, row),
+                title: crate::title_of(core.me, row, crate::names::written),
                 text: if row.request {
                     REQUEST.to_string()
                 } else {

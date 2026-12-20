@@ -26,10 +26,21 @@
 //! (`opened`, `refresh`: `engine::refresh`), and what that brings is said
 //! here as an event's would be.
 //!
+//! AN ACCOUNT IS SAID BY ITS NAME in every answer (`crate::names`). The
+//! bytes of an item go to the view as they are, so nobody after this
+//! plugin spells an account. A pass of the query writes each account by
+//! the spelling the host gave; the hashed accounts it had none for are
+//! asked of the host, all together, and the query is run again
+//! ([`evaluate`]): NO ITEM IS SENT BEFORE THE HOST HAS ANSWERED, so a view
+//! is never shown the text of a number and then the name. An account the
+//! host has no name for is said by the text of its number, and is asked
+//! again when the query is next evaluated.
+//!
 //! Nothing here reads a clock or starts a timer.
 
 use crate::engine::{self, hex};
-use crate::{query, store};
+use crate::{names, query, store};
+use chat_core::wire::Account;
 use chat_core::Id;
 use psibase_client_plugin::{self as pcp, host, live::Live, Error, Result, Signal};
 use std::cell::{Cell, RefCell};
@@ -108,21 +119,26 @@ pub async fn serve(query: Vec<u8>) -> Result<Live> {
 
 /// One answer: the query run over what is held. A resolver cannot wait,
 /// so what the query shows and is not in memory (a locked device's id, the
-/// chunks of a conversation's lines) is noted by the resolver, read here,
-/// and the query is run again, until a run lacks nothing.
+/// chunks of a conversation's lines, the spelling of a hashed account) is
+/// noted by the resolver, read or asked for here, and the query is run
+/// again, until a run lacks nothing.
 async fn evaluate(query: &[u8], reader: &Rc<RefCell<query::Reader>>) -> Result<Live> {
     let user = host::user();
     let limits = psio::graphql::Limits::default();
     let mut device = None;
     // What this evaluation read for the query: each chunk once.
     let mut given: BTreeSet<(Id, u32)> = BTreeSet::new();
+    // The hashed accounts this evaluation asked the host to spell: each once.
+    let mut asked: BTreeSet<Account> = BTreeSet::new();
     // BEFORE ANYTHING IS READ: what was read of a conversation stands unless THAT conversation changed.
     reader.borrow_mut().look();
     loop {
+        names::begin();
         let root = query::Root::new(user.clone(), device.clone(), reader.clone());
         let answer = psio::graphql::service::answer(&root, query, &limits);
         let chunks = root.wanted.take();
-        if !root.wants_device.get() && chunks.is_empty() {
+        let unnamed = names::wanted(&mut asked);
+        if !root.wants_device.get() && chunks.is_empty() && unnamed.is_empty() {
             return Ok(Live {
                 block: 0,
                 pending: root.pending.get(),
@@ -130,8 +146,9 @@ async fn evaluate(query: &[u8], reader: &Rc<RefCell<query::Reader>>) -> Result<L
                 answer,
             });
         }
-        // A PASS IS GIVEN WHAT IT LACKED AND WAS NOT GIVEN BEFORE: the device's row, once, and each chunk,
-        // once. A pass that lacks nothing but what an earlier one was given can be given nothing: the query
+        // A PASS IS GIVEN WHAT IT LACKED AND WAS NOT GIVEN BEFORE: the device's row, once, each chunk, once,
+        // and what the host says of each account, once (one it has no name for is not asked for again here,
+        // and is no lack). A pass that lacks nothing but what an earlier one was given can be given nothing: the query
         // would be run for ever to the same end, so the evaluation ENDS, failing with words a view can show
         // (`STUCK`). Nothing counts the passes: as long as each is given something new the query is run again.
         let mut progress = false;
@@ -161,6 +178,11 @@ async fn evaluate(query: &[u8], reader: &Rc<RefCell<query::Reader>>) -> Result<L
                 let chunk = engine::read_chunk(&identity, &conv, n).await?;
                 reader.borrow_mut().keep(conv, count, n, chunk);
             }
+            progress = true;
+        }
+        if !unnamed.is_empty() {
+            // (All of one pass together: one call of the host for every 64.)
+            names::learn(unnamed).await?;
             progress = true;
         }
         if !progress {
