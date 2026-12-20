@@ -74,7 +74,7 @@ async fn describe_actions(node: &Node, actions: &[psibase::Action]) -> Vec<Strin
     let mut schemas: psibase::SchemaMap = HashMap::new();
     for action in actions {
         if !schemas.contains_key(&action.service) {
-            if let Ok(schema) = node.schema(&action.service.to_string()).await {
+            if let Ok(schema) = node.schema(action.service).await {
                 schemas.insert(action.service, std::sync::Arc::new(schema));
             }
         }
