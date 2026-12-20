@@ -1,26 +1,38 @@
 #!/bin/sh
 # Builds the Ethereum bridge and puts together the folder to deploy.
 #
-#   ./build.sh          build the service, the query service, the client
-#                       plugin and the terminal view; the result is ethereum.app/
+#   ./build.sh          build the page, the service, the query service, the
+#                       client plugin and the terminal view; the result is
+#                       ethereum.app/
 #   ./build.sh test     run every test (no node needed)
 #   ./build.sh fixtures write the Ethereum test evidence again: this app's
 #                       core/fixtures/vault-fixture.json (offchain/fixtures
 #                       runs the checked-in vault in an EVM) and, from it,
 #                       the relay's core/fixtures/relay-fixture.json
 #
-# It needs, on PATH: cargo (with the targets wasm32-wasip1 and wasm32-unknown-unknown), node 22, unzip,
-# and psibase's own tools `cargo-psibase` and `psitest`. Two settings, both
-# optional inside the psibase repository:
+# It needs, on PATH: cargo (with the targets wasm32-wasip1 and wasm32-unknown-unknown), Node.js 22 (with npm,
+# and corepack's yarn: the repository's pages are one yarn project, whose
+# root is the repository's), unzip, and psibase's own tools `cargo-psibase`
+# and `psitest`. Settings, optional inside the psibase repository:
 #
 #   PSIBASE_SRC     a psibase checkout that CMake has configured
-#   PSIBASE_BUILD   its build tree (cargo-psibase and psitest are in there)
+#   PSIBASE_BUILD   its build tree (cargo-psibase and psitest are in there,
+#                   and PSIO's JavaScript where the tree has built it)
 #   WASI_SDK_PREFIX a wasi-sdk (default: the one the build tree was configured with, or downloaded)
+#
+# THE PAGE'S QUERIES. What the page shows is the answer of live queries of
+# the client plugin (site/src/queries/*.graphql). They are prepared before
+# the page is built or tested (tools/page-queries.mjs): each becomes
+# site/src/generated/<name>.pql.ts, against the schema the plugin publishes
+# (client-plugin/api/schema.bin and schema.graphql, which the plugin's
+# tests hold to what it answers; they are written anew with
+# PSIO_WRITE_FIXTURES=1 cargo test -p ethereum-client-plugin, and so are
+# the answers the page's tests read, site/src/fixtures).
 set -eu
 cd "$(dirname "$0")"
 PSIBASE_BUILD=${PSIBASE_BUILD:-$(cd ../.. && pwd)-build}
 PATH="$PSIBASE_BUILD/rust/release:$PSIBASE_BUILD:$PATH"
-export PATH
+export PATH PSIBASE_BUILD
 if [ -z "${WASI_SDK_PREFIX:-}" ] && [ -f "$PSIBASE_BUILD/CMakeCache.txt" ]; then
     WASI_SDK_PREFIX=$(sed -n 's/^WASI_SDK_PREFIX:[A-Z]*=//p' "$PSIBASE_BUILD/CMakeCache.txt")
 fi
@@ -41,8 +53,11 @@ fi
 
 need() { command -v "$1" > /dev/null 2>&1 || { echo "build.sh: '$1' was not found on PATH. $2" >&2; exit 1; }; }
 need node "Install Node.js 22."
+need npm "It comes with Node.js."
+need yarn "Run 'corepack enable' (it comes with Node.js)."
 need cargo "Install Rust: https://rustup.rs"
 need cargo-psibase "Set PSIBASE_BUILD to a psibase build tree."
+case "$(node --version)" in v22.*) ;; *) echo "build.sh: Node.js 22 is needed; this is $(node --version)." >&2; exit 1 ;; esac
 node tools/configure.mjs
 # The service links secp256k1 (C): the wasm build needs a C compiler for
 # wasm32-wasip1, which is the wasi-sdk's.
@@ -63,9 +78,16 @@ test)
     # in a workspace of its own (the EVM is linked into nothing else).
     (cd offchain/fixtures && cargo test)
     # The client plugin: plain Rust tests, run on this computer. They play
-    # the node, the wallet's plugin and the relay's plugin, and hold the
-    # published schema to what the plugin answers.
+    # the node, the wallet's plugin and the relay's plugin, hold the
+    # published schema to what the plugin answers, and keep the answers the
+    # page's tests read (site/src/fixtures).
     cargo test -p ethereum-client-api -p ethereum-client-plugin
+    # The page: its entry played in a window, its amounts against the
+    # plugin's own cases, and each screen drawn from those answers. The
+    # bytes the page asks with are the bytes the plugin's tests asked with,
+    # and what the page reads is what the plugin wrote.
+    node tools/page-queries.mjs
+    (cd site && yarn test)
     # The terminal view: its prepared queries are opened on the plugin
     # itself, behind the same played host, and its screen is read as text.
     cargo test -p ethereum-cli-view
@@ -80,6 +102,14 @@ fixtures)
     exit 0
     ;;
 esac
+
+# The page. Its queries are prepared, and the page library it shares with
+# the other pages is built first (each is skipped when nothing in it
+# changed).
+node tools/page-queries.mjs
+(cd ../../packages/user/CommonApi/common/packages/common-lib && yarn build)
+(cd site && yarn build)
+[ -f site/dist/index.html ] || { echo "build.sh: site/dist/index.html was not made" >&2; exit 1; }
 
 # The client plugin. (It links the service's crate, for packing its actions
 # and for the events the service says, and so the psibase crate, which
