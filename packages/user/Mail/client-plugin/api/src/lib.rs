@@ -148,5 +148,24 @@ interface! {
         fn send(to: String, subject: String, body: String, in_reply_to: String) -> Sent;
         /// The letter was opened on this device. Kept on the device only.
         fn mark_read(id: String);
+        /// What waits for the person in Mail, for the app's icon
+        /// (`psibase_client_plugin::badge`). `count`: the letters of the
+        /// inbox that were opened by the vault and not yet opened by the
+        /// person on this device. A notice for each of the newest of them:
+        /// who wrote it and its subject. As of the last time the inbox was
+        /// read: nothing tells the plugin of a new letter. Nothing read
+        /// yet, or it could not be read: 0 and no notices. Answered to this
+        /// app's own view only.
+        fn badge() -> psibase_client_plugin::badge::Badge;
+    }
+}
+
+pub mod events {
+    use super::*;
+    interface! {
+        pub trait Api = "mail.events" {
+            /// What `badge()` answers is another value now: the whole of it.
+            fn badge_changed(badge: psibase_client_plugin::badge::Badge);
+        }
     }
 }

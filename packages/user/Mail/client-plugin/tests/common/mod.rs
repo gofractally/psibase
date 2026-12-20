@@ -126,6 +126,10 @@ pub struct World {
     pub log: Vec<String>,
     /// The next write to Files fails with these words.
     pub fail_write: Option<String>,
+    /// The vault answers nothing: it is locked.
+    pub vault_locked: bool,
+    /// Every `badge_changed` the plugin raised to its views, in order: the value.
+    pub raised: Vec<psibase_client_plugin::badge::Badge>,
 }
 
 impl World {
@@ -204,7 +208,30 @@ impl World {
         body: Vec<u8>,
     ) -> Result<Vec<u8>, String> {
         broker::reset();
+        mail_client_plugin::badge::forget();
         broker::login(plugin, user, APP, CHAIN_HEX);
+        self.serve(user, from, origin, method, body)
+    }
+
+    /// THE SAME MODULE GOES ON: a call of `method` to the plugin as it stands after the calls before
+    /// (what it keeps in memory is there), `user` being the account signed in to it.
+    pub fn again(&mut self, user: &str, method: &str, body: Vec<u8>) -> Result<Vec<u8>, String> {
+        self.serve(user, "mail/view", APP, method, body)
+    }
+
+    /// Another account signs in to the module as it stands (the broker's `login` again).
+    pub fn sign_in(&mut self, user: &str) {
+        broker::login(plugin, user, APP, CHAIN_HEX);
+    }
+
+    fn serve(
+        &mut self,
+        user: &str,
+        from: &str,
+        origin: &str,
+        method: &str,
+        body: Vec<u8>,
+    ) -> Result<Vec<u8>, String> {
         let request = 5;
         rt::deliver(
             Envelope {
@@ -226,6 +253,15 @@ impl World {
                     } else {
                         Err(String::from_utf8_lossy(&envelope.body).to_string())
                     };
+                }
+                if envelope.in_reply_to.is_none()
+                    && envelope.request == 0
+                    && envelope.to == psibase_client_plugin::envelope::VIEWS
+                    && envelope.method == "badge_changed"
+                {
+                    let (value,): (psibase_client_plugin::badge::Badge,) =
+                        psio::from_pssz(&envelope.body).unwrap();
+                    self.raised.push(value);
                 }
                 if envelope.in_reply_to.is_some() || envelope.request == 0 {
                     continue;
@@ -315,6 +351,15 @@ impl World {
                             !a.items.is_empty(),
                             "the vault refuses an ask with no items"
                         );
+                        if self.vault_locked {
+                            broker::reply(
+                                plugin,
+                                id,
+                                psibase_client_plugin::envelope::ERROR,
+                                psio::to_pssz(&"the vault is locked".to_string()),
+                            );
+                            continue;
+                        }
                         self.log
                             .push(format!("vault {user} {} {}", a.key.kind, a.items.len()));
                         psio::to_pssz(&self.people[user].decap(&a.key, &a.items))

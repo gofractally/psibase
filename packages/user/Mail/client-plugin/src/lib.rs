@@ -16,6 +16,8 @@
 //!   key). A letter counts only if it says it is from the account whose
 //!   files it was in, and to this account.
 //! - READ STATE is a table on the device. Opening signs nothing.
+//! - THE BADGE ([`badge`]) is said from the inbox as it was last read,
+//!   which the plugin keeps in memory for the account signed in.
 //!
 //! EVERY CALL IS THIS APP'S OWN VIEW'S (the page, the terminal view): what
 //! is answered is the account's opened letters, and no other app's page or
@@ -23,11 +25,13 @@
 
 pub use mail_client_api as api;
 
+pub mod badge;
 pub mod letters;
 
 use api::{ApiHandler, Inbox, Message, Outbox, ReadState, Sent, MAX_READ, OWN_COPY, OWN_KEY};
 use ipfs_client_api as files;
 use key_roots_client_api as roots;
+use psibase_client_plugin::badge as pcp_badge;
 use psibase_client_plugin::host::{self, AppKey, DecapItem, MAX_APP_ITEMS};
 use psibase_client_plugin::{envelope, kind, Error, Remote, Result, Table};
 use serde_json::Value;
@@ -206,62 +210,95 @@ async fn read_ids(user: &str) -> Result<Vec<Vec<u8>>> {
         .unwrap_or_default())
 }
 
+/// THE INBOX OF `user`, READ: who left a notice, each one's file for this
+/// account from THEIR files, and what the vault opens of them.
+async fn read_inbox(user: &str) -> Result<Inbox> {
+    // WHO LEFT A NOTICE, and each one's file for this account, from THEIR files.
+    let mut boxes: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut unopened = 0u32;
+    for from in senders().await? {
+        let Some(bytes) = files()
+            .app_read_of(from.clone(), api::outbox_path(user))
+            .await?
+        else {
+            continue;
+        };
+        match psio::from_pssz::<Outbox>(&bytes) {
+            Ok(outbox) => boxes.extend(
+                outbox
+                    .letters
+                    .into_iter()
+                    .map(|sealed| (from.clone(), sealed.to_box)),
+            ),
+            Err(_) => unopened += 1,
+        }
+    }
+    // ONE ASK OF THE VAULT for all of them: the secret of each box under this account's key in this app
+    // that senders seal to (the first-contact child). What is not a box is left out of the ask.
+    let parts: Vec<Option<([u8; 33], &[u8])>> = boxes
+        .iter()
+        .map(|(_, sealed)| letters::split(sealed))
+        .collect();
+    let ephs: Vec<[u8; 33]> = parts.iter().flatten().map(|(eph, _)| *eph).collect();
+    let mut answered = secrets(AppKey::first_contact(), api::LETTER, &ephs)
+        .await?
+        .into_iter();
+    let read = read_ids(user).await?;
+    let mut found = Vec::new();
+    for ((from, _), part) in boxes.iter().zip(&parts) {
+        let opened = part.and_then(|(_, boxed)| {
+            let secret = answered.next()?;
+            letters::open(&secret, api::LETTER, boxed)
+        });
+        match opened.filter(|letter| letters::is_for(letter, from, user)) {
+            Some(letter) => {
+                let unread = !read.contains(&letter.id);
+                found.push(letters::message(&letter, unread));
+            }
+            None => unopened += 1,
+        }
+    }
+    Ok(Inbox {
+        letters: letters::newest_first(found),
+        unopened,
+    })
+}
+
 impl ApiHandler for Mail {
-    async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
+    async fn login(&self, user: String, _service: String, _chain: String) -> Result<()> {
+        // (What is held of another account is nobody's to be told now.)
+        badge::signed_in(&user);
         Ok(())
     }
 
     async fn inbox(&self) -> Result<Inbox> {
         let user = own_view()?;
-        // WHO LEFT A NOTICE, and each one's file for this account, from THEIR files.
-        let mut boxes: Vec<(String, Vec<u8>)> = Vec::new();
-        let mut unopened = 0u32;
-        for from in senders().await? {
-            let Some(bytes) = files()
-                .app_read_of(from.clone(), api::outbox_path(&user))
-                .await?
-            else {
-                continue;
-            };
-            match psio::from_pssz::<Outbox>(&bytes) {
-                Ok(outbox) => boxes.extend(
-                    outbox
-                        .letters
-                        .into_iter()
-                        .map(|sealed| (from.clone(), sealed.to_box)),
-                ),
-                Err(_) => unopened += 1,
+        let inbox = read_inbox(&user).await?;
+        // (The badge is said from this read; the event goes out only where the value is another.)
+        badge::read(&user, &inbox)?;
+        Ok(inbox)
+    }
+
+    async fn badge(&self) -> Result<pcp_badge::Badge> {
+        let user = host::user();
+        // (Nobody but this app's own view is read for or answered, as with every call of Mail's.)
+        let own = may_call(&host::origin(), &host::sender(), &host::service());
+        if !own {
+            return Err(Error::new(
+                "Mail's own page only: its badge is answered there",
+            ));
+        }
+        if user.is_empty() {
+            return pcp_badge::answer(&user, pcp_badge::Badge::default());
+        }
+        // ONE READ WHEN IT STARTS FOR AN ACCOUNT: nothing is held of this account yet. Where it cannot be
+        // read (the vault is locked, the node does not answer), the plugin knows nothing: 0 and no notices.
+        if !badge::holds(&user) {
+            if let Ok(inbox) = read_inbox(&user).await {
+                badge::keep(&user, &inbox);
             }
         }
-        // ONE ASK OF THE VAULT for all of them: the secret of each box under this account's key in this app
-        // that senders seal to (the first-contact child). What is not a box is left out of the ask.
-        let parts: Vec<Option<([u8; 33], &[u8])>> = boxes
-            .iter()
-            .map(|(_, sealed)| letters::split(sealed))
-            .collect();
-        let ephs: Vec<[u8; 33]> = parts.iter().flatten().map(|(eph, _)| *eph).collect();
-        let mut answered = secrets(AppKey::first_contact(), api::LETTER, &ephs)
-            .await?
-            .into_iter();
-        let read = read_ids(&user).await?;
-        let mut found = Vec::new();
-        for ((from, _), part) in boxes.iter().zip(&parts) {
-            let opened = part.and_then(|(_, boxed)| {
-                let secret = answered.next()?;
-                letters::open(&secret, api::LETTER, boxed)
-            });
-            match opened.filter(|letter| letters::is_for(letter, from, &user)) {
-                Some(letter) => {
-                    let unread = !read.contains(&letter.id);
-                    found.push(letters::message(&letter, unread));
-                }
-                None => unopened += 1,
-            }
-        }
-        Ok(Inbox {
-            letters: letters::newest_first(found),
-            unopened,
-        })
+        pcp_badge::answer(&user, badge::now(&user)?)
     }
 
     async fn sent(&self) -> Result<Vec<Message>> {
@@ -378,19 +415,24 @@ impl ApiHandler for Mail {
         if ids.contains(&id) {
             return Ok(());
         }
-        ids.push(id);
+        ids.push(id.clone());
         if ids.len() > MAX_READ {
             let over = ids.len() - MAX_READ;
             ids.drain(..over);
         }
         Table::<ReadState>::new()
-            .put(&ReadState { user, ids })
-            .await
+            .put(&ReadState {
+                user: user.clone(),
+                ids,
+            })
+            .await?;
+        // (The letter no longer waits: the badge is one less.)
+        badge::opened(&user, &letters::hex(&id))
     }
 }
 
 psibase_client_plugin::export! {
-    interfaces: [api::api::Tag],
+    interfaces: [api::api::Tag, api::events::api::Tag],
     tables: [ReadState],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&Mail, &m.method, &m.body).await
