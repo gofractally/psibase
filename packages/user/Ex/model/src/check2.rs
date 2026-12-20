@@ -106,7 +106,8 @@ pub fn walk_short(m: &Model) -> Option<crate::debt::Short> {
 /// and penalty, NO maintenance margin); it reaches a level of `W(t)` at `P`
 /// when `C * P * PPM >= D * FF0` (a bid; an ask the other way round); `B` the
 /// counted sizes of the levels it reaches; `z = RR[t] + B - SD[t]` with the
-/// reserves at the AVERAGE; it holds when `z > 0` and
+/// reserves at the AVERAGE; it holds when `z >= floor[t]` (19 Dec, ruling C (alpha): the
+/// floor of the pool's reserve; before: `z > 0`) and
 /// `C * z^2 * PPM >= D * KR * FF0`: `z^2 / KR` is the pool's price after
 /// EVERY debt of `t` was covered into the levels and the pool at the
 /// average, the worst price any cover is made at. It is M3 with the margin
@@ -124,6 +125,10 @@ pub fn no_default(m: &Model) -> Result<(), String> {
 /// (`held_as_written`, the worlds and the streams): it names the step that leaves a position
 /// short, not the poke after it. No rule of its own promises it; a state that fails it is a
 /// finding.
+/// (19 Dec, ruling C (alpha): I16, at the average, asks `z` at or over the reserve's floor.
+/// At the pool as it stands the floor is asked by its own line, `sells_what_is_lent`; this
+/// test then reads THE PRICE ALONE: tokens there, is the collateral enough at the pool's
+/// price.)
 pub fn no_default_at(m: &Model, as_it_stands: bool) -> Result<(), String> {
     each_owing(m, as_it_stands, &mut |o: Owing| {
         if o.short() == 0 {
@@ -162,6 +167,16 @@ struct Owing<'a> {
     kr: W,
     ff0: u64,
     rr: u64,
+    /// The floor of the pool's reserve of `t` (19 Dec, ruling C (alpha)): I16 asks `z` at
+    /// or over it.
+    floor: u64,
+    /// `B`: the counted sizes of the levels of W it reaches.
+    b: u128,
+    /// What the pool lacks of `t` to cover every debt of it and stay at its floor:
+    /// `SD[t] + floor[t] - RR[t] - B`, 0 when the tokens are there.
+    lack: u128,
+    /// The reserves are the pool's as it stands (else: at the average).
+    stands: bool,
 }
 
 impl Owing<'_> {
@@ -170,15 +185,82 @@ impl Owing<'_> {
     fn short(&self) -> u64 {
         let (c, d, z) = (w(self.c), w(self.d), w(self.z));
         let cost = self.kr.mul(w(self.ff0));
-        if self.z > 0 && c.mul(z).mul(z).mul(w(PPM)) >= d.mul(cost) {
-            return 0;
-        }
-        if self.z == 0 {
+        if self.z == 0 || (!self.stands && self.z < self.floor as u128) {
+            // With every debt of the token covered the pool would stand under its floor
+            // (I16, at the average). At the pool AS IT STANDS the floor is asked by its own
+            // line, `sells_what_is_lent`, and this test reads the price alone.
             return self.d;
+        }
+        if c.mul(z).mul(z).mul(w(PPM)) >= d.mul(cost) {
+            return 0;
         }
         let pays = c.mul(z).mul(z).mul(w(PPM)).div_floor(cost).to_u64();
         self.d - pays.map_or(0, |p| p.min(self.d))
     }
+}
+
+/// THE POOL CAN SELL WHAT IS LENT (19 Dec, the coordinator's ruling on the stream's finding,
+/// shape (a), point 3), the line after every action: for every token `t` that is owed and
+/// every position that owes it, AT THE POOL AS IT STANDS, `R[t] - floor[t] + B >= SD[t]`
+/// (`B` the counted sizes of the levels of W the position reaches, as I16 counts them; no
+/// lend levels: `R[t] - floor[t] >= SD[t]`), OR a cover of `t` is due (the weakest position
+/// of `t` is not inside its line, M3) and can be made in this state: the pool above its
+/// floor and the levels that position reaches hold ALL IT OWES. (Under reading (alpha) a
+/// cover beside a pool that lacks the tokens has the whole debt for its target: a cover
+/// lowers the reserve and what is lent together and brings nobody inside while `z` is under
+/// the floor. "The pool is over its floor" would not do: the stream's seed 2 with C4b's
+/// tokens test planted off passes such a step and meets the dry cover in the next.)
+/// It is the half of I16 at the pool as it stands that asks for the TOKENS, by its own
+/// name: the price is not read.
+/// WHAT IT ALLOWS, AS I8 DOES (a finding of 19 Dec, not a rule): a COVER STEP does not lower
+/// the reserve and what is lent by the same amount. The step's repayment of `r` lowers `SD`
+/// by M2's `drop <= r` (the rest, under three atoms, goes to the fee pot), and what the step
+/// raised over the debt (K4's excess) is paid to the position. So where the line fails after
+/// an action it must not fail by more than it did before it, but by 2 atoms and the excess
+/// for each cover step of the token the action made. Nothing else is allowed: not interest
+/// (C4b asks the tokens at the pool as it stands), not a trade, a slice or a borrow.
+pub fn sells_what_is_lent(before: &Model, after: &Model, out: &Outcome) -> Result<(), String> {
+    let mut was = std::collections::BTreeMap::new();
+    let _ = each_owing(before, true, &mut |o: Owing| {
+        let worst = was.entry((o.id, o.t)).or_insert(0u128);
+        *worst = (*worst).max(o.lack);
+        Ok(())
+    });
+    each_owing(after, true, &mut |o: Owing| {
+        if o.lack == 0 {
+            return Ok(());
+        }
+        let due = after.s2.weakest(o.id, o.t, None).is_some_and(|(_, p)| {
+            !after.inside_position(o.id, p)
+                && o.rr.saturating_sub(o.floor) as u128 + o.b
+                    >= after.debt(o.id, o.t, p.ds[o.t]) as u128
+        });
+        if due {
+            return Ok(());
+        }
+        let covers: u128 = out
+            .more
+            .covers
+            .iter()
+            .filter(|c| c.market == o.id && c.t == o.t)
+            .map(|c| c.raised.saturating_sub(c.debt) as u128 + 2)
+            .sum();
+        let most = was.get(&(o.id, o.t)).copied().unwrap_or(0) + covers;
+        if o.lack <= most {
+            return Ok(());
+        }
+        fail(format!(
+            "the pool can sell what is lent: market {} token {}: the pool holds {} with a floor of {}, {} owes of it and reaches levels of {}, and to cover every debt of the token the pool lacks {} above its floor (allowed: {most}, what it lacked before and its cover steps' rounding), and {}",
+            o.id,
+            o.t,
+            o.rr,
+            o.floor,
+            o.who,
+            o.b,
+            o.lack,
+            "no cover of it is due that the pool could make in full"
+        ))
+    })
 }
 
 /// I16's measure, for the reports (no rule of its own): THE LARGEST SHORTFALL at this state,
@@ -340,6 +422,11 @@ fn each_owing(
                     kr,
                     ff0,
                     rr: rr[t],
+                    floor: crate::debt::floor_of(mk.bp, t),
+                    b,
+                    lack: (sd as u128 + crate::debt::floor_of(mk.bp, t) as u128)
+                        .saturating_sub(have),
+                    stands: as_it_stands,
                 })?;
             }
         }
@@ -515,7 +602,14 @@ fn can_pay(at: &Model, id: u32, t: usize, p: &crate::stage2::Position, extra: u6
         .map(|(_, _, size)| size as u128)
         .sum();
     let z = (rr[t] as u128 + b).saturating_sub(sd as u128);
-    z > 0 && w(c).mul(w(z)).mul(w(z)).mul(w(PPM)) >= w(d).mul(kr).mul(w(ff0))
+    // (19 Dec, ruling C (alpha): `z` at or over the reserve's floor. And the coordinator's
+    // ruling on the stream's finding, point 3: the tokens are there at the pool AS IT STANDS,
+    // `R[t] + B >= SD[t] + extra + floor[t]`.)
+    let floor = crate::debt::floor_of(mk.bp, t) as u128;
+    z > 0
+        && z >= floor
+        && [mk.x, mk.y][t] as u128 + b >= sd as u128 + floor
+        && w(c).mul(w(z)).mul(w(z)).mul(w(PPM)) >= w(d).mul(kr).mul(w(ff0))
 }
 
 /// The interest a clock step at `time` charges of token `t`, from C4's figure `as_written`
@@ -1715,6 +1809,13 @@ pub fn check_step(
                 ));
             }
         }
+    }
+    // 19 Dec (the coordinator's ruling, shape (a), point 3): THE POOL CAN SELL WHAT IS LENT,
+    // after every action of a run whose parameters keep the tie (a state made by hand is
+    // promised nothing, as under I16). Read last: I8 above names a reserve UNDER what is
+    // lent first.
+    if tied(after) {
+        sells_what_is_lent(before, after, out)?;
     }
     Ok(())
 }

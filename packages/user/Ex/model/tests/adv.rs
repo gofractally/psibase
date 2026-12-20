@@ -2242,15 +2242,22 @@ const WORST_WEAKEST: [(u32, i128, i128); 20] = [
     (9, -512_647, -20_517),
 ];
 /// (cover steps, K6 booked, unpaid in the end, the founder and mal, ann), two settings by four shapes.
+/// (RE-PINNED 19 Dec, ruling C: the slices are cut where the debt limit of the reserve ABOVE
+/// ITS FLOOR holds and where the weakest can still be covered; the founder is paid a little
+/// later and the attackers' and ann's figures move by a few hundred atoms. The cover steps
+/// are as many as before, and nothing is booked or left unpaid in any. Before:
+/// (63, 0, 0, 15,737,514, -15,843,889), (149, .., 15,142,007, -15,251,529),
+/// (149, .., 15,147,673, -15,256,773), (149, .., 15,132,744, -15,242,008),
+/// (22, .., -641,605, -1,022,254), (52, .., 674,855, -995,036) twice, (52, .., 674,817, -995,036).)
 const WORST_DRAINS: [(u32, u64, u64, i128, i128); 8] = [
-    (63, 0, 0, 15_737_514, -15_843_889),
-    (149, 0, 0, 15_142_007, -15_251_529),
-    (149, 0, 0, 15_147_673, -15_256_773),
-    (149, 0, 0, 15_132_744, -15_242_008),
-    (22, 0, 0, -641_605, -1_022_254),
-    (52, 0, 0, 674_855, -995_036),
-    (52, 0, 0, 674_855, -995_036),
-    (52, 0, 0, 674_817, -995_036),
+    (63, 0, 0, 15_737_885, -15_844_260),
+    (149, 0, 0, 15_142_223, -15_251_743),
+    (149, 0, 0, 15_147_819, -15_256_918),
+    (149, 0, 0, 15_137_879, -15_247_171),
+    (22, 0, 0, -641_756, -1_022_254),
+    (52, 0, 0, 674_861, -995_036),
+    (52, 0, 0, 674_861, -995_036),
+    (52, 0, 0, 674_824, -995_036),
 ];
 /// `adv_cover_worst_price_in_a_fall`: (blocks apart, the pin, most outside at once, the longest
 /// any stood outside in seconds), three gaps by four shapes.
@@ -2397,6 +2404,14 @@ fn lent_whole(rules: Rules) -> Lent {
 }
 
 const LENT_WHOLE: Lent = (
+    (3, (40_042_048, 40_040_000)),
+    (42_048, 0),
+    (1_000_000, 95, 0),
+    (41_953, 0),
+);
+/// The same under the reading before 19 Dec (`LegReadsWholeReserve`): the sale ends where the
+/// reserve is exactly what is lent.
+const LENT_WHOLE_BEFORE: Lent = (
     (3, (40_040_000, 40_040_000)),
     (40_000, 0),
     (1_000_000, 90, 0),
@@ -2417,9 +2432,19 @@ fn the_reserve_against_what_is_lent() {
     // 1,000,000 is paid 90. (The world runs the per-step checks: I8's statement, "not
     // further under than it was but by the clock step's interest and the covers' rounding",
     // accepts all of it.)
+    // 19 DEC, THE TRADE'S BOUND ABOVE THE FLOOR (the coordinator's ruling, shape (a)): the
+    // sale now ends where the quote reserve ABOVE ITS FLOOR is what is lent: 40,042,048
+    // beside 40,040,000 lent, the floor's 2,048 more than before, still `stopped = 3`. The
+    // rest follows from that one figure: the cover's legs pay the quote back, the reserve is
+    // 42,048 with nothing lent, and the second sale of 1,000,000 is paid 95 (before 90).
+    // PLANTED (`LegReadsWholeReserve`, the reading before): the figures of before, pinned.
     let seen = lent_whole(ADOPTED);
     println!("the reserve against what is lent: {seen:?}");
     assert_eq!(seen, LENT_WHOLE);
+    assert_eq!(
+        lent_whole(planted(Fault::LegReadsWholeReserve)),
+        LENT_WHOLE_BEFORE
+    );
     // The statement has teeth: a slice of the exit queue that may take the reserve under what
     // is lent (planted) is caught by it, and the rules as they are pass 30 days of slices.
     assert_eq!(drained_by_pokes(ADOPTED), None);

@@ -32,10 +32,38 @@ pub fn lenders_part(i: u64, equity_cut_ppm: u32, lin: u64, sd0: u64) -> u64 {
         .expect("at most I")
 }
 
+/// THE DEBT LIMIT'S ONE READING (19 Dec, the coordinator's ruling C (3)): what is lent of a
+/// token is measured against WHAT THE POOL CAN SELL of it, its reserve above its floor:
+/// `SD[t] * 1,000,000 <= debt_limit_ppm * (R[t] - floor[t])`. This is that `R[t] - floor[t]`
+/// (0 at or under the floor). Read alike by 9m's borrow (M4 (d)), the exit slice's cut (C5),
+/// C3's "at its limit" and the leaver's-wait trial.
+pub fn sellable(r: u64, floor: u64) -> u64 {
+    r.saturating_sub(floor)
+}
+
+/// The floor of the pool's reserve of token `t` (0: base, `MINX`; 1: quote, `MINY`).
+pub fn floor_of(bp: u8, t: usize) -> u64 {
+    if t == 0 {
+        min_x(bp) as u64
+    } else {
+        MIN_Y
+    }
+}
+
 /// C3: one step of the rate. `sd`, `r`: the debt and the pool's reserve of
 /// the token; `noticed`: the step's time is before `notice_until`.
-pub fn rate_step(rate: u32, sd: u64, r: u64, p: &MarginParams, noticed: bool) -> u32 {
-    let at_limit = sd > 0 && sd as u128 * PPM as u128 >= p.debt_limit_ppm as u128 * r as u128;
+/// `can_sell` (19 Dec, the coordinator's ruling C (3)): the reserve above its floor
+/// (`sellable`); "at its limit" reads it, the utilisation reads `r` as before.
+pub fn rate_step(
+    rate: u32,
+    sd: u64,
+    r: u64,
+    can_sell: u64,
+    p: &MarginParams,
+    noticed: bool,
+) -> u32 {
+    let at_limit =
+        sd > 0 && sd as u128 * PPM as u128 >= p.debt_limit_ppm as u128 * can_sell as u128;
     let dev: i128 = if at_limit || noticed {
         p.rate_max_up_ppm as i128
     } else {
@@ -58,6 +86,7 @@ pub fn rate_after(
     now: u32,
     sd: u64,
     r: u64,
+    can_sell: u64,
     notice_until: u32,
     p: &MarginParams,
 ) -> (u32, u32) {
@@ -66,7 +95,7 @@ pub fn rate_after(
     for _ in 0..passed.min(p.rate_steps_max) {
         // The step's time is the end of its period.
         let at = stepped + period;
-        rate = rate_step(rate, sd, r, p, at < notice_until);
+        rate = rate_step(rate, sd, r, can_sell, p, at < notice_until);
         stepped = at;
     }
     if passed > p.rate_steps_max {
@@ -120,6 +149,9 @@ pub struct Line {
     pub sd: u64,
     /// `FF = maintenance_margin_ppm + fee_ppm + penalty_ppm`.
     pub ff: u64,
+    /// The floor of the pool's reserve of `t` (19 Dec, ruling C (alpha)).
+    /// PLANTED (LineFloorUnread): 0, the reading before (`z > 0`).
+    pub floor: u64,
     /// PLANTED (LineProduct128): the test's products are kept to 128 bits.
     pub narrow: bool,
 }
@@ -137,14 +169,17 @@ impl Line {
         }
     }
 
-    /// INSIDE with depth `b`: `z = RR[t] + B - SD[t] > 0` and
+    /// INSIDE with depth `b`: `z = RR[t] + B - SD[t] >= floor[t]` (and over 0) and
     /// `C * z^2 * PPM >= D * KR * FF`. Nothing owed: inside.
+    /// 19 Dec, the coordinator's ruling C, reading (alpha): what the pool is left of the
+    /// token when every debt of it is covered must be something the pool can stand at, its
+    /// floor (before: `z > 0`); the price `KR / z^2` stays the true one.
     pub fn inside(&self, c: u64, d: u64, b: u128) -> bool {
         if d == 0 {
             return true;
         }
         let have = self.rr as u128 + b;
-        if have <= self.sd as u128 {
+        if have <= self.sd as u128 || have - (self.sd as u128) < self.floor as u128 {
             return false;
         }
         let z = w(have - self.sd as u128);
@@ -158,6 +193,17 @@ impl Line {
         }
         left >= right
     }
+}
+
+/// C5's cut, what a slice reads once before its search (`Model::slice_cut`).
+#[derive(Clone, Debug)]
+pub struct SliceCut {
+    floors: [u64; 2],
+    sd: [u64; 2],
+    limit: u128,
+    of_reserve: bool,
+    /// The weakest of each token that is owed: its line, collateral, debt and `B`.
+    weak: Vec<(Line, u64, u64, u128)>,
 }
 
 /// K2: the weakest position of the side an action's legs take from, as the
@@ -200,6 +246,11 @@ impl Model {
             kr: w(rr[0]).mul(w(rr[1])),
             sd: m2.debt[t].sd,
             ff: p.maintenance_margin_ppm as u64 + m.fee_ppm as u64 + p.penalty_ppm as u64,
+            floor: if self.faults.has(Fault::LineFloorUnread) {
+                0
+            } else {
+                floor_of(m.bp, t)
+            },
             narrow: self.faults.has(Fault::LineProduct128),
         }
     }
@@ -357,11 +408,85 @@ impl Model {
     }
 
     /// (THE LEAVER'S-WAIT TRIAL only.) The debt limit of token `t` with `n` pool shares
-    /// gone: `SD[t] * 1,000,000 <= debt_limit_ppm * R[t]`, as rule 18's slice reads it.
+    /// gone: `SD[t] * 1,000,000 <= debt_limit_ppm * (R[t] - floor[t])`, as rule 18's slice
+    /// reads it (19 Dec, ruling C (3): of what the pool can sell).
     pub fn limit_fits_less(&self, mk: u32, t: usize, n: u64) -> bool {
         let m2 = &self.s2.markets[&mk];
         let r = self.reserves_less(mk, n)[t];
-        m2.debt[t].sd as u128 * PPM as u128 <= m2.params.debt_limit_ppm as u128 * r as u128
+        let can = if self.faults.has(Fault::DebtLimitOfReserve) {
+            r
+        } else {
+            sellable(r, floor_of(self.markets[&mk].bp, t))
+        };
+        m2.debt[t].sd as u128 * PPM as u128 <= m2.params.debt_limit_ppm as u128 * can as u128
+    }
+
+    /// C5'S CUT, WHAT IS READ ONCE (19 Dec, the coordinator's ruling C): the floors, what is
+    /// lent and its limit, and for the weakest position of each token the figures of "can be
+    /// covered in full" (C4b's own, `payable_figures`: I16's line raised for the rounding,
+    /// its collateral and debt, and `B`, the counted sizes of the levels of walk W it
+    /// reaches). None of it changes while a slice is searched: a slice moves the two
+    /// reserves and nothing else, and whether a level is reached reads the position and the
+    /// level's price, never a reserve. So the search's probes are arithmetic on this.
+    /// PLANTED (SliceUnaskedI16): the weakest are not asked (the rule before 19 Dec).
+    pub fn slice_cut(&self, mk: u32) -> SliceCut {
+        let f = self.faults;
+        let (m, m2) = (&self.markets[&mk], &self.s2.markets[&mk]);
+        let weak = if f.has(Fault::SliceUnaskedI16) {
+            vec![]
+        } else {
+            (0..2)
+                .filter_map(|t| {
+                    let (_, p) = self.s2.weakest(mk, t, None)?;
+                    self.payable_figures(mk, t, p, 0, false)
+                })
+                .collect()
+        };
+        SliceCut {
+            floors: [floor_of(m.bp, 0), floor_of(m.bp, 1)],
+            sd: [m2.debt[0].sd, m2.debt[1].sd],
+            // PLANTED (SliceIgnoresDebtLimit): down to what is lent.
+            limit: if f.has(Fault::SliceIgnoresDebtLimit) {
+                PPM as u128
+            } else {
+                m2.params.debt_limit_ppm as u128
+            },
+            of_reserve: f.has(Fault::DebtLimitOfReserve),
+            weak,
+        }
+    }
+
+    /// C5'S CUT, THE TEST `ok` of a slice that would leave the pool `(x, y)`:
+    /// 1. both reserves at their floors or above;
+    /// 2. the debt limit of each token on what the pool can sell:
+    ///    `SD[t] * 1,000,000 <= debt_limit_ppm * (R'[t] - floor[t])`;
+    /// 3. I16 for the weakest of each token, C4b's own test with `(x, y)` for the pool,
+    ///    once at the average (the reference reserves of `(x, y)`: a slice does not move
+    ///    the average) and once at the pool as it stands.
+    pub fn slice_fits(&self, mk: u32, cut: &SliceCut, x: u64, y: u64) -> bool {
+        let r = [x, y];
+        if r[0] < cut.floors[0] || r[1] < cut.floors[1] {
+            return false;
+        }
+        let within = (0..2).all(|t| {
+            let can = if cut.of_reserve {
+                r[t]
+            } else {
+                r[t] - cut.floors[t]
+            };
+            cut.sd[t] as u128 * PPM as u128 <= cut.limit * can as u128
+        });
+        within
+            && cut.weak.iter().all(|(line, c, d, b)| {
+                [self.s2.reference_reserves(mk, x, y), r].iter().all(|rr| {
+                    Line {
+                        rr: rr[line.t],
+                        kr: w(rr[0]).mul(w(rr[1])),
+                        ..line.clone()
+                    }
+                    .inside(*c, *d, *b)
+                })
+            })
     }
 
     /// C4's bound, the test (run 5, the 22:30 decision, B): whether a position owing `t`
@@ -387,11 +512,23 @@ impl Model {
     /// PLANTED (InterestBoundOfOne): `ceil(1,000,000 / (min_position - 1))`, the atom taken
     /// of 1,000,000 and not of `FF0` (the form before the derivation).
     pub fn payable_with(&self, mk: u32, t: usize, p: &Position, extra: u64, at_line: bool) -> bool {
+        self.payable_figures(mk, t, p, extra, at_line)
+            .is_some_and(|(line, c, owed, b)| line.inside(c, owed, b))
+    }
+
+    /// `payable_with`'s figures: its line, the position's collateral and debt, and `B`, the
+    /// counted sizes of the levels of W it reaches. None: `SD[t] + extra` passes its type.
+    pub fn payable_figures(
+        &self,
+        mk: u32,
+        t: usize,
+        p: &Position,
+        extra: u64,
+        at_line: bool,
+    ) -> Option<(Line, u64, u64, u128)> {
         let (m, m2) = (&self.markets[&mk], &self.s2.markets[&mk]);
         let d = &m2.debt[t];
-        let Some(sd) = d.sd.checked_add(extra) else {
-            return false;
-        };
+        let sd = d.sd.checked_add(extra)?;
         let (c, owed) = (p.held[1 - t], debt_of(p.ds[t], sd, d.ds));
         let mut line = self.line(mk, t);
         line.sd = sd;
@@ -408,7 +545,7 @@ impl Model {
             line.ff = ff0 + more;
         }
         let (_, b) = self.reached(&line, mk, c, owed);
-        line.inside(c, owed, b)
+        Some((line, c, owed, b))
     }
 
     /// THE LEAST POSITION (run 5, the coordinator's 21:00 decision, point 5): a position
@@ -495,9 +632,15 @@ impl Model {
         if !self.inside_position(mk, p) {
             return Err(limit);
         }
-        // (d) The debt limit.
+        // (d) The debt limit, of what the pool can sell (19 Dec, ruling C (3)).
+        // PLANTED (DebtLimitOfReserve): of the whole reserve, the reading before.
+        let can = if self.faults.has(Fault::DebtLimitOfReserve) {
+            r[t]
+        } else {
+            sellable(r[t], floor_of(m.bp, t))
+        };
         if !self.faults.has(Fault::DebtLimitOff)
-            && sd as u128 * PPM as u128 > par.debt_limit_ppm as u128 * r[t] as u128
+            && sd as u128 * PPM as u128 > par.debt_limit_ppm as u128 * can as u128
         {
             return Err("over the debt limit");
         }
@@ -1227,9 +1370,11 @@ impl Run {
         let fits = |run: &Run, n: u64, limit: bool| -> bool {
             let m = &run.m.markets[&mk];
             let [x, y] = run.m.reserves_less(mk, n);
+            // (19 Dec, ruling C: with `limit` the trial asks what the slice asks: the floors,
+            // the debt limit on what the pool can sell, I16 for the weakest of each token.)
             x as u128 >= min_x(m.bp)
                 && y >= MIN_Y
-                && (!limit || (0..2).all(|t| run.m.limit_fits_less(mk, t, n)))
+                && (!limit || run.m.slice_fits(mk, &run.m.slice_cut(mk), x, y))
         };
         let within = self.m.s2.leaver == LeaverTrial::WithinLimit;
         let n = largest(back, |n| fits(self, n, within));
@@ -1325,6 +1470,14 @@ impl Run {
     /// are the weakest's and W's. No position owes `t`: all of it.
     /// PLANTED (InterestBoundOff): all of it, always. (InterestBoundAtLine): `ok` is M3,
     /// "inside its line". (InterestBoundOther): the position after the weakest in the index.
+    /// 19 DEC (the coordinator's ruling on the stream's finding, point 3: no action leaves
+    /// the pool less above its floor than is lent): `ok(j)` ALSO asks that THE TOKENS ARE
+    /// THERE AT THE POOL AS IT STANDS: `R[t] + B >= SD[t] + j + floor[t]`, `B` the same
+    /// counted sizes. The test above reads the reserves at the average, and a pool that a
+    /// trade or a slice left at its bound stands under the average's reserve of the token:
+    /// without this a clock step's interest puts what is lent over what the pool can sell
+    /// (the stream of 19 Dec, seed 2: by 2 atoms).
+    /// PLANTED (InterestPastSellable): not asked.
     pub(crate) fn interest_bound(&self, mk: u32, t: usize, i: u64) -> u64 {
         let f = self.f();
         if i == 0 || f.has(Fault::InterestBoundOff) {
@@ -1342,7 +1495,19 @@ impl Run {
             weakest
         };
         let at_line = f.has(Fault::InterestBoundAtLine);
-        let ok = |j: u64| self.m.payable_with(mk, t, p, j, at_line);
+        let stands = {
+            let m = &self.m.markets[&mk];
+            [m.x, m.y][t] as u128
+        };
+        let ok = |j: u64| {
+            self.m
+                .payable_figures(mk, t, p, j, at_line)
+                .is_some_and(|(line, c, owed, b)| {
+                    line.inside(c, owed, b)
+                        && (f.has(Fault::InterestPastSellable)
+                            || stands + b >= line.sd as u128 + line.floor as u128)
+                })
+        };
         if ok(i) {
             return i;
         }

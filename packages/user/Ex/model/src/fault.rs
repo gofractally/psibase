@@ -232,8 +232,8 @@ faults! {
     WeakestByBorrowed = "line", "the weakest chosen by collateral over the atoms borrowed, not over debt shares (interest before a later borrow is not counted)";
     CoverFromSpot = "wall", "a cover step taking from a SPOT row";
     LossReserveFirst = "loss", "the loss taken from the reserve before the pot";
-    LostUntold = "loss", "event 15 does not say what went to LOST (its last figure is 0)";
-    LostUnanswered = "loss", "the query answers `lost` as 0";
+    LostUntold = "", "event 15 does not say what went to LOST (its last figure is 0)";
+    LostUnanswered = "", "the query answers `lost` as 0";
     PayBackPenalty = "payback", "a penalty charged on payBack";
     InterestAfterStep = "interest", "interest charged at the rate after the step";
     InterestWholeGap = "interest", "interest charged for the whole gap, not for at most accrue_max";
@@ -322,6 +322,12 @@ faults! {
     CoverPaysAnyLevel = "", "the pool's own reach taken out alone: a cover takes a level the pool's price has not reached, at whatever price it names";
     LevelFigureUnasked = "", "a cover's fill at a level is made without asking whether the level's figures take it: where the accumulator would pass its type the step answers `overflow`";
     DryCoverUnsaid = "", "a cover step that was due and sold nothing at a pool that can sell none of the token is not said (`dry`): the step check passes it";
+    LegReadsWholeReserve = "band", "a trade's pool leg pays out a token down to what is lent of it, `R[t] >= SD[t]` (the reading before 19 Dec): it may leave the pool less above its floor than is lent, so that a cover of all of it cannot be made";
+    SliceUnaskedI16 = "", "the exit slice's cut does not ask whether the weakest positions can still be covered in full (the rule before 19 Dec's ruling C): one slice may thin the pool past what a cover can buy";
+    LineFloorUnread = "", "M3 and I16 read `z > 0` (before 19 Dec's ruling C): a pool left under its floor by the covers of every debt counts as able to make them";
+    DebtLimitOfReserve = "creation", "the debt limit is read of the pool's whole reserve, not of the reserve above its floor (before 19 Dec's ruling C): by 9m's borrow, the slice's cut, C3's `at its limit` and the leaver's-wait trial";
+    InterestPastSellable = "", "C4b does not ask whether the tokens are there at the pool as it stands: a clock step's interest may put what is lent over what the pool can sell above its floor";
+    ClockK1ChargedOnly = "", "K1c follows only a clock step whose interest was due (before 19 Dec's ruling C): a position the slice's thinning put outside waits for the next step that charges or the next taker";
 }
 
 /// A set of planted faults. Run 5, 19 Dec (the coordinator's "widening the planted-fault
