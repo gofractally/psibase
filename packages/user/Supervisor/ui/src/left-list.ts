@@ -1,4 +1,5 @@
-import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
+import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
+import { accountNumberFromString } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 // APPS THE VISITOR LOGGED OUT OF WHERE THE SIGN-IN PAGES' RECORDS COULD NOT
 // BE WRITTEN (gofractally/psibase#2390). An app's own "Log out" is done by
 // the supervisor's frame under the app's page (host/sign-out.ts), with no
@@ -21,10 +22,10 @@ const APP = appNamePattern;
 const MOST = 16;
 const KEPT_SECONDS = 30 * 24 * 3600;
 
-/** The names a cookie's value lists: each once, only names. */
-export const namesIn = (value: string | undefined): string[] => {
+/** The names a cookie's value lists: each once, only names of `form` (an app's, unless an account's is asked for). */
+export const namesIn = (value: string | undefined, form: RegExp = APP): string[] => {
     const names: string[] = [];
-    for (const each of (value ?? "").split(".")) if (APP.test(each) && !names.includes(each)) names.push(each);
+    for (const each of (value ?? "").split(".")) if (form.test(each) && !names.includes(each)) names.push(each);
     return names.slice(-MOST);
 };
 
@@ -71,7 +72,10 @@ export const takeLeft = (): string[] => {
 // ACCOUNTS THAT SIGNED OUT OF THE DOCK where the sign-in pages' record could not be written: the same, for the
 // account's own mark there (sign-in/device.ts `signedOut`: the account is listed, and its passkey is what gets back
 // in). Account names, which are nothing secret; taking them up only ever makes the sign-in pages ask for a passkey.
+// AN ACCOUNT'S NAME, BY THE ONE SHARED RULE FOR ONE (shared-ui account-form.ts `accountNamePattern`), which is not an
+// app's: an account's name may begin with a digit, and one that does is noted as any other.
 const OUT = secure ? "__Host-OUT" : "OUT";
+const ACCOUNT = accountNamePattern;
 
 const readOut = (): string[] => {
     try {
@@ -80,6 +84,7 @@ const readOut = (): string[] => {
                 .split(/;\s*/)
                 .find((part) => part.startsWith(`${OUT}=`))
                 ?.slice(OUT.length + 1),
+            ACCOUNT,
         );
     } catch {
         return [];
@@ -97,7 +102,7 @@ const writeOut = (accounts: string[]) => {
 /** For the frame under the dock's page: `account` signed out of the dock. */
 export const noteSignedOut = (account: string): void => {
     // (`namesIn` keeps only names: anything else given here is not written.)
-    writeOut(namesIn([...readOut().filter((each) => each !== account), account].join(".")));
+    writeOut(namesIn([...readOut().filter((each) => each !== account), account].join("."), ACCOUNT));
 };
 
 /** For a sign-in page, as it starts: the accounts that were noted, once. The cookie is removed. */
@@ -105,6 +110,19 @@ export const takeSignedOut = (): string[] => {
     const accounts = readOut();
     if (accounts.length) writeOut([]);
     return accounts;
+};
+
+// AN ACCOUNT THAT WAS LOGGED IN TO AGAIN WITH ITS PASSKEY IS NO LONGER NOTED. The note is written by every sign-out
+// of the dock (host/sign-out.ts: the frame cannot tell whether the record it marks is the sign-in pages'), and a
+// sign-in page takes it up only as it starts. One that was open already, in another tab, can log the account in
+// again while the note stands: the next page to start would take the older note up and sign the account out of
+// every app once more. By the account's number: a name that is stored hashed is written two ways.
+/** For a sign-in page: `account` proved itself with its passkey (sign-in/device.ts `markSignedOut`); the note of its sign-out is dropped. */
+export const forgetSignedOut = (account: string): void => {
+    const number = accountNumberFromString(account);
+    const accounts = readOut();
+    const others = accounts.filter((each) => each !== account && (number === 0n || accountNumberFromString(each) !== number));
+    if (others.length !== accounts.length) writeOut(others);
 };
 
 // WHAT A SIGN-IN PAGE DOES WITH ITS OWN RECORDS FOR WHAT WAS NOTED, as it starts and before it decides anything for

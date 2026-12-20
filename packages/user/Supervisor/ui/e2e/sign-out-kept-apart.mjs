@@ -74,9 +74,11 @@
 // FAULT IT IS HELD AGAINST (planted in host/entered-as.ts `nothingLeft`, built and installed in place of the tree's
 // page): the short path taken whenever the frame's own record names an account, its note and the vault's frame not
 // compared. 4.1 fails: after the other account's row is pressed the wallet's page still says the account before,
-// while its host takes the browser for the new one; 4.2 fails the same way, loaded again. (And 3.4, which is open
-// on head, holds under that fault: a failure too.) With the short path never taken (head before
-// gofractally/psibase#2810), 1.4, 4.3 and 4.6 fail: `sites` is asked once in each load.
+// while its host takes the browser for the new one; 4.2 fails the same way, loaded again. With the short path never
+// taken (head before gofractally/psibase#2810), 1.4, 4.3 and 4.6 fail: `sites` is asked once in each load.
+// AND (planted in host/sign-out.ts `signOutOf`): the account noted for the sign-in pages only where the frame finds
+// no record under their record's name (head before gofractally/psibase#2831's first half). 3.2 fails: the wallet B
+// opens says A.
 //
 //   VAULT_PARTITIONED=1 FRAMES_PARTITIONED=1 VAULT_APPROVE=1 [HASHED_USER=1]
 //       node --import <a folder that holds partitioned.mjs beside playwright-core>/partitioned.mjs sign-out-kept-apart.mjs
@@ -91,13 +93,16 @@ if (ENGINE !== "chromium" || SWITCHES.some((name) => process.env[name] !== "1"))
 }
 
 // OPEN ON HEAD (issue 2831). The lines named here, by their ids, FAIL on head: after Home's "Sign out" in a browser
-// that keeps the frames apart, the wallet at its own address goes on as the account that left, also for the next
-// person who signs up in that browser. They are walked and held as every other line. One that fails is printed in
-// full with "OPEN (issue 2831)" where "FAIL" would stand, and is counted apart. ONE THAT HOLDS IS A FAILURE ("no
-// longer open"): the day the hole is mended this list is emptied, or the walk is red. Nothing else is softened: the
-// walk passes only if every other line held AND every line named here failed.
+// that keeps the frames apart, the wallet at its own address goes on as the account that left UNTIL A SIGN-IN PAGE
+// IS OPENED in that browser (2.2, 2.3: nobody has opened one yet). They are walked and held as every other line.
+// One that fails is printed in full with "OPEN (issue 2831)" where "FAIL" would stand, and is counted apart. ONE
+// THAT HOLDS IS A FAILURE ("no longer open"): the day the hole is mended this list is emptied, or the walk is red.
+// Nothing else is softened: the walk passes only if every other line held AND every line named here failed.
+// (3.2 to 3.4 were on this list: the next person got the wallet of the one who left. They hold since the frame that
+// does Home's sign-out notes the account for the sign-in pages whatever record it finds, host/sign-out.ts: B passes
+// a sign-in page to sign up, and that page ends A's session at the wallet's host.)
 const OPEN_ISSUE = "2831";
-const OPEN_ON_HEAD = ["2.2", "2.3", "3.2", "3.3", "3.4"];
+const OPEN_ON_HEAD = ["2.2", "2.3"];
 
 const WALLET = "tokens";
 const AT = { wallet: `${WALLET}.${ROOT}`, home: `home.${ROOT}`, signIn: `supervisor.${ROOT}`, vault: `vault.${ROOT}` };
