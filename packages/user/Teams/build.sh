@@ -47,7 +47,7 @@ pages() {
     out=$1
     layer=$2
     case "$out" in preview | preview-check) ;; *) echo "build.sh: not a directory this script makes: $out" >&2; exit 1 ;; esac
-    for file in index.html style.css icon.svg apple-touch-icon.png icon-192.png icon-512.png manifest.webmanifest js/typed.js js/ways.js js/app.js; do put "site/$file" "$out/$file"; done
+    for file in index.html style.css icon.svg apple-touch-icon.png icon-192.png icon-512.png manifest.webmanifest js/typed.js js/ways.js js/rows.js js/app.js; do put "site/$file" "$out/$file"; done
     put "$layer" "$out/js/data.js"
 }
 # The preview: the pages on made-up data, and what a network serves at
