@@ -426,8 +426,11 @@ impl App {
     /// For a broker process: the key whose kept passphrase THIS terminal
     /// is to be asked for now (its person chose that account on the
     /// sign-in screen, and its key is locked). Once for each asking.
-    pub fn wants_key(&mut self) -> Option<String> {
-        self.signin.as_mut().and_then(|signin| signin.wanted())
+    pub fn wants_key(&mut self, driver: &mut Driver) -> Option<String> {
+        let wanted = self.signin.as_mut().and_then(|signin| signin.wanted());
+        // (The wait for the terminal's answer began: the screen's wake is for its end.)
+        self.signin_wake(driver);
+        wanted
     }
 
     /// This terminal's answer to that: what it keeps for the key `name`.
@@ -463,6 +466,9 @@ impl App {
     /// was the terminal's in the driver is dropped.
     pub fn leave(mut self, driver: &mut Driver) {
         self.leave_presentation(driver);
+        // (Its sign-in screen goes with it, and that screen's wake.)
+        self.signin = None;
+        self.signin_wake(driver);
         driver.detach(self.seat);
     }
 
@@ -490,6 +496,7 @@ impl App {
             .given(terminal.passphrase.clone())
             .keeping(terminal.kept.clone())
             .opening(self.headless.map(|headless| !headless))
+            .delivering(driver.hand_over(self.seat))
             .at(&driver.root_authority())
             .on(&self.network, &driver.chain)
     }
@@ -736,11 +743,19 @@ impl App {
     /// acts on what came up for it, and its sign-in screen goes on.
     pub async fn after(&mut self, driver: &mut Driver) -> bool {
         self.settle(driver);
-        // What the browser brought to the sign-in screen, and its countdown.
+        // What the browser brought for this terminal's sign-in screen: it
+        // came on the driver's channel, which the loop waited on. (With no
+        // screen that waits for it, it is dropped.) And what time did to
+        // that screen.
+        let handed = driver.handed_over(self.seat);
         let mut handled = false;
         if let Some(signin) = self.signin.as_mut() {
-            handled |= signin.poll(driver.vault());
+            for (handoff, delivery) in handed {
+                handled |= signin.delivered(handoff, delivery, driver.vault());
+            }
+            handled |= signin.time_passed();
         }
+        self.signin_wake(driver);
         // The sign-in screen has something to ask the node.
         if let Some(attempt) = self
             .signin
@@ -762,9 +777,29 @@ impl App {
                     Err(error) => signin.failed(format!("{error:#}"), driver.vault()),
                 }
             }
+            self.signin_wake(driver);
             return true;
         }
         handled
+    }
+
+    /// THE SIGN-IN SCREEN'S OWN WAKE. While it shows what changes with
+    /// time alone (the countdown of the wait for the browser; the wait
+    /// for this terminal's answer about a kept passphrase) it has ONE
+    /// wake pending, for the moment that next changes, as a view has
+    /// ([`Driver::wake`]): the loop turns then, and the screen is looked
+    /// at. A wake that is pending is left as it is: asked for again at
+    /// every turn of the loop, it would never come. When the screen
+    /// shows nothing of the kind, or is gone, its wake is taken back, and
+    /// nothing wakes the terminal for it.
+    fn signin_wake(&mut self, driver: &mut Driver) {
+        use crate::driver::SIGN_IN_WAKE;
+        let wanted = self.signin.as_ref().and_then(|signin| signin.wake_ms());
+        match (wanted, driver.wake_pending(self.seat, SIGN_IN_WAKE)) {
+            (Some(ms), None) => driver.wake(self.seat, SIGN_IN_WAKE, ms),
+            (None, Some(_)) => driver.wake(self.seat, SIGN_IN_WAKE, 0),
+            _ => {}
+        }
     }
 
     pub fn resize(&mut self, driver: &mut Driver, size: (u16, u16)) {
@@ -800,6 +835,8 @@ impl App {
                 if let crate::signin::Step::Leave = signin.key(&key, driver.vault()) {
                     self.signin = None;
                 }
+                // (A key may have begun the wait for the browser, or ended it.)
+                self.signin_wake(driver);
                 return;
             }
             // The client's own keys: F1 and Ctrl-G. Never sent to a view.
@@ -1114,6 +1151,7 @@ impl App {
             if self.signin.take().is_none() && !self.direct {
                 self.toggle_home(driver);
             }
+            self.signin_wake(driver);
         } else if account.contains(&x) && self.signin.is_none() {
             driver.terminal(self.seat).sign_in_request = Some(String::new());
             self.settle(driver);
@@ -1870,6 +1908,121 @@ mod tests {
                 && text.contains("exchange1 says: cancel order 7 at its time"),
             "{text}"
         );
+    }
+
+    /// THE SIGN-IN SCREEN LOOKS FOR NOTHING ON A CLOCK. What the browser
+    /// delivered comes to it from the loop, which waited for it on the
+    /// driver's channel. While it shows a countdown it has one wake
+    /// pending, its own; when it shows none, or is gone, it has none.
+    /// (The listener is one that listens nowhere: no port is opened.)
+    ///
+    /// FAULTS CAUGHT: a delivery the driver drops; one the terminal does
+    /// not give to its screen; a countdown with no wake; a wake asked for
+    /// again at every turn of the loop; a wake that stays when the
+    /// countdown is gone, at a turn and at a key.
+    #[tokio::test]
+    async fn the_sign_in_screen_gets_the_browsers_delivery_from_the_loop_and_is_woken_for_its_countdown_only(
+    ) {
+        use crate::driver::SIGN_IN_WAKE;
+        use crate::handoff::Delivery;
+        use crate::signin::SignIn;
+        let (mut driver, _plugin, _home) = a_driver("tui-signin-loop", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let mut app = App::new(&mut driver, 1, false, Vec::new(), "psibase.test", (100, 30));
+        let pending = |driver: &Driver| driver.wake_pending(1, SIGN_IN_WAKE);
+        let limit = Duration::from_secs(10);
+        let far = || Instant::now() + Duration::from_secs(300);
+        // (No record sealed to this terminal: the screen that takes it says so, to the tab too.)
+        let delivery = || {
+            let (verdict, answer) = std::sync::mpsc::channel();
+            let sealed = "bm90IGEgcmVjb3Jk".to_string();
+            (Delivery { sealed, verdict }, answer)
+        };
+
+        // The screen's list: nothing on it changes with time, and nothing is to wake the terminal.
+        app.show_sign_in(&driver);
+        app.after(&mut driver).await;
+        assert_eq!(pending(&driver), None);
+
+        // IT WAITS FOR THE BROWSER, with a countdown: one wake is pending, and it stays THAT one while
+        // the loop turns for other things.
+        let (screen, handoff) = SignIn::waiting_for_a_test(far());
+        app.signin = Some(screen);
+        app.after(&mut driver).await;
+        let first = pending(&driver).expect("a countdown is shown and no wake is pending");
+        app.after(&mut driver).await;
+        assert_eq!(
+            pending(&driver),
+            Some(first),
+            "the wake was asked for again"
+        );
+        // THE WAKE COMES (within the second): a step of the driver ends for it, and at the terminal's
+        // turn the next one is asked for.
+        let came = tokio::time::timeout(limit, async {
+            while pending(&driver) == Some(first) {
+                driver.step(Duration::from_secs(5)).await;
+            }
+        });
+        assert!(came.await.is_ok(), "the screen's wake did not come");
+        assert_eq!(pending(&driver), None);
+        app.after(&mut driver).await;
+        assert!(pending(&driver).is_some_and(|next| next != first));
+        assert!(app.waits_for_the_browser());
+
+        // THE BROWSER DELIVERS. The listener's thread hands it into the driver's channel; the next step
+        // of the driver takes it from there, and at the terminal's turn the screen has it.
+        let hand = driver.hand_over(1);
+        let (handed, answer) = delivery();
+        let taken = std::thread::spawn(move || hand(handoff, handed));
+        assert!(taken.join().unwrap());
+        assert!(app.waits_for_the_browser(), "nothing turned yet");
+        let turned = tokio::time::timeout(limit, async {
+            while app.waits_for_the_browser() {
+                driver.step(Duration::from_secs(5)).await;
+                app.after(&mut driver).await;
+            }
+        });
+        assert!(
+            turned.await.is_ok(),
+            "the delivery did not reach the screen"
+        );
+        assert!(matches!(answer.try_recv(), Ok(Err(_))), "the tab is told");
+        // The hand-off is over: no countdown, and no wake.
+        assert_eq!(pending(&driver), None);
+
+        // A DELIVERY FOR A TERMINAL WHOSE SCREEN IS GONE is dropped at its next turn: that tab's verdict
+        // is nobody's.
+        app.signin = None;
+        let (handed, answer) = delivery();
+        assert!(driver.hand_over(1)(handoff, handed));
+        driver.step(Duration::from_secs(5)).await;
+        app.after(&mut driver).await;
+        assert_eq!(
+            answer.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        );
+
+        // THE WAIT IS CANCELLED WITH A KEY while it counts down: the wake goes with the countdown, at
+        // the key.
+        let (screen, _) = SignIn::waiting_for_a_test(far());
+        app.signin = Some(screen);
+        app.after(&mut driver).await;
+        assert!(pending(&driver).is_some());
+        press(&mut app, &mut driver, &["Esc"]);
+        assert!(!app.waits_for_the_browser());
+        assert_eq!(
+            pending(&driver),
+            None,
+            "no countdown, and its wake is pending"
+        );
+        // And a countdown that is gone at a turn of the loop (the screen was taken away).
+        let (screen, _) = SignIn::waiting_for_a_test(far());
+        app.signin = Some(screen);
+        app.after(&mut driver).await;
+        assert!(pending(&driver).is_some());
+        app.signin = None;
+        app.after(&mut driver).await;
+        assert_eq!(pending(&driver), None);
     }
 
     /// A plugin's request for the user's files brings up clpsi's OWN

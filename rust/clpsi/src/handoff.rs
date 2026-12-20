@@ -627,7 +627,6 @@ pub type Verdict = std::result::Result<(String, String), String>;
 
 pub struct Listener {
     pub port: u16,
-    pub deliveries: mpsc::Receiver<Delivery>,
     stop: Stopper,
 }
 
@@ -813,8 +812,26 @@ impl Listener {
     /// and nothing else; a POST with another nonce is refused and does not
     /// count; the first with the right nonce is handed out, and when its
     /// verdict is in the listener is done, whatever the verdict.
-    pub fn start(port: u16, nonce: &[u8]) -> Result<Listener> {
-        Self::start_saying(port, nonce, crate::dev_log)
+    ///
+    /// `hand`: WHERE THE DELIVERY GOES. It is called on the listener's own
+    /// thread with the one delivery that counts, and passes it to whoever
+    /// waits for it (a terminal's loop, on a channel that loop waits on:
+    /// nobody has to look for a delivery from time to time). `false`:
+    /// nobody takes it any more, and the tab is told so.
+    pub fn start(
+        port: u16,
+        nonce: &[u8],
+        hand: impl FnMut(Delivery) -> bool + Send + 'static,
+    ) -> Result<Listener> {
+        Self::start_saying(port, nonce, hand, crate::dev_log)
+    }
+
+    /// A listener that listens nowhere, for a test of a screen that
+    /// holds one: no port is opened and no thread runs.
+    #[cfg(test)]
+    pub(crate) fn of_a_test() -> Listener {
+        let (stop, _) = Stopper::pair().unwrap();
+        Listener { port: 0, stop }
     }
 
     /// `start`, with where the developer's lines go: one line for each
@@ -823,6 +840,7 @@ impl Listener {
     fn start_saying(
         port: u16,
         nonce: &[u8],
+        mut hand: impl FnMut(Delivery) -> bool + Send + 'static,
         say: impl Fn(&str) + Send + 'static,
     ) -> Result<Listener> {
         let listener =
@@ -836,7 +854,6 @@ impl Listener {
         // (Not to wait in `accept`: the thread waits in `knock_or_stop`, for the port and the stopper at once.)
         listener.set_nonblocking(true)?;
         let nonce = b64(nonce);
-        let (deliveries_tx, deliveries) = mpsc::channel();
         let (stop, stopped) = Stopper::pair()?;
         std::thread::spawn(move || loop {
             // THE THREAD WAITS HERE, with no time limit. Dropped or told to stop: the port is closed.
@@ -874,7 +891,7 @@ impl Listener {
             }
             say(HANDOFF_RECEIVED);
             let (verdict, answer) = mpsc::channel();
-            if deliveries_tx.send(Delivery { sealed, verdict }).is_err() {
+            if !hand(Delivery { sealed, verdict }) {
                 respond(&mut stream, "410 Gone", &html("Not signed in", FAILED_PAGE));
                 return;
             }
@@ -891,11 +908,7 @@ impl Listener {
             // One delivery: the port is closed with the listener.
             return;
         });
-        Ok(Listener {
-            port,
-            deliveries,
-            stop,
-        })
+        Ok(Listener { port, stop })
     }
 
     /// Stops listening (a paste came first; the user gave up): the
@@ -1482,6 +1495,13 @@ mod tests {
         Ok(reply)
     }
 
+    /// A listener on a port the system picks, and what it hands out.
+    fn listening(nonce: &[u8]) -> (Listener, mpsc::Receiver<Delivery>) {
+        let (hand, deliveries) = mpsc::channel();
+        let hand = move |delivery| hand.send(delivery).is_ok();
+        (Listener::start(0, nonce, hand).unwrap(), deliveries)
+    }
+
     fn post(port: u16, path: &str, b: &str, n: &str) -> std::io::Result<String> {
         let body = format!("b={b}&n={n}");
         request(
@@ -1586,7 +1606,7 @@ mod tests {
     #[test]
     fn the_listener_answers_one_post_with_the_right_nonce_on_loopback_and_then_is_gone() {
         let nonce: Vec<u8> = (0u8..16).collect();
-        let listener = Listener::start(0, &nonce).unwrap();
+        let (listener, deliveries) = listening(&nonce);
         let port = listener.port;
         assert!(port >= 1024);
         // Not reachable by this machine's other addresses: only 127.0.0.1 is bound.
@@ -1621,15 +1641,12 @@ mod tests {
         assert!(
             reply.starts_with("HTTP/1.1 403") && reply.contains("did not sign the terminal in")
         );
-        assert!(listener.deliveries.try_recv().is_err());
+        assert!(deliveries.try_recv().is_err());
         // The one that counts: the tab is answered from the verdict, which
         // names the account and network as the terminal read them.
         let n = b64(&nonce);
         let poster = std::thread::spawn(move || post(port, PATH, "c2VhbGVk", &n).unwrap());
-        let delivery = listener
-            .deliveries
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap();
+        let delivery = deliveries.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(delivery.sealed, "c2VhbGVk");
         delivery
             .verdict
@@ -1655,7 +1672,9 @@ mod tests {
     ) {
         let nonce = vec![9u8; 16];
         let (lines_tx, lines) = mpsc::channel::<String>();
-        let listener = Listener::start_saying(0, &nonce, move |line| {
+        let (hand, deliveries) = mpsc::channel();
+        let hand = move |delivery| hand.send(delivery).is_ok();
+        let listener = Listener::start_saying(0, &nonce, hand, move |line| {
             let _ = lines_tx.send(line.to_string());
         })
         .unwrap();
@@ -1671,10 +1690,7 @@ mod tests {
         // This sign-in's: a line that says it matched.
         let n = b64(&nonce);
         let poster = std::thread::spawn(move || post(port, PATH, "c2VhbGVkLXNlY3JldA", &n));
-        let delivery = listener
-            .deliveries
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap();
+        let delivery = deliveries.recv_timeout(Duration::from_secs(5)).unwrap();
         let line = lines.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(line, "sign-in: hand-off received; its nonce matched");
         delivery
@@ -1691,13 +1707,10 @@ mod tests {
     fn a_failed_verdict_is_a_page_that_says_to_look_at_the_terminal_and_a_stopped_listener_is_closed(
     ) {
         let nonce = vec![7u8; 16];
-        let listener = Listener::start(0, &nonce).unwrap();
+        let (listener, deliveries) = listening(&nonce);
         let (port, n) = (listener.port, b64(&nonce));
         let poster = std::thread::spawn(move || post(port, PATH, "eA", &n).unwrap());
-        let delivery = listener
-            .deliveries
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap();
+        let delivery = deliveries.recv_timeout(Duration::from_secs(5)).unwrap();
         delivery.verdict.send(Err("expired".to_string())).unwrap();
         let reply = poster.join().unwrap();
         assert!(
@@ -1705,7 +1718,7 @@ mod tests {
                 && reply.contains("Look at the terminal")
                 && !reply.contains("expired")
         );
-        let listener = Listener::start(0, &nonce).unwrap();
+        let (listener, _deliveries) = listening(&nonce);
         let port = listener.port;
         listener.stop();
         std::thread::sleep(Duration::from_millis(200));

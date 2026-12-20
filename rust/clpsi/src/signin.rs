@@ -29,7 +29,7 @@
 //! and puts its refusal in plain words ([`plainly`]). A key taken in from
 //! a file that turns out not to be the account's is put aside again.
 
-use crate::handoff::{self, Listener, Offer};
+use crate::handoff::{self, Delivery, Listener, Offer};
 use crate::keep::{Kept, Place, Wrote};
 use crate::vaultd::VaultClient;
 use psibase_client_plugin::term::{self, Key};
@@ -40,6 +40,9 @@ use std::time::{Duration, Instant};
 /// while it listens. (It holds the passphrase the key will be under:
 /// never `Debug`, as [`SignIn`], which holds it, never is.)
 struct Handoff {
+    /// Which hand-off of this process this is. What its listener hands
+    /// over says so ([`Hand`]), and the screen takes no other's.
+    id: u64,
     offer: Offer,
     listener: Option<Listener>,
     link: String,
@@ -52,6 +55,14 @@ struct Handoff {
     /// It will rest in a file: the screen says so.
     in_file: bool,
 }
+
+/// WHERE A SIGN-IN SCREEN'S LISTENER HANDS WHAT THE BROWSER DELIVERED: the
+/// number of the hand-off it listened for, and the delivery. It is called
+/// on the listener's thread and passes both to the terminal's loop, on the
+/// channel that loop waits on ([`crate::driver::Driver::hand_over`]); the
+/// loop gives them to the screen ([`SignIn::delivered`]). `false`: nobody
+/// takes it.
+pub type Hand = std::sync::Arc<dyn Fn(u64, Delivery) -> bool + Send + Sync>;
 
 /// How long a broker process waits for its terminal's answer to `want`
 /// before the user is asked for the passphrase.
@@ -270,6 +281,10 @@ pub struct SignIn {
     /// this process's environment says (`$CLPSI_NO_BROWSER`), for a
     /// session in the process that sits at the terminal.
     opens: Option<bool>,
+    /// Where this screen's listener hands a delivery ([`Hand`]). None: a
+    /// screen nobody's loop waits for; its listener is told that nobody
+    /// takes what it has.
+    hand: Option<Hand>,
 }
 
 /// What a key came to.
@@ -307,7 +322,34 @@ impl SignIn {
             chain: String::new(),
             verdict: None,
             opens: None,
+            hand: None,
         }
+    }
+
+    /// Where this screen's listener hands what the browser delivered.
+    pub fn delivering(mut self, hand: Hand) -> SignIn {
+        self.hand = Some(hand);
+        self
+    }
+
+    /// For tests: a screen that shows the link and waits for the browser
+    /// until `deadline`, as after `offer`, with a listener that listens
+    /// nowhere (no port is opened). With it: its hand-off's number.
+    #[cfg(test)]
+    pub(crate) fn waiting_for_a_test(deadline: Instant) -> (SignIn, u64) {
+        let mut screen = SignIn::new("", Vec::new(), "");
+        screen.stage = Stage::Waiting(Box::new(Handoff {
+            id: 7,
+            offer: Offer::new(0, "alice").unwrap(),
+            listener: Some(Listener::of_a_test()),
+            link: "https://psibase.example/common/cli-login".to_string(),
+            started: Instant::now(),
+            deadline,
+            passphrase: "a passphrase".to_string(),
+            made: false,
+            in_file: false,
+        }));
+        (screen, 7)
     }
 
     /// Whether this terminal's sign-in opens a browser (see `opens`).
@@ -404,6 +446,12 @@ impl SignIn {
             .unwrap_or(0);
         let started = Instant::now();
         let deadline = started + seconds("CLPSI_SIGNIN_TIMEOUT_S", 300);
+        // Which hand-off this is, and where its listener hands what the
+        // browser delivers: to the terminal's loop, with that number.
+        static HANDOFFS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = HANDOFFS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let hand = self.hand.clone();
+        let hand = move |delivery| hand.as_ref().is_some_and(|hand| hand(id, delivery));
         // The nonce is made first: the listener checks it.
         let made = Offer::new(0, &account).and_then(|mut offer| {
             // For tests only (as `clpsi sign-in --test-key`): a GIVEN
@@ -424,7 +472,7 @@ impl SignIn {
                     offer.machine = handoff::machine_name(machine.as_bytes());
                 }
             }
-            let listener = Listener::start(port, &offer.nonce);
+            let listener = Listener::start(port, &offer.nonce, hand);
             offer.port = listener.as_ref().map_or(port, |l| l.port);
             Ok((offer, listener))
         });
@@ -446,6 +494,7 @@ impl SignIn {
                     open_in_browser(&link);
                 }
                 self.stage = Stage::Waiting(Box::new(Handoff {
+                    id,
                     offer,
                     listener: Some(listener),
                     link,
@@ -463,6 +512,7 @@ impl SignIn {
                 );
                 self.stage = Stage::Paste {
                     handoff: Box::new(Handoff {
+                        id,
                         offer,
                         listener: None,
                         link,
@@ -478,22 +528,62 @@ impl SignIn {
         }
     }
 
-    /// What time and the browser brought: a delivery to the listener, or
-    /// the end of the wait. Called from the terminal's loop. `true`: the
-    /// screen changed.
-    pub fn poll(&mut self, vault: &VaultClient) -> bool {
-        let delivery = match &self.stage {
-            Stage::Waiting(handoff) | Stage::Paste { handoff, .. } => handoff
-                .listener
-                .as_ref()
-                .and_then(|l| l.deliveries.try_recv().ok()),
-            Stage::Asking { .. } => None,
-            _ => return false,
+    /// THE BROWSER DELIVERED, to the listener of the hand-off `id`. It is
+    /// taken (`take`) where that is the hand-off this screen waits for and
+    /// its listener is still there. Any other (a hand-off that is over; a
+    /// paste that came first) is dropped here, and its tab is told that
+    /// nobody was signed in. `true`: the screen changed.
+    ///
+    /// It comes from the terminal's loop, which waited for it ([`Hand`]):
+    /// this screen looks for no delivery on a clock.
+    pub fn delivered(&mut self, id: u64, delivery: Delivery, vault: &VaultClient) -> bool {
+        let waited_for = match &self.stage {
+            Stage::Waiting(handoff) | Stage::Paste { handoff, .. } => {
+                handoff.id == id && handoff.listener.is_some()
+            }
+            _ => false,
         };
-        if let Some(delivery) = delivery {
-            self.take(&delivery.sealed.clone(), Some(delivery.verdict), vault);
-            return true;
+        if waited_for {
+            self.take(&delivery.sealed, Some(delivery.verdict), vault);
         }
+        waited_for
+    }
+
+    /// IN HOW MANY MILLISECONDS THE SCREEN NEXT CHANGES BY TIME ALONE: the
+    /// countdown of the wait for the browser shows another second (or is
+    /// over), or the wait for the terminal's answer about a kept
+    /// passphrase is over. None: nothing on it changes with time. The
+    /// terminal's loop has ONE wake pending for that moment while the
+    /// screen is up, and none otherwise (`App::signin_wake`).
+    pub fn wake_ms(&self) -> Option<u32> {
+        self.wake_ms_at(Instant::now())
+    }
+
+    fn wake_ms_at(&self, now: Instant) -> Option<u32> {
+        let left = match &self.stage {
+            // (The countdown shows whole seconds: it changes when the time left passes one. The offer to
+            // paste comes at a whole second of it too.)
+            Stage::Waiting(handoff) => {
+                let left = handoff.deadline.saturating_duration_since(now);
+                Duration::from_nanos(left.subsec_nanos() as u64)
+            }
+            Stage::Asking {
+                since, told: true, ..
+            } => (*since + ASK_WAIT).saturating_duration_since(now),
+            _ => return None,
+        };
+        Some(left.as_millis() as u32 + 1)
+    }
+
+    /// WHAT TIME DID TO THE SCREEN: the wait for the browser is over, or
+    /// the wait for a terminal's answer. Looked at when the terminal's
+    /// loop turned (the screen's own wake makes it turn when one of the
+    /// two is due: [`SignIn::wake_ms`]). `true`: the screen changed.
+    pub fn time_passed(&mut self) -> bool {
+        self.time_passed_at(Instant::now())
+    }
+
+    fn time_passed_at(&mut self, now: Instant) -> bool {
         if let Stage::Asking {
             account,
             since,
@@ -501,7 +591,7 @@ impl SignIn {
         } = &self.stage
         {
             // The terminal did not answer (an older clpsi): the user is asked.
-            if since.elapsed() >= ASK_WAIT {
+            if now.saturating_duration_since(*since) >= ASK_WAIT {
                 self.stage = Stage::Passphrase {
                     account: account.clone(),
                     typed: String::new(),
@@ -511,7 +601,7 @@ impl SignIn {
             return false;
         }
         if let Stage::Waiting(handoff) = &self.stage {
-            if Instant::now() >= handoff.deadline {
+            if now >= handoff.deadline {
                 // The loopback delivery did not happen: the text is the way left.
                 let Stage::Waiting(mut handoff) = std::mem::replace(&mut self.stage, Stage::Menu)
                 else {
@@ -1434,6 +1524,97 @@ mod tests {
         write(&mut screen, &vault, "tkbznonku");
         press(&mut screen, &vault, &["Enter"]);
         assert!(screen.waits_for_the_browser(), "{}", screen.message);
+    }
+
+    // WHAT THE BROWSER DELIVERED IS TAKEN BY THE HAND-OFF WHOSE LISTENER IT
+    // CAME TO, AND BY NO OTHER SCREEN OR HAND-OFF. (The loop gives the
+    // screen whatever was handed over for its terminal: a hand-off that
+    // is over may still have had a delivery on its way.)
+    //
+    // FAULTS CAUGHT: any hand-off's delivery taken; one taken after the
+    // listener is gone (a paste came first).
+    #[test]
+    fn a_delivery_is_taken_by_the_hand_off_whose_listener_it_came_to_and_by_no_other() {
+        use mpsc::TryRecvError::Disconnected;
+        let (vault, _home) = a_vault("delivered");
+        let far = Instant::now() + Duration::from_secs(300);
+        // (No record sealed to this terminal: said on the screen and to the tab when it is taken.)
+        let delivery = || {
+            let (verdict, answer) = mpsc::channel();
+            let sealed = "bm90IGEgcmVjb3Jk".to_string();
+            (Delivery { sealed, verdict }, answer)
+        };
+        let (mut screen, id) = SignIn::waiting_for_a_test(far);
+        // ANOTHER HAND-OFF'S: dropped. The screen waits on, and that tab's verdict is nobody's.
+        let (other, answer) = delivery();
+        assert!(!screen.delivered(id + 1, other, &vault));
+        assert!(screen.waits_for_the_browser() && screen.message.is_empty());
+        assert_eq!(answer.try_recv(), Err(Disconnected));
+        // THIS HAND-OFF'S: taken. It does not open, which the screen and the tab say, and the hand-off
+        // is over, as with any delivery that does not open.
+        let (this, answer) = delivery();
+        assert!(screen.delivered(id, this, &vault));
+        assert!(!screen.waits_for_the_browser() && !screen.message.is_empty());
+        assert_eq!(answer.try_recv(), Ok(Err(screen.message.clone())));
+        // A screen that waits for no browser takes none.
+        let (late, answer) = delivery();
+        assert!(!screen.delivered(id, late, &vault));
+        assert_eq!(answer.try_recv(), Err(Disconnected));
+        // THE LISTENER IS GONE (a paste came first): what it still had on its way is not taken.
+        let (mut screen, id) = SignIn::waiting_for_a_test(far);
+        if let Stage::Waiting(handoff) = &mut screen.stage {
+            handoff.listener = None;
+        }
+        let (late, answer) = delivery();
+        assert!(!screen.delivered(id, late, &vault));
+        assert!(screen.waits_for_the_browser() && screen.message.is_empty());
+        assert_eq!(answer.try_recv(), Err(Disconnected));
+    }
+
+    // THE SCREEN SAYS WHEN IT NEXT CHANGES BY TIME ALONE, AND SAYS SO ONLY
+    // WHILE IT SHOWS SOMETHING THAT DOES: the countdown, to its next whole
+    // second; the wait for a terminal's answer, to its end. (Times are
+    // given: nothing here waits.)
+    //
+    // FAULTS CAUGHT: no wake for the countdown; a wake a second whatever
+    // the countdown shows; a wake for a screen that shows no time; the
+    // end of the wait for the browser not acted on.
+    #[test]
+    fn the_screen_says_when_its_countdown_next_changes_and_nothing_when_it_shows_none() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        // The list: nothing on it changes with time.
+        let screen = SignIn::new("alice", Vec::new(), "");
+        assert_eq!(screen.wake_ms_at(at(0)), None);
+        // THE WAIT FOR THE BROWSER, 300 s: the countdown shows whole seconds.
+        let (mut screen, _) = SignIn::waiting_for_a_test(at(300_000));
+        assert_eq!(screen.wake_ms_at(at(0)), Some(1));
+        assert_eq!(screen.wake_ms_at(at(250)), Some(751));
+        assert_eq!(screen.wake_ms_at(at(299_999)), Some(2));
+        assert!(!screen.time_passed_at(at(299_999)) && screen.waits_for_the_browser());
+        // It is over: the text to paste is the way left, and nothing changes with time any more.
+        assert!(screen.time_passed_at(at(300_000)));
+        assert!(matches!(screen.stage, Stage::Paste { .. }));
+        assert_eq!(
+            screen.message,
+            "No browser reached this terminal in time. If the page shows a response, paste it; or Esc and start again."
+        );
+        assert_eq!(screen.wake_ms_at(at(300_000)), None);
+        assert!(!screen.time_passed_at(at(400_000)));
+        // THE WAIT FOR A TERMINAL'S ANSWER (a broker process): 3 s from when the terminal was asked.
+        let asking = |told: bool| Stage::Asking {
+            account: "bob".to_string(),
+            since: at(1000),
+            told,
+        };
+        screen.stage = asking(false);
+        assert_eq!(screen.wake_ms_at(at(1500)), None);
+        screen.stage = asking(true);
+        assert_eq!(screen.wake_ms_at(at(1500)), Some(2501));
+        assert!(!screen.time_passed_at(at(3999)));
+        assert!(screen.time_passed_at(at(4000)));
+        assert!(matches!(screen.stage, Stage::Passphrase { .. }));
+        assert_eq!(screen.wake_ms_at(at(4000)), None);
     }
 
     // A key file is taken in under an account's NAME. For the text of a

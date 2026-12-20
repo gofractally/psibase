@@ -851,7 +851,7 @@ pub async fn serve(
             // Its person chose another account of the vault, and its key
             // is locked: THIS terminal is asked for what it keeps for that
             // key (its answer goes to its own sign-in screen: `lend`).
-            if let Some(name) = current.app.wants_key() {
+            if let Some(name) = current.app.wants_key(&mut driver) {
                 let _ = current.out.send(packed(kind::WANT, &name));
             }
             if current.app.over(&driver) {
@@ -1875,8 +1875,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn whether_a_browser_is_opened_is_each_terminals_own_from_its_hello_to_its_sign_in() {
+    // (In a runtime, as a terminal's keys always are: the sign-in screen that waits for the browser has
+    // its countdown's wake, which is a timer.)
+    #[tokio::test]
+    async fn whether_a_browser_is_opened_is_each_terminals_own_from_its_hello_to_its_sign_in() {
         let (mut driver, _plugin, _home) = crate::driver::tests::a_driver("browser", true);
         // Two terminals of one broker process: nobody is at the first
         // one's screen (`--no-browser`, or a script); somebody is at the
