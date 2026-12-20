@@ -29,8 +29,11 @@ pub const APP: &str = "mail";
 pub const CHAIN_HEX: &str = "0707070707070707070707070707070707070707070707070707070707070707";
 pub const CHAIN: [u8; 32] = [7u8; 32];
 
+/// An account's number, from its name or from the text of its number.
 pub fn number(name: &str) -> u64 {
-    roots::number_of(name).unwrap()
+    roots::number_of(name)
+        .or_else(|| AccountNumber::from_text(name).map(|account| account.value))
+        .unwrap()
 }
 
 /// A person's vault.
@@ -123,15 +126,31 @@ pub struct World {
     pub files: BTreeMap<(String, String), Vec<u8>>,
     /// Each device's own table, by account.
     pub devices: BTreeMap<String, Store>,
+    /// The device's clock when a module is started new (`call`): milliseconds since 1970. A module that
+    /// goes on (`again`) reads the clock as the test last set it (`broker::set_now`).
+    pub now_ms: u64,
+    /// How often the plugin wrote to the device's table.
+    pub table_writes: usize,
     /// What happened, in order: "tx <user>: <methods>", "write <user> <path>", "vault <user> <kind> <items>", "query <text>".
     pub log: Vec<String>,
     /// The next write to Files fails with these words.
     pub fail_write: Option<String>,
+    /// The vault answers nothing: it is locked.
+    pub vault_locked: bool,
+    /// Every `badge_changed` the plugin raised to its views, in order: the value.
+    pub raised: Vec<psibase_client_plugin::badge::Badge>,
 }
+
+/// The device's clock in a world as it is made: 1 January 2024, 00:00:00 UTC, in milliseconds. (Later than
+/// every time the tests' letters say, but for those a test dates ahead on purpose.)
+pub const NOW_MS: u64 = 1_704_067_200_000;
 
 impl World {
     pub fn with(names: &[&str]) -> World {
-        let mut world = World::default();
+        let mut world = World {
+            now_ms: NOW_MS,
+            ..World::default()
+        };
         for name in names {
             world.people.insert(name.to_string(), Person::new(name));
         }
@@ -145,7 +164,20 @@ impl World {
             .count()
     }
 
+    /// THE ACCOUNT `text` SAYS, as this world keeps it (the name it was made with): the node and the host
+    /// take an account by its name or by the text of its number, and both are the one account.
+    pub fn who(&self, text: &str) -> String {
+        let asked = AccountNumber::from_text(text).map(|account| account.value);
+        self.people
+            .keys()
+            .chain(self.keyless.iter())
+            .find(|name| asked.is_some() && Some(number(name)) == asked)
+            .cloned()
+            .unwrap_or_else(|| text.to_string())
+    }
+
     fn key_of(&self, account: &str) -> KeyOf {
+        let account = &self.who(account);
         let none = |state: u8| KeyOf {
             account: account.to_string(),
             app: APP.to_string(),
@@ -177,7 +209,7 @@ impl World {
             query[start..start + end].to_string()
         };
         if query.contains("noticed(") {
-            let to = quoted("to: \"");
+            let to = self.who(&quoted("to: \""));
             let there = self.notices.contains(&(to, user.to_string()));
             return format!("{{\"data\":{{\"noticed\":{there}}}}}");
         }
@@ -207,7 +239,33 @@ impl World {
         body: Vec<u8>,
     ) -> Result<Vec<u8>, String> {
         broker::reset();
+        broker::set_now(self.now_ms);
+        mail_client_plugin::badge::forget();
         broker::login(plugin, user, APP, CHAIN_HEX);
+        self.serve(user, from, origin, method, body)
+    }
+
+    /// THE SAME MODULE GOES ON: a call of `method` to the plugin as it stands after the calls before
+    /// (what it keeps in memory is there), `user` being the account signed in to it.
+    pub fn again(&mut self, user: &str, method: &str, body: Vec<u8>) -> Result<Vec<u8>, String> {
+        self.serve(user, "mail/view", APP, method, body)
+    }
+
+    /// Another account signs in to the module as it stands (the broker's `login` again).
+    pub fn sign_in(&mut self, user: &str) {
+        broker::login(plugin, user, APP, CHAIN_HEX);
+    }
+
+    fn serve(
+        &mut self,
+        user: &str,
+        from: &str,
+        origin: &str,
+        method: &str,
+        body: Vec<u8>,
+    ) -> Result<Vec<u8>, String> {
+        // (The plugin is told the account as `user` writes it; the world serves the one account.)
+        let user = &self.who(user);
         let request = 5;
         rt::deliver(
             Envelope {
@@ -230,6 +288,15 @@ impl World {
                         Err(String::from_utf8_lossy(&envelope.body).to_string())
                     };
                 }
+                if envelope.in_reply_to.is_none()
+                    && envelope.request == 0
+                    && envelope.to == psibase_client_plugin::envelope::VIEWS
+                    && envelope.method == "badge_changed"
+                {
+                    let (value,): (psibase_client_plugin::badge::Badge,) =
+                        psio::from_pssz(&envelope.body).unwrap();
+                    self.raised.push(value);
+                }
                 if envelope.in_reply_to.is_some() || envelope.request == 0 {
                     continue;
                 }
@@ -239,6 +306,16 @@ impl World {
                         let (account, app): (String, String) =
                             psio::from_pssz(&envelope.body).unwrap();
                         assert_eq!(app, APP, "a key in another app was asked for");
+                        // (As the key directory itself: it takes an account's NAME and no other text.)
+                        if roots::number_of(&account).is_none() {
+                            broker::reply(
+                                plugin,
+                                id,
+                                psibase_client_plugin::envelope::ERROR,
+                                psio::to_pssz(&format!("{account:?} is not an account name")),
+                            );
+                            continue;
+                        }
                         psio::to_pssz(&self.key_of(&account))
                     }
                     ("ipfs", "app_read") => {
@@ -325,6 +402,15 @@ impl World {
                             !a.items.is_empty(),
                             "the vault refuses an ask with no items"
                         );
+                        if self.vault_locked {
+                            broker::reply(
+                                plugin,
+                                id,
+                                psibase_client_plugin::envelope::ERROR,
+                                psio::to_pssz(&"the vault is locked".to_string()),
+                            );
+                            continue;
+                        }
                         self.log
                             .push(format!("vault {user} {} {}", a.key.kind, a.items.len()));
                         psio::to_pssz(&self.people[user].decap(&a.key, &a.items))
@@ -336,6 +422,7 @@ impl World {
                     }
                     (HOST, "table_apply") => {
                         let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
+                        self.table_writes += 1;
                         let store = self.devices.entry(user.to_string()).or_default();
                         psio::to_pssz(&store.apply(&a.writes))
                     }

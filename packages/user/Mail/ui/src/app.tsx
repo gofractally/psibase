@@ -12,7 +12,7 @@ import type { ClientPluginState } from "@psibase/common-lib";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { type Draft, MAX_BODY, MAX_SUBJECT, cleanTo, emptyDraft, fullTime, listTime, replyTo, sentWords, subjectOf, unreadCount, whyNot } from "@/lib";
+import { type Draft, MAX_BODY, MAX_SUBJECT, cleanTo, emptyDraft, fullTime, letterAt, listTime, replyTo, sentWords, subjectOf, unreadCount, whyNot } from "@/lib";
 import { type MailPlugin, type Message, SENT } from "@/plugin";
 
 import { leaveField, quietProps } from "../../../CommonApi/common/packages/common-lib/src/quiet-field";
@@ -25,6 +25,8 @@ export type AppProps = {
     every: (ms: number, work: () => unknown) => () => void;
     /** The time now: the tests give their own. */
     now?: () => number;
+    /** The path the page was opened at (`location.pathname`): a letter's own place opens that letter (`letterAt`). */
+    place?: string;
 };
 
 /** How often the inbox is read again while the page is shown. */
@@ -141,7 +143,7 @@ const Letter = ({ letter, folder, onBack, onReply }: { letter: Message; folder: 
     </article>
 );
 
-const Mailbox = ({ plugin, user, every, now }: { plugin: MailPlugin; user: string; every: AppProps["every"]; now: () => number }) => {
+const Mailbox = ({ plugin, user, every, now, asked }: { plugin: MailPlugin; user: string; every: AppProps["every"]; now: () => number; asked: string | null }) => {
     const [folder, setFolder] = useState<Folder>("inbox");
     const [inbox, setInbox] = useState<Message[] | null>(null);
     const [unopened, setUnopened] = useState(0);
@@ -155,6 +157,8 @@ const Mailbox = ({ plugin, user, every, now }: { plugin: MailPlugin; user: strin
     const [checking, setChecking] = useState(false);
     /** One send at a time, whatever is pressed: kept outside what is drawn, so that two presses in one turn are one. */
     const busy = useRef(false);
+    /** The letter the address asks for, until the inbox was read once: it is opened then, or it is not there. */
+    const toOpen = useRef(asked);
 
     const readInbox = useCallback(async () => {
         setChecking(true);
@@ -202,6 +206,16 @@ const Mailbox = ({ plugin, user, every, now }: { plugin: MailPlugin; user: strin
             void plugin.call("mark_read", { id: letter.id }).catch(() => undefined);
         }
     };
+    // THE LETTER THE ADDRESS ASKS FOR (a notice of the app's icon was pressed): opened as a press on its row opens
+    // it, once, when the inbox was first read. Not among the account's letters: the list, and nothing is said.
+    useEffect(() => {
+        if (!inbox || !toOpen.current) return;
+        const letter = inbox.find((other) => other.id === toOpen.current);
+        toOpen.current = null;
+        if (letter) openLetter(letter);
+        // (At the inbox's first read only: what opens a letter is not a reason to look again.)
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [inbox]);
     const compose = (start: Draft) => {
         leaveField();
         setSaid("");
@@ -301,7 +315,7 @@ const Mailbox = ({ plugin, user, every, now }: { plugin: MailPlugin; user: strin
     );
 };
 
-export const App = ({ plugin, every, now = Date.now }: AppProps) => {
+export const App = ({ plugin, every, now = Date.now, place = "" }: AppProps) => {
     const [state, setState] = useState<ClientPluginState>(() => plugin.state());
     useEffect(() => plugin.onState(setState), [plugin]);
     /** Signed in: the account; nobody: ""; not known yet: undefined. */
@@ -310,5 +324,5 @@ export const App = ({ plugin, every, now = Date.now }: AppProps) => {
     // (Signing in is Home's, in Home's bar: this page has no sign-in of its own, and no button for one.)
     if (!user) return <p className="empty signed-out">Sign in to read your letters.</p>;
     // (Everything below is drawn again from nothing for another account or session: what was read is void.)
-    return <Mailbox key={`${user}.${state.session}`} plugin={plugin} user={user} every={every} now={now} />;
+    return <Mailbox key={`${user}.${state.session}`} plugin={plugin} user={user} every={every} now={now} asked={letterAt(place)} />;
 };

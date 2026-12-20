@@ -60,10 +60,12 @@ pub fn checked(
     if to.is_empty() {
         return Err("Say who the letter is for.".into());
     }
-    if number_of(to).is_none() {
+    // WHO IT IS FOR IS AN ACCOUNT, by its name or by the text of its number, and is not the writer under
+    // either text: the two are compared by number.
+    let Some(receiver) = account(to) else {
         return Err(format!("{to:?} is not a name on this network."));
-    }
-    if to == user {
+    };
+    if account(user) == Some(receiver) {
         return Err("A letter goes to somebody else.".into());
     }
     if subject.trim().is_empty() && body.trim().is_empty() {
@@ -110,12 +112,13 @@ pub fn receiver_key(key: &KeyOf) -> Result<[u8; 33], String> {
 }
 
 fn scope(chain: &[u8; 32], account: &str, app: &str) -> Result<keys::Scope, String> {
-    let (Some(account), Some(app)) = (number_of(account), number_of(app)) else {
+    // (The account by its NUMBER, whichever way the host writes it: a box is bound to the account.)
+    let (Some(account), Some(app)) = (self::account(account), number_of(app)) else {
         return Err("not an account's name".into());
     };
     Ok(keys::Scope {
         chain_id: *chain,
-        account,
+        account: account.value,
         app,
     })
 }
@@ -240,14 +243,17 @@ pub fn message(letter: &Letter, unread: bool) -> Message {
         first_line: first_line(&letter.body),
         body: letter.body.clone(),
         time_ms: letter.time_ms,
+        // (Until the folder's read says when the device first saw it: `seen::order`.)
+        order_ms: letter.time_ms,
         in_reply_to: letter.in_reply_to.as_deref().map(hex).unwrap_or_default(),
         unread,
     }
 }
 
-/// The newest first; two of one time by their ids, so that the order does not change between reads.
+/// The newest first, BY THE TIME EACH IS ORDERED BY (`Message::order_ms`: never later than when the
+/// device first saw the letter); two of one time by their ids, so that the order does not change between reads.
 pub fn newest_first(mut letters: Vec<Message>) -> Vec<Message> {
-    letters.sort_by(|a, b| b.time_ms.cmp(&a.time_ms).then(a.id.cmp(&b.id)));
+    letters.sort_by(|a, b| b.order_ms.cmp(&a.order_ms).then(a.id.cmp(&b.id)));
     letters.dedup_by(|a, b| a.id == b.id && a.from == b.from);
     letters
 }

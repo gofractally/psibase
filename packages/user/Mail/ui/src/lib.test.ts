@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { MAX_BODY, MAX_SUBJECT, cleanTo, emptyDraft, fullTime, listTime, replySubject, replyTo, sentWords, subjectOf, unreadCount, whyNot } from "@/lib";
+import { MAX_BODY, MAX_SUBJECT, cleanTo, emptyDraft, fullTime, letterAt, listTime, replySubject, replyTo, sentWords, subjectOf, unreadCount, whyNot } from "@/lib";
 import { KEY_CHANGED, NO_ACCOUNT, NO_KEY, SENT } from "@/plugin";
 import { NOON, letter } from "@/test/fake-plugin";
 
@@ -70,6 +70,17 @@ describe("a list", () => {
         expect(subjectOf({ subject: "Hi" })).toBe("Hi");
         expect(unreadCount(null)).toBe(0);
         expect(unreadCount([letter(1, "a", "s", "b"), letter(2, "a", "s", "b", { unread: false })])).toBe(1);
+    });
+});
+
+describe("a letter's own place", () => {
+    it("is /l/ and the id's 32 hex digits, and nothing else is one", () => {
+        const id = "00112233445566778899aabbccddeeff";
+        expect(letterAt(`/l/${id}`)).toBe(id);
+        expect(letterAt(`/l/${id}/`)).toBe(id);
+        for (const other of ["", "/", "/l/", `/l/${id.slice(1)}`, `/l/${id}0`, `/l/${id.toUpperCase()}`, `/l/${id}/x`, `/x/l/${id}`, `l/${id}`, `/l/${id.slice(0, 31)}g`, `/c/${id}`]) {
+            expect(letterAt(other), other).toBeNull();
+        }
     });
 });
 

@@ -20,6 +20,7 @@ fn letter(id: &str, from: &str, subject: &str, body: &str, unread: bool) -> Mess
         first_line: body.lines().next().unwrap_or("").into(),
         body: body.into(),
         time_ms: 2_000_000_000_000,
+        order_ms: 2_000_000_000_000,
         in_reply_to: String::new(),
         unread,
     }

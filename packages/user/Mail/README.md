@@ -20,6 +20,7 @@ service's postinstall and postboot). It is in no default package set:
 | The same letter **sealed to the sender** (so that Sent works on every device) | the same file | the sender's vault only |
 | A notice "`from` has letters for `to`" | the chain, one row for the pair (service `mail`) | the two accounts by query; whoever runs a node |
 | Which letters were opened | the device only (the plugin's table `Read`) | nobody else |
+| When the device first saw each letter | the device only (the plugin's table `FirstSeen`) | nobody else |
 
 So a node operator can learn THAT one account wrote to another (the notice,
 and the file's name and size in the sender's files), not what, and not how
@@ -33,7 +34,42 @@ sealed.
              in_reply_to: Option<bytes(16)> }
     Sealed { to_box: bytes, own_box: bytes }     // one letter, two boxes
     Outbox { letters: Vec<Sealed> }              // the file apps/mail/to/<receiver>; the oldest first
-    ReadState { user, ids: Vec<bytes> }          // on the device only
+    ReadState { user (the text of the account's number),
+                ids: Vec<bytes> }                // on the device only
+    FirstSeen { user (the text of the account's number),
+                inbox, sent: Vec<Seen { who: u64, id: bytes, ms: u64 }> }   // on the device only
+
+A letter's `time_ms` is its writer's word, any number at all. A view shows it
+as it is. Wherever a letter's time ORDERS letters (the inbox, the letters
+sent) or makes a notice of the badge, it counts as the earlier of that time
+and when this device first saw the letter (`FirstSeen`), so a letter dated in
+the future is a letter first seen now and is on top only until a newer one
+comes. Two devices of one account may order such a letter differently.
+
+Known limit: letters dated ahead that a device first sees at one read, and
+whose ids start with the same 20 bits, share one notice of the badge. The
+count is the truth; a notice may stand for more than one letter.
+
+The `<receiver>` of `apps/mail/to/<receiver>` is THE ACCOUNT'S OWN TEXT, the
+text of its number (`api::outbox_name`), so it is one text however the
+account was written: a readable account's name (`bob`), and for a hashed
+account `#` and 13 characters (`#lahl5g6q6hxia`), the one written form such
+an account has everywhere. It is no rule of Mail's: Files takes the text as
+a name as it is, and where a name goes into an address it is escaped there.
+The sender who writes the file, the receiver who reads it and the list of
+the letters sent all make or read the name there. A file in `to/` whose
+name is not the text its own number gives (a hashed account's name, say) is
+not read.
+
+Wherever Mail takes an account (who a letter is for, the notice, what a box
+is bound to, who wrote a letter that was found) it takes the account's name
+or the text of its number, and compares by number. A letter says its writer
+as the writer's host wrote it. One thing waits outside Mail: the key
+directory (KeyRoots) is asked for the receiver's key with the text that was
+typed and takes a name only, so a letter to an account typed as `#` and 13
+characters is refused there (`"#..." is not an account name`); the test
+`a_letter_to_an_account_typed_as_its_number_is_sent_and_found` is ignored
+until it does.
 
 A box is `eph[33] || AES-256-GCM(pssz(Letter))` as `psibase_app_keys::seal_to`
 makes it, bound to the network, the account it is for, the app `mail` and a
