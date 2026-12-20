@@ -87,7 +87,7 @@ describe("the live hooks", () => {
         expect(lib.opened.map((o) => [...o.query])).toEqual([[...fixture("shared.request")]]);
     });
 
-    it("read the person's shared accounts from the plugin's answer: who approves, N of M, a notice of what waits and whose turn it is", () => {
+    it("read the person's shared accounts from the plugin's answer: who approves, N of M, a notice of what waits, whose turn it is, what is ready and whose it is to send", () => {
         const { items, onItem } = heard();
         hooks.watchShared!(onItem);
         lib.opened[0].onItem({ block: 43, pending: false, followed: true, answer: fixture("shared.answer") });
@@ -96,8 +96,17 @@ describe("the live hooks", () => {
                 pending: false,
                 followed: true,
                 data: [
-                    // (alice only views this one: she is not among its people, and nothing in it is hers to approve.)
-                    { account: "famtrust", pending: false, people: ["bob", "carol"], invited: [], needed: 2, approvers: 2, waiting: [] },
+                    // (alice only views this one: she is not among its people, and nothing in it is hers to approve. What
+                    // has its approvals in it is ready, and NOT HERS TO SEND.)
+                    {
+                        account: "famtrust",
+                        pending: false,
+                        people: ["bob", "carol"],
+                        invited: [],
+                        needed: 2,
+                        approvers: 2,
+                        waiting: [{ id: 33, proposer: "bob", reason: "the roof", approvals: 2, needed: 2, yours: false, ready: true, sendable: false }],
+                    },
                     {
                         account: "larimerllc",
                         pending: false,
@@ -108,8 +117,9 @@ describe("the live hooks", () => {
                         approvers: 3,
                         waiting: [
                             // (What each would send is not among what this page is handed: the account's own page shows that.)
-                            { id: 31, proposer: "bob", reason: "rent for May", approvals: 1, needed: 2, yours: true },
-                            { id: 32, proposer: "alice", reason: "", approvals: 1, needed: 2, yours: false },
+                            { id: 31, proposer: "bob", reason: "rent for May", approvals: 1, needed: 2, yours: true, ready: false, sendable: false },
+                            // (Her own, which bob approved too: it has its approvals, and is HERS TO SEND.)
+                            { id: 32, proposer: "alice", reason: "", approvals: 2, needed: 2, yours: false, ready: true, sendable: true },
                         ],
                     },
                 ],

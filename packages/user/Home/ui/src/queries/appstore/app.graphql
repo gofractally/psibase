@@ -1,0 +1,1 @@
+query($account: String!) { app(account: $account) { card { account name line icon } } }

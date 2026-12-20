@@ -113,6 +113,14 @@ export const ofThisNetwork = (origin: string, mine: string = window.origin): boo
 export const DOCK_APP = "home";
 
 /**
+ * THIS HOST'S OWN NAME among the network's apps: the account these pages are served at. The plugins know a page of
+ * this origin by it (supervisor.ts `setParentOrigination`), the sign-in pages sign it in as each account they bring
+ * to the browser (sign-in/device.ts `adoptFromVault("supervisor", ...)`), and the node takes a host's cookie from
+ * its origin and no other (CommonApi `/common/set-host-cookie`).
+ */
+export const SUPERVISOR_APP = "supervisor";
+
+/**
  * Whether the page this frame is embedded by is an app's page shown by the
  * dock: the browser lists exactly two ancestors, an origin of this network
  * and, at the top, the dock's. (`above` and `mine` are given only by tests.)

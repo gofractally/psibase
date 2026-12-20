@@ -499,7 +499,7 @@ mod tests {
         // What a leader holds: every commit it was sent that no reveal
         // has closed, at most MAX_OPEN_COMMITS of a producer (the newest).
         let mut held: Vec<DeltaCommit> = Vec::new();
-        let mut hold = |held: &mut Vec<DeltaCommit>, commit: DeltaCommit| {
+        let hold = |held: &mut Vec<DeltaCommit>, commit: DeltaCommit| {
             held.push(commit);
         };
         let mut revealed = None;

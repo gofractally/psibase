@@ -311,7 +311,6 @@ describe("the person's shared accounts", () => {
         expect(page.hooks.calls).toEqual([]);
     });
     it("come before the form once something in them waits for the person's approval, and stay there when it is given", async () => {
-        const parts = (root: HTMLElement) => [...root.children].map((part) => part.id);
         const quiet = await open({ groups: [{ ...TREASURY, waiting: [] }] });
         expect(parts(quiet.root)).toEqual(["invites", "card", "shared"]);
         // (What waits for somebody else's approval moves nothing.)
@@ -323,6 +322,91 @@ describe("the person's shared accounts", () => {
         expect(page.q('[data-waiting="7"]')!.dataset.yours).toBe("false");
         // (The list is not moved again under a person who is reading it.)
         expect(parts(page.root)).toEqual(["invites", "shared", "card"]);
+    });
+    // WHAT HAS ITS APPROVALS AND IS NOT SENT (gofractally/psibase#2711): bob proposed it and carol approved, 2 of 2.
+    const APPROVED: SampleGroup = { ...TREASURY, waiting: [{ id: 7, proposer: "bob", reason: "Pay the hosting bill", approvals: 2, needed: 2, approved: ["bob", "carol"] }] };
+    const parts = (root: HTMLElement) => [...root.children].map((part) => part.id);
+    const notices = (root: ParentNode) => [...root.querySelectorAll<HTMLElement>("[data-waiting]")].map((row) => row.dataset.waiting);
+    it("come before the form for what has its approvals and is the person's to send, as for what is theirs to approve", async () => {
+        // (bob approved it by proposing: nothing in it is his to approve. It is his to send.)
+        const page = await open({ user: "bob", groups: [APPROVED] });
+        const row = page.q('[data-waiting="7"]')!;
+        expect([row.dataset.yours, row.dataset.ready, row.dataset.sendable]).toEqual(["false", "true", "true"]);
+        expect(parts(page.root)).toEqual(["invites", "shared", "card"]);
+        // Its Review is marked as the one that waits for the person, and is the notice's one control.
+        expect(texts(row)).toEqual(["Review"]);
+        expect(row.querySelector("button")!.className).toContain("accept");
+    });
+    it("leave what has its approvals under the form, unmarked, for whoever may only look: it is not theirs to send", async () => {
+        const page = await open({ user: "dave", groups: [{ ...APPROVED, viewers: ["dave"] }] });
+        const row = page.q('[data-waiting="7"]')!;
+        expect([row.dataset.yours, row.dataset.ready, row.dataset.sendable]).toEqual(["false", "true", "false"]);
+        expect(parts(page.root)).toEqual(["invites", "card", "shared"]);
+        expect(texts(row)).toEqual(["Review"]);
+        expect(row.querySelector("button")!.className).not.toContain("accept");
+    });
+    it("say of what has its approvals that it is ready to send, whoever looks; of what is short of them, that it waits for approval", async () => {
+        const sender = await open({ user: "bob", groups: [APPROVED] });
+        expect(ownWords(sender.q('[data-waiting="7"]')!)).toBe("Ready to send@bob · 2 of 2 approvedReview");
+        const viewer = await open({ user: "dave", groups: [{ ...APPROVED, viewers: ["dave"] }] });
+        expect(ownWords(viewer.q('[data-waiting="7"]')!)).toBe("Ready to send@bob · 2 of 2 approvedReview");
+        const short = await open({ user: "bob", groups: [TREASURY] });
+        expect(ownWords(short.q('[data-waiting="7"]')!)).toBe("Waiting for approval@bob · 1 of 2 approvedReview");
+    });
+    it("do not move the form from under the person when the last approval is given elsewhere while the page is up: the notice is marked where the list is", async () => {
+        // (bob's own proposal, one approval short: it waits for somebody else, under the form.)
+        const page = await open({ user: "bob", groups: [TREASURY] });
+        expect(parts(page.root)).toEqual(["invites", "card", "shared"]);
+        expect(page.q('[data-waiting="7"] button')!.className).not.toContain("accept");
+        // (Most often the press that approves it sends it too, and it is gone again at once: nothing jumps for that.)
+        page.hooks.approves(7, "carol");
+        expect(page.q('[data-waiting="7"] .what')!.textContent).toBe("Ready to send");
+        expect(page.q('[data-waiting="7"]')!.dataset.sendable).toBe("true");
+        expect(page.q('[data-waiting="7"] button')!.className).toContain("accept");
+        expect(parts(page.root)).toEqual(["invites", "card", "shared"]);
+        expect(page.hooks.calls).toEqual([]);
+    });
+    it("come before the form when something arrives for the person's approval while the page is up", async () => {
+        const page = await open({ groups: [{ ...TREASURY, waiting: [] }] });
+        expect(parts(page.root)).toEqual(["invites", "card", "shared"]);
+        page.hooks.elsewhere((groups) => groups[0].waiting!.push({ id: 7, proposer: "bob", reason: "Pay the hosting bill", approvals: 1, needed: 2 }));
+        expect(page.q('[data-waiting="7"]')!.dataset.yours).toBe("true");
+        expect(parts(page.root)).toEqual(["invites", "shared", "card"]);
+    });
+    it("open with what is the person's to send before the form also where the first answer had no account in it yet", async () => {
+        // (As the plugin answers before it holds anything: nobody's accounts. That is not the page's opening.)
+        const page = await open({ user: "bob", groups: [] });
+        expect(page.root.querySelectorAll("[data-group]").length).toBe(0);
+        page.hooks.elsewhere((groups) => groups.push(structuredClone(APPROVED)));
+        expect(page.q('[data-waiting="7"]')!.dataset.sendable).toBe("true");
+        expect(parts(page.root)).toEqual(["invites", "shared", "card"]);
+    });
+    it("put, in an account, what is the person's to approve before what is theirs to send, and both before what waits for others", async () => {
+        const BUSY: SampleGroup = {
+            ...TREASURY,
+            waiting: [
+                // (As handed over, by number. alice proposed 4 and 6: nothing more is hers to do for 4; 6 has its approvals.)
+                { id: 4, proposer: "alice", reason: "", approvals: 1, needed: 2 },
+                { id: 5, proposer: "bob", reason: "", approvals: 2, needed: 2, approved: ["bob", "carol"] },
+                { id: 6, proposer: "alice", reason: "", approvals: 2, needed: 2, approved: ["alice", "carol"] },
+                { id: 7, proposer: "bob", reason: "", approvals: 1, needed: 2 },
+                { id: 8, proposer: "carol", reason: "", approvals: 1, needed: 2 },
+            ],
+        };
+        const page = await open({ groups: [BUSY] });
+        // Hers to approve (7, 8), then hers to send (5, 6), then what waits for others (4); within each, as handed over.
+        expect(notices(page.root)).toEqual(["7", "8", "5", "6", "4"]);
+        expect([...page.root.querySelectorAll<HTMLElement>("[data-waiting] button")].map((b) => b.className.includes("accept"))).toEqual([true, true, true, true, false]);
+        // (5 has its approvals without hers: she could still approve it, and it needs none. It is among what is to send.)
+        expect([page.q('[data-waiting="5"]')!.dataset.yours, page.q('[data-waiting="5"]')!.dataset.sendable]).toEqual(["true", "true"]);
+    });
+    it("keep the accounts in the order they are handed over, whatever waits in them", async () => {
+        const FAMTRUST: SampleGroup = { account: "famtrust", people: ["alice", "carol"], needed: 2, approvers: 2, waiting: [{ id: 9, proposer: "carol", reason: "", approvals: 2, needed: 2, approved: ["alice", "carol"] }] };
+        const QUIET: SampleGroup = { account: "bookfund", people: ["alice", "bob"], needed: 2, approvers: 2, waiting: [] };
+        // (Nothing waits in the first; the second has something to send; the third something to approve.)
+        const page = await open({ groups: [QUIET, FAMTRUST, TREASURY] });
+        expect([...page.root.querySelectorAll<HTMLElement>("[data-group]")].map((group) => group.dataset.group)).toEqual(["bookfund", "famtrust", "treasury"]);
+        expect(notices(page.root)).toEqual(["9", "7"]);
     });
     it("follow a change made elsewhere without touching what is being typed", async () => {
         const page = await open({ groups: [TREASURY] });

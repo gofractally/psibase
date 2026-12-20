@@ -31,8 +31,10 @@ export type SampleGroup = Omit<Group, "pending" | "waiting" | "invited"> & {
     invited?: string[];
     /** What it was asked to need once enough have accepted. */
     wanted?: number;
+    /** Who is in it and may only look: they approve nothing and send nothing. */
+    viewers?: string[];
     /** What waits in it; `approved`: who approved it (none said: whoever proposed it). */
-    waiting?: (Omit<Waiting, "yours"> & { approved?: string[] })[];
+    waiting?: (Omit<Waiting, "yours" | "ready" | "sendable"> & { approved?: string[] })[];
 };
 
 export type DummyOptions = {
@@ -111,14 +113,19 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
             followed,
             data: [
                 ...groups
-                    .filter((group) => group.people.includes(me))
+                    .filter((group) => group.people.includes(me) || (group.viewers ?? []).includes(me))
                     .map((group) => ({
                         ...group,
                         pending: false,
                         people: [...group.people],
                         invited: [...(group.invited ?? [])],
-                        // (Whose turn it is: whoever is in it and has not approved.)
-                        waiting: (group.waiting ?? []).map(({ approved, ...one }) => ({ ...one, yours: !(approved ?? [one.proposer]).includes(me) })),
+                        // (As the plugin says them. Whose turn it is to approve: whoever approves and has not. Ready: it
+                        // has the approvals it needs. To send: ready, for whoever approves; who may only look sends nothing.)
+                        waiting: (group.waiting ?? []).map(({ approved, ...one }) => {
+                            const approves = group.people.includes(me);
+                            const ready = one.approvals >= one.needed;
+                            return { ...one, yours: approves && !(approved ?? [one.proposer]).includes(me), ready, sendable: ready && approves };
+                        }),
                     })),
                 ...mine.flatMap((sent) => (sent.kind === "create" ? [{ account: sent.draft.name, pending: true, people: [me], invited: sent.draft.people.filter((one) => one !== me), needed: 1, approvers: 1, waiting: [] }] : [])),
             ],
