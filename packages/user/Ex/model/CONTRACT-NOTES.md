@@ -5089,6 +5089,13 @@ What the cover's sale does with it today (`src/debt.rs`, `sale`; read, not playe
   look (`left_outside`) counts a failing search as not left outside, so the step is made and
   refuses. K1b's trial counts an action that fails on its copy as pushing nobody.
 
+A2c 2026-12-19 (run 5), later: THIS ITEM IS PLAYED (the section "the far-level play" below).
+What the reading above had right: a quote that does not fit is not passed up; the sale ends
+OUT OF COLLATERAL. What it left open and the play shows: that branch IS reached, by actions,
+on the default parameters, through somebody else's resting ask once a provider's exit has
+taken the pool to its floor, and K6 then books; the accumulator's `overflow`, set by hand,
+stops the whole market from the next clock step that charges.
+
 **The streams' alarm.** "The step check asserts that no action of a stream is ever refused in
 the ledger's words for a transfer `ex` itself makes that is not the sender's own payment": it
 was cheap, and it is in the model's `send`: such a refusal is answered `fault: row`, and every
@@ -5180,6 +5187,140 @@ sentence at rule 4c further up in these notes ("the only kind where the clock st
 refuses: the quote pot at the end of a u64") is as of before this section. Tests only: nothing
 under `src` changed for it. Not looked for: whether anything else in a clock step can still
 refuse; the four figures C4c names are the ones the interest feeds.
+
+### 19 Dec: the far-level play (the audit's item 2): PLAYED; faults of the rules as built, NOT MENDED
+
+The audit left one item open ("stage 1's `overflow` at a level, inside a cover step") and the
+coordinator asked for it by play, not by reading, in two targets. NO RULE IS BUILT HERE: the
+findings went to the coordinator with their shapes; the tests of this piece (tests/hand2.rs,
+the block "THE FAR-LEVEL PLAY") ASSERT TODAY'S OUTCOME and are turned when a rule is built.
+Everything is by actions unless it says BY HAND. No file under src changed.
+
+**TARGET (1), REACHED ON THE DEFAULT PARAMETERS: a third party's resting ask turns "wait" into
+a booked loss.** A cover's sale reaches a level beyond the pool's price exactly when the pool
+cannot raise the need for a reason other than price, and the only such reason found is the
+pool's FLOOR (`min_x = max(10^bp, 2048)` base atoms, `MIN_Y` 2048 quote atoms): a cover's pool
+leg is bounded by the next level's price, by what the collateral pays, and by the floor;
+neither M3, I16 nor C4b's arithmetic knows the floor, and a provider's exit takes the pool to
+it (a slice is cut by the debt limit and the floors only). NOTHING bounds the price a cover
+pays at a level (no band, no limit, no worst price); its amount is the least of the need and
+the level's size, then the largest whose quote fits a u64 and, with its fee, is within what is
+left. A quote that does not fit is "this much cannot be taken", never passed up; when not one
+atom can be taken the sale ends `out_of_collateral` and K6 takes everything.
+
+The market: base precision 6 (the base floor is one whole token, 1,000,000 atoms), quote
+precision 4, pool 5,000,000 base and 500,000,000 quote, fee 1000. Ann brings 3,000,000 quote
+and sells 100,000 base on margin (the band ends it: 63,696 sold, 63,760 borrowed), then takes
+out all the margin limit allows (2,374,817; she holds 6,914,660). The provider leaves with
+all 5,000,000 shares.
+
+| the same state | what the cover step does |
+|---|---|
+| DEFAULT PARAMETERS, a poke every hour. After 4,651 pokes the pool stands at its base floor (76 cover steps at the pool on the way, nothing booked, I16 held after every step); ann owes 36,717 base and holds 4,213,080 quote, worth about 41,800 base at the pool's price. NO ASK | two steps that sell nothing; she keeps both; `LOST` 0 |
+| the same, with an ask of 3,000 atoms at the grid's top resting since before the exit | K6: her 4,213,080 quote to the fee pot as dust, 36,717 base BOOKED (`LOST` 36,425) |
+| ONE CLOCK STEP (the fast queue of `lend-earn-pool-short`: `exit_rate_ppm` 1,000,000, `exit_day` 600; the tie holds): x 1,000,000, y 97,500,028; she owes 63,760 and holds 6,914,660. NO ASK | `cover`: 2, two empty steps; a spot sale afterwards is accepted with nothing sold (`stopped` 2) |
+| an ask of 3,000 at the grid's top, or at 10,000,000 a base atom | K6: dust 6,914,660, loss 63,760 (`LOST` 63,747) |
+| an ask of 3,000 at 600,064 a base atom (the pool's price is 97.5) | the cover BUYS 11 atoms for 6,600,704 (fee 6,601, penalty 6,600), then K6: dust 300,755, loss 63,749. The asker has 6,600,704 for 11 atoms |
+| an honest ask of 100,000 at 105 | 30,304 bought for 3,181,920 (fee 3,182, penalty 3,181); she owes 33,456 against 3,726,377, inside; nothing booked |
+| the far asks UNDER THE SERVICE'S RULE (H; `no_booking`, by hand) | no step; `cover` is `nothing to cover`; a take's K1 says event 19 with a shortfall of her WHOLE debt, for a position worth more than it owes; nothing taken or booked. Without the ask no event is said |
+
+(An ask of 5 or 10 atoms is `order too small` in this market; the far asks are 3,000 atoms.)
+Tests: `a_far_ask_turns_a_wait_into_a_booked_loss`,
+`a_far_ask_books_a_loss_on_the_default_parameters`,
+`under_the_service_rule_a_far_ask_is_a_false_shortfall` (seen red under `ShortBooked`).
+
+**The coordinator's three points.**
+1. THE COMPARISON: the table. In no far case is the difference "the far level was honestly
+   bought": without it the step waits, with it K6 books (or, under H, a false event 19).
+2. THE PROPERTY ("a third party's resting order at a price worse than every level a cover can
+   pay for never changes what that cover step does"): it does not hold today; the tests above
+   are its two sides pinned as they stand. As a stream flavour the comparison is cheap (a copy
+   of the state, a far ask and a far bid by an outsider, the same action on both, the covers,
+   positions, lenders and pool compared: one more step for each step sampled), but it bites
+   only where the pool leg cannot raise the need, which no stream reaches: the cost is a
+   flavour that drives a provider's whole exit beside standing debt (about 4,700 hourly steps
+   a case at the default exit rate, under a second each; or one step with the fast queue).
+3. WHAT ENDS A SALE `out_of_collateral` TODAY (`src/debt.rs`, `sale`): (a) the sell-side pool
+   leg: no leg could be made although the pool would pay: nothing is left after the fee, or
+   what is left sells for under one quote atom AT THE POOL; (b) the buy-side pool leg: what is
+   left does not pay one base atom at the pool with its fee (or one atom's cost at the pool
+   does not fit a u64); (c) a level, buying: what is left does not pay ONE atom AT THE LEVEL'S
+   PRICE with its fee: left 0, or the price too high for what is left, or a quote that does not
+   fit; (d) a level, selling: all that can be sold raises under one quote atom at the bid's
+   price. NOT so marked: a level with nothing left, a sell whose quote does not fit (the sale
+   ends plain). K6's other arm is `held = 0`. Only (a), (b) and "left 0" are what the words say.
+
+THE SERVICE: NOT READ (another session's tree; the service folder of this tree is stage 1's).
+What the model does under the service's rule is the table's last line.
+THE MIRRORED SIDE (a long, a bid far below, `MIN_Y`): the line exists (the level leg's sell
+arm). Not reached: a quote debt is at least `min_position` (10,000) and the debt limit keeps
+the pool's quote at twice the debt, far above 2,048; it needs a step whose target is over the
+pool's quote above its floor. The play of it found the next thing instead.
+
+**FINDING B, no order on the book at all: the 22:30 decision C does not close C5's finding of
+18 Dec. One exit slice can leave a position that cannot be covered, and K6 books.** Pool
+5,000,000,000 base and 2,000,000 quote, the fast queue (rule 21 takes it; the tie holds). Ann
+brings 6,000 quote, buys 60,000,000 base on margin (18,317 borrowed), takes out what the
+margin limit allows (10,698,399 base; 49,301,601 held). The provider leaves; one clock step
+600 s later pays the exit down to the debt limit: y 36,634 = 2 x 18,317, x 89,397,687. I16
+does not hold ("the pool is left 18154 of 36471"), she is outside, and `cover` sells all her
+base at the pool (49,207,491, fee 49,208, penalty 44,902) for 13,006 of the 18,317: 5,311
+BOOKED. Why: M3 and I16 price a debt after EVERY debt of that token is covered, `KR / z^2`
+with `z = RR - SD`; a slice that takes the lent part from under 1% to a half multiplies that
+price by about four, and a cut at `SD <= debt_limit * R` asks nothing of it. On the default
+exit rate a clock step's slice is at most 0.21% and the covers keep up: I16 held after every
+one of the 4,651 hourly steps of the play above. Test
+`one_exit_slice_can_leave_a_position_that_cannot_be_covered`. The mend offered on 18 Dec and
+not built ("a slice retires no more than leaves `weakest(t)` of each token inside its line")
+is one shape; a bound in rule 21 on what one clock step's slice may take is the other.
+
+**TARGET (2), `overflow` inside a cover's level leg.**
+- The quote of the amount bought: cannot fail (the amount passed the same test).
+- `unclaimed`, the generation's `due`, the pots, the sale's sums: each is a part of what `ex`
+  holds of ONE token, and what a fill adds comes out of the covered row, so each sum is within
+  the token's supply, which fits a u64 (I1, held by the checker after every step). By play at
+  the grid's top (precisions 0 and 8, a quote supply of 18,440,002,199,023,255,552, one atom
+  bought at (1023, 54)): with 18,428,729,675,200,069,632 unclaimed a second fill is
+  `insufficient funds`, never `overflow`. No plant and no test of its own (the coordinator:
+  it would be vanity): a fault that breaks it is red by I1 long before a sum is near the top.
+- THE ACCUMULATOR is not an amount held and the supply does not bound it. BY HAND (the level's
+  `acc` put one under the top of a u128; the rest by actions): the fill answers `overflow` and
+  THE ENGINE PASSES IT UP: `cover` and a take are refused, and from the first clock step that
+  charges interest EVERY action of the market is refused `overflow`: her own deposit and
+  payBack, a bystander's deposit, the provider's claim, a take, the asker's cancel
+  (`a_level_at_the_top_of_its_accumulator_stops_the_market`). WHETHER PLAY BRINGS `acc` THERE
+  AT A PRICE A REAL POSITION PAYS: NOT SHOWN. My arithmetic, not a test: a fill of `d` atoms
+  adds `quote * 2^64 / S` with `S >= R >= d`, so a generation that is filled once from full to
+  empty has at most `P * 2^64` (`P` the quote of one atom), and joins that round shares down
+  lift that only by a factor near one unless their number doubles round after round; so it
+  needs fills that pay on the order of 2^62 atoms each: a token whose supply fills a u64, most
+  of it in one row. At the grid's top the play met another fault first:
+- A FAULT OF STAGE 1'S RULES (found, NOT MENDED and NOT PINNED here: it is stage 1's, mended
+  on claude/exchange by its builder; the exact play, action by action, with two shapes of a
+  bound, is in the file `build/stage1-grid-top-claim-play.txt` of this tree, not tracked):
+  precisions 0 and 8, fee 100, a quote supply of 18,440,002,199,023,255,552. An ask of 3 atoms
+  at (1023, 54); a take buys one atom there; the asker claims, passes the quote back and asks
+  one atom more (3 shares become 4 against 3 atoms); a take of one atom is ACCEPTED, after
+  which order 1 has earned 1.75 times the price since it joined, which does not fit a u64:
+  the checker's own line is red ("claimable does not fit"), `claim` and `cancel` of order 1
+  are refused `overflow`, and 13,821,547,256,400,052,224 quote stays unclaimed. A fill checks
+  the accumulator, not what an order has earned.
+
+**THE SHAPES put to the coordinator (nothing chosen here).** For the level: S1, a level at
+which the cover can trade nothing is no level (the sale ends as on an empty book; the mark
+keeps its meaning only at the pool and at nothing left): this leaves the ask she CAN pay
+eleven atoms of. S2, S1 and a worst price for a cover's level leg: (a) the pool's own price at
+that moment (a level is taken only when the pool's price has reached it; at the floor she
+waits even beside the honest ask at 105); (b) the band's far edge; (c) her own break-even
+(what is left over what is still owed: 108.4 here; 105 passes, 600,064 does not; an asker can
+sit just under it). S3, a reason on the cover leg or event 19 for "could not be covered now"
+(a declared shape). THE ROOT is the floor: at it the pool sells none of that token, the debt
+cannot be covered at the pool, K1a ends every trade while she is outside, and the lenders
+wait on her: R1, a slice keeps above the floor what covering every debt of that token needs
+(M3 and I16 learn the floor); R2, a cover's pool leg may go under the floor. For finding B:
+B1, a slice is the largest after which I16 still holds; B2, rule 21 bounds a clock step's
+slice against the cushion. For the accumulator: a level whose fill would not fit is no level
+for a cover (C4c's spirit: the clock step never refuses).
 
 ### For the service builder and the page builder: the list (declared shapes as run 5 leaves them)
 
@@ -5403,6 +5544,19 @@ place. Each line names where the contract states it; the contract's dated line d
     step back): play that first; the accumulator, the generation's `due`, `unclaimed`, the pots
     and the sale's sums pass `overflow` up and refuse the step. The rule a finding there would
     fall under is C4c's: never a refusal inside the clock step or K1.
+    A2c 2026-12-19 (run 5), later: **PLAYED, NOT MENDED** (above, "the far-level play"). For a
+    build of the service today: (a) K6 is not built, so the far ask shows as rule H's branch:
+    a position the trial cannot cover in full is left outside with event 19, and a level the
+    collateral cannot pay ONE atom of makes the trial say so although the position is worth
+    more than it owes (the model's test `under_the_service_rule_a_far_ask_is_a_false_shortfall`
+    has the case); do not pin that event as right: the rule for such a level is with the
+    coordinator. (b) A cover pays a level whatever price it names; the same. (c) One exit
+    slice can leave a position that cannot be covered when a market's exit queue is fast
+    (`exit_rate_ppm` 1,000,000, `exit_day` 600): under rule H that is a position left outside
+    with event 19 and a market that takes no trade; the slice's rule is with the coordinator.
+    (d) Stage 1: at the grid's top a take can leave an order whose earned figure does not fit
+    a u64 (`claim` and `cancel` then abort for that order): a finding for stage 1's builder,
+    with the coordinator; not pinned in this branch.
 24. **LEFT FOR THE NEXT BUILDER, SECOND: STOP CODE 5** (the coordinator, 19 Dec: "YES, a stop
     code of its own (5, the pool has none of this token unlent) so a page can tell it from the
     band; `stopped` 3 keeps the band alone ... with its vector re-pinned (`band-reserve-lent` and
