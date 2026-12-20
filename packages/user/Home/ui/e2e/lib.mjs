@@ -286,7 +286,8 @@ const hostOf = (page) => new URL(page.url()).host;
 
 /**
  * Whatever the sign-in pages and the development provider show is answered until `until()` holds: a new name is
- * signed up; "Continue as <name>" is pressed where the network asks which account an app is opened as.
+ * signed up; "Continue as <name>" (or "Log in as <name>", after a sign-out) is pressed where the network asks which
+ * account an app is opened as. `p.did`: what the last round pressed, in order.
  *
  * A SIGN-UP: the sign-up service makes an invite, and the name is chosen on the invite's own page. Its button opens
  * the vault's window for the passkey, and the visitor goes on in THAT window: it ends in Home, signed in, at
@@ -300,15 +301,19 @@ export const carryOn = async (p, name, until, ms = 90000, to) => {
     const did = [];
     let started = false, approved = false, created = false, how = false, named = false, kept = false, landed = false, continued = 0, switched = 0;
     let invitePage;
+    p.did = did;
     while (!(await until().catch(() => false))) {
         if (Date.now() > end) throw new Error(`the round did not end (did: ${did.join(", ") || "nothing"})`);
         const signup = hostOf(page).startsWith("x-signup.");
         const sup = hostOf(page) === `supervisor.${root}`;
-        const go = page.locator("button.si-btn", { hasText: `Continue as ${name}` });
+        // ("Log in as <name>": the row of an account that signed out of this app and is still this browser's, the
+        // passkey's. "Continue as <name>" otherwise.)
+        const go = page.locator("button.si-btn", { hasText: new RegExp(`^\\s*(Continue|Log in) as ${name}\\s*$`) });
         if (sup && continued < 3 && (await go.isVisible().catch(() => false))) {
+            const label = (await go.innerText().catch(() => `Continue as ${name}`)).trim();
             await go.click().catch(() => {});
             continued++;
-            did.push(`pressed "Continue as ${name}"`);
+            did.push(`pressed "${label}"`);
             await page.waitForTimeout(600);
         } else if (sup && switched < 3 && (await page.locator("button", { hasText: `Switch to ${name}` }).last().isVisible().catch(() => false))) {
             // The supervisor's switching page (an app that is entered as another account of this browser's): its own question.

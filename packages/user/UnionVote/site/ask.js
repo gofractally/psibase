@@ -5,7 +5,13 @@
 // words (the host's render-action), asks what only Union Vote needs (the motion's title; whether the member's yes
 // goes with it), and on Continue hands back `said`: a record the plugin packed and reads again in `wrap`.
 // It sends nothing itself. Back and Cancel are Home's.
-import { dockOrigin } from "/common/common-lib.js";
+//
+// WHICH MEMBER THE PARENT IS (gofractally/psibase#2718). Home says the parent by its NAME. The union's record, read
+// here, says each member by the text of its NUMBER, which for a name that does not fit the number is `#…` and never
+// the name. So the parent's row is found by the text of the number of its name (`numberText`: the network's own
+// coder says both), and never by the name: a member whose name is hashed was told it "is not a member" of its own
+// union, above the button that opened its motion.
+import { accountName, accountNumber, dockOrigin } from "/common/common-lib.js";
 import { UNION, ask, count, h, plugin, reasonOf, span } from "/lib.js";
 
 const DOCK = 1;
@@ -26,10 +32,13 @@ const host = (type, body) =>
     });
 
 const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+/** The text of the number of the account `name` names; empty: it is no account's name. */
+const numberText = (name) => accountName(accountNumber(name));
 
 const drawWhole = async ({ account, parent, actions }) => {
     const [{ union }, lines] = await Promise.all([ask(`query { union(account: "${account}") { ${UNION} } }`), Promise.all(actions.map((action) => host("render-action", { action })))]);
-    const seat = union?.members.find((m) => m.account === parent);
+    const written = numberText(parent);
+    const seat = union?.members.find((m) => m.account === written);
     const says = actions.map((a, i) => lines[i]?.headline ?? `${a.service}: ${a.method}`);
     const title = h("input", { class: "uv-box", id: "title", name: "title", maxlength: "120", required: true, autocomplete: "off", value: says[0].slice(0, 120) });
     const yes = h("input", { type: "checkbox", id: "vote-yes", checked: true });

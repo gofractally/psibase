@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import page from "../index.html?raw";
 
-import { HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, favouritesOf, fuelPercent, isFavourite, toggleFavourite, type Desk, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList, welcomeOnStart, ownPagePaints, waitsPlain } from "./desk";
+import { HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, fuelPercent, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList, welcomeOnStart, ownPagePaints, waitsPlain } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -155,30 +155,8 @@ describe("THE DOCK'S ACCOUNT BY ITS TWO KEEPERS: the node's session and this dev
     });
 });
 
-describe("the account's favourite apps (the network's panel)", () => {
-    const installed = ["tokens", "ipfs", "forum"];
-    it("a new account sees every installed app, until it edits the list", () => {
-        const desk: Desk = { open: [], routes: {} };
-        expect(favouritesOf(desk, installed)).toEqual(installed);
-        expect(installed.every((app) => isFavourite(desk, app))).toBe(true);
-    });
-    it("the first star taken away writes the list down as it was shown, less that one; a star given joins the end", () => {
-        const desk: Desk = { open: [], routes: {} };
-        toggleFavourite(desk, "ipfs", installed);
-        expect(desk.favs).toEqual(["tokens", "forum"]);
-        expect(isFavourite(desk, "ipfs")).toBe(false);
-        toggleFavourite(desk, "ipfs", installed);
-        expect(favouritesOf(desk, installed)).toEqual(["tokens", "forum", "ipfs"]);
-    });
-    it("an edited list may be empty, and stays empty; an app that is no longer installed is not shown; one that is not installed is not starred", () => {
-        const desk: Desk = { open: [], routes: {}, favs: ["gone", "forum"] };
-        expect(favouritesOf(desk, installed)).toEqual(["forum"]);
-        toggleFavourite(desk, "forum", installed);
-        toggleFavourite(desk, "gone", installed);
-        toggleFavourite(desk, "NOT AN APP", installed);
-        expect(favouritesOf(desk, installed)).toEqual([]);
-    });
-    it("is kept with the account's desk, and what is read back is held to app names", () => {
+describe("the stars a device kept before the account had settings", () => {
+    it("are carried with the account's desk as they were kept, held to app names (keeping the desk does not take them away)", () => {
         const stored = read(JSON.stringify({ v: 1, desks: { alice: { open: [], routes: {}, favs: ["forum", "forum", "BAD", 3, "tokens"] }, bob: { open: [], routes: {} } } }));
         expect(stored.desks.alice.favs).toEqual(["forum", "tokens"]);
         expect(stored.desks.bob.favs).toBeUndefined();

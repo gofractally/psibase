@@ -481,6 +481,14 @@ is not installed over rows of `sites`), so psi removes it first:
 echo '[{"sender":"psi","service":"sites","method":"remove","data":{"path":"/token/terms.txt"}}]' | psibase push -
 ```
 
+**On a test chain, one script.** `tools/landing/psi-setup.sh <build-dir>
+<chain-dir>` does all of it on a chain that `tools/page-load/boot-chain.sh`
+made: fuel for psi, that file removed, the package installed, psi started
+on a test calendar (a closing every 10 minutes, a day of 60), the reserves
+given and counted, the producers' budget line. The walk (`ui/e2e/live.mjs`)
+needs nothing else of the chain. It can be run again; what is done is left
+as it is. Its values are a test's: it is not how a network's psi is started.
+
 The terms pages do not need it: the query service gives the page psi's own
 text from `terms/` (`query-service/src/terms.rs`, said plainly: a heading
 is a paragraph of its own, a point a line with a bullet). The two files
