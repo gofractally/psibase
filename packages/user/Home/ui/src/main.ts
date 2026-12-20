@@ -1585,6 +1585,8 @@ const drawLauncher = () => {
         // here each time, and nothing is written for it; once arranged, the layout kept rules. starred.ts.)
         apps: seeded([...apps, ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured), settings?.get()),
         kept: settings?.get().launcher,
+        // (No app's badge is followed by this page yet: no icon has a count.)
+        counts: {},
         store: STORE_APP,
         offer: !!carry && dockRead && dockCant === undefined && !link.dark(STORE_APP),
         shown: launcherUp() && !$("desktop").hidden,

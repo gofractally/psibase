@@ -32,6 +32,7 @@
 import { type CSSProperties, type ReactNode, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal, flushSync } from "react-dom";
 
+import { countOn, countText } from "./badge-core";
 import * as G from "./launcher-geometry";
 import * as L from "./launcher-layout";
 import "./launcher.css";
@@ -44,6 +45,8 @@ export type LauncherProps = {
     apps: readonly LauncherApp[];
     /** The person's layout as it is kept (their setting, the same on every device); undefined: none is yet. */
     kept: L.Layout | undefined;
+    /** The count each app says for its icon, by app (badges.ts `counts`): an app that is not here has none. */
+    counts: Readonly<Record<string, number>>;
     /** The app that is the way to every other: it has no "Remove". */
     store?: string;
     /** "Remove" is offered (the network can be asked). */
@@ -925,6 +928,8 @@ export function Launcher(props: LauncherProps) {
         const key = L.keyOf(item);
         const folder = L.isFolder(item);
         const name = folder ? item.name : appOf(item).name;
+        // (THE COUNT, at the icon's upper right: an app's own, a folder's the sum of its apps'. None: nothing is drawn.)
+        const count = countText(countOn(item, props.counts));
         const lifted = (view.air?.kind === "pointer" && view.air.key === key) || view.landing === key;
         const held = view.air?.kind === "keys" && view.air.key === key;
         return (
@@ -941,8 +946,9 @@ export function Launcher(props: LauncherProps) {
                             <Mark app={appOf(item)} />
                         )}
                         <span className="name">{name}</span>
+                        {count ? <span className="count">{count}</span> : null}
                     </button>
-                    {/* (A folder has no badge: it goes when its last app has left it. Nor has the way to every other app.) */}
+                    {/* (A folder has no "Remove": it goes when its last app has left it. Nor has the way to every other app.) */}
                     <button className="badge" type="button" hidden={folder || key === props.store || !props.offer} aria-label={`Remove ${name}`}>
                         <span aria-hidden="true">×</span>
                     </button>

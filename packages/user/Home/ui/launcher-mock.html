@@ -5,7 +5,8 @@
     (src/background.tsx) with its switches in Home's settings frame (src/settings.ts), and Home's own style sheet,
     with sample data in memory (src/hooks-dummy.ts): no node, no plugin, and nothing here asks anybody for anything.
     The network's button in the bar opens Home's own panel (src/net-panel.ts): the open apps, each with its close
-    (src/open-apps.ts). The account's button is a picture: it opens nothing. The strip at the foot is the mock's own,
+    (src/open-apps.ts). The apps' badges are Home's own too (src/badges.ts): the count on each icon, and the bell by
+    the account's name with the list it opens (src/alerts-panel.ts). The account's button is a picture: it opens nothing. The strip at the foot is the mock's own,
     not Home's. The states an address opens: src/launcher-mock.tsx.
 -->
 <html lang="en" data-ready="0">
@@ -21,6 +22,8 @@
         <!-- What the network's button opens: it drops down from under the bar (src/net-panel.ts). -->
         <div id="scrim"></div>
         <section id="panel-net" class="panel" aria-label="Apps of this network" inert></section>
+        <!-- What the bell by the account's name opens: what the apps would tell the person now (src/alerts-panel.ts). -->
+        <section id="panel-alerts" class="panel" aria-label="Alerts" inert></section>
         <main id="stage">
             <!-- Home's question when an app asks to act in the background: the stage's first child (src/background.tsx). -->
             <div id="bg-root"></div>
@@ -50,11 +53,22 @@
         </main>
         <footer id="mock-foot">
             <b>Mock</b>
-            <button id="mock-net" type="button" aria-pressed="true">Network</button>
-            <button id="mock-ask" type="button">Ask</button>
-            <button id="mock-over" type="button">Ends</button>
-            <button id="mock-acts" type="button">Acts</button>
-            <button id="mock-settings" type="button" aria-pressed="false">Settings</button>
+            <span class="mock-set" data-set="page">
+                <button id="mock-net" type="button" aria-pressed="true">Network</button>
+                <button id="mock-ask" type="button">Ask</button>
+                <button id="mock-over" type="button">Ends</button>
+                <button id="mock-acts" type="button">Acts</button>
+                <button id="mock-settings" type="button" aria-pressed="false">Settings</button>
+            </span>
+            <!-- The apps and the chain, played: a notice arrives, a count changes, blocks pass, a notice is dealt with (src/launcher-mock.tsx). -->
+            <span class="mock-set" data-set="badges" hidden>
+                <button id="mock-notice" type="button">Notice</button>
+                <button id="mock-count" type="button">Count</button>
+                <button id="mock-block" type="button">Block</button>
+                <button id="mock-read" type="button">Read</button>
+            </span>
+            <!-- (On a phone it is drawn as the bell alone: the strip has no room for the word.) -->
+            <button id="mock-badges" type="button" aria-pressed="false" aria-label="Badges"><span class="bell" aria-hidden="true"></span><span class="mock-word" aria-hidden="true">Badges</span></button>
             <span class="grow"></span>
             <button id="mock-reset" type="button">Reset</button>
         </footer>
