@@ -15,6 +15,13 @@
 // WHAT A VALUE'S PLACE SHOWS (`placeShows`): while the page's host, or the host that answers the value, is not
 // connected (`dark`), the value AS LAST SEEN, whatever its watch said meanwhile; connected, a watch that failed
 // shows its reason and "Try again" there, and no value.
+/**
+ * THE ONE SIGN OF "NO NETWORK", IN WORDS: the tip of the line that is drawn for it, and its name for who does not see
+ * it. The line is the fuel bar without its green (dock.css `.fuel.off`): under the account's name, in the account's
+ * panel, and under the title of the list of alerts while that list is not live (alerts-panel.ts).
+ */
+export const NO_NETWORK = "No network";
+
 export const hostLink = (own: string) => {
     /** Each app's channel: the session of the host that said "live" on it (`true`: it named none; undefined: none has, or another host is being started), and whether that host said since that it is not connected. */
     const hosts = new Map<string, { live: number | true | undefined; lost: boolean }>();

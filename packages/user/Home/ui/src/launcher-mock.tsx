@@ -35,8 +35,16 @@
 //   "Block"    ten minutes of blocks with nothing said: the chain's time goes on (a notice held back until then comes)
 //   "Read"     the app of the newest notice says it no longer, and counts one less (the person dealt with it there)
 //   "Away"     while it is pressed, a notice arrives each time the window goes out of sight (the person looks elsewhere)
-// What was asked of the apps, what Home holds of each and what is kept are noted on the page (`data-badges`), and the
-// chain's time (`data-chain-time`).
+// THE STRIP'S "Network" (among its other presses) is Home's own host saying whether it is connected. Pressed, as it is
+// at first: the node tells the page of each block. NOT pressed (a node at its limit of pages to tell, or a connection
+// that is lost): the fuel bar under the account's name loses its green ("No network"), no app is offered to be added,
+// and what "Notice", "Count", "Block" and "Read" do reaches nobody by itself. Home then brings what it shows up to date
+// AT A MOMENT ONLY (an app opened or brought forward, the list of alerts opened, another account; badges.ts), by one
+// read of the node's head and one ask of each app, and the list's title carries the same grey line while it is so.
+// Pressed again: everything comes by itself again.
+// What was asked of the apps, what Home holds of each and what is kept are noted on the page (`data-badges`; with them
+// whether what is shown is not live, and how many times the node's head was read by a request), and the chain's time
+// (`data-chain-time`).
 //
 // THE SYSTEM'S NOTIFICATIONS AND THE SWITCHES are here as Home has them (notify-core.ts, notify-settings.ts): a notice
 // that is new while the window is out of sight is raised as the system's own notification, and its press brings the
@@ -53,7 +61,10 @@
 //   #badges-none           the sample, and no app says a badge when Home asks (each refuses the question, as a
 //                          plugin that has not read the account's data yet; "Notice" then has an app say what it
 //                          holds, and after it one notice). `#badges-none/as/<account>`: as that account.
-//                          (these three are read when the page is loaded, not when the fragment changes)
+//   #not-live              the sample, at a node that tells the page of no block from the first (the strip's "Network"
+//                          is not pressed): the head's time is read once for the page's start, each app is asked
+//                          then, and what is shown is as of that moment. `#not-live/as/<account>`: as that account.
+//                          (these four are read when the page is loaded, not when the fragment changes)
 //   #plain                 the launcher as a new person meets it: nothing kept, no app open
 //   #starred               a person who had starred apps before the home screen could be arranged, and never arranged
 //                          it: their starred apps first, in their starred order (starred.ts); no app open
@@ -112,6 +123,7 @@ import { widthClass } from "./desk";
 import "./dock.css";
 import type { BackgroundHooks, BackgroundRow, SignedHooks, SignedLine } from "./hooks";
 import { SAMPLE_TIME, dummy } from "./hooks-dummy";
+import { NO_NETWORK } from "./host-link";
 import * as L from "./launcher-layout";
 import "./launcher-mock.css";
 import { type LauncherApp, mountLauncher } from "./launcher-mount";
@@ -132,11 +144,13 @@ import { websiteRow } from "./website";
 
 const hooks = dummy.hooks;
 /** `#as/<account>` in the address (read when the page is loaded): the sample's person is this account, in this spelling. (After `#badges-none` too.) */
-const AS = /^#(?:badges-none\/)?as\/(.+)$/.exec(location.hash)?.[1];
+const AS = /^#(?:badges-none\/|not-live\/)?as\/(.+)$/.exec(location.hash)?.[1];
 const AS_ACCOUNT = AS === undefined ? undefined : decodeURIComponent(AS);
 /** `#signed-out`: nobody is signed in. `#badges-none`: no app says a badge when Home asks. */
 const SIGNED_IN = location.hash !== "#signed-out";
 const NO_BADGES = /^#badges-none(?:\/as\/.+)?$/.test(location.hash);
+/** `#not-live`: the page starts at a node that tells it of no block. */
+const NOT_LIVE = /^#not-live(?:\/as\/.+)?$/.test(location.hash);
 /** `#starred-arranged` in the address (read when the page is loaded): a person who arranged their home screen, had starred apps before, and got two apps since. */
 const ARRANGED_SINCE = location.hash === "#starred-arranged";
 const $ = <E extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as E;
@@ -266,6 +280,9 @@ const COUNTS = [1, 12, 999, 1000, 0];
 const NOTICES_MOST = 8;
 const seed = () => {
     if (AS_ACCOUNT !== undefined) dummy.data.account = AS_ACCOUNT;
+    // (Home's host is connected, but in the state that starts at a node that tells the page of no block: there the page was told no time.)
+    net = !NOT_LIVE;
+    if (NOT_LIVE) dummy.headLost(true, false);
     if (NO_BADGES) dummy.data.badges = {};
     else Object.assign(dummy.data.badges, MORE_BADGES());
     for (const one of MORE) if (!dummy.data.listing.some((c) => c.account === one.account)) dummy.data.listing.push(one);
@@ -310,7 +327,10 @@ const sheetUp = { background: false, signed: false };
 let asking = false;
 /** The stage's children the sheets are drawn in: never inert themselves. */
 const SHEET_ROOTS = ["bg-root", "signed-root"];
-/** The network can be asked (the mock's own switch). */
+/**
+ * HOME'S OWN HOST IS CONNECTED (the strip's "Network"): the node tells the page of each block, and an app can be added.
+ * Not: nothing comes by itself, no app is offered to be added, and Home's one sign of "no network" is drawn.
+ */
 let net = true;
 /** How long the sample's store takes to answer "Remove". */
 const STORE_TAKES_MS = 1000;
@@ -343,7 +363,16 @@ const tells = notifier({
     focus: () => window.focus(),
     open: (app, id) => openNotice(app, id),
 });
-const keeper = badges({ channel: hooks.badgeChannel, chainTime: hooks.chainTime, kept: keptMarks(store, CHAIN), origin: (app) => `${SITE.protocol}//${app}.${SITE.host.replace(/^home\./, "")}`, announce: (app, notices) => tells.announce(app, notices) });
+/**
+ * A MOMENT, as Home's hooks answer one (hooks.ts `moment`). What was read and asked for it is noted on the page once it
+ * was (`noteBadges`): a moment that changes nothing a person is shown draws nothing.
+ */
+const atMoment = () => {
+    const read = hooks.moment();
+    void read.then(() => Promise.resolve()).then(() => noteBadges());
+    return read;
+};
+const keeper = badges({ channel: hooks.badgeChannel, chainTime: hooks.chainTime, moment: atMoment, kept: keptMarks(store, CHAIN), origin: (app) => `${SITE.protocol}//${app}.${SITE.host.replace(/^home\./, "")}`, announce: (app, notices) => tells.announce(app, notices) });
 // THE SWITCH OF EACH APP (badge-core.ts): only what was switched off is kept. Here: in this browser's store.
 const SWITCHES_KEPT = "home.launcher.mock.badges.v1";
 const readSwitches = (): Record<string, boolean> => {
@@ -373,6 +402,10 @@ const keptText = () => {
     } catch {
         return null;
     }
+};
+/** The apps' badges, for whoever reads the page: each `badge` asked, what Home holds of each app, what this browser keeps, whether what is shown is not live, and how many times the node's head was read. */
+const noteBadges = () => {
+    document.documentElement.dataset.badges = JSON.stringify({ asked: dummy.badgeAsked, counts: keeper.counts(), unseen: keeper.unseen(), refused: keeper.refused(), kept: keptText(), off: Object.keys(badgeSwitches), notLive: keeper.notLive(), headRead: dummy.headRead.length });
 };
 /** The strip shows the presses that play the apps and the chain ("Badges"), or its others. */
 let stripBadges = false;
@@ -460,6 +493,8 @@ const show = (app: string) => {
         if (!books.frames.has(app)) load(app);
         view = app;
     }
+    // (AN APP IS OPENED OR BROUGHT FORWARD: a moment for the apps' badges, as in Home's page. badges.ts `moment`.)
+    keeper.moment();
     draw();
 };
 /**
@@ -530,7 +565,8 @@ const panelHold = pressHold($("panel-net"), window, fillPanel);
 const fillAlerts = () => {
     if (panel !== "alerts") return;
     // (And at its top the switch "Notifications", while the person was never asked.)
-    const holder = el("div", {}, ...alertsPanel(el, mark, keeper.rows(), nameOf, notifyNow() === "ask"));
+    // (And under its title the one sign of "no network", while what it lists is as of the last moment.)
+    const holder = el("div", {}, ...alertsPanel(el, mark, keeper.rows(), nameOf, notifyNow() === "ask", keeper.notLive()));
     const section = $(ALERTS_PANEL);
     if (section.dataset.html === holder.innerHTML) return;
     section.dataset.html = holder.innerHTML;
@@ -675,11 +711,14 @@ const ask = (app: string, reason: string) => dummy.backgroundAsk(app, reason);
 const nextAsker = () => ASKERS.find(([app]) => !dummy.data.background.some((row) => row.app === app) && !dummy.backgroundAsking.some((one) => one.app === app));
 
 const HERE_HOME = () => [el("span", { class: "mark plain", "aria-hidden": "true" }, "⌂"), el("b", {}, "Home")];
+/** The fuel as the bar says it, and the tip of its line: NO NETWORK HAS ONE SIGN, that line without its green (dock.css `.fuel.off`). */
+const fuelNow = () => Math.round((Number(dummy.data.fuel.balance) / Number(dummy.data.fuel.capacity)) * 100);
+const fuelTip = () => (net ? `Fuel: ${fuelNow()}%` : NO_NETWORK);
 const fillTop = () => {
     const who = dummy.data.account;
-    const fuel = Math.round((Number(dummy.data.fuel.balance) / Number(dummy.data.fuel.capacity)) * 100);
+    const fuel = fuelNow();
     const line = () => {
-        const bar = el("span", { class: "fuel", title: `Fuel: ${fuel}%` }, el("i"));
+        const bar = el("span", { class: `fuel${net ? "" : " off"}`, title: fuelTip() }, el("i"));
         (bar.firstChild as HTMLElement).style.width = `${fuel}%`;
         return bar;
     };
@@ -758,9 +797,13 @@ const draw = () => {
     // (The bell says how many notices were not seen; it stays the element it is. And the list, where it is open.)
     const bell = document.getElementById(ALERTS_BELL);
     if (bell) bellAs(bell, alertsBell(el, keeper.unseen(), panel === "alerts"));
+    // (The fuel's line under the account's name: without its green while Home's host is not connected.)
+    for (const bar of document.querySelectorAll<HTMLElement>("#me .fuel")) {
+        bar.classList.toggle("off", !net);
+        bar.title = fuelTip();
+    }
     drawPanel();
-    // (The apps' badges, for whoever reads the page: each `badge` asked, what Home holds of each app, and what this browser keeps.)
-    document.documentElement.dataset.badges = JSON.stringify({ asked: dummy.badgeAsked, counts: keeper.counts(), unseen: keeper.unseen(), refused: keeper.refused(), kept: keptText(), off: Object.keys(badgeSwitches) });
+    noteBadges();
     document.documentElement.dataset.chainTime = String(dummy.data.chainTime);
     for (const set of document.querySelectorAll<HTMLElement>("#mock-foot .mock-set")) set.hidden = (set.dataset.set === "badges") !== stripBadges;
     $("mock-badges").setAttribute("aria-pressed", String(stripBadges));
@@ -884,8 +927,10 @@ document.addEventListener("click", (event) => {
         show(opens.dataset.open);
         return $("mock-app-back").focus({ preventScroll: true });
     }
+    // (HOME'S HOST IS NOT CONNECTED from here on, or is again: the node tells the page of no block, or of each.)
     if (target.closest("#mock-net")) {
         net = !net;
+        dummy.headLost(!net);
         return draw();
     }
     if (target.closest("#mock-badges")) {
@@ -962,7 +1007,6 @@ document.addEventListener("click", (event) => {
         seed();
         kept = read();
         keeps = 0;
-        net = true;
         arrivals = 0;
         countTurn = 0;
         turn++;

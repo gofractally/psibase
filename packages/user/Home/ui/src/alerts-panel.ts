@@ -13,9 +13,15 @@
 // "ask"), the switch "Notifications" stands at the top of the list, off (notify-settings.ts `notifySwitch`): the press
 // that asks the browser. It is Home's own row, not a notice, and is there whether or not there is anything to list.
 //
+// WHILE THE LIST IS NOT LIVE (`notLive`: the node tells this page of no block, so what is listed is as of the last
+// moment and nothing in it changes by itself; badges.ts), ITS TITLE CARRIES HOME'S ONE SIGN OF "NO NETWORK": the line
+// that is the fuel bar without its green (dock.css `.fuel.off`, its tip "No network"), under the title as the fuel's
+// line is under the account's name. No sentence says it. Live: the title alone, and no such line.
+//
 // Built with the dock's own `el` and `mark`, handed in: this file touches no page, and is tested without one.
 import { countText } from "./badge-core";
 import type { AlertRow } from "./badges";
+import { NO_NETWORK } from "./host-link";
 import { notifySwitch } from "./notify-settings";
 
 type El = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string, string>, ...kids: (Node | string)[]) => HTMLElementTagNameMap[K];
@@ -30,6 +36,8 @@ export const ALERTS_HEAD = "Alerts";
 export const ALERTS_NONE = "No alerts";
 /** The id of the switch "Notifications" at the top of the list. */
 export const ALERTS_ASK = "alerts-ask";
+/** The id of the line under the title while the list is not live. */
+export const ALERTS_NOT_LIVE = "alerts-not-live";
 
 /** The bell's words for who does not see it: what it opens, and how many are new. */
 export const bellLabel = (unseen: number): string => (countText(unseen) ? `${ALERTS_HEAD}, ${countText(unseen)} new` : ALERTS_HEAD);
@@ -43,9 +51,9 @@ export const alertsBell = (el: El, unseen: number, open: boolean): HTMLElement =
         ...(countText(unseen) ? [el("span", { class: "count", "aria-hidden": "true" }, countText(unseen))] : []),
     );
 
-/** The list: `rows` as badges.ts gives them, `name` the app's listed name. `ask`: the person was never asked whether Home may notify them. */
-export const alertsPanel = (el: El, mark: (app: string, name: string) => Node, rows: readonly AlertRow[], name: (app: string) => string, ask = false): (Node | string)[] => [
-    el("h2", { class: "alerts-head" }, ALERTS_HEAD),
+/** The list: `rows` as badges.ts gives them, `name` the app's listed name. `ask`: the person was never asked whether Home may notify them. `notLive`: what is listed is as of the last moment. */
+export const alertsPanel = (el: El, mark: (app: string, name: string) => Node, rows: readonly AlertRow[], name: (app: string) => string, ask = false, notLive = false): (Node | string)[] => [
+    el("h2", { class: "alerts-head" }, ...(notLive ? [el("span", { class: "alerts-title" }, ALERTS_HEAD, el("span", { id: ALERTS_NOT_LIVE, class: "fuel off", role: "img", "aria-label": NO_NETWORK, title: NO_NETWORK }, el("i")))] : [ALERTS_HEAD])),
     ...(ask ? [notifySwitch(el, "ask", ALERTS_ASK)] : []),
     ...(rows.length
         ? rows.map((row) =>

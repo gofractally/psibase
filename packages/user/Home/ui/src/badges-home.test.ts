@@ -37,6 +37,7 @@ const played = () => {
     const asked: string[] = [];
     const waiting: { app: string; method: string; answer(value: unknown): void; fail(why: string): void }[] = [];
     const heard = new Map<string, Set<(record: unknown) => void>>();
+    const heads: { answer(value: unknown): void; fail(why: string): void }[] = [];
     return {
         ask: (app: string, method: string) =>
             new Promise<unknown>((answer, fail) => {
@@ -49,6 +50,9 @@ const played = () => {
             of.add(tell);
             return () => void of.delete(tell);
         },
+        /** THE NODE, PLAYED: each request of its head waits in `heads` until the test answers it (the head's time, in seconds). */
+        head: () => new Promise<unknown>((answer, fail) => void heads.push({ answer, fail: (why) => fail(new Error(why)) })),
+        heads,
         /** Every question, in order: "<app> <method>". */
         asked,
         /** Each question that waits is answered as its plugin would: the time by the dock's own, its badge by an app's (none: no such method). */
@@ -125,7 +129,7 @@ for (const [kind, draw] of [
          */
         const page = (known: Partial<FollowKnown> = {}, more: { permission?: string; store?: ReturnType<typeof storeOf>; chain?: string } = {}) => {
             const plugins = played();
-            const door = badgeDoor({ own: DOCK, ask: plugins.ask, hear: plugins.hear });
+            const door = badgeDoor({ own: DOCK, ask: plugins.ask, hear: plugins.hear, head: plugins.head });
             door.began(ME);
             const store = more.store ?? storeOf();
             const browser = deviceOf(more.permission ?? "granted");
@@ -199,7 +203,7 @@ for (const [kind, draw] of [
             it("what is held can be read by whoever looks: whose, that it can be shown, each count, the number not seen, and what was refused of an app's value", async () => {
                 const { home, told } = page();
                 await told({ ...SAYS(), talk3: { count: 2, notices: [{ ...notice(9, T - 120), path: "at/9" }] } });
-                expect(home.reading()).toEqual({ as: ME, known: true, counts: { wallet1: 3 }, unseen: 2, refused: { talk3: "path" } });
+                expect(home.reading()).toEqual({ as: ME, known: true, notLive: false, counts: { wallet1: 3 }, unseen: 2, refused: { talk3: "path" } });
             });
         });
 
@@ -307,6 +311,95 @@ for (const [kind, draw] of [
                 const other = page({}, { store: first.store, chain: "other.example" });
                 await other.told();
                 expect(other.home.bell()).toBe(3);
+            });
+        });
+
+        describe("a node that tells the page of no block (it is at its limit, or the connection to it is lost)", () => {
+            /** Home's own host says its state, as the Carrier hands it on: the state first, then who it runs as and whether it is live. */
+            const says = (door: ReturnType<typeof badgeDoor>, status: string) => {
+                door.hostState(DOCK, status, 1);
+                door.hostRuns(DOCK, ME, false, status === "live");
+            };
+            /** The page at a node that works: Home's host live by its own word, the time known, each app answered. */
+            const working = async (known: Partial<FollowKnown> = {}) => {
+                const at = page(known);
+                says(at.door, "live");
+                await at.told();
+                return at;
+            };
+            /** How many times each app was asked `badge`. */
+            const times = (asked: readonly string[]) => Object.fromEntries(APPS.map((app) => [app, asked.filter((one) => one === `${app} badge`).length]));
+            const SHOWN = [{ wallet1: 3, talk3: 12 }, 3, ["wallet1 41 now", "talk3 9 2m", "wallet1 38 2h"]];
+
+            it("NOT LIVE is said from when Home's host says it is not connected until it says that it is; what is shown stays as it was last seen, the bell with it", async () => {
+                const { door, home } = await working();
+                expect([home.notLive(), home.reading().notLive]).toEqual([false, false]);
+                says(door, "not live");
+                expect([home.notLive(), home.reading().notLive]).toEqual([true, true]);
+                expect(shown(home)).toEqual(SHOWN);
+                says(door, "starting");
+                says(door, "live");
+                expect(home.notLive()).toBe(false);
+                expect(shown(home)).toEqual(SHOWN);
+            });
+            it("whoever draws is told when that turns", async () => {
+                const { door, home } = await working();
+                let drawn = 0;
+                home.subscribe(() => void (drawn += 1));
+                says(door, "not live");
+                expect(drawn).toBe(1);
+                says(door, "starting");
+                says(door, "live");
+                expect(drawn).toBe(2);
+            });
+            it("AN APP OPENED OR BROUGHT FORWARD (`moment`) there: the node's head is read once, and each app is then asked once more", async () => {
+                const { asked, door, home, heads } = await working();
+                says(door, "not live");
+                home.moment();
+                expect(heads.length).toBe(1);
+                heads[0].answer(T + 60);
+                await settled();
+                expect(times(asked)).toEqual({ wallet1: 2, talk3: 2, files7: 2 });
+            });
+            it("THE LIST OPENED there: the same, and it is seen as ever", async () => {
+                const { asked, door, home, heads } = await working();
+                says(door, "not live");
+                home.opened();
+                expect(home.bell()).toBe(0);
+                expect(heads.length).toBe(1);
+                heads[0].answer(T + 60);
+                await settled();
+                expect(times(asked)).toEqual({ wallet1: 2, talk3: 2, files7: 2 });
+            });
+            it("CONNECTED: neither reads the head nor asks any app a second time", async () => {
+                const { asked, home, heads } = await working();
+                home.moment();
+                home.opened();
+                await settled();
+                expect(heads.length).toBe(0);
+                expect(times(asked)).toEqual({ wallet1: 1, talk3: 1, files7: 1 });
+            });
+            it("AN APP WHOSE SWITCH IS OFF is asked nothing at a moment either", async () => {
+                const { asked, door, home, heads } = await working({ switches: { talk3: false } });
+                says(door, "not live");
+                home.moment();
+                heads[0].answer(T + 60);
+                await settled();
+                expect(times(asked)).toEqual({ wallet1: 2, talk3: 0, files7: 2 });
+            });
+            it("NOBODY SIGNED IN, or this device's supervisor entered as another account: a moment reads nothing and asks nobody", async () => {
+                for (const now of [{ account: null }, { parted: true }]) {
+                    const { asked, door, home, heads, knows } = await working();
+                    says(door, "not live");
+                    knows(now);
+                    const before = asked.length;
+                    home.moment();
+                    home.opened();
+                    await settled();
+                    expect(heads.length).toBe(0);
+                    expect(asked.length).toBe(before);
+                    expect(home.notLive()).toBe(false);
+                }
             });
         });
     });

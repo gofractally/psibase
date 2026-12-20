@@ -4,11 +4,12 @@
 // whoever follows.
 //
 // The door is the dock's way to the plugins as the test answers it (carry.ts `ask`, `on`). What the supervisor says of
-// the host behind a channel is said to the hooks as the page says it (`hostRuns`).
+// the host behind a channel is said to the hooks as the page says it (`hostRuns`, `hostState`). The node's head, where
+// it is read by a request, is the test's own answer (the hooks' second part: in a page, `/common/tapos/head`).
 //
 // EVERY TEST IS PLAYED TWICE: signed in under a name whose number reads back as the name, and under one whose number
 // is a hash (Tokens e2e/names.mjs).
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { hashedName, readableName } from "../../../Tokens/ui/e2e/names.mjs";
 import { badges, keptMarks } from "./badges";
@@ -77,14 +78,19 @@ for (const [kind, draw] of [
         /** Home's page: its hooks on the played Carrier, `ME` signed in, the keeper following the apps; the dock's own host live, each app's host running as `ME`. */
         const page = () => {
             const played = carrier();
-            const hooks = hooksLive(() => new Promise(() => undefined));
+            /** Each request of the node's head: answered by the test with the head's time, in seconds. */
+            const heads: ((seconds: number) => void)[] = [];
+            const hooks = hooksLive(
+                () => new Promise(() => undefined),
+                () => new Promise<number>((answer) => void heads.push(answer)),
+            );
             hooks.connect(played.way);
             hooks.began(ME);
-            const keeper = badges({ channel: hooks.badgeChannel, chainTime: hooks.chainTime, kept: keptMarks(storeOf(), "net.example"), origin: (app) => `https://${app}.net.example` });
+            const keeper = badges({ channel: hooks.badgeChannel, chainTime: hooks.chainTime, moment: hooks.moment, kept: keptMarks(storeOf(), "net.example"), origin: (app) => `https://${app}.net.example` });
             keeper.follow(ME, APPS);
             hooks.hostRuns(DOCK, ME, false, true);
             for (const app of APPS) hooks.hostRuns(app, ME, false, true);
-            return { ...played, hooks, keeper };
+            return { ...played, hooks, keeper, heads };
         };
         const shown = (keeper: ReturnType<typeof badges>) => [keeper.counts(), keeper.unseen(), keeper.rows().map((row) => `${row.app} ${row.id}`)];
 
@@ -118,6 +124,91 @@ for (const [kind, draw] of [
             tells("talk3", "badge_changed", { badge: { count: 13, notices: [] } });
             expect(keeper.counts()).toEqual({ wallet1: 3, talk3: 13 });
             expect(asked.length).toBe(3);
+        });
+        it("A NODE AT ITS LIMIT: the dock's own host says it is not live, said to the hooks as the supervisor says it; the head is read by one request for the page's start, and only then is each app asked, through the door; what is shown is not live", async () => {
+            const { asked, hooks, keeper, answerAll, heads } = page();
+            hooks.hostState(DOCK, "live", 1);
+            answerAll(null);
+            await settled();
+            expect(heads.length).toBe(0);
+            hooks.hostState(DOCK, "not live", 1);
+            expect(heads.length).toBe(1);
+            expect(asked).toEqual([`${DOCK} chain_time`]);
+            heads[0](T);
+            await settled();
+            expect(asked.slice(1).sort()).toEqual(["talk3 badge", "wallet1 badge"]);
+            answerAll(null);
+            await settled();
+            expect(shown(keeper)).toEqual([{ wallet1: 3, talk3: 12 }, 1, ["wallet1 41"]]);
+            expect(keeper.notLive()).toBe(true);
+            // (An app brought forward: one more request, then each app once more.)
+            keeper.moment();
+            expect(heads.length).toBe(2);
+            heads[1](T + 60);
+            await settled();
+            expect(asked.slice(1).sort()).toEqual(["talk3 badge", "talk3 badge", "wallet1 badge", "wallet1 badge"]);
+        });
+        it("another app's host says it is not live: the chain's time is followed as before", async () => {
+            const { hooks, keeper, answerAll, heads } = page();
+            hooks.hostState(DOCK, "live", 1);
+            answerAll(T);
+            await settled();
+            answerAll(T);
+            await settled();
+            hooks.hostState("talk3", "live", 1);
+            hooks.hostState("talk3", "not live", 1);
+            keeper.moment();
+            await settled();
+            expect(keeper.notLive()).toBe(false);
+            expect(heads.length).toBe(0);
+        });
+
+        /** Home's page with NOTHING handed in for the node's head: the hooks' own request, which the test answers as the node (`says`: what its `/common/tapos/head` answers; none: it answers 503). The dock's own host was connected, its plugin was told no block, and a moment waits. */
+        const atNode = async (says?: unknown) => {
+            const requests: unknown[][] = [];
+            vi.stubGlobal("fetch", (...how: unknown[]) => {
+                requests.push(how);
+                return Promise.resolve(says === undefined ? { ok: false, status: 503, json: () => Promise.reject(new Error("no body")) } : { ok: true, status: 200, json: () => Promise.resolve(says) });
+            });
+            const played = carrier();
+            const hooks = hooksLive(() => new Promise(() => undefined));
+            hooks.connect(played.way);
+            hooks.began(ME);
+            const told: unknown[] = [];
+            hooks.chainTime((item) => void told.push(item));
+            hooks.hostRuns(DOCK, ME, false, true);
+            hooks.hostState(DOCK, "live", 1);
+            played.answerAll(null);
+            await settled();
+            const read = hooks.moment();
+            return { hooks, requests, told, read };
+        };
+        afterEach(() => vi.unstubAllGlobals());
+        it("WITH NOTHING HANDED IN FOR IT, THE HEAD IS READ BY ONE ORDINARY REQUEST OF THE NODE: `/common/tapos/head` at Home's own origin, never answered from a cache; its time is the head block's own, in whole seconds as the tree's one reader says them", async () => {
+            // (The head as a node says it: a time with a part of a second, which is rounded down; and a block's number, which is no time.)
+            const { hooks, requests, told, read } = await atNode({ refBlockIndex: 7, refBlockSuffix: 3141592653, blockNum: 135, time: "2027-01-15T08:00:00.500Z" });
+            // (While the host is connected nothing is requested.)
+            expect(requests).toEqual([]);
+            hooks.hostState(DOCK, "not live", 1);
+            expect(requests).toEqual([["/common/tapos/head", { cache: "no-store" }]]);
+            expect(await read).toBe(true);
+            expect(told).toEqual([{ pending: false, followed: false, data: T }]);
+            expect(requests.length).toBe(1);
+        });
+        it("a node that does not say its head: nothing is known by the request, the moment is answered no, and nothing is requested again for it", async () => {
+            const { hooks, requests, told, read } = await atNode();
+            hooks.hostState(DOCK, "not live", 1);
+            expect(await read).toBe(false);
+            await settled();
+            expect(told).toEqual([]);
+            expect(requests.length).toBe(1);
+        });
+        it("a head whose time is no time: nothing is known by it", async () => {
+            const { hooks, requests, told, read } = await atNode({ refBlockIndex: 7, refBlockSuffix: 3141592653, blockNum: 135, time: "1800000000" });
+            hooks.hostState(DOCK, "not live", 1);
+            expect(await read).toBe(false);
+            expect(told).toEqual([]);
+            expect(requests.length).toBe(1);
         });
     });
 }

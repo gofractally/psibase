@@ -30,12 +30,21 @@ const storeOf = (broken = false) => {
 /**
  * THE APPS' PLUGINS AND THE CHAIN, PLAYED. `says`: what each app's plugin says its badge is for whoever its channel
  * runs as now (an app that is not there has no `badge` method). `user`: who the channels run as. `time`: the chain's
- * time as the page was told it (none: not told yet).
+ * time as the page was told it (none: not told yet). `lost`: the node tells the page of no block (it is at its limit):
+ * the time is handed as not followed, and a moment reads the node's head, each read waiting for the test.
+ * `momentFails`: the page's way to a moment fails, whatever is asked of it.
  */
-const world = (options: { user: string; says: Record<string, unknown>; time?: number; store?: ReturnType<typeof storeOf>; chain?: string; origin?: (app: string) => string }) => {
+const world = (options: { user: string; says: Record<string, unknown>; time?: number; store?: ReturnType<typeof storeOf>; chain?: string; origin?: (app: string) => string; lost?: boolean; momentFails?: boolean }) => {
     let user = options.user;
     let says = new Map(Object.entries(options.says));
     let time = options.time;
+    let lost = options.lost ?? false;
+    /** The read of the head that is under way, and how to end it; and how many were made. */
+    let reading: { read: Promise<boolean>; done(read: boolean): void } | undefined;
+    let reads = 0;
+    /** The apps' answers wait for the test's word (`slow`), each in `waiting`. */
+    let slow = false;
+    const waiting: (() => void)[] = [];
     const asked: string[] = [];
     const announced: string[] = [];
     const heard = new Map<string, Set<(args: unknown) => void>>();
@@ -46,7 +55,9 @@ const world = (options: { user: string; says: Record<string, unknown>; time?: nu
         channel: (app) => ({
             call: () => {
                 asked.push(app);
-                return says.has(app) ? Promise.resolve(structuredClone(says.get(app))) : Promise.reject(new Error("no such method"));
+                // (What the plugin says when it answers, not when it was asked.)
+                const answer = () => (says.has(app) ? Promise.resolve(structuredClone(says.get(app))) : Promise.reject(new Error("no such method")));
+                return slow ? new Promise<void>((go) => void waiting.push(go)).then(answer) : answer();
             },
             on: (_event, handler) => {
                 const of = heard.get(app) ?? new Set();
@@ -62,8 +73,20 @@ const world = (options: { user: string; says: Record<string, unknown>; time?: nu
         }),
         chainTime: (onItem) => {
             watchers.add(onItem);
-            if (time !== undefined) onItem({ pending: false, followed: true, data: time });
+            if (time !== undefined) onItem({ pending: false, followed: !lost, data: time });
             return () => void watchers.delete(onItem);
+        },
+        // (As the page's hooks answer a moment: followed, nothing is read and the answer is no; not followed, one read at a time.)
+        moment: () => {
+            if (options.momentFails) return Promise.reject(new Error("no way to a moment"));
+            if (!lost) return Promise.resolve(false);
+            if (!reading) {
+                reads++;
+                let done!: (read: boolean) => void;
+                const read = new Promise<boolean>((over) => (done = over));
+                reading = { read, done };
+            }
+            return reading.read;
         },
         kept: keptMarks(store, options.chain ?? "chain-a"),
         origin: options.origin ?? ((app) => `https://${app}.example.org`),
@@ -85,6 +108,49 @@ const world = (options: { user: string; says: Record<string, unknown>; time?: nu
         block(seconds: number) {
             time = seconds;
             for (const tell of [...watchers]) tell({ pending: false, followed: true, data: seconds });
+        },
+        /** Whoever watches the chain's time is handed `item`, whatever it is. */
+        hand(item: unknown) {
+            for (const tell of [...watchers]) tell(item as Live<number>);
+        },
+        /** THE NODE TELLS THE PAGE OF NO BLOCK from here on: whoever watches the time is handed it as it is, not followed. */
+        lose() {
+            lost = true;
+            if (time !== undefined) for (const tell of [...watchers]) tell({ pending: false, followed: false, data: time });
+        },
+        /** It does again: the time is handed as followed. */
+        back() {
+            lost = false;
+            if (time !== undefined) for (const tell of [...watchers]) tell({ pending: false, followed: true, data: time });
+        },
+        /** The read of the head that is under way comes back with `seconds`: whoever watches is handed it if it is later, then the moment is answered. */
+        read(seconds: number) {
+            if (time === undefined || seconds > time) {
+                time = seconds;
+                for (const tell of [...watchers]) tell({ pending: false, followed: !lost, data: seconds });
+            }
+            const over = reading;
+            reading = undefined;
+            over?.done(lost);
+        },
+        /** That read fails: nothing is handed, and the moment is answered no. */
+        readFails() {
+            const over = reading;
+            reading = undefined;
+            over?.done(false);
+        },
+        /** How many reads of the head were made. */
+        reads: () => reads,
+        /** An app's plugin holds another value, and says no event of it (it answers it when it is asked). */
+        holds(app: string, value: unknown) {
+            says.set(app, value);
+        },
+        /** From here on the apps' answers wait (`on`); and those that wait are given. */
+        slow(on: boolean) {
+            slow = on;
+        },
+        release() {
+            for (const go of waiting.splice(0)) go();
         },
         /** The channels run as another account from here on, whose plugins say `now`; the sessions of before are over. */
         runAs(account: string, now: Record<string, unknown>) {
@@ -204,6 +270,18 @@ for (const [kind, draw] of [
                 w.block(T - 100);
                 w.block(T);
                 expect(listed(keeper)).toEqual(AT_START);
+                expect(draws).toBe(0);
+            });
+            it("what the time's watch hands that is no time (it waits; what it holds is no number) is nothing: no time is known by it, nobody is asked, and nobody is told to draw", async () => {
+                const { w, keeper } = await begun({ time: undefined });
+                let draws = 0;
+                keeper.subscribe(() => draws++);
+                w.hand({ pending: true });
+                w.hand({ pending: false, followed: true, data: Number.NaN });
+                w.hand({ pending: false, followed: true, data: String(T) });
+                await settled();
+                expect(keeper.known()).toBe(false);
+                expect(w.asked).toEqual([]);
                 expect(draws).toBe(0);
             });
             it("A NOTICE STAMPED LATER THAN THE CHAIN'S TIME IS HELD BACK: not listed, its app's count standing, until a block has reached it", async () => {
@@ -598,6 +676,260 @@ for (const [kind, draw] of [
                 keeper.follow(ME, ["talk3"]);
                 w.say("wallet1", MORE());
                 expect(w.announced).toEqual([]);
+            });
+        });
+
+        describe("a node that tells the page of no block: what is shown is brought up to date at a moment, and at nothing else", () => {
+            /** Signed in at such a node: the time known, each app answered, and the read of the page's start over. */
+            const atLimit = async (options: Partial<Parameters<typeof world>[0]> = {}) => {
+                const at = await begun({ lost: true, ...options });
+                at.w.read(T);
+                await settled();
+                return at;
+            };
+            /** How many times each app was asked `badge`. */
+            const times = (asked: readonly string[]) => Object.fromEntries(APPS.map((app) => [app, asked.filter((one) => one === app).length]));
+            const each = (n: number) => Object.fromEntries(APPS.map((app) => [app, n]));
+
+            it("THE PAGE'S START for whoever is signed in is a moment: the head is read once, and each app is asked once, not a second time when the read comes back", async () => {
+                const { w } = await begun({ lost: true });
+                expect(w.reads()).toBe(1);
+                w.read(T + 5);
+                await settled();
+                expect(times(w.asked)).toEqual(each(1));
+                expect(w.reads()).toBe(1);
+            });
+            it("such a start with no time known: nobody is asked and nothing is shown until the head was read; then each app is asked, once", async () => {
+                const { w, keeper } = await begun({ lost: true, time: undefined });
+                expect(w.asked).toEqual([]);
+                expect(keeper.known()).toBe(false);
+                w.read(T);
+                await settled();
+                expect(times(w.asked)).toEqual(each(1));
+                expect(listed(keeper)).toEqual(AT_START);
+            });
+            it("the page says again what it knows, for the same account in either spelling: that is no moment", async () => {
+                const { w, keeper } = await atLimit();
+                keeper.follow(ME, APPS);
+                keeper.follow(ME_AGAIN, APPS);
+                await settled();
+                expect(w.reads()).toBe(1);
+                expect(times(w.asked)).toEqual(each(1));
+            });
+            it("AN APP BROUGHT FORWARD (`moment`): the head is read once, and when it was, each followed app is asked once more", async () => {
+                const { w, keeper } = await atLimit();
+                keeper.moment();
+                await settled();
+                expect(w.reads()).toBe(2);
+                expect(times(w.asked)).toEqual(each(1));
+                w.read(T + 60);
+                await settled();
+                expect(times(w.asked)).toEqual(each(2));
+                expect(w.reads()).toBe(2);
+            });
+            it("THE LIST OPENED is a moment: the same", async () => {
+                const { w, keeper } = await atLimit();
+                keeper.opened();
+                expect(w.reads()).toBe(2);
+                w.read(T + 60);
+                await settled();
+                expect(times(w.asked)).toEqual(each(2));
+            });
+            it("ANOTHER ACCOUNT IN USE is a moment: the head is read once, and that account's apps are asked once, not again when the read comes back", async () => {
+                const { w, keeper } = await atLimit();
+                w.runAs(OTHER, SAYS());
+                keeper.follow(OTHER, APPS);
+                await settled();
+                expect(w.reads()).toBe(2);
+                expect(times(w.asked)).toEqual(each(2));
+                w.read(T + 60);
+                await settled();
+                expect(times(w.asked)).toEqual(each(2));
+            });
+            it("what an app showed stays until its answer; then what it says now is shown, and a notice above its mark is handed on to be announced, once", async () => {
+                const { w, keeper } = await atLimit();
+                w.holds("talk3", { count: 13, notices: [notice("9007199254740994", T + 30), notice("9007199254740993", T - 120)] });
+                w.slow(true);
+                keeper.moment();
+                w.read(T + 60);
+                await settled();
+                expect(keeper.counts()).toEqual({ wallet1: 3, talk3: 12, letters2: 1203 });
+                expect(listed(keeper).length).toBe(AT_START.length);
+                w.release();
+                await settled();
+                expect(keeper.counts()).toEqual({ wallet1: 3, talk3: 13, letters2: 1203 });
+                expect(listed(keeper)[0]).toBe("talk3 9007199254740994 now");
+                expect(w.announced).toEqual(["talk3 9007199254740994"]);
+                keeper.moment();
+                w.read(T + 61);
+                w.release();
+                await settled();
+                w.release();
+                await settled();
+                expect(w.announced).toEqual(["talk3 9007199254740994"]);
+            });
+            it("how long ago is counted from the head's time as it was read, and a notice held back until then is given", async () => {
+                const { w, keeper } = await atLimit({ says: { wallet1: { count: 1, notices: [notice(9, T + 600)] } } });
+                expect(listed(keeper)).toEqual([]);
+                keeper.moment();
+                w.read(T + 660);
+                await settled();
+                expect(listed(keeper)).toEqual(["wallet1 9 1m"]);
+            });
+            it("A MOMENT WHILE AN APP'S ASK IS UNDER WAY asks that app nothing more; once it was answered, the next moment asks it again", async () => {
+                const { w, keeper } = await atLimit();
+                w.slow(true);
+                keeper.moment();
+                w.read(T + 60);
+                await settled();
+                keeper.moment();
+                w.read(T + 120);
+                await settled();
+                expect(times(w.asked)).toEqual(each(2));
+                w.release();
+                await settled();
+                keeper.moment();
+                w.read(T + 180);
+                await settled();
+                expect(times(w.asked)).toEqual(each(3));
+            });
+            it("AN APP THAT WAS ASKED WHILE THE HEAD WAS BEING READ (its plugin was started again, and its follower asked it) was asked at that moment: it is not asked a second time when the read comes back", async () => {
+                const { w, keeper } = await atLimit();
+                keeper.moment();
+                w.runAs(ME, SAYS());
+                await settled();
+                expect(times(w.asked)).toEqual(each(2));
+                w.read(T + 60);
+                await settled();
+                expect(times(w.asked)).toEqual(each(2));
+                // (The next moment asks it again.)
+                keeper.moment();
+                w.read(T + 120);
+                await settled();
+                expect(times(w.asked)).toEqual(each(3));
+            });
+            it("an app that is asked again is listened to by one follower: the one of before is stopped", async () => {
+                const { w, keeper } = await atLimit();
+                keeper.moment();
+                w.read(T + 60);
+                await settled();
+                keeper.opened();
+                w.read(T + 120);
+                await settled();
+                expect(APPS.map((app) => w.listeners(app))).toEqual(APPS.map(() => 1));
+            });
+            it("TWO MOMENTS WHILE THE HEAD IS BEING READ: one read, and each app is asked once more for them, not twice", async () => {
+                const { w, keeper } = await atLimit();
+                keeper.moment();
+                keeper.opened();
+                expect(w.reads()).toBe(2);
+                w.read(T + 60);
+                await settled();
+                expect(times(w.asked)).toEqual(each(2));
+            });
+            it("the read fails: nobody is asked, and what is shown stays", async () => {
+                const { w, keeper } = await atLimit();
+                keeper.moment();
+                w.readFails();
+                await settled();
+                expect(times(w.asked)).toEqual(each(1));
+                expect(listed(keeper)).toEqual(AT_START);
+            });
+            it("a moment that the page's hooks cannot answer at all: nobody is asked, what is shown stays, and nothing is thrown where nobody takes it", async () => {
+                const thrown: unknown[] = [];
+                const note = (why: unknown) => void thrown.push(why);
+                process.on("unhandledRejection", note);
+                try {
+                    const { w, keeper } = await begun({ lost: true, momentFails: true });
+                    keeper.moment();
+                    keeper.opened();
+                    // (A turn of the event loop: what nobody took by then is said to be taken by nobody.)
+                    await new Promise((turn) => setImmediate(turn));
+                    expect(thrown).toEqual([]);
+                    expect(times(w.asked)).toEqual(each(1));
+                    expect(listed(keeper)).toEqual(AT_START);
+                } finally {
+                    process.off("unhandledRejection", note);
+                }
+            });
+            it("the node tells the page of blocks again while the head is being read: nobody is asked again for that moment", async () => {
+                const { w, keeper } = await atLimit();
+                keeper.moment();
+                w.back();
+                w.read(T + 60);
+                await settled();
+                expect(times(w.asked)).toEqual(each(1));
+            });
+            it("FOLLOWED: a moment reads nothing and asks nobody a second time", async () => {
+                const { w, keeper } = await begun();
+                keeper.moment();
+                keeper.opened();
+                await settled();
+                expect(w.reads()).toBe(0);
+                expect(times(w.asked)).toEqual(each(1));
+            });
+            it("AN APP THAT IS NOT HANDED IN (its switch is off, or it was removed) is asked nothing at a moment", async () => {
+                const { w, keeper } = await atLimit();
+                keeper.follow(ME, ["wallet1", "files7"]);
+                keeper.moment();
+                w.read(T + 60);
+                await settled();
+                expect(times(w.asked)).toEqual({ ...each(1), wallet1: 2, files7: 2 });
+            });
+            it("NOBODY SIGNED IN: a moment reads nothing and asks nobody", async () => {
+                const { w, keeper } = await atLimit();
+                keeper.follow(null, []);
+                keeper.moment();
+                keeper.opened();
+                await settled();
+                expect(w.reads()).toBe(1);
+                expect(times(w.asked)).toEqual(each(1));
+            });
+            it("signed out while the head is being read: nobody is asked when it comes back", async () => {
+                const { w, keeper } = await atLimit();
+                keeper.moment();
+                keeper.follow(null, []);
+                w.read(T + 60);
+                await settled();
+                expect(times(w.asked)).toEqual(each(1));
+            });
+            it("`notLive` says that what is shown is as of a moment, from when the time is handed as not followed until it is followed again; whoever draws is told at each turn, once", async () => {
+                const { w, keeper } = await begun();
+                let drawn = 0;
+                keeper.subscribe(() => void (drawn += 1));
+                expect(keeper.notLive()).toBe(false);
+                w.lose();
+                w.lose();
+                expect(keeper.notLive()).toBe(true);
+                expect(drawn).toBe(1);
+                w.back();
+                expect(keeper.notLive()).toBe(false);
+                expect(drawn).toBe(2);
+            });
+            it("followed no longer, said together with a later time: whoever draws is told, once", async () => {
+                const { w, keeper } = await begun();
+                let drawn = 0;
+                keeper.subscribe(() => void (drawn += 1));
+                // (A second later: no row's "ago" is another by it.)
+                w.hand({ pending: false, followed: false, data: T + 1 });
+                expect(keeper.notLive()).toBe(true);
+                expect(drawn).toBe(1);
+                w.hand({ pending: false, followed: true, data: T + 2 });
+                expect(keeper.notLive()).toBe(false);
+                expect(drawn).toBe(2);
+            });
+            it("it is said for whoever is signed in from the first: a page that starts at such a node", async () => {
+                const { keeper } = await begun({ lost: true });
+                expect(keeper.notLive()).toBe(true);
+            });
+            it("it is not said while the time is not known, nor for nobody", async () => {
+                const { w, keeper } = await begun({ lost: true, time: undefined });
+                expect(keeper.notLive()).toBe(false);
+                w.read(T);
+                await settled();
+                expect(keeper.notLive()).toBe(true);
+                keeper.follow(null, []);
+                expect(keeper.notLive()).toBe(false);
             });
         });
 

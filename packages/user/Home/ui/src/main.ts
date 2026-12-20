@@ -68,7 +68,7 @@ import { mountBackground } from "./background";
 import { BACKGROUND_SECTION, switchesWhileShown } from "./background-core";
 import { BACKGROUND_AGAIN, BACKGROUND_DO, backgroundRows } from "./background-settings";
 import { ownPage } from "./own-page";
-import { hostLink, placeShows } from "./host-link";
+import { NO_NETWORK, hostLink, placeShows } from "./host-link";
 import { type PressHold, pressHold } from "./press-hold";
 import { settingsView } from "./settings";
 import { type SectionId, settingsAddress, settingsAt, settingsStoreFor, shownFor } from "./settings-core";
@@ -408,7 +408,11 @@ const appOf = (name: string): Named | undefined =>
 // name with the number of notices not seen on this device, and the list it opens; the system's notifications. EACH
 // APP IS ASKED AS ITS OWN VIEW, on the dock's own channel to its client plugin (hooks-live.ts), whatever app it is:
 // none is named here. NOTHING IS ASKED OF ANY APP, AND NOTHING IS SHOWN, UNTIL THE CHAIN'S TIME IS KNOWN, which is
-// Home's own client plugin's to say (chain-time.ts): on a node whose plugin says none there is no count and no bell.
+// Home's own client plugin's to say (chain-time.ts). ON A NODE THAT TELLS THE PAGE OF NO BLOCK (it is at its limit, or
+// the connection is lost: the page's own host says it is not connected, `onHostState`) nothing comes by itself: the
+// head's time is read by one ordinary request AT A MOMENT, and each app is asked again then: the page's start, another
+// account or role in use, the list of alerts opened (all three badges.ts's own), and an app opened or brought forward
+// (`show`). Never on a clock. The list's title then carries the one sign of "no network" (`fuelLine`).
 const badgeHome = homeBadges({
     hooks,
     storage: { getItem: (key) => localStorage.getItem(key), setItem: (key, value) => localStorage.setItem(key, value), removeItem: (key) => localStorage.removeItem(key) },
@@ -969,6 +973,9 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
     const url = placeOf(app, route);
     if (push && url !== `${location.pathname}${location.search}${location.hash}`) history.pushState(null, "", url);
     opened(desk, app, route);
+    // (AN APP IS OPENED OR BROUGHT FORWARD: a moment for the apps' badges. Where the node tells the page of no block,
+    // what they show is brought up to date now; where it does, nothing is asked. badges-home.ts `moment`.)
+    badgeHome.moment();
     // (While this device's supervisor is not entered as the dock's account: the app keeps its place and its address,
     // the dock's note is over it, and no page is loaded.)
     if (apart !== undefined) {
@@ -2375,7 +2382,7 @@ const fuelLine = () => {
     if (!fuel || fuel === "none" || placeShows(fuelCant, link.dark(FUEL_APP)) === "cant") return undefined;
     const filled = el("i");
     filled.style.width = `${fuel.percent}%`;
-    return el("span", { class: `fuel${fuel.percent < 10 ? " low" : ""}${link.down ? " off" : ""}`, title: link.down ? "No network" : `Fuel: ${fuel.percent}%` }, filled);
+    return el("span", { class: `fuel${fuel.percent < 10 ? " low" : ""}${link.down ? " off" : ""}`, title: link.down ? NO_NETWORK : `Fuel: ${fuel.percent}%` }, filled);
 };
 const only = <T>(...nodes: (T | undefined | false)[]) => nodes.filter((n): n is T => !!n);
 
@@ -3433,7 +3440,7 @@ const fillPanel = (which: (typeof PANELS)[number]) => {
               ? mePanel()
               : which === "intro"
                 ? introPanel()
-                : alertsPanel(el, mark, badgeHome.rows(), (app) => appOf(app)?.name ?? app, badgeHome.notifyNow() === "ask");
+                : alertsPanel(el, mark, badgeHome.rows(), (app) => appOf(app)?.name ?? app, badgeHome.notifyNow() === "ask", badgeHome.notLive());
     const holder = el("div", {}, ...kids);
     if (section.dataset.html === holder.innerHTML) return;
     const focused = section.contains(document.activeElement) ? (document.activeElement as HTMLElement) : undefined;
@@ -5204,7 +5211,12 @@ const start = (account_: string | null) => {
             // read through this node's own host until now, whether or not the store listed the app.)
             (isListed(app) || app === DOCK_APP || app === HOSTS_APP || app === KEY_ROOTS_APP || app === INVITE_APP || app === REGISTRY_APP || app === PROFILE_APP || (rolePath.length > 0 && roleAuth.includes(app))),
         device: onDevice,
-        hostState: onHostState,
+        // (And of Home's own host, whether the chain's time comes by itself or is read at a moment: the same word, by
+        // the same judgment as the fuel bar's sign. hooks-live.ts `hostState`.)
+        hostState: (app, status, session) => {
+            onHostState(app, status, session);
+            hooks.hostState(app, status, session);
+        },
         // (What each host says of itself, after what was asked of its session before was ended: who an app's plugin
         // answers for, and of Home's own host whether the chain's time can be asked of its plugin. hooks-live.ts.)
         hostRuns: (app, user, another, live) => hooks.hostRuns(app, user, another, live),

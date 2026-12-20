@@ -95,7 +95,14 @@ describe("what is drawn of the badges is the holder's", () => {
         expect(top).toContain('bellAs(bell, alertsBell(el, unseen ?? 0, panel === "alerts"));');
     });
     it("the list: the holder's rows under the dock's own mark and name for each app, and the switch at its top only while the person was never asked", () => {
-        expect(body("fillPanel")).toContain('alertsPanel(el, mark, badgeHome.rows(), (app) => appOf(app)?.name ?? app, badgeHome.notifyNow() === "ask");');
+        expect(body("fillPanel")).toContain('alertsPanel(el, mark, badgeHome.rows(), (app) => appOf(app)?.name ?? app, badgeHome.notifyNow() === "ask", ');
+    });
+    it("NOT LIVE: the list's title carries the sign while the holder says that what is shown is as of a moment, and only then", () => {
+        expect(body("fillPanel")).toContain('badgeHome.notifyNow() === "ask", badgeHome.notLive());');
+    });
+    it("that sign is the fuel bar's own, in the same words: the bar's tip while the page's host is not connected", () => {
+        expect(body("fuelLine")).toContain("title: link.down ? NO_NETWORK : `Fuel: ${fuel.percent}%`");
+        expect(main).toContain('import { NO_NETWORK, hostLink, placeShows } from "./host-link";');
     });
     it("in Settings, General: the device's switch as the holder says it, and one switch for each of the account's apps by the account's settings", () => {
         expect(body("settingsRows")).toContain("...notifyRows(el, badgeHome.notifyNow(), apps.map((one) => ({ app: one.app, name: one.name, mark: mark(one.app, one.name) })), settings?.get().badges),");
@@ -109,6 +116,24 @@ describe("what is drawn of the badges is the holder's", () => {
     });
     it("what the holder has can be read from the page by whoever looks", () => {
         expect(main).toMatch(/get badges\(\) \{\s*return badgeHome\.reading\(\);\s*\},/);
+    });
+});
+
+describe("a node that tells the page of no block", () => {
+    const carrier = between("carry ??= startCarrier(", "\n    });");
+    it("the state of each host reaches the hooks as the supervisor says it, after the page's own judgment of it (the fuel bar's)", () => {
+        expect(carrier).toMatch(/hostState: \(app, status, session\) => \{\s*onHostState\(app, status, session\);\s*hooks\.hostState\(app, status, session\);\s*\},/);
+    });
+    it("AN APP OPENED OR BROUGHT FORWARD IS A MOMENT: said to the holder where `show` puts the app in front, whether or not its page is loaded then", () => {
+        const show = body("show");
+        // (A statement of its own, under no condition: an app whose page is loaded already comes forward by the same lines.)
+        expect(show.split("\n    badgeHome.moment();\n").length - 1).toBe(1);
+        // (And only where an app does come forward: after every way out of `show` that puts none in front.)
+        expect(show.indexOf("badgeHome.moment();")).toBeGreaterThan(show.indexOf("\n    active = app;"));
+    });
+    it("and it is the page's only one: the others are the holder's own (the page's start, another account, the list opened), and none is on a timer", () => {
+        expect(main.split("badgeHome.moment()").length - 1).toBe(1);
+        expect(main).not.toMatch(/set(Timeout|Interval)\([^)]*badgeHome/);
     });
 });
 

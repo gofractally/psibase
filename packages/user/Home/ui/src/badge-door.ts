@@ -13,10 +13,15 @@
 //     says who it runs as.
 // THE CHAIN'S TIME (`chainTime`) is what Home's own plugin says (chain-time.ts): handed when it is known and at each
 // later one. Until then nothing is handed, and Home follows no app (badges.ts).
+//   - WHETHER IT IS FOLLOWED is said with it (`followed`), and again whenever that is another: Home's OWN host was
+//     connected and says it is not any more (`hostState`, judged by host-link.ts as the fuel bar's sign is: a node at
+//     its limit, a connection that is lost). No block's time comes by itself then, and no app's event.
+//   - A MOMENT (`moment`) is then when the node's head is read, by one ordinary request (`head`), and never otherwise.
 // NOTHING HERE RUNS ON A CLOCK, and nothing is asked a second time.
 import type { BadgeChannel } from "../../../CommonApi/common/packages/common-lib/src/badge";
 import { CHAIN_TIME, CHAIN_TIME_CHANGED, NOT_KNOWN, chainClock } from "./chain-time";
 import type { BadgeHooks } from "./hooks";
+import { hostLink } from "./host-link";
 
 export type BadgeDoorDeps = {
     /** The dock's own app: the chain's time is asked of its plugin. */
@@ -25,6 +30,8 @@ export type BadgeDoorDeps = {
     ask(app: string, method: string): Promise<unknown>;
     /** `app`'s plugin said `event` on the dock's channel to it (carry.ts `on`): handed the event's record. Returns the stop. */
     hear(app: string, event: string, tell: (record: unknown) => void): () => void;
+    /** The head's time by one ordinary request of the node, in seconds (hooks-live.ts). Rejects where it could not be read. */
+    head(): Promise<unknown>;
 };
 
 export const badgeDoor = (deps: BadgeDoorDeps) => {
@@ -35,7 +42,9 @@ export const badgeDoor = (deps: BadgeDoorDeps) => {
         if (!host) hosts.set(app, (host = { user: "", over: new Set() }));
         return host;
     };
-    const clock = chainClock({ ask: () => deps.ask(deps.own, CHAIN_TIME), hear: (handler) => deps.hear(deps.own, CHAIN_TIME_CHANGED, handler) });
+    const clock = chainClock({ ask: () => deps.ask(deps.own, CHAIN_TIME), hear: (handler) => deps.hear(deps.own, CHAIN_TIME_CHANGED, handler), head: () => deps.head() });
+    /** Whether Home's own host is connected to the network, by its own word (the page's one judgment of it: host-link.ts). */
+    const link = hostLink(deps.own);
     /** Whether somebody is signed in, and how many follow the chain's time. */
     let signedIn = false;
     let watching = 0;
@@ -52,18 +61,24 @@ export const badgeDoor = (deps: BadgeDoorDeps) => {
             },
         }),
         chainTime: (onItem) => {
-            const hand = (time: number) => onItem({ pending: false, followed: true, data: time });
+            // (The time as it is known now, and whether a later one comes by itself. Not known: nothing is handed.)
+            const hand = () => {
+                const now = clock.now();
+                if (now !== NOT_KNOWN) onItem({ pending: false, followed: clock.followed(), data: now });
+            };
             const stop = clock.subscribe(hand);
+            const stopRoad = clock.onRoad(hand);
             watching++;
             clock.want(signedIn);
-            const now = clock.now();
-            if (now !== NOT_KNOWN) hand(now);
+            hand();
             return () => {
                 stop();
+                stopRoad();
                 watching--;
                 clock.want(signedIn && watching > 0);
             };
         },
+        moment: () => clock.moment(),
     };
 
     return {
@@ -78,6 +93,16 @@ export const badgeDoor = (deps: BadgeDoorDeps) => {
             host.user = user;
             if (another) for (const over of [...host.over]) over();
             if (app === deps.own) clock.hostSaid(live, another);
+        },
+        /**
+         * THE STATE OF THE HOST BEHIND THE DOCK'S CHANNEL TO `app`, as the supervisor says it (carry.ts `hostState`).
+         * Home's own host is the one that says whether the chain's time is followed: connected and then not
+         * ("lost"), the time is read at a moment from here on; connected again ("back"), it comes by itself.
+         */
+        hostState(app: string, status: string, session: number | undefined) {
+            if (app !== deps.own) return;
+            const changed = link.said(app, status, session);
+            if (changed) clock.hostLost(changed === "lost");
         },
         /** WHO IS SIGNED IN NOW (null: nobody): the channels of the account before are closed, and none runs as anybody until its host says so. */
         began(who: string | null) {

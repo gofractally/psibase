@@ -18,6 +18,10 @@
 // sample says the app's badge is, in the one form (rust/psibase_client_plugin/src/badge.rs) as a page is handed it; an
 // app the sample says nothing for has no `badge` method. `badgeSay` is a plugin saying another value (its
 // `badge_changed`). The chain's time is the sample's own number (`chainTime`): no clock is read for it.
+// A NODE THAT TELLS THE PAGE OF NO BLOCK is played too (`headLost`): the chain's time is handed as not followed and as
+// the page was last told it, a block and a plugin's other value reach nobody by themselves, and a moment (`moment`)
+// reads the head by one request (`headRead` counts them; "headTime" can be put in a state: waiting, or an error).
+// Connected again, the time is followed, and each plugin says the value it holds if no event of it came.
 import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundWhy, BadgeHooks, ChangedKey, Fuel, HomeHooks, Money, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedRow, SignedWhy, Watch } from "./hooks";
 import type { Role } from "./roles-hooks";
@@ -27,7 +31,7 @@ import type { StoreCard } from "./store";
 /** Everything watched, by its name in `HomeHooks`. */
 export type Watched = "fuel" | "money" | "changedKeys" | "rolesOf" | "myApps" | "apps" | "featured" | "app" | "settingsFile" | "isContact" | "provider" | "backgroundList" | "signedList" | "chainTime";
 /** What is read once. */
-export type ReadOnce = "categories" | "claimants" | "myHosts" | "madeMe";
+export type ReadOnce = "categories" | "claimants" | "myHosts" | "madeMe" | "headTime";
 /** What the person does. */
 export type Done = "addApp" | "removeApp" | "adoptKey" | "dismissKey" | "writeSettings" | "backgroundAnswer" | "backgroundSet" | "signedAnswer" | "signedSet" | "signedMissed" | "signedTold";
 /** What is answered by the supervisor's own word (hooks.ts `BackgroundSaid`, `SignedSaid`, `SignedMissed`). */
@@ -182,6 +186,15 @@ export const hooksDummy = () => {
     const badgeHeard = new Map<string, Set<(args: unknown) => void>>();
     const badgeSessions = new Set<() => void>();
     const badgeAsked: { app: string; as: string }[] = [];
+    /** THE NODE TELLS THIS PAGE OF NO BLOCK (`headLost`): it is at its limit, or the connection to it is lost. */
+    let lost = false;
+    /** The chain's time as the page was last told it, while the node tells it of none. Undefined: it was told none. */
+    let toldTime: number | undefined;
+    /** Each request of the node's head that a moment made: as whom. And the one that is under way. */
+    const headRead: string[] = [];
+    let headReading: Promise<boolean> | undefined;
+    /** The apps whose plugin holds another value than it last said: no event of it came. */
+    const unsaid = new Set<string>();
     /** The plugins were started again (another account, or the sample is another): whoever follows one is told its session is over. */
     const badgeOver = () => {
         for (const over of [...badgeSessions]) over();
@@ -368,7 +381,28 @@ export const hooksDummy = () => {
             }),
 
         // ---- the apps' badges, as each app's client plugin answers its own view (rust/psibase_client_plugin/src/badge.rs) ----
-        chainTime: watch("chainTime", () => data.chainTime),
+        // (While the node tells the page of no block: the time as the page was last told it, and not followed.)
+        chainTime: (onItem) => watch("chainTime", () => (lost ? toldTime : data.chainTime) as number)((now) => onItem(lost ? { ...now, followed: false } : now)),
+        moment() {
+            if (!lost) return Promise.resolve(false);
+            // (One request at a time: a moment while one is under way waits for that one.)
+            if (headReading) return headReading;
+            headRead.push(data.account);
+            const mine = once("headTime", () => data.chainTime).then(
+                (time) => {
+                    headReading = undefined;
+                    toldTime = time;
+                    said("chainTime");
+                    return lost;
+                },
+                () => {
+                    headReading = undefined;
+                    return false;
+                },
+            );
+            headReading = mine;
+            return mine;
+        },
         badgeChannel: (app) => ({
             // (What the plugin says now, as a page is handed it: its own copy. An app the sample says nothing for has no such method.)
             call: (method) => {
@@ -497,10 +531,32 @@ export const hooksDummy = () => {
          */
         badgeSay(app: string, value: unknown) {
             data.badges[app] = value;
+            // (THE NODE TELLS THE PAGE OF NO BLOCK: the plugin answers the value when it is asked, and no event of it comes.)
+            if (lost) return void unsaid.add(app);
             for (const hear of [...(badgeHeard.get(app) ?? [])]) hear({ badge: structuredClone(value) });
         },
         /** Each `badge` that was asked, in order: of which app, as whom. */
         badgeAsked,
+        /**
+         * THE NODE TELLS THIS PAGE OF NO BLOCK FROM HERE ON (`on`; it is at its limit, or the connection to it is
+         * lost), OR DOES AGAIN. Lost: whoever watches the chain's time is handed it as not followed, as the page was
+         * last told it (`known: false`: a page that was told none, as one that starts at such a node); a block and a
+         * plugin's other value reach nobody until a moment reads them. Again: the time is followed, and each plugin
+         * says the value it holds where no event of it came.
+         */
+        headLost(on: boolean, known = true) {
+            if (lost === on) return;
+            lost = on;
+            toldTime = on && known ? data.chainTime : undefined;
+            said("chainTime");
+            if (on) return;
+            for (const app of [...unsaid]) {
+                unsaid.delete(app);
+                for (const hear of [...(badgeHeard.get(app) ?? [])]) hear({ badge: structuredClone(data.badges[app]) });
+            }
+        },
+        /** Each request of the node's head that a moment made, in order: as whom. */
+        headRead,
         /** What the supervisor's frame says it answers of the record (its hello's `answers`): what it does not name it does not have. Whoever watches the list is handed it as it is then. */
         names(calls: readonly string[]) {
             named = [...calls];
@@ -524,6 +580,11 @@ export const hooksDummy = () => {
             done.length = 0;
             retried.length = 0;
             badgeAsked.length = 0;
+            lost = false;
+            toldTime = undefined;
+            headRead.length = 0;
+            headReading = undefined;
+            unsaid.clear();
             // (The questions that were up are over.)
             const were = asks;
             asks = [];

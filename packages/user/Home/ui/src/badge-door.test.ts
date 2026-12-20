@@ -3,8 +3,10 @@
 // chain's time is not known; whose answers are taken; and what another session and another account do.
 //
 // `ask` and `hear` are the dock's question of a plugin and a plugin's event (carry.ts `ask`, `on`) as the test answers
-// them; what the supervisor says of the host behind a channel is said to the door as the page says it (`hostRuns`). The reader and the follower are the pages' library's own (common-lib badge.ts), not played, and so is
-// the clock (chain-time.ts).
+// them; what the supervisor says of the host behind a channel is said to the door as the page says it (`hostRuns`,
+// `hostState`); `head` is the one ordinary request of the node's head, as the test answers it. The reader and the
+// follower are the pages' library's own (common-lib badge.ts), not played, and so are the clock (chain-time.ts) and
+// the judgment of whether a host is connected (host-link.ts).
 //
 // EVERY TEST IS PLAYED TWICE: signed in under a name whose number reads back as the name, and under one whose number
 // is a hash (Tokens e2e/names.mjs).
@@ -32,6 +34,7 @@ const played = () => {
     const asked: string[] = [];
     const waiting: { app: string; method: string; answer(value: unknown): void; fail(why: string): void }[] = [];
     const heard = new Map<string, Set<(record: unknown) => void>>();
+    const heads: { answer(value: unknown): void; fail(why: string): void }[] = [];
     return {
         ask: (app: string, method: string) =>
             new Promise<unknown>((answer, fail) => {
@@ -44,6 +47,9 @@ const played = () => {
             of.add(tell);
             return () => void of.delete(tell);
         },
+        /** THE NODE, PLAYED: each request of its head waits in `heads` until the test answers it (the head's time, in seconds). */
+        head: () => new Promise<unknown>((answer, fail) => void heads.push({ answer, fail: (why) => fail(new Error(why)) })),
+        heads,
         /** Every question, in order: "<app> <method>". */
         asked,
         /** The questions of `app` that wait for an answer, the oldest first. */
@@ -82,9 +88,9 @@ for (const [kind, draw] of [
          */
         const page = (who: string | null = ME, quiet = false) => {
             const plugins = played();
-            const door = badgeDoor({ own: DOCK, ask: plugins.ask, hear: plugins.hear });
+            const door = badgeDoor({ own: DOCK, ask: plugins.ask, hear: plugins.hear, head: plugins.head });
             door.began(who);
-            const keeper = badges({ channel: door.badgeChannel, chainTime: door.chainTime, kept: keptMarks(storeOf(), "net.example"), origin: (app) => `https://${app}.net.example` });
+            const keeper = badges({ channel: door.badgeChannel, chainTime: door.chainTime, moment: door.moment, kept: keptMarks(storeOf(), "net.example"), origin: (app) => `https://${app}.net.example` });
             keeper.follow(who, who === null ? [] : APPS);
             /** Home's own host says it is live (`another`: as another session than before). */
             const live = (another = false) => door.hostRuns(DOCK, who ?? "", another, true);
@@ -364,6 +370,156 @@ for (const [kind, draw] of [
                 live(true);
                 await settled();
                 expect(asked.length).toBe(before);
+            });
+        });
+
+        describe("a node that tells the page of no block (it is at its limit, or the connection to it is lost)", () => {
+            /** Home's own host says its state, as the Carrier hands it on: the state first, then who it runs as and whether it is live. */
+            const says = (door: ReturnType<typeof badgeDoor>, status: string, session = 1) => {
+                door.hostState(DOCK, status, session);
+                door.hostRuns(DOCK, ME, false, status === "live");
+            };
+            /** Every item a watch of the chain's time is handed: its time, and whether it is followed. */
+            const items = (door: ReturnType<typeof badgeDoor>) => {
+                const handed: string[] = [];
+                door.chainTime((now: Live<number>) => void handed.push(`${now.data} ${now.followed ? "followed" : "as of a moment"}`));
+                return handed;
+            };
+            /** The page at a node that works: the time known, each app answered, Home's host live by its own word. */
+            const working = async () => {
+                const at = page();
+                says(at.door, "live");
+                at.answerAll(SAYS(), T);
+                await settled();
+                at.answerAll(SAYS(), T);
+                await settled();
+                return at;
+            };
+            /** How many times each plugin was asked: "<app> <method>" with its count. */
+            const counted = (asked: readonly string[]) => Object.fromEntries([...new Set(asked)].map((one) => [one, asked.filter((other) => other === one).length]));
+            const ONCE = { [`${DOCK} chain_time`]: 1, "wallet1 badge": 1, "talk3 badge": 1, "files7 badge": 1 };
+
+            it("the time is handed as followed while Home's host is connected; lost, it is handed again as it is, as of a moment; connected again, followed", async () => {
+                const { door } = await working();
+                const handed = items(door);
+                says(door, "stale");
+                says(door, "starting");
+                says(door, "live");
+                expect(handed).toEqual([`${T} followed`, `${T} as of a moment`, `${T} followed`]);
+            });
+            it("a node at its limit says \"not live\": the same", async () => {
+                const { door, keeper } = await working();
+                const handed = items(door);
+                says(door, "not live");
+                expect(handed).toEqual([`${T} followed`, `${T} as of a moment`]);
+                expect(keeper.notLive()).toBe(true);
+            });
+            it("a watch that was stopped is handed nothing when the time is followed no longer", async () => {
+                const { door } = await working();
+                const handed: string[] = [];
+                const stop = door.chainTime((now: Live<number>) => void handed.push(`${now.data} ${now.followed ? "followed" : "as of a moment"}`));
+                stop();
+                says(door, "not live");
+                expect(handed).toEqual([`${T} followed`]);
+            });
+            it("ANOTHER APP'S HOST says it is not connected: the chain's time is followed as before, and a moment requests nothing", async () => {
+                const { door, keeper, heads } = await working();
+                const handed = items(door);
+                door.hostState("wallet1", "live", 1);
+                door.hostState("wallet1", "not live", 1);
+                keeper.moment();
+                await settled();
+                expect(handed).toEqual([`${T} followed`]);
+                expect(keeper.notLive()).toBe(false);
+                expect(heads.length).toBe(0);
+            });
+            it("Home's host could not start (it was never live and says it is stale): that is not a network that was lost, and nothing is requested", async () => {
+                const { door, keeper, heads } = page(ME, true);
+                door.hostState(DOCK, "starting", 1);
+                door.hostState(DOCK, "stale", 1);
+                keeper.moment();
+                await settled();
+                expect(heads.length).toBe(0);
+                expect(keeper.known()).toBe(false);
+            });
+            it("CONNECTED: a moment requests nothing of the node and asks no app a second time", async () => {
+                const { asked, keeper, heads } = await working();
+                keeper.moment();
+                keeper.opened();
+                await settled();
+                expect(heads.length).toBe(0);
+                expect(counted(asked)).toEqual(ONCE);
+            });
+            it("THE PAGE'S START AT A NODE AT ITS LIMIT: the plugin says no time, the host says it is not live, the head is read by one request, and only then is each app asked, once; what they say is shown, as of a moment", async () => {
+                const { asked, door, keeper, heads, answerAll } = page();
+                says(door, "live");
+                answerAll(SAYS(), null);
+                await settled();
+                says(door, "starting");
+                says(door, "live");
+                expect(heads.length).toBe(0);
+                says(door, "not live");
+                expect(heads.length).toBe(1);
+                expect(asked.filter((one) => one.endsWith(" badge"))).toEqual([]);
+                heads[0].answer(T);
+                await settled();
+                expect(asked.filter((one) => one.endsWith(" badge")).sort()).toEqual(["files7 badge", "talk3 badge", "wallet1 badge"]);
+                answerAll(SAYS(), null);
+                await settled();
+                expect(shown(keeper)).toEqual(ALL);
+                expect(keeper.notLive()).toBe(true);
+                expect(heads.length).toBe(1);
+            });
+            it("NOT CONNECTED, AT A MOMENT: one request of the head, then each app is asked once more; what they say now is shown, counted from the head's time", async () => {
+                const { asked, door, keeper, heads, answerAll } = await working();
+                says(door, "not live");
+                keeper.moment();
+                expect(heads.length).toBe(1);
+                await settled();
+                expect(counted(asked)).toEqual(ONCE);
+                heads[0].answer(T + 600);
+                await settled();
+                expect(counted(asked)).toEqual({ ...ONCE, "wallet1 badge": 2, "talk3 badge": 2, "files7 badge": 2 });
+                answerAll({ ...SAYS(), talk3: { count: 13, notices: [notice(10, T + 540), notice(9, T - 120)] } }, null);
+                await settled();
+                expect(shown(keeper)).toEqual([{ wallet1: 3, talk3: 13 }, 4, ["talk3 10 1m", "wallet1 41 10m", "talk3 9 12m", "wallet1 38 2h"]]);
+            });
+            it("the request fails: no app is asked, and what is shown stays", async () => {
+                const { asked, door, keeper, heads } = await working();
+                says(door, "not live");
+                keeper.moment();
+                heads[0].fail("502");
+                await settled();
+                expect(counted(asked)).toEqual(ONCE);
+                expect(shown(keeper)).toEqual(ALL);
+            });
+            it("NOBODY SIGNED IN: a moment requests nothing and asks nobody, though the host is not connected", async () => {
+                const { asked, door, keeper, heads } = await working();
+                says(door, "not live");
+                door.began(null);
+                keeper.follow(null, []);
+                const before = asked.length;
+                keeper.moment();
+                keeper.opened();
+                void door.moment();
+                await settled();
+                expect(heads.length).toBe(0);
+                expect(asked.length).toBe(before);
+            });
+            it("CONNECTED AGAIN: the plugin is asked the time (the live road), a moment requests nothing, and no app is asked again for it", async () => {
+                const { asked, door, keeper, heads, answerAll, tells } = await working();
+                says(door, "not live");
+                says(door, "starting");
+                says(door, "live");
+                expect(counted(asked)).toEqual({ ...ONCE, [`${DOCK} chain_time`]: 2 });
+                answerAll(SAYS(), T);
+                tells(DOCK, "chain_time_changed", { time: T + 3 });
+                keeper.moment();
+                keeper.opened();
+                await settled();
+                expect(heads.length).toBe(0);
+                expect(counted(asked)).toEqual({ ...ONCE, [`${DOCK} chain_time`]: 2 });
+                expect(keeper.notLive()).toBe(false);
             });
         });
     });

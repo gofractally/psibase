@@ -24,7 +24,16 @@
 //     and a value said again as it was, tell nobody.
 //   - WHAT IS NEW at a step of an app's follower is handed on, once (`announce`): the system's notifications are
 //     raised from it (notify-core.ts), and nothing of that is decided here.
-// NO TIMER, NO SECOND ASK: what changes anything here is an app's value, the chain's time, or the person's press.
+//   - A NODE THAT TELLS THE PAGE OF NO BLOCK (it is at its limit, or the connection to it is lost: `chainTime` says
+//     the time is not followed, and `notLive` says so to whoever draws). Nothing comes by itself then: no block's
+//     time, no app's event. WHAT IS SHOWN IS BROUGHT UP TO DATE AT A MOMENT (`moment`), AND AT NOTHING ELSE: the
+//     page's start for whoever is signed in and another account in use (`follow`), the list opened (`opened`), an
+//     app brought forward (the page says it). At a moment the head's time is read once (hooks.ts `moment`), and when
+//     it was, EACH FOLLOWED APP IS ASKED `badge` AGAIN, one call each: an app whose ask is under way, or that was
+//     asked at this very moment, is not asked a second time. Its picture stays as it is until the answer, and what
+//     is above its mark then is new, as ever. While the time is followed a moment asks nothing of anybody.
+// NO TIMER, AND NO SECOND ASK WHILE THE APPS' EVENTS COME: what changes anything here is an app's value, the chain's
+// time, or the person's own doing (a press, a moment).
 // AN ACCOUNT IS COMPARED BY ITS NUMBER, never as text: two spellings of one account are one account.
 import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { accountNumberFromString } from "../../../CommonApi/common/packages/common-lib/src/account-number";
@@ -47,8 +56,10 @@ export type AlertRow = {
 export type BadgesDeps = {
     /** The way to `app`'s client plugin as that app's own view (hooks.ts `badgeChannel`). */
     channel(app: string): BadgeChannel;
-    /** The chain's time, in seconds: the newest block the page was told of (hooks.ts `chainTime`). */
+    /** The chain's time, in seconds: the newest block the page was told of, and whether later ones come by themselves (hooks.ts `chainTime`). */
     chainTime: Watch<number>;
+    /** A moment: where the time is not followed it is read once; whether it was (hooks.ts `moment`). None: a page whose time is always followed. */
+    moment?(): Promise<boolean>;
     /** What this device keeps for an account on this chain (badge-core.ts `marksOf`, `withMarks`). */
     kept: { read(account: string): Map<string, Marks>; write(account: string, marks: ReadonlyMap<string, Marks>): void };
     /** An app's own origin, as `location.origin` gives one. */
@@ -65,6 +76,8 @@ const sameAccount = (a: string, b: string): boolean => {
     return one !== 0n && one === other;
 };
 const keyOf = (app: string, id: bigint) => `${app} ${id}`;
+/** What is held of one followed app: its follower and what it last showed; the moment its `badge` was last asked at, and how many of its asks are under way. */
+type Followed = { follower?: BadgeFollower; picture?: BadgePicture; drawn?: string; at: number; under: number };
 /** What a person is shown of a picture, as one text: two pictures that draw the same are the same text. */
 const drawnOf = (picture: BadgePicture): string => JSON.stringify([picture.count, picture.refused ?? "", picture.notices.map((notice) => [String(notice.id), notice.at, notice.title, notice.text])]);
 
@@ -99,7 +112,11 @@ export const badges = (deps: BadgesDeps) => {
     let account: string | null = null;
     /** Who is signed in, and the apps handed in for them: followed once the chain's time is known. Undefined: nobody is signed in. */
     let wanted: { as: string; apps: readonly string[] } | undefined;
-    const following = new Map<string, { follower?: BadgeFollower; picture?: BadgePicture; drawn?: string }>();
+    const following = new Map<string, Followed>();
+    /** How many moments there were: an app's ask is marked with the count as it is made. (A count, not a time: no clock is read.) */
+    let moments = 0;
+    /** The chain's time is not followed: what is shown is as of the last moment. */
+    let asOf = false;
     let marks = new Map<string, Marks>();
     /** The chain's time as last told; undefined: not told yet. */
     let time: number | undefined;
@@ -141,6 +158,29 @@ export const badges = (deps: BadgesDeps) => {
         if (another) emit();
     };
 
+    /** `app`'s follower is made: it listens, then asks `badge` once, for the account `as`, with the mark as it is kept. */
+    const start = (app: string, of: Followed, as: string) => {
+        const channel = deps.channel(app);
+        of.follower = followBadge(
+            {
+                call: (method) => {
+                    const asked = channel.call(method);
+                    // (Marked with the moment it is asked at, and counted while it is under way: `again`.)
+                    of.at = moments;
+                    of.under++;
+                    const over = () => void of.under--;
+                    asked.then(over, over);
+                    return asked;
+                },
+                on: (event, handler) => channel.on(event, handler),
+                onSession: (handler) => channel.onSession(handler),
+                // (Who the channel runs as is held against the account BY NUMBER: the follower compares texts.)
+                state: () => ({ user: sameAccount(channel.state().user, as) ? as : channel.state().user }),
+            },
+            { account: as, mark: marks.get(app)?.shown, notAfter: () => time ?? Number.NaN },
+            (picture) => took(app, picture),
+        );
+    };
     const unfollow = (app: string) => {
         following.get(app)?.follower?.stop();
         following.delete(app);
@@ -161,22 +201,46 @@ export const badges = (deps: BadgesDeps) => {
         for (const app of apps) {
             if (following.has(app)) continue;
             changed = true;
-            const of: { follower?: BadgeFollower; picture?: BadgePicture; drawn?: string } = {};
+            const of: Followed = { at: moments, under: 0 };
             following.set(app, of);
-            const channel = deps.channel(app);
-            of.follower = followBadge(
-                // (Who the channel runs as is held against the account BY NUMBER: the follower compares texts.)
-                { call: (method) => channel.call(method), on: (event, handler) => channel.on(event, handler), onSession: (handler) => channel.onSession(handler), state: () => ({ user: sameAccount(channel.state().user, as) ? as : channel.state().user }) },
-                { account: as, mark: marks.get(app)?.shown, notAfter: () => time ?? Number.NaN },
-                (picture) => took(app, picture),
-            );
+            start(app, of, as);
         }
         return changed;
     };
+    /**
+     * EACH FOLLOWED APP IS ASKED AGAIN, for the moment numbered `since`: its follower is made anew (it asks `badge`
+     * once, with the mark as it is kept). NOT an app that was asked at that moment or after it, and not one whose ask
+     * is under way: no moment makes a second call of the same app. What an app showed stays until its answer.
+     */
+    const again = (since: number) => {
+        if (wanted === undefined || time === undefined) return;
+        for (const [app, of] of following) {
+            if (of.at >= since || of.under > 0) continue;
+            of.follower?.stop();
+            start(app, of, wanted.as);
+        }
+    };
+    /**
+     * A MOMENT, numbered `since`: where the chain's time is not followed it is read once (hooks.ts `moment`), and
+     * when it was, the apps are asked again. Nobody signed in: nothing is asked of anybody.
+     */
+    const atMoment = (since: number) => {
+        if (wanted === undefined || !deps.moment) return;
+        void deps.moment().then(
+            (read) => {
+                if (read) again(since);
+            },
+            () => undefined,
+        );
+    };
     const timeOn = () => {
         timeOff ??= deps.chainTime((told) => {
+            if (typeof told.data !== "number" || Number.isNaN(told.data)) return;
+            // (Whether later times come by themselves: where that is another, whoever draws is told.)
+            const turned = asOf === told.followed;
+            asOf = !told.followed;
             // (The chain's time goes on and never back: what is not later than what was told is not news.)
-            if (typeof told.data !== "number" || Number.isNaN(told.data) || (time !== undefined && told.data <= time)) return;
+            if (time !== undefined && told.data <= time) return void (turned && !opening && emit());
             const first = time === undefined;
             time = told.data;
             if (first) {
@@ -187,6 +251,7 @@ export const badges = (deps: BadgesDeps) => {
             }
             // (Each follower reads again what its app last said: whoever draws is told where that shows something else.)
             for (const of of [...following.values()]) of.follower?.again();
+            if (turned && !opening) emit();
         });
     };
 
@@ -199,6 +264,8 @@ export const badges = (deps: BadgesDeps) => {
         follow(who: string | null, apps: readonly string[]) {
             const another = who === null || account === null ? who !== account : !sameAccount(who, account);
             let changed = another;
+            // (ANOTHER ACCOUNT IN USE, or the page's start for whoever is signed in, IS A MOMENT: the apps asked just below are asked at it.)
+            const since = another && who !== null ? ++moments : undefined;
             if (another) {
                 for (const app of [...following.keys()]) unfollow(app);
                 fresh.clear();
@@ -218,6 +285,7 @@ export const badges = (deps: BadgesDeps) => {
             }
             if (sync()) changed = true;
             if (changed) emit();
+            if (since !== undefined) atMoment(since);
         },
         /**
          * WHETHER THE BADGES CAN BE SHOWN: somebody is signed in, and the chain's time is known. Until then nothing of
@@ -225,6 +293,17 @@ export const badges = (deps: BadgesDeps) => {
          */
         known(): boolean {
             return account !== null && time !== undefined;
+        },
+        /**
+         * WHAT IS SHOWN IS AS OF THE LAST MOMENT, NOT LIVE: the node tells this page of no block (hooks.ts `chainTime`,
+         * `followed`), so nothing here changes by itself. For whoever draws the list: its title carries the sign.
+         */
+        notLive(): boolean {
+            return account !== null && time !== undefined && asOf;
+        },
+        /** A MOMENT, said by the page: an app was opened or brought forward. (The page's start, another account and the list opened are moments said here: `follow`, `opened`.) */
+        moment() {
+            atMoment(++moments);
         },
         /** The count each app says, by app: only the apps that have one. */
         counts(): Record<string, number> {
@@ -256,6 +335,8 @@ export const badges = (deps: BadgesDeps) => {
             }
             if (moved) keep();
             emit();
+            // (And it is a moment: where nothing comes by itself, what the list shows is brought up to date.)
+            atMoment(++moments);
         },
         /** The list was put away: nothing is drawn as new the next time. */
         closed() {

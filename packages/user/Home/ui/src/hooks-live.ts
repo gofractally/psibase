@@ -26,9 +26,12 @@
 //
 // THE APPS' BADGES (hooks.ts `BadgeHooks`) are each app's own plugin's to say, on the dock's channel to it, and the
 // chain's time is Home's own plugin's (badge-door.ts, chain-time.ts): no app is named for them here. What the dock's
-// one supervisor says of the host behind each channel is handed on to them (`hostRuns`).
+// one supervisor says of the host behind each channel is handed on to them (`hostRuns`, `hostState`). WHERE THE NODE
+// TELLS THE PAGE OF NO BLOCK (it is at its limit), the head's time is read at a moment by ONE ORDINARY REQUEST of this
+// node, `/common/tapos/head` at Home's own origin, with the tree's one reader of it (common-lib tapos.ts): `HEAD_TIME`.
 import type { PqlPrepared, PqlResponse } from "../../../../../external/psio/js/src/pql-prepared";
 import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
+import { fetchHead, secondsOf } from "../../../CommonApi/common/packages/common-lib/src/tapos";
 import { CONTACTS_APP, FUEL_APP, HOSTS_APP, INVITE_APP, KEY_ROOTS_APP, PROFILE_APP, REGISTRY_APP, WALLET_APP } from "./asks";
 import { type BadgeDoor, badgeDoor } from "./badge-door";
 import { DOCK } from "./carry";
@@ -135,10 +138,13 @@ const fromHex = (text: string) => {
     return out;
 };
 
-/** The live hooks: Home's own, the apps' badges, and what the supervisor says of the host behind each of the dock's channels (carry.ts `hostRuns`). */
-export type LiveHooks = HomeHooks & BadgeHooks & Pick<BadgeDoor, "hostRuns">;
+/** The live hooks: Home's own, the apps' badges, and what the supervisor says of the host behind each of the dock's channels (carry.ts `hostRuns`, `hostState`). */
+export type LiveHooks = HomeHooks & BadgeHooks & Pick<BadgeDoor, "hostRuns" | "hostState">;
 
-export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): LiveHooks => {
+/** THE HEAD'S TIME BY ONE ORDINARY REQUEST OF THIS NODE, in seconds: `/common/tapos/head` at Home's own origin, never answered from a cache, read by common-lib's own reader. Rejects where the node did not say its head. */
+const HEAD_TIME = (): Promise<number> => fetchHead().then((head) => secondsOf(head.time));
+
+export const hooksLive = (prepared: () => Promise<Queries> = PREPARED, head: () => Promise<number> = HEAD_TIME): LiveHooks => {
     let door: Door | undefined;
     let account: string | null = null;
     /** Every open watch's way to ask again for the account now signed in. */
@@ -169,7 +175,7 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): LiveHook
     };
 
     // THE APPS' BADGES AND THE CHAIN'S TIME (badge-door.ts): asked and heard through the same door, the event's record with it.
-    const badge = badgeDoor({ own: DOCK, ask, hear: (app, event, tell) => hear(app, event, (_block, record) => tell(record)) });
+    const badge = badgeDoor({ own: DOCK, ask, hear: (app, event, tell) => hear(app, event, (_block, record) => tell(record)), head });
 
     /**
      * A VALUE THAT IS ASKED FOR: asked when the watch is opened, and again when the account changes, when its failure's
@@ -440,7 +446,9 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): LiveHook
         },
         badgeChannel: badge.badgeChannel,
         chainTime: badge.chainTime,
+        moment: badge.moment,
         hostRuns: badge.hostRuns,
+        hostState: badge.hostState,
 
         backgroundAsks: (onEvent) => {
             askHearers.add(onEvent);

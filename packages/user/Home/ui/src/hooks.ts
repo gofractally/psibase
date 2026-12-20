@@ -193,8 +193,20 @@ export interface BadgeHooks {
      * THE CHAIN'S TIME, in seconds: of the newest block the page was told of. Handed when it is known, and again at
      * each later block the page is told of. No clock is read for it and nothing is asked: a notice is in time, and so
      * long ago, by this and by nothing of the device's.
+     * `followed`: later times come by themselves. FALSE: THE NODE TELLS THIS PAGE OF NO BLOCK (it is at its limit, or
+     * the connection to it is lost): the time is as of the last moment (`moment`), and no app says a change of its
+     * badge by itself either. Handed again, with the time as it is, whenever `followed` is another.
      */
     chainTime: Watch<number>;
+    /**
+     * A MOMENT, as the page names one (the page's start for whoever is signed in, an app brought forward, the list of
+     * alerts opened, another account in use). WHERE THE CHAIN'S TIME IS NOT FOLLOWED it is read once for the moment,
+     * by one ordinary request of the node's head, and handed by `chainTime` if it is later; a moment while that
+     * request is under way waits for it, and no second is made. Never on a clock, and a request that fails is not
+     * made again. ANSWERS WHETHER A TIME WAS READ THAT WAY: the apps may then be asked again for the moment. Where
+     * the time is followed nothing is requested, and the answer is no.
+     */
+    moment(): Promise<boolean>;
 }
 
 /**

@@ -189,6 +189,11 @@ body[data-width="narrow"] .choice small { font-size: 15px; }
    under them the app's two lines, as text. A row not seen until the list was opened is tinted. */
 .alerts-head { margin: 0; padding: 6px 9px 8px; font-size: 15px; font-weight: 700; line-height: 1.3; }
 .alerts-none { margin: 0; padding: 14px 9px 22px; color: var(--dim); text-align: center; }
+/* NOT LIVE (the node tells this page of no block: what is listed is as of the last moment): the title carries the one
+   sign of "no network", the fuel bar's line without its green, under it as the fuel's line is under the account's name. */
+.alerts-title { position: relative; display: inline-grid; padding-bottom: 6px; }
+.alerts-title .fuel { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; border-radius: 2px; }
+.alerts-title .fuel i { width: 100%; }
 .alert { display: flex; align-items: flex-start; gap: 10px; width: 100%; min-width: 0; padding: 8px 9px; border: 0; border-radius: 10px; background: none; color: var(--text); text-align: left; }
 .alert + .alert { margin-top: 2px; }
 .alert:hover { background: var(--hi); }

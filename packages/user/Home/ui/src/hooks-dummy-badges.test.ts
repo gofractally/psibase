@@ -31,6 +31,123 @@ describe("the chain's time", () => {
     });
 });
 
+describe("a node that tells the page of no block, played (`headLost`)", () => {
+    /** A page that watches the chain's time: every item it is handed, as "<time> followed" or "<time> as of a moment". */
+    const watching = (dummy: ReturnType<typeof hooksDummy>) => {
+        const items: string[] = [];
+        dummy.hooks.chainTime((now) => void items.push(`${now.data} ${now.followed ? "followed" : "as of a moment"}`));
+        return items;
+    };
+    it("the time is handed as it was last told, not followed; a block reaches nobody by itself", () => {
+        const dummy = hooksDummy();
+        const items = watching(dummy);
+        dummy.headLost(true);
+        dummy.data.chainTime = SAMPLE_TIME + 600;
+        dummy.said("chainTime");
+        expect(items).toEqual([`${SAMPLE_TIME} followed`, `${SAMPLE_TIME} as of a moment`, `${SAMPLE_TIME} as of a moment`]);
+    });
+    it("FOLLOWED: a moment reads nothing and answers no", async () => {
+        const dummy = hooksDummy();
+        expect(await dummy.hooks.moment()).toBe(false);
+        expect(dummy.headRead).toEqual([]);
+    });
+    it("A MOMENT reads the node's head by one request, noted with who is signed in: the time is handed as it is now, not followed, and the moment is answered yes", async () => {
+        const dummy = hooksDummy();
+        const items = watching(dummy);
+        dummy.headLost(true);
+        dummy.data.chainTime = SAMPLE_TIME + 600;
+        expect(await dummy.hooks.moment()).toBe(true);
+        expect(dummy.headRead).toEqual(["alice1"]);
+        expect(items.at(-1)).toBe(`${SAMPLE_TIME + 600} as of a moment`);
+    });
+    it("each moment that follows one that was answered makes a request of its own, noted as whoever is signed in then", async () => {
+        const dummy = hooksDummy();
+        dummy.headLost(true);
+        await dummy.hooks.moment();
+        dummy.hooks.began("bob22");
+        expect(await dummy.hooks.moment()).toBe(true);
+        expect(dummy.headRead).toEqual(["alice1", "bob22"]);
+    });
+    it("the node tells the page of blocks again while the request is under way: the moment is answered no (nobody is to be asked again for it)", async () => {
+        const dummy = hooksDummy();
+        dummy.headLost(true);
+        const read = dummy.hooks.moment();
+        dummy.headLost(false);
+        expect(await read).toBe(false);
+    });
+    it("a moment while a request is under way waits for that one: no second request", async () => {
+        const dummy = hooksDummy();
+        dummy.headLost(true);
+        dummy.put("headTime", "waiting");
+        void dummy.hooks.moment();
+        void dummy.hooks.moment();
+        await settled();
+        expect(dummy.headRead.length).toBe(1);
+    });
+    it("a request that fails: nothing is handed, the moment is answered no, and the next moment asks again", async () => {
+        const dummy = hooksDummy();
+        const items = watching(dummy);
+        dummy.headLost(true);
+        dummy.data.chainTime = SAMPLE_TIME + 600;
+        dummy.put("headTime", { error: "the node did not answer" });
+        expect(await dummy.hooks.moment()).toBe(false);
+        expect(items.at(-1)).toBe(`${SAMPLE_TIME} as of a moment`);
+        dummy.put("headTime", "answered");
+        expect(await dummy.hooks.moment()).toBe(true);
+        expect(dummy.headRead.length).toBe(2);
+    });
+    it("a page that starts at such a node was told no time: none is handed until a moment has read one", async () => {
+        const dummy = hooksDummy();
+        dummy.headLost(true, false);
+        const times: (number | undefined)[] = [];
+        dummy.hooks.chainTime((now) => void times.push(now.data));
+        expect(times).toEqual([undefined]);
+        await dummy.hooks.moment();
+        expect(times).toEqual([undefined, SAMPLE_TIME]);
+    });
+    it("a plugin's other value reaches nobody by itself: it is what the plugin answers when it is asked", async () => {
+        const dummy = hooksDummy();
+        const heard: unknown[] = [];
+        dummy.hooks.badgeChannel("ipfs").on("badge_changed", (args) => void heard.push(args));
+        dummy.headLost(true);
+        dummy.badgeSay("ipfs", { count: 4, notices: [] });
+        expect(heard).toEqual([]);
+        expect(await dummy.hooks.badgeChannel("ipfs").call("badge")).toEqual({ count: 4, notices: [] });
+    });
+    it("THE NODE TELLS THE PAGE OF BLOCKS AGAIN: the time is handed as it is now, followed; each plugin says the value it holds where no event of it came, once; and a moment reads nothing", async () => {
+        const dummy = hooksDummy();
+        const items = watching(dummy);
+        const heard: unknown[] = [];
+        const others: unknown[] = [];
+        dummy.hooks.badgeChannel("ipfs").on("badge_changed", (args) => void heard.push(args));
+        dummy.hooks.badgeChannel("chat").on("badge_changed", (args) => void others.push(args));
+        dummy.headLost(true);
+        dummy.badgeSay("ipfs", { count: 4, notices: [] });
+        dummy.data.chainTime = SAMPLE_TIME + 600;
+        dummy.headLost(false);
+        expect(items.at(-1)).toBe(`${SAMPLE_TIME + 600} followed`);
+        expect([heard, others]).toEqual([[{ badge: { count: 4, notices: [] } }], []]);
+        // (What is said is a copy: the plugin's own value is not what the page holds.)
+        (heard[0] as { badge: { count: number } }).badge.count = 99;
+        expect(await dummy.hooks.badgeChannel("ipfs").call("badge")).toEqual({ count: 4, notices: [] });
+        dummy.headLost(true);
+        dummy.headLost(false);
+        expect(heard.length).toBe(1);
+        expect(await dummy.hooks.moment()).toBe(false);
+        expect(dummy.headRead).toEqual([]);
+    });
+    it("`reset`: the node tells the page of blocks, as at the start, and no request is noted", async () => {
+        const dummy = hooksDummy();
+        dummy.headLost(true);
+        await dummy.hooks.moment();
+        dummy.reset();
+        const items = watching(dummy);
+        expect(items).toEqual([`${SAMPLE_TIME} followed`]);
+        expect(dummy.headRead).toEqual([]);
+        expect(await dummy.hooks.moment()).toBe(false);
+    });
+});
+
 describe("an app's client plugin, as its own view meets it", () => {
     it("answers `badge` with what the sample says the app's badge is: a copy of its own", async () => {
         const dummy = hooksDummy();

@@ -13,6 +13,9 @@
 //     Until then no app is asked: removed, or switched off, means that the app is asked nothing.
 // WHAT IS SHOWN is the keeper's (badges.ts), and NOTHING WHILE THE CHAIN'S TIME IS NOT KNOWN: no count, no alert, and
 // NO BELL (`bell` says none). A bell with no number says "nothing new", which nobody knows then.
+// ON A NODE THAT TELLS THE PAGE OF NO BLOCK what is shown is as of the last MOMENT (`notLive`), and is brought up to
+// date at the next: the keeper's own (the page's start, another account, the list opened) and the one the page says
+// (`moment`: an app opened or brought forward).
 // WHAT IS RAISED is the notifier's (notify-core.ts): for the account followed, said by its number.
 // No app is named here, no clock is read, and nothing runs on a timer.
 import { accountNumberFromString } from "../../../CommonApi/common/packages/common-lib/src/account-number";
@@ -89,6 +92,7 @@ export const homeBadges = (deps: HomeBadgesDeps) => {
     const keeper = badges({
         channel: deps.hooks.badgeChannel,
         chainTime: deps.hooks.chainTime,
+        moment: () => deps.hooks.moment(),
         kept: keptMarks(deps.storage, deps.chain),
         origin: deps.origin,
         announce: (app, notices) => tells.announce(app, notices),
@@ -107,10 +111,14 @@ export const homeBadges = (deps: HomeBadgesDeps) => {
         counts: () => keeper.counts(),
         /** The list of alerts as it is now. */
         rows: () => keeper.rows(),
-        /** The person opened the list (seeing), and put it away. */
+        /** The person opened the list (seeing; and a moment), and put it away. */
         opened: () => keeper.opened(),
         closed: () => keeper.closed(),
         open,
+        /** AN APP WAS OPENED OR BROUGHT FORWARD: a moment. */
+        moment: () => keeper.moment(),
+        /** What is shown is as of the last moment, not live: the list's title carries the sign. */
+        notLive: () => keeper.notLive(),
         /** Told whenever what a person is shown may have changed. The function returned stops it. */
         subscribe: (draw: () => void) => keeper.subscribe(draw),
         /** What the switch "Notifications" shows now. */
@@ -118,7 +126,7 @@ export const homeBadges = (deps: HomeBadgesDeps) => {
         /** The switch "Notifications" was pressed: the one place the browser's permission is asked for, in the press's own turn. */
         notifyPress: () => notifyPress(deps.device(), kept),
         /** For whoever looks at the page: whose badges are followed, whether they can be shown, and what is held of each app. */
-        reading: () => ({ as, known: keeper.known(), counts: keeper.counts(), unseen: keeper.unseen(), refused: keeper.refused() }),
+        reading: () => ({ as, known: keeper.known(), notLive: keeper.notLive(), counts: keeper.counts(), unseen: keeper.unseen(), refused: keeper.refused() }),
     };
 };
 export type HomeBadges = ReturnType<typeof homeBadges>;
