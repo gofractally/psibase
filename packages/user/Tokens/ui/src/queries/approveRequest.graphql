@@ -1,0 +1,4 @@
+query($id: String!) {
+  user
+  request(id: $id) { id asker sender user what token amount units from { trustee beneficiary kind tag name } to { trustee beneficiary kind tag name } memo standing { each total days } made expires state firstTime firstApproved back }
+}

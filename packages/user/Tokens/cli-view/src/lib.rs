@@ -221,8 +221,6 @@ pub struct Wallet {
     pub accounts: List<api::AccountRow>,
     pub waiting: List<api::WaitingRow>,
     pub activity: List<api::ActivityRow>,
-    /// With what the user's own fuel was used for (f, on Activity).
-    pub fuel_use: bool,
     pub requests: List<api::Request>,
     pub owned: List<api::TokenInfo>,
     pub permissions: List<api::StandingPermission>,
@@ -270,7 +268,6 @@ thread_local! {
         accounts: List::default(),
         waiting: List::default(),
         activity: List::default(),
-        fuel_use: false,
         requests: List::default(),
         owned: List::default(),
         permissions: List::default(),
@@ -521,11 +518,11 @@ async fn load_activity() -> Result<()> {
     let watcher = ACTIVITY.with(Watcher::clone);
     watcher
         .run(|| async {
-            let (page, fuel_use) = with(|w| {
+            let page = with(|w| {
                 let size = w.page_size();
-                (w.activity.again(size), w.fuel_use)
+                w.activity.again(size)
             });
-            let rows = plugin().activity(0, None, fuel_use, page).await?;
+            let rows = plugin().activity(0, None, page).await?;
             with(|w| w.activity.set(rows));
             Ok(())
         })
@@ -679,12 +676,11 @@ async fn load_more() -> Result<()> {
             }
         }};
     }
-    let fuel_use = with(|w| w.fuel_use);
     match tab {
         Tab::Balances => more!(tokens, |page| plugin().figures(None, page)),
         Tab::Subs => more!(accounts, |page| plugin().accounts(0, page)),
         Tab::Waiting => more!(waiting, |page| plugin().waiting_rows(page, false)),
-        Tab::Activity => more!(activity, |page| plugin().activity(0, None, fuel_use, page)),
+        Tab::Activity => more!(activity, |page| plugin().activity(0, None, page)),
         Tab::Requests => more!(requests, |page| plugin().requests(page)),
         Tab::Issuer => more!(owned, |page| plugin().issued_tokens(page)),
         Tab::Permissions => more!(permissions, |page| plugin().permissions(page)),
@@ -1786,10 +1782,6 @@ impl Wallet {
                             None => Act::Nothing,
                         }
                     }
-                    Tab::Activity if code == "f" => {
-                        self.fuel_use = !self.fuel_use;
-                        Act::Reload(Tab::Activity)
-                    }
                     Tab::Issuer => self.issuer_key(code),
                     Tab::Subs => {
                         let current = self.sub().cloned();
@@ -1947,7 +1939,7 @@ impl Wallet {
             (Mode::Token(_), _) => "↑↓ rows (a row's keys are on the line below)   s send  d deposit  w withdraw  b burn  a accept deposits  k ask first  r reject  i facts  Esc back",
             (_, Tab::Balances) => "1-7 screens   ↑↓ move   Enter token   s send   : command   q quit",
             (_, Tab::Waiting) => "1-7 screens   ↑↓ move   a accept   d decline   c take back   q quit",
-            (_, Tab::Activity) => "1-7 screens   ↑↓ move (more is loaded as you go)   f with or without fuel use   s send   : command   q quit",
+            (_, Tab::Activity) => "1-7 screens   ↑↓ move (more is loaded as you go)   s send   : command   q quit",
             (_, Tab::Issuer) => "n new  m mint  r take+destroy  t take  z freeze  v unfreeze  f give up taking back  i icon  x no icon  o own",
             (_, Tab::Subs) => "1-7 screens   ↑↓ move   n new   d put in   w take out   m move to another   Esc leave",
             (_, Tab::Permissions) => "1-7 screens   ↑↓ move   a allow an app   x take it back   r decide a request   q quit",

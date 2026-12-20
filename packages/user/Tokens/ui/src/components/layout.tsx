@@ -11,7 +11,7 @@ import { Banner, Summary, TokenList } from "@/components/token-list";
 
 import { useAfterPaint } from "@/hooks/use-after-paint";
 import { useFuel } from "@/hooks/use-fuel";
-import { useFigures, useWalletStamp } from "@/hooks/use-groups";
+import { useFigures } from "@/hooks/use-groups";
 import { useIsDesktop } from "@/hooks/use-is-desktop";
 import { useLiveWallet } from "@/hooks/use-live-wallet";
 import { useIssuedTokens } from "@/hooks/use-tokens";
@@ -24,16 +24,8 @@ import { AccountMenu } from "@shared/components/account-menu";
 import { NetworkLogo } from "@shared/components/network-logo";
 import { useCurrentUser } from "@shared/hooks/use-current-user";
 import { cn } from "@shared/lib/utils";
+import { Button } from "@shared/shadcn/ui/button";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
-
-/** Before the live wallet has arrived: nothing to stamp. */
-const NO_WALLET = {
-    since: 0,
-    moves: 0,
-    balances: [],
-    pending: [],
-    heldForMe: [],
-} as unknown as Parameters<typeof useWalletStamp>[0];
 
 const PLACES = [
     { to: "/", label: "Wallet", Icon: Wallet },
@@ -207,13 +199,11 @@ const Issued = ({ user }: { user: string }) => {
 const Sidebar = ({
     user,
     wallet,
-    fuel,
-    stamp,
     status,
     header,
 }: WalletContextValue & { header: boolean }) => {
     // The tokens and their three figures are the client plugin's answer.
-    const figures = useFigures(user, fuel, stamp);
+    const figures = useFigures(user);
     const rows = figures.data?.rows;
     const open = useMatch("/token/:id")?.params.id;
     const home = useMatch("/") !== null;
@@ -286,26 +276,22 @@ const Sidebar = ({
  */
 export const Layout = () => {
     const { data: user, isPending } = useCurrentUser();
-    const { wallet: live, status } = useLiveWallet(user);
+    const { wallet: live, status, error, retry } = useLiveWallet(user);
     const desktop = useIsDesktop();
     const header = ownHeader(ownsTab());
 
     // The fuel the billing service holds for the user is its credit there
-    // and what waits in the escrow the live wallet knows: read again when
-    // the live wallet moves (lib/wallet.ts, `withFuelCredit`).
-    const fuel = useFuel(live ? user : undefined, live?.moves);
+    // and what waits in the escrow the live wallet knows (lib/wallet.ts,
+    // `withFuelCredit`).
+    const fuel = useFuel(live ? user : undefined);
     const wallet = useMemo(
         () => (live ? withFuelCredit(live, fuel.data ?? undefined) : live),
         [live, fuel.data],
     );
 
-    const stamp = useWalletStamp(live ?? NO_WALLET);
     const value = useMemo(
-        () =>
-            user && wallet
-                ? { user, wallet, status, fuel: fuel.data, stamp }
-                : null,
-        [user, wallet, status, fuel.data, stamp],
+        () => (user && wallet ? { user, wallet, status, fuel: fuel.data } : null),
+        [user, wallet, status, fuel.data],
     );
     const waiting = value
         ? value.wallet.pending.filter((p) => p.debitor === value.user).length
@@ -360,11 +346,32 @@ export const Layout = () => {
                         <div className="w-full max-w-3xl space-y-4 p-5">
                             <Skeleton className="h-24 w-full" />
                             <Skeleton className="h-48 w-full" />
-                            {status === "reconnecting" && (
-                                <p className="text-muted-foreground text-sm">
-                                    Your wallet could not be loaded yet. Trying
-                                    again.
-                                </p>
+                            {/* It could not be had (the wallet's plugin
+                                did not start, or could not read it): why,
+                                and the way to ask again. */}
+                            {error !== undefined ? (
+                                <div data-testid="wallet-failed">
+                                    <p className="text-sm">
+                                        Your wallet could not be loaded.
+                                    </p>
+                                    <p className="text-muted-foreground text-xs">
+                                        {error}
+                                    </p>
+                                    <Button
+                                        variant="outline"
+                                        className="mt-3 rounded-xl"
+                                        onClick={retry}
+                                    >
+                                        Try again
+                                    </Button>
+                                </div>
+                            ) : (
+                                status === "reconnecting" && (
+                                    <p className="text-muted-foreground text-sm">
+                                        Your wallet could not be loaded yet.
+                                        Trying again.
+                                    </p>
+                                )
                             )}
                             {status === "not-live" && (
                                 <p className="text-muted-foreground text-sm">

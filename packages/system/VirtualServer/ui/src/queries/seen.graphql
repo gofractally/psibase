@@ -1,0 +1,4 @@
+{
+  user
+  seen { block time kinds action diskText tokensText reservedText inUseText avgCostText detail reserved inUse }
+}

@@ -180,6 +180,11 @@ fn hoarder(chain: &Chain, times: f64) {
     // The payment the two agree: 80% of what the market asks for the lot now.
     let market_price = quote_cost(chain, fresh, n);
     let payment = market_price * 8 / 10;
+    // (THE BUYER'S TRANSACTION ALSO STORES THE LOG ENTRY OF ITS PAYMENT in
+    // the token service's history log, 316 billed bytes, which it buys at
+    // the market like any byte it stores.)
+    let entry = super::helpers::TRANSFER_LOG as u64;
+    let entry_price = quote_cost(chain, fresh, n + entry) - market_price;
     println!("--- HOARDER at a price rise of x{rise:.3}: a lot of {n} bytes cost the hoarder {lot_cost}; the market now asks {market_price}; the buyer pays the hoarder {payment} ---");
 
     let balance = |who: AccountNumber| super::helpers::own_balance(chain, token, who);
@@ -217,8 +222,8 @@ fn hoarder(chain: &Chain, times: f64) {
             // from the market at the market's price. It gained nothing.
             assert_eq!(had.0, 0);
             assert!(
-                disk.abs_diff(market_price) <= 100,
-                "{disk} paid to the market, which asked {market_price}"
+                disk.abs_diff(market_price + entry_price) <= 100,
+                "{disk} paid to the market, which asked {market_price} and {entry_price} for the payment's log entry"
             );
             assert_eq!(
                 saving,
@@ -227,12 +232,16 @@ fn hoarder(chain: &Chain, times: f64) {
         } else {
             // P >= N: the removal was credited to the buyer and its own
             // write drew on that: nothing from the market.
+            // (But the log entry of its payment, bought at the market.)
             assert!(had.0 >= n);
-            assert_eq!(disk, 0);
+            assert!(
+                disk > 0 && disk.abs_diff(entry_price) <= entry_price / 10 + 100,
+                "{disk} paid to the market for an entry it asked {entry_price} for"
+            );
             assert_eq!(
                 per(chain, buyer).0,
-                had.0,
-                "N off its bytes paid for, N on again"
+                had.0 + entry,
+                "N off its bytes paid for, N on again, and the entry"
             );
         }
     }
@@ -798,15 +807,20 @@ fn what_a_transaction_pays_in_overhead(chain: Chain) -> Result<(), psibase::Erro
             );
         }
     }
+    // (A TRANSFER BUYS THE BYTES OF ITS OWN LOG ENTRY in the token
+    // service's history log, 316 billed bytes, at the market: the two
+    // that are transfers pay for disk, and so have the capacity curve's
+    // row written with the two rows every transaction writes. The others
+    // pay nothing for disk.)
+    assert!(
+        t_plain.disk_cost > 0 && t_holder.disk_cost > 0,
+        "{} {}",
+        t_plain.disk_cost,
+        t_holder.disk_cost
+    );
     assert_eq!(
-        (
-            t_plain.disk_cost,
-            t_holder.disk_cost,
-            t_reserved.disk_cost,
-            t_free.disk_cost,
-            t_other.disk_cost
-        ),
-        (0, 0, 0, 0, 0)
+        (t_reserved.disk_cost, t_free.disk_cost, t_other.disk_cost),
+        (0, 0, 0)
     );
     assert!(t_market.disk_cost > 0);
     let _ = (

@@ -229,7 +229,10 @@ mod service {
     /// One line of a ticket's history.
     #[derive(SimpleObject)]
     struct Line {
-        /// The event's number in the chain's history: the order of the lines.
+        /// The line's place in history, as decimal digits: the number of
+        /// the chain's sequence its transfer was given by the token
+        /// service, or (a step that moved nothing) the escrow took for
+        /// its own event. The order of the lines, and a page's cursor.
         rowid: String,
         /// The step's number and name; null for a movement that is no
         /// step of the ticket (somebody collecting, the seller adding to
@@ -384,28 +387,34 @@ mod service {
         }
     }
 
-    /// One read of the token service's stored transfers of the escrow's
-    /// rows under a tag, all pages of it, into `found` by event number.
+    /// The escrow's own transfers in and out of its rows under a tag, from
+    /// the token service's history log (`transfersIn`: the escrow's own
+    /// list, newest first), all pages of it, into `found` by number.
+    /// `kind`: only the rows of that kind.
+    ///
+    /// THIS GOES THROUGH EVERY TRANSFER OF THE ESCROW (of the token, where
+    /// one is given) to find one ticket's: the token service has no read
+    /// by an address's tag. An escrow that kept the numbers its transfers
+    /// answered, by ticket, would read them by number (`transfersOf`).
     fn transfers_of(
         tag: u64,
         token: Option<u32>,
         kind: Option<u8>,
         found: &mut std::collections::BTreeMap<u64, logic::Transfer>,
     ) -> async_graphql::Result<()> {
-        let mut after = 0;
+        let mut before = psibase::services::tokens::Seq::NONE;
         loop {
-            let json = r_tokens::Wrapper::call().eventsOf(
-                ESCROW,
-                token,
-                kind.map(Kind),
-                Some(Tag(tag)),
-                after,
-                100,
+            let page = r_tokens::Wrapper::call().transfersIn(ESCROW, token, None, before, 100);
+            let of_tag = |a: &psibase::services::tokens::Address| {
+                a.trustee == ESCROW && a.tag.0 == tag && kind.is_none_or(|kind| a.kind.0 == kind)
+            };
+            found.extend(
+                page.transfers
+                    .iter()
+                    .filter(|t| of_tag(&t.from) || of_tag(&t.to))
+                    .map(|t| (t.seq.0, logic::Transfer::of(t))),
             );
-            let page = logic::transfers_from_json(&json).map_err(async_graphql::Error::new)?;
-            let (count, last) = (page.len(), page.last().map(|t| t.rowid));
-            found.extend(page.into_iter().map(|t| (t.rowid, t)));
-            if count < 100 {
+            if !page.more {
                 return Ok(());
             }
             if found.len() >= MAX_EVENTS {
@@ -413,7 +422,7 @@ mod service {
                     "this ticket has more history than a query reads",
                 ));
             }
-            after = last.unwrap_or(after);
+            before = page.last;
         }
     }
 
