@@ -149,6 +149,14 @@ pub struct Found {
     pub last: Option<Line>,
 }
 
+/// How many messages of a conversation the person has not viewed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Unread {
+    /// A channel's id, or `@account`.
+    pub conversation: String,
+    pub count: u32,
+}
+
 /// A picture given with a message: its bytes as the view made them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct NewPicture {
@@ -222,6 +230,28 @@ interface! {
         fn picture(team: String, author: String, file: String) -> Option<Vec<u8>>;
         /// How long a conversation keeps its messages.
         fn history(team: String, conversation: String) -> History;
+        /// How many messages of each of the team's conversations the person
+        /// has not viewed: the conversations that hold any. Whatever a
+        /// teammate wrote to the person is read for it.
+        fn unread(team: String) -> Vec<Unread>;
+        /// THE PERSON IS LOOKING AT THE CONVERSATION and has seen it as far
+        /// as `line` (a line's id: the newest one the view drew). Everything
+        /// that stands at or before it there is read from now on. A view
+        /// says this only while it is shown to the person; nothing else
+        /// reads a message. How far each conversation was read is kept on
+        /// this device, by the plugin and nowhere else. Answers whether
+        /// that read anything new.
+        fn mark_read(team: String, conversation: String, line: String) -> bool;
+        /// What waits for the person in Teams, for the app's icon
+        /// (`psibase_client_plugin::badge`). `count`: the conversations
+        /// addressed to them that hold something they have not viewed: a
+        /// direct conversation, and a channel where a message they have not
+        /// viewed mentions them. Each is one, however many messages it
+        /// holds. A notice for each of the newest of them. Answered when
+        /// every team was read once; as of the last time the teammates'
+        /// files were read. Nothing could be read on this device: 0 and no
+        /// notices. Answered to this app's own view only.
+        fn badge() -> psibase_client_plugin::badge::Badge;
 
         /// A live note arrived from `from` (the node's word for who sent
         /// it). Answers whether it was taken: a note of this app's from
@@ -265,6 +295,8 @@ pub mod events {
             fn changed(team: String);
             /// The list of teams changed.
             fn teams_changed();
+            /// What `badge()` answers is another value now: the whole of it.
+            fn badge_changed(badge: psibase_client_plugin::badge::Badge);
             /// The person wrote something: a page that is open sends this
             /// live note to those of `to` who are there now.
             fn tell(to: Vec<String>, bytes: Vec<u8>);

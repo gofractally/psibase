@@ -63,21 +63,26 @@
     const presence = (here) => (here == null ? "" : here ? "Here now" : "Away");
     // Something the person did that the data layer refused: said in words, never thrown away.
     const said = (promise) => Promise.resolve(promise).catch((error) => notice(error.message, error.detail));
-    const clockOf = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-    const dayOf = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" });
-    const startOfDay = (ms) => new Date(new Date(ms).setHours(0, 0, 0, 0)).getTime();
-    const dayLabel = (ms) => {
-        const days = Math.round((startOfDay(Date.now()) - startOfDay(ms)) / 86_400_000);
-        return days === 0 ? "Today" : days === 1 ? "Yesterday" : dayOf.format(ms);
-    };
-    const ago = (ms) => {
-        const minutes = Math.max(1, Math.round((Date.now() - ms) / 60_000));
-        if (minutes < 60) return `${minutes} min ago`;
-        const hours = Math.round(minutes / 60);
-        if (hours < 24) return `${hours} ${hours === 1 ? "hour" : "hours"} ago`;
-        const days = Math.round(hours / 24);
-        return `${days} ${days === 1 ? "day" : "days"} ago`;
-    };
+    // What is said of a time (js/rows.js): a time is its writer's word, and one that is no date is said as no time.
+    const rows = window.TeamsRows;
+    // A ROW THAT CANNOT BE DRAWN SAYS SO IN ITS PLACE, and everything around it is drawn (js/rows.js `row`).
+    // `what`: the row (a word of `rows.UNSHOWN`); `instead`: the plain row, given the words. What the machinery
+    // said is kept where a refusal's is, under the notice's Details, and written to the console: each once,
+    // however often the row is drawn again.
+    const told = new Set();
+    const drawnOr = (what, instead, draw) =>
+        rows.row(
+            draw,
+            () => instead(rows.UNSHOWN[what]),
+            (error) => {
+                const detail = String((error && error.message) || error);
+                if (told.has(`${what}: ${detail}`)) return;
+                told.add(`${what}: ${detail}`);
+                console.error(error);
+                notice(rows.UNSHOWN[what], detail);
+            },
+        );
+    const plainLine = (words) => h("p", { class: "event unshown" }, words);
 
     // ---- what is on screen ----
     const state = {
@@ -105,6 +110,17 @@
     };
     const label = (c) => (c.direct ? c.name : `# ${c.name}`);
     const pane = (name) => root.setAttribute("data-pane", name);
+    // Whether the conversation's own pane is drawn now. A narrow screen draws one pane at a time (style.css): what
+    // the page reads behind its lists, or behind a thread, nobody has seen.
+    const narrow = window.matchMedia("(max-width: 700px)");
+    const drawn = () => !narrow.matches || root.getAttribute("data-pane") === "main";
+    // Brings a pane in front by the person's own press (Back, a thread closed), and reads again: where that
+    // draws the conversation that is open (on a narrow screen, back from its thread), what arrived behind the
+    // thread is seen from here.
+    const front = (name) => {
+        pane(name);
+        changed();
+    };
 
     // ---- a message's text: links and mentions marked, the rest as written ----
     const textOf = (line) => {
@@ -158,12 +174,12 @@
         return h(
             "article",
             { class: `line${compact ? " compact" : ""}${line.mentions.includes(state.me.account) ? " to-me" : ""}`, "data-line": line.id, tabindex: "0", onfocus: () => actions.scrollIntoView({ block: "nearest" }) },
-            compact ? h("time", { class: "gutter" }, clockOf.format(line.at)) : avatar(author),
+            compact ? h("time", { class: "gutter" }, rows.clock(line.at)) : avatar(author),
             h(
                 "div",
                 { class: "body" },
                 !inThread && line.parent ? h("button", { class: "replied", onclick: () => openThread(where, line.parent) }, "replied to a thread: ", h("span", {}, excerpt(where, line.parent))) : null,
-                compact ? null : h("header", {}, h("b", {}, author.name), h("time", {}, clockOf.format(line.at))),
+                compact ? null : h("header", {}, h("b", {}, author.name), h("time", {}, rows.clock(line.at))),
                 h("p", {}, textOf(line), line.edited ? h("span", { class: "edited" }, " (edited)") : null),
                 line.pictures.map((p) => h("figure", {}, h("img", { src: p.src, alt: p.name, width: p.width, height: p.height, loading: "lazy" }), h("figcaption", {}, p.name))),
                 line.reactions.length ? reactions(line, where) : null,
@@ -173,7 +189,7 @@
                           { class: "thread-summary", onclick: () => openThread(where, line.id) },
                           line.thread.people.slice(0, 3).map((a) => avatar(person(a), "tiny")),
                           h("b", {}, `${line.thread.count} ${line.thread.count === 1 ? "reply" : "replies"}`),
-                          h("span", {}, `Last reply ${ago(line.thread.last)}`),
+                          h("span", {}, rows.ago(line.thread.last, "Last reply ")),
                       )
                     : null,
             ),
@@ -196,19 +212,24 @@
     const drawLines = (lines, where, inThread) => {
         const out = [];
         let before = null;
+        // The day the lines are under (null: none yet). A line whose time is no date has no day line of its own.
+        let under = null;
         for (const line of lines) {
-            if (!inThread && (!before || startOfDay(before.at) !== startOfDay(line.at))) {
-                out.push(h("div", { class: "day", role: "separator" }, h("span", {}, dayLabel(line.at))));
+            const day = rows.day(line.at);
+            if (!inThread && day !== null && day !== under) {
+                out.push(h("div", { class: "day", role: "separator" }, h("span", {}, rows.dayLabel(line.at))));
                 before = null;
             }
+            if (day !== null) under = day;
             if (line.history !== null && line.history !== undefined) {
                 // No message: somebody set how long this conversation keeps its messages.
-                out.push(h("p", { class: "event", "data-line": line.id }, `${person(line.author).name} set history to ${KEEP[line.history] ? KEEP[line.history].toLowerCase() : `${line.history} days`}`));
+                out.push(drawnOr("message", plainLine, () => h("p", { class: "event", "data-line": line.id }, `${person(line.author).name} set history to ${KEEP[line.history] ? KEEP[line.history].toLowerCase() : `${line.history} days`}`)));
                 before = null;
+                under = null;
                 continue;
             }
-            const compact = !!before && before.author === line.author && line.at - before.at < 5 * 60_000 && !line.parent && !before.parent;
-            out.push(drawLine(line, where, compact, inThread));
+            const compact = !!before && before.author === line.author && rows.soon(before.at, line.at) && !line.parent && !before.parent;
+            out.push(drawnOr("message", plainLine, () => drawLine(line, where, compact, inThread)));
             before = line;
         }
         return out;
@@ -544,10 +565,17 @@
         h(
             "nav",
             { class: "rail", "aria-label": "Your teams" },
-            state.teams.map((t) => h("button", { class: `team${state.team && t.id === state.team.id ? " current" : ""}`, title: t.name, "aria-label": t.name, "data-team": t.id, onclick: () => openTeam(t.id) }, initials(t.name))),
+            state.teams.map((t) =>
+                drawnOr(
+                    "team",
+                    (words) => h("button", { class: "team unshown", title: words, "aria-label": words, disabled: true }, "?"),
+                    () => h("button", { class: `team${state.team && t.id === state.team.id ? " current" : ""}`, title: t.name, "aria-label": t.name, "data-team": t.id, onclick: () => openTeam(t.id) }, initials(t.name)),
+                ),
+            ),
             h("button", { class: "team new", title: "Create a team", "aria-label": "Create a team", onclick: createTeam }, icon("plus")),
         );
     const row = (attrs, ...children) => h("li", {}, h("button", attrs, ...children));
+    const plainRow = (words) => row({ class: "unshown", disabled: true }, h("span", { class: "name" }, words));
     const isView = (kind, id) => state.view && state.view.kind === kind && (id === undefined || state.view.id === id);
     const side = () => {
         const t = state.team;
@@ -570,14 +598,14 @@
                 h(
                     "ul",
                     { class: "channels" },
-                    t.channels.map((c) => row({ class: `${isView("conversation", c.id) ? "current" : ""}${c.unread ? " unread" : ""}`, "data-conversation": c.id, onclick: () => openConversation(c.id) }, h("span", { class: "hash" }, "#"), h("span", { class: "name" }, c.name), c.draft ? icon("drafts") : null, c.unread ? h("span", { class: "badge" }, String(c.unread)) : null)),
+                    t.channels.map((c) => drawnOr("channel", plainRow, () => row({ class: `${isView("conversation", c.id) ? "current" : ""}${c.unread ? " unread" : ""}`, "data-conversation": c.id, onclick: () => openConversation(c.id) }, h("span", { class: "hash" }, "#"), h("span", { class: "name" }, c.name), c.draft ? icon("drafts") : null, c.unread ? h("span", { class: "badge" }, String(c.unread)) : null))),
                     row({ class: "add", onclick: createChannel }, h("span", { class: "hash" }, icon("plus")), "Add channels"),
                 ),
                 h("h2", {}, "Direct messages"),
                 h(
                     "ul",
                     { class: "direct" },
-                    t.direct.map((d) => row({ class: `${isView("conversation", d.id) ? "current" : ""}${d.unread ? " unread" : ""}`, "data-conversation": d.id, onclick: () => openConversation(d.id) }, h("span", { class: "who" }, avatar(d, "small"), dot(d.here)), h("span", { class: "name" }, d.name), d.unread ? h("span", { class: "badge" }, String(d.unread)) : null)),
+                    t.direct.map((d) => drawnOr("person", plainRow, () => row({ class: `${isView("conversation", d.id) ? "current" : ""}${d.unread ? " unread" : ""}`, "data-conversation": d.id, onclick: () => openConversation(d.id) }, h("span", { class: "who" }, avatar(d, "small"), dot(d.here)), h("span", { class: "name" }, d.name), d.unread ? h("span", { class: "badge" }, String(d.unread)) : null))),
                     row({ class: "add", onclick: invitePeople }, h("span", { class: "hash" }, icon("plus")), "Invite people"),
                 ),
             ),
@@ -591,7 +619,7 @@
             ),
         );
     };
-    const back = (to) => h("button", { class: "plain back", "aria-label": "Back", onclick: () => pane(to) }, icon("back"));
+    const back = (to) => h("button", { class: "plain back", "aria-label": "Back", onclick: () => front(to) }, icon("back"));
     // A BOX THE PERSON TYPES IN IS MADE ONCE AND STAYS. The lists and the lines are drawn again whenever something
     // arrives (a teammate's message, who is here); the box a person is typing in is not: its words, its caret, its
     // focus, the pictures waiting in it and its list of names stay as they are. A pane that is drawn again for the
@@ -621,6 +649,9 @@
         if (!state.view) return h("main", { class: "main" });
         if (state.view.kind !== "conversation") return listView();
         const c = conversation(state.view.id);
+        // No such conversation, and none to show in its place (`refresh` goes to the team's first one): the pane
+        // says so, and has the way back.
+        if (!c) return h("main", { class: "main" }, h("header", {}, back("side")), h("p", { class: "empty" }, "No channels yet."));
         const lines = h("div", { class: "lines", role: "log", "aria-label": `Messages in ${label(c)}` }, state.lines.length ? drawLines(state.lines, c.id, false) : h("p", { class: "empty" }, c.direct ? `This is the start of your messages with ${c.name}.` : `This is the start of # ${c.name}.`));
         following(lines);
         const key = `${state.team.id}/${c.id}`;
@@ -652,19 +683,20 @@
                 h(
                     "button",
                     { class: "entry", onclick: open },
-                    h("small", {}, label(c)),
+                    h("small", {}, c ? label(c) : `# ${entry.conversation}`),
                     shown ? h("span", { class: "first" }, h("b", {}, person(shown.author).name), " ", shown.text) : h("span", { class: "first" }, entry.text),
-                    entry.last ? h("span", { class: "last" }, h("b", {}, person(entry.last.author).name), " ", entry.last.text, h("time", {}, ` · ${ago(entry.last.at)}`)) : null,
+                    entry.last ? h("span", { class: "last" }, h("b", {}, person(entry.last.author).name), " ", entry.last.text, h("time", {}, rows.ago(entry.last.at, " · "))) : null,
                 ),
             );
         };
-        return h("main", { class: "main list" }, h("header", {}, back("side"), h("div", { class: "title" }, h("h2", {}, title))), state.list.length ? h("ul", { class: "entries" }, state.list.map(item)) : h("p", { class: "empty" }, none));
+        const what = { threads: "thread", drafts: "draft", saved: "message" }[state.view.kind];
+        return h("main", { class: "main list" }, h("header", {}, back("side"), h("div", { class: "title" }, h("h2", {}, title))), state.list.length ? h("ul", { class: "entries" }, state.list.map((entry) => drawnOr(what, (words) => h("li", {}, plainLine(words)), () => item(entry)))) : h("p", { class: "empty" }, none));
     };
     const threadPane = () => {
         if (!state.thread) return null;
         const c = conversation(state.thread.conversation);
         const count = state.thread.replies.length;
-        const lines = h("div", { class: "lines" }, drawLine(state.thread.root, c.id, false, true), h("div", { class: "day", role: "separator" }, h("span", {}, `${count} ${count === 1 ? "reply" : "replies"}`)), drawLines(state.thread.replies, c.id, true));
+        const lines = h("div", { class: "lines" }, drawnOr("message", plainLine, () => drawLine(state.thread.root, c.id, false, true)), h("div", { class: "day", role: "separator" }, h("span", {}, `${count} ${count === 1 ? "reply" : "replies"}`)), drawLines(state.thread.replies, c.id, true));
         following(lines);
         const key = `${state.team.id}/${c.id}/${state.thread.root.id}`;
         return h(
@@ -724,27 +756,43 @@
         const view = state.view;
         const thread = state.thread;
         const still = () => state.team && state.team.id === team && state.view === view;
-        // The lines first: reading a conversation is what clears its count in the lists.
+        // The lines first: a conversation that is drawn is seen, which is what clears its count in the lists.
         if (team && view) {
-            const answer = view.kind === "conversation" ? await data.lines(team, view.id) : await data[view.kind](team);
+            const answer = view.kind === "conversation" ? await data.lines(team, view.id, drawn()) : await data[view.kind](team);
             if (still()) view.kind === "conversation" ? (state.lines = answer) : (state.list = answer);
         }
         if (team) {
             const answer = await data.team(team);
             if (still()) state.team = answer;
         }
+        // A CONVERSATION THAT IS NOT THERE (a draft kept for a channel the team has not now; a channel whose
+        // maker's files could not be read this time): the one the team opens in is shown in its place (js/ways.js
+        // `opens`). Nothing kept for it on this device (what was typed and not sent) is touched.
+        const first = still() && view && view.kind === "conversation" && !conversation(view.id) ? window.TeamsWays.opens(state.team, "") : "";
+        if (first) return leaveThread(), openConversation(first, true);
         if (team && thread) {
             const answer = await data.thread(team, thread.conversation, thread.root.id);
-            if (still() && state.thread === thread) state.thread = Object.assign({ conversation: thread.conversation }, answer);
+            // (A thread goes with its first message: once that is past the conversation's limit, its pane is closed.)
+            if (still() && state.thread === thread) answer ? (state.thread = Object.assign({ conversation: thread.conversation }, answer)) : leaveThread();
         }
         draw();
     };
-    const openTeam = async (id) => {
+    // A thread's pane closed by no press of the person's (its conversation or its first message is not there any
+    // more). A narrow screen draws one pane: where that was the thread's, it is the conversation's now.
+    const leaveThread = () => {
+        state.thread = null;
+        if (root.getAttribute("data-pane") === "thread") pane("main");
+    };
+    // `conversation`: the one the address asks for (js/ways.js `place`); where the team has no such one, and
+    // without it, the team opens in its first channel. Nothing else is opened on the way: what is opened is read.
+    const openTeam = async (id, conversation) => {
         state.team = await data.team(id);
         state.thread = null;
         state.view = null;
-        const first = state.team.channels.find((c) => c.name === "general") || state.team.channels[0];
-        await openConversation(first.id, true);
+        const first = window.TeamsWays.opens(state.team, conversation);
+        const asked = !!conversation && first === conversation;
+        await openConversation(first, !asked);
+        return asked;
     };
     const openConversation = async (id, quiet) => {
         state.view = { kind: "conversation", id };
@@ -759,13 +807,16 @@
         await refresh();
     };
     const openThread = async (where, rootId) => {
-        state.thread = Object.assign({ conversation: where }, await data.thread(state.team.id, where, rootId));
+        const thread = await data.thread(state.team.id, where, rootId);
+        // (What an answer answers is its writer's word: the first message it names may not be there.)
+        if (!thread) return notice(rows.UNSHOWN.thread);
+        state.thread = Object.assign({ conversation: where }, thread);
         pane("thread");
         draw();
     };
     const closeThread = () => {
         state.thread = null;
-        pane("main");
+        front("main");
         draw();
     };
 
@@ -808,13 +859,15 @@
             root.removeAttribute("aria-busy");
             return root.replaceChildren(h("p", { class: "empty", id: "cannot-start" }, ...wordsOf(error)));
         }
+        // (The page has started: from here it reads again by itself.) A narrow window made wide draws the
+        // conversation beside the lists (a phone turned on its side, say): it is seen from then.
+        narrow.addEventListener("change", changed);
         if (!state.teams.length) return draw(), createTeam();
         pane("side");
-        await openTeam(state.teams[0].id);
-        // What the address asks for (the mock's pictures use it): ?open=<conversation>&thread=<n>&show=<dialog>
-        const ask = new URLSearchParams(location.search);
-        if (ask.get("open")) await openConversation(ask.get("open"));
-        else pane(window.matchMedia("(max-width: 700px)").matches ? "side" : "main");
+        // What the address asks for: a conversation's own place, ?team=<id>&open=<conversation> (a notice of the
+        // app's icon leads there; js/ways.js `place`). (The mock's pictures use ?open=<conversation> alone.)
+        const ask = window.TeamsWays.place(location.search, state.teams);
+        if (!(await openTeam(ask.team, ask.open))) pane(window.matchMedia("(max-width: 700px)").matches ? "side" : "main");
     })();
     window.TeamsPage = { state, openConversation, openThread, openList, createTeam, createChannel, invitePeople, joinTeam };
 })();

@@ -47,7 +47,7 @@ pages() {
     out=$1
     layer=$2
     case "$out" in preview | preview-check) ;; *) echo "build.sh: not a directory this script makes: $out" >&2; exit 1 ;; esac
-    for file in index.html style.css icon.svg apple-touch-icon.png icon-192.png icon-512.png manifest.webmanifest js/typed.js js/ways.js js/app.js; do put "site/$file" "$out/$file"; done
+    for file in index.html style.css icon.svg apple-touch-icon.png icon-192.png icon-512.png manifest.webmanifest js/typed.js js/ways.js js/rows.js js/app.js; do put "site/$file" "$out/$file"; done
     put "$layer" "$out/js/data.js"
 }
 # The preview: the pages on made-up data, and what a network serves at
@@ -75,9 +75,14 @@ test)
     rust_cache
     # (For this computer, not for wasm: the workspace's own default is the chain's target.)
     (cd .. && cargo test --offline --target "$(rustc -vV | sed -n 's/^host: //p')" -p teams-client-api -p teams-client-plugin -p teams-cli-view)
-    # What typing into a field with a form makes of it (site/js/typed.js); where the page is and what a refusal
-    # says (site/js/ways.js); what the pages and the package say of themselves (tests/site.test.cjs).
-    node --test tests/typed.test.cjs tests/ways.test.cjs tests/site.test.cjs
+    # What typing into a field with a form makes of it (site/js/typed.js); where the page is, what a refusal
+    # says, what the page tells the plugin of the person's reading and where it opens (site/js/ways.js,
+    # site/js/data.js); what the pages and the package say of themselves (tests/site.test.cjs); what Home
+    # shows of the app's badge, from what the plugin was played to say (tests/badge.test.mjs: the pages'
+    # library is TypeScript, which node reads from 22.18 on); and what the page draws of a message whose time is
+    # no date, of a row that cannot be drawn and of a conversation that is not there (tests/rows.test.cjs: the
+    # page as it is, in a small stand-in for the browser's document).
+    node --test tests/typed.test.cjs tests/ways.test.cjs tests/site.test.cjs tests/badge.test.mjs tests/rows.test.cjs
     ;;
 *)
     echo "usage: ./build.sh preview | preview-check | test" >&2

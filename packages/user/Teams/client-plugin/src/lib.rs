@@ -20,6 +20,12 @@
 //!   i/<account>      invitations to that account: each a box only that
 //!                    account's vault opens (the team's id, name and secret)
 //!
+//! ON THE DEVICE, and nowhere else: how far the person has read each
+//! conversation ([`Read`]). The plugin keeps it; a view says what the person
+//! is looking at (`mark_read`) and keeps nothing of it.
+//!
+//! WHAT WAITS FOR THE PERSON, for the app's icon: [`badge`].
+//!
 //! HOW LONG A CONVERSATION KEEPS ITS MESSAGES is said in the conversation
 //! itself (an entry of the member who may say so: `fold::KEEP`). Every
 //! reader leaves out what is older; each member's own app takes its own
@@ -36,6 +42,7 @@
 //! membership is. The person's own key never comes here: the vault opens
 //! boxes (`host::app_decap`).
 
+pub mod badge;
 pub mod fold;
 pub mod parts;
 
@@ -43,13 +50,15 @@ pub use teams_client_api as api;
 
 use api::{
     events, ApiHandler, Channel, Found, History, Line, NewMessage, Person, Session, Team, TeamRef,
-    Thread,
+    Thread, Unread,
 };
 use fold::{Entry, Stored, StoredChannel, StoredDirect, StoredPicture};
 use ipfs_client_api::apps as files;
 use key_roots_client_api as keys;
 use parts::Part;
-use psibase_client_plugin::{envelope, host, kind, Error, Notify, Remote, Result};
+use psibase_client_plugin::{
+    self as pcp, envelope, host, kind, rt, table, Error, Notify, Remote, Result, Table,
+};
 use psio::{PsszPack, PsszUnpack, ToPsszSchema};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -134,17 +143,91 @@ struct Held {
     direct: BTreeMap<(String, String), Vec<Entry>>,
     unread_from: Vec<String>,
     read: bool,
+    /// How far each conversation was read, as the device holds it ([`Read`]).
+    /// A conversation that is not here was not asked for yet.
+    marks: BTreeMap<String, fold::Marks>,
 }
+
+/// HOW FAR THE PERSON HAS READ A CONVERSATION, kept on this device: for
+/// each author the latest time of a message of theirs that the person
+/// viewed (`fold::Marks`, which says why it is kept for each author).
+/// Accounts are their numbers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
+pub struct Read {
+    /// Whose reading it is.
+    pub account: u64,
+    pub team: String,
+    /// A channel's id, or `@account`.
+    pub conversation: String,
+    pub upto: Vec<Upto>,
+}
+
+/// A conversation is read as far as `at_ms` of what `author` wrote in it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
+pub struct Upto {
+    pub author: u64,
+    pub at_ms: u64,
+}
+table!(Read, persistent, (u64, String, String), |row| (
+    row.account,
+    row.team.clone(),
+    row.conversation.clone()
+));
 
 #[derive(Default)]
 struct State {
+    /// WHOSE all of this is: the account that was signed in when it was
+    /// begun (`signed_in`). Nothing is kept here for another.
+    of: String,
     own: Option<Own>,
     held: BTreeMap<String, Held>,
     names: BTreeMap<String, String>,
+    /// The first read of every team, for the badge (`badge::started`).
+    first: badge::First,
 }
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
+}
+
+/// THE ACCOUNT THAT IS SIGNED IN, as the host says at its `login`: what
+/// was held for another account is dropped, whole. An instance of the
+/// plugin outlives an account, and nothing of one account's teams, their
+/// secrets or their reading is the next one's.
+fn signed_in(user: &str) {
+    let another = STATE.with(|s| {
+        let mut state = s.borrow_mut();
+        let another = state.of != user;
+        if another {
+            *state = State {
+                of: user.to_string(),
+                ..State::default()
+            };
+        }
+        another
+    });
+    if another {
+        badge::account_changed();
+    }
+}
+
+/// Whose what is held is.
+fn held_of() -> String {
+    STATE.with(|s| s.borrow().of.clone())
+}
+
+/// Changes what is held of a team FOR THE ACCOUNT `of`: the account that
+/// was signed in when whatever is being kept was begun. Where another
+/// account is signed in by now nothing is changed (what was read for the
+/// account before is dropped), and the answer is none.
+fn held_mut<T>(of: &str, team: &str, f: impl FnOnce(&mut Held) -> T) -> Option<T> {
+    STATE.with(|s| {
+        let mut state = s.borrow_mut();
+        if state.of != of {
+            return None;
+        }
+        Some(f(state.held.entry(team.to_string()).or_default()))
+    })
 }
 
 fn files() -> files::api::Proxy<Remote> {
@@ -294,6 +377,7 @@ async fn own() -> Result<Own> {
     if let Some(own) = STATE.with(|s| s.borrow().own.clone()) {
         return Ok(own);
     }
+    let of = held_of();
     let own = match files().app_read(OWN_FILE.to_string()).await? {
         None => Own::default(),
         Some(bytes) => {
@@ -303,8 +387,21 @@ async fn own() -> Result<Own> {
             psio::from_pssz::<Own>(&plain).map_err(|_| unreadable())?
         }
     };
-    STATE.with(|s| s.borrow_mut().own = Some(own.clone()));
+    keep_own(&of, own.clone());
+    // (The person's teams are known now: where they could not be read when the account was signed in, what
+    // waits in them is looked for now.)
+    badge::look();
     Ok(own)
+}
+
+/// The person's own record, held for the account `of` and for no other.
+fn keep_own(of: &str, own: Own) {
+    STATE.with(|s| {
+        let mut state = s.borrow_mut();
+        if state.of == of {
+            state.own = Some(own);
+        }
+    });
 }
 
 /// Room in the person's files for this app: asked once, in Files' own page.
@@ -319,12 +416,13 @@ async fn room() -> Result<()> {
 }
 
 async fn own_store(own: Own) -> Result<()> {
+    let of = held_of();
     room().await?;
     let boxed = box_for_me(OWN_CONTEXT, &psio::to_pssz(&own)).await?;
     files()
         .app_write(OWN_FILE.to_string(), psio::to_pssz(&boxed))
         .await?;
-    STATE.with(|s| s.borrow_mut().own = Some(own));
+    keep_own(&of, own);
     Ok(())
 }
 
@@ -432,9 +530,7 @@ async fn read_team(team: &Joined) -> Result<bool> {
             }
         }
     }
-    Ok(STATE.with(|s| {
-        let mut state = s.borrow_mut();
-        let held = state.held.entry(team.id.clone()).or_default();
+    let changed = held_mut(&user, &team.id, |held| {
         // A member who could not be read keeps what was read before.
         for account in &failed {
             if let Some(before) = held.parts.get(account) {
@@ -450,7 +546,10 @@ async fn read_team(team: &Joined) -> Result<bool> {
         held.unread_from = failed;
         held.read = true;
         changed
-    }))
+    });
+    // (What a teammate wrote may wait for the person.)
+    badge::look();
+    Ok(changed.unwrap_or(false))
 }
 
 async fn ensure_read(team: &Joined) -> Result<()> {
@@ -462,6 +561,35 @@ async fn ensure_read(team: &Joined) -> Result<()> {
 
 fn with_held<T>(team: &str, f: impl FnOnce(&Held) -> T) -> T {
     STATE.with(|s| f(s.borrow().held.get(team).unwrap_or(&Held::default())))
+}
+
+/// The ids of a team's channels, from what is held of it.
+fn channels_of(team: &str) -> Vec<String> {
+    with_held(team, |held| {
+        let files: Vec<(&str, &Stored)> = held.files.iter().map(|(a, f)| (a.as_str(), f)).collect();
+        fold::channels(&files)
+            .into_iter()
+            .map(|channel| channel.id)
+            .collect()
+    })
+}
+
+/// The direct conversations of a team that are held, as a view names them
+/// (`@account`). Each is held as its two files, under (whose, to whom): the
+/// teammate is the one of the two who is not the person (`me`: their
+/// account number).
+fn direct_of(me: u64, team: &str) -> Vec<String> {
+    with_held(team, |held| {
+        let peers: BTreeSet<&String> = held
+            .direct
+            .keys()
+            .map(|(from, to)| match fold::number(from) == Some(me) {
+                true => to,
+                false => from,
+            })
+            .collect();
+        peers.into_iter().map(|peer| format!("@{peer}")).collect()
+    })
 }
 
 fn members_of(team: &Joined) -> Vec<String> {
@@ -500,9 +628,7 @@ async fn change(team: &Joined, f: impl FnOnce(&mut Stored) -> Result<()>) -> Res
         },
     )
     .await?;
-    STATE.with(|s| {
-        let mut state = s.borrow_mut();
-        let held = state.held.entry(team.id.clone()).or_default();
+    held_mut(&user, &team.id, |held| {
         held.files.insert(user.clone(), whole(&mine));
         held.parts.insert(user.clone(), mine);
     });
@@ -683,9 +809,7 @@ async fn read_conversation_direct(team: &Joined, peer: &str) -> Result<bool> {
     let user = host::user();
     let mine = read_direct(team, &user, peer).await?;
     let theirs = read_direct(team, peer, &user).await?;
-    Ok(STATE.with(|s| {
-        let mut state = s.borrow_mut();
-        let held = state.held.entry(team.id.clone()).or_default();
+    let changed = held_mut(&user, &team.id, |held| {
         let mut changed = false;
         if !mine.is_empty() {
             let entries = said(&mine);
@@ -705,16 +829,36 @@ async fn read_conversation_direct(team: &Joined, peer: &str) -> Result<bool> {
         held.direct_parts
             .insert((peer.to_string(), user.clone()), theirs);
         changed
-    }))
+    });
+    // (What the teammate wrote may wait for the person.)
+    badge::look();
+    Ok(changed.unwrap_or(false))
 }
 
-/// Reads every member's file of the team again, and the direct conversations this page has opened (each is two
-/// files of its own). The answer: whether anything held changed.
+/// Reads the direct conversations of the team that are not held yet: what
+/// each teammate wrote to the person, and the person to them. One that
+/// cannot be read now stays unread: nothing is known of it.
+async fn read_directs(team: &Joined) {
+    let me = rt::user_number().value;
+    let opened = opened_direct(team);
+    for peer in members_of(team) {
+        if is_account(&peer) && fold::number(&peer) != Some(me) && !opened.contains(&peer) {
+            let _ = read_conversation_direct(team, &peer).await;
+        }
+    }
+}
+
+/// Reads every member's file of the team again, and every direct conversation of it (each is two files of
+/// its own): those that are held, and a teammate's who was not one when they were read. How far each
+/// conversation was read is asked of the device again too: another page of the person's on this device may
+/// have read further. The answer: whether anything held of the team's files changed.
 async fn read_again(team: &Joined) -> Result<bool> {
+    held_mut(&host::user(), &team.id, |held| held.marks.clear());
     let mut changed = read_team(team).await?;
     for peer in opened_direct(team) {
         changed |= read_conversation_direct(team, &peer).await?;
     }
+    read_directs(team).await;
     Ok(changed)
 }
 
@@ -777,12 +921,11 @@ async fn change_direct(
         },
     )
     .await?;
-    STATE.with(|s| {
-        let mut state = s.borrow_mut();
-        let held = state.held.entry(team.id.clone()).or_default();
+    held_mut(&user, &team.id, |held| {
         held.direct
             .insert((user.clone(), peer.to_string()), said(&mine));
-        held.direct_parts.insert((user, peer.to_string()), mine);
+        held.direct_parts
+            .insert((user.clone(), peer.to_string()), mine);
     });
     emit().changed(team.id.clone());
     tell(vec![peer.to_string()]);
@@ -882,40 +1025,130 @@ async fn folded(team: &Joined, conversation: &str) -> Result<Vec<Line>> {
         if !opened_direct(team).contains(peer) {
             read_conversation_direct(team, peer).await?;
         }
-        return Ok(with_held(&team.id, |held| {
+    } else {
+        ensure_read(team).await?;
+    }
+    Ok(folded_held(&user, &team.id, conversation, &saved))
+}
+
+/// A conversation's lines FROM WHAT IS HELD of the team for `user`: nothing is read.
+fn folded_held(user: &str, team: &str, conversation: &str, saved: &BTreeSet<String>) -> Vec<Line> {
+    with_held(team, |held| {
+        let (_, changes) = limit_of(held, user, conversation);
+        let line = fold::cutoff(&changes, psibase_client_plugin::rt::now_ms());
+        if let Some(peer) = conversation.strip_prefix('@') {
             let none = Vec::new();
             let mine = held
                 .direct
-                .get(&(user.clone(), peer.to_string()))
+                .get(&(user.to_string(), peer.to_string()))
                 .unwrap_or(&none);
             let theirs = held
                 .direct
-                .get(&(peer.to_string(), user.clone()))
+                .get(&(peer.to_string(), user.to_string()))
                 .unwrap_or(&none);
             // (An entry of a direct file names no conversation: the two files ARE it, and each of the two
             // calls it by the other's name.)
-            let (_, changes) = limit_of(held, &user, conversation);
-            let line = fold::cutoff(&changes, psibase_client_plugin::rt::now_ms());
-            fold::fold(
-                &[(user.as_str(), mine.as_slice()), (peer, theirs.as_slice())],
+            return fold::fold(
+                &[(user, mine.as_slice()), (peer, theirs.as_slice())],
                 "",
-                &saved,
+                saved,
                 &changes,
                 line,
-            )
-        }));
-    }
-    ensure_read(team).await?;
-    Ok(with_held(&team.id, |held| {
+            );
+        }
         let files: Vec<(&str, &[Entry])> = held
             .files
             .iter()
             .map(|(a, f)| (a.as_str(), f.entries.as_slice()))
             .collect();
-        let (_, changes) = limit_of(held, &user, conversation);
-        let line = fold::cutoff(&changes, psibase_client_plugin::rt::now_ms());
-        fold::fold(&files, conversation, &saved, &changes, line)
-    }))
+        fold::fold(&files, conversation, saved, &changes, line)
+    })
+}
+
+// ---- how far a conversation was read (on the device: `Read`) ----
+
+fn marks_in(row: &Read) -> fold::Marks {
+    row.upto.iter().map(|u| (u.author, u.at_ms)).collect()
+}
+
+/// How far the account `of` has read the conversation: from what is held,
+/// and asked of the device the first time.
+async fn marks_of(of: &str, team: &str, conversation: &str) -> Result<fold::Marks> {
+    if let Some(marks) = with_held(team, |held| held.marks.get(conversation).cloned()) {
+        return Ok(marks);
+    }
+    let Some(account) = fold::number(of) else {
+        return Ok(fold::Marks::new());
+    };
+    let key = (account, team.to_string(), conversation.to_string());
+    let marks = Table::<Read>::new()
+        .get(&key)
+        .await?
+        .map(|row| marks_in(&row))
+        .unwrap_or_default();
+    held_mut(of, team, |held| {
+        held.marks.insert(conversation.to_string(), marks.clone())
+    });
+    Ok(marks)
+}
+
+/// Adds `marks` to what the device holds of the conversation for the
+/// account `of`, and never takes anything from it: another page of the
+/// person's on this device may have read further meanwhile, so what is
+/// stored is read first and the row is written only if it is still that.
+/// The answer: what the device holds now.
+async fn keep_marks(
+    of: &str,
+    team: &str,
+    conversation: &str,
+    marks: &fold::Marks,
+) -> Result<fold::Marks> {
+    let Some(account) = fold::number(of) else {
+        return Err(Error::of(kind::NOT_SIGNED_IN, "sign in first"));
+    };
+    let table = Table::<Read>::new();
+    let key = (account, team.to_string(), conversation.to_string());
+    let now = loop {
+        let before = table.get(&key).await?;
+        let now = fold::both(&before.as_ref().map(marks_in).unwrap_or_default(), marks);
+        let row = Read {
+            account,
+            team: team.to_string(),
+            conversation: conversation.to_string(),
+            upto: now
+                .iter()
+                .map(|(author, at_ms)| Upto {
+                    author: *author,
+                    at_ms: *at_ms,
+                })
+                .collect(),
+        };
+        if before.as_ref() == Some(&row) || table.put_if(&row, before.as_ref()).await? {
+            break now;
+        }
+    };
+    held_mut(of, team, |held| {
+        held.marks.insert(conversation.to_string(), now.clone())
+    });
+    Ok(now)
+}
+
+/// The messages of a conversation the account `of` has not viewed, oldest
+/// first, FROM WHAT IS HELD of the team (nothing of a teammate's is read).
+async fn unread_of(of: &str, team: &str, conversation: &str) -> Result<Vec<Line>> {
+    let Some(me) = fold::number(of) else {
+        return Ok(Vec::new());
+    };
+    let all = folded_held(of, team, conversation, &BTreeSet::new());
+    // (Where nobody else wrote, nothing is unread, and the device is not asked.)
+    if fold::unread(&all, me, &fold::Marks::new()).is_empty() {
+        return Ok(Vec::new());
+    }
+    let marks = marks_of(of, team, conversation).await?;
+    Ok(fold::unread(&all, me, &marks)
+        .into_iter()
+        .cloned()
+        .collect())
 }
 
 async fn add_entry(team: &Joined, conversation: &str, entry: Entry) -> Result<()> {
@@ -986,7 +1219,7 @@ async fn read_names(accounts: &[String]) -> Result<bool> {
                 .collect(),
         )
         .await?;
-    Ok(STATE.with(|s| {
+    let changed = STATE.with(|s| {
         let mut state = s.borrow_mut();
         let mut changed = false;
         for profile in found {
@@ -999,7 +1232,12 @@ async fn read_names(accounts: &[String]) -> Result<bool> {
             state.names.insert(profile.account, name);
         }
         changed
-    }))
+    });
+    if changed {
+        // (A notice names who wrote.)
+        badge::look();
+    }
+    Ok(changed)
 }
 
 fn checked_text(text: &str) -> Result<String> {
@@ -1015,10 +1253,57 @@ fn checked_text(text: &str) -> Result<String> {
 
 impl ApiHandler for Teams {
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
+        // Another account than before: nothing of the one before is kept. Then every team is read once, for
+        // what waits for this one (`badge`).
+        signed_in(&host::user());
+        badge::look();
         // The person's key in this app, published for teammates to seal to: it rides a transaction they make
         // anyway (the host adds it), and nothing is sent for it alone. Until then first contact works.
         let _ = host::app_publish(host::publish_kind::PLAIN).await;
         Ok(())
+    }
+
+    async fn badge(&self) -> Result<pcp::badge::Badge> {
+        me()?;
+        // (Not before every team was read once: a value from half of them would be taken for the whole.)
+        badge::started().await;
+        let (of, value) = badge::now().await?;
+        // (To this app's own view, and only while `of` is the account signed in: the library refuses the rest.)
+        pcp::badge::answer(&of, value)
+    }
+
+    async fn unread(&self, team: String) -> Result<Vec<Unread>> {
+        let user = me()?;
+        let joined = joined(&team).await?;
+        ensure_read(&joined).await?;
+        read_directs(&joined).await;
+        let me = rt::user_number().value;
+        let mut all = Vec::new();
+        for conversation in channels_of(&team).into_iter().chain(direct_of(me, &team)) {
+            let count = unread_of(&user, &team, &conversation).await?.len() as u32;
+            if count > 0 {
+                all.push(Unread {
+                    conversation,
+                    count,
+                });
+            }
+        }
+        Ok(all)
+    }
+
+    async fn mark_read(&self, team: String, conversation: String, line: String) -> Result<bool> {
+        let user = me()?;
+        let joined = joined(&team).await?;
+        let all = folded(&joined, &conversation).await?;
+        let held = marks_of(&user, &team, &conversation).await?;
+        let me = rt::user_number().value;
+        let Some(viewed) = fold::viewed(&all, &line, me, &held).filter(|viewed| *viewed != held)
+        else {
+            return Ok(false);
+        };
+        keep_marks(&user, &team, &conversation, &viewed).await?;
+        badge::look();
+        Ok(true)
     }
 
     async fn session(&self) -> Result<Session> {
@@ -1085,15 +1370,28 @@ impl ApiHandler for Teams {
 
     async fn heard(&self, from: String, bytes: Vec<u8>) -> Result<bool> {
         use psibase_client_plugin::message::Messages;
-        let user = me()?;
-        if from == user || teams_client_api::TeamsWire::open(&bytes).is_err() {
+        me()?;
+        // WHO SENT IT, BY THEIR ACCOUNT'S NUMBER (`psibase_client_plugin::names`: compare numbers). The
+        // sender's text is whatever the carrier hands the page, and an account whose name is a hashed one has
+        // two texts: its name, as the members' files say it, and that of its number alone. The note is its
+        // sender's under either. The person's own note (another page of theirs) is not news; text that is no
+        // account's is nobody.
+        let Some(sender) = fold::number(&from) else {
+            return Ok(false);
+        };
+        if sender == rt::user_number().value || teams_client_api::TeamsWire::open(&bytes).is_err() {
             return Ok(false);
         }
         // Only the teams this page has read: the sender is known as a member from the members' own files.
         let mut taken = false;
         for team in own().await?.teams {
             let loaded = STATE.with(|s| s.borrow().held.contains_key(&team.id));
-            if !loaded || !members_of(&team).contains(&from) {
+            let member = || {
+                members_of(&team)
+                    .iter()
+                    .any(|member| fold::number(member) == Some(sender))
+            };
+            if !loaded || !member() {
                 continue;
             }
             taken = true;
@@ -1312,9 +1610,7 @@ impl ApiHandler for Teams {
                     pictures.extend(gone.into_iter().flat_map(|e| e.pictures).map(|p| p.file));
                     mine[n] = Part { what: part, full };
                 }
-                STATE.with(|s| {
-                    let mut state = s.borrow_mut();
-                    let held = state.held.entry(team.clone()).or_default();
+                held_mut(&user, &team, |held| {
                     held.direct
                         .insert((user.clone(), peer.to_string()), said(&mine));
                     held.direct_parts
@@ -1345,9 +1641,7 @@ impl ApiHandler for Teams {
                     pictures.extend(gone.into_iter().flat_map(|e| e.pictures).map(|p| p.file));
                     mine[n] = Part { what: part, full };
                 }
-                STATE.with(|s| {
-                    let mut state = s.borrow_mut();
-                    let held = state.held.entry(team.clone()).or_default();
+                held_mut(&user, &team, |held| {
                     held.files.insert(user.clone(), whole(&mine));
                     held.parts.insert(user.clone(), mine);
                 });
@@ -1554,7 +1848,7 @@ impl ApiHandler for Teams {
     }
 
     async fn create_team(&self, name: String) -> Result<String> {
-        me()?;
+        let user = me()?;
         let name = name.trim().to_string();
         if name.is_empty()
             || name.chars().count() > api::MAX_TEAM_NAME
@@ -1584,13 +1878,7 @@ impl ApiHandler for Teams {
             }))
         })
         .await?;
-        STATE.with(|s| {
-            s.borrow_mut()
-                .held
-                .entry(joined.id.clone())
-                .or_default()
-                .read = true
-        });
+        held_mut(&user, &joined.id, |held| held.read = true);
         emit().teams_changed();
         Ok(joined.id)
     }
@@ -1762,7 +2050,7 @@ impl ApiHandler for Teams {
 
 psibase_client_plugin::export! {
     interfaces: [api::api::Tag, api::events::api::Tag],
-    tables: [],
+    tables: [Read],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&Teams, &m.method, &m.body).await
     },

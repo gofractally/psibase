@@ -6,8 +6,10 @@
 // connection, makes no frame and reads no file: the plugin does, through
 // its host.
 //
-// Kept on this device only, as a convenience: what was typed and not sent,
-// and how far each conversation was read.
+// Kept on this device only, as a convenience: what was typed and not sent.
+// HOW FAR THE PERSON HAS READ a conversation is the plugin's to keep, and it
+// is kept nowhere else: this file says what the person is looking at
+// (`mark_read`) and asks how much waits (`unread`).
 import { account, clientPlugin, dock, onlyInHome, quietField } from "/common/common-lib.js";
 
 const ways = window.TeamsWays;
@@ -76,13 +78,6 @@ const lineOf = async (team, line) => ({
 const linesOf = (team, lines) => Promise.all(lines.map((line) => lineOf(team, line)));
 
 const draftKey = (team, conversation) => `teams-draft/${me}/${team}/${conversation}`;
-// How far the person has read each conversation: kept on this device only, like what was typed.
-const readKey = (team, conversation) => `teams-read/${me}/${team}/${conversation}`;
-const unreadOf = async (team, conversation) => {
-    const seen = Number(kept(readKey(team, conversation))) || 0;
-    const lines = await call("lines", { team, conversation }).catch(() => []);
-    return lines.filter((line) => line.author !== me && Number(line.at_ms) > seen).length;
-};
 const kept = (key) => {
     try {
         return localStorage.getItem(key) || "";
@@ -127,6 +122,9 @@ plugin.then((p) => {
         void call("refresh", { team: shown }).catch(() => undefined);
         void look();
     });
+    // Shown to the person again (the app came to the front, the tab did): what is on screen is read again,
+    // and so said to be seen (`lines`).
+    dock.onVisibility((visible) => void (visible && shown && tell("changed", { team: shown })));
 });
 
 // NAMES ARE READ AFTER THE PICTURE, NEVER BEFORE IT. A team is drawn from what the plugin holds, with each person
@@ -190,26 +188,26 @@ window.TeamsData = {
         // (Not waited for: see `readNames`.)
         readNames(team);
         const hereOf = (account) => (here.has(account) ? true : null);
-        const unread = new Map(await Promise.all([...t.channels.map((c) => c.id), ...t.direct.map((account) => `@${account}`)].map(async (id) => [id, await unreadOf(team, id)])));
+        // How many messages wait in each conversation: the plugin's count (it keeps how far the person read).
+        const unread = new Map((await call("unread", { team }).catch(() => [])).map((waiting) => [waiting.conversation, Number(waiting.count)]));
         const name = (account) => (t.people.find((p) => p.account === account) || { name: account }).name;
         return {
             id: t.id,
             name: t.name,
             // A dot is drawn for a teammate who is known to be here; for nobody else.
             people: t.people.map((p) => ({ account: p.account, name: p.name, here: hereOf(p.account) })),
-            channels: t.channels.map((c) => ({ id: c.id, name: c.name, about: c.about, joined: true, members, unread: unread.get(c.id), draft: !!kept(draftKey(team, c.id)) })),
-            direct: t.direct.map((account) => ({ id: `@${account}`, account, name: name(account), here: hereOf(account), unread: unread.get(`@${account}`) })),
+            channels: t.channels.map((c) => ({ id: c.id, name: c.name, about: c.about, joined: true, members, unread: unread.get(c.id) || 0, draft: !!kept(draftKey(team, c.id)) })),
+            direct: t.direct.map((account) => ({ id: `@${account}`, account, name: name(account), here: hereOf(account), unread: unread.get(`@${account}`) || 0 })),
         };
     },
-    async lines(team, conversation) {
+    // `seen`: the page draws this conversation for the person now (on a narrow screen its lists, or a thread, can
+    // be in front of the one that is open).
+    async lines(team, conversation, seen) {
         const lines = await call("lines", { team, conversation });
-        // (The page asks for the conversation the person is looking at: they have read this far.)
-        const newest = lines.reduce((at, line) => Math.max(at, Number(line.at_ms)), 0);
-        try {
-            if (newest > (Number(kept(readKey(team, conversation))) || 0)) localStorage.setItem(readKey(team, conversation), String(newest));
-        } catch {
-            /* nothing kept on this device */
-        }
+        // THE PERSON IS LOOKING AT THIS CONVERSATION: the plugin is told how far they have seen it, before the
+        // lists are read again (their counts come from it). Only where the page says it is drawn, and only while
+        // the page is shown to them: behind another app, or in a tab that is not in front, nobody reads it.
+        if (lines.length && seen === true && dock.visible()) await call("mark_read", { team, conversation, line: lines[lines.length - 1].id }).catch(() => undefined);
         return linesOf(team, lines);
     },
     async thread(team, conversation, root) {

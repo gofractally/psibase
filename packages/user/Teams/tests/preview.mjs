@@ -31,8 +31,9 @@ const open = async (scheme, width, height, query = "", clock = false) => {
     const phone = width <= 700 ? { hasTouch: true, isMobile: true } : {};
     const context = await browser.newContext({ ignoreHTTPSErrors: true, colorScheme: scheme, viewport: { width, height }, deviceScaleFactor: 2, ...phone });
     const page = await context.newPage();
-    // (A clock the walk can move: the page's own Date and timers, from before its first script.)
-    if (clock) await page.clock.install();
+    // (A clock the walk can move: the page's own Date and timers, from before its first script. A number: the
+    // time it starts at.)
+    if (clock) await page.clock.install(clock === true ? {} : { time: clock });
     const faults = [];
     page.on("pageerror", (e) => faults.push(String(e)));
     page.on("console", (m) => m.type() === "error" && faults.push(m.text()));
@@ -42,10 +43,24 @@ const open = async (scheme, width, height, query = "", clock = false) => {
 };
 const shot = (page, name) => page.screenshot({ path: join(SHOTS, `${name}.png`) });
 const texts = (page, selector) => page.locator(selector).allInnerTexts();
+// The made-up team's own "now" (data/mock.js `NOW`): its newest lines are of that day.
+const MADE_UP_NOW = Date.UTC(2026, 11, 14, 21, 40);
+// The panes that are drawn now (a narrow screen draws one at a time).
+const panes = (page) => page.evaluate(() => ["rail", "side", "main", "thread"].filter((c) => { const n = document.querySelector(`#app > .${c}`); return n && getComputedStyle(n).display !== "none"; }).join());
+// Where the page is: the team's name, the conversation's heading, the row of the lists that is marked as the one
+// shown. (As drawn now, with no waiting: a page that drew nothing is a step that fails, not a walk that stops.)
+const place = (page) => page.evaluate(() => [document.querySelector(".side h1")?.innerText ?? null, document.querySelector(".main h2")?.innerText ?? null, [...document.querySelectorAll(".side [data-conversation].current")].map((row) => row.getAttribute("data-conversation")).join()]);
+// The conversations that have a count in the lists.
+const counted = (page) => page.locator(".side [data-conversation]:has(.badge)").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-conversation")).join());
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+// What went wrong in the page so far: what it threw or logged as an error, and what it says in its notice (anything
+// the page did not expect is said there, for a few seconds).
+const wrong = async (page, faults) => [...faults, ...(await page.locator("#notice").allInnerTexts())];
 
 // ---- wide, light: the team, a channel with history ----
 {
-    const { page, faults, close } = await open("light", 1360, 860);
+    // (On the made-up team's own day: its newest lines are "Today" whatever day the walk is run.)
+    const { page, faults, close } = await open("light", 1360, 860, "", MADE_UP_NOW);
     check("the first team is shown by name", (await page.locator(".side h1").innerText()) === "Fractally", await page.locator(".side h1").innerText());
     await page.click('[data-conversation="dev"]');
     await page.waitForSelector(".main h2:text('# dev')");
@@ -244,6 +259,162 @@ const texts = (page, selector) => page.locator(selector).allInnerTexts();
     await page.click('[data-conversation="@mona"]');
     await page.waitForSelector(".main h2:text('Mona Reyes')");
     check("opened, its count is gone at once", (await page.locator('[data-conversation="@mona"] .badge').count()) === 0, 1);
+    await close();
+}
+
+// ---- opened at a conversation's own place, /?team=<id>&open=<conversation>: where a notice of the app's icon leads ----
+{
+    const { page, faults, close } = await open("light", 1360, 860, "&team=t1&open=@mona");
+    check("opened at a conversation's address, that conversation is shown, in its team", same(await place(page), ["Fractally", "Mona Reyes", "@mona"]), await place(page));
+    check("it is read and nothing else is: of the two conversations that waited, the other still has its count", (await counted(page)) === "general", await counted(page));
+    check("and nothing went wrong in the page", same(await wrong(page, faults), []), await wrong(page, faults));
+    await close();
+}
+{
+    const { page, close } = await open("light", 1360, 860, "&team=t2&open=general");
+    check("a conversation of another team of the person's opens in that team", same(await place(page), ["Garden Club", "# general", "general"]), await place(page));
+    await close();
+}
+{
+    const { page, close } = await open("light", 390, 844, "&team=t1&open=@mona");
+    check("on a narrow screen the conversation the address names takes the whole screen (not the lists)", same([await panes(page), (await place(page))[1]], ["main", "Mona Reyes"]), [await panes(page), await place(page)]);
+    check("and it is read there: of the two conversations that waited, the other still has its count", (await counted(page)) === "general", await counted(page));
+    await close();
+}
+{
+    // (The address the preview's pictures use: a conversation and no team.)
+    const { page, close } = await open("light", 1360, 860, "&open=dev");
+    check("a conversation and no team in the address: that conversation of the first team", same(await place(page), ["Fractally", "# dev", "dev"]), await place(page));
+    await close();
+}
+// ---- an address that names nothing of the person's starts as no address does ----
+for (const [what, query] of [["with no address", ""], ["at a team that is not the person's", "&team=zz&open=dev"], ["at a conversation the team does not have", "&team=t1&open=nothere"], ["at a team and no conversation", "&team=t1"]]) {
+    {
+        const { page, faults, close } = await open("light", 1360, 860, query);
+        check(`${what}: the first team, in general`, same(await place(page), ["Fractally", "# general", "general"]), await place(page));
+        check(`${what}: general is on screen and is read, and the conversation that waits still has its count`, (await counted(page)) === "@mona", await counted(page));
+        check(`${what}: nothing went wrong in the page`, same(await wrong(page, faults), []), await wrong(page, faults));
+        await page.setViewportSize({ width: 390, height: 844 });
+        check(`${what}: made narrow, the window keeps the conversation that was on it`, (await panes(page)) === "main", await panes(page));
+        await close();
+    }
+    {
+        const { page, close } = await open("light", 390, 844, query);
+        check(`${what}: a narrow screen starts on the lists`, (await panes(page)) === "rail,side", await panes(page));
+        check(`${what}: and nothing is read behind the lists: both conversations that wait keep their count`, (await counted(page)) === "general,@mona", await counted(page));
+        await close();
+    }
+}
+// ---- on a narrow screen a conversation is read when it is the one drawn, not behind the lists ----
+{
+    const { page, close } = await open("light", 390, 844);
+    // (What the app's icon would count, as the made-up layer counts it by the plugin's rule.)
+    const icon = () => page.evaluate(() => window.TeamsData.badge().count);
+    const count = async (conversation) => (await page.locator(`.side [data-conversation="${conversation}"] .badge`).allInnerTexts()).join();
+    const until = (what, ...args) => page.waitForFunction(what, ...args, { timeout: 5000 }).then(() => true, () => false);
+    // (The made-up team: a message that names the person waits in general, and one from Mona.)
+    check("a mention waits in general and the lists of a narrow screen are in front: the conversation's count and the icon's count are both kept", same([await panes(page), await count("general"), await icon()], ["rail,side", "1", 2]), [await panes(page), await count("general"), await icon()]);
+    // Another arrives there while the lists are in front.
+    await page.evaluate(() => window.TeamsData.arrive("t1", "general", "mona", "@dan and bring the notes.", null, ["dan"]));
+    const said = await until(() => document.querySelector('.side [data-conversation="general"] .badge')?.textContent === "2", null);
+    check("what arrives in it behind the lists waits too: the conversation counts one more, the icon still counts it once", said && same([await panes(page), await count("general"), await icon()], ["rail,side", "2", 2]), [await panes(page), await count("general"), await icon()]);
+    await page.tap('[data-conversation="general"]');
+    const read = await until(() => !document.querySelector('.side [data-conversation="general"] .badge'), null);
+    check("drawn, the conversation is read: its count is gone, and the icon's falls by that one", read && same([await panes(page), await counted(page), await icon()], ["main", "@mona", 1]), [await panes(page), await counted(page), await icon()]);
+    await close();
+}
+{
+    // Behind its own thread a conversation is not drawn either; back on it, it is read at once.
+    const { page, close } = await open("light", 390, 844, "&team=t1&open=dev");
+    const icon = () => page.evaluate(() => window.TeamsData.badge().count);
+    const until = (what, ...args) => page.waitForFunction(what, ...args, { timeout: 5000 }).then(() => true, () => false);
+    const inThread = () => until(() => document.querySelector("#app").getAttribute("data-pane") === "thread", null);
+    await page.locator(".main .line", { hasText: "the invite page needs your look" }).locator(".thread-summary").tap();
+    await inThread();
+    await page.evaluate(() => window.TeamsData.arrive("t1", "dev", "mona", "@dan one more thing.", null, ["dan"]));
+    const waits = await until(() => document.querySelector('.side [data-conversation="dev"] .badge')?.textContent === "1", null);
+    check("a mention that arrives in a conversation while its thread is in front waits: its count and the icon's are kept", waits && same([await panes(page), await icon()], ["thread", 3]), [await panes(page), await counted(page), await icon()]);
+    await page.tap(".thread .back");
+    const read = await until(() => !document.querySelector('.side [data-conversation="dev"] .badge'), null);
+    check("back on the conversation, it is read at once: its count is gone, and the icon's falls by that one", read && same([await panes(page), await icon()], ["main", 2]), [await panes(page), await counted(page), await icon()]);
+    // (The same where the thread is closed from the keyboard.)
+    await page.locator(".main .line", { hasText: "the invite page needs your look" }).locator(".thread-summary").tap();
+    await inThread();
+    await page.evaluate(() => window.TeamsData.arrive("t1", "dev", "mona", "@dan and another.", null, ["dan"]));
+    const again = await until(() => !!document.querySelector('.side [data-conversation="dev"] .badge'), null);
+    await page.keyboard.press("Escape");
+    const closed = await until(() => !document.querySelector('.side [data-conversation="dev"] .badge'), null);
+    check("the thread closed from the keyboard, the conversation is read at once too", again && closed && same([await panes(page), await icon()], ["main", 2]), [again, await panes(page), await counted(page), await icon()]);
+    await close();
+}
+{
+    // A narrow window made wide (a phone turned on its side) draws the conversation beside the lists.
+    const { page, close } = await open("light", 390, 844);
+    const icon = () => page.evaluate(() => window.TeamsData.badge().count);
+    const before = [await panes(page), await counted(page), await icon()];
+    await page.setViewportSize({ width: 1360, height: 860 });
+    const read = await page.waitForFunction(() => !document.querySelector('.side [data-conversation="general"] .badge'), null, { timeout: 5000 }).then(() => true, () => false);
+    check("a narrow screen made wide draws the conversation beside the lists, and it is read from then: its count is gone, and the icon's falls by that one", same(before, ["rail,side", "general,@mona", 2]) && read && same([await counted(page), await icon()], ["@mona", 1]), [before, await panes(page), await counted(page), await icon()]);
+    await close();
+}
+{
+    // A PAGE THAT COULD NOT START says so in place of the app: one sentence, drawn at any width, and it stays so
+    // whatever is done to its window.
+    // (The made-up layer always starts: here its start is the answer of a page that is not in Home.)
+    const cannot = async (width, height) => {
+        const phone = width <= 700 ? { hasTouch: true, isMobile: true } : {};
+        const context = await browser.newContext({ ignoreHTTPSErrors: true, colorScheme: "light", viewport: { width, height }, deviceScaleFactor: 2, ...phone });
+        const page = await context.newPage();
+        const faults = [];
+        page.on("pageerror", (e) => faults.push(String(e)));
+        page.on("console", (m) => m.type() === "error" && faults.push(m.text()));
+        await page.addInitScript(() => {
+            let layer;
+            Object.defineProperty(window, "TeamsData", { get: () => layer, set: (made) => (layer = Object.assign(made, { start: async () => ({ ask: false, sentence: "Teams opens inside Home." }) })) });
+            // (Counts for the walk the changes of the window's width that were told to whoever listens for them.)
+            window.__turned = 0;
+            (window.__narrow = window.matchMedia("(max-width: 700px)")).addEventListener("change", () => window.__turned++);
+        });
+        await page.goto(`${base}/?appearance=light`);
+        await page.waitForSelector("#app:not([aria-busy])");
+        return { page, faults, close: () => context.close() };
+    };
+    // What a person sees of the sentence: its words as drawn, on how many lines, and whether all of it is inside the window.
+    const sentence = (page) =>
+        page.evaluate(() => {
+            const p = document.querySelector("#cannot-start");
+            const words = document.createRange();
+            words.selectNodeContents(p);
+            const lines = new Set([...words.getClientRects()].map((r) => Math.round(r.top))).size;
+            const box = p.getBoundingClientRect();
+            return [document.querySelector("#app").innerText.trim(), lines, box.width > 0 && box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight];
+        });
+    {
+        const { page, close } = await cannot(390, 844);
+        check("a page that cannot start says so on a narrow screen too: its sentence is drawn, on one line, inside the window", same(await sentence(page), ["Teams opens inside Home.", 1, true]), await sentence(page));
+        await shot(page, "12-cannot-start-narrow");
+        await close();
+    }
+    const { page, faults, close } = await cannot(1360, 860);
+    check("on a wide window the sentence has the window's width: one line, not a column as wide as the strip of teams", same(await sentence(page), ["Teams opens inside Home.", 1, true]), await sentence(page));
+    await shot(page, "12-cannot-start-wide");
+    const said = () => page.evaluate(() => [document.querySelector("#app").innerText.trim(), document.querySelector("#app").children.length]);
+    const before = await said();
+    for (const [width, turned] of [[390, 1], [1360, 2]]) {
+        await page.setViewportSize({ width, height: 860 });
+        await page.waitForFunction((n) => window.__turned === n, turned, { timeout: 5000 }).catch(() => undefined);
+        // (Whatever the page began at that change has run: the made-up layer answers at the next turn of the page's tasks.)
+        for (let turn = 0; turn < 5; turn++) await page.evaluate(() => new Promise((done) => setTimeout(done, 0)));
+    }
+    check("a page that cannot start says so in place of the app, and made narrow and wide again it still says only that: nothing was read, nothing went wrong", same(before, ["Teams opens inside Home.", 1]) && same(await said(), before) && same(await wrong(page, faults), []), [before, await said(), await wrong(page, faults), await page.evaluate(() => window.__turned)]);
+    await close();
+}
+{
+    // (A wide window draws the conversation beside the lists: there it is read as it arrives.)
+    const { page, close } = await open("light", 1360, 860);
+    await page.evaluate(() => window.TeamsData.arrive("t1", "general", "mona", "@dan the call is moved to Thursday.", null, ["dan"]));
+    const drawn = await page.waitForSelector(".main .line:has-text('the call is moved to Thursday.')", { timeout: 5000 }).then(() => true, () => false);
+    check("on a wide window a mention that arrives in the conversation that is drawn is read: no count in the lists, and the icon's count is as before", drawn && same([await counted(page), await page.evaluate(() => window.TeamsData.badge().count)], ["@mona", 1]), [await counted(page), await page.evaluate(() => window.TeamsData.badge().count)]);
     await close();
 }
 

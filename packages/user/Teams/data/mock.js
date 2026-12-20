@@ -66,7 +66,7 @@
         "t1/general": [
             line("aiko", 3 * DAY, "Welcome @steven to the team!", { mentions: ["steven"], reactions: [{ emoji: "👋", by: ["mona", "james", "dan", "john"] }] }),
             line("steven", 3 * DAY - 20 * MIN, "Glad to be here."),
-            line("john", 6 * HOUR, "Team call moves to Thursday this week."),
+            line("john", 6 * HOUR, "@dan the team call moves to Thursday this week.", { mentions: ["dan"] }),
         ],
         "t1/random": [line("vadim", 8 * HOUR, "Coffee machine on the third floor is fixed.", { reactions: [{ emoji: "☕", by: ["james"] }] })],
         "t1/frontend": [line("mona", 9 * HOUR, "Narrow layout is done for the sidebar."), line("aiko", 7 * HOUR, "Dark palette too.", { pictures: [{ name: "dark.svg", src: chart(260), width: 480, height: 270 }] })],
@@ -151,11 +151,31 @@
             input.setAttribute("aria-label", words.label);
             return input;
         },
-        /** Sample data only: a teammate writes now (the preview's walk uses it to see what an arrival does to the page). */
-        arrive(team, conversation, author, text, parent) {
+        /**
+         * Sample data only: a teammate writes now (the preview's walk uses it to see what an arrival does to the
+         * page). `mentions`: the accounts it names. One written to the conversation itself waits until it is seen.
+         */
+        arrive(team, conversation, author, text, parent, mentions) {
             clock = Math.max(clock + 1000, now());
-            (conversations[key(team, conversation)] = conversations[key(team, conversation)] || []).push(Object.assign(line(author, 0, text), { at: clock, parent: parent || null }));
+            (conversations[key(team, conversation)] = conversations[key(team, conversation)] || []).push(Object.assign(line(author, 0, text), { at: clock, parent: parent || null, mentions: mentions || [] }));
+            if (!parent) unread[key(team, conversation)] = (unread[key(team, conversation)] || 0) + 1;
             tell("changed", { team, conversation });
+        },
+        /**
+         * Sample data only: what the app's icon would count, as the plugin counts it (client-plugin/src/badge.rs):
+         * the conversations addressed to the person that wait, each one. A direct one; a channel where a message
+         * that waits names them.
+         */
+        badge() {
+            let count = 0;
+            for (const [where, waits] of Object.entries(unread)) {
+                const [team, conversation] = [where.slice(0, where.indexOf("/")), where.slice(where.indexOf("/") + 1)];
+                const waiting = kept(team, conversation)
+                    .filter((l) => !l.parent || l.also)
+                    .slice(-waits);
+                if (waits > 0 && (conversation.startsWith("@") || waiting.some((l) => l.mentions.includes(ME)))) count++;
+            }
+            return { count };
         },
         on(name, handler) {
             (handlers[name] = handlers[name] || []).push(handler);
@@ -174,10 +194,13 @@
                 direct: t.direct.map((a) => ({ id: `@${a}`, account: a, name: people[a].name, here: people[a].here, unread: unread[key(team, `@${a}`)] || 0 })),
             });
         },
-        /** The lines of a conversation, oldest first. A reply is in it only if it was also sent to the conversation. */
-        lines(team, conversation) {
+        /**
+         * The lines of a conversation, oldest first. A reply is in it only if it was also sent to the conversation.
+         * `seen`: the page draws the conversation for the person now, which is what reads it.
+         */
+        lines(team, conversation, seen) {
             const all = kept(team, conversation);
-            delete unread[key(team, conversation)];
+            if (seen === true) delete unread[key(team, conversation)];
             return soon(all.filter((l) => !l.parent || l.also).map((l) => dressed(all, l)));
         },
         thread(team, conversation, root) {
