@@ -9,9 +9,12 @@ export const world: {
     functionCall: (call: { service: string; plugin: string; intf: string; method: string; params: unknown[] }) => Promise<any>;
     /** What loading a plugin answers (`getSupervisor().preLoadPlugins`). */
     preLoadPlugins: (plugins: { service: string; plugin: string }[]) => Promise<void>;
+    /** What the service's client plugin answers a read (`clientPlugin().call`), as that plugin gives it. */
+    read: (method: string, args: Record<string, unknown>) => Promise<any>;
 } = {
     hooks: {},
     change: () => {},
     functionCall: async () => undefined,
     preLoadPlugins: async () => {},
+    read: async () => undefined,
 };

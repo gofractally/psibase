@@ -95,7 +95,7 @@ THAT PAGE's channel:
 ```
 
 The words of the question are Home's. What must be true in them: the app will see every
-transaction this device sent as the person, each app they used and each action; it is all or
+transaction this browser sent as the person, each app they used and each action; it is all or
 nothing; it can be taken back in Settings. `session` is the frame's own number (a question of
 a frame that was replaced is not this one's). `dock-signed-over` comes once when the question
 ends, whatever ended it (Home's own answer included), except where the page's channel closed.
@@ -160,7 +160,7 @@ No page of an app and no plugin can reach that object.
   page of it is open in Home and it claims a press each time. Each question is Home's, in
   Home's words, and "Not now" holds for the next minute.
 - It cannot name another app or another account in a request.
-- With leave it reads everything of that account on that network on this device: each app
+- With leave it reads everything of that account on that network in this browser: each app
   the person used, each action, the bytes.
 - It cannot keep its own push out of the log or write a row.
 - It can crowd the log: older rows go past 5,000. It cannot pick which.
@@ -178,7 +178,7 @@ No page of an app and no plugin can reach that object.
   node's answer on with the rest of what it carries to Home.)
 - Any other page that signs and sends by itself with the page library's `rpc.ts`
   (`signAndPushTransactionToBlock`): it holds its own key and does not pass this origin.
-- Telling the person of a transaction applied as them that this device did not send, and one
+- Telling the person of a transaction applied as them that this browser did not send, and one
   device telling the person's others what it sent ("no surprises", the owner, 2026-12-19).
 - A log in the command-line client.
 - A push in a role is filed under the role's account, not the person's.

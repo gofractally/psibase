@@ -90,7 +90,7 @@ import { HOST_NO, HOST_YES, type RoleRefusal, approvalBody, hostQuestion, layerW
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
-import { ENTER_ACCOUNT, enterAsked, enterHeard, makeLoadNotes } from "./enter-ask";
+import { ENTER_ACCOUNT, enterAsked, enterHeard, listedRow, makeLoadNotes } from "./enter-ask";
 import { type OutsideLine, allowStep, domainOf, hasLine, hostOf, linesOf, ownHosts, pressedNow, questionStep, isHostDomain, underRoot, withApproval, withoutApproval } from "./hosts-core";
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
 import { brand } from "./brand";
@@ -1628,10 +1628,12 @@ $<HTMLInputElement>("store-find").addEventListener("input", (event) => {
 // the itinerary is given both and checks the same record for itself.
 
 /**
- * THE DOCK'S ADDRESS FOR A WELCOME PAGE IS THE APP'S ALONE (`/@profiles/`), never the page's own path. The node
- * answers an address of the dock's that ends like a file (`/@profiles/welcome.html`) with "not found" (only paths
- * without an ending fall back to the dock's page), so such an address would break on a reload. The itinerary says
- * which page it is: while a welcome stands at an app, that app's address shows its step (`show`).
+ * THE DOCK'S ADDRESS FOR A WELCOME PAGE IS THE APP'S ALONE (`/@profiles/`), never the page's own path. The itinerary
+ * says which page it is: while a welcome stands at an app, that app's address shows its step (`show`).
+ * (When this was written the node answered an address of the dock's that ends like a file, `/@profiles/welcome.html`,
+ * with "not found", so such an address also broke on a reload. That is no longer so, for any app's place: the
+ * dock's site lists `/@` as its routes, site-settings/_routes, gofractally/psibase#2740. The rule stays for the
+ * itinerary's own sake: the step is the itinerary's to show, not an address's to name.)
  */
 const placeOf = (app: string, route: string) => address(app, isWelcomeRoute(route) ? "/" : route);
 
@@ -2913,7 +2915,8 @@ const enterRole = (account: string) => {
 };
 /** THE STEP INTO A ROLE, from the registry's answer of NOW for the account in use: the menu's row, and a page's ask. */
 const enterListed = (as: string, of: string, account: string, now: readonly Role[]) => {
-    const fresh = now.find((r) => r.account === account);
+    // (By number: a page asks by the account's name, and the registry may say an account as the text of its number.)
+    const fresh = listedRow(now, account);
     if (!fresh) return readRoles();
     // (An owned account is marked owned from the row's own word, `via` or none: roles-core.ts `enteredFrom`.)
     const next = entered(as, rolePath, enteredFrom(fresh, of, roles.nameOf(account)));

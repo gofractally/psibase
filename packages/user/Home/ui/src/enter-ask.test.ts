@@ -3,7 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { enterAsked, enterHeard, makeLoadNotes } from "./enter-ask";
+import { accountName, accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
+import { enterAsked, enterHeard, listedRow, makeLoadNotes } from "./enter-ask";
 
 const FRAME = { inFront: true, approval: false, left: false };
 const heard = (over: Partial<Parameters<typeof enterHeard>[0]> = {}) => enterHeard({ frame: FRAME, pressed: true, account: "ourteam12", ...over });
@@ -58,6 +59,90 @@ describe("an ask to go on as an account", () => {
         expect(heard({ account: "" })).toBe("bad-ask");
         expect(heard({ account: 7 })).toBe("bad-ask");
         expect(heard({ account: 'a"b' })).toBe("bad-ask");
+    });
+});
+
+// LONG NAMES (gofractally/psibase#2608, #2718 item 8). A name has up to 24 characters, and a name whose code does not
+// fit its account's number is HASHED: the text of the number is `#...`, not the name. Which name is which is the
+// coder's word, checked first and not assumed.
+const HASHED = "tkbznonku";
+const READABLE = "tkaghnhqw";
+/** The text of an account's NUMBER, as a query of a service answers an account: `#...` for a hashed one. */
+const idText = (name: string) => accountName(accountNumber(name));
+const LONGEST = "abcdefghijklmnopqrstuvwx";
+
+describe("an ask to go on as an account whose name is long, or is not read back from its number", () => {
+    it("has names of the kinds the tests say, by the tree's own coder", () => {
+        expect(accountNumber(HASHED) >> 63n).toBe(1n);
+        expect(idText(HASHED)).toMatch(/^#[a-z2-7]{13}$/);
+        expect(accountNumber(READABLE) >> 63n).toBe(0n);
+        expect(idText(READABLE)).toBe(READABLE);
+        expect(accountNumber(LONGEST) >> 63n).toBe(1n);
+    });
+
+    it("is heard for a name of up to 24 characters, hashed or not", () => {
+        expect(heard({ account: HASHED })).toEqual({ account: HASHED });
+        expect(heard({ account: READABLE })).toEqual({ account: READABLE });
+        expect(heard({ account: "a".repeat(19) })).toEqual({ account: "a".repeat(19) });
+        expect(heard({ account: LONGEST })).toEqual({ account: LONGEST });
+        expect(heard({ account: "our-team-of-2026-treasur" })).toEqual({ account: "our-team-of-2026-treasur" });
+        // (A digit may be first: the chain's own rule.)
+        expect(heard({ account: "1ourteam" })).toEqual({ account: "1ourteam" });
+    });
+
+    it("is a bad ask for what is no name: 25 characters, a capital, the text of a number, a hyphen where none may be", () => {
+        expect(heard({ account: LONGEST + "y" })).toBe("bad-ask");
+        expect(heard({ account: "Tkbznonku" })).toBe("bad-ask");
+        expect(heard({ account: "tkbznonkU" })).toBe("bad-ask");
+        // (The text of a hashed account's number names the account to a program, never to a person: a page asks by the name.)
+        expect(heard({ account: idText(HASHED) })).toBe("bad-ask");
+        expect(heard({ account: "#" + HASHED })).toBe("bad-ask");
+        expect(heard({ account: "ourteam-" })).toBe("bad-ask");
+        expect(heard({ account: "our--team" })).toBe("bad-ask");
+        expect(heard({ account: "-ourteam" })).toBe("bad-ask");
+        expect(heard({ account: "ourteam+1" })).toBe("bad-ask");
+    });
+
+    // THE REGISTRY AND THE ACCOUNTS SERVICE ANSWER AN ACCOUNT AS THE TEXT OF ITS NUMBER. What is asked is compared
+    // with what they list BY NUMBER, so the account is the same account whichever of its two texts a list holds.
+    it("(iii) is honoured for a hashed account the registry lists, as its name or as the text of its number", () => {
+        expect(asked({ account: HASHED, listed: ["treasury", HASHED] })).toBe("enter");
+        expect(asked({ account: HASHED, listed: ["treasury", idText(HASHED)] })).toBe("enter");
+        expect(asked({ account: LONGEST, listed: [idText(LONGEST)], listedAtLoad: [] })).toBe("enter");
+        // (Another hashed account is another account.)
+        expect(asked({ account: HASHED, listed: ["treasury", idText(LONGEST)] })).toBe("not-listed");
+        expect(asked({ account: HASHED, listed: ["treasury"] })).toBe("not-listed");
+    });
+
+    it("(iv) is ignored for a hashed account the person could act as before the frame was up, whichever text the note holds", () => {
+        expect(asked({ account: HASHED, listed: [HASHED], listedAtLoad: ["treasury", HASHED] })).toBe("not-made-here");
+        expect(asked({ account: HASHED, listed: [HASHED], listedAtLoad: ["treasury", idText(HASHED)] })).toBe("not-made-here");
+        expect(asked({ account: HASHED, listed: [idText(HASHED)], listedAtLoad: [idText(HASHED)] })).toBe("not-made-here");
+        expect(asked({ account: HASHED, listed: [idText(HASHED)], listedAtLoad: [idText(LONGEST)] })).toBe("enter");
+    });
+
+    it("(i) holds the frame's app to the account's auth service by number", () => {
+        const service = "our-own-auth-service";
+        expect(accountNumber(service) >> 63n).toBe(1n);
+        expect(asked({ app: service, authService: idText(service) })).toBe("enter");
+        expect(asked({ app: service, authService: service })).toBe("enter");
+        expect(asked({ app: service, authService: idText(LONGEST) })).toBe("not-its-auth-service");
+        expect(asked({ app: "auth-multi", authService: idText(service) })).toBe("not-its-auth-service");
+        // (What is no account is the same as nothing.)
+        expect(asked({ app: "", authService: "" })).toBe("not-its-auth-service");
+        expect(asked({ app: "Auth-multi", authService: "Auth-multi" })).toBe("not-its-auth-service");
+    });
+
+    it("steps into the registry's own row of the account, found by number", () => {
+        const rows = [{ account: "treasury" }, { account: idText(HASHED) }, { account: READABLE }];
+        expect(listedRow(rows, HASHED)).toBe(rows[1]);
+        expect(listedRow(rows, READABLE)).toBe(rows[2]);
+        expect(listedRow(rows, "treasury")).toBe(rows[0]);
+        expect(listedRow(rows, LONGEST)).toBeUndefined();
+        expect(listedRow([{ account: HASHED }], HASHED)).toEqual({ account: HASHED });
+        // (What is no account finds no row, though a row be as bad.)
+        expect(listedRow([{ account: "" }], "")).toBeUndefined();
+        expect(listedRow([{ account: "No Name" }], "No Name")).toBeUndefined();
     });
 });
 
@@ -124,6 +209,10 @@ describe("the dock's wiring of the ask (main.ts, by its text)", () => {
         expect(body).not.toContain("rolePath =");
         const menu = main.slice(main.indexOf("const enterRole = "), main.indexOf("const enterListed = "));
         expect(menu).toContain("enterListed(as, of, account, now);");
+        // (The row stepped into is the registry's own of that account, found by number: enter-ask.ts `listedRow`.)
+        const step = main.slice(main.indexOf("const enterListed = "), main.indexOf("const enterAskedBy = "));
+        expect(step).toContain("const fresh = listedRow(now, account);");
+        expect(step).not.toContain("r.account === account");
         // (A frame's note is taken as it is made, from what the dock holds then.)
         expect(main).toContain("if (who) loadNotes.made(nextPage, inUse(who, rolePath), listedNow());\n    pages.set(nextPage++, { app, frame });");
     });
