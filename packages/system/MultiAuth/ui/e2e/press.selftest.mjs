@@ -15,19 +15,31 @@
 //          wait's limit runs out: pressed all the same, and said, once: a RED;
 //   10-12  what is NOT waited for: an animation that never ends, one that has ended and is kept, a paused one.
 //
-//   PLAYWRIGHT=<a directory that holds node_modules/playwright-core> [ENGINE=webkit] node press.selftest.mjs
+// AND A ROW THAT ITS PAGE DRAWS ANEW (gofractally/psibase#2758). Home puts the rows of its account menu anew whenever
+// what they say changes. A row that was found and is then put anew is in the page no longer: asked where it is, it
+// says the window's corner, and the bar that is drawn there was called "over it" (a red that was the walk's, once in
+// seven openings on a node).
+//
+//   13-14  a row put anew between its finding and the asking, at any one asking a press makes, and at any two in a
+//          row (`underTheLook` makes it happen): pressed once, where the new row is, and nothing is said;
+//   15-16  a menu drawn anew again and again: its row is pressed once the menu is drawn for good
+//          (`menuDrawnForGood`), and one that never is ends the wait at its limit, said;
+//   17     a row with something really drawn over it: a RED all the same, once;
+//   18     a row taken out for good: "not drawn", said once, after one limit, and nothing else.
+//
+//   PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core> [ENGINE=webkit] node press.selftest.mjs
 //   CHROME=<path> for another Chromium. Run it in both engines (Playwright's WebKit is not Safari).
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { REST_MS, T, check, press, reds } from "./press.mjs";
+import { REST_MS, T, check, menuDrawnForGood, press, reds } from "./press.mjs";
 
-if (!process.env.PLAYWRIGHT || !fs.existsSync(path.join(process.env.PLAYWRIGHT, "node_modules/playwright-core"))) {
-    console.error("not started: PLAYWRIGHT names a directory that holds node_modules/playwright-core (see the top of this file)");
+if (!process.env.PLAYWRIGHT_CORE || !fs.existsSync(path.join(process.env.PLAYWRIGHT_CORE, "node_modules/playwright-core"))) {
+    console.error("not started: PLAYWRIGHT_CORE names a directory that holds node_modules/playwright-core (see the top of this file)");
     process.exit(2);
 }
-const { chromium, webkit } = createRequire(path.join(process.env.PLAYWRIGHT, "/"))("playwright-core");
+const { chromium, webkit } = createRequire(path.join(process.env.PLAYWRIGHT_CORE, "/"))("playwright-core");
 const ENGINE = process.env.ENGINE === "webkit" ? "webkit" : "chromium";
 const exe = process.env.CHROME ?? path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
 const NARROW = { width: 390, height: 844 }, WIDE = { width: 1280, height: 800 }; // prettier-ignore
@@ -35,6 +47,10 @@ const NARROW = { width: 390, height: 844 }, WIDE = { width: 1280, height: 800 };
 const LATE = 400;
 /** A case that has not ended by then has failed (the longest takes two of the library's limits). */
 const CASE_MS = 20000;
+/** A menu that is drawn anew again and again is drawn anew at every so many drawn frames: one that has been the same for fewer is not drawn for good. */
+const ANEW_EVERY = 6;
+/** How many askings of a press are each made the one at which the row is put anew (a press makes fewer). */
+const ASKINGS = 8;
 
 // ------------------------------------------------------------------ the pages
 // HOME'S OWN RULES for what its bar opens, COPIED from packages/user/Home/ui/src/dock.css: the bar's height
@@ -65,7 +81,12 @@ body[data-width="narrow"] .row { min-height: 84px; }
  * A PAGE AS HOME'S: the bar with its two buttons, each of which gives its panel `open` when pressed, and the two
  * panels with their rows. `late`: the panels' motion begins that many ms after they are told to open. `open`: the
  * panel that is open from the start (it has not moved). `more`: rules after Home's. `window.seen`: each press of a
- * panel's row, with how its panel was drawn at that moment.
+ * panel's row, with how its panel was drawn at that moment, which drawing of the rows the row was of (`drawn`: 0,
+ * the first) and whether the rows were still being drawn anew (`drawing`).
+ * THE ROWS OF A PANEL ARE PUT ANEW by `window.anew(id, above)`, as Home's `fillPanel` puts them when what they say
+ * changes: every row is a new element, and the ones before are in the page no longer (`above`: so many rows more
+ * over "Home", which moves it down). `window.again(id, times, every)`: anew at every `every`-th drawn frame,
+ * `times` times, each time with one row more. `window.gone(id)`: the row "Home" is taken out, and none is put back.
  */
 const home = ({ narrow, late = 0, open = "", more = "" }) => `<!doctype html><meta charset="utf-8"><style>${HOME}${STAND_INS}${more}</style>
 <body data-width="${narrow ? "narrow" : "wide"}">
@@ -78,8 +99,28 @@ ${["net", "me"].map((id) => `<div class="panel${open === id ? " open" : ""}" id=
         const row = e.target.closest(".panel [data-do]");
         if (!row) return;
         const drawn = getComputedStyle(row.closest(".panel"));
-        window.seen.push({ row: row.dataset.do, transform: drawn.transform, opacity: drawn.opacity });
+        window.seen.push({ row: row.dataset.do, transform: drawn.transform, opacity: drawn.opacity, drawn: Number(row.dataset.drawn ?? 0), drawing: window.drawing === true });
     }, true);
+    window.drawn = 0;
+    window.anew = (id, above) => {
+        window.drawn += 1;
+        const panel = document.getElementById("panel-" + id);
+        const rows = [...panel.querySelectorAll("[data-do]")].map((row) => row.cloneNode(true));
+        for (const row of rows) row.dataset.drawn = window.drawn;
+        panel.replaceChildren(...Array.from({ length: above ?? 0 }, (_, n) => Object.assign(document.createElement("div"), { className: "row", textContent: "Role " + (n + 1) })), ...rows);
+    };
+    window.again = (id, times, every) => {
+        window.drawing = true;
+        let frames = 0, done = 0;
+        const frame = () => {
+            frames += 1;
+            if (frames % every === 0) window.anew(id, ++done);
+            if (done < times) requestAnimationFrame(frame);
+            else window.drawing = false;
+        };
+        requestAnimationFrame(frame);
+    };
+    window.gone = (id) => document.querySelector("#panel-" + id + ' [data-do="first"]').remove();
 </script>`;
 /** An app's frame that comes down from under the bar as Home's narrow panels do (the same transform and transition), `late` ms after it is told to. Its page's `window.seen`: how the frame was drawn at each press of its button. */
 const FRAMED = `<!doctype html><meta charset="utf-8"><style>
@@ -167,6 +208,44 @@ const oneRed = (before) => {
     check(out.length === 1 && said[0] === out[0] && out[0].includes(': the panel\'s row: "Home" at y -') && out[0].endsWith(" of 844"), `said as RED: ${said.length ? said.join(" | ") : "nothing"}`);
     return `said: ${out[0]}`;
 };
+/**
+ * A ROW THAT ITS PAGE PUTS ANEW UNDER THE LOOK, MADE TO HAPPEN. Whatever is asked of an element in two steps (it is
+ * found, then it is asked: a locator's `evaluate`, `boundingBox` and `elementHandle(s)` are each that) can have its
+ * page draw between the two. On a node that is a round trip wide; here the press is handed a locator that stands in
+ * for the row's own (`row`) and makes each of those askings in its two steps, and between the two, at the askings
+ * numbered `from` to `from + times - 1`, has the page do `window[does]("me")`. Everything else is the row's own
+ * locator's. `told`: how many such askings the press made, and how often the page did it.
+ */
+const underTheLook = (page, loc, { from, times = 1, does = "anew" }) => {
+    const told = { asked: 0, did: 0 };
+    const between = async () => {
+        told.asked += 1;
+        if (told.asked < from || told.asked >= from + times) return;
+        await page.evaluate((does) => window[does]("me"), does);
+        told.did += 1;
+    };
+    const found = async () => {
+        const one = await loc.elementHandle();
+        await between();
+        return one;
+    };
+    const twoSteps = {
+        elementHandle: found,
+        elementHandles: async () => {
+            const all = await loc.elementHandles();
+            await between();
+            return all;
+        },
+        evaluate: async (fn, arg) => (await found()).evaluate(fn, arg),
+        boundingBox: async () => (await found()).boundingBox(),
+    };
+    return { row: new Proxy(loc, { get: (real, name) => twoSteps[name] ?? (typeof real[name] === "function" ? real[name].bind(real) : real[name]) }), told };
+};
+/** Home's account menu, open from the start and at rest, in a wide window: the page, and the locator of its row "Home". */
+const menuOpen = async (page, more = "") => {
+    await page.setContent(home({ narrow: false, open: "me", more }));
+    return page.locator('#panel-me.open [data-do="first"]:visible').first();
+};
 
 for (const [n, viewport, id] of [[1, NARROW, "net"], [2, NARROW, "me"], [3, WIDE, "net"], [4, WIDE, "me"]]) // prettier-ignore
     await run(`${n}. Home's #panel-${id}, its motion begun ${LATE} ms late: its row is pressed once the panel is at rest`, viewport, async (page, p) => {
@@ -240,6 +319,73 @@ for (const [n, what, more, ready] of [
         check(took < REST_MS, `the press took ${took} ms: it waited for ${what} until the limit ran out`);
         return `pressed after ${took} ms, no RED`;
     });
+// A ROW PUT ANEW UNDER THE LOOK. Each asking a press makes of its row is in turn the one at which the page puts its
+// rows anew between the finding and the asking (a press that makes fewer askings than are tried is not disturbed in
+// the runs that are left). Whichever it is: no RED, one press, and the row pressed is the one of the last drawing.
+for (const [n, times, what] of [[13, 1, "at any one asking of a press"], [14, 2, "at any two askings in a row"]]) // prettier-ignore
+    await run(`${n}. a row its page puts anew between the finding and the asking, ${what}: pressed once, where the new row is, and nothing is said`, WIDE, async (page, p) => {
+        const disturbed = [];
+        for (let from = 1; from <= ASKINGS; from += 1) {
+            const { row, told } = underTheLook(page, await menuOpen(page), { from, times });
+            const before = reds.length;
+            await press(p, page, page, row, "the panel's row");
+            const where = `put anew at the asking${times > 1 ? "s" : ""} ${from}${times > 1 ? ` to ${from + times - 1}` : ""} of ${told.asked} (${told.did} time(s))`;
+            check(reds.length === before, `${where}: a RED was said: ${reds.slice(before).join(" | ")}`);
+            const seen = await page.evaluate(() => window.seen);
+            check(seen.length === 1 && seen[0].row === "first", `${where}: what was pressed in the panel is ${JSON.stringify(seen)}, not its row "Home" once`);
+            check(seen[0].drawn === told.did, `${where}: the row pressed was of drawing ${seen[0].drawn}, not of the last, ${told.did}`);
+            if (told.did === times) disturbed.push(from);
+        }
+        // (A press looks at its row twice at the least: the first askings are disturbed whatever the press is made of.)
+        check(disturbed.includes(1) && disturbed.includes(2), `the press was disturbed at the askings ${disturbed.join(", ") || "(none)"}: not at its first and its second`);
+        return `one press of the new row and no RED, the rows put anew ${times > 1 ? `${times} times running from` : "at"} the asking ${disturbed.join(", ")} in turn`;
+    });
+await run(`15. a menu drawn anew at every ${ANEW_EVERY}th drawn frame, twelve times, its row lower each time: the row is pressed once the menu is drawn for good`, WIDE, async (page, p) => {
+    await page.setContent(home({ narrow: false }));
+    const before = reds.length;
+    await press(p, page, page, "#me", "the bar's button");
+    await page.waitForSelector("#panel-me.open", { timeout: T });
+    await page.evaluate((every) => window.again("me", 12, every), ANEW_EVERY);
+    const from = Date.now();
+    await menuDrawnForGood(page, "#panel-me.open", "the menu");
+    await press(p, page, page, '#panel-me.open [data-do="first"]:visible', "the panel's row");
+    await pressedAtRest(page, before);
+    const [seen] = await page.evaluate(() => window.seen);
+    check(seen.drawing === false && seen.drawn === 12, `the row was pressed ${seen.drawing ? "while its menu was still being drawn anew" : "with its menu drawn"}: the row of drawing ${seen.drawn} of 12`);
+    return `pressed ${Date.now() - from} ms after the drawing began, the row of the twelfth drawing, no RED`;
+});
+await run(`16. a menu that is drawn anew at every ${ANEW_EVERY}th drawn frame and never stops: the wait for it ends at its limit, and says so`, WIDE, async (page) => {
+    await menuOpen(page);
+    await page.evaluate((every) => window.again("me", Infinity, every), ANEW_EVERY);
+    const LIMIT = 1500, from = Date.now(); // prettier-ignore
+    const said = await menuDrawnForGood(page, "#panel-me.open", "the menu", LIMIT).then(() => "", (e) => String(e?.message ?? e));
+    const took = Date.now() - from;
+    check(said.startsWith("the menu") && said.includes("drawn anew"), `the wait ${said ? `said "${said.slice(0, 200)}"` : `ended after ${took} ms as if the menu were drawn for good`}`);
+    check(took >= LIMIT && took < 2 * LIMIT, `the wait ended after ${took} ms: its limit was ${LIMIT} ms`);
+    return `said after ${took} ms: ${said}`;
+});
+await run("17. a row with something really drawn over it: pressed all the same, and that is a RED, once", WIDE, async (page, p) => {
+    const row = await menuOpen(page, "#sheet { position: fixed; z-index: 40; top: 0; left: 0; width: 100%; height: 100%; }");
+    await page.evaluate(() => document.body.append(Object.assign(document.createElement("div"), { id: "sheet" })));
+    const before = reds.length;
+    await press(p, page, page, row, "the panel's row");
+    const said = reds.slice(before);
+    check(said.length === 1 && said[0].endsWith('SOMETHING ELSE IS DRAWN OVER IT: the panel\'s row: "Home" (on top: div#sheet)'), `said as RED: ${said.length ? said.join(" | ") : "nothing"}`);
+    check(p.presses === 1, `${p.presses} presses were made, not the one`);
+    return `said: ${said[0]}`;
+});
+await run(`18. a row taken out for good under the first look: "not drawn", said once, after one limit (${REST_MS / 1000} s), and nothing else`, WIDE, async (page, p) => {
+    const { row, told } = underTheLook(page, await menuOpen(page), { from: 1, does: "gone" });
+    const before = reds.length, from = Date.now(); // prettier-ignore
+    const said = await press(p, page, page, row, "the panel's row").then(() => "", (e) => String(e?.message ?? e));
+    const took = Date.now() - from;
+    check(told.did === 1, "the row was not taken out under the first look");
+    check(said === 'the panel\'s row: "Home" is not drawn', `the press ${said ? `said "${said.slice(0, 200)}"` : "was made"}`);
+    check(reds.length === before, `a RED was said as well: ${reds.slice(before).join(" | ")}`);
+    check(took < 2 * REST_MS, `it was said after ${took} ms: more than one limit`);
+    check(p.presses === 0 && (await page.evaluate(() => window.seen.length)) === 0, "something was pressed");
+    return `said after ${took} ms, nothing pressed, no RED`;
+});
 
 await browser.close().catch(() => {});
 console.log(`press.selftest ${ENGINE}: ${counts.ok} ok, ${counts.fail} failed`);
