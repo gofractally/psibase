@@ -1033,6 +1033,42 @@ fn opening_a_conversation_is_the_views_word_and_what_it_brings_is_said() {
     });
 }
 
+#[test]
+fn profiles_is_asked_about_an_account_by_the_text_of_its_number_whatever_its_name_is() {
+    both(|user| {
+        let world = World::new();
+        let (me, _others) = me_and(&world, user, &[LONG]);
+        let with_long = me.open_dm(LONG);
+        me.send(&with_long, "Hello");
+        // The other account's number does not read back as its name: its text is `#...`. That text
+        // is what Profiles is asked by, and what it says is held under it.
+        let number = worded(LONG);
+        assert!(number.starts_with('#'));
+        let says = |name: &str| Some([(number.clone(), name.to_string())].into());
+        let first = says("Barnaby");
+        me.on(move |host| host.profiles = first);
+        let _: Vec<chat_client_plugin::api::Person> = me.call("people", (String::new(),));
+
+        // The live answer says the account by its NAME, and of it what Profiles said.
+        let info = open(&me, &info_of(&with_long));
+        assert_eq!(
+            info.said(&me)["data"]["conversation"]["members"],
+            json!([{"account": LONG, "name": "Barnaby", "nickname": "", "avatar": format!("/avatar/{number}"), "online": false}])
+        );
+
+        // Profiles says another name later, and the view says that it opened the conversation: now
+        // that the plugin has the account's name, Profiles is still asked by the number's text.
+        let later = says("Barney");
+        me.on(move |host| host.profiles = later);
+        me.wait(120_000);
+        me.done("opened", (with_long.clone(),));
+        assert_eq!(
+            info.last(&me).1["data"]["conversation"]["members"][0]["name"],
+            json!("Barney")
+        );
+    });
+}
+
 // ------------------------------------------------------------------ lines
 
 #[test]

@@ -92,6 +92,13 @@ pub struct Core {
     flying: BTreeSet<Id>,
     /// Mails to acknowledge.
     pub acks: Vec<u64>,
+    /// THE MAILS OF THE INBOX THAT WERE HANDLED HERE: each one's id, and the digest of its bytes
+    /// ([`HANDLED`]). A mail stays in the inbox until its acknowledgement lands. Met again meanwhile
+    /// (`catch_up` reads the inbox from its first page), it is known by these BEFORE it is opened, and is
+    /// not opened again ([`process`]). By its bytes too: the ids are a counter of the service's, so after
+    /// a fork an id may be another mail's, which must be opened. An id is let go of when the chain says
+    /// its mail was acknowledged, or when a whole read of the inbox no longer shows it.
+    handled: BTreeMap<u64, [u8; 32]>,
     /// When the newest of them was noted (ms): see [`ACK_SETTLE_MS`].
     acks_at: u64,
     pub due: Vec<DueRow>,
@@ -1426,17 +1433,35 @@ pub enum Source {
     Own,
 }
 
+/// What the digest of a handled mail's bytes is made under ([`Core::handled`]).
+const HANDLED: &[u8] = b"psibase chat/1/handled";
+
+/// One envelope that came by the chain's mailbox: `mail` is its id in the
+/// inbox (none: it is not there, a call handed it in). It is placed, and
+/// its acknowledgement is owed whatever became of it. A MAIL OF THE INBOX
+/// THAT WAS HANDLED HERE ALREADY (its id, with these bytes) is not placed
+/// again: nothing of it is opened and no row is read for it. Its
+/// acknowledgement is owed as before.
 pub async fn process(mail: Option<u64>, bytes: &[u8]) {
     let Ok(identity) = identity() else { return };
     let guard = lock().await;
-    let placed = place(&identity, bytes, Carrier::Mailbox).await;
+    let mark = mail.map(|id| (id, chat_core::keys::digest(HANDLED, bytes)));
+    let known =
+        mark.is_some_and(|(id, digest)| with(|core| core.handled.get(&id) == Some(&digest)));
+    // (None: it was placed before, and is not placed again.)
+    let placed = if known {
+        Ok(None)
+    } else {
+        place(&identity, bytes, Carrier::Mailbox).await.map(Some)
+    };
     match placed {
         Ok(placed) => {
-            if let Placed::Dropped(why) = placed {
+            if let Some(Placed::Dropped(why)) = placed {
                 pcp::log(&format!("chat: an envelope was dropped: {why}"));
             }
-            if let Some(id) = mail {
+            if let Some((id, digest)) = mark {
                 with(|core| {
+                    core.handled.insert(id, digest);
                     if !core.acks.contains(&id) {
                         core.acks.push(id);
                         core.acks_at = pcp::now_ms().max(1);
@@ -3301,8 +3326,11 @@ async fn submit(items: &[Item]) -> Result<()> {
 
 /// The mails of `ids` the inbox still has: one that expired, or that
 /// another device acknowledged, would fail every acknowledgement it is in.
+/// The inbox is oldest first, by id, and it is read ONLY AS FAR AS THE
+/// GREATEST ID ASKED: no mail after that one is one of them.
 async fn still_there(ids: &[u64]) -> Result<Vec<u64>> {
     let user = with(|core| core.user.clone());
+    let last = ids.iter().copied().max().unwrap_or(0);
     let mut there = Vec::new();
     let mut after: Option<String> = None;
     for _ in 0..MAX_INBOX_PAGES {
@@ -3314,7 +3342,9 @@ async fn still_there(ids: &[u64]) -> Result<Vec<u64>> {
                 .map(|mail| mail.id)
                 .filter(|id| ids.contains(id)),
         );
-        if !page.more || page.end.is_none() {
+        // (By id: nothing after a mail at or past the greatest id asked is one of them.)
+        let past = page.mails.last().is_some_and(|mail| mail.id >= last);
+        if past || !page.more || page.end.is_none() {
             break;
         }
         after = page.end;
@@ -3694,6 +3724,11 @@ pub async fn catch_up() -> Result<()> {
         // And what is held for an account's first key: it may have opened Chat meanwhile.
         release_held(&identity).await?;
     }
+    // (The ids this read is shown. At its end, a mail that was handled here and that the whole inbox does
+    // not show is gone from it, acknowledged or expired, and its id is let go of. So is one that came
+    // while the read was under way and after the answer that would have shown it was made: met again,
+    // it is opened once more.)
+    let mut shown: BTreeSet<u64> = BTreeSet::new();
     let mut after: Option<String> = None;
     for _ in 0..MAX_INBOX_PAGES {
         if !current() {
@@ -3704,9 +3739,11 @@ pub async fn catch_up() -> Result<()> {
             if !current() {
                 return Ok(());
             }
+            shown.insert(mail.id);
             process(Some(mail.id), &mail.body).await;
         }
         if !page.more || page.end.is_none() {
+            with(|core| core.handled.retain(|id, _| shown.contains(id)));
             break;
         }
         after = page.end;
@@ -3835,8 +3872,12 @@ pub async fn on_event(body: &[u8]) -> Result<()> {
             process(Some(mail.id), &body).await;
         }
         Some(Event::Acked(acked)) if acked.account == me => {
-            // Another device of the account acknowledged them.
-            with(|core| core.acks.retain(|id| !acked.ids.contains(id)));
+            // Another device of the account acknowledged them (or this one did): they are gone from
+            // the inbox, and nothing is owed or kept for them.
+            with(|core| {
+                core.acks.retain(|id| !acked.ids.contains(id));
+                core.handled.retain(|id, _| !acked.ids.contains(id));
+            });
             // (Not under the lock: an open query is told the count here.)
             crate::live::settled();
         }
