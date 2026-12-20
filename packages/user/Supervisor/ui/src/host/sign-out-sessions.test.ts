@@ -11,14 +11,16 @@
 //   - THE SUPERVISOR'S OWN HOST has a session too. A sign-in page that brings an account to the browser by its
 //     passkey signs THIS host in as it (sign-in/device.ts `claimByName`, `syncAccounts`: `adoptFromVault("supervisor",
 //     ...)`), one account at a time, and its record of which app is entered as whom does not list it (`bring`).
-//   - A FRAME WHOSE STORAGE THE BROWSER KEEPS APART has a key store of its own and sees no record (`apart`): what
-//     the sign-in pages' key store holds, this host's session among it, is out of its reach. The cookies are the
-//     browser's, one set for both.
+//   - A FRAME WHOSE STORAGE THE BROWSER KEEPS APART has a key store of its own and does not see the sign-in pages'
+//     record: what their key store holds, this host's session among it, is out of its reach. The cookies are the
+//     browser's, one set for both. Under the record's name it finds nothing (`apart`), OR A RECORD OF ITS OWN, which
+//     it wrote itself for the dock and the apps the dock showed (`apartWithItsOwn`; gofractally/psibase#2831).
 // What is under test is everything between the dock's page asking and those effects, and what a sign-in page then
 // does with what the frame noted for it and with its own record's marks (../left-list.ts `takeUpLeft`, `endLeft`,
 // `endOwn`, as sign-in/main.ts wires them).
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { recordArrival } from "../arrived-list";
 import { endLeft, endOwn, forgetLeft, noteLeft, noteSignedOut, takeLeft, takeSignedOut, takeUpLeft } from "../left-list";
 import { accountFor, appsEnteredAs, markSignedOut, rememberChoice, signedOutAccounts, signedOutHere } from "../sign-in/device";
 import { serviceFromOrigin } from "./origin";
@@ -236,8 +238,8 @@ describe("after Sign out in Home", () => {
         expect(w.personal("supervisor")).toBe("sign-in required");
         expect(w.cookies.has("supervisor")).toBe(false);
         expect(w.whose(held)).toBeUndefined();
-        // (The dock and the account are noted for the sign-in pages, as before; this host is not.)
-        expect(takeLeft()).toEqual(["home"]);
+        // (The account is noted for the sign-in pages. No app is: not this host, and not the dock beside its account.)
+        expect(takeLeft()).toEqual([]);
         expect(takeSignedOut()).toEqual(["alice"]);
     });
 
@@ -459,6 +461,178 @@ describe("after Sign out in Home", () => {
         expect(w.nodeTakes("alice")).toBe(false);
         expect(w.personal("tokens")).toBe("7 AURUM");
         expect(accountFor("tokens")).toBe("bob");
+    });
+
+    // -----------------------------------------------------------------------------------------------------------
+    // THE ACCOUNT IS NOTED WHATEVER RECORD THE FRAME FINDS (gofractally/psibase#2831).
+    /**
+     * THE FRAME UNDER HOME'S PAGE AS A BROWSER THAT KEEPS IT APART REALLY LEAVES IT: a key store of its own, AND A
+     * RECORD OF ITS OWN under the sign-in pages' record's name, written by this frame for the dock and for the app
+     * the dock showed (`chat`; supervisor.ts `seedFromDock`). It lists none of the apps the person entered at their
+     * own addresses (`ex`, `files`): only the sign-in pages' record knows those. `own()`: the frame's copy as it
+     * stands. `page(first)`: a sign-in page is opened, with the record and the key store the sign-in pages always
+     * had (`w`); `first`: what it writes into its record before it takes anything up (an arrival it settles).
+     */
+    const apartWithItsOwn = (account = "alice") => {
+        const theirs = window.localStorage.getItem(RECORD)!;
+        const frame = world(w.same);
+        window.localStorage.removeItem(RECORD);
+        frame.enter("home", account);
+        frame.enter("chat", account);
+        return {
+            frame,
+            own: () => JSON.parse(window.localStorage.getItem(RECORD)!) as { apps: Record<string, string>; accounts: { name: string; signedOut?: boolean }[] },
+            page: (first?: () => void) => {
+                window.localStorage.setItem(RECORD, theirs);
+                first?.();
+                return signInPage(w);
+            },
+        };
+    };
+    /** The accounts noted as signed out, read without taking them. */
+    const notedOut = () => {
+        const accounts = takeSignedOut();
+        for (const account of accounts) noteSignedOut(account);
+        return accounts;
+    };
+
+    it("KEPT APART, AND THE FRAME FINDS A RECORD OF ITS OWN: it marks that copy, and THE NEXT SIGN-IN PAGE ENDS THE ACCOUNT'S SESSION AT EVERY APP ITS OWN RECORD SAYS IS ENTERED AS IT, those the frame never heard of among them; the node then takes nothing of the account that left", async () => {
+        const { frame, own, page } = apartWithItsOwn();
+        expect(await signOut(frame, originOf("home"))).toBe(true);
+        // (What the frame reaches: the dock, the app the dock showed, this host's cookie; and its own copy of the record.)
+        for (const app of ["home", "chat", "supervisor"]) expect(w.cookies.has(app), app).toBe(false);
+        expect(own().apps).toEqual({ home: "", chat: "" });
+        expect(own().accounts.map((a) => [a.name, a.signedOut])).toEqual([["alice", true]]);
+        // (`ex` and `files`, entered at their own addresses, it could not know of: their hosts' cookies stand until a
+        // sign-in page is opened. host/sign-out.ts says so; ending them sooner is not this.)
+        expect(await page()).toEqual([]);
+        for (const app of ["home", "ex", "chat", "files", "supervisor"]) {
+            expect(w.personal(app), app).toBe("sign-in required");
+            expect(w.cookies.has(app), app).toBe(false);
+            expect(w.entered.has(app), app).toBe(false);
+        }
+        for (const app of ["home", "ex", "chat", "files"]) expect(accountFor(app) || undefined, app).toBeUndefined();
+        expect(w.nodeTakes("alice")).toBe(false);
+        expect(signedOutHere("alice")).toBe(true);
+        // (Taken once: nothing is noted any more.)
+        expect(takeSignedOut()).toEqual([]);
+        expect(takeLeft()).toEqual([]);
+        // (Bob, whom none of this was about, is as he was.)
+        expect(w.personal("tokens")).toBe("7 AURUM");
+        expect(accountFor("tokens")).toBe("bob");
+        expect(signedOutHere("bob")).toBe(false);
+    });
+
+    it("THE SECOND PERSON, who passes a sign-in page to sign in, is shown none of the first one's figures at an app the first entered at its own address, and nothing enters one as the first again without the passkey", async () => {
+        const { frame, page } = apartWithItsOwn();
+        await signOut(frame, originOf("home"));
+        await page();
+        w.bring("carol");
+        for (const app of ["ex", "files", "chat"]) {
+            expect(w.personal(app), app).toBe("sign-in required");
+            // (No token of the first person's is left in the sign-in pages' key store to enter with, and the vault has no key.)
+            expect(() => w.enter(app, "alice"), app).toThrow(/No key for this account/);
+        }
+        w.enter("ex", "carol");
+        expect(w.personal("ex")).toBe("0 AURUM");
+        expect(accountFor("ex")).toBe("carol");
+    });
+
+    it("WHERE THE RECORD THE FRAME WROTE IS THE SIGN-IN PAGES' OWN (the browser does not keep it apart) the account is noted all the same, and THE PAGE THAT TAKES THE NOTE UP CHANGES NOTHING: not its record, not a cookie, not a token", async () => {
+        expect(await signOut(w, originOf("home"))).toBe(true);
+        expect(notedOut()).toEqual(["alice"]);
+        const record = window.localStorage.getItem(RECORD);
+        const cookies = [...w.cookies];
+        const tokens = [...w.tokens];
+        const live = [...w.same.live];
+        expect(await signInPage(w)).toEqual([]);
+        expect(window.localStorage.getItem(RECORD)).toBe(record);
+        expect([...w.cookies]).toEqual(cookies);
+        expect([...w.tokens]).toEqual(tokens);
+        expect([...w.same.live]).toEqual(live);
+        expect(w.personal("tokens")).toBe("7 AURUM");
+        expect(takeSignedOut()).toEqual([]);
+    });
+
+    it("SOMEBODY ELSE CAME TO HOME SINCE, BY NO SIGN-IN PAGE (an invite's link), AND IS LEFT IN IT: what was noted is the account that left, not the dock", async () => {
+        const { frame, page } = apartWithItsOwn();
+        expect(await signOut(frame, originOf("home"))).toBe(true);
+        // Carol's sign-up ends in Home: the frame under Home's page enters the dock as her, in its own key store.
+        w.keys.add("carol");
+        frame.enter("home", "carol");
+        expect(w.personal("home")).toBe("0 AURUM");
+        // The sign-in page settles her arrival in its record first (sign-in/main.ts `settleArrivals`; here ../arrived-list.ts
+        // `recordArrival`, which writes the same), then takes up what was noted.
+        expect(await page(() => recordArrival({ app: "home", account: "carol", credentialId: "" }))).toEqual([]);
+        expect(w.personal("home")).toBe("0 AURUM");
+        expect(accountFor("home")).toBe("carol");
+        // (The one who left is out of every other app all the same, and marked.)
+        for (const app of ["ex", "chat", "files", "supervisor"]) expect(w.personal(app), app).toBe("sign-in required");
+        expect(signedOutHere("alice")).toBe(true);
+        expect(signedOutHere("carol")).toBe(false);
+    });
+
+    it("AN ACCOUNT THAT LOGGED IN AGAIN WITH ITS PASSKEY, on a sign-in page that was open before, IS NOT SIGNED OUT AGAIN BY THE OLDER NOTE: the next page to start leaves it where it is", async () => {
+        expect(await signOut(w, originOf("home"))).toBe(true);
+        expect(notedOut()).toEqual(["alice"]);
+        // A page that was open already takes nothing up (that is done as a page starts). Alice logs in on it with her
+        // passkey: the vault has her key again, the mark is taken away (sign-in/main.ts), and Home is entered.
+        w.bring("alice");
+        markSignedOut("alice", false);
+        w.enter("home", "alice");
+        expect(await signInPage(w)).toEqual([]);
+        expect(w.personal("home")).toBe("1,000 AURUM");
+        expect(w.personal("supervisor")).toBe("1,000 AURUM");
+        expect(accountFor("home")).toBe("alice");
+        expect(signedOutHere("alice")).toBe(false);
+    });
+
+    it("THE SAME WHERE THAT PAGE WAS KEPT APART FROM THE FRAME AND NEVER HEARD OF THE SIGN-OUT (its record has no mark to take away): the note goes with the log-in", async () => {
+        const { frame, page } = apartWithItsOwn();
+        expect(await signOut(frame, originOf("home"))).toBe(true);
+        expect(await page(() => {
+            w.bring("alice");
+            markSignedOut("alice", false);
+            w.enter("home", "alice");
+        })).toEqual([]);
+        expect(w.personal("home")).toBe("1,000 AURUM");
+        expect(accountFor("home")).toBe("alice");
+        expect(signedOutHere("alice")).toBe(false);
+        // (Her other apps, which she never left on this page's record, are hers still.)
+        expect(w.personal("ex")).toBe("1,000 AURUM");
+    });
+
+    // WHAT A NOTE CAN DO, WHOEVER WROTE IT (only a script of this host can: ../left-list.test.ts holds how it is
+    // written). At most it signs an account of this browser OUT; the way back is that account's passkey.
+    it("A NOTE THAT NAMES AN ACCOUNT THIS BROWSER DOES NOT LIST changes nothing: not the record, not a cookie, not a token", async () => {
+        noteSignedOut("mallory");
+        const record = window.localStorage.getItem(RECORD);
+        const cookies = [...w.cookies];
+        const live = [...w.same.live];
+        expect(await signInPage(w)).toEqual([]);
+        expect(window.localStorage.getItem(RECORD)).toBe(record);
+        expect([...w.cookies]).toEqual(cookies);
+        expect([...w.same.live]).toEqual(live);
+    });
+
+    it("A NOTE THAT NAMES AN ACCOUNT WHO DID NOT SIGN OUT signs that account out and does no more: NOBODY IS ENTERED ANYWHERE BY IT, no token is made, no key appears, nobody else is touched", async () => {
+        noteSignedOut("bob");
+        const before = JSON.parse(window.localStorage.getItem(RECORD)!) as { current: string; accounts: { name: string }[]; apps: Record<string, string> };
+        const made = w.same.count.made;
+        const keys = [...w.keys];
+        expect(await signInPage(w)).toEqual([]);
+        const after = JSON.parse(window.localStorage.getItem(RECORD)!) as typeof before;
+        // (Bob is out, and his passkey is the way back.)
+        expect(w.personal("tokens")).toBe("sign-in required");
+        expect(signedOutHere("bob")).toBe(true);
+        // (The record: bob's app left, and nothing else of it changed. No app is entered as anybody it was not.)
+        expect(after.apps).toEqual({ ...before.apps, tokens: "" });
+        expect(after.current).toBe(before.current);
+        expect(after.accounts.map((a) => a.name)).toEqual(before.accounts.map((a) => a.name));
+        expect(w.same.count.made).toBe(made);
+        expect([...w.keys]).toEqual(keys);
+        for (const app of ["home", "ex", "chat", "files", "supervisor"]) expect(w.personal(app), app).toBe("1,000 AURUM");
+        expect(signedOutHere("alice")).toBe(false);
     });
 
     it("MORE APPS THAN THE NOTE HOLDS, and the first of them could not be ended: it is among those noted for the sign-in pages all the same", async () => {

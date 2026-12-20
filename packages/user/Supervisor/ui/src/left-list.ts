@@ -1,4 +1,5 @@
 import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
+import { accountNumberFromString } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 // APPS THE VISITOR LOGGED OUT OF WHERE THE SIGN-IN PAGES' RECORDS COULD NOT
 // BE WRITTEN (gofractally/psibase#2390). An app's own "Log out" is done by
 // the supervisor's frame under the app's page (host/sign-out.ts), with no
@@ -105,6 +106,19 @@ export const takeSignedOut = (): string[] => {
     const accounts = readOut();
     if (accounts.length) writeOut([]);
     return accounts;
+};
+
+// AN ACCOUNT THAT WAS LOGGED IN TO AGAIN WITH ITS PASSKEY IS NO LONGER NOTED. The note is written by every sign-out
+// of the dock (host/sign-out.ts: the frame cannot tell whether the record it marks is the sign-in pages'), and a
+// sign-in page takes it up only as it starts. One that was open already, in another tab, can log the account in
+// again while the note stands: the next page to start would take the older note up and sign the account out of
+// every app once more. By the account's number: a name that is stored hashed is written two ways.
+/** For a sign-in page: `account` proved itself with its passkey (sign-in/device.ts `markSignedOut`); the note of its sign-out is dropped. */
+export const forgetSignedOut = (account: string): void => {
+    const number = accountNumberFromString(account);
+    const accounts = readOut();
+    const others = accounts.filter((each) => each !== account && (number === 0n || accountNumberFromString(each) !== number));
+    if (others.length !== accounts.length) writeOut(others);
 };
 
 // WHAT A SIGN-IN PAGE DOES WITH ITS OWN RECORDS FOR WHAT WAS NOTED, as it starts and before it decides anything for

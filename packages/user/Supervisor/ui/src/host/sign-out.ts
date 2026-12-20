@@ -77,15 +77,30 @@
 //     Nothing can be done as the account from there: its token is retired and its key forgotten. Ending the dock's
 //     own session LAST would close it, and would leave the dock's host answering as the account wherever this
 //     frame is gone mid-way; so it is not done that way without the dock's host session being ended first.
-//   - WHERE THIS FRAME DOES NOT SEE THE RECORD (kept apart) it cannot know the apps. The account is noted as
-//     before, and the sign-in pages, taking the note up, leave every app THEIR record says is entered as it
+//   - WHERE THIS FRAME DOES NOT SEE THE RECORD (kept apart) it cannot know the apps. The account is noted, and
+//     the sign-in pages, taking the note up, leave every app THEIR record says is entered as it
 //     (sign-in/main.ts, sign-in/device.ts `appsEnteredAs`). Until one of them is opened those hosts' cookies
-//     stand; nobody signs in on this browser without passing one. THIS HOST'S OWN session is ended here there
-//     too, as far as this frame can: its cookie is dropped (the cookie is the browser's, whoever's storage this
-//     is). The token is retired only where THIS frame's key store holds it (`endSessionAs`: a key store that
-//     knows nobody at the app has no token to give up); one the sign-in pages' own key store holds is not
-//     retired from here. THEY retire it: a sign-in page, as it starts, logs this host out where its key store
-//     has it entered as an account its record marks as signed out (../left-list.ts `endOwn`).
+//     stand; nobody signs in on this browser without passing one.
+//     THE ACCOUNT IS NOTED WHATEVER THIS FRAME FINDS UNDER THE RECORD'S NAME (gofractally/psibase#2831). A frame
+//     cannot tell that the record it reads is the sign-in pages': kept apart under the dock's page it has one of
+//     its own under that name, which this frame writes itself for an app the dock shows (supervisor.ts
+//     `seedFromDock`). Taking "there is a record" for "it is theirs", the dock's sign-out marked that copy, found
+//     in it none of the apps the person had entered at their own addresses, and told the sign-in pages nothing:
+//     each of those apps went on as the account that left, also for whoever signed in next. So the note is the
+//     same in both: where the record written here IS theirs, the page that takes the note up finds the account
+//     marked and no app entered as it, and does nothing.
+//     WHAT IS NOTED FOR THE DOCK'S SIGN-OUT IS THE ACCOUNT, NOT THE DOCK (`notes`). The sign-in pages leave the
+//     dock with the account's other apps where their record says it is entered as that account. A note of the
+//     dock as an app would be taken up whoever is in it by then: somebody who came to Home since by no sign-in
+//     page (an invite's link: ../arrived-list.ts) would be signed out of it by the one who left before them.
+//     AND A NOTE THAT IS OLDER THAN THE ACCOUNT'S NEXT LOG-IN IS DROPPED BY THAT LOG-IN (sign-in/device.ts
+//     `markSignedOut`, ../left-list.ts `forgetSignedOut`): it is the account's own passkey that takes it back.
+//     THIS HOST'S OWN session is ended here there too, as far as this frame can: its cookie is dropped (the
+//     cookie is the browser's, whoever's storage this is). The token is retired only where THIS frame's key store
+//     holds it (`endSessionAs`: a key store that knows nobody at the app has no token to give up); one the
+//     sign-in pages' own key store holds is not retired from here. THEY retire it: a sign-in page, as it starts,
+//     logs this host out where its key store has it entered as an account its record marks as signed out
+//     (../left-list.ts `endOwn`).
 import { DOCK_APP, originOfApp, serviceFromOrigin, SUPERVISOR_APP } from "./origin";
 
 /** The sign-in pages' record of accounts (sign-in/device.ts). */
@@ -181,9 +196,11 @@ export const signOutOf = async (origin: string, doors: SignOutDoors, mine: strin
         const listed = account === undefined || record === null ? [] : enteredIn(record, account, app);
         const others = account === undefined ? [] : [...listed.filter((other) => other !== SUPERVISOR_APP), SUPERVISOR_APP];
         for (const other of others) doors.note(other);
-        // (Never a record made here where there is none: a frame that is kept apart tells that it is by having none.)
+        // (Never a record made here where there is none.)
         if (left !== undefined) doors.write(left);
-        else doors.note(app, account);
+        // NOTED FOR THE SIGN-IN PAGES where no record was written, AND ALWAYS FOR THE DOCK'S SIGN-OUT: the record
+        // written here may be this frame's own copy, which the sign-in pages never read (the header says how).
+        if (left === undefined || account !== undefined) doors.note(app, account);
         doors.arrived(app, account);
         // Each is tried, whatever came of the one before it.
         const standing: string[] = [];
@@ -272,10 +289,14 @@ export const vaultLeft = async (app: string, vault: (request: { op: "ks/left"; a
     if (account !== undefined && value.forgot !== account) throw new Error("the vault did not say it forgot the account's key");
 };
 
-/** What is noted where the sign-in pages' record cannot be written: the app, and the account that signed out of the dock. */
+/**
+ * What is noted for the sign-in pages: THE ACCOUNT that signed out of the dock, which is the person's sign-out
+ * (they leave every app their record says is entered as it, the dock among them); for any other "Log out", which
+ * names no account, THE APP. Never the dock as an app beside its account: the header says what that would do.
+ */
 export const notes = (left: (app: string) => void, signedOut: (account: string) => void) => (app: string, account?: string): void => {
-    left(app);
     if (account !== undefined) signedOut(account);
+    else left(app);
 };
 
 /** The app host at `origin` is told to drop its session cookie. Rejects if it kept it. */
