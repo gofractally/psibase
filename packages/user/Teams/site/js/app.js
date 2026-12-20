@@ -758,14 +758,19 @@
         // files could not be read this time): the team's first one is shown in its place. Nothing kept for it on
         // this device (what was typed and not sent) is touched.
         const first = still() && view && view.kind === "conversation" && !conversation(view.id) ? firstOf(state.team) : "";
-        if (first) return openConversation(first, true);
+        if (first) return leaveThread(), openConversation(first, true);
         if (team && thread) {
             const answer = await data.thread(team, thread.conversation, thread.root.id);
             // (A thread goes with its first message: once that is past the conversation's limit, its pane is closed.)
-            if (still() && state.thread === thread) state.thread = answer ? Object.assign({ conversation: thread.conversation }, answer) : null;
-            if (!state.thread && root.getAttribute("data-pane") === "thread") pane("main");
+            if (still() && state.thread === thread) answer ? (state.thread = Object.assign({ conversation: thread.conversation }, answer)) : leaveThread();
         }
         draw();
+    };
+    // A thread's pane closed by no press of the person's (its conversation or its first message is not there any
+    // more). A narrow screen draws one pane: where that was the thread's, it is the conversation's now.
+    const leaveThread = () => {
+        state.thread = null;
+        if (root.getAttribute("data-pane") === "thread") pane("main");
     };
     // The conversation a team opens in: general, else its first channel. "": it has none (that can be read now).
     const firstOf = (team) => {

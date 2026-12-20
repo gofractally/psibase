@@ -441,6 +441,12 @@ each("an address that names a conversation the team has not: the team's first on
     const asked = await open(layerOf(me, lines), "?open=plans");
     assert.equal(titleOf(asked), "# plans");
     assert.deepEqual(drawn(asked, ".main").map((row) => row.at(-1)), ["Today", "The plan."]);
+    // (The first one is general, wherever it is in the list; with no general, the first channel.)
+    const layer = layerOf(me, lines);
+    (await layer.team()).channels.reverse();
+    assert.equal(titleOf(await open(layer, "?open=no-such-channel")), "# general");
+    (await layer.team()).channels.pop();
+    assert.equal(titleOf(await open(layer, "?open=no-such-channel")), "# plans");
 });
 
 each("a team none of whose channels can be read: its lists are drawn, the pane says there are none and has the way back, nothing is thrown", async (me) => {
@@ -476,13 +482,23 @@ each("a channel that is open, with a thread, and is not in what the team answers
     const page = await open(layer);
     await page.page.openConversation("plans");
     await page.page.openThread("plans", root.id);
-    assert.deepEqual([titleOf(page), page.all(".thread").length], ["# plans", 1]);
-    (await layer.team()).channels.pop();
+    assert.deepEqual([titleOf(page), page.all(".thread").length, page.root.getAttribute("data-pane")], ["# plans", 1, "thread"]);
+    const [plans] = (await layer.team()).channels.splice(1, 1);
     layer.tell("changed");
     await page.settle();
     assert.deepEqual(page.failures, []);
     assert.deepEqual([titleOf(page), page.all(".thread").length], ["# general", 0]);
     assert.deepEqual(drawn(page, ".main").map((row) => row.at(-1)), ["Today", "Hello."]);
+    // A narrow screen draws one pane. It was the thread's, and there is no thread now: it is the conversation's.
+    assert.equal(page.root.getAttribute("data-pane"), "main");
+    // Where the person was at the lists when it went, they are left there.
+    (await layer.team()).channels.push(plans);
+    await page.page.openConversation("plans");
+    page.root.setAttribute("data-pane", "side");
+    (await layer.team()).channels.pop();
+    layer.tell("changed");
+    await page.settle();
+    assert.deepEqual([titleOf(page), page.root.getAttribute("data-pane")], ["# general", "side"]);
 });
 
 // ---- a thread that is not there ----
@@ -524,4 +540,12 @@ each("a thread that is open when its first message goes (past the conversation's
     assert.deepEqual([page.all(".thread").length, page.root.getAttribute("data-pane"), page.root.classList.contains("with-thread")], [0, "main", false]);
     assert.equal(titleOf(page), "# plans");
     assert.equal(noticeOf(page), null);
+    // Where the person was at the lists when it went, they are left there.
+    there = true;
+    await page.page.openThread("plans", root.id);
+    page.root.setAttribute("data-pane", "side");
+    there = false;
+    layer.tell("changed");
+    await page.settle();
+    assert.deepEqual([page.all(".thread").length, page.root.getAttribute("data-pane")], [0, "side"]);
 });
