@@ -80,8 +80,9 @@ if ! listed=$("$PSIBASE" list --installed "${API[@]}" 2>&1); then
     echo "the chain's packages could not be listed: $(echo "$listed" | tail -4 | tr '\n' ' ')" >&2
     exit 1
 fi
-if echo "$listed" | grep -q '^Psi '; then
-    echo "Psi: installed already ($(echo "$listed" | grep '^Psi ' | head -1))"
+# (Here-strings, not pipes: with pipefail a reader that stops early would fail the writer.)
+if grep -q '^Psi ' <<< "$listed"; then
+    echo "Psi: installed already ($(grep -m1 '^Psi ' <<< "$listed"))"
 else
     [ -f "$PACKAGES/Psi.psi" ] || { echo "no Psi.psi in $PACKAGES" >&2; exit 2; }
     echo "[$(transfer '{"trustee":"vserver","beneficiary":"psi","kind":31,"tag":"0"}' "$FUEL" "fuel for psi")]" | push "fuel for psi"
@@ -110,7 +111,7 @@ if out=$(echo "$START" | "$PSIBASE" push "${API[@]}" - 2>&1); then
     echo "psi: reserves given and counted"
     echo "[{\"sender\":\"psi\",\"service\":\"psi\",\"method\":\"setLine\",\"data\":{\"id\":0,\"to\":{\"trustee\":\"producers\",\"beneficiary\":\"producers\",\"kind\":0,\"tag\":\"0\"},\"rate\":$LINE_RATE}}]" | push "budget line 0"
     echo "psi: budget line 0 set (the producers)"
-elif echo "$out" | grep -q "psi has been started"; then
+elif grep -q "psi has been started" <<< "$out"; then
     echo "psi: started already; its calendar, reserves and lines are left as they are"
 else
     echo "psi: not started: $(echo "$out" | tail -4 | tr '\n' ' ')" >&2
@@ -121,7 +122,7 @@ fi
 if [ -n "${PSI_BTC:-}" ]; then
     if out=$(echo "[{\"sender\":\"psi\",\"service\":\"psi\",\"method\":\"setBtc\",\"data\":{\"token\":$PSI_BTC}}]" | "$PSIBASE" push "${API[@]}" - 2>&1); then
         echo "psi: token $PSI_BTC is btc"
-    elif echo "$out" | grep -q "btc has been set"; then
+    elif grep -q "btc has been set" <<< "$out"; then
         echo "psi: btc set already; left as it is"
     else
         echo "psi: btc not set: $(echo "$out" | tail -4 | tr '\n' ' ')" >&2
