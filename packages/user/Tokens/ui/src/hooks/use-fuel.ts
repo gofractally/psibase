@@ -14,5 +14,4 @@ import { type Fuel } from "@/lib/schemas";
 /** The user's fuel as the billing service says it: not asked (see above). */
 export const useFuel = (
     _user: string | null | undefined,
-    _stamp: unknown,
 ): { data: Fuel | undefined } => ({ data: undefined });

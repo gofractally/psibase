@@ -16,11 +16,29 @@ use std::cell::RefCell;
 
 thread_local! {
     static PLAYED: RefCell<Played> = RefCell::new(Played::new());
+    /// How many times the plugin called the host's `account_names`.
+    static NAMES_ASKED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// While set: the host fails every `account_names` with these words.
+    static NAMES_FAIL: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// From now on the host FAILS the plugin's `account_names` with these
+/// words (`None`: it answers again).
+pub fn names_fail(why: Option<&str>) {
+    NAMES_FAIL.with(|f| *f.borrow_mut() = why.map(str::to_string));
 }
 
 /// A node with no account, and a host that has read nothing.
 pub fn reset() {
     PLAYED.with(|p| *p.borrow_mut() = Played::new());
+    NAMES_ASKED.with(|n| n.set(0));
+    NAMES_FAIL.with(|f| *f.borrow_mut() = None);
+}
+
+/// How many times the plugin called the host's `account_names` (each call
+/// names at most 64 accounts), whatever the host then had to ask the node.
+pub fn names_asked() -> u32 {
+    NAMES_ASKED.with(std::cell::Cell::get)
 }
 
 /// The account `spelling` is registered: the node has its row.
@@ -53,6 +71,13 @@ fn serve(plugin: Dispatcher, every: bool) -> Vec<Envelope> {
             if !asked {
                 rest.push(e);
                 continue;
+            }
+            if e.method == "account_names" {
+                NAMES_ASKED.with(|n| n.set(n.get() + 1));
+                if let Some(why) = NAMES_FAIL.with(|f| f.borrow().clone()) {
+                    broker::reply(plugin, e.request, ERROR, psio::to_pssz(&why));
+                    continue;
+                }
             }
             if every && e.method == "account_of" {
                 let spelling = psio::from_pssz::<args::account_of>(&e.body)

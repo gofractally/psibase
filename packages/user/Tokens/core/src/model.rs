@@ -1,13 +1,15 @@
 //! The ledger in memory, with the neighbouring services reduced to what
 //! the rules ask of them. The tests run the real rules against this.
 
-use crate::actions::{execute, Action};
+use crate::actions::{execute, Action, Done};
 use crate::events::{Audience, Event};
 use crate::ledger::{
     held_key, mine_key, take_rows, Addr, Ask, Config, Ledger, LedgerRead, Reply, Row, RowKey, Rows,
     Slice, Token, Totals,
 };
+use crate::log::{self, Entry, LogStore, Seq, LOG_RETENTION_SECONDS};
 use crate::name::TokenName;
+use crate::stats::DayTotals;
 use crate::{terms, Account, Amount, Handle, Holder, Result, Tid};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -42,9 +44,39 @@ pub struct State {
     /// account issues, and who accepted a token whose issuer sees all.
     pub issued: BTreeSet<(Account, Tid)>,
     pub accepted: BTreeSet<(Tid, Account)>,
+    /// THE HISTORY LOG (`crate::log`): the entries by their numbers.
+    pub log: BTreeMap<Seq, Entry>,
+    /// Its three indexes: an account's entries, an account's entries of
+    /// one token, and a token's entries where they are listed for its
+    /// issuer.
+    pub by_account: BTreeSet<(Account, Seq)>,
+    pub by_account_token: BTreeSet<(Account, Tid, Seq)>,
+    pub by_token: BTreeSet<(Tid, Seq)>,
+    /// A token's totals at the close of each day on which it moved.
+    pub days: BTreeMap<(Tid, u16), DayTotals>,
+    /// The heads of the pairs' chains: (a, b) with a < b, and the number
+    /// of the pair's newest transfer.
+    pub heads: BTreeMap<(Account, Account), Seq>,
 }
 
 /// A merkle event: (token, from, to, amount, memo, data).
+impl State {
+    /// The state without the history log, its indexes and the day rows:
+    /// what the rules read back. For a test that says an action changed
+    /// no row but the log's.
+    pub fn without_log(&self) -> State {
+        State {
+            log: BTreeMap::new(),
+            by_account: BTreeSet::new(),
+            by_account_token: BTreeSet::new(),
+            by_token: BTreeSet::new(),
+            days: BTreeMap::new(),
+            heads: BTreeMap::new(),
+            ..self.clone()
+        }
+    }
+}
+
 pub type Proof = (Tid, Addr, Addr, Amount, String, Vec<u8>);
 
 #[derive(Debug, Clone)]
@@ -62,11 +94,6 @@ pub struct MemLedger {
     pub events: Vec<(Audience, Event)>,
     /// The merkle events, in the order emitted.
     pub proofs: Vec<Proof>,
-    /// The id of the transaction being run: each `push` is one.
-    pub transaction: u64,
-    /// Where a waiting transfer's tag comes from. A test that plays
-    /// against a real chain puts the chain's own tags here, in order.
-    pub tags: Vec<u64>,
     /// What counts as valid `data`. The chain asks psio whether it is
     /// pjson; this crate does not have psio, so by default anything that
     /// does not start with 0xff is taken to be. A test that plays against
@@ -82,12 +109,15 @@ pub struct MemLedger {
     pub asked: Vec<(Account, Tid, Ask)>,
     /// The block's time, in seconds.
     pub time: u32,
-    /// The order in which this ledger was given, or made, each waiting
-    /// transfer's tag: the first is 0. A tag's VALUE is made from a
-    /// transaction's id on a chain, and is another number every time a
-    /// sequence is run; its place in this order is the same every time
-    /// ([`MemLedger::rows_in_order`]).
-    pub tag_order: BTreeMap<u64, u64>,
+    /// How many numbers of the sequence were given in this block
+    /// (`Ledger::sequence`): the low half of the next number.
+    pub count: u32,
+    /// How long the log keeps an entry, in seconds. The chain's is
+    /// `log::LOG_RETENTION_SECONDS`; a test sets it small.
+    pub retention: u32,
+    /// How many entries were removed from the log (expired): while none
+    /// was, the log is the whole history and `check` replays it.
+    pub pruned: u64,
     /// How many calls deep the action being run is, and the node's limit.
     pub depth: u32,
     /// How many writes there have been, and how many there had been
@@ -160,13 +190,13 @@ impl Default for MemLedger {
             files: stored_files().into_iter().collect(),
             events: Vec::new(),
             proofs: Vec::new(),
-            transaction: 0,
-            tags: Vec::new(),
             valid_data: stand_in_for_pjson,
             issuer_services: BTreeMap::new(),
             asked: Vec::new(),
             time: 1_000_000,
-            tag_order: BTreeMap::new(),
+            count: 0,
+            retention: LOG_RETENTION_SECONDS,
+            pruned: 0,
             depth: 0,
             writes: 0,
             entered_at: 0,
@@ -174,26 +204,16 @@ impl Default for MemLedger {
     }
 }
 
-/// What a waiting transfer's tag is in the model: a hash of the
-/// transaction and of what the transfer is about. Not the chain's.
-pub fn model_tag(transaction: u64, about: &[u8]) -> u64 {
-    // (FNV-1a over the transaction's number and then the particulars.)
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in transaction.to_le_bytes().iter().chain(about) {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    h | 1
-}
-
 impl MemLedger {
     /// One action as one transaction: if it fails, nothing it did or
     /// emitted is kept.
-    pub fn push(&mut self, sender: Account, action: &Action) -> Result<Option<Tid>> {
+    ///
+    /// A TRANSACTION THAT IS NOT INCLUDED PUTS THE SEQUENCE BACK: the
+    /// numbers a failed action took are given again, as on the chain.
+    pub fn push(&mut self, sender: Account, action: &Action) -> Result<Done> {
         let before = self.state.clone();
-        let (emitted, proven) = (self.events.len(), self.proofs.len());
+        let (emitted, proven, count) = (self.events.len(), self.proofs.len(), self.count);
         let service = self.service;
-        self.transaction += 1;
         self.depth = 0;
         self.entered_at = self.writes;
         let result = execute(self, service, sender, action);
@@ -201,8 +221,32 @@ impl MemLedger {
             self.state = before;
             self.events.truncate(emitted);
             self.proofs.truncate(proven);
+            self.count = count;
         }
         result
+    }
+
+    /// A NEW BLOCK: its time in seconds, and the sequence's count from
+    /// `already` (what the chain's own block-start calls took; 0 where
+    /// none did).
+    pub fn begin_block(&mut self, time: u32, already: u32) {
+        self.time = time;
+        self.count = already;
+    }
+
+    /// The number the next call of `Ledger::sequence` gives.
+    pub fn next_seq(&self) -> Seq {
+        (self.time as u64) << 32 | self.count as u64
+    }
+
+    /// The log's entries of one token, oldest first.
+    pub fn log_of(&self, token: Tid) -> Vec<(Seq, Entry)> {
+        self.state
+            .log
+            .iter()
+            .filter(|(_, entry)| entry.token() == token)
+            .map(|(seq, entry)| (*seq, entry.clone()))
+            .collect()
     }
 
     /// AN ACTION FROM INSIDE THE ONE BEING RUN, as an issuer's service
@@ -210,7 +254,7 @@ impl MemLedger {
     /// transaction, nothing rolled back here (a failure fails the whole
     /// transaction unless the caller swallows it, which a chain service
     /// cannot: tests propagate it).
-    pub fn reenter(&mut self, sender: Account, action: &Action) -> Result<Option<Tid>> {
+    pub fn reenter(&mut self, sender: Account, action: &Action) -> Result<Done> {
         let service = self.service;
         let outer = self.entered_at;
         self.entered_at = self.writes;
@@ -257,25 +301,6 @@ impl MemLedger {
             .collect()
     }
 
-    /// Every row of a token, IN AN ORDER THAT DOES NOT DEPEND ON WHAT A
-    /// TAG'S VALUE IS: by trustee, beneficiary and kind, and among the
-    /// waiting transfers of one such place by the order their tags came in
-    /// (`tag_order`; a tag that was written by hand, a small number, by
-    /// itself and first). For whoever CHOOSES among rows by position (a
-    /// random sequence, [`fuzz::likely_action`]): `rows_of` is in the
-    /// order of the tags' values, which on a chain are made from
-    /// transaction ids and differ from one run to the next, so a choice
-    /// by position among them is not the same choice every time.
-    pub fn rows_in_order(&self, token: Tid) -> Vec<(Addr, Row)> {
-        let place = |tag: u64| match self.tag_order.get(&tag) {
-            Some(n) => (1u8, *n),
-            None => (0u8, tag),
-        };
-        let mut rows = self.rows_of(token);
-        rows.sort_by_key(|(addr, _)| (addr.trustee, addr.beneficiary, addr.kind, place(addr.tag)));
-        rows
-    }
-
     /// Every row of a token.
     pub fn rows_of(&self, token: Tid) -> Vec<(Addr, Row)> {
         self.state
@@ -297,7 +322,67 @@ impl MemLedger {
     ///   waiting terms and a tag; no row is unissued or retired;
     /// - the display index holds exactly the rows whose trustee is not
     ///   their beneficiary.
+    /// THE LOG REPLAYED: what every address of a token holds, and what was
+    /// issued and retired, from the token's log entries alone, oldest
+    /// first. A transfer takes from its source and adds at where the
+    /// funds are after it (out of unissued raises `issued`, into retired
+    /// raises `retired`; an issuer's own account of a movement, flags
+    /// 128, changed no row); a sweep empties its address and lowers
+    /// `issued`.
+    pub fn replay(&self, token: Tid) -> (BTreeMap<Addr, Amount>, Totals) {
+        let mut rows: BTreeMap<Addr, Amount> = BTreeMap::new();
+        let mut totals = Totals::default();
+        for (_, entry) in self.log_of(token) {
+            match entry {
+                Entry::Transfer {
+                    from,
+                    to,
+                    amount,
+                    flags,
+                    ..
+                } if flags & crate::flag::BY_ISSUER == 0 => {
+                    if from.kind == crate::kind::UNISSUED {
+                        totals.issued += amount;
+                    } else {
+                        *rows.entry(from).or_default() -= amount;
+                    }
+                    if to.kind == crate::kind::RETIRED {
+                        totals.retired += amount;
+                    } else {
+                        *rows.entry(to).or_default() += amount;
+                    }
+                }
+                Entry::Swept { addr, amount, .. } => {
+                    *rows.entry(addr).or_default() -= amount;
+                    totals.issued -= amount;
+                }
+                _ => {}
+            }
+        }
+        rows.retain(|_, amount| *amount != 0);
+        (rows, totals)
+    }
+
     pub fn check(&self, token: Tid) {
+        // THE LOG REPLAYED GIVES EVERY BALANCE, while no entry of it has
+        // expired: every movement of funds is in the log, with its
+        // amount and its two addresses.
+        if self.pruned == 0 {
+            let (rows, totals) = self.replay(token);
+            let stored: BTreeMap<Addr, Amount> = self
+                .rows_of(token)
+                .into_iter()
+                .filter(|(_, row)| row.amount != 0)
+                .map(|(addr, row)| (addr, row.amount))
+                .collect();
+            assert_eq!(rows, stored, "token {token}: the log replayed and the rows");
+            if let Some(stored) = self.state.totals.get(&token) {
+                assert_eq!(
+                    totals, *stored,
+                    "token {token}: the log replayed and the totals"
+                );
+            }
+        }
         // HOLDERS (`crate::stats`): the accounts whose own balance of the
         // token is not zero, kept in the record with each movement. (A
         // cancelled token's rows are swept with no count kept.)
@@ -538,11 +623,44 @@ impl Ledger for MemLedger {
     fn unlist_holder(&mut self, token: Tid, account: Account) {
         self.state.accepted.remove(&(token, account));
     }
-    fn now(&self) -> u32 {
-        self.time
+    fn sequence(&mut self) -> Seq {
+        // AS THE CHAIN MAKES IT: the block's seconds, then the count of
+        // numbers given in the block so far.
+        let seq = self.next_seq();
+        self.count += 1;
+        seq
     }
-    fn day(&self) -> u16 {
-        crate::stats::day_of(self.time)
+    fn log(&mut self, seq: Seq, entry: &Entry, for_issuer: bool) {
+        let retention = self.retention;
+        log::record(self, seq, entry, for_issuer, retention);
+    }
+    fn pair_head(&self, a: Account, b: Account) -> Option<Seq> {
+        LogStore::head(self, a, b)
+    }
+    fn set_pair_head(&mut self, a: Account, b: Account, head: Option<Seq>) {
+        LogStore::set_head(self, a, b, head)
+    }
+    fn clean_log(&mut self, now: u32, n: u32) -> u32 {
+        let retention = self.retention;
+        log::prune(self, now, n, retention)
+    }
+    fn close_day(&mut self, token: Tid, day: u16, totals: &DayTotals, now: u32) {
+        self.state.days.insert((token, day), *totals);
+        // (Up to two of the token's days that are older than the window.)
+        let kept_from = crate::stats::day_of(now.saturating_sub(self.retention));
+        let old: Vec<(Tid, u16)> = self
+            .state
+            .days
+            .range((token, 0)..(token, kept_from))
+            .map(|(key, _)| *key)
+            .take(crate::stats::PRUNE_DAYS_PER_CLOSE as usize)
+            .collect();
+        for key in old {
+            self.state.days.remove(&key);
+        }
+    }
+    fn remove_days(&mut self, token: Tid) {
+        self.state.days.retain(|(t, _), _| *t != token);
     }
     fn ask(&mut self, issuer: Account, token: Tid, question: &Ask) -> Result<Reply> {
         // THE INVARIANT: the action that asks has written nothing.
@@ -581,16 +699,6 @@ impl Ledger for MemLedger {
     fn data_ok(&self, data: &[u8]) -> bool {
         (self.valid_data)(data)
     }
-    fn pending_tag(&mut self, about: &[u8]) -> u64 {
-        let tag = if self.tags.is_empty() {
-            model_tag(self.transaction, about)
-        } else {
-            self.tags.remove(0)
-        };
-        let next = self.tag_order.len() as u64;
-        self.tag_order.entry(tag).or_insert(next);
-        tag
-    }
     fn emit(&mut self, audience: Audience, event: Event) {
         self.events.push((audience, event));
     }
@@ -605,6 +713,47 @@ impl Ledger for MemLedger {
     ) {
         self.proofs
             .push((token, *from, *to, amount, memo.into(), data.into()));
+    }
+}
+
+impl LogStore for MemLedger {
+    fn put(&mut self, seq: Seq, entry: &Entry, for_issuer: bool) {
+        let token = entry.token();
+        self.state.log.insert(seq, entry.clone());
+        for account in log::accounts(entry) {
+            self.state.by_account.insert((account, seq));
+            self.state.by_account_token.insert((account, token, seq));
+        }
+        if for_issuer {
+            self.state.by_token.insert((token, seq));
+        }
+    }
+    fn oldest(&self, below: Seq, limit: u32) -> Vec<(Seq, Entry)> {
+        self.state
+            .log
+            .range(..below)
+            .take(limit as usize)
+            .map(|(seq, entry)| (*seq, entry.clone()))
+            .collect()
+    }
+    fn remove(&mut self, seq: Seq, entry: &Entry) {
+        let token = entry.token();
+        self.pruned += 1;
+        self.state.log.remove(&seq);
+        for account in log::accounts(entry) {
+            self.state.by_account.remove(&(account, seq));
+            self.state.by_account_token.remove(&(account, token, seq));
+        }
+        self.state.by_token.remove(&(token, seq));
+    }
+    fn head(&self, a: Account, b: Account) -> Option<Seq> {
+        self.state.heads.get(&(a, b)).copied()
+    }
+    fn set_head(&mut self, a: Account, b: Account, head: Option<Seq>) {
+        match head {
+            Some(seq) => self.state.heads.insert((a, b), seq),
+            None => self.state.heads.remove(&(a, b)),
+        };
     }
 }
 
@@ -732,7 +881,7 @@ pub mod fuzz {
     /// The kind the model's exchange offers, and its terms: both
     /// parties withdraw, kept at zero.
     pub const TRADING: u8 = kind::FIRST_FREE;
-    pub const EXCHANGE_TERMS: u8 = terms::DEFAULT | terms::KEEP_ZERO;
+    pub const EXCHANGE_TERMS: u8 = terms::DEFAULT | terms::KEEP_ZERO | terms::LINKS;
     /// The kind the model's resource service offers, and its terms: only
     /// the trustee withdraws, anyone deposits, kept at zero. (A caller's
     /// kind like any other: the rules know nothing of fuel.)
@@ -1055,7 +1204,7 @@ pub mod fuzz {
         // its issuer or by anybody (who may, once the deadline passed),
         // and now and then its record (refused while funds are left).
         if !record.live() {
-            let rows = l.rows_in_order(token);
+            let rows = l.rows_of(token);
             let mut items: Vec<SweepItem> = (0..1 + r.below(3))
                 .filter(|_| !rows.is_empty())
                 .map(|_| SweepItem::Row(r.pick(&rows).0))
@@ -1072,7 +1221,7 @@ pub mod fuzz {
             return Some((sender, Action::Sweep { token, items }));
         }
         let escrows: Vec<_> = l
-            .rows_in_order(token)
+            .rows_of(token)
             .into_iter()
             .filter(|(addr, row)| !addr.is_own() && row.amount > 0)
             .collect();
@@ -1123,7 +1272,7 @@ pub mod fuzz {
             13 if record.proxies & proxy::TRANSFER == 0 => 6,
             13 => {
                 let rows: Vec<_> = l
-                    .rows_in_order(token)
+                    .rows_of(token)
                     .into_iter()
                     .filter(|(_, row)| row.amount > 0)
                     .collect();
@@ -1194,7 +1343,7 @@ pub mod fuzz {
             // Out of a balance.
             4..=8 => {
                 let holders: Vec<_> = l
-                    .rows_in_order(token)
+                    .rows_of(token)
                     .into_iter()
                     .filter(|(addr, row)| addr.is_own() && row.amount > 0)
                     .map(|(addr, row)| (addr.trustee, row.amount))
@@ -1254,7 +1403,7 @@ pub mod fuzz {
             }
             // The issuer freezes or unfreezes a row there is.
             10 => {
-                let rows = l.rows_in_order(token);
+                let rows = l.rows_of(token);
                 let (addr, row) = r.pick(&rows);
                 // Mostly unfreezes, so that the sequence keeps moving.
                 let frozen = row.orders & orders::FROZEN == 0 && r.below(4) == 0;
@@ -1270,7 +1419,7 @@ pub mod fuzz {
             // A party sets a standing order on a row it is a party of, or
             // withdraws one it has.
             _ => {
-                let rows = l.rows_in_order(token);
+                let rows = l.rows_of(token);
                 if rows.is_empty() {
                     return None;
                 }
