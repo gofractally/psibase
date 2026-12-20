@@ -17,7 +17,9 @@
 //      "Continue as ONE" (the way back is "Log in as ONE", which takes the passkey).
 //   5. TWO signs up at Home in the same browser. Each of those apps, opened by TWO from Home, names TWO; its host,
 //      asked from that page each time it is looked at, never answers as ONE; no cookie of that host names ONE; and
-//      Home asks nothing. Opened by TWO at its own address it is TWO's.
+//      Home asks nothing. Opened by TWO at its own address it is TWO's. THE SUPERVISOR'S OWN HOST IS NO APP: Home
+//      has no icon for it and a person opens it nowhere. Where it is among the hosts written down in 2, it is not
+//      opened from Home: it is asked directly, as soon as TWO is in Home, and is not ONE's.
 //   6. ONE comes back: "Log in to another account" in Home's menu, the row "Log in as ONE", ONE touch of the
 //      passkey. Home is ONE's again, and the wallet opened from Home then shows ONE's.
 //   7. THE SUPERVISOR'S OWN HOST, which the sign-in pages' record never lists. A log-in by passkey (6) signs that host
@@ -97,6 +99,8 @@ if (shots) fs.mkdirSync(shots, { recursive: true });
 const origin = (app) => `https://${app}.${root}`;
 const HOME = origin("home");
 const WALLET = "tokens";
+/** The supervisor's own host: one that can hold a session as an account, and no app a person opens (steps 5 and 7). */
+const OWN = "supervisor";
 const APPS = (process.env.APPS ?? `${WALLET},profiles`).split(",").map((name) => name.trim()).filter(Boolean);
 /** REFUSE=<one of APPS>: the other walk, of a host that will not end its session (the header says what it holds). */
 const REFUSE = process.env.REFUSE?.trim() || undefined;
@@ -492,7 +496,8 @@ await step(`2. ${ONE} opens ${APPS.join(" and ")} at their own addresses: which 
     await tab.close();
     const all = await sessions();
     held = all.filter((s) => s.sub === ONE).map(({ app, token }) => ({ app, token }));
-    const others = held.filter((s) => s.app !== "home");
+    // (Apps: the supervisor's own host, where it holds a session as ONE too, is none.)
+    const others = held.filter((s) => s.app !== "home" && s.app !== OWN);
     check(held.some((s) => s.app === "home"), `Home's own host holds no session as ${ONE}: ${JSON.stringify(all.map((s) => `${s.app}=${s.sub}`))}`);
     check(held.some((s) => s.app === WALLET), `the wallet's host holds no session as ${ONE}: ${JSON.stringify(all.map((s) => `${s.app}=${s.sub}`))}`);
     check(others.length >= 2, `fewer than two apps beside Home hold a session as ${ONE}: ${JSON.stringify(all.map((s) => `${s.app}=${s.sub}`))}`);
@@ -659,7 +664,23 @@ await step(`5. ${TWO} signs up at Home in the same browser: in Home as ${TWO}, a
     check(state.apart === null, `Home asks which account this device is to be: ${JSON.stringify(state)}`);
     return `Home: ${JSON.stringify(state)}; the sign-in page had offered ${JSON.stringify(offered)}`;
 });
-for (const { app } of held.filter((s) => s.app !== "home")) {
+// THE SUPERVISOR'S OWN HOST IS NO APP A PERSON OPENS: Home has no icon for it, and its own address shows no page of
+// an account. It is among the hosts written down in 2 where an app's first opening at its own address took the
+// passkey (a sign-in page that is answered by the passkey signs this host in as the account: sign-in/device.ts
+// `claimByName`). It is then ASKED DIRECTLY, here, before TWO opens anything: the next touch of TWO's passkey at a
+// sign-in page makes this host TWO's whatever the sign-out of 3 did, and after it this line could not fail.
+if (held.some((s) => s.app === OWN)) {
+    await step(`5. ${OWN}: with ${TWO} in Home its host is not ${ONE}'s: no session cookie of it names ${ONE}, and GET /common/whoami with the browser's cookies answers nobody or ${TWO}`, async () => {
+        // FAULT CAUGHT: a sign-out that leaves this host ONE's (host/sign-out.ts without `SUPERVISOR_APP`;
+        // bytemaster/head 1a5a44bcba): the next person at this browser is in Home while this host still answers as ONE.
+        const cookie = (await sessions()).find((s) => s.app === OWN);
+        check(cookie?.sub !== ONE, `the browser holds a session cookie for ${OWN}'s host that names ${ONE}, with ${TWO} in Home`);
+        const now = await whoami(OWN, await cookiesFor(OWN));
+        check(now === NOBODY || now === `200 {"account":"${TWO}"}`, `${OWN}'s host, asked with the browser's cookies with ${TWO} in Home, answers ${now}`);
+        return `${cookie ? `its session cookie is ${cookie.sub}'s` : "no session cookie"}; ${now}`;
+    }, { fatal: false });
+}
+for (const { app } of held.filter((s) => s.app !== "home" && s.app !== OWN)) {
     await step(`5. ${TWO} opens ${app} from Home: its page there is ${TWO}'s and never ${ONE}'s, and Home asks nothing`, async () => {
         const frame = await openInHome(second, app);
         // (Asked each time it is looked at, from the moment the page is there until it names whose it is: an app
@@ -732,7 +753,6 @@ await step(`6. the wallet ${ONE} then opens from Home shows ${ONE}'s, not ${TWO}
 // ON A NODE WHOSE SUPERVISOR IS FROM BEFORE host/sign-out.ts ENDED THAT HOST (bytemaster/head 1a5a44bcba) 7a and 7b
 // pass and each line of 7c is a FAIL, in either kind of browser: this step runs to its end against either node, and
 // says each line.
-const OWN = "supervisor";
 /** The token the supervisor's own host's cookie held as ONE, before the sign-out of 7b. */
 let ownToken;
 await step(`7a. after ${ONE}'s log-in by passkey the supervisor's own host holds a session as ${ONE}: asked with the browser's cookies, and with that token alone, it names ${ONE}`, async () => {
