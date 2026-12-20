@@ -49,6 +49,9 @@ test)
     # separation, mainnet's retarget on historical headers, signet's block
     # signatures on saved blocks, and the bridge's batches and policy.
     cargo test -p btcbridge-core
+    # The client plugin: plain Rust tests, run on this computer. They play
+    # the node, and hold the published schema to what the plugin answers.
+    cargo test -p btcrelay-client-plugin
     # The relay on a simulated chain, with regtest headers mined in the
     # tests (service/src/tests.rs).
     cargo psibase test -p btcrelay
@@ -56,7 +59,12 @@ test)
     ;;
 esac
 
-cargo psibase package
+# THE CLIENT PLUGIN. (It links the service's crate, for the event the
+# service says, and so the psibase crate, which needs the WASI target.)
+cargo build --release --target wasm32-wasip1 -p btcrelay-client-plugin
+
+# THE SERVICE AND THE QUERY SERVICE, as the package the tests install.
+cargo psibase package -p btcrelay-pkg
 package=target/wasm32-wasip1/release/packages/BtcRelay.psi
 [ -f "$package" ] || { echo "build.sh: $package was not made" >&2; exit 1; }
 

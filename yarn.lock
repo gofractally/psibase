@@ -2089,6 +2089,7 @@ __metadata:
     "@types/react-dom": "npm:^19.1.0"
     eslint: "npm:^9.15.0"
     lucide-react: "npm:^0.475.0"
+    psio: "workspace:*"
     qrcode-generator: "npm:^1.4.4"
     react: "npm:^19.1.0"
     react-dom: "npm:^19.1.0"
