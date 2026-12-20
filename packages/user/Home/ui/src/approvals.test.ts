@@ -2,8 +2,8 @@
 // approved, and what an app, a service or a page supplied is set apart as its own. Each test names what it holds.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { HOST_WORDS, MAX_REASON, approvalBody, hostQuestion, layerWords, notAsked, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
-import { MAX_CLAIMANTS } from "./hosts-core";
+import { HOST_WORDS, MAX_REASON, approvalBody, hostAsked, hostQuestion, layerWords, notAsked, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
+import { MAX_CLAIMANTS, hostVerdict, lineHost } from "./hosts-core";
 import { ALLOWING_MEANS } from "./outside";
 import { type Entered, type Relay, approvalOf, relayStart } from "./roles-core";
 import type { Action } from "./roles-hooks";
@@ -15,7 +15,7 @@ const read = (made: Made | string): string => (typeof made === "string" ? made :
 const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
 
 describe("a host for an app's files: the dock's question", () => {
-    const asked = { app: "psitube", name: "PsiTube Video", domain: "files.example.org", claimants: ["alice", "bob"], outside: "Psibase" };
+    const asked = { app: "psitube", name: "PsiTube Video", kind: "files" as const, domain: "files.example.org", claimants: ["alice", "bob"], outside: "Psibase" };
     const question = (at: Parameters<typeof hostQuestion>[1], held = false) => hostQuestion(el, at, held) as unknown as Made[];
 
     it("what allowing means is the dock's own sentence: what the app can send, and what the host learns and sees", () => {
@@ -61,9 +61,79 @@ describe("a host for an app's files: the dock's question", () => {
         expect(question(asked, true).slice(1).map((answer) => answer.attrs.disabled)).toEqual(["", ""]);
         expect(HOST_WORDS.kept).toBe("This is for this device and browser. You can take it back in Settings.");
     });
-    it("the dock's bar is filled with that question, and the press that answers it is the same as before", () => {
-        expect(main).toContain('bar.replaceChildren(...hostQuestion(el, { app: hostWanted.app, name: appOf(hostWanted.app)?.name ?? "", domain: hostWanted.domain, claimants: hostWanted.claimants, ...(underRoot(hostWanted.domain, here) ? {} : { outside: brand.name ?? networkName ?? "this network" }) }, hostHeld()));');
+    it("the press that answers it is the same as before", () => {
         expect(main).toMatch(/case HOST_YES:\s*return answerHost\(true\);\s*case HOST_NO:\s*return answerHost\(false\);/);
+    });
+});
+
+// ANY https SERVER AN APP WANTS TO CONTACT (the owner, 20 Dec 2026, relayed): the same question in the same bar, and a
+// sentence that says only what the registry knows of the host. What allowing means, and the two answers, are the same.
+describe("a server an app wants to contact: the dock's question", () => {
+    const question = (at: Parameters<typeof hostQuestion>[1], held = false) => hostQuestion(el, at, held) as unknown as Made[];
+    const app = { app: "wallet", name: "Pocket Wallet" };
+    const others = { ...app, kind: "contact" as const, domain: "kumo.example", claimants: ["otherhost", "kumo-2"], outside: "Psibase" };
+    const nobody = { ...app, kind: "contact" as const, domain: "btc.example.org:8332", claimants: [], outside: "Psibase" };
+    const ported = { ...app, kind: "contact" as const, domain: "kumo.example:8443", claimants: ["otherhost"], outside: "Psibase" };
+    const after = `${ALLOWING_MEANS} ${HOST_WORDS.kept}`;
+
+    it("REGISTERED AS A HOST BY OTHERS: to contact it, and who registered it; nothing is called the person's", () => {
+        expect(read(question(others)[0])).toBe(`Let @wallet ("Pocket Wallet") contact kumo.example? It is outside Psibase. Registered as a host by otherhost, kumo-2.${after}`);
+    });
+    it("(under the network's own root it is not said to be outside)", () => {
+        const { outside: _, ...inside } = others;
+        expect(read(question(inside)[0])).toBe(`Let @wallet ("Pocket Wallet") contact kumo.example? Registered as a host by otherhost, kumo-2.${after}`);
+    });
+    it("NOBODY REGISTERED IT: a server outside the network that nobody here vouches for", () => {
+        expect(read(question(nobody)[0])).toBe(`Let @wallet ("Pocket Wallet") contact btc.example.org:8332? It is a server outside Psibase. Nobody here vouches for it.${after}`);
+    });
+    it("(asked with no network named, it still says that nobody vouches, and names none)", () => {
+        const { outside: _, ...unnamed } = nobody;
+        expect(read(question(unnamed)[0])).toBe(`Let @wallet ("Pocket Wallet") contact btc.example.org:8332? Nobody here vouches for it.${after}`);
+    });
+    it("A HOST WITH A PORT WHOSE NAME IS REGISTERED: what is registered is the name, and the sentence says so", () => {
+        expect(read(question(ported)[0])).toBe(`Let @wallet ("Pocket Wallet") contact kumo.example:8443? It is outside Psibase. kumo.example is registered as a host by otherhost.${after}`);
+    });
+    it("the host is set in bold as it was asked, its port with it; and so is the name that is registered", () => {
+        const bold = (question(ported)[0].kids.filter((kid) => typeof kid !== "string" && kid.tag === "b") as Made[]).map(read);
+        expect(bold).toEqual(['@wallet ("Pocket Wallet")', "kumo.example:8443", "kumo.example", "otherhost"]);
+    });
+    it.each([["others", others], ["nobody", nobody], ["a port", ported]])("what allowing means is in the question's own place, and the two answers are the same two, held while the question is new: %s", (_which, at) => {
+        expect([question(at, true)[0].kids.at(-1), ...question(at, true).slice(1)]).toEqual([
+            { tag: "small", attrs: { id: "host-means" }, kids: [after] },
+            { tag: "button", attrs: { class: "press", type: "button", "data-do": "host-yes", disabled: "" }, kids: ["Allow"] },
+            { tag: "button", attrs: { class: "press quiet", type: "button", "data-do": "host-no", disabled: "" }, kids: ["Don't allow"] },
+        ]);
+    });
+
+    // FROM THE REGISTRY'S ANSWER TO THE BAR (hosts-core.ts `hostVerdict`; main.ts hands the bar `hostAsked` of it).
+    const here = { host: "home.psinet.example" };
+    const drawn = (host: string, registered: string[], mine: string[], at: { network: string | undefined } = { network: "Psinet" }) => {
+        const verdict = hostVerdict(host, here, { registered, mine });
+        if (!("ask" in verdict)) throw new Error(`${host} is not asked about`);
+        return { line: lineHost(verdict.ask), asked: hostAsked({ app: "wallet", ...verdict.ask }, { listed: "Pocket Wallet", where: here, ...at }) };
+    };
+    it("what the bar is handed: the app with its listing's name, the host as asked, who is named, and the network it is outside of", () => {
+        expect(drawn("btc.example.org:8332", [], []).asked).toEqual({ app: "wallet", name: "Pocket Wallet", kind: "contact", domain: "btc.example.org:8332", claimants: [], outside: "Psinet" });
+    });
+    it("an app with no listing has no name beside its account", () => {
+        expect(hostAsked({ app: "wallet", kind: "contact", host: "kumo.example", claimants: ["otherhost"] }, { listed: undefined, where: here, network: "Psinet" }).name).toBe("");
+    });
+    it("a network with no name of its own is \"this network\"", () => {
+        expect(drawn("btc.example.org", [], [], { network: undefined }).asked.outside).toBe("this network");
+    });
+    it("a host under the network's own root is not said to be outside, with a port or without", () => {
+        expect([drawn("hosta.psinet.example", ["hosta"], []).asked, drawn("hosta.psinet.example:8443", ["hosta"], []).asked].map((asked) => "outside" in asked)).toEqual([false, false]);
+    });
+    it("the person's own host is handed on as the question about their files, as before", () => {
+        expect(drawn("nordhost.example", ["nordhost"], ["nordhost"]).asked).toEqual({ app: "wallet", name: "Pocket Wallet", kind: "files", domain: "nordhost.example", claimants: ["nordhost"], outside: "Psinet" });
+    });
+    it.each([
+        ["kumo.example", ["otherhost"]],
+        ["btc.example.org:8332", []],
+        ["kumo.example:8443", ["otherhost"]],
+    ])("THE LINE \"ALLOW\" WRITES IS THE HOST THE PERSON IS SHOWN, in bold, in the question: %s", (host, registered) => {
+        const { line, asked } = drawn(host, registered, ["nordhost"]);
+        expect([line, read(question(asked)[0].kids[3] as Made)]).toEqual([host, host]);
     });
 });
 

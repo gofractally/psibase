@@ -68,6 +68,8 @@
 //   #signed-missed-asked   one was, and an app's page reads the record: Home's question stands over the notice
 //   #host-ask, #role-approve, #role-layer, #role-refused (each also with -long): what the dock itself asks a person
 //                          to approve, as pictures (approvals-mock.ts)
+//   #host-ask-others, #host-ask-nobody, #host-ask-port (each also with -long): the question about a server an app
+//                          wants to contact, as the Hosts registry knows it (approvals-mock.ts)
 import { approvalsState } from "./approvals-mock";
 import { namedApp } from "./arrive";
 import { mountBackground } from "./background";

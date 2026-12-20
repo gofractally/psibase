@@ -163,7 +163,8 @@ describe("what the live hooks ask: the questions the dock's page asked before, o
     });
     it.each(CALLED)("%s, when it is called", async (_name, call, asks) => {
         const { hooks, asked } = made();
-        await call(hooks);
+        // (What comes of the answer is not this test's: the answer here is no list, and a read of the Hosts registry says so by rejecting.)
+        await call(hooks).catch(() => undefined);
         expect(asked).toEqual([asks]);
     });
     it("the number in those questions is the one the page had: a store page of 24", () => {
@@ -261,8 +262,15 @@ describe("what the live hooks make of a plugin's answer", () => {
         const { hooks, answers } = made();
         answers(() => ["files4", "files4", "alice1"]);
         expect([await hooks.claimants("files.example"), await hooks.myHosts()]).toEqual([["files4", "alice1"], ["files4", "alice1"]]);
-        answers(() => ["files4", "Not A Name"]);
+        // NOBODY, as the registry says it, is an empty list.
+        answers(() => []);
         expect([await hooks.claimants("files.example"), await hooks.myHosts()]).toEqual([[], []]);
+        // AN ANSWER THAT IS NO LIST OF ACCOUNT NAMES IS NOT "NOBODY": it could not be read, and whoever asked hears so.
+        answers(() => ["files4", "Not A Name"]);
+        expect(await Promise.allSettled([hooks.claimants("files.example"), hooks.myHosts()])).toEqual([
+            { status: "rejected", reason: new Error("the Hosts registry's answer is not a list of accounts") },
+            { status: "rejected", reason: new Error("the Hosts registry's answer is not a list of accounts") },
+        ]);
         for (const [said, made_] of [[true, true], [false, false], ["true", false], [1, false], [null, false]] as const) {
             answers(() => said);
             expect(await hooks.madeMe(7), String(said)).toBe(made_);

@@ -7,8 +7,9 @@
 // the dock's names one (arrive.ts `namedApp`: the account first, what its listing calls it after, in the dock's
 // quotation marks).
 //
-//   - A HOST FOR FILES (`hostQuestion`): who asks, by its account; the host; who registered it; and WHAT ALLOWING
-//     MEANS (outside.ts `ALLOWING_MEANS`), in the question itself and not behind a press.
+//   - A HOST, FOR FILES OR TO CONTACT (`hostQuestion`): who asks, by its account; the host; WHAT THE HOSTS REGISTRY
+//     KNOWS OF IT AND NOTHING MORE (the person's own host; registered by others; nobody registered it); and WHAT
+//     ALLOWING MEANS (outside.ts `ALLOWING_MEANS`), in the question itself and not behind a press.
 //   - A SEND IN A ROLE, THE DOCK'S OWN SHEET (`approvalBody`; the words: roles-core.ts `approvalOf`): what "Approve"
 //     does, in a sentence over the list; the actions, named as the app that asked named them, set apart.
 //   - A SEND IN A ROLE, A LAYER'S OWN PAGE (`layerWords`): the title bar says whose page follows and what it asks about.
@@ -18,47 +19,76 @@
 // Nothing here touches the page: a builder is given the page's own maker of elements (main.ts `el`) and answers nodes.
 import { namedApp } from "./arrive";
 import { plainWords } from "./background-wire";
-import { MAX_CLAIMANTS } from "./hosts-core";
+import { type HostKind, MAX_CLAIMANTS, nameOf, underRoot } from "./hosts-core";
 import { ALLOWING_MEANS } from "./outside";
 import type { ApprovalSheet } from "./roles-core";
 
 type El = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string, string>, ...kids: (Node | string)[]) => HTMLElementTagNameMap[K];
 
 // ---------------------------------------------------------------------
-// A HOST FOR FILES
+// A HOST: FOR AN APP'S FILES, OR A SERVER IT WANTS TO CONTACT
 
-/** What is asked: the app (its account, and its listing's name), the host's domain, the accounts that registered it, and the network's name where the host is outside it. */
+/**
+ * What is asked: the app (its account, and its listing's name); for the person's FILES at their own host or to CONTACT
+ * a server (hosts-core.ts `hostVerdict`); the host as the app asked about it, its port with it; the accounts that
+ * registered its name (none: nobody did); and the network's name where the host is outside it.
+ */
 export interface HostAsked {
     app: string;
     name: string;
+    kind: HostKind;
     domain: string;
     claimants: readonly string[];
     outside?: string;
 }
+/**
+ * WHAT THE BAR IS HANDED FOR A QUESTION (main.ts `fillBar`). `listed`: the name the app's listing gives it, if it has
+ * one; `where`: the dock's own address; `network`: the network's name, if it has one ("this network" where it has
+ * none). A host under the network's own root is asked about like any, and is not said to be outside.
+ */
+export const hostAsked = (want: { app: string; kind: HostKind; host: string; claimants: readonly string[] }, at: { listed: string | undefined; where: { host: string }; network: string | undefined }): HostAsked => ({
+    app: want.app,
+    name: at.listed ?? "",
+    kind: want.kind,
+    domain: want.host,
+    claimants: want.claimants,
+    ...(underRoot(nameOf(want.host), at.where) ? {} : { outside: at.network ?? "this network" }),
+});
 /** The dock's words of the question that are not its sentence: the two answers, and where and how long the answer holds. */
 export const HOST_WORDS = { allow: "Allow", deny: "Don't allow", kept: "This is for this device and browser. You can take it back in Settings." };
 /** What its two answers are pressed by (`data-do`). */
 export const HOST_YES = "host-yes";
 export const HOST_NO = "host-no";
 /**
- * THE QUESTION, as the bar's children: the dock's sentence (the app by its account first), who registered the domain
- * (from the Hosts registry and from nowhere else), WHAT ALLOWING MEANS, in sight, and the two answers. `held`:
- * neither takes a press yet (main.ts `answerHost`).
+ * THE QUESTION, as the bar's children: the dock's sentence (the app by its account first), WHAT THE HOSTS REGISTRY
+ * KNOWS OF THE HOST AND NOTHING MORE, WHAT ALLOWING MEANS, in sight, and the two answers. `held`: neither takes a
+ * press yet (main.ts `answerHost`). The sentence:
+ *   - the person's own registered host: "keep and read your files at H? Registered as a host by A.";
+ *   - registered by others: "contact H? Registered as a host by A." (nothing is called the person's);
+ *   - the same for a host with a port: "contact H:P? H is registered as a host by A." (the registry keeps no port);
+ *   - nobody registered it: "contact H? It is a server outside N. Nobody here vouches for it."
+ * A host under the network's own root is asked about like any, and is not said to be outside.
  */
 export const hostQuestion = (el: El, at: HostAsked, held: boolean): Node[] => {
     const hold: Record<string, string> = held ? { disabled: "" } : {};
+    const name = nameOf(at.domain);
+    const outside = at.outside === undefined ? "" : ` It is outside ${at.outside}.`;
+    const registrants = [...at.claimants.slice(0, MAX_CLAIMANTS).flatMap((account, i) => [i ? ", " : "", el("b", {}, account)]), at.claimants.length > MAX_CLAIMANTS ? ` and ${at.claimants.length - MAX_CLAIMANTS} more.` : "."];
+    const known: (Node | string)[] =
+        at.kind === "contact" && !at.claimants.length
+            ? [at.outside === undefined ? "? Nobody here vouches for it." : `? It is a server outside ${at.outside}. Nobody here vouches for it.`]
+            : at.kind === "contact" && name !== at.domain
+              ? [`?${outside} `, el("b", {}, name), " is registered as a host by ", ...registrants]
+              : [`?${outside} Registered as a host by `, ...registrants];
     return [
         el(
             "span",
             { class: "grow", id: "host-ask" },
             "Let ",
             el("b", {}, namedApp(at.app, at.name)),
-            " keep and read your files at ",
+            at.kind === "files" ? " keep and read your files at " : " contact ",
             el("b", {}, at.domain),
-            // (A host under the network's own root is asked about like any, and is not said to be outside.)
-            at.outside === undefined ? "? Registered as a host by " : `? It is outside ${at.outside}. Registered as a host by `,
-            ...at.claimants.slice(0, MAX_CLAIMANTS).flatMap((account, i) => [i ? ", " : "", el("b", {}, account)]),
-            at.claimants.length > MAX_CLAIMANTS ? ` and ${at.claimants.length - MAX_CLAIMANTS} more.` : ".",
+            ...known,
             el("small", { id: "host-means" }, `${ALLOWING_MEANS} ${HOST_WORDS.kept}`),
         ),
         el("button", { class: "press", type: "button", "data-do": HOST_YES, ...hold }, HOST_WORDS.allow),

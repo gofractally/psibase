@@ -1,6 +1,37 @@
 import { describe, expect, it } from "vitest";
 
-import { MAX_HOSTS, allowStep, claimantsOf, cleanApproved, pressedNow, questionStep, domainOf, hasLine, hostOf, isHostDomain, linesOf, mayContact, underRoot, withApproval, withoutApproval, MAX_OWN_HOSTS, ownHosts } from "./hosts-core";
+import { accountName, accountNumber } from "../../../../shared-ui/lib/account-codec";
+import { hostFault } from "../../../Supervisor/ui/src/host/outside";
+import {
+    type HostDeps,
+    type HostOutcome,
+    type HostQuestion,
+    MAX_HOSTS,
+    MAX_OWN_HOSTS,
+    allowStep,
+    claimantsOf,
+    cleanApproved,
+    domainOf,
+    hasLine,
+    hostLookUp,
+    hostOf,
+    hostVerdict,
+    isContactHost,
+    isHostDomain,
+    isOutsideHost,
+    lineHost,
+    linesOf,
+    mayBeAsked,
+    mayContact,
+    nameOf,
+    ownHosts,
+    pressedNow,
+    questionStep,
+    readsOwnHosts,
+    underRoot,
+    withApproval,
+    withoutApproval,
+} from "./hosts-core";
 
 const here = { protocol: "https:", host: "home.psinet.example" };
 const isApp = (name: string) => /^[a-z][a-z0-9-]{0,17}$/.test(name);
@@ -42,7 +73,7 @@ describe("a host, for an app in the dock", () => {
 
     it("is put to the person only after their press, for the app in front, and never again after a refusal", () => {
         const base = { allowed: false, refused: undefined, app: "ipfs", domain: "nordh0st.example", ask: true, inFront: true, busy: false, pressed: true };
-        // Everything in order: the registry is read next (and only a registered domain is asked about).
+        // Everything in order: the registry is read next (what it says decides the words of the question: `hostVerdict`).
         expect(allowStep(base)).toBe("look-up");
         // A PAGE'S SCRIPT WITH NO PRESS OF THE PERSON brings up nothing, however often it asks.
         for (let i = 0; i < 50; i++) expect(allowStep({ ...base, pressed: false })).toBe("no-press");
@@ -78,6 +109,18 @@ describe("a host, for an app in the dock", () => {
         for (const other of ["example", "a.nordhost.example", "nordhost.example.evil.com", "xnordhost.example", "kumo.example"]) expect(hasLine(lines, "ipfs", other), other).toBe(false);
     });
 
+    it("or the line of a server it may contact: the host exactly as written, and a port is part of it", () => {
+        const line = (host: string) => ({ app: "wallet", via: "wallet", host, at: 5 });
+        // `btc.example.org:8332` is on the list: that host and that port, and not the name alone nor another port.
+        const ported = linesOf([line("btc.example.org:8332")], "wallet");
+        expect(["btc.example.org:8332", "btc.example.org", "btc.example.org:8333"].map((host) => hasLine(ported, "wallet", host))).toEqual([true, false, false]);
+        // And the other way round: the name alone on the list does not allow a port of it.
+        const plain = linesOf([line("btc.example.org")], "wallet");
+        expect(["btc.example.org", "btc.example.org:8332", "btc.example.org:443"].map((host) => hasLine(plain, "wallet", host))).toEqual([true, false, false]);
+        // A host of files has no port: `x-files.<name>:<port>` on the list (the dock never wrote it) is no line for `<name>:<port>`.
+        expect(hasLine(linesOf([line("x-files.d.example:8443")], "wallet"), "wallet", "d.example:8443")).toBe(false);
+    });
+
     it("fails closed where the browser does not say the person pressed: no question, no host added", () => {
         expect(pressedNow({ userActivation: { isActive: true } })).toBe(true);
         // No `userActivation` at all (an older browser), none of it, or anything but the browser's own `true`.
@@ -92,26 +135,33 @@ describe("a host, for an app in the dock", () => {
         expect(asked({ userActivation: { isActive: true } })).toBe("look-up");
     });
 
-    it("names who registered the domain from the registry's answer, and nobody when the answer is not one", () => {
+    it("names who registered the domain from the registry's answer; an answer that is not one is NOT nobody: it could not be read", () => {
         expect(claimantsOf(["nordhost"])).toEqual(["nordhost"]);
         expect(claimantsOf(["nordhost", "kumo-2", "nordhost"])).toEqual(["nordhost", "kumo-2"]);
-        // NOBODY REGISTERED IT: no question is drawn (main.ts `askHost` refuses with "not-registered").
+        // NOBODY REGISTERED IT is the registry's own answer: an empty list.
         expect(claimantsOf([])).toEqual([]);
-        // Not a list of account names (an error, markup, a number): nobody, never a name put on the bar.
-        for (const not of [undefined, null, "nordhost", { 0: "nordhost" }, ["nordhost", 7], ["<b>host</b>"], ["Nordhost"], ["a".repeat(25)], [""]]) expect(claimantsOf(not), JSON.stringify(not)).toEqual([]);
+        // Not a list of account names (an error, markup, a number): never a name put on the bar, AND NEVER "nobody":
+        // of a domain the dock could not ask about, a person is not told that nobody vouches for it.
+        for (const not of [undefined, null, "nordhost", { 0: "nordhost" }, ["nordhost", 7], ["<b>host</b>"], ["Nordhost"], ["a".repeat(25)], [""]]) expect(claimantsOf(not), JSON.stringify(not)).toBeUndefined();
+        // (So too where one of them is an account whose name is stored hashed: the registry says it as the text of its
+        // number, which is not taken as a name here. The registrants that ARE names are not shown as if they were all.)
+        // (`tkbznonku` is such an account: the text of its number begins with `#`.)
+        expect(claimantsOf(["nordhost", accountName(accountNumber("tkbznonku"))])).toBeUndefined();
     });
 
     it("keeps of stored approvals only apps that are apps and domains that are domains", () => {
         expect(cleanApproved({ ipfs: ["nordhost.example", "NOT.example", 7, "nordhost.example"], "Not An App": ["a.example"], chat: "x", mail: [] }, isApp)).toEqual({ ipfs: ["nordhost.example"] });
+        // A refusal of a server with a port is kept as it was written; what the dock asks nobody about is not.
+        expect(cleanApproved({ wallet: ["btc.example.org:8332", "btc.example.org", "node.localhost:8332", "x-files.d.example:8443", "10.0.0.1:8332"] }, isApp)).toEqual({ wallet: ["btc.example.org:8332", "btc.example.org"] });
         expect(cleanApproved(["a.example"], isApp)).toBeUndefined();
         expect(cleanApproved(null, isApp)).toBeUndefined();
     });
 
-    it("is put to the person only where a host the account itself lists registered it", () => {
+    it("is the person's own, for their files, only where a host the account itself lists registered it", () => {
         // The domain's claimants, and the account's own list: the question names only what is in both.
         expect(ownHosts(["nordhost"], ["nordhost", "suedhost"])).toEqual(["nordhost"]);
         expect(ownHosts(["squatter", "nordhost"], ["nordhost"])).toEqual(["nordhost"]);
-        // A REGISTERED HOST THE ACCOUNT DOES NOT LIST: nobody to ask about, so no question (main.ts answers "not-your-host").
+        // A REGISTERED HOST THE ACCOUNT DOES NOT LIST: none of them is the person's own (`hostVerdict` then asks only about contacting it).
         expect(ownHosts(["otherhost"], ["nordhost"])).toEqual([]);
         expect(ownHosts(["otherhost"], [])).toEqual([]);
         expect(ownHosts([], ["nordhost"])).toEqual([]);
@@ -120,8 +170,6 @@ describe("a host, for an app in the dock", () => {
         expect(MAX_OWN_HOSTS).toBe(16);
         expect(ownHosts(["host15"], many)).toEqual(["host15"]);
         expect(ownHosts(["host16"], many)).toEqual([]);
-        // A list that could not be read is taken as no list (`claimantsOf` of a failed answer).
-        expect(ownHosts(["nordhost"], claimantsOf(undefined))).toEqual([]);
     });
 
     // S3 of the landing review: the question stayed up through an account change while its buttons were held,
@@ -144,5 +192,255 @@ describe("a host, for an app in the dock", () => {
         // No question up: nothing to do.
         expect(questionStep(undefined, { account: true })).toBe("keep");
         expect(questionStep(undefined, { press: true, who: "alice", now: 5_000, holdMs: 1_200 })).toBe("keep");
+    });
+});
+
+// ---------------------------------------------------------------------
+// ANY https SERVER AN APP WANTS TO CONTACT (the owner, 20 Dec 2026, relayed: "allow https to any host (Home must still
+// approve)"): one rule and the same guards; what differs is the sentence, which says only what the registry knows.
+
+/** Every text of `letters`, up to `most` of them long. */
+const texts = function* (letters: string[], most: number, begun = ""): Generator<string> {
+    if (begun) yield begun;
+    if (begun.length < most) for (const letter of letters) yield* texts(letters, most, begun + letter);
+};
+const LABEL63 = "a".repeat(63);
+const NAME253 = `${LABEL63}.${LABEL63}.${LABEL63}.${"a".repeat(61)}`;
+
+describe("a server an app wants to contact: which hosts a person may be asked about", () => {
+    it("the form of a host is the supervisor's own (Supervisor outside.ts `hostFault`): the two say the same of every short text of the letters a host is written in, or mistaken with", () => {
+        const apart = [...texts(["a", "1", "0", "-", ".", ":", "A", "/"], 6)].filter((text) => isOutsideHost(text) !== (hostFault(text) === undefined));
+        expect(apart).toEqual([]);
+    });
+    it.each([
+        ["btc.example.org:8332", true],
+        ["a.example:65535", true],
+        ["a.example:65536", false],
+        ["a.example:8443:1", false],
+        [`${NAME253}:65535`, true],
+        [`${LABEL63}.${LABEL63}.${LABEL63}.${LABEL63}`, false],
+        [`${"a".repeat(64)}.example`, false],
+    ])("and of what those texts are too short for: %s", (host, is) => {
+        expect([isOutsideHost(host), hostFault(host) === undefined]).toEqual([is, is]);
+    });
+    it("what is not a text is no host", () => {
+        expect([7, null, undefined, ["a.example"]].map((not) => isOutsideHost(not))).toEqual([false, false, false, false]);
+    });
+    it("a host's name is the host without its port", () => {
+        expect(["btc.example.org:8332", "btc.example.org"].map(nameOf)).toEqual(["btc.example.org", "btc.example.org"]);
+    });
+
+    it("a server a person may be asked to let an app contact: any such host", () => {
+        expect(["btc.example.org", "btc.example.org:8332", "home.psinet.example", "localhost.example", "node.localhost.example:8332", "x-files-mirror.example", "a.x-files.example"].filter((host) => !isContactHost(host))).toEqual([]);
+    });
+    it("but LOOPBACK IS NOT OPENED: nothing under `localhost`, with a port or without", () => {
+        expect(["node.localhost", "node.localhost:8332", "a.b.localhost:8443"].filter(isContactHost)).toEqual([]);
+    });
+    it("nor THE FORM OF A HOST OF FILES (`x-files.<domain>`): only the question about the person's own host writes that line", () => {
+        expect(["x-files.nordhost.example", "x-files.nordhost.example:8443"].filter(isContactHost)).toEqual([]);
+    });
+    it("nor anything the supervisor's list would not take", () => {
+        expect(["localhost", "10.0.0.1:8332", "BTC.example.org", "btc.example.org/rpc"].filter(isContactHost)).toEqual([]);
+    });
+
+    it("what an app may ask the dock about at all: a registry domain as before (the registry's answer decides, also for a name under `localhost`, a numbered one, the form of a host of files)", () => {
+        expect(["nordhost.example", "hosta.psihosts.localhost", "10.0.0.1", "x-files.nordhost.example"].filter((host) => !mayBeAsked(host))).toEqual([]);
+    });
+    it("or a server with its port", () => {
+        expect(mayBeAsked("btc.example.org:8332")).toBe(true);
+    });
+    it("but with a port nothing that nobody is asked about: not loopback, not a host of files, not a numbered host, not a port that is none", () => {
+        expect(["node.localhost:8332", "x-files.nordhost.example:8443", "10.0.0.1:8332", "btc.example.org:0"].filter(mayBeAsked)).toEqual([]);
+    });
+    it("and as before: not a single label, not upper case, no path, no user, not what is no text", () => {
+        expect(["localhost", "NORDHOST.example", "nordhost.example/x", "nordhost.example@evil.com", "", 7, null].filter(mayBeAsked)).toEqual([]);
+    });
+
+    it("\"Don't allow\" is kept for the host as it was written: the name alone, or another port, is its own question", () => {
+        const base = { allowed: false, refused: withApproval(undefined, "wallet", "btc.example.org:8332"), app: "wallet", ask: true, inFront: true, busy: false, pressed: true };
+        expect(["btc.example.org:8332", "btc.example.org", "btc.example.org:8333"].map((domain) => allowStep({ ...base, domain }))).toEqual(["refused-before", "look-up", "look-up"]);
+        expect(allowStep({ ...base, refused: withApproval(undefined, "wallet", "btc.example.org"), domain: "btc.example.org:8332" })).toBe("look-up");
+    });
+});
+
+describe("a server an app wants to contact: what the registry's answer makes of the question", () => {
+    const here = { host: "home.psinet.example" };
+    /** (`mine` left out: the account lists no host. To say that its list could not be read, `hostVerdict` is called as it is.) */
+    const verdict = (host: string, registered: string[] | undefined, mine: string[] = []) => hostVerdict(host, here, { registered, mine });
+    const contact = (host: string, claimants: string[]) => ({ ask: { kind: "contact", host, claimants } });
+    const [unregistered, notYours] = [{ no: "not-registered" }, { no: "not-your-host" }];
+
+    it("THE PERSON'S OWN REGISTERED HOST: the question about their files, as before, naming only the hosts that are theirs", () => {
+        expect(verdict("nordhost.example", ["squatter", "nordhost"], ["nordhost", "suedhost"])).toEqual({ ask: { kind: "files", host: "nordhost.example", claimants: ["nordhost"] } });
+    });
+    it("(as before also on a development network, whose hosts are under `localhost`)", () => {
+        expect(verdict("hosta.psihosts.localhost", ["hosta"], ["hosta"])).toEqual({ ask: { kind: "files", host: "hosta.psihosts.localhost", claimants: ["hosta"] } });
+    });
+    it("REGISTERED AS A HOST BY OTHERS ONLY: asked about contacting it, everybody who registered it named; not about the person's files", () => {
+        expect(verdict("kumo.example", ["otherhost", "kumo-2"], ["nordhost"])).toEqual(contact("kumo.example", ["otherhost", "kumo-2"]));
+    });
+    it("(also where the account lists no host at all, and where the host is under this network's own root)", () => {
+        expect([verdict("kumo.example", ["otherhost"], []), verdict("hosta.psinet.example", ["hosta"], ["nordhost"])]).toEqual([contact("kumo.example", ["otherhost"]), contact("hosta.psinet.example", ["hosta"])]);
+    });
+    it("NOBODY REGISTERED IT: asked about contacting it, with nobody named", () => {
+        expect(verdict("btc.example.org", [])).toEqual(contact("btc.example.org", []));
+    });
+    it("A HOST WITH A PORT is asked about as it was written", () => {
+        expect(verdict("btc.example.org:8332", [])).toEqual(contact("btc.example.org:8332", []));
+    });
+    it("and never as a host of files, though its name be the person's own registered host: the registry keeps no port. Who registered the name is named", () => {
+        expect(verdict("nordhost.example:8332", ["squatter", "nordhost"], ["nordhost"])).toEqual(contact("nordhost.example:8332", ["squatter", "nordhost"]));
+    });
+    it("(so the account's own list of hosts is read only for a registered name without a port)", () => {
+        expect([readsOwnHosts("nordhost.example", ["nordhost"]), readsOwnHosts("nordhost.example:8332", ["nordhost"]), readsOwnHosts("nordhost.example", []), readsOwnHosts("nordhost.example", undefined)]).toEqual([true, false, false, false]);
+    });
+    it("(and a list that was not read does not stand in the way of a host with a port)", () => {
+        expect(hostVerdict("nordhost.example:8332", here, { registered: ["nordhost"], mine: undefined })).toEqual(contact("nordhost.example:8332", ["nordhost"]));
+    });
+
+    it("NOT ASKED, ANSWERED AS BEFORE: a name under `localhost` that is not the person's own host", () => {
+        expect([verdict("node.localhost", []), verdict("node.localhost", ["otherhost"], ["nordhost"])]).toEqual([unregistered, notYours]);
+    });
+    it("NOT ASKED, ANSWERED AS BEFORE: the form of a host of files", () => {
+        expect([verdict("x-files.kumo.example", []), verdict("x-files.kumo.example", ["otherhost"], ["nordhost"])]).toEqual([unregistered, notYours]);
+    });
+    it("NOT ASKED, ANSWERED AS BEFORE: a numbered host", () => {
+        expect([verdict("10.0.0.1", []), verdict("10.0.0.1", ["otherhost"], ["nordhost"])]).toEqual([unregistered, notYours]);
+    });
+    it("NOT ASKED, ANSWERED AS BEFORE: a name of this network itself that nobody registered (it is not \"a server outside\")", () => {
+        expect([verdict("psinet.example", []), verdict("chat.psinet.example", []), verdict("chat.psinet.example:8443", [])]).toEqual([unregistered, unregistered, unregistered]);
+    });
+    it("(a look-alike of the network's root is outside it, and is asked about)", () => {
+        expect(verdict("evil-psinet.example", [])).toEqual(contact("evil-psinet.example", []));
+    });
+
+    it("A REGISTRY THAT CANNOT BE READ REFUSES: nobody is told \"nobody vouches\" of a server the dock could not ask about", () => {
+        expect([verdict("btc.example.org", undefined), verdict("btc.example.org:8332", undefined)]).toEqual([{ failed: true }, { failed: true }]);
+    });
+    it("and so does the account's own list of hosts, where it is needed: nobody is told \"registered by others\" of what may be their own", () => {
+        expect(hostVerdict("nordhost.example", here, { registered: ["nordhost"], mine: undefined })).toEqual({ failed: true });
+    });
+
+    it("THE LINE \"ALLOW\" WRITES: for the person's own host of files `x-files.<domain>`, as before", () => {
+        expect(lineHost({ kind: "files", host: "nordhost.example" })).toBe("x-files.nordhost.example");
+    });
+    it("THE LINE \"ALLOW\" WRITES: for a server, the host exactly as the person was shown it, its port with it", () => {
+        expect([lineHost({ kind: "contact", host: "btc.example.org:8332" }), lineHost({ kind: "contact", host: "kumo.example" })]).toEqual(["btc.example.org:8332", "kumo.example"]);
+    });
+});
+
+describe("a server an app wants to contact: the dock's look-up, from the app's ask to the question", () => {
+    const here = { host: "home.psinet.example" };
+    const [NO_PORT, PORTED] = ["kumo.example", "btc.example.org:8332"];
+    type State = { who: string | undefined; front: string | undefined; asking: boolean; looking: boolean; refused: Record<string, string[]> | undefined; lines: { app: string; via: string; host: string; at: number }[] | undefined; registry: Record<string, string[]> | undefined; mine: string[] | undefined };
+    /**
+     * A dock as the look-up sees it: alice signed in, the wallet in front, no question up, nothing refused, an empty
+     * list, and a registry in which the account's own host registered one domain and somebody else's host another.
+     * `meanwhile`: what happens while the registry is being read. The registry is the Hosts plugin's: it answers for
+     * a domain, and refuses what is none (a port).
+     */
+    const dock = (over: Partial<State> = {}, meanwhile: (state: State) => void = () => undefined) => {
+        const state: State = { who: "alice", front: "wallet", asking: false, looking: false, refused: undefined, lines: [], registry: { "nordhost.example": ["nordhost"], "kumo.example": ["otherhost"] }, mine: ["nordhost"], ...over };
+        const read: string[] = [];
+        const asked: HostQuestion[] = [];
+        const whileRead: boolean[] = [];
+        const deps: HostDeps = {
+            lines: async () => state.lines,
+            claimants: async (name) => {
+                read.push(`claimants ${name}`);
+                whileRead.push(state.looking);
+                meanwhile(state);
+                if (!state.registry || !isHostDomain(name)) throw new Error("no answer");
+                return state.registry[name] ?? [];
+            },
+            myHosts: async () => {
+                read.push("myHosts");
+                if (!state.mine) throw new Error("no answer");
+                return state.mine;
+            },
+            now: () => ({ who: state.who, front: state.front, asking: state.asking, looking: state.looking, refused: state.refused }),
+            looking: (on) => void (state.looking = on),
+            asks: (question) => void (asked.push(question), (state.asking = true)),
+            where: here,
+        };
+        const ask = (host: string, how: Partial<{ ask: boolean; pressed: boolean }> = {}): Promise<HostOutcome> => hostLookUp({ app: "wallet", host, ask: true, pressed: true, as: "alice", ...how }, deps);
+        return { state, read, asked, whileRead, ask };
+    };
+    const line = (host: string) => ({ app: "wallet", via: "wallet", host, at: 5 });
+    /** What a look-up came to: its answer, what was read of the registry for it, and what was put to the person. */
+    const came = async (t: ReturnType<typeof dock>, host: string, how?: Parameters<ReturnType<typeof dock>["ask"]>[1]) => [await t.ask(host, how), t.read, t.asked];
+
+    it("the person's own host: the registry and the account's own list are read, and the question about their files is put", async () => {
+        expect(await came(dock(), "nordhost.example")).toEqual([{ answer: "asked" }, ["claimants nordhost.example", "myHosts"], [{ kind: "files", host: "nordhost.example", claimants: ["nordhost"] }]]);
+    });
+    it("a host others registered: the question about contacting it is put, naming them", async () => {
+        expect(await came(dock(), NO_PORT)).toEqual([{ answer: "asked" }, ["claimants kumo.example", "myHosts"], [{ kind: "contact", host: "kumo.example", claimants: ["otherhost"] }]]);
+    });
+    it("a server with a port that nobody registered: the registry is asked about its NAME (it keeps no port), the account's list is not read, and the question names the host as it was asked", async () => {
+        expect(await came(dock(), PORTED)).toEqual([{ answer: "asked" }, ["claimants btc.example.org"], [{ kind: "contact", host: "btc.example.org:8332", claimants: [] }]]);
+    });
+
+    // THE GUARDS, UNCHANGED, FOR THE NEW QUESTIONS: nothing of the registry is read and nobody is asked.
+    it.each([NO_PORT, PORTED])("not for an app that is not in front: %s", async (host) => {
+        expect(await came(dock({ front: "chat" }), host)).toEqual([{ answer: "no", why: "not-asked" }, [], []]);
+    });
+    it.each([NO_PORT, PORTED])("not while the dock's own page is in front: %s", async (host) => {
+        expect(await came(dock({ front: undefined }), host)).toEqual([{ answer: "no", why: "not-asked" }, [], []]);
+    });
+    it.each([NO_PORT, PORTED])("not without the person's press a moment ago: %s", async (host) => {
+        expect(await came(dock(), host, { pressed: false })).toEqual([{ answer: "no", why: "no-press" }, [], []]);
+    });
+    it.each([NO_PORT, PORTED])("not where the app only asks what is allowed now: %s", async (host) => {
+        expect(await came(dock(), host, { ask: false })).toEqual([{ answer: "no", why: "not-asked" }, [], []]);
+    });
+    it.each([NO_PORT, PORTED])("never again after \"Don't allow\" for that host: %s", async (host) => {
+        expect(await came(dock({ refused: { wallet: [host] } }), host)).toEqual([{ answer: "no", why: "refused-before" }, [], []]);
+    });
+    it.each([NO_PORT, PORTED])("not while another question is up: %s", async (host) => {
+        expect(await came(dock({ asking: true }), host)).toEqual([{ answer: "no", why: "not-asked" }, [], []]);
+    });
+    it.each([NO_PORT, PORTED])("not while the registry is being read for another: %s", async (host) => {
+        expect(await came(dock({ looking: true }), host)).toEqual([{ answer: "no", why: "not-asked" }, [], []]);
+    });
+
+    it("a host that has its line already is allowed with no press, not in front, and nothing is read or asked", async () => {
+        expect(await came(dock({ lines: [line(PORTED)], front: "chat" }), PORTED, { pressed: false, ask: false })).toEqual([{ answer: "allowed" }, [], []]);
+    });
+    it("the line of the name alone is not the line of its port: that is asked about", async () => {
+        expect((await came(dock({ lines: [line("btc.example.org")] }), PORTED))[0]).toEqual({ answer: "asked" });
+    });
+    it("a list the supervisor does not give is one with no line", async () => {
+        expect((await came(dock({ lines: undefined }), PORTED, { pressed: false }))[0]).toEqual({ answer: "no", why: "no-press" });
+    });
+
+    it("the account changed while the list was read: the app that asked is told nothing, and nothing is read", async () => {
+        const t = dock();
+        t.state.who = "bob";
+        expect(await came(t, PORTED)).toEqual([{ answer: "silent" }, [], []]);
+    });
+    it.each([
+        ["the account changed", (state: State) => void (state.who = "bob")],
+        ["another app came to the front", (state: State) => void (state.front = "chat")],
+        ["another question came up", (state: State) => void (state.asking = true)],
+    ])("while the registry was read %s: nobody is asked", async (_what, meanwhile) => {
+        const t = dock({}, meanwhile);
+        expect([await t.ask(PORTED), t.asked]).toEqual([{ answer: "no", why: "not-asked" }, []]);
+    });
+
+    it("while the registry is read the dock is busy, and it is not once the question is up", async () => {
+        const t = dock();
+        await t.ask(PORTED);
+        expect([t.whileRead, t.state.looking]).toEqual([[true], false]);
+    });
+    it("A REGISTRY THAT CANNOT BE READ: the look-up fails, nobody is asked, and the dock is not left busy", async () => {
+        const t = dock({ registry: undefined });
+        expect([await t.ask(PORTED), t.asked, t.state.looking]).toEqual([{ answer: "failed" }, [], false]);
+    });
+    it("the account's own list cannot be read, for a registered name: the same", async () => {
+        const t = dock({ mine: undefined });
+        expect([await t.ask(NO_PORT), t.asked, t.state.looking]).toEqual([{ answer: "failed" }, [], false]);
+    });
+    it("what nobody is asked about is answered as before, by the registry's word", async () => {
+        expect(await came(dock(), "chat.psinet.example")).toEqual([{ answer: "no", why: "not-registered" }, ["claimants chat.psinet.example"], []]);
     });
 });
