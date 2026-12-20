@@ -1,7 +1,6 @@
 // TONIGHT'S WALK OF MAIL: two new people write to each other, in Home, on a chain in Production mode.
 //
-// WRITTEN, NEVER RUN by its writer (no chain was there to run it on): the integrator runs it. What it leans on that
-// was read and not tried is marked "(READ, NOT TRIED)" below.
+// What it leans on that was read and never walked is marked "(READ, NOT TRIED)" below.
 //
 //   A and B (and C, who only reads) each sign up by the host's invite sign-up from Home, each in a browser profile
 //   and with a passkey device of their own. MAIL IS OPENED AS A PERSON OPENS AN APP, by its icon on Home's home
@@ -33,15 +32,17 @@
 // counted and printed. WebKit is Playwright's WebKit with a software passkey (Vault e2e/soft-passkey.mjs): it is not
 // Safari. Chromium takes the same software passkey. Three invitations of the host's sign-up service per size.
 //
-//   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> [HASHED_USER=1] [WALK_BROWSER=webkit] [VIEW=1280x800]
+//   PSIBASE_HOST=<host> PSIBASE_CA=<the directory that holds ca.pem> [HASHED_USER=1] [WALK_BROWSER=webkit] [VIEW=1280x800]
 //   [SHOTS=<dir>] [PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core>]
 //   [CHROME=<Chromium's executable>]
 //       /opt/homebrew/opt/node@22/bin/node packages/user/Mail/e2e/tonight.mjs <https-port>
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import https from "node:https";
 import path from "node:path";
 import { createRequire } from "node:module";
+import tls from "node:tls";
 import { fileURLToPath } from "node:url";
 
 import { firstContact } from "../../Supervisor/ui/e2e/first-contact.mjs";
@@ -49,14 +50,14 @@ import { hashedName, kindOf, readableName } from "../../Tokens/ui/e2e/names.mjs"
 import { softPasskeys } from "../../Vault/e2e/soft-passkey.mjs";
 
 const port = process.argv[2];
-if (!port || !process.env.PSIBASE_HOST) {
-    console.log("PSIBASE_HOST=<host> PSIBASE_CA=<dir> [HASHED_USER=1] node tonight.mjs <https-port>");
+if (!/^\d+$/.test(port ?? "") || !process.env.PSIBASE_HOST || !process.env.PSIBASE_CA || !fs.existsSync(path.join(process.env.PSIBASE_CA, "ca.pem"))) {
+    console.log("PSIBASE_HOST=<host> PSIBASE_CA=<the directory that holds ca.pem> [HASHED_USER=1] node tonight.mjs <https-port>");
     process.exit(2);
 }
-// (No size named: each size is walked by a run of its own, one after the other.)
+// (No size named: each size is walked by a run of its own, one after the other, under the same options of node as this one.)
 if (!process.env.VIEW) {
     let bad = 0;
-    for (const VIEW of ["1280x800", "390x844"]) bad += spawnSync(process.execPath, [fileURLToPath(import.meta.url), port], { stdio: "inherit", env: { ...process.env, VIEW } }).status === 0 ? 0 : 1;
+    for (const VIEW of ["1280x800", "390x844"]) bad += spawnSync(process.execPath, [...process.execArgv, fileURLToPath(import.meta.url), port], { stdio: "inherit", env: { ...process.env, VIEW } }).status === 0 ? 0 : 1;
     process.exit(bad ? 1 : 0);
 }
 const pw = createRequire(process.env.PLAYWRIGHT_CORE ? path.join(process.env.PLAYWRIGHT_CORE, "/") : path.join(process.cwd(), "/"))("playwright-core");
@@ -65,7 +66,7 @@ const [W, H] = process.env.VIEW.split("x").map(Number);
 const VIEW = `${W}x${H}`;
 const NARROW = W <= 700;
 const host = process.env.PSIBASE_HOST;
-const ca = process.env.PSIBASE_CA;
+const caPem = fs.readFileSync(path.join(process.env.PSIBASE_CA, "ca.pem"));
 const root = `${host}:${port}`;
 const T = 60000;
 const shots = process.env.SHOTS;
@@ -136,14 +137,40 @@ const step = async (label, fn) => {
 };
 
 // ------------------------------------------------------------------ the browser, and a person in it
+// THE NODE IS THIS MACHINE, and no name is looked up (as Supervisor ui/e2e/sign-out-every-app.mjs has it). Chromium is
+// told the public key of the node's own certificate, which is first CHECKED AGAINST THE CA here, and that the
+// network's names are this machine and no other name is anywhere. WebKit cannot be told a key: its pages accept the
+// node's certificate, and the names are looked up as the machine does.
 if (ENGINE === "webkit") browser = await pw.webkit.launch({ headless: true });
 else {
     const exe = process.env.CHROME ?? path.join(process.env.HOME, "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
-    // (The node's own certificate is pinned: the leaf the CA signed.)
-    const key = execFileSync("openssl", ["x509", "-in", path.join(ca, `${host}.pem`), "-pubkey", "-noout"]);
-    const der = execFileSync("openssl", ["pkey", "-pubin", "-outform", "der"], { input: key });
-    browser = await pw.chromium.launch({ executablePath: exe, headless: true, args: [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(der).digest("base64")}`, "--disable-features=LocalNetworkAccessChecks"] });
+    const nodeKey = await new Promise((resolve, reject) => {
+        const socket = tls.connect({ host: "127.0.0.1", port: Number(port), servername: `home.${host}`, ca: caPem }, () => {
+            const key = socket.getPeerX509Certificate().publicKey.export({ type: "spki", format: "der" });
+            socket.end();
+            resolve(key);
+        });
+        socket.on("error", (e) => reject(new Error(`the node's certificate is not of the CA in ${process.env.PSIBASE_CA} for home.${host}: ${e.message}`)));
+    });
+    browser = await pw.chromium.launch({
+        executablePath: exe,
+        headless: true,
+        args: [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(nodeKey).digest("base64")}`, `--host-resolver-rules=MAP ${host} 127.0.0.1, MAP *.${host} 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`, "--disable-features=LocalNetworkAccessChecks"],
+    });
 }
+/** A request of the walk's own, not a browser's, to a host of the network: sent to this machine, the node's certificate checked against the CA. */
+const askNode = (method, url, headers, body) =>
+    new Promise((resolve, reject) => {
+        const u = new URL(url);
+        const request = https.request({ host: "127.0.0.1", port: Number(port), servername: u.hostname, path: `${u.pathname}${u.search}`, method, ca: caPem, headers: { Host: u.host, ...headers, ...(body ? { "Content-Length": String(body.length) } : {}) } }, (reply) => {
+            const got = [];
+            reply.on("data", (piece) => got.push(piece));
+            reply.on("end", () => resolve({ status: reply.statusCode ?? 0, body: Buffer.concat(got) }));
+        });
+        request.on("error", reject);
+        request.setTimeout(T, () => request.destroy(new Error(`no answer in ${T / 1000} s: ${method} ${url.slice(0, 120)}`)));
+        request.end(body ?? undefined);
+    });
 
 /** A person: a browser profile, a passkey device, and this walk's ears on everything it sends and is sent. */
 const person = async (label, name) => {
@@ -208,13 +235,25 @@ const person = async (label, name) => {
 };
 
 // ------------------------------------------------------------------ looking, then pressing where it is drawn
+/** Where a thing is once it has stopped moving (a panel that drops down from under the bar is measured where it comes to rest): the same box on two frames in a row, 3 s at the most. */
+const atRest = async (page, loc) => {
+    let box = await loc.boundingBox();
+    for (const end = Date.now() + 3000; Date.now() < end; ) {
+        await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
+        const next = await loc.boundingBox();
+        const still = !!box && !!next && box.x === next.x && box.y === next.y && box.width === next.width && box.height === next.height;
+        box = next;
+        if (still) break;
+    }
+    return box;
+};
 /** A press on what is drawn in the window (`loc`: of the page or of a frame of it). Not in the window without scrolling: a RED. */
 const press = async (p, loc, what) => {
     loc = loc.first();
     await loc.waitFor({ state: "visible", timeout: T });
     const label = words(await loc.innerText().catch(() => "")) || "(no words)";
     // (A frame's element is measured in the page's window: Playwright gives the box so.)
-    const box = await loc.boundingBox();
+    const box = await atRest(p.page, loc);
     const vp = p.page.viewportSize();
     if (!box || box.y < 0 || box.y + box.height > vp.height + 0.5 || box.x < 0 || box.x + box.width > vp.width + 0.5) red(`NOT IN THE WINDOW without scrolling: ${what}: "${label}" — ${VIEW}: at y ${Math.round(box?.y ?? -1)} to ${Math.round((box?.y ?? 0) + (box?.height ?? 0))} of ${vp.height}`);
     else if (box.height < 43.5 && /^(BUTTON|A)$/.test(await loc.evaluate((el) => el.tagName).catch(() => "")) && /mail\./.test(await loc.evaluate((el) => el.ownerDocument.location.host).catch(() => ""))) red(`SMALLER THAN 44 px: ${what}: "${label}" is ${Math.round(box.height)} px high`);
@@ -318,8 +357,8 @@ const homeScreen = async (p) => {
     await until("Home's home screen did not come to the front", () => homeScreenUp(page));
 };
 /**
- * MAIL, ADDED AND OPENED AS A PERSON DOES IT, every press on what Home draws (READ in Home's page, NOT TRIED; the
- * form is the one Mining ui/e2e/production-faucet.mjs walks for its own app). Mail is not one of a new account's
+ * MAIL, ADDED AND OPENED AS A PERSON DOES IT, every press on what Home draws (the form is the one Mining
+ * ui/e2e/production-faucet.mjs walks for its own app). Mail is not one of a new account's
  * apps: the App Store's icon on the home screen, the store's list behind it, "Mail" typed in its search, the row's
  * "Add" (the store's own action, sent as the person: their first transaction; nothing is asked), "‹ Home", and
  * Mail's icon, which stands on the home screen by then. Gives Mail's frame, with the mailbox drawn.
@@ -339,7 +378,7 @@ const openMail = async (p) => {
     // (The list has narrowed to what was typed: a row is not pressed while the list it stands in is about to be put anew.)
     await until(`the store's list did not narrow to "Mail" with Mail's row in it`, () =>
         page.evaluate(() => {
-            const names = [...document.querySelectorAll("#store-list .store-row b")].map((b) => (b.textContent ?? "").toLowerCase().replace(/\s+/g, ""));
+            const names = [...document.querySelectorAll("#store-list .store-row .app-words b")].map((b) => (b.textContent ?? "").toLowerCase().replace(/\s+/g, ""));
             return names.length > 0 && names.every((name) => name.startsWith("mail")) && !!document.querySelector('#store-list [data-store-app="mail"]');
         }),
     );
@@ -511,7 +550,6 @@ await step("C, a third account, asks the file store for what B's browser asked f
         await C.page.keyboard.press("Escape");
     }
     check(B.fileAsks.length > 0, "B's browser asked the file store nothing: there is nothing to ask again (is the store's host still ipfs.<root>?)");
-    const asker = await pw.request.newContext({ ignoreHTTPSErrors: true });
     let answered = 0,
         refused = 0,
         bytes = 0;
@@ -520,13 +558,12 @@ await step("C, a third account, asks the file store for what B's browser asked f
         const key = `${ask.method} ${ask.url} ${ask.body?.toString("base64") ?? ""}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        const r = await asker.fetch(ask.url, { method: ask.method, headers: { Authorization: `Bearer ${C.token}`, ...(ask.type ? { "Content-Type": ask.type } : {}) }, data: ask.body ?? undefined });
-        const got = await r.body().catch(() => Buffer.alloc(0));
-        if (r.status() < 300) (answered += 1), (bytes += got.length);
+        const r = await askNode(ask.method, ask.url, { Authorization: `Bearer ${C.token}`, ...(ask.type ? { "Content-Type": ask.type } : {}) }, ask.body);
+        const got = r.body;
+        if (r.status < 300) (answered += 1), (bytes += got.length);
         else refused += 1;
         for (const secret of SECRETS) check(!got.includes(Buffer.from(secret)), `AS C, ${ask.method} ${ask.url.slice(0, 120)} answered the letter's own words: "${secret}"`);
     }
-    await asker.dispose();
     check(answered > 0, `as C every one of the ${refused} requests was refused: the stored letter was not reached at all, so nothing is shown about what it holds`);
     // Everything every browser of this walk sent to the node or was sent by it.
     let looked = 0;
