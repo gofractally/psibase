@@ -23,8 +23,14 @@
 # beacon chain is the relay's TEST one (one known key, 512 times) at this
 # run's clock. Every proof and signature is really checked on the chain.
 #
-# NOT WALKED: the page in a browser, and the terminal view. tests/page.mjs
-# is the source branch's browser test and is not run yet (README.md).
+# WHAT A CLIENT READS is walked too: after the deposit, after the batch is
+# signed and after it is settled, the deployed query service is asked what
+# the bridge's client plugin asks, as alice, and its answer is held to what
+# the walk did.
+#
+# NOT WALKED: the client plugin and the terminal view in a client (their
+# tests play the host), and the page, which is two sentences until it is
+# rebuilt on the plugin's live queries (README.md).
 #
 # Every step prints "ok" or "FAIL"; the first failure ends the run.
 set -uo pipefail
@@ -178,6 +184,52 @@ relay_update() {
         submit "$W/b-update-$1.json"
 }
 
+# WHAT A CLIENT READS OF IT: the deployed query service (eth+1), asked at
+# the bridge's own host what the bridge's client plugin asks, in the
+# plugin's own words (client-plugin/src/queries.rs): what is everybody's,
+# what is alice's own, and batch 0. What is one account's is answered to
+# that account alone, so alice signs in first, each time. (That the bridge
+# SAYS each change as it happens, and that a client which only applies
+# what it is sent holds the same as this read, is held by the tests on a
+# simulated chain; nothing here listens.)
+QUERIES=$APP_DIR/client-plugin/src/queries.rs
+PUBLIC_QUERY=$(sed -n 's/^pub const PUBLIC_QUERY: &str = "\(.*\)";$/\1/p' "$QUERIES")
+MINE_FIELDS=$(sed -n 's/^pub const MINE_FIELDS: &str = "\(.*\)";$/\1/p' "$QUERIES")
+BATCH_FIELDS=$(sed -n 's/^pub const BATCH_FIELDS: &str = "\(.*\)";$/\1/p' "$QUERIES")
+sign_in() {
+    P login alice > "$W/login.out" || return 1
+    local token
+    token=$(sed -n 's/^[Bb]earer  *//p' "$W/login.out" | head -n 1)
+    [ -n "$token" ] && (umask 077 && printf 'Authorization: Bearer %s\n' "$token" > "$W/auth")
+}
+ask() { # <query> <out>: one query, as alice, at the bridge's own host
+    curl -sS --max-time 30 --unix-socket "$CHAIN/socket" -H @"$W/auth" -H 'Content-Type: application/graphql' \
+        --data-binary "$1" "http://eth.$PSIBASE_HOST/graphql" > "$2"
+}
+# read_bridge <name>: the plugin's three reads, into read-<name>-{public,mine,batch}.json
+read_bridge() {
+    [ -n "$PUBLIC_QUERY" ] && [ -n "$MINE_FIELDS" ] && [ -n "$BATCH_FIELDS" ] && sign_in &&
+        ask "$PUBLIC_QUERY" "$W/read-$1-public.json" &&
+        ask "query { mine(owner: \"alice\") $MINE_FIELDS }" "$W/read-$1-mine.json" &&
+        ask "query { batch(nonce: 0) $BATCH_FIELDS }" "$W/read-$1-batch.json"
+}
+# held <name> <more arguments> : the three answers of read_bridge <name>,
+# checked by the Python on standard input (public, mine, batch: the answers;
+# f: the fixture; args: the arguments).
+held() {
+    local name=$1; shift
+    { cat <<'PY'
+import json, sys
+w, name, f, args = sys.argv[1], sys.argv[2], json.load(open(sys.argv[3])), sys.argv[4:]
+public, mine, batch = (json.load(open(f"{w}/read-{name}-{n}.json")) for n in ("public", "mine", "batch"))
+print(json.dumps([public, mine, batch]))
+for read in (public, mine, batch):
+    assert not read.get("errors"), read
+bridge, batches, own, detail = public["data"]["bridge"], public["data"]["batches"], mine["data"]["mine"], batch["data"]["batch"]
+PY
+      cat; } | python3 - "$W" "$name" "$FIXTURE" "$@"
+}
+
 # THE BRIDGE IS SET UP: its three keys, then bound to the vault by proof.
 request_keys() { KEYS=$(answer eth eth requestKeys '{"providers":["sigone","sigtwo","sigtri"]}') && [ "$(echo "$KEYS" | tr -d ' ')" = "[1,2,3]" ]; }
 step "the bridge asks each provider for a key of its own (requestKeys): keys 1, 2, 3" request_keys
@@ -201,6 +253,18 @@ credited() { answer eth eth getState '{}' > "$W/state-1.json" && [ "$(field rese
 step "the bridge's reserve and what it has issued are both 1000000 units (0.01 ETH)" credited
 deposit_again() { ! submit "$W/b-deposit.json" && grep -q "ETH deposit already credited" "$LOGS/walk-steps.log"; }
 step "the same deposit proven again is refused: it is credited once" deposit_again
+read_deposit() {
+    read_bridge deposit && held deposit <<'PY'
+assert (bridge["vault"], int(bridge["chainId"]), int(bridge["reserve"]), int(bridge["locked"]), bridge["batch"]) == (f["evm"]["vault"], 1337, 1000000, 0, None), bridge
+assert (int(bridge["withdrawalFee"]), bridge["batchSize"], bridge["treasury"], bridge["paused"]) == (1000, 1, "treasury", False), bridge
+assert [(s["index"], s["provider"], len(s["address"])) for s in bridge["signers"]] == [(0, "sigone", 40), (1, "sigtwo", 40), (2, "sigtri", 40)], bridge
+assert batches == [] and detail is None, (batches, detail)
+assert int(own["held"]) == 999000 and own["withdrawals"] == [], own
+d, = own["deposits"]
+assert (int(d["id"]), int(d["amount"]), int(d["credited"]), int(d["fee"]), int(d["bounty"]), d["publisher"], d["block"]) == (1, 1000000, 999000, 1000, 500, "publisher", f["evm"]["deposit"]["block"]["hash"]), d
+PY
+}
+step "the bridge's query service (eth+1) answers alice what its client plugin asks: 1000000 units in the vault and none locked, her credited deposit, and the 999000 held for her" read_deposit
 
 # A WITHDRAWAL: alice asks for 0.008 ETH to an Ethereum address.
 TO=$(fixture evm.payments.0.address)
@@ -212,6 +276,20 @@ make_batch() { BATCH=$(answer publisher eth makeBatch '{}') && [ "$BATCH" = 0 ];
 step "anyone (publisher) makes the batch: the bridge fixes the payments and asks the providers to sign their digest" make_batch
 gathered() { push '[{"sender":"publisher","service":"eth","method":"gather","data":{"batch":0,"signer":0}}]' && push '[{"sender":"publisher","service":"eth","method":"gather","data":{"batch":0,"signer":1}}]'; }
 step "two providers' daemons sign the digest once it is final, and the two signatures are gathered and checked against the vault's signers" until_true 20 gathered
+read_batch() {
+    read_bridge batch && held batch "$TO" "$REQUEST" <<'PY'
+to, request = args[0], int(args[1])
+assert (int(bridge["reserve"]), int(bridge["locked"]), int(bridge["batch"])) == (1000000, 801000, 0), bridge
+b, = batches
+assert (int(b["nonce"]), b["status"], b["gathered"], b["ready"], b["count"], int(b["total"]), b["block"]) == (0, 0, 3, True, 1, 800000, ""), b
+assert int(own["held"]) == 198000 and len(own["deposits"]) == 1, own
+wd, = own["withdrawals"]
+assert (int(wd["id"]), wd["address"], int(wd["amount"]), int(wd["fee"]), wd["status"], int(wd["batch"])) == (request, to, 800000, 1000, 1, 0), wd
+assert (int(detail["nonce"]), [(p["address"], int(p["amount"])) for p in detail["payments"]], detail["published"][:2]) == (0, [(to, 800000)], [True, True]), detail
+assert len(detail["digest"]) == 64 and len(detail["call"]) > 8, detail
+PY
+}
+step "the query service answers alice that her withdrawal is in batch 0, 801000 units are locked, and the batch has two signatures gathered and its call to the vault" read_batch
 step "Ethereum's finality moves on to the block in which the vault executed the batch" relay_update completed
 complete() {
     bundle "$W/b-complete.json" "[{\"sender\":\"publisher\",\"service\":\"eth\",\"method\":\"complete\",\"data\":{\"batch\":0,\"block\":\"$(fixture evm.completed.block.hash)\",\"fact_json\":$(fact_in completed)}}]" completed && submit "$W/b-complete.json"
@@ -224,3 +302,15 @@ settled() {
 step "what the vault holds and what the bridge has issued are both 200000 units, and nothing is locked" settled
 complete_again() { ! submit "$W/b-complete.json" && grep -q "ETH batch already completed" "$LOGS/walk-steps.log"; }
 step "the same execution proven again is refused: a batch is settled once" complete_again
+read_settled() {
+    read_bridge settled && held settled "$REQUEST" <<'PY'
+request = int(args[0])
+assert (int(bridge["reserve"]), int(bridge["locked"]), bridge["batch"]) == (200000, 0, None), bridge
+b, = batches
+assert (int(b["nonce"]), b["status"], b["gathered"], b["block"]) == (0, 1, 3, f["evm"]["completed"]["block"]["hash"]), b
+assert int(own["held"]) == 198000, own
+wd, = own["withdrawals"]
+assert (int(wd["id"]), wd["status"], int(wd["batch"])) == (request, 2, 0), wd
+PY
+}
+step "the query service answers alice that her withdrawal is paid, the batch is settled in the proven block, 200000 units are in the vault and nothing is locked" read_settled
