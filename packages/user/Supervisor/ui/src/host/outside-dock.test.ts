@@ -231,7 +231,6 @@ describe("the dock's outside list: what a line must be", () => {
         const bad = [
             t.line("X-Files.provider.example"),
             t.line("https://x-files.provider.example"),
-            t.line("x-files.provider.example:8443"),
             t.line("x-files.provider.example/path"),
             t.line("x-files.provider.example."),
             t.line("localhost"),
@@ -239,6 +238,10 @@ describe("the dock's outside list: what a line must be", () => {
             t.line("*.provider.example"),
             t.line("user@provider.example"),
             t.line(""),
+            // A PORT IS TAKEN ONLY WHERE THE WHOLE HOST IS ONE (outside.ts `hostFault`, which has the rule and its own
+            // tests): not a port that is none after a name, and not a port after what is no name.
+            t.line("a.example:0"),
+            t.line("10.0.0.1:8443"),
             t.line("x-files.provider.example", "chat", "Relay"),
             t.line("x-files.provider.example", "chat", "a".repeat(25)),
             t.line("x-files.provider.example", "chat", ""),
@@ -252,6 +255,43 @@ describe("the dock's outside list: what a line must be", () => {
             expect(await t.send("outside-remove", l), JSON.stringify(l)).toMatchObject({ ok: false, why: "not-a-line" });
         }
         expect(await t.store.list(CHAIN, "alice")).toEqual([]);
+    });
+
+    // THE DOCK WRITES A PORT TOO (a server a person named is seldom at the scheme's own port). The host is kept
+    // exactly as it was written: a port is part of it, never dropped and never added.
+    const hostsOf = async (t: ReturnType<typeof made>) => ((await t.send("outside-list")) as { lines: { host: string }[] }).lines.map((l) => l.host);
+
+    it("a host with a port is a line: added, listed and removed exactly as written", async () => {
+        const t = made();
+        const ported = t.line("x-files.provider.example:8443");
+        expect(await t.add(ported)).toEqual({ id: 1, ok: true });
+        expect(await t.send("outside-list")).toEqual({ id: 2, ok: true, lines: [{ ...ported, at: expect.any(Number) }] });
+        expect(await t.send("outside-remove", ported)).toEqual({ id: 3, ok: true });
+        expect(await hostsOf(t)).toEqual([]);
+    });
+
+    it("after an add of a host with a port the existing check lets a request to THAT port through, and none to the name alone", async () => {
+        const t = made();
+        await t.add(t.line("x-files.provider.example:8443"));
+        const reach = (host: string) =>
+            outsideIfAllowed({ chain: CHAIN, user: "alice", app: "chat", via: "chat" }, { ...get, host }, t.store.has, env).then(
+                (answer) => answer.status,
+                (refused) => (/not-allowed/.test(String(refused)) ? "not-allowed" : String(refused)),
+            );
+        expect([await reach("x-files.provider.example:8443"), await reach("x-files.provider.example")]).toEqual([200, "not-allowed"]);
+    });
+
+    it("`a.example` and `a.example:8443` are two lines: neither is added, nor taken back, by the other", async () => {
+        const t = made();
+        const [plain, ported] = [t.line("a.example"), t.line("a.example:8443")];
+        await t.add(plain);
+        await t.add(ported);
+        expect(await hostsOf(t)).toEqual(["a.example", "a.example:8443"]);
+        await t.send("outside-remove", plain);
+        expect(await hostsOf(t)).toEqual(["a.example:8443"]);
+        await t.add(plain);
+        await t.send("outside-remove", ported);
+        expect(await hostsOf(t)).toEqual(["a.example"]);
     });
 
     it("not an add whose `asked` is not the same line", async () => {

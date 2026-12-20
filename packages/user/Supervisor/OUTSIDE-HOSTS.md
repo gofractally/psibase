@@ -194,7 +194,7 @@ dock's origin under another page.
 | `not-the-dock` | `event.origin` is `home.<network>` in this frame's own scheme and port, AND `event.source` is this frame's parent, AND that parent is the top window; and the channel is named `dock/<app>`. An app's page has another origin whatever it names its channel; an app's page in the dock talks to its own frame, whose parent is not the top; the same actions on any other channel are refused |
 | `not-signed-in` | who the dock is entered as, read by the frame from its own records at each message (the message does not say). Nobody: refused |
 | `not-this-app` | the line's `app` is not the channel's app; or, for an ADD, the dock carries no page of that app to this frame (no open channel that is the view of that app other than `dock/<app>` itself). The dock's own app needs none: its page is the top page. A list and a remove need no page: settings read and shrink the list of an app that is not open, and neither allows anything |
-| `not-a-line` | `app` or `via` is not an account name as the store takes one; `host` is not a domain name of two labels or more in lower case, or has a port (no scheme, no path, no number); in an add, `asked` is not the same triple with a number `shown_ms` |
+| `not-a-line` | `app` or `via` is not an account name as the store takes one; `host` is not a domain name of two labels or more in lower case, alone or with a port after it (no scheme, no path, no number; a port is 1 to 65535, written plainly); in an add, `asked` is not the same triple with a number `shown_ms` |
 | `too-soon` | `shown_ms` under 1200 |
 | `full` | the (app, via) has 16 hosts and this would be another |
 | `unavailable` | (not one of the dock's six) the browser refused the storage the list is in |
@@ -216,8 +216,12 @@ and have any app's own actions signed. If the supervisor is to hold the press it
 the add; the actions stay as they are.
 
 **What did not change:** what a plugin may fetch and how the list is enforced (the
-rule above; `/outside.html` still reads the list itself). The dock uses no port; the
-list's other writers still may. No exception for development: no `http` host, no map
+rule above; `/outside.html` still reads the list itself). The dock may write a host
+with its port, as the list's other writers may: a server a person names is seldom at
+the scheme's own port. A host is kept exactly as it was written, so `a.example` and
+`a.example:8443` are two lines, each added, listed and removed by itself. (For a host
+of files the dock still writes no port: that is the rule of Home's question about
+such a host, not of this list.) No exception for development: no `http` host, no map
 of ports. (Safari, where the list is per top-level site: not looked at for this.)
 
 Tests: `ui/src/host/outside-dock.test.ts` (the checks, on the store's in-memory form,

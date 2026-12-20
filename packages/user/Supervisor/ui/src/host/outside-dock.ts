@@ -49,11 +49,13 @@
 //     A list and a remove need no page: the dock's settings read and shrink
 //     the list of an app that is not open, and neither allows anything.
 //   - THE LINE (`not-a-line`): `app` and `via` are account names as the store
-//     takes them; `host` is a host the store takes, WITHOUT a port; in an add
+//     takes them; `host` is a host the store takes (outside.ts `hostFault`: a
+//     name, or a name and a port), kept exactly as written: `a.example` and
+//     `a.example:8443` are two lines, and neither is the other's; in an add
 //     `asked` is the same triple with a number `shown_ms`.
 //   - THE QUESTION WAS UP (`too-soon`): `shown_ms` at least 1200.
 //   - THE BOUND (`full`): at most 16 hosts for one (app, via).
-// No development exception: no http host, no port, no other origin.
+// No development exception: no http host, no other origin, no map of ports.
 //
 // WHAT THIS DOES NOT CHANGE: what a plugin may fetch and how the list is
 // enforced (host.ts rules 1 to 3; `/outside.html` reads the list itself,
@@ -138,9 +140,9 @@ const channelApp = (channel: string): string | undefined => {
     return isApp(app) ? app : undefined;
 };
 
-/** A line of the form the dock may write: two account names and an exact host with no port. */
+/** A line of the form the dock may write: two account names and an exact host, with its port where it has one (`hostFault` says what a port is). */
 const lineOf = (m: { app?: unknown; via?: unknown; host?: unknown }): { app: string; via: string; host: string } | undefined =>
-    isApp(m.app) && isApp(m.via) && typeof m.host === "string" && !hostFault(m.host) && !m.host.includes(":") ? { app: m.app, via: m.via, host: m.host } : undefined;
+    isApp(m.app) && isApp(m.via) && typeof m.host === "string" && !hostFault(m.host) ? { app: m.app, via: m.via, host: m.host } : undefined;
 
 /** Adds are taken one at a time: two sent together do not both find room for the sixteenth. */
 let adding: Promise<unknown> = Promise.resolve();
