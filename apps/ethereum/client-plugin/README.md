@@ -1,4 +1,4 @@
-# ethbridge client plugin (`/client-plugin.wasm`)
+# eth client plugin (`/client-plugin.wasm`)
 
 The ETH bridge's client side: the bridge's state, the user's deposits and
 withdrawals, the batches and their signatures, and the commands a user
@@ -8,7 +8,7 @@ gives. The same bytes under any client; today `clpsi` hosts it. A view (see
 
 | Where | What |
 |---|---|
-| `api/` (`ethbridge-client-api`) | the interface: methods, events, their records. What a view links |
+| `api/` (`ethereum-client-api`) | the interface: methods, events, their records. What a view links |
 | `src/logic.rs` | everything that needs no host: the text of the queries and the reading of their answers (the one module that knows what an answer looks like), amounts, the Ethereum calls |
 | `src/lib.rs` | the methods; the one row it holds (the bridge's state, tagged with its block) |
 | `tests/bridge.rs` | the plugin against a scripted host |
@@ -49,14 +49,14 @@ are read when asked for: a batch that is opened shows each signer's state as
 of that read, and `refresh` reads the relay. Two possible remedies, for the
 owner: `signhash` calls the key's owner back when a signature is published
 (the bridge then emits it); or the relay is driven only through
-`ethbridge.relay`, which then emits the new slot.
+`eth.relay`, which then emits the new slot.
 
 ## Where the money is
 
 The bridge's token is a `tokens2` token. What the bridge credits (a deposit,
 a cancelled allowance) is HELD FOR THE ACCOUNT BY THE BRIDGE
-(`ethbridge.<account>.16`): it is not in the account's balance; the wallet
-shows it as held for them by ethbridge, to take into their balance, and
+(`eth.<account>.16`): it is not in the account's balance; the wallet
+shows it as held for them by eth, to take into their balance, and
 `held()` says it here. `withdraw` takes the amount and the fee from it. When
 it is not enough, the wallet's plugin adds a deposit of exactly what is
 missing (`tokens2.deposit_into`), in ONE transaction with this service's
@@ -76,16 +76,16 @@ printed. A plugin has no network, and no key store is invented here.
 ## Build and test
 
 ```sh
-cd packages/user/EthBridge/client-plugin
-cargo build --release --target wasm32-unknown-unknown   # -> ethbridge_client_plugin.wasm, served as /client-plugin.wasm
+cd apps/ethereum/client-plugin
+cargo build --release --target wasm32-unknown-unknown   # -> ethereum_client_plugin.wasm, served as /client-plugin.wasm
 # The package takes both modules from client-plugin/dist (not in git): after building this and ../cli-view,
-#   mkdir -p dist && cp <target>/wasm32-unknown-unknown/release/ethbridge_client_plugin.wasm dist/client-plugin.wasm
-#   cp <view target>/wasm32-unknown-unknown/release/ethbridge_cli_view.wasm dist/cli.view.wasm
+#   mkdir -p dist && cp <target>/wasm32-unknown-unknown/release/ethereum_client_plugin.wasm dist/client-plugin.wasm
+#   cp <view target>/wasm32-unknown-unknown/release/ethereum_cli_view.wasm dist/cli.view.wasm
 # `cargo-psibase ... -p ethbridge-pkg package` fails at packaging in a tree where that was not done.
 cargo test --target "$(rustc -vV | sed -n 's/host: //p')"   # native: logic, and the plugin against a scripted host
 rust/clpsi/tests/bridge_test.py                         # against a real node; see its header
-clpsi --dev ethbridge=<dir> describe ethbridge
-clpsi --dev ethbridge=<dir> call ethbridge deposit_request '{"amount":"0.1"}'
+clpsi --dev eth=<dir> describe eth
+clpsi --dev eth=<dir> call eth deposit_request '{"amount":"0.1"}'
 ```
 
 ## Every action of the service, and where it is
@@ -96,7 +96,7 @@ clpsi --dev ethbridge=<dir> call ethbridge deposit_request '{"amount":"0.1"}'
 | (Ethereum) `vault.deposit(account)` | `deposit_request(amount)`: described, not sent | Deposit (2) `d` | E2, E7 |
 | `deposit(block, fact)` + a `verify-eth` claim | `prove(steps)`: a receipt's step with `block` and no `batch`. The transaction carries the evidence (`host.submit_with`: the claim is the fact's commitment, the proof its witness) | Relay (6) `p`, a file's path | E3 (through the plugin, by a third account) |
 | (read) the signed-in user's own deposits (there is no list of everybody's) | `deposits(page)`, `deposit(id)`: this app's own view only | Activity (4) `Tab` | E3 |
-| `withdraw(address, amount)` (after, when needed, `tokens2.transfer` into `ethbridge.<user>.16`, added by the wallet's plugin) | `withdraw(address, amount)` | Withdraw (3) `w` | E4, E7 |
+| `withdraw(address, amount)` (after, when needed, `tokens2.transfer` into `eth.<user>.16`, added by the wallet's plugin) | `withdraw(address, amount)` | Withdraw (3) `w` | E4, E7 |
 | (read) what the bridge holds for the user | `held()` | Withdraw (3) | E3, E4 |
 | (read) the signed-in user's own withdrawals (there is no list of everybody's) | `withdrawals(page)`: this app's own view only | Activity (4) | E4, E6 |
 | `cancel(request)` | `cancel(request)` | Activity (4) `c` | E4 |
@@ -113,7 +113,7 @@ clpsi --dev ethbridge=<dir> call ethbridge deposit_request '{"amount":"0.1"}'
 
 The chain's content is private: only what is listed as public is answered to anybody.
 
-| What | The query service (`ethbridge+1`) | The client plugin |
+| What | The query service (`eth+1`) | The client plugin |
 |---|---|---|
 | An account's deposits, one deposit, its withdrawals, one withdrawal, what the bridge holds for it | to THAT account, signed in on the bridge's own host (not through another app's host or `/proxy/`): `deposits(owner!)`, `deposit(id)`, `withdrawals(owner!)`, `withdrawal(id)`, `heldFor(owner)`, REST `/held`. `owner` is required: there is no list of everybody's for anybody, and no REST list at all | to this app's own view, for the signed-in user: `deposits`, `deposit`, `withdrawals`, `held`; and `deposit_request` (it names the account) and every command (`withdraw`, `cancel`, `make_batch`, `gather`, `prove`). Any other app that calls the plugin is refused |
 | Who is signed in | | `summary().user`, `refresh().user`: to this app's own view; empty for any other caller |
@@ -127,7 +127,7 @@ send to Ethereum, carries them. Why the request ids are not: nobody but the owne
 link from a payment to an account, and the owner has it in their own withdrawal.
 
 The service's action `heldFor(account)` answers only its query service's account
-(`ethbridge+1`). A package's install makes that account, like every account of the package,
+(`eth+1`). A package's install makes that account, like every account of the package,
 an `auth-delegate` account OWNED BY THE ACCOUNT THAT INSTALLED THE PACKAGE: whoever controls
 the app's accounts can act as it (and can replace the app's code); nobody else can.
 
@@ -143,9 +143,9 @@ reads them from a file the user names (the client's `file` service, at
 most 512 KiB).
 
 - The verify service named is always `verify-eth`. A host allows it
-  because the chain says it is `ethbridge`'s: an account of the package
-  that installed `ethbridge`, owned by the same owner (on the test chain
-  the client reads exactly `ethbridge`, `ethbridge+1` (its query service),
+  because the chain says it is `eth`'s: an account of the package
+  that installed `eth`, owned by the same owner (on the test chain
+  the client reads exactly `eth`, `eth+1` (its query service),
   `ethrelay`, `verify-eth`). Nothing here can name another.
 - The claim is the fact's commitment (32 bytes), computed by
   `ethrelay-core`, the code the service recomputes it with.
@@ -157,7 +157,7 @@ most 512 KiB).
   witness (a finality update with the next committee's 512 keys) is
   105155 bytes; a receipt's about 1 KiB.
 - A BROWSER'S HOST does not carry evidence yet: there `prove` fails with
-  the host's words ("no verify service is known to be ethbridge's:
+  the host's words ("no verify service is known to be eth's:
   evidence is refused") and nothing is sent. The page says so where its
   proof buttons were.
 

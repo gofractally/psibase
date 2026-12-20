@@ -1,17 +1,23 @@
 # Ethereum bridge
 
-`ethbridge`: ETH held in a 2-of-3 vault on Ethereum, a token here, every
+`eth`: ETH held in a 2-of-3 vault on Ethereum, a token here, every
 deposit and payment proven through the Ethereum relay.
 
 Owner: btc-eth session. State: needs work (see the end). Not installed by default.
 Brought from `claude/ethbridge-stack-4` (3a94d28640) onto today's ledger.
 
+Until 20 December 2026 the account was `ethbridge` and the folder
+`apps/eth-bridge`; they are `eth` and `apps/ethereum` now, as the Bitcoin
+app's are `btc` and `apps/bitcoin`. A chain that has the old account
+installed does not take the new one by an upgrade: `eth` is another
+account. Such a chain needs a fresh boot.
+
 ```
-apps/eth-bridge/
+apps/ethereum/
   psibase.json  profile.json  terms-of-service.md  appstore/
-  service/            ethbridge: deposits, withdrawals, batches   -> server/service.wasm
+  service/            eth: deposits, withdrawals, batches         -> server/service.wasm
     src/tests.rs        tests on a simulated chain, with the relay and signing beside it
-  query/              ethbridge+1: GraphQL (and the REST answers)  -> server/query.wasm
+  query/              eth+1: GraphQL (and the REST answers)        -> server/query.wasm
   core/               amounts, the EIP-712 digest, calldata
     fixtures/           vault-fixture.json: the Ethereum test evidence (see below)
   client-plugin/      the client plugin (its own workspace)        -> client/client-plugin.wasm.br
@@ -23,14 +29,14 @@ apps/eth-bridge/
   offchain/fixtures/  makes the test evidence: the vault run in an EVM (its own workspace; native, NOT deployed)
   tests/walk.sh       the first-time walk on a real chain, from the command line
   tests/page.mjs      the page's browser test as it was on the source branch; NOT run yet
-  build.sh            ./build.sh makes eth-bridge.app/; ./build.sh test
+  build.sh            ./build.sh makes ethereum.app/; ./build.sh test
 ```
 
 ```sh
-./build.sh                        # everything, then eth-bridge.app/
+./build.sh                        # everything, then ethereum.app/
 ./build.sh test                   # core, the test evidence (16), the plugin (23), the terminal view (6), 2 tests on a simulated chain
 ./build.sh fixtures               # writes the Ethereum test evidence again (see below)
-../../tools/check-app eth-bridge  # the four checks; deploys signing and eth-relay first
+../../tools/check-app ethereum    # the four checks; deploys signing and eth-relay first
 ```
 
 ## What it depends on
@@ -40,8 +46,10 @@ apps/eth-bridge/
   validator (`isVerify`); see that app's README.
 - **`apps/signing`** (`signhash`): the three providers' keys and signatures.
   Each provider runs `apps/signing/offchain/daemon`.
-- **`tokens`**: the bridge's token. What the bridge credits is HELD FOR the
-  account by the bridge (`ethbridge.<account>.16`), which the account may
+- **`tokens`**: the bridge's token, named `eth`: the token service writes a
+  token `issuer.name`, and the name alone where it is its issuer's account
+  name, so this one is `eth`. What the bridge credits is HELD FOR the
+  account by the bridge (`eth.<account>.16`), which the account may
   withdraw into its own balance once it has accepted the token. A
   withdrawal's allowance is taken out of what is held; where that is not
   enough, the client plugin ASKS the wallet's plugin for the difference
@@ -57,7 +65,7 @@ apps/eth-bridge/
 `offchain/contracts/EthVault.sol` is a minimal Solidity 0.8.30 vault. It has no owner sweep,
 upgrade, key rotation, arbitrary-call authority or gas reimbursement mechanism.
 Three independent providers use the signing app (`signhash`, `apps/signing`).
-`ethbridge` owns a distinct key from each provider and uses child path `[0,0]`.
+`eth` owns a distinct key from each provider and uses child path `[0,0]`.
 The daemon only sees Psibase key/hash requests and needs no Ethereum RPC.
 
 Initialization requires a finalized account proof of the **compiled runtime code
