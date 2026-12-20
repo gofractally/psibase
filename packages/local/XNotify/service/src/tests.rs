@@ -1903,6 +1903,10 @@ fn an_app_whose_code_dies_is_asked_once_and_ends_no_request(
     let app = operator(&chain, "GET", "/apps?app=ntf-app", None);
     assert_eq!(app["reader"], "ntf-app");
     assert_eq!(app["asked"], false);
+    // The time it had (a quarter of a second) is counted as used, for the
+    // app and for all apps: it was counted before the server was asked.
+    assert_eq!(app["usedMs"], 250);
+    assert_eq!(app["allUsedMs"], 250);
     assert!(sent(&chain).is_empty());
     // The next (a few were arranged, one after the other) asks it
     // nothing, and the device is woken with what there is.
@@ -1945,9 +1949,10 @@ fn an_app_whose_code_dies_is_asked_once_and_ends_no_request(
     assert_eq!(given.len(), 1);
     assert_eq!(given[0]["title"], "Paid 11");
     // What its answers took of the node's time this hour is the
-    // operator's to see.
+    // operator's to see: an answer takes what it takes, not all it may.
     let app = operator(&chain, "GET", "/apps?app=ntf-app", None);
-    assert!(app["usedMs"].is_u64(), "{app}");
+    assert!(app["usedMs"].as_u64().unwrap() < 250, "{app}");
+    assert_eq!(app["usedMs"], app["allUsedMs"]);
 
     // AN OPERATOR WHO GIVES APPS' SERVERS NONE OF THE NODE'S TIME: no
     // server is asked, and nothing waits for one.
@@ -1976,17 +1981,19 @@ fn an_app_whose_code_dies_is_asked_once_and_ends_no_request(
     assert_eq!(given.len(), 1);
     assert_eq!(given[0]["title"], "ntf-app");
     assert_eq!(given[0]["text"], "New activity");
-    // With a share again: asked.
-    operator(
-        &chain,
-        "POST",
-        "/config",
-        Some(json!({ "limits": { "askHourMs": 10_000 } })),
-    );
-    assert_eq!(
-        operator(&chain, "GET", "/apps?app=ntf-app", None)["asked"],
-        true
-    );
+    // With a share again: asked. And with none for all apps together:
+    // not.
+    for (limits, asked) in [
+        (json!({ "askHourMs": 10_000 }), true),
+        (json!({ "askAllHourMs": 0 }), false),
+        (json!({ "askAllHourMs": 60_000 }), true),
+    ] {
+        operator(&chain, "POST", "/config", Some(json!({ "limits": limits })));
+        assert_eq!(
+            operator(&chain, "GET", "/apps?app=ntf-app", None)["asked"],
+            asked
+        );
+    }
     Ok(())
 }
 

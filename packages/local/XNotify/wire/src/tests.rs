@@ -331,7 +331,7 @@ fn words_are_cut_between_characters_and_a_path_stays_in_the_app() {
 fn the_limits_are_the_design_s_numbers_and_each_is_set_by_its_name() {
     let mut limits = limits();
     let named = limits.named();
-    assert_eq!(named.len(), 22);
+    assert_eq!(named.len(), 23);
     let design = [
         ("oneByOne", 3),
         ("countEveryS", 60),
@@ -385,6 +385,8 @@ fn the_limits_are_the_design_s_numbers_and_each_is_set_by_its_name() {
     assert!(!limits.set("askS", 61));
     assert!(!limits.set("askMs", 5_001));
     assert!(!limits.set("askHourMs", 600_001));
+    assert!(!limits.set("askAllHourMs", 3_600_001));
+    assert!(limits.set("askAllHourMs", 0));
     assert!(limits.set("askHourMs", 0));
     assert!(limits.set("quietAfter", 0));
 }
@@ -764,13 +766,13 @@ fn a_server_has_an_hours_share_of_the_nodes_time_and_a_new_one_the_hour_after() 
             used_us: 0
         }
     );
-    assert!(used.may_ask(&limits));
+    assert!(used.may_ask(limits.ask_hour_ms));
     // Just under the share: asked once more. At it: no more.
     let used = used.with(9_999);
-    assert!(used.at(t + 1_000).may_ask(&limits));
+    assert!(used.at(t + 1_000).may_ask(limits.ask_hour_ms));
     let used = used.with(1);
-    assert!(!used.at(t + 1_000).may_ask(&limits));
-    assert!(!used.at(t + HOUR_MS - 1).may_ask(&limits));
+    assert!(!used.at(t + 1_000).may_ask(limits.ask_hour_ms));
+    assert!(!used.at(t + HOUR_MS - 1).may_ask(limits.ask_hour_ms));
     // The hour after: nothing used.
     let after = used.at(t + HOUR_MS);
     assert_eq!(
@@ -780,13 +782,16 @@ fn a_server_has_an_hours_share_of_the_nodes_time_and_a_new_one_the_hour_after() 
             used_us: 0
         }
     );
-    assert!(after.may_ask(&limits));
+    assert!(after.may_ask(limits.ask_hour_ms));
     // A clock that went back begins an hour too: no server is left out
     // until a time that was.
     assert_eq!(used.at(t - 1).used_us, 0);
+    // The same count of all apps together, against their share.
+    assert!(!used.may_ask(10));
+    assert!(used.may_ask(11));
     // No share: nobody is asked.
     assert!(limits.set("askHourMs", 0));
-    assert!(!Used::default().at(t).may_ask(&limits));
+    assert!(!Used::default().at(t).may_ask(limits.ask_hour_ms));
     // Nothing overflows.
     let most = Used {
         hour: u64::MAX,
