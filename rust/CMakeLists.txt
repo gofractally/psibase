@@ -169,6 +169,22 @@ add_test(
 )
 set_tests_properties(t-page-queries-example-test rs-test-page-queries-example PROPERTIES TIMEOUT 600)
 
+# The build step that prepares the queries of a page of plain JavaScript files
+# (web-apps.cmake, psibase_plain_page_queries), on its own query
+# (tools/plain-page-queries-selftest). It needs the build (the target
+# PlainPageQueriesSelftest). The test imports queries.js and pql-runtime.js
+# from the step's output directory as a page does, and is red when an export
+# or a file is missing, or when one of the three files names a module other
+# than by a relative path.
+if(ENTER_PAGE_TEST_NODE)
+    add_test(
+        NAME plain-page-queries-selftest
+        COMMAND ${ENTER_PAGE_TEST_NODE} ${CMAKE_SOURCE_DIR}/tools/plain-page-queries-selftest/selftest.mjs
+            ${CMAKE_BINARY_DIR}/plain-page-queries-selftest
+    )
+    set_tests_properties(plain-page-queries-selftest PROPERTIES TIMEOUT 300)
+endif()
+
 # A package's bytes must not depend on when it was packed: a package is named
 # by the IPFS handle of its file, and the index states it
 # (gofractally/psibase#2563). The packer of the packages CMake makes
