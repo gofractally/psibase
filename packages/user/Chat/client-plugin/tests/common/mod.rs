@@ -460,6 +460,14 @@ impl Host {
         host
     }
 
+    /// Another account is signed in to this instance: the broker's `login` again, to a module that
+    /// holds what the account before it opened.
+    pub fn sign_in(&mut self, user: &str) {
+        self.user = user.to_string();
+        broker::login(plugin, user, "chat", CHAIN_ID);
+        self.serve(None);
+    }
+
     fn submit(&mut self, request: u64, actions: Vec<Action>) {
         // A transaction is signed only for a call of the page (`pageThatAsked`, Supervisor/ui/src/host/host.ts).
         if self.serving == 0 {
