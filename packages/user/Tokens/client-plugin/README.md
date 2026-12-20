@@ -216,6 +216,26 @@ A ROW'S NAME. An escrow an app keeps is "Holding" (with its tag's number
 where it has one), or what the token's issuer calls that kind of account;
 the type's number is the row's last mark and no longer in its name.
 
+THE PAGE (`ui/src/components/coin.tsx`, the rules between `coin:begin` and
+`coin:end` of `ui/src/wallet.css`). A coin is in every row of the list, at
+the head of a token's screen, and at the head of an issuer's group (the
+issuer's mark: the back of its token of the lowest number). A press on a
+row's coin turns it where it is to its issuer's side; the back is asked
+for when a coin is first turned, never before. The coin at the head of a
+token's screen opens it large, where it turns, says who issued it, links
+to the issuer's own page for the token (its terms address), and has "Draw
+again" (`redraw_coin`). A turned coin shows its front again after 7
+seconds (`BACK_MS`): a matter of what is on screen, and nothing is read,
+asked or kept because that time passed; for a person who asked for less
+motion it changes side with no turn. Where the issuer's plugin drew
+nothing the front is the token's uploaded icon or its lettered disc, and
+the back the wallet's own disc of the issuer. The page's tests:
+`ui/src/components/coin.test.tsx` (a drawing is the `src` of an image and
+never markup), `ui/e2e/coin-guard.mjs` (in Chromium and in Playwright's
+WebKit: such an image runs nothing, asks for nothing, and moves nothing
+around the wallet's box; with the two cases that show the walk would see
+it), `ui/e2e/coins.mjs` (the page on a chain with psi).
+
 `tests/coins.rs` holds all of the above; `tests/groups.rs` and
 `tests/words.rs` the row's name and mark.
 

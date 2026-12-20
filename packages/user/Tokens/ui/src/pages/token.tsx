@@ -9,6 +9,7 @@ import { Actions } from "@/components/actions";
 import { ActivityList } from "@/components/activity-list";
 import { AddressHistory } from "@/components/address-history";
 import { AmountDialog } from "@/components/amount-dialog";
+import { HeroCoin } from "@/components/coin";
 import {
     BalanceGroups,
     GroupNotes,
@@ -21,7 +22,6 @@ import { TokenHeading } from "@/components/own-name";
 import { Back, Panel } from "@/components/screen";
 import { SetUpEscrow } from "@/components/set-up-escrow";
 import { TokenFacts } from "@/components/token-facts";
-import { TokenIcon } from "@/components/token-icon";
 
 import { useAcceptance } from "@/hooks/use-acceptance";
 import { useCommand } from "@/hooks/use-command";
@@ -449,11 +449,13 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
                 <Back />
                 <div className="lg:flex lg:items-center lg:gap-4 lg:px-2 lg:pt-5">
                     <div className="px-5 pb-3 pt-2 text-center lg:flex lg:min-w-0 lg:flex-1 lg:items-center lg:gap-4 lg:pb-3.5 lg:text-left">
-                        <TokenIcon
-                            tokenId={tokenId}
-                            icon={token.icon}
+                        <HeroCoin
+                            key={tokenId}
+                            user={user}
+                            token={token}
                             accepted={iconShownFor(wallet, user, tokenId)}
-                            className="mx-auto mb-2 size-14 text-xl lg:mx-0 lg:mb-0 lg:shrink-0"
+                            unique={groups.data?.token_name ?? name}
+                            className="mx-auto mb-2 lg:mx-0 lg:mb-0"
                         />
                         <TokenHeading
                             user={user}

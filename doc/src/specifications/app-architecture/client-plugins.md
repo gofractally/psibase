@@ -2330,7 +2330,9 @@ Known shortcuts and gaps in the prototype:
   `account_kinds.rs`, `plain.rs`); psi's plugin answering both
   (`packages/user/Psi/client-plugin/src/coin.rs`); the wallet's plugin asking, keeping and
   answering its own view (`packages/user/Tokens/client-plugin/src/coins.rs`, the live field
-  `coins`, the call `redraw_coin`). *Not built:* a host call "as nobody"
+  `coins`, the call `redraw_coin`); the wallet's page drawing a coin only as an image in a
+  box of its own size (`packages/user/Tokens/ui/src/components/coin.tsx`, held in two
+  browser engines by `ui/e2e/coin-guard.mjs`). *Not built:* a host call "as nobody"
   (gofractally/psibase#2866), which would let a wallet ask any issuer; an app's kinds asked
   of a keeper that is not the token's issuer.
 

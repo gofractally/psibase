@@ -982,3 +982,58 @@ fn the_issuer_names_the_account_it_keeps_and_no_other_keeper_is_asked() {
     );
     assert!(asked_of_apps(psibase_client_plugin::account_kinds::METHOD).is_empty());
 }
+
+fn kept_for_the_page(name: &str, bytes: &[u8]) {
+    let file = format!(
+        "{}/../ui/src/fixtures/{name}.bin",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    if std::env::var_os("PSIO_WRITE_FIXTURES").is_some() {
+        std::fs::write(&file, bytes).unwrap();
+    }
+    assert!(
+        std::fs::read(&file).unwrap_or_else(|_| panic!("{file} (PSIO_WRITE_FIXTURES=1 writes it)"))
+            == bytes,
+        "{name}: what the plugin says changed; write the file again and run the page's tests"
+    );
+}
+
+/// THE COINS AS THE PAGE READS THEM (`ui/src/queries/coins.graphql`): the
+/// request and the answer are kept beside the page's tests
+/// (`ui/src/fixtures/coins.*.bin`), which make the same request and read
+/// the same answer. Three tokens: psi, drawn by psi's plugin; bob's
+/// points, of an issuer she accepted no token of (no coin); and a pool's
+/// share, whose coin is the halves of psi's and of gold's, the first
+/// drawn and the second not answered yet.
+#[test]
+fn the_pages_coins_query_and_its_answer() {
+    let subscription = start();
+    register(HASHED);
+    let mut rows = alices();
+    rows.push(row("alice", "alice", 0, &token(20, "exchange", "pool-1-7")));
+    answered(subscription, &rows);
+
+    let query = Prepared::new(COINS);
+    let request = query.request(r#"{"tokens":[1,9,20],"side":0,"detail":0}"#);
+    kept_for_the_page("coins.request", &request);
+    let page = open(7, request);
+    let asked = asked_coins();
+    reply(request_of(&asked, 1), OK, drawn("111"));
+    reply(request_of(&asked, 20), OK, halves(1, 7));
+    let answered = last(page);
+    let said = query.read(&answered.answer);
+    assert_eq!(said["errors"], Value::Null, "{said}");
+    assert_eq!(
+        said["data"]["coins"],
+        json!([
+            { "token": 1, "svg": drawing("111"), "halves": [] },
+            { "token": 9, "svg": "", "halves": [] },
+            { "token": 20, "svg": "", "halves": [
+                { "token": 1, "label": "psi", "svg": drawing("111") },
+                { "token": 7, "label": format!("{HASHED}.gold"), "svg": "" },
+            ] },
+        ]),
+        "{said}"
+    );
+    kept_for_the_page("coins.answer", &answered.answer);
+}
