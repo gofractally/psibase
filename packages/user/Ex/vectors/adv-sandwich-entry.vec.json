@@ -3,7 +3,7 @@
   "name": "adv-sandwich-entry",
   "rules": ["4", "9"],
   "note": "adv-sandwich: a clean entry of 10,000,000 base gives victor 4,985,065 shares (market 2: the same pool, untouched). In market 1 mallory sells base just before his entry and buys it back just after. With `atLeast` set to the clean figure victor is refused; without it he gets fewer shares, the loss bounded by the pool's move.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -39,7 +39,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",
@@ -64,7 +64,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [2, 1, 2, 1001, 4, 4, 0]
+            "fields": [2, 1, 2, 1001, 4, 4, 0, 4]
           },
           {
             "name": "poolChanged",

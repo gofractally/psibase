@@ -3,7 +3,7 @@
   "name": "place-least-pool",
   "rules": ["6", "N6", "TS A2", "TS 6"],
   "note": "N6 where an order is placed (TS A2: a bid crosses the pool when one atom can be bought within its price). Market 1 is the least pool there is, one atom of each: its last atom is not for sale, so a bid crosses nothing at any price and rests, post only too, at four times the pool's price. Market 2 holds two base atoms to one quote atom: one atom is bought for 1 and the pool then stands at 2. A post-only bid at 2 `would cross`; one grid position under 2 rests; a plain bid at 2 takes that one atom from the pool (1, and a fee of 1) and rests the other 99; the pool is then at its last base atom and a post-only bid at 2 rests.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",
@@ -86,7 +86,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [2, 1, 2, 2000, 4, 4, 0]
+            "fields": [2, 1, 2, 2000, 4, 4, 0, 4]
           },
           {
             "name": "poolChanged",

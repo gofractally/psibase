@@ -3,7 +3,7 @@
   "name": "take-level-nothing-paid",
   "rules": ["9", "TS H2", "TS G1"],
   "note": "TS H2: a sell's level leg that would pay nothing is not made and the take ends. A bid at 0.125: a sell of 7 would receive floor(0.875) = 0: `nothing done`; a sell of 8 receives 1 and pays the fee 1 on top.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 0, "listable": true },
     { "id": 2, "precision": 0, "listable": true }
@@ -32,7 +32,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 0, 0]
+            "fields": [1, 1, 2, 1000, 3, 0, 0, 0]
           },
           {
             "name": "poolChanged",

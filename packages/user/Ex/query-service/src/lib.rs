@@ -292,6 +292,9 @@ mod service {
     struct Config {
         grid_bits: i32,
         max_levels: i32,
+        /// The least a take may hand over, in atoms of the token it pays
+        /// with: `max(1, minTake)`, and never more than one whole token.
+        min_take: u64,
         /// STAGE 2: false.
         margin_open: bool,
     }
@@ -316,6 +319,9 @@ mod service {
         base: u32,
         quote: u32,
         base_precision: i32,
+        /// The quote token's precision as the market keeps it (a buy's least
+        /// take is held to one whole quote token).
+        quote_precision: i32,
         fee_ppm: u32,
         share_token: u32,
         side_pool_of: Option<u32>,
@@ -585,6 +591,7 @@ mod service {
             base: m.base,
             quote: m.quote,
             base_precision: m.bp as i32,
+            quote_precision: m.qp as i32,
             fee_ppm: m.fee_ppm,
             share_token: m.share_token,
             side_pool_of: share_of(m.base).or_else(|| share_of(m.quote)),
@@ -711,6 +718,7 @@ mod service {
             Config {
                 grid_bits: math::GRID_BITS as i32,
                 max_levels: config().max_levels as i32,
+                min_take: config().min_take,
                 margin_open: false,
             }
         }

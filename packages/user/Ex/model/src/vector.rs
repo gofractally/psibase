@@ -111,6 +111,13 @@ pub fn setup(v: &Value) -> R<Model> {
     {
         m.max_levels = n as u32;
     }
+    // The least take a vector plays at; none stated: the default.
+    if let Some(n) = v.get("config").and_then(|c| c.get("min_take")) {
+        m.min_take = match n {
+            Value::String(t) => t.parse().map_err(|_| format!("config.min_take: {t}"))?,
+            n => n.as_u64().ok_or("config.min_take: not a u64")?,
+        };
+    }
     Ok(m)
 }
 
@@ -183,6 +190,7 @@ pub fn action(name: &str, a: &Value) -> R<Action> {
             at_least: big(a, "atLeast")?,
         },
         "setMaxLevels" => Action::SetMaxLevels { n: small(a, "n")? },
+        "setMinTake" => Action::SetMinTake { n: big(a, "n")? },
         "toMargin" => Action::ToMargin {
             market: small(a, "market")?,
             token: small(a, "token")?,
@@ -280,6 +288,7 @@ pub fn action_json(a: &Action) -> (&'static str, Value) {
             json!({ "market": market, "mode": mode, "side": side, "amount": s(amount), "worstPrice": ratio(worst_price), "atLeast": s(at_least) }),
         ),
         Action::SetMaxLevels { n } => ("setMaxLevels", json!({ "n": n })),
+        Action::SetMinTake { n } => ("setMinTake", json!({ "n": s(n) })),
         Action::ToMargin {
             market,
             token,
@@ -379,6 +388,7 @@ fn event(e: &Event) -> Value {
             share_token,
             base_precision,
             side_pool_of,
+            quote_precision,
         } => (
             "marketCreated",
             json!([
@@ -388,10 +398,14 @@ fn event(e: &Event) -> Value {
                 fee_ppm,
                 share_token,
                 base_precision,
-                side_pool_of
+                side_pool_of,
+                quote_precision
             ]),
         ),
-        Event::ConfigChanged { max_levels } => ("configChanged", json!([max_levels])),
+        Event::ConfigChanged {
+            max_levels,
+            min_take,
+        } => ("configChanged", json!([max_levels, s(min_take)])),
         Event::PoolChanged {
             market,
             x,
@@ -825,7 +839,7 @@ pub const TEXTS: &[&str] = &[
 pub const RULES: &[&str] = &[
     "T0", "N1", "N2", "N3", "N4", "N5", "N6", "N7", "S1", "E2", "E4", "E5", "E6", "I1", "I2", "I3",
     "I4", "I5", "I6", "0", "1", "2", "3", "4", "4b", "4c", "5", "6", "7", "7b", "8", "9", "11",
-    "12", "M",
+    "11b", "12", "M",
 ];
 
 /// The rules and refusal texts no vector of the set covers.

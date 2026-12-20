@@ -3,7 +3,7 @@
   "name": "history-two-takes-one-second",
   "rules": ["9", "M"],
   "note": "List (17): every transfer of a trade names it: `data.t` is the `seq` the action's `traded` carries, and nothing else tells two trades apart. A market with NO fee. Carol walks the pool up to bob's ask at 100.125 and into it. Then, in ONE second: dave buys 8 atoms wholly from that level (801 quote: its fill, his payment into PAID); erin sells into the pool, which is then the better price; dave buys 8 atoms again, wholly from the pool, for 801 quote too (his payment, the pool's fill). Dave's two takes are equal in market, side, order, base, quote and fee, their four transfers follow one another in the token service's sequence in the order ONE take's would, and only `t` says they are two. Carol's take and a placing that traded (frank's, whose rest names the trade too) name theirs; a placing that did not trade, a cancel and a claim name none.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "1" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -38,7 +38,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 0, 3, 4, 0]
+            "fields": [1, 1, 2, 0, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

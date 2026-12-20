@@ -26,8 +26,10 @@ pub struct Picture {
     pub gens: BTreeMap<GenKey, (u64, u128, u128, bool)>,
     pub orders: BTreeMap<u64, MyOrder>,
     pub max_levels: u32,
+    pub min_take: u64,
     pub tape: BTreeMap<u64, (u32, u8, u64, u64)>,
-    pub markets: BTreeMap<u32, (u32, u32, u32, u32, u8, u32)>,
+    /// (base, quote, fee, share token, base precision, side pool of, quote precision)
+    pub markets: BTreeMap<u32, (u32, u32, u32, u32, u8, u32, u8)>,
 }
 
 fn gen_key(key: &(u32, u8, u32), g: u32) -> GenKey {
@@ -61,6 +63,7 @@ impl Picture {
     pub fn read(m: &Model) -> Picture {
         let mut p = Picture {
             max_levels: m.max_levels,
+            min_take: m.min_take,
             ..Picture::default()
         };
         for (id, mk) in &m.markets {
@@ -74,6 +77,7 @@ impl Picture {
                     mk.share_token,
                     mk.bp,
                     m.share_of(mk.base).or(m.share_of(mk.quote)).unwrap_or(0),
+                    mk.qp,
                 ),
             );
         }
@@ -112,6 +116,7 @@ impl Picture {
                 share_token,
                 base_precision,
                 side_pool_of,
+                quote_precision,
             } => {
                 self.markets.insert(
                     *market,
@@ -122,6 +127,7 @@ impl Picture {
                         *share_token,
                         *base_precision,
                         *side_pool_of,
+                        *quote_precision,
                     ),
                 );
             }
@@ -190,7 +196,13 @@ impl Picture {
                     .entry(*seq)
                     .or_insert((*market, *side, *base, *quote));
             }
-            Event::ConfigChanged { max_levels } => self.max_levels = *max_levels,
+            Event::ConfigChanged {
+                max_levels,
+                min_take,
+            } => {
+                self.max_levels = *max_levels;
+                self.min_take = *min_take;
+            }
         }
     }
 
@@ -231,10 +243,11 @@ impl Picture {
 
     /// The picture against a fresh read.
     pub fn agrees(&self, m: &Model) -> Result<(), String> {
-        if self.max_levels != m.max_levels {
+        if (self.max_levels, self.min_take) != (m.max_levels, m.min_take) {
             return Err(format!(
-                "config: pictured {}, is {}",
-                self.max_levels, m.max_levels
+                "config: pictured {:?}, is {:?}",
+                (self.max_levels, self.min_take),
+                (m.max_levels, m.min_take)
             ));
         }
         let fresh = Picture::read(m);

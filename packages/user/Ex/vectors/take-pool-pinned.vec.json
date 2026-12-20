@@ -3,7 +3,7 @@
   "name": "take-pool-pinned",
   "rules": ["9", "N2", "N4", "I1", "I6", "TS A1"],
   "note": "The pinned pool leg as a buy, then a sell of the same pool back down to 100 as a Ratio: the fee of a sell is in base, on top.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

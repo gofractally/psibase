@@ -3,7 +3,7 @@
   "name": "proportion-enter-refusals",
   "rules": ["4c", "4b", "4", "E2"],
   "note": "Rule 4c's refusals, in their order. Rule 4b's first, as the read gives them: `no market` (whatever the rest); `not this market's token` (a token that does not exist; the market's own share token) before the amount is looked at; `zero amount` before `atMost` is; `overflow` when the other token's amount does not fit a u64, before `atMost` is looked at. Then `too much`, by an account that holds nothing (erin): the bound is tested before the funds. Then rule 4's own, with the two amounts: `insufficient funds` where the sender lacks either (erin, nothing; frank, who holds 5,000,000 base and 99,999,999 quote: 1,000,000 base asks for 100,000,000 quote, one atom more than he holds, and 5,000,001 base is more than he holds). What the sender must hold is the two amounts, never `atMost`: with a bound of 2^64 - 1 frank enters 999,999 base and 99,999,900 quote. `too few shares`: one quote atom asks for one base atom, and one share costs 100 quote atoms.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -38,7 +38,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

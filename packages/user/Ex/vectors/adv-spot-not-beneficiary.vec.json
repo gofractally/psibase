@@ -3,7 +3,7 @@
   "name": "adv-spot-not-beneficiary",
   "rules": ["S1", "7", "7b", "8", "1", "2"],
   "note": "adv-spot: mallory names bob's orders and bob's rows in every way there is: cancel and claim of his orders (`not owner`), cancelAll (hers only: `nothing done`), her own transfers out of and into his spot row and the pool's and a level's rows (Tokens refuses). No transfer leaves bob's spot row.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -37,7 +37,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

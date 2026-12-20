@@ -846,6 +846,9 @@ impl Host {
     /// The same over tokens and balances of a test's own (tokens of other places than `ledger`'s).
     pub fn on(ledger: Ledger) -> Host {
         let mut chain = MockEx::new(ledger);
+        // (The least take at one atom: these tests trade small amounts, as the small-amount vectors do.
+        // The rule itself, at the service's default and as `ex` sets it: intents.rs.)
+        chain.model.min_take = 1;
         // (The exchange's rows link their transfers by counterparty: the pair's read has the history to
         // give. NOT THE EXCHANGE OF TODAY, whose rows are not linked and whose pair reads empty on a chain:
         // `MockTokens::links`.)

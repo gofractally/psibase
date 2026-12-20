@@ -3,7 +3,7 @@
   "name": "enter-quote-only",
   "rules": ["4"],
   "note": "The mirror of the worked example: 200,000,000 quote and no base; the entrant BUYS base from the pool, the fee is quote.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -34,7 +34,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

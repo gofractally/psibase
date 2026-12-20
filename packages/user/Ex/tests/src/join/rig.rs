@@ -363,6 +363,7 @@ impl Rig {
                 *at_least,
             ),
             A::SetMaxLevels { n } => b.set_max_levels(sender, *n),
+            A::SetMinTake { n } => b.set_min_take(sender, *n),
             A::TokensTransfer {
                 token,
                 from,

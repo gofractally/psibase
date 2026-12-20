@@ -3,7 +3,7 @@
   "name": "events-px-small-take",
   "rules": ["9"],
   "note": "Lists 13, 14 (the stress driver's finding F2): `traded` carries `px`, the price REACHED by the final fill, as `Px { m, x }` = m * 2^x with 2^31 <= m < 2^32, and `last` is set from it by every trade. A pool at 1.0000 (m 2147483648, x -31), base precision 4. A take of 1 base atom pays 2 quote and a fee of 1; its `px` is the pool's price after it, 713000002 / 712999999 taken down: m 2147483657, not 2.0. A take of 20 atoms (the least order there, which printed 1.05 under list 12) and one of 100,000 say the pool's price after them too, and a sale of 1 atom moves it 6 steps of 2^-31 back. `final.queries` holds `market.last`, the last `px`.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "1" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 8, "listable": true }
@@ -32,7 +32,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 3000, 3, 4, 0]
+            "fields": [1, 1, 2, 3000, 3, 4, 0, 8]
           },
           {
             "name": "poolChanged",

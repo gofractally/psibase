@@ -3,7 +3,7 @@
   "name": "take-level-bid-rest-whole",
   "rules": ["9", "8"],
   "note": "Point 6, (a), at its bound: a bid filled in part, and its rest taken whole by a seller who hands over EXACTLY the base that buys it. The pool is first walked down to 99.75, so that each sell goes to the level alone. A bid for 200,003 at 99.75 (19,950,300 quote); a sell of 100,000 gets 9,975,000 and leaves 9,975,300, which 100,004 base buy (100,003.0075 rounded up): the sell of 100,004 gets all 9,975,300. The maker is paid 200,004 base.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

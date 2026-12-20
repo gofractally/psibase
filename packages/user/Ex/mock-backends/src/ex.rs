@@ -45,6 +45,7 @@ struct MarketCreated {
     share_token: u32,
     base_precision: u8,
     side_pool_of: u32,
+    quote_precision: u8,
 }
 #[derive(PsszPack)]
 struct PoolChanged {
@@ -105,6 +106,7 @@ struct OrderChanged {
 #[derive(PsszPack)]
 struct ConfigChanged {
     max_levels: u32,
+    min_take: u64,
 }
 
 fn account(name: &str) -> AccountNumber {
@@ -122,6 +124,7 @@ fn record(e: &Event) -> (u8, Option<String>, Vec<u8>) {
             share_token,
             base_precision,
             side_pool_of,
+            quote_precision,
         } => (
             0,
             None,
@@ -133,6 +136,7 @@ fn record(e: &Event) -> (u8, Option<String>, Vec<u8>) {
                 share_token: *share_token,
                 base_precision: *base_precision,
                 side_pool_of: *side_pool_of,
+                quote_precision: *quote_precision,
             }),
         ),
         Event::PoolChanged {
@@ -238,11 +242,15 @@ fn record(e: &Event) -> (u8, Option<String>, Vec<u8>) {
             }),
         ),
         // (Number 5 was `balanceChanged`: it is gone and is not used again.)
-        Event::ConfigChanged { max_levels } => (
+        Event::ConfigChanged {
+            max_levels,
+            min_take,
+        } => (
             6,
             None,
             psio::to_pssz(&ConfigChanged {
                 max_levels: *max_levels,
+                min_take: *min_take,
             }),
         ),
     }
@@ -870,6 +878,7 @@ impl MockEx {
             "base": m.base,
             "quote": m.quote,
             "basePrecision": m.bp,
+            "quotePrecision": m.qp,
             "feePpm": m.fee_ppm,
             "shareToken": m.share_token,
             "sidePoolOf": side_pool_of,
@@ -948,7 +957,7 @@ impl MockEx {
         let market_of = |f: &Field| f.need("market").map(|m| m as u32);
         Ok(match field.name.as_str() {
             "config" => {
-                json!({ "gridBits": 10, "maxLevels": self.model.max_levels, "marginOpen": false })
+                json!({ "gridBits": 10, "maxLevels": self.model.max_levels, "minTake": self.model.min_take, "marginOpen": false })
             }
             // A market's records: handed by `ex` (the chain's own count, the open block's too), and taken
             // by the index (the finished blocks').

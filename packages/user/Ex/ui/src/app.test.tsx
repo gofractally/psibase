@@ -629,33 +629,41 @@ describe("the page", () => {
         expect((doc.querySelector("#price") as HTMLInputElement).value).toBe("0.000007123");
         await until(() => !!doc.querySelector("#rests"));
         expect(said("#rests")).toMatch(/^0\.0000071\d+$/);
-        // A BUY OF 3 PSI AT THE MARKET costs 0.0000225 BTC and a fee: what is left is read to the last place.
+        // A BUY OF 3 PSI AT THE MARKET would pay 0.0000225 BTC: under the exchange's least (10,000 of BTC's smallest units, fee
+        // included). The form says so while the amount is typed, and a press sends nothing.
         const before = (await first(mock.balances([3])))[0].spot;
         await press(".types button:nth-child(2)");
         await type(doc.querySelector("#amount") as HTMLInputElement, "3");
+        await until(() => said("#msg") !== "");
+        expect(said("#msg")).toBe("Amount too small");
+        await press("#go");
+        await until(() => !(doc.querySelector("#go") as HTMLButtonElement).disabled);
+        expect([said("#msg"), said("#toast").startsWith("Bought"), (await first(mock.balances([3])))[0].spot]).toEqual(["Amount too small", false, before]);
+        // A BUY OF 30 PSI costs some 0.000226 BTC with its fee: what is left is read to the last place.
+        await type(doc.querySelector("#amount") as HTMLInputElement, "30");
         await until(() => /\d/.test(said("#est")));
-        expect(said("#est")).toMatch(/^≈ 0\.0000225\d* BTC$/);
+        expect([said("#est"), said("#msg")]).toEqual([expect.stringMatching(/^≈ 0\.000226\d* BTC$/), ""]);
         await press("#go");
         await until(() => said("#toast").startsWith("Bought"));
         const after = (await first(mock.balances([3])))[0].spot;
-        expect([said("#toast"), before - after > 2250n && before - after < 2300n]).toEqual(["Bought 3 PSI", true]);
+        expect([said("#toast"), before - after > 22500n && before - after < 23000n]).toEqual(["Bought 30 PSI", true]);
         await press('#atabs [data-atab="balances"]');
         const written = (atoms: bigint) => `0.${String(atoms).padStart(8, "0").replace(/0+$/, "")}`;
         await until(() => said('#acct tr[data-token="3"] [data-available]') === written(after));
         expect(said('#acct tr[data-token="3"] [data-available]')).toBe(written(after));
         expect(written(after).length).toBeGreaterThan(8);
-        // The person's shares are worth 0.3 BTC, which is not "0"; nor is the pool's size.
+        // The person's shares are worth some 0.3 BTC (the pool's 0.15 and what the purchase paid, twice), which is not "0"; nor is the pool's size.
         const made = (await first(mock.markets(100, null))).find((m) => m.base.id === 1 && m.quote.id === 3)!, pool = made.pool; // prettier-ignore
-        expect(said(`#acct tr[data-token="${made.share_token}"] [data-share-worth]`)).toBe("≈ 0.3 BTC");
+        expect(said(`#acct tr[data-token="${made.share_token}"] [data-share-worth]`)).toBe("≈ 0.3005 BTC");
         // LEAVING THE POOL with every share: what comes back, each amount in its own token's places.
         await press('#atabs [data-atab="pool"]');
-        expect(said("#poolsize")).toBe("0.3 BTC");
+        expect(said("#poolsize")).toBe("0.3005 BTC");
         await press('[data-pool="leave"]');
         await press("#x-max");
         await until(() => /\d/.test(said("#x-out")));
         const back = /^([\d,.]+) PSI \+ (0\.\d+) BTC$/.exec(said("#x-out"));
         expect(back?.[2]).toBe(written(pool.quote + pool.fee_quote));
-        expect(written(pool.quote + pool.fee_quote)).toMatch(/^0\.1500\d*[1-9]$/);
+        expect(written(pool.quote + pool.fee_quote)).toMatch(/^0\.1502\d*[1-9]$/);
         await press("#dlg button.ghost");
 
         // THE OTHER WAY ROUND IN PLACES: priced in USD (4 places) at 0.000015. The price still has its digits, and is typed with them.

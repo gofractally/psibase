@@ -3,7 +3,7 @@
   "name": "enter-worked-example",
   "rules": ["4", "N4", "I1", "I5", "TS A1"],
   "note": "The example of design 1.10 recomputed WITH the fee pot: pool 1,000,000,000 / 2,000,000,000, 1,000,000,000 shares, fee 1,000 ppm; the entrant brings 100,000,000 base and no quote. The design's figures (48,784,455 converted; 48,784,454 shares) had the fee inside the reserves.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -34,7 +34,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

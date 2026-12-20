@@ -252,6 +252,9 @@ pub mod ui {
     )]
     pub struct ConfigChanged {
         pub maxLevels: u32,
+        /// The least take as it stands (`math::least_take`): the event says
+        /// the whole configuration, whichever figure was set.
+        pub minTake: u64,
     }
 
     #[derive(
@@ -274,6 +277,9 @@ pub mod ui {
         pub shareToken: u32,
         pub basePrecision: u8,
         pub sidePoolOf: u32,
+        /// The quote token's precision as the market keeps it (`MarketRow.qp`):
+        /// a buy's least take is held to one whole quote token.
+        pub quotePrecision: u8,
     }
 
     #[derive(
@@ -400,6 +406,9 @@ pub mod tables {
         pub next_market: u32,
         pub next_order: u64,
         pub max_levels: u32,
+        /// The least a take may hand over, in atoms of the token it pays
+        /// with (`math::least_take`; point 6, (b)). Rule 11b sets it.
+        pub min_take: u64,
     }
     impl ConfigRow {
         #[primary_key]
@@ -432,6 +441,9 @@ pub mod tables {
         /// The two tokens, the lower number first: the pair's key.
         pub lo: u32,
         pub hi: u32,
+        /// The quote token's precision, read once at creation as `bp` is: a
+        /// buy's least take is held to one whole quote token.
+        pub qp: u8,
     }
     impl MarketRow {
         /// One market per pair and fee, either orientation (B6).
@@ -881,6 +893,12 @@ pub mod service {
     #[action]
     fn setMaxLevels(n: u32) {
         done(rules::set_max_levels(&mut OnChain::new(), n))
+    }
+
+    /// Rule 11b: the least take, in atoms. Only `ex` itself.
+    #[action]
+    fn setMinTake(n: u64) {
+        done(rules::set_min_take(&mut OnChain::new(), n))
     }
 
     /// Rule 12: stage 2. The three shapes exist; all answer `margin not open`.

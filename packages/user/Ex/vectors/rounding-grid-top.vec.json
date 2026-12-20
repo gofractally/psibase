@@ -3,7 +3,7 @@
   "name": "rounding-grid-top",
   "rules": ["6", "9", "N1", "N3", "TS A3"],
   "note": "The top of what a u64 can pay: an ask at (1023, 54), 18,428,729,675,200,069,632 quote atoms a base atom (precisions 0 and 8; the edge is the size of the price, not the precision). The pool sells all but its last atom on the way there (999,999 of 1,000,000). One atom of the level costs a u64; two do not fit: `overflow` (an amount paid). A buyer who can pay the pool's leg (999,999,000,000 and its fee, of his 2,000,000,000,000) and not the one atom: `insufficient funds`. A bid whose offer does not fit: `overflow`.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 0, "listable": true },
     { "id": 2, "precision": 8, "listable": true }
@@ -33,7 +33,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 0, 0]
+            "fields": [1, 1, 2, 1000, 3, 0, 0, 8]
           },
           {
             "name": "poolChanged",

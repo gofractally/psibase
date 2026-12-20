@@ -3,7 +3,7 @@
   "name": "events-enter-conversion",
   "rules": ["4", "M"],
   "note": "Rule 4 (list 8): an entry in the pool's own proportion converts nothing and is not on the tape; an entry with quote only buys base from bob's ask and from the pool and emits `traded` with side 0 and the conversion's base, quote and fee; an entry with base only sells and emits it with side 1. List (17): every transfer of an entry that converted names that trade (`data.t` = the `seq` its `traded` carries); the transfers of the entry that converted nothing name none.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

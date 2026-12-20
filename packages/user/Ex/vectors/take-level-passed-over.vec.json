@@ -3,7 +3,7 @@
   "name": "take-level-passed-over",
   "rules": ["9", "7", "N7", "TS G1", "TS X2"],
   "note": "TS G1 and X2: two bids of 13 at 99.875 (1,299 quote each); a sell of 25 into the level; one order is cancelled: the level holds 51 quote and cannot buy one atom, but is still open. The next sell closes it and passes it over (it counts toward max_levels, not in `levels`) and fills the bid below.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "1" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

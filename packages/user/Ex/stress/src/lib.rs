@@ -225,7 +225,8 @@ impl World {
         }
         let setup = json!({
             "v": 1, "name": "", "rules": [], "note": "",
-            "config": { "max_levels": max_levels },
+            // (The least take at one atom: the bounds are held where the configuration lets the smallest takes through.)
+            "config": { "max_levels": max_levels, "min_take": "1" },
             "tokens": tokens.iter().map(|(id, p)| json!({ "id": id, "precision": p, "listable": true })).collect::<Vec<_>>(),
             "accounts": accounts,
             "funds": funds.iter().map(|(a, t, v)| json!({ "account": a, "token": t, "spot": v.to_string() })).collect::<Vec<_>>(),

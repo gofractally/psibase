@@ -3,7 +3,7 @@
   "name": "place-minimum",
   "rules": ["6", "N5"],
   "note": "N5 where a price is under one quote atom a base atom: at 0.125 (512, -12), precision 0, the minimum is one atom by MINB but 8 atoms by quote_floor(b, P) >= 1; at 0.25, 4 atoms.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 0, "listable": true },
     { "id": 2, "precision": 0, "listable": true }
@@ -32,7 +32,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 0, 0]
+            "fields": [1, 1, 2, 1000, 3, 0, 0, 0]
           },
           {
             "name": "poolChanged",

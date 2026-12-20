@@ -3,7 +3,7 @@
   "name": "adv-rounding-small-trades",
   "rules": ["9", "4", "5", "N4", "I6"],
   "note": "adv-rounding: mallory makes 60 round trips of one atom and of near-minimum sizes (buy then sell the same base), and enters and leaves the pool with dust. Every rounding is against her: her base ends where it began, her quote lower; the pot only grows.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "1" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -38,7 +38,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

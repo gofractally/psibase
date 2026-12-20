@@ -86,6 +86,9 @@ fn start(faults: Faults, pools: &Pools) -> Model {
     ledger.fund(&Address::spot("poor"), 2, 5_000, terms::SPOT);
     let mut m = Model::new(ledger);
     m.faults = faults;
+    // The stream takes amounts of any size, down to one atom: it plays with
+    // no least take (the vectors `take-least-*` and `tests/hand.rs` hold it).
+    m.min_take = 1;
     for (base, quote, x, y, fee) in *pools {
         m.apply(
             1,

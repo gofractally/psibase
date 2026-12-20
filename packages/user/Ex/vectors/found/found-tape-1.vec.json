@@ -3,7 +3,7 @@
   "name": "found-tape-1",
   "rules": ["stress"],
   "note": "FOUND by the stress driver, strategy `tape`, seed 1: one's own level printed a last price of 4416.000000 with the pool at 4096.000000 before and 4096.000000 after it (+7.8%), a take of 1 base atoms, for 2.0 quote atoms; no buy moves the pool there (it holds one base atom). Shrunk from 3 steps to 3.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "1" },
   "tokens": [
     { "id": 1, "precision": 0, "listable": true },
     { "id": 2, "precision": 0, "listable": true }
@@ -40,7 +40,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 300, 3, 0, 0]
+            "fields": [1, 1, 2, 300, 3, 0, 0, 0]
           },
           {
             "name": "poolChanged",

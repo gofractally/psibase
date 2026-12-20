@@ -121,6 +121,7 @@ pub fn model(open: &Open, funds: Option<(u64, u64)>) -> Model {
         .unwrap_or(0);
     model.ledger = ledger;
     model.max_levels = open.max_levels;
+    model.min_take = open.min_take;
     model.next_market = m.id + 1;
     model.markets.insert(
         m.id,
@@ -128,6 +129,7 @@ pub fn model(open: &Open, funds: Option<(u64, u64)>) -> Model {
             base: m.base,
             quote: m.quote,
             bp: m.bp,
+            qp: open.qp,
             fee_ppm: m.fee_ppm,
             share_token: m.share_token,
             x: m.x,

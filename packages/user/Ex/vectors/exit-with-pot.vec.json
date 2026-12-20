@@ -3,7 +3,7 @@
   "name": "exit-with-pot",
   "rules": ["5", "N6", "I5", "TS 5", "TS A1"],
   "note": "Rule 5: after trades have filled the pot, leaving receives floor of the reserves AND of the pot per share; `insufficient shares` (0; more than held; a stranger), `too little` (either side), `pool too small` (N6: the shares there are cannot ALL leave, for that would empty the pool; all but one can, and the pool is then 2 base atoms and 100 quote atoms under the one share, which cannot leave), `no market`.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

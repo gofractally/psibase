@@ -287,7 +287,9 @@ fn the_tape_the_candles_and_the_points_are_what_was_traded(chain: Chain) -> Resu
         json!({ "trades": 2, "open": px(&t4), "high": px(&t5), "low": px(&t4), "close": px(&t5) })
     );
     // A take of one atom says the price the pool reached, like any other
-    // (list 13): no rounding of its own amounts is in it.
+    // (list 13): no rounding of its own amounts is in it. (The least take
+    // is set to one atom for it.)
+    b.set_min_take(EX, 1).ok();
     let t6 = b.take(bob, market, 0, 0, 1, ratio(900, 8), 0);
     assert_eq!(t6.u64("base"), 1);
     let pool6 = b.pool(market);

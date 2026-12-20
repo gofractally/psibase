@@ -3,7 +3,7 @@
   "name": "rest-under-minimum",
   "rules": ["6", "N5"],
   "note": "Rule 6: a remainder under the minimum (13 atoms at 100.125) is not rested and nothing is paid for it: a buy of 624,414 + 12 up to 100.125 returns 12; an order of 12 is `order too small` at once; of 13 it rests.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

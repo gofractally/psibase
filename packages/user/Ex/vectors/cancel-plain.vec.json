@@ -3,7 +3,7 @@
   "name": "cancel-plain",
   "rules": ["7", "E4", "E6", "I2"],
   "note": "Rule 7: `no order`, `not owner`; a cancel with nothing earned (one transfer); a cancel after a part fill (the rest LEVEL -> SPOT, the proceeds PAID -> SPOT); a second cancel finds no order.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

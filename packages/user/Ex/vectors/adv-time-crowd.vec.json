@@ -3,7 +3,7 @@
   "name": "adv-time-crowd",
   "rules": ["T0", "6", "7", "8", "9", "S1"],
   "note": "adv-time: forty strangers place eighty orders in the same block as bob's and leave them twenty years. Dave's take, bob's claim and bob's cancels make exactly the transfers, results and events of `adv-time-alone` (tests/adversarial.rs compares the two): no action does work for orders it neither trades with nor names, whatever their number or age. Eight of the crowd then cancel in one block, each in their own action for their own two orders.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -116,7 +116,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

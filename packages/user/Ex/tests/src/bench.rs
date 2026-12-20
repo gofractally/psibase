@@ -560,6 +560,11 @@ impl Bench {
         self.done(r.trace, Value::Null)
     }
 
+    pub fn set_min_take(&mut self, sender: AccountNumber, n: u64) -> Done {
+        let r = crate::Wrapper::push_from(&self.chain, sender).setMinTake(n);
+        self.done(r.trace, Value::Null)
+    }
+
     // `ex`'s own rows, read from its tables.
 
     pub fn market(&self, id: u32) -> MarketRow {

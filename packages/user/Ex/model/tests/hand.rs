@@ -226,6 +226,20 @@ fn a_bid_is_taken_whole_or_in_part() {
     assert_eq!(ex_model::math::quote_ceil(1, small), Some(100));
     assert_eq!(bid_leg(100, small, 2), (2, 100));
     assert_eq!(bid_leg(100, small, 1), (1, 99));
+    // Not only where the bid's amount times its price is no whole number
+    // of quote atoms: a bid for 4 at 99.75 locks exactly 399; one atom
+    // sold into it is paid 99 and leaves 300, which 3.0075.. base buy: the
+    // seller who takes the rest whole hands over 4 (with three he is paid
+    // 299 and one quote atom is left).
+    assert_eq!(ex_model::math::quote_ceil(4, small), Some(399));
+    assert_eq!(bid_leg(399, small, 1), (1, 99));
+    assert_eq!(bid_leg(300, small, 4), (4, 300));
+    assert_eq!(bid_leg(300, small, 3), (3, 299));
+    // At a price of whole quote atoms a base atom, what a bid holds is
+    // always the price of a whole number of base atoms, after any fill:
+    // nothing more is handed over (4,800 an atom: a bid for 3, one sold).
+    assert_eq!(bid_leg(3 * 4_800, high, 1), (1, 4_800));
+    assert_eq!(bid_leg(2 * 4_800, high, 5), (2, 9_600));
     // One quote atom at 149.75 would go for one base atom: such a level is
     // never offered (it cannot buy an atom: TS G1 closes it).
     assert_eq!(bid_leg(1, p, 1), (1, 1));
@@ -279,6 +293,93 @@ fn the_level_limit_returns_what_is_unfilled() {
     assert_eq!(num(&result(&v, 7)["levels"]), 3);
     assert_eq!(num(&result(&v, 8)["levels"]), 2);
     assert_eq!(refused(&v, 9), "nothing done");
+}
+
+/// Point 6, (b), THE LEAST TAKE. By hand: at 0.1% the fee of `a` is
+/// ceil(a / 999), and what a take hands over is the amount it trades of
+/// the token it pays with and that fee. A pool of X : Y with X * Y = K
+/// sells `d` base for ceil(K / (X - d)) - Y and pays Y - ceil(K / (X + d))
+/// for `d` base.
+#[test]
+fn the_least_take() {
+    use ex_model::math::{least_take, MIN_TAKE_DEFAULT};
+    let none = Faults::NONE;
+    assert_eq!(MIN_TAKE_DEFAULT, 10_000);
+    // max(1, figure) atoms, and never more than one whole token.
+    assert_eq!(least_take(10_000, 6, none), 10_000);
+    assert_eq!(least_take(10_000, 4, none), 10_000);
+    assert_eq!(least_take(10_000, 2, none), 100);
+    assert_eq!(least_take(10_000, 0, none), 1);
+    assert_eq!(least_take(0, 6, none), 1);
+    assert_eq!(least_take(1, 6, none), 1);
+    assert_eq!(least_take(250, 6, none), 250);
+    assert_eq!(least_take(20_000_000, 6, none), 1_000_000);
+    assert_eq!(least_take(u64::MAX, 18, none), 1_000_000_000_000_000_000);
+    // (A whole token of 20 decimals is past a u64: the figure stands.)
+    assert_eq!(least_take(u64::MAX, 20, none), u64::MAX);
+
+    let take = |v: &Value, step: usize| {
+        let r = result(v, step);
+        [num(&r["base"]), num(&r["quote"]), num(&r["fee"])]
+    };
+    // 1,000,000,000 : 1,000,000,000. A buy of 9,988 costs 9,989 and a fee
+    // of 10: 9,999. A buy of 9,989 costs 9,990 and 10: 10,000.
+    let v = run("take-least-default");
+    assert_eq!(refused(&v, 1), "order too small");
+    assert_eq!(take(&v, 2), [9_989, 9_990, 10]);
+    // A sell of 9,989 and its fee of 10 are 9,999; of 9,990, 10,000 (the
+    // pool, now 999,990,011 : 1,000,009,990, pays 9,990 for them).
+    assert_eq!(refused(&v, 3), "order too small");
+    assert_eq!(take(&v, 4), [9_990, 9_990, 10]);
+    // By the FILL: a worst price of 0.99999 lets about 5,000 atoms
+    // through; `filled too little` comes first; 0.99997 lets 14,999
+    // through (fee ceil(14,999 / 999) = 16).
+    assert_eq!(refused(&v, 5), "order too small");
+    assert_eq!(refused(&v, 6), "filled too little");
+    assert_eq!(take(&v, 7), [14_999, 14_999, 16]);
+    // A limit order of 5,000 filled at once (fee 6) is not held to it.
+    let r = result(&v, 8);
+    assert_eq!(
+        [num(&r["base"]), num(&r["fee"]), num(&r["rested"])],
+        [5_000, 6, 0]
+    );
+
+    // What is HANDED OVER: at a price of 100 a sell of 9,989 (9,999 with
+    // its fee) is refused though it would be paid some 998,000; a buy of
+    // 100 costs ceil(10^11 * 100 / 999,999,900) = 10,001 and 11 and is
+    // taken though it gets 100 atoms; a buy of 99 costs 9,901 and 10.
+    let v = run("take-least-side");
+    assert_eq!(refused(&v, 1), "order too small");
+    assert_eq!(take(&v, 2), [100, 10_001, 11]);
+    assert_eq!(refused(&v, 3), "order too small");
+
+    // ONE WHOLE TOKEN: base of 2 decimals, quote of none, the figure at
+    // 10,000. A sell of 98 and its fee of 1 are 99; of 99, 100, one token
+    // (paid 1,000,000 - ceil(10^12 / 1,000,099) = 98). A buy of one atom
+    // pays one atom and one of fee, in a token whose least is one atom.
+    let v = run("take-least-coarse");
+    assert_eq!(refused(&v, 1), "order too small");
+    assert_eq!(take(&v, 2), [99, 98, 1]);
+    assert_eq!(take(&v, 3), [1, 1, 1]);
+
+    // THE FIGURE SET: only by `ex`; 250; 0 and 1 (no least); more than a
+    // whole token (held to 1,000,000: 998,999 and its fee of 1,000 are
+    // 999,999; 999,000 and 1,000 are one token).
+    let v = run("take-least-set");
+    let said = |step: usize| expect(&v, step)["events"].clone();
+    let config = |levels: u32, least: &str| serde_json::json!([{ "name": "configChanged", "fields": [levels, least] }]);
+    assert_eq!(refused(&v, 1), "not owner");
+    assert_eq!(said(2), config(32, "250"));
+    assert_eq!(refused(&v, 3), "order too small");
+    assert_eq!(take(&v, 4), [249, 248, 1]);
+    assert_eq!(said(5), config(32, "0"));
+    assert_eq!(take(&v, 6), [1, 1, 1]);
+    assert_eq!(said(7), config(32, "1"));
+    assert_eq!(take(&v, 8), [1, 1, 1]);
+    assert_eq!(said(9), config(8, "1"));
+    assert_eq!(said(10), config(8, "20000000"));
+    assert_eq!(refused(&v, 11), "order too small");
+    assert_eq!(take(&v, 12), [999_000, 998_003, 1_000]);
 }
 
 /// TS section 3: 300,000 at 100.125, 200,000 taken: the level is paid
@@ -1306,7 +1407,12 @@ fn the_step_check_holds_an_entry_in_proportion_to_rule_4() {
             "4c: the transfers or the events are not those of enterPool(1000000, 99874938)",
         ),
         (
-            bent(&|o| o.events.push(Event::ConfigChanged { max_levels: 32 })),
+            bent(&|o| {
+                o.events.push(Event::ConfigChanged {
+                    max_levels: 32,
+                    min_take: 10_000,
+                })
+            }),
             "4c: the transfers or the events are not those of enterPool(1000000, 99874938)",
         ),
         (

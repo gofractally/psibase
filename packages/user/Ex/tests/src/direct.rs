@@ -158,6 +158,100 @@ fn cancel_all_answers_how_many_and_whether_more_remain(chain: Chain) -> Result<(
     Ok(())
 }
 
+/// Point 6, (b), THE LEAST TAKE, on a chain: the configuration's figure
+/// held to one whole token of the token paid with, which for a buy is the
+/// quote token at the precision the market's row keeps; the queries say
+/// both. By hand (0.1%: the fee of `a` is ceil(a / 999); a fresh pool of
+/// 10^9 : 10^9 sells `d` for d + 1): the base has 8 decimals, so the
+/// figure of 10,000 binds a sell; the quote has 2, so one whole token, 100
+/// atoms, binds a buy.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn the_least_take_is_the_configurations_held_to_one_whole_token(chain: Chain) -> Result<(), Error> {
+    let mut b = Bench::new(chain);
+    let (alice, bob) = (b.account("alice"), b.account("bob"));
+    let (base, quote) = (b.token(8, true), b.token(2, true));
+    for who in [alice, bob] {
+        b.fund(who, base, 2_000_000_000);
+        b.fund(who, quote, 2_000_000_000);
+    }
+    let market = b
+        .create_market(alice, base, quote, 1_000_000_000, 1_000_000_000, 1000)
+        .id() as u32;
+    assert_eq!((b.market(market).bp, b.market(market).qp), (8, 2));
+    let says = |b: &Bench| {
+        super::queries::ask(
+            &b.chain,
+            None,
+            "{ public { config { minTake } market(id: 1) { basePrecision quotePrecision } } }",
+        )
+        .unwrap()
+    };
+    let said = |least: u64| {
+        serde_json::json!({ "public": {
+            "config": { "minTake": least },
+            "market": { "basePrecision": 8, "quotePrecision": 2 }
+        } })
+    };
+    assert_eq!(says(&b), said(10_000));
+    let (any_buy, any_sell) = (ratio(u64::MAX, 1), ratio(1, u64::MAX));
+    let too_small = Some("order too small");
+    // A buy of 97 costs 98 and a fee of 1: 99 quote atoms, under one whole
+    // token. A buy of 98 costs 99 and 1: one whole token.
+    assert_eq!(
+        b.take(bob, market, 0, 0, 97, any_buy, 0).refused.as_deref(),
+        too_small
+    );
+    let t = b.take(bob, market, 0, 0, 98, any_buy, 0);
+    assert_eq!((t.u64("base"), t.u64("quote"), t.u64("fee")), (98, 99, 1));
+    // A sell of 9,989 and its fee of 10 are 9,999 base atoms, under the
+    // figure; of 9,990, 10,000 (the pool, now 999,999,902 : 1,000,000,099,
+    // pays 9,990 for them). The read says of each what the action then does.
+    let quoted = |b: &Bench, amount: u64| {
+        let order = format!(
+            "{{ market: {market}, side: SELL, amount: {amount}, limit: {{ quote: 1, base: 1000000 }} }}"
+        );
+        super::queries::ask(
+            &b.chain,
+            None,
+            &format!("{{ public {{ quote(order: {order}, atLeast: 0) {{ refused }} }} }}"),
+        )
+        .unwrap()["public"]["quote"]["refused"]
+            .clone()
+    };
+    assert_eq!(
+        (quoted(&b, 9_989), quoted(&b, 9_990)),
+        (
+            serde_json::json!("order too small"),
+            serde_json::Value::Null
+        )
+    );
+    assert_eq!(
+        b.take(bob, market, 0, 1, 9_989, any_sell, 0)
+            .refused
+            .as_deref(),
+        too_small
+    );
+    let t = b.take(bob, market, 0, 1, 9_990, any_sell, 0);
+    assert_eq!(
+        (t.u64("base"), t.u64("quote"), t.u64("fee")),
+        (9_990, 9_990, 10)
+    );
+    // Rule 11b: only `ex`; the figure set is the figure used (50: under one
+    // whole token of either token). The pool is 1,000,009,892 : 999,990,109
+    // and sells `d` for d: 48 and its fee are 49, 49 and its fee are 50.
+    assert_eq!(b.set_min_take(bob, 1).refused.as_deref(), Some("not owner"));
+    b.set_min_take(EX, 50).ok();
+    assert_eq!(says(&b), said(50));
+    assert_eq!(
+        b.take(bob, market, 0, 0, 48, any_buy, 0).refused.as_deref(),
+        too_small
+    );
+    let t = b.take(bob, market, 0, 0, 49, any_buy, 0);
+    assert_eq!((t.u64("base"), t.u64("quote"), t.u64("fee")), (49, 49, 1));
+    b.sound();
+    Ok(())
+}
+
 #[psibase::test_case(packages("Tokens", "Ex"))]
 fn only_ex_sets_the_level_limit_and_the_margin_actions_are_shut(chain: Chain) -> Result<(), Error> {
     let (mut b, alice, _bob, base, quote) = world(chain);
@@ -472,6 +566,8 @@ fn markets_are_found_by_pair_and_by_share_token(chain: Chain) -> Result<(), Erro
 #[psibase::test_case(packages("Tokens", "Ex"))]
 fn what_nobody_has_a_share_of_in_a_closed_level_goes_to_the_pot(chain: Chain) -> Result<(), Error> {
     let (mut b, alice, bob, base, quote) = world(chain);
+    // (Small amounts: the least take is set to one atom, as the small-amount vectors set it.)
+    b.set_min_take(EX, 1).ok();
     let market = b
         .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
         .id() as u32;
@@ -550,6 +646,8 @@ fn what_nobody_has_a_share_of_in_a_closed_level_goes_to_the_pot(chain: Chain) ->
 #[psibase::test_case(packages("Tokens", "Ex"))]
 fn an_emptied_open_generation_is_swept_and_removed(chain: Chain) -> Result<(), Error> {
     let (mut b, alice, bob, base, quote) = world(chain);
+    // (Small amounts: the least take is set to one atom, as the small-amount vectors set it.)
+    b.set_min_take(EX, 1).ok();
     let market = b
         .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
         .id() as u32;
@@ -655,7 +753,7 @@ fn a_trade_says_the_price_its_final_fill_reached(chain: Chain) -> Result<(), Err
     assert_eq!(t.u64("levels"), 1);
     assert_eq!(said(&t), serde_json::json!({ "m": 801u64 << 22, "x": -25 }));
     // A sell after it ends in the pool again.
-    let t = b.take(alice, market, 0, 1, 1000, ratio(1, 8), 0);
+    let t = b.take(alice, market, 0, 1, 100_000, ratio(1, 8), 0);
     let p = b.pool(market);
     let reached = crate::math::px_of_pool(p.x, p.y);
     assert_eq!(

@@ -3,7 +3,7 @@
   "name": "take-worst-before-ask",
   "rules": ["9", "TS A8"],
   "note": "The taker's worst price is tested on the pool as its reserves stand after the leg, also when an ask waits ahead (rule 9; point 6, 4: both bounds hold, and the smaller ends the leg). A market whose base is the cheap token: 100,000,000,000 base to 1,000,000,000 quote (0.01), an ask of 1,000,000 at 657 / 65536 (0.010025). A buy of 125,000,000 up to that same price: on the kept product the hand-over to the ask would be after 124,887,725 base; with one atom more than 124,887,716 the pool's reserves would stand above the taker's price, so the pool leg is 124,887,716 and the ask sells the other 112,284.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

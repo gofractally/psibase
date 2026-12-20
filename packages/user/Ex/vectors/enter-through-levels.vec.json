@@ -3,7 +3,7 @@
   "name": "enter-through-levels",
   "rules": ["4", "E4", "I3", "B10"],
   "note": "Single-token entry through pool AND levels: a bid of 2,000,000 at 99.875 stands; the entrant brings 40,000,000 base. The pool is sold down to 99.875, then the level is sold into (its quote goes LEVEL -> POOL, the entrant's base for it SPOT -> PAID), then the pool again.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

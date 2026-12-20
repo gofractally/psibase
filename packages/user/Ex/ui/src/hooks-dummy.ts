@@ -18,7 +18,7 @@ import type {
 } from "./hooks"; // prettier-ignore
 import { fixed, priceDecimals } from "./lib/num";
 import { buyRoom, enter, fee as feeOf, poolEntry, sellRoom } from "./lib/pool";
-import { baseCeil, baseFloor, compare, gridRatio, minimumBase, parsePrice, quoteCeil, quoteFloor, rank, reach, restsAt, samePrice, step, stopReached, tooSmall } from "./lib/price";
+import { baseCeil, baseFloor, compare, gridRatio, leastTake, minimumBase, parsePrice, quoteCeil, quoteFloor, rank, reach, restsAt, samePrice, step, stopReached, tooSmall } from "./lib/price";
 import { type TakenOf, take } from "./lib/take";
 
 export type Show = "" | "empty" | "signedout" | "busy" | "position" | "risk" | "expiring" | "unread" | "nowallet" | "waiting";
@@ -36,6 +36,8 @@ export type DummyOptions = {
     tick?: number;
     /** The clock stands still at the start (tests). */
     frozen?: boolean;
+    /** The least a market order hands over, in atoms of the token paid with (held to one whole token). The service's default: 10,000. */
+    minTake?: bigint;
     /**
      * The person's own trades and payouts are not said until the picture is read again (Refresh). "behind": the
      * exchange has not said them yet. "failed": the read of them did not come.
@@ -89,6 +91,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     const show = options.show ?? "";
     const stage2 = !!options.stage2;
     const delay = options.delay ?? 0;
+    const minTake = options.minTake ?? 10_000n;
     const T0 = Date.now();
     let skew = 0;
     const now = (): Time => skew + (options.frozen ? NOW : NOW + Math.floor((Date.now() - T0) / 1000));
@@ -563,6 +566,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             Object.assign(q, { base: t.base, quote: t.quote, fee: t.fee, levels: t.levels, returned: t.left });
             if (order.amount > 0n && t.base < atLeast) refuse("filled too little");
             else if (order.amount > 0n && t.base === 0n) refuse("nothing done");
+            // (what it hands over, the fee with it, in the token it pays with)
+            else if (order.amount > 0n && (buy ? t.quote : t.base) + t.fee < leastTake(minTake, tok(buy ? m.quote : m.base).precision)) refuse("order too small");
         } else {
             if (order.expires !== null && order.expires <= now()) refuse("expired");
             if (order.amount > 0n && tooSmall(order.amount, g, bp)) refuse("order too small");

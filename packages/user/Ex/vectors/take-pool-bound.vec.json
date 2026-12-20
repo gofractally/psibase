@@ -3,7 +3,7 @@
   "name": "take-pool-bound",
   "rules": ["9", "N2"],
   "note": "The Ratio bound hit exactly and one atom either side. A buy of 1,000,000 from this pool costs 100,100,101 and leaves it at exactly 100,100,100,101 / 999,000,000. With that limit a buy of 2,000,000 takes exactly 1,000,000; with the limit's quote one less it takes less; one more, no more than 1,000,000 (the next atom is still dearer). Three markets of the same pool (three fees).",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",
@@ -61,7 +61,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [2, 1, 2, 2000, 4, 4, 0]
+            "fields": [2, 1, 2, 2000, 4, 4, 0, 4]
           },
           {
             "name": "poolChanged",
@@ -86,7 +86,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [3, 1, 2, 3000, 5, 4, 0]
+            "fields": [3, 1, 2, 3000, 5, 4, 0, 4]
           },
           {
             "name": "poolChanged",

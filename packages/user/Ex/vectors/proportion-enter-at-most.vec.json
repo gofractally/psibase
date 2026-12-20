@@ -3,7 +3,7 @@
   "name": "proportion-enter-at-most",
   "rules": ["4c", "4b"],
   "note": "Rule 4c's bound: `atMost` equal to rule 4b's figure is accepted, one atom under it is `too much`. FIRST where the proportion is exact (the usual market as created, 100 quote a base): 1,000,000 base asks for 100,000,000 quote exactly; 99,999,999 is `too much`, 100,000,000 enters, and both amounts are paid in whole. THEN, with something in both pots, where it is not: the read answers 99,874,938 (rounded up) for 1,000,000 base; 99,874,937 is `too much`, 99,874,938 enters. From the quote side the same: the read answers 2,503,131 base for 250,000,000 quote; 2,503,130 is `too much`, 2,503,131 enters. A bound of nothing is `too much` whatever the amount. A refused entry changes nothing.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

@@ -863,7 +863,7 @@ fn her_own_trade_is_in_her_history_as_of_its_own_block_and_the_plugin_asks_as_of
         psio::to_pssz(&(
             1u32,
             "SELL".to_string(),
-            3_000u64,
+            30_000u64,
             RatioInput {
                 quote: 1,
                 base: 1_000,
@@ -930,7 +930,7 @@ fn her_own_trade_is_in_her_history_as_of_its_own_block_and_the_plugin_asks_as_of
         ),
         "the view is told the trade as the chain's own line says it, with no further block: {told}"
     );
-    assert_eq!(number(&newest["base"]), 3_000);
+    assert_eq!(number(&newest["base"]), 30_000);
     assert_eq!(
         told["historyState"],
         serde_json::json!({ "behind": false, "failed": null })

@@ -6,9 +6,10 @@ more, and 2,048 quote atoms); once more the same day on the arithmetic of point 
 inside what is handed over; the pool priced from the product it keeps; the hand-over to an order
 on that product; a sell's pool leg ending at the pool's last quote atom); again on
 point 6's third item (an order alone in its generation is paid ALL the generation is due, and
-nothing of proceeds is swept to the pot); and a last time on point 6's first addition (a sell
-that takes a bid WHOLE is paid all the quote it holds, for the base that buys it rounded up),
-which is the run the figures below are of. Engine: the model (`packages/user/Ex/model`, contract lists (13)
+nothing of proceeds is swept to the pot); on point 6's first addition (a sell
+that takes a bid WHOLE is paid all the quote it holds, for the base that buys it rounded up);
+and a last time with point 6's second addition in the model (the least take), every world
+playing with that figure at ONE ATOM, which is the run the figures below are of. Engine: the model (`packages/user/Ex/model`, contract lists (13)
 and (14)). The Rust service was not played here: its driver replays the same traces (`ex-stress
 export`, and the files of `vectors/found/`).
 
@@ -17,7 +18,7 @@ The run these figures come from (logged as "ex stress"):
     cd packages/user/Ex/stress
     ./target/aarch64-apple-darwin/release/ex-stress run --steps 15000000 --go-on
 
-15 strategies, 1,000,000 steps each: 15,000,990 actions in 382.3 seconds, one thread. No model
+15 strategies, 1,000,000 steps each: 15,000,990 actions in 380.2 seconds, one thread. No model
 invariant broke and no guard of the service (`fault:`) fired in any of them. ONE strategy breaks
 its own bound: `tape` (F3 below: `px` closes F2, and leaves one cheap far print, at a pool of a
 few base atoms).
@@ -96,6 +97,24 @@ left over went back to the makers. No model invariant broke. ONE bound had to be
   taker; the cheapest flat episode lost 16,667 quote atoms per 100,000 actions (12,245).
 - Two planted faults are new: `BidWholeByFloor` (the rule before), found by `stacked`, which
   plays its twin on the correct model, and `BidWholeOneMore`, found by `capping`.
+
+What point 6's second addition, (b), changed here (2026-12-20). A market order that would hand
+over fewer atoms than the configuration's least (10,000 on a fresh service, never more than one
+whole token) is refused with `order too small`.
+
+- Every world sets the figure to ONE ATOM (`World::new`: `"min_take": "1"`), the least the
+  configuration can say: every take that trades goes through, so each bound is held where the
+  smallest takes are let in. The strategies, their seeds and their bounds are untouched, and the
+  run is the run before, action for action: the same 15,000,990 actions, the same number
+  accepted and the same worlds in every strategy, the same 36 planted faults found at the same
+  steps; the measures this file states were looked for in the run's output and are there.
+- THE LEAST TAKE ITSELF WAS NOT PLAYED: no strategy runs at the default or at another figure, and
+  the model's six planted faults of the least take are not in this driver's list (at a figure of
+  one atom none of them shows). They are held by the vectors of the family `take-least`.
+- F3 stands as it was. Its trace is on tokens with no decimals, where the least is one atom
+  whatever the figure (one whole token), so it is the same at the default. On tokens with
+  decimals, at the default, F3's take of one base atom would be refused; whether the far print
+  is still cheap there was not measured.
 
 History: the first run (14 strategies, list (11)) found F1 and F2, which became list (12). The
 second (list (12)) showed F2 narrowed and still open, which became list (13): the printed price
@@ -410,31 +429,32 @@ item 3).
 ## 6. Throughput
 
 One thread, release build, this machine with other builds running beside it (the first run took 437.5 s for 14
-strategies, the second 691.7 s for 15, the third 393.3 s, the fourth 439.8 s, the fifth 393.3 s, the sixth 382.2 s; this is the seventh), the model alone. Steps are the actions recorded in a
+strategies, the second 691.7 s for 15, the third 393.3 s, the fourth 439.8 s, the fifth 393.3 s, the sixth 382.2 s, the seventh 382.3 s; this is the eighth), the model alone. Steps are the actions recorded in a
 trace; `sandwich`, `tape` and `omniscient` also try many actions on copies of the state, which
 are not counted.
 
 | strategy | steps | accepted | worlds | seconds | steps a second |
 |---|---|---|---|---|---|
-| `first-entrant` | 1,000,033 | 753,581 | 27,914 | 6.6 | 151,096 |
-| `rounding` | 1,000,144 | 895,276 | 4,302 | 14.2 | 70,480 |
-| `sandwich` | 1,000,000 | 998,280 | 222,683 | 80.6 | 12,413 |
-| `capping` | 1,000,010 | 1,000,010 | 38,352 | 12.7 | 78,710 |
-| `queue-jump` | 1,000,001 | 779,120 | 173,804 | 7.2 | 139,486 |
-| `claim-race` | 1,000,065 | 608,554 | 19,095 | 4.6 | 217,593 |
-| `cancel-all` | 1,000,042 | 978,148 | 21,894 | 25.6 | 39,083 |
-| `fee-evasion` | 1,000,000 | 997,966 | 286,899 | 9.8 | 102,057 |
-| `tape` | 1,000,011 | 939,741 | 75,097 | 93.9 | 10,647 |
-| `exhaustion` | 1,000,127 | 959,554 | 5,634 | 17.0 | 58,688 |
-| `dust` | 1,000,187 | 904,022 | 8,682 | 11.1 | 89,790 |
-| `precision` | 1,000,015 | 629,146 | 6,011 | 17.7 | 56,647 |
-| `stacked` | 1,000,089 | 475,924 | 3,463 | 10.9 | 91,621 |
-| `two-markets` | 1,000,054 | 869,441 | 5,318 | 33.5 | 29,878 |
-| `omniscient` | 1,000,212 | 959,402 | 4,432 | 36.9 | 27,080 |
-| all | 15,000,990 | | | 382.3 | 39,238 |
+| `first-entrant` | 1,000,033 | 753,581 | 27,914 | 6.6 | 151,281 |
+| `rounding` | 1,000,144 | 895,276 | 4,302 | 13.7 | 73,083 |
+| `sandwich` | 1,000,000 | 998,280 | 222,683 | 80.4 | 12,436 |
+| `capping` | 1,000,010 | 1,000,010 | 38,352 | 12.7 | 79,046 |
+| `queue-jump` | 1,000,001 | 779,120 | 173,804 | 7.0 | 143,566 |
+| `claim-race` | 1,000,065 | 608,554 | 19,095 | 4.6 | 219,169 |
+| `cancel-all` | 1,000,042 | 978,148 | 21,894 | 25.7 | 38,933 |
+| `fee-evasion` | 1,000,000 | 997,966 | 286,899 | 9.7 | 103,012 |
+| `tape` | 1,000,011 | 939,741 | 75,097 | 93.2 | 10,735 |
+| `exhaustion` | 1,000,127 | 959,554 | 5,634 | 17.3 | 57,735 |
+| `dust` | 1,000,187 | 904,022 | 8,682 | 11.1 | 89,865 |
+| `precision` | 1,000,015 | 629,146 | 6,011 | 16.6 | 60,418 |
+| `stacked` | 1,000,089 | 475,924 | 3,463 | 10.7 | 93,449 |
+| `two-markets` | 1,000,054 | 869,441 | 5,318 | 33.2 | 30,147 |
+| `omniscient` | 1,000,212 | 959,402 | 4,432 | 37.8 | 26,427 |
+| all | 15,000,990 | | | 380.3 | 39,445 |
 
 ## 7. What was not done
 
+- The least take (point 6, (b)) was not played: every world has its figure at one atom (above).
 - The Rust service was not played. Its driver can replay `vectors/found/*.vec.json` and any
   export (`ex-stress export <strategy> <seed> <steps> <dir>`: one vector a world, rule
   `stress`).

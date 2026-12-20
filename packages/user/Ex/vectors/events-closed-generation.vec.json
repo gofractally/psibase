@@ -3,7 +3,7 @@
   "name": "events-closed-generation",
   "rules": ["6", "7", "8", "E5", "TS A4"],
   "note": "live.md R-B and section 3: bob (6,000,000) and dave (4,000,000) share an ask generation; it is sold down to R = 100 and closed by alice's joining order (levelChanged of generation 0 with open = false, R = 100, S = 10,000,000, then generation 1). Bob's cancel in the CLOSED generation sends its levelChanged again: the figures of a closed generation are frozen at the close, so the event repeats them and dave's remaining, floor(4,000,000 * 100 / 10,000,000) = 40, does not move. Dave's claim empties it (E5: no generation is left to report).",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

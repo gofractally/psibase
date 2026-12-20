@@ -3,7 +3,7 @@
   "name": "take-level-beyond-limit",
   "rules": ["9", "TS A8"],
   "note": "TS A8: a level beyond the limit is never taken. An ask at 100.25; a buy up to 100.125 takes the pool to its limit and stops.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

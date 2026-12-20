@@ -3,7 +3,7 @@
   "name": "take-limit-passed-over",
   "rules": ["9", "N7", "TS X2", "TS K1"],
   "note": "A passed-over level uses the level limit up: with max_levels = 1 the sell that meets the bid level that cannot buy closes it and makes no leg after it: `nothing done`, and nothing is closed (the refusal changes nothing). The same order as a limit order rests nothing either (K1).",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "1" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",
@@ -231,7 +231,7 @@
         "events": [
           {
             "name": "configChanged",
-            "fields": [1]
+            "fields": [1, "1"]
           }
         ]
       }

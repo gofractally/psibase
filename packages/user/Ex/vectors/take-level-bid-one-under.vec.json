@@ -3,7 +3,7 @@
   "name": "take-level-bid-one-under",
   "rules": ["9", "8", "TS G1"],
   "note": "Point 6, (a), one atom under its bound: as take-level-bid-rest-whole, but the second sell is of 100,003, one atom less than buys the rest. It is not the bid taken whole: it gets its price rounded DOWN, 9,975,299, and one quote atom stays in the level's row. The level cannot buy an atom with it and is closed (TS G1); the maker's claim pays 200,003 base and gives the quote atom back.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

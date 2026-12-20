@@ -3,7 +3,7 @@
   "name": "take-pool-product",
   "rules": ["9", "I6"],
   "note": "The pool is priced from the product it keeps (1,000 x 1 = 1,000; a trade does not change it), and a buy costs at least one atom. Pool 1,000 base to 1 quote, precision 0, no fee. A buy of 1 costs ceil(1000 / 999) - 1 = 1: the pool stands at 999 : 2 and holds more than its product asks. By the formula the next 499 would cost ceil(1000 / 500) - 2 = 0: they cost ONE atom (nobody is handed base for nothing), pool 500 : 3. 250 more cost ceil(1000 / 250) - 3 = 1: 250 : 4, on the curve again. Selling 250 back is paid 4 - ceil(1000 / 500) = 2 and selling 500 more 2 - ceil(1000 / 1000) = 1: the pool is 1,000 : 1 again, and what the first legs rounded has been given back.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 0, "listable": true },
     { "id": 2, "precision": 0, "listable": true }
@@ -32,7 +32,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 0, 3, 0, 0]
+            "fields": [1, 1, 2, 0, 3, 0, 0, 0]
           },
           {
             "name": "poolChanged",

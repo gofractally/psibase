@@ -3,7 +3,7 @@
   "name": "paid-long-mixed",
   "rules": ["E4", "E5", "I1", "I2", "I3", "6", "7", "8", "9"],
   "note": "I3 and E4 across a long mixed sequence: three makers on six levels, a taker crossing them both ways, claims and cancels in between; PAID equals `unclaimed` equals the sum of `due` at every step; what is left of a generation's `R` ends in the pot, and nothing of its `due` is left when its last order has gone (it is paid all of it).",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

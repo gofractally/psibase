@@ -80,9 +80,8 @@ pub enum Ev {
         kind: u8,
         open: bool,
     },
-    ConfigChanged {
-        max_levels: u32,
-    },
+    /// The whole configuration: the level limit and the least take.
+    ConfigChanged { max_levels: u32, min_take: u64 },
 }
 
 pub const DAY: u32 = 86_400;
@@ -351,7 +350,7 @@ impl Base {
                     m.trade(&t);
                 }
             }
-            Ev::ConfigChanged { max_levels } => self.max_levels = *max_levels,
+            Ev::ConfigChanged { max_levels, .. } => self.max_levels = *max_levels,
             _ => {}
         }
     }
@@ -485,6 +484,11 @@ pub struct Open {
     pub followed: bool,
     pub market: MarketP,
     pub max_levels: u32,
+    /// The least take, atoms (`ex_model::math::least_take`), and the quote
+    /// token's precision as the market's row keeps it (a buy's least take
+    /// is held to one whole quote token): what a take is previewed by.
+    pub min_take: u64,
+    pub qp: u8,
     /// [bids, asks].
     pub sides: [Side; 2],
     /// By seq; the newest [`TAPE_KEPT`].
@@ -622,7 +626,13 @@ impl Open {
                     }
                 }
             }
-            Ev::ConfigChanged { max_levels } => self.max_levels = *max_levels,
+            Ev::ConfigChanged {
+                max_levels,
+                min_take,
+            } => {
+                self.max_levels = *max_levels;
+                self.min_take = *min_take;
+            }
             _ => {}
         }
     }

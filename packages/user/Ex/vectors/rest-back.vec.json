@@ -3,7 +3,7 @@
   "name": "rest-back",
   "rules": ["6", "9", "N3", "E2"],
   "note": "Rule 6, standard: a buy of 2,000,000 up to 100.35 takes the pool to that Ratio exactly and the remainder rests BACK at 100.25 (the nearest grid price, 100.375, is past the limit); it offers quote_ceil(remainder, 100.25). A sell down to 99.65 rests at 99.75.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

@@ -76,7 +76,7 @@ impl World for Asked {
     fn ex(&self) -> AccountNumber { self.say("ex"); EX }
     fn sender(&self) -> AccountNumber { self.say("sender"); acct("nobody") }
     fn now(&self) -> u32 { self.say("now"); 0 }
-    fn config(&mut self) -> ConfigRow { self.say("config"); ConfigRow { next_market: 8, next_order: 1, max_levels: 32 } }
+    fn config(&mut self) -> ConfigRow { self.say("config"); ConfigRow { next_market: 8, next_order: 1, max_levels: 32, min_take: 10_000 } }
     fn put_config(&mut self, _: &ConfigRow) { self.say("WRITES config") }
     fn market(&mut self, id: u32) -> Option<MarketRow> { self.say(&format!("market {id}")); self.markets.iter().find(|m| m.id == id).cloned() }
     fn put_market(&mut self, _: &MarketRow) { self.say("WRITES market") }
@@ -145,6 +145,7 @@ fn two_markets() -> Asked {
                 share_token: 23,
                 lo: 21,
                 hi: 22,
+                qp: 4,
             },
             MarketRow {
                 id: 7,
@@ -155,6 +156,7 @@ fn two_markets() -> Asked {
                 share_token: 24,
                 lo: 21,
                 hi: 22,
+                qp: 4,
             },
         ],
         pools: vec![
@@ -262,6 +264,7 @@ fn the_service_answers_what_the_model_answers() {
             share_token: 7,
             lo: 5,
             hi: 6,
+            qp: 4,
         };
         let pool = pool_of(3, x, y, fx, fy, 1);
         let mut model = ex_model::Model::new(ex_model::Ledger::default());
@@ -271,6 +274,7 @@ fn the_service_answers_what_the_model_answers() {
                 base: 5,
                 quote: 6,
                 bp: 4,
+                qp: 4,
                 fee_ppm: 1000,
                 share_token: 7,
                 x,
@@ -927,7 +931,7 @@ impl World for Mem {
     fn ex(&self) -> AccountNumber { EX }
     fn sender(&self) -> AccountNumber { self.who }
     fn now(&self) -> u32 { 1000 }
-    fn config(&mut self) -> ConfigRow { ConfigRow { next_market: 8, next_order: 1, max_levels: 32 } }
+    fn config(&mut self) -> ConfigRow { ConfigRow { next_market: 8, next_order: 1, max_levels: 32, min_take: 10_000 } }
     fn put_config(&mut self, _: &ConfigRow) { self.not("put_config") }
     fn market(&mut self, id: u32) -> Option<MarketRow> { (id == self.market.id).then(|| self.market.clone()) }
     fn put_market(&mut self, _: &MarketRow) { self.not("put_market") }
@@ -1020,6 +1024,7 @@ fn twin(
             base: market.base,
             quote: market.quote,
             bp: market.bp,
+            qp: market.qp,
             fee_ppm: market.fee_ppm,
             share_token: market.share_token,
             x: pool.x,
@@ -1214,6 +1219,7 @@ fn the_service_enters_in_proportion_what_the_model_enters() {
             share_token: 7,
             lo: 5,
             hi: 6,
+            qp: 4,
         };
         let pool = pool_of(3, x, y, fx, fy, rng.sized(62));
         // The entrant holds all the rest of a token's u64, or any part of it.
@@ -1313,6 +1319,7 @@ fn an_entry_in_proportion_that_would_trade_is_refused() {
         share_token: 7,
         lo: 5,
         hi: 6,
+        qp: 4,
     };
     let pool = pool_of(3, 999_375_586, 100_062_480_414, 0, 62_543, 1_000_000_000);
     let world = Mem::of(&market, &pool, (1 << 40, 1 << 50));

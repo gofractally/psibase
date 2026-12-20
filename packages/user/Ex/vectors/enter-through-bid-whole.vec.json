@@ -3,7 +3,7 @@
   "name": "enter-through-bid-whole",
   "rules": ["4", "9"],
   "note": "Point 6, (a), in an entry: a bid the conversion takes WHOLE is paid the base its whole locked quote buys, as in a take. A bid for 2,000,003 at 99.75 locks 199,500,300 quote (199,500,299.25 rounded up); the entrant brings 40,000,000 base. The pool is sold down to 99.75, then the bid is taken whole: 2,000,004 base for it (199,500,300 / 99.75, rounded UP) go SPOT -> PAID and all 199,500,300 quote go LEVEL -> POOL; then the pool again. The maker's claim pays 2,000,004 base and no quote comes back.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

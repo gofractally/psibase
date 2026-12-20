@@ -49,6 +49,7 @@ impl World for Reader {
                     next_market: 1,
                     next_order: 1,
                     max_levels: ex::math::DEFAULT_MAX_LEVELS,
+                    min_take: ex::math::DEFAULT_MIN_TAKE,
                 })
         })
     }

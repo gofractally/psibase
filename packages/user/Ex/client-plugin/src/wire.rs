@@ -58,6 +58,7 @@ pub struct MarketCreated {
     pub share_token: u32,
     pub base_precision: u8,
     pub side_pool_of: u32,
+    pub quote_precision: u8,
 }
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
 pub struct PoolChanged {
@@ -118,6 +119,7 @@ pub struct OrderChanged {
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
 pub struct ConfigChanged {
     pub max_levels: u32,
+    pub min_take: u64,
 }
 
 /// An event's body as a subscriber is sent it: what it says, if it is one
@@ -197,9 +199,13 @@ pub fn event(body: &[u8], service: u64) -> Option<Ev> {
                 open: e.open,
             }
         }
-        index::CONFIG_CHANGED => Ev::ConfigChanged {
-            max_levels: psio::from_pssz::<ConfigChanged>(data).ok()?.max_levels,
-        },
+        index::CONFIG_CHANGED => {
+            let e = psio::from_pssz::<ConfigChanged>(data).ok()?;
+            Ev::ConfigChanged {
+                max_levels: e.max_levels,
+                min_take: e.min_take,
+            }
+        }
         _ => return None,
     })
 }
@@ -279,7 +285,7 @@ pub fn markets_query(after: u32) -> String {
 /// One open market's subscription: its row, the best levels of both sides, the tape.
 pub fn open_query(market: u32, levels: usize) -> String {
     format!(
-        "query {{ public {{ config {{ maxLevels }} market(id: {market}) {{ {MARKET} }} bids: book(market: {market}, side: BUY, first: {levels}) {{ {LEVEL} }} asks: book(market: {market}, side: SELL, first: {levels}) {{ {LEVEL} }} trades(market: {market}, last: 100) {{ {TRADE} }} }} }}"
+        "query {{ public {{ config {{ maxLevels minTake }} market(id: {market}) {{ {MARKET} quotePrecision }} bids: book(market: {market}, side: BUY, first: {levels}) {{ {LEVEL} }} asks: book(market: {market}, side: SELL, first: {levels}) {{ {LEVEL} }} trades(market: {market}, last: 100) {{ {TRADE} }} }} }}"
     )
 }
 
@@ -375,6 +381,11 @@ fn u64_any<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
         Any::N(n) => Ok(n),
         Any::S(s) => s.parse().map_err(serde::de::Error::custom),
     }
+}
+
+/// The same for a figure only some queries ask for (not asked: `None`, by the field's default).
+fn u64_asked<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    u64_any(d).map(Some)
 }
 
 /// The same where the answer may say null.
@@ -492,6 +503,9 @@ struct JMarket {
     base: u32,
     quote: u32,
     base_precision: u8,
+    /// Asked with an open market only, as the configuration's least take is.
+    #[serde(default)]
+    quote_precision: Option<u8>,
     fee_ppm: u32,
     share_token: u32,
     side_pool_of: Option<u32>,
@@ -627,6 +641,9 @@ impl JOrder {
 #[serde(rename_all = "camelCase")]
 struct JConfig {
     max_levels: u32,
+    /// Asked with an open market (what a take is previewed by); the list's query does not ask it.
+    #[serde(default, deserialize_with = "u64_asked")]
+    min_take: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -851,13 +868,18 @@ pub fn open(body: &[u8], block: u32) -> Result<Option<Open>, String> {
         .iter()
         .map(|t| (t.seq, t.trade()))
         .collect();
+    let config = p.config.ok_or_else(|| missing("config"))?;
     Ok(Some(Open {
         block,
         chain_time: tape.values().map(|t| t.time).max().unwrap_or(0),
         pool_time: 0,
         followed: true,
         market: market.market(),
-        max_levels: p.config.ok_or_else(|| missing("config"))?.max_levels,
+        max_levels: config.max_levels,
+        min_take: config.min_take.ok_or_else(|| missing("config.minTake"))?,
+        qp: market
+            .quote_precision
+            .ok_or_else(|| missing("market.quotePrecision"))?,
         sides: [side(p.bids)?, side(p.asks)?],
         tape,
         ..Open::default()

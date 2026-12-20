@@ -3,7 +3,7 @@
   "name": "rest-not-after-limit",
   "rules": ["6", "N7", "TS K1"],
   "note": "Rule 6: a take that the level limit stopped rests nothing: the remainder is returned (never taken from the spot row).",
-  "config": { "max_levels": 2 },
+  "config": { "max_levels": 2, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

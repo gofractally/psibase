@@ -3,7 +3,7 @@
   "name": "place-join-pinned",
   "rules": ["6", "9", "TS 6", "TS A1"],
   "note": "Trade's pinned level: an ask at (801, -3) of 300,000; a buy reaches it by the pinned pool leg (624,414) and takes 200,000 for 20,025,000, fee 20,025, acc += 1231320166920112570368, due += 20,025,000; an order of 50,000 joining afterwards gets 150,000 shares; the first maker has earned 20,025,000.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

@@ -3,7 +3,7 @@
   "name": "claim-partial",
   "rules": ["8", "E4", "E5", "E6", "I3", "TS A5", "TS A6"],
   "note": "Rule 8: two makers of 13 and 14 atoms in one ask generation; a part fill; claims that pay and keep the order; a claim with nothing to pay (`nothing done`); the fill of the rest closes the generation; the claims then remove the orders, and the last, alone by then, is paid what is left of `due`, the atom the other's rounding left with it (point 6, 3): nothing goes PAID -> POOL.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "1" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

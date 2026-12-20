@@ -34,6 +34,11 @@ pub const CANCEL_ALL_EXAMINED: usize = 2 * CANCEL_ALL_MAX;
 /// The level limit until it is set (N7, B3) and the most it may be set to.
 pub const DEFAULT_MAX_LEVELS: u32 = 32;
 pub const MAX_MAX_LEVELS: u32 = 1024;
+/// THE LEAST TAKE (point 6, (b)) until it is set (`setMinTake`): atoms of
+/// the token a take pays with. The tested model's sweeps run at this
+/// number (its `min_trade`); its own comment says the amount is not set,
+/// so it is a figure of the configuration here, not a constant of the rules.
+pub const DEFAULT_MIN_TAKE: u64 = 10_000;
 /// A generation with `S > R * SHARE_RATIO` is closed before it is joined.
 pub const SHARE_RATIO: u128 = 65536;
 /// Shares are below this.
@@ -327,6 +332,16 @@ pub fn max_base(r: u64, p: Price) -> u64 {
         ((r as u128) << (-(p.x as i32)) as u32) / p.m as u128
     };
     narrow(v).unwrap_or(u64::MAX)
+}
+
+/// The least a take may hand over, in atoms of the token it pays with and
+/// of that token's `precision`: `max(1, figure)` atoms, held to ONE WHOLE
+/// TOKEN, so that a coarse token is not held to 10,000 whole tokens (a
+/// token with no decimals: one atom, which every take that trades hands
+/// over).
+pub fn least_take(figure: u64, precision: u8) -> u64 {
+    let whole = 10u128.checked_pow(precision as u32).unwrap_or(u128::MAX);
+    (figure.max(1) as u128).min(whole) as u64
 }
 
 /// `ceil(r / price)`: the base that buys ALL of `r` quote atoms at `p`.
@@ -627,6 +642,25 @@ mod tests {
         assert_eq!(px_of_grid(Price { m: M_MAX, x: X_MAX }), px(1023 << 22, 42));
         // A pool at a grid price says that price.
         assert_eq!(px_of_pool(8, 801), px_of_grid(Price { m: 801, x: -3 }));
+    }
+
+    /// Point 6, (b): `max(1, figure)` atoms, held to one whole token of
+    /// the token paid with.
+    #[test]
+    fn the_least_take_is_the_figure_held_to_one_whole_token() {
+        assert_eq!(DEFAULT_MIN_TAKE, 10_000);
+        assert_eq!(least_take(10_000, 6), 10_000);
+        assert_eq!(least_take(10_000, 4), 10_000);
+        assert_eq!(least_take(10_000, 2), 100);
+        assert_eq!(least_take(10_000, 0), 1);
+        assert_eq!(least_take(0, 6), 1);
+        assert_eq!(least_take(1, 6), 1);
+        assert_eq!(least_take(250, 6), 250);
+        assert_eq!(least_take(20_000_000, 6), 1_000_000);
+        assert_eq!(least_take(u64::MAX, 18), 1_000_000_000_000_000_000);
+        // (A whole token of 20 decimals and more is past a u64: the figure stands.)
+        assert_eq!(least_take(u64::MAX, 20), u64::MAX);
+        assert_eq!(least_take(u64::MAX, 255), u64::MAX);
     }
 
     /// POINT 6, (a), by hand: a sell's leg at a bid. The seller who has

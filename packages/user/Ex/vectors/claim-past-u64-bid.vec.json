@@ -3,7 +3,7 @@
   "name": "claim-past-u64-bid",
   "rules": ["8", "7", "I3", "TS A5"],
   "note": "The mirror of `claim-past-u64-ask` for a bid, whose proceeds are BASE: a bid for 2^64 - 1 base atoms at the grid's bottom (512, -64), one quote atom for 2^55 base atoms, rests 512 quote atoms. A sell of 10^12 - 1,000,000 through the pool (on its kept product, 10^12, the pool then holds its last quote atom; the hand-over gives the rest to the level) and of 2^63 + 2^55 - 1 into the level takes 256 of them; the bidder claims that base and passes it back to the seller by three transfers of Tokens; a sell of 2^63 - 1 takes 255 more. The order has then earned 2^64 + 2^55 - 2 base since it joined, more than a u64 holds, with no second order at the level. It is paid the 2^63 - 1 it earned since it was last paid, and the cancel gives back the quote atom still resting.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 0, "listable": true },
     { "id": 2, "precision": 8, "listable": true }
@@ -33,7 +33,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 100, 3, 0, 0]
+            "fields": [1, 1, 2, 100, 3, 0, 0, 8]
           },
           {
             "name": "poolChanged",

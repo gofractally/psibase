@@ -3,7 +3,7 @@
   "name": "back-between",
   "rules": ["6", "N3"],
   "note": "N3: a typed price between two grid prices rests BACK: a buy at 100.1 rests at 100.0, a sell at 100.1 at 100.125 (the nearest would be 100.125 for both); a price on the grid rests there.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

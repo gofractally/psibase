@@ -3,7 +3,7 @@
   "name": "adv-dust-minimum-orders",
   "rules": ["6", "9", "N5", "N7"],
   "note": "adv-dust: mallory puts a minimum order (13 atoms) on each of 40 grid positions above the pool to shorten takers' orders. A take is cut at max_levels = 32 levels, never fails, and fills each level at that level's own price and never past its limit; the rest of the order is returned, and a second take goes on from there. Mallory's orders fill at the prices she asked: no gain beyond that.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -77,7 +77,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

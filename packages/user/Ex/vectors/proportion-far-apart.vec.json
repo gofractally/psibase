@@ -3,7 +3,7 @@
   "name": "proportion-far-apart",
   "rules": ["4b", "4", "N6"],
   "note": "Rule 4b between tokens of very different atoms: base of precision 8 (4,000,000,000 atoms, 40 units), quote of precision 0 (90,000), fee 3,000 ppm; one quote atom is worth some 44,444 base atoms. One base atom is answered with one quote atom (the least whole amount), one quote atom with 44,445 base atoms. After a buy and a sell the pots hold 7 quote atoms and 150,000 base atoms, which the answers count (one quote atom: 43,339). One atom of each is in proportion and still buys no whole share while a pot holds something: rule 4's own `too few shares`. The entries with the answers for 7 quote atoms and for 123,456,789,012 base atoms convert nothing; what comes back (43,318 and 38,727 base atoms) is under one quote atom's worth. Near the top: 400,000,000,000,000 quote is answered in base, 430,000,000,000,000 is `overflow`.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 8, "listable": true },
     { "id": 2, "precision": 0, "listable": true }
@@ -32,7 +32,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 3000, 3, 8, 0]
+            "fields": [1, 1, 2, 3000, 3, 8, 0, 0]
           },
           {
             "name": "poolChanged",

@@ -3,7 +3,7 @@
   "name": "rest-limit-by-count",
   "rules": ["6", "N7", "TS K1"],
   "note": "TS K1: the rest goes by the same count as the loop. max_levels = 2 and exactly two ask levels, the second at the order's limit: the take crosses both and has base left; nothing more could trade and a bid at the limit would not cross, yet nothing rests, because the count was used up.",
-  "config": { "max_levels": 2 },
+  "config": { "max_levels": 2, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

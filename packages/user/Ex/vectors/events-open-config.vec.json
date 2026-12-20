@@ -3,7 +3,7 @@
   "name": "events-open-config",
   "rules": ["0", "3", "11"],
   "note": "Rules 0 and 11 and event 0: `open` opens the row once, a second `open` changes nothing, and neither emits anything; the person's own deposit and withdrawal are Tokens transfers and emit nothing of `ex` (a balance is read from the token service, never said by `ex`: there is no rule 13 and no event 5); `setMaxLevels` emits configChanged; marketCreated carries the base precision and `sidePoolOf` (0, then 1 for a market whose base or quote is market 1's share token).",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -86,7 +86,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",
@@ -111,7 +111,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [2, 3, 2, 3000, 4, 4, 1]
+            "fields": [2, 3, 2, 3000, 4, 4, 1, 4]
           },
           {
             "name": "poolChanged",
@@ -136,7 +136,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [3, 1, 3, 0, 5, 4, 1]
+            "fields": [3, 1, 3, 0, 5, 4, 1, 4]
           },
           {
             "name": "poolChanged",
@@ -158,7 +158,7 @@
         "events": [
           {
             "name": "configChanged",
-            "fields": [5]
+            "fields": [5, "10000"]
           }
         ]
       }

@@ -225,6 +225,27 @@ describe("a market order", () => {
         expect(await d.take(1, "BUY", 30_000_000n, tight, 30_000_000n)).toMatchObject({ state: "REFUSED", refused: "filled too little" });
         expect((await spot(d, USD)).spot).toBe(usd.spot);
     });
+    it("that would hand over less than the exchange's least, the fee with it, is refused and nothing moves: 10,000 atoms of the token paid with", async () => {
+        const d = dummy(), btc = await spot(d, BTC), usd = await spot(d, USD); // prettier-ignore
+        const sell = (amount: bigint) => limit("SELL", "60000", amount), buy = (amount: bigint) => limit("BUY", "70000", amount); // prettier-ignore
+        // A sale pays in BTC (8 places): each amount is refused exactly where the amount and its fee are under 10,000 atoms.
+        const handed = new Set<bigint>();
+        for (let amount = 9_950n; amount <= 10_000n; amount++) {
+            const q = await now(d.quote(sell(amount), 0n));
+            expect(q.base).toBe(amount);
+            expect([amount, q.refused]).toEqual([amount, q.base + q.fee < 10_000n ? "order too small" : null]);
+            handed.add(q.base + q.fee);
+        }
+        expect([handed.has(9_999n), handed.has(10_000n)]).toEqual([true, true]);
+        expect(await d.take(1, "SELL", 9_950n, sell(1n).limit, 0n)).toMatchObject({ state: "REFUSED", refused: "order too small" });
+        expect([(await spot(d, BTC)).spot, (await spot(d, USD)).spot]).toEqual([btc.spot, usd.spot]);
+        // A purchase pays in USD (4 places): one whole dollar is 10,000 atoms, and what is bought for less is refused.
+        const small = await now(d.quote(buy(1_000n), 0n)), enough = await now(d.quote(buy(2_000n), 0n)); // prettier-ignore
+        expect([small.refused, small.quote + small.fee < 10_000n]).toEqual(["order too small", true]);
+        expect([enough.refused, enough.quote + enough.fee >= 10_000n]).toEqual([null, true]);
+        expect((await d.take(1, "BUY", 2_000n, buy(1n).limit, 0n)).state).toBe("APPLIED");
+        expect(usd.spot - (await spot(d, USD)).spot).toBe(enough.quote + enough.fee);
+    });
     it("says how far one order reaches now", async () => {
         const d = dummy(), q = await now(d.quote(limit("BUY", "70000", 1_000_000n), 0n)), asks = (await now(d.book(1))).filter((l) => l.side === "SELL"); // prettier-ignore
         expect(asks.length).toBeGreaterThanOrEqual(32);
@@ -360,7 +381,8 @@ describe("the pool", () => {
         expect((await spot(d, USD)).spot - usd.spot).toBeGreaterThanOrEqual((m.pool.quote * 100_000_000n) / m.pool.shares);
     });
     it("is priced from the product it keeps: a trade does not change it, an entry and an exit set it again", async () => {
-        const d = dummy();
+        // (trades of one atom: the least a market order hands over is set to one atom)
+        const d = dummy({ minTake: 1n });
         // 3 : 10 keeps 30 (no fee: the figures are the pool's alone)
         expect((await d.create_market(4, USD, 3n, 10n, 0)).state).toBe("APPLIED");
         const id = (await now(d.markets(100, null))).at(-1)!.id;

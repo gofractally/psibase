@@ -82,6 +82,13 @@ faults! {
     FrozenIgnored = "rejected", "a frozen spot row not tested";
     FeeNotInPot = "", "the fee is in the row but in no figure";
     SetMaxLevelsAnySender = "take-limit", "setMaxLevels by anybody";
+    // The least take (point 6, (b)).
+    LeastTakeNotChecked = "take-least", "a take that hands over less than the least is taken";
+    LeastTakeOffByOne = "take-least", "a take that hands over exactly the least is refused";
+    LeastTakeWrongSide = "take-least", "the least take measured on what the taker receives, not on what he hands over";
+    LeastTakeNoTokenBound = "take-least", "the least take not held to one whole token of the token paid with";
+    LeastTakeDefaultUsed = "take-least", "the least take is the default whatever the configuration says";
+    SetMinTakeAnySender = "take-least", "setMinTake by anybody";
     MarginOpen = "place", "the margin actions do not refuse";
     // live.md (list 8).
     ClosedLevelEventMissing = "events", "an event left out for a closed generation";

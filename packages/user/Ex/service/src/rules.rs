@@ -148,7 +148,8 @@ pub enum Event {
     },
     /// `open`: false when the order is gone.
     OrderChanged(OrderRow, bool),
-    ConfigChanged(u32),
+    /// The whole configuration: the level limit and the least take.
+    ConfigChanged(u32, u64),
 }
 
 pub trait World {
@@ -334,7 +335,20 @@ pub fn set_max_levels<W: World>(w: &mut W, n: u32) -> R<()> {
     let mut c = w.config();
     c.max_levels = n;
     w.put_config(&c);
-    w.emit(Event::ConfigChanged(n));
+    w.emit(Event::ConfigChanged(n, c.min_take));
+    Ok(())
+}
+
+/// Rule 11b: the least take (point 6, (b)). Any number: the least is
+/// `max(1, n)` atoms, held to one whole token ([`math::least_take`]).
+pub fn set_min_take<W: World>(w: &mut W, n: u64) -> R<()> {
+    if w.sender() != w.ex() {
+        return Err("not owner");
+    }
+    let mut c = w.config();
+    c.min_take = n;
+    w.put_config(&c);
+    w.emit(Event::ConfigChanged(c.max_levels, n));
     Ok(())
 }
 
@@ -408,6 +422,7 @@ pub fn create_market<W: World>(
         share_token,
         lo: base.min(quote),
         hi: base.max(quote),
+        qp: tq.precision,
     };
     let p = PoolRow {
         id,
@@ -557,6 +572,8 @@ pub struct Act<'a, W: World> {
     pub p: PoolRow,
     before: PoolRow,
     max_levels: u32,
+    /// The configuration's least take, atoms ([`math::least_take`]).
+    min_take: u64,
     paid_touched: bool,
     /// `levelChanged`: one per generation, its final figures.
     levels: Vec<GenRow>,
@@ -582,7 +599,8 @@ impl<'a, W: World> Act<'a, W> {
     pub fn new(w: &'a mut W, market: u32) -> R<Act<'a, W>> {
         let m = w.market(market).ok_or(NO_MARKET)?;
         let p = w.pool(market).ok_or(NO_MARKET)?;
-        let max_levels = w.config().max_levels;
+        let config = w.config();
+        let (max_levels, min_take) = (config.max_levels, config.min_take);
         Ok(Act {
             ex: w.ex(),
             sender: w.sender(),
@@ -592,6 +610,7 @@ impl<'a, W: World> Act<'a, W> {
             before: p.clone(),
             p,
             max_levels,
+            min_take,
             paid_touched: false,
             levels: Vec::new(),
             orders: Vec::new(),
@@ -1234,6 +1253,17 @@ impl<'a, W: World> Act<'a, W> {
         }
         if l.base == 0 {
             return Err(NOTHING);
+        }
+        // THE LEAST TAKE (point 6, (b)): what the take hands over, the
+        // amount traded of the token it pays with and the fee, is at least
+        // the configuration's figure, held to one whole token of that
+        // token. By the FILL: a take that fills only in part is measured by
+        // what it would hand over. `take` ONLY: a `placeLimit` is held by
+        // N5 on its whole amount, the part that trades at once with it; the
+        // least take is not asked of it.
+        let precision = if buy { self.m.qp } else { self.m.bp };
+        if cost < math::least_take(self.min_take, precision) as u128 {
+            return Err(TOO_SMALL);
         }
         if !self.dry {
             self.settle_legs(buy, &l, 0)?;
@@ -2213,9 +2243,9 @@ mod tests {
         fn ex(&self) -> AccountNumber { account("ex") }
         fn sender(&self) -> AccountNumber { self.sender }
         fn now(&self) -> u32 { 0 }
-        fn config(&mut self) -> ConfigRow { ConfigRow { next_market: 2, next_order: 1, max_levels: 32 } }
+        fn config(&mut self) -> ConfigRow { ConfigRow { next_market: 2, next_order: 1, max_levels: 32, min_take: 10_000 } }
         fn put_config(&mut self, _: &ConfigRow) { unimplemented!() }
-        fn market(&mut self, id: u32) -> Option<MarketRow> { (id == 1).then_some(MarketRow { id, base: 1, quote: 2, bp: 4, fee_ppm: 0, share_token: 3, lo: 1, hi: 2 }) }
+        fn market(&mut self, id: u32) -> Option<MarketRow> { (id == 1).then_some(MarketRow { id, base: 1, quote: 2, bp: 4, fee_ppm: 0, share_token: 3, lo: 1, hi: 2, qp: 4 }) }
         fn put_market(&mut self, _: &MarketRow) { unimplemented!() }
         fn market_of_pair(&mut self, _: u32, _: u32, _: u32) -> bool { unimplemented!() }
         fn pool(&mut self, id: u32) -> Option<PoolRow> { (id == 1).then_some(PoolRow { id, x: 0, y: 0, fx: 0, fy: 0, t: 0, k: 0, unclaimed_base: 0, unclaimed_quote: 0, next_g: 1, handed: 0 }) }

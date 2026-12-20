@@ -3,7 +3,7 @@
   "name": "enter-proportion",
   "rules": ["4", "TS 4"],
   "note": "Both tokens in the pool's proportion: no conversion, no fee; then out of proportion both ways (a little base too much; a little quote too much): the excess side is converted.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -34,7 +34,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

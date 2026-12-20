@@ -3,7 +3,7 @@
   "name": "proportion-enter-both-tokens",
   "rules": ["4c", "4b", "4", "TS A1"],
   "note": "Rule 4c, `enterInProportion(market, token, amount, atMost)`: rule 4's entry of `amount` of one token and of rule 4b's figure for it of the other, `ceil(amount * other row / token row)` on the pool's rows (reserve plus fee pot), where that is at most `atMost`. After a buy and a sell both pots hold something. The BASE is the given token (carol: 1,000,000 base with at most 200,000,000 quote; the figure is 99,874,938), then the QUOTE (dave: 250,000,000 quote with at most 3,000,000 base; the figure is 2,503,131). Neither sells anything although `atMost` is well over the figure: `sold`, `bought`, `fee` and `levels` are 0, `returned` is nothing, no `traded` is sent, and the three transfers (the two payments into the pool, the shares) name no trade. `paidIn` is what left the sender's row: what the whole shares cost, at most the two amounts; all the sender held besides is where it was (`final.rows`). A second market on the same two tokens the other way round (base 2, quote 1) is entered from its own pool, by either token, with no bound at all (`atMost` 2^64 - 1 is no amount anybody holds: it is a bound, not a payment).",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",
@@ -173,7 +173,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [2, 2, 1, 3000, 4, 4, 0]
+            "fields": [2, 2, 1, 3000, 4, 4, 0, 4]
           },
           {
             "name": "poolChanged",

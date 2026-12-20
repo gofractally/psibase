@@ -3,7 +3,7 @@
   "name": "rounding-wide-shares",
   "rules": ["6", "TS A4", "TS 6"],
   "note": "A level's shares need more than 128 bits in between (TS A4): an ask of 2^62 atoms is sold down to 2^47 (S / R = 2^15, under the 65536 that would close it); an order of 2^61 joining gets floor(2^61 * 2^62 / 2^47) = 2^76 shares; the next order of 2^61 multiplies 2^61 by about 2^76 (137 bits). Token 1's whole supply is 2^63 + 2^44: within the u64 a token's supply must fit.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 0, "listable": true },
     { "id": 2, "precision": 0, "listable": true }
@@ -34,7 +34,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 0, 0]
+            "fields": [1, 1, 2, 1000, 3, 0, 0, 0]
           },
           {
             "name": "poolChanged",

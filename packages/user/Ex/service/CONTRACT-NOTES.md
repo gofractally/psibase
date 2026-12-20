@@ -1034,6 +1034,101 @@ the section of the same name. What the service has of it:
   next, so the first figure that differs is the one reported (the plants of the driver and of
   the order alone were run again after that was made so).
 
+### (b) The least take: a market order hands over at least the configuration's figure (2026-12-20)
+
+The second addition; the model's notes say where it comes from (the tested model's `min_trade`,
+whose amount its own comment says is not set) and why it is a figure of the configuration.
+
+- **The rule** (`rules.rs`, `Act::take`; `math::least_take`). After the legs, after `filled too
+  little` and `nothing done`: what the take hands over, the amount traded of the token it pays
+  with and the fee (`Act::cost`: for a buy quote and fee, for a sell base and fee), is at least
+  `min(max(1, figure), 10^precision)` atoms of that token; under it, `order too small` (the
+  existing text). In a dry run too: the query's `quote` says the refusal the action would give.
+  `take` ONLY: a `placeLimit` is held by N5 on its whole amount, the part that trades at once
+  with it, and the least take is not asked of it; nor of an entry's conversion or an exit.
+- **THE CHANGES TO `service/`**, all of D:
+  - `lib.rs`: `ConfigRow.min_take: u64` (last field); `MarketRow.qp: u8` (last field: the quote
+    token's precision, read once at creation as `bp` is); the action `setMinTake(n: u64)`; the
+    event records `ConfigChanged.minTake: u64` and `MarketCreated.quotePrecision: u8` (each the
+    record's last field).
+  - `math.rs`: `DEFAULT_MIN_TAKE = 10_000`, `least_take(figure, precision)` and its test.
+  - `rules.rs`: `set_min_take` (rule 11b: only `ex`, `not owner`; any number; it emits
+    `configChanged`); `Event::ConfigChanged(max_levels, min_take)`, which `set_max_levels` emits
+    with the least take as it stands; `create_market` keeps `qp`; `Act` reads the figure with
+    the level limit, from the one read of the configuration it already made; the check in
+    `Act::take`.
+  - `chain.rs`: a fresh configuration has `min_take: DEFAULT_MIN_TAKE`; `emit` writes the two
+    new fields.
+- **DECLARED SHAPES** (a chain that has `ex` installed needs a fresh one; one install with
+  commit A's `PoolRow.k`): `ConfigRow.min_take`, `MarketRow.qp`, the action `setMinTake`,
+  `configChanged.minTake`, `marketCreated.quotePrecision`; and of the queries (`ex+1`)
+  `config.minTake` (a number) and `market.quotePrecision`.
+- **The queries** (`query-service`): `config { minTake }` and `market { quotePrecision }`; a
+  chain with no configuration row yet answers the default, as it does for `maxLevels`.
+- **The plugin** (`client-plugin`). The OPEN market's picture keeps the two figures a take is
+  previewed by: the least take (`Open.min_take`: read with the market, then kept by
+  `configChanged`) and the quote token's precision (`Open.qp`: read with the market; it never
+  changes). The open market's query asks both (`config { maxLevels minTake }`,
+  `market { ... quotePrecision }`) and an answer without either is refused ("the exchange's
+  answer has no config.minTake"), not played at a default. The preview's model is given both,
+  so a `quote` for a take under the least says `order too small` by the chain's own figure.
+  The LIST's picture has no use for either and does not ask or keep them: of `marketCreated`
+  it takes what it took, and of `configChanged` the level limit.
+- **The page.** While a market amount under the least is typed, the line under the button says
+  "Amount too small" (the words `order too small` already had); a press sends nothing and says
+  the same. The dummy hooks refuse such a take by the same rule (`lib/price.ts` `leastTake`;
+  the figure is the dummy's option `minTake`, 10,000 unless a test sets it). The terminal says
+  "Amount too small" where it says a refusal. NOT BUILT: the least as a figure on the page
+  ("Minimum 0.0001 BTC"): the plugin's `Quote` has no such figure; it would be one more field
+  of it. Said to the coordinator with this commit.
+- **Tests.** `math::tests::the_least_take_is_the_figure_held_to_one_whole_token`;
+  `direct::the_least_take_is_the_configurations_held_to_one_whole_token` (on a chain: 8 and 2
+  decimals; the query's `minTake` and both precisions; a buy one atom under one whole quote
+  token and at it; a sell one atom under 10,000 and at it, with the read's `quote` saying the
+  same of each; `not owner`; the figure set to 50 and used); the four vectors of `take-least`
+  and the thirteen that play at 1, through the driver (it sets `config.min_take` as `ex` before
+  step 0); the nine tested files at the default. The plugin:
+  `intents::a_take_under_the_chains_least_is_refused_as_it_is_typed_and_the_figure_follows_its_event`
+  (the figure read; `ex` sets 10,000 and the open quote is answered again by the event alone,
+  with no read; one atom more passes; a buy's least is one whole quote token; sent all the
+  same, the receipt has the service's words). The page: `lib/price.test.ts`,
+  `hooks-dummy.test.ts` (every sale from 9,950 to 10,000 atoms is refused exactly where amount
+  and fee are under 10,000; a purchase under one dollar), `app.test.tsx` (3 PSI for 0.0000225
+  BTC: said while typed, nothing sent; 30 PSI: bought).
+- **Planted, each run alone and put back, each red** (`least`: the eight tests whose names
+  hold the word, in the service's test module; the plugin's test above; the page's unit tests):
+  - in `rules.rs` and `math.rs`: the check left out (`direct`: a buy of 97 is not refused); a
+    take handing over exactly the least refused; what is RECEIVED measured, at that token's
+    precision; the other token's precision alone; the fee left out of the measure (each: the
+    buy of 98, which hands over one whole quote token, is refused); the whole-token bound left
+    out (`math::tests`: 10,000 where 100); the configured figure ignored; `setMinTake` by
+    anybody (`not owner` not said); the figure set not kept (the query still says 10,000);
+    `setMaxLevels`' event saying the default least (`take-least-set`, step 9: `[8, "10000"]`
+    where `[8, "1"]`); the market's `qp` taken from the base (`(8, 8)` where `(8, 2)`); the
+    check skipped in a dry run (the read's `quote` of the sell of 9,989 says nothing);
+  - in the queries: `config.minTake` answering the default (10,000 where 50 was set);
+    `market.quotePrecision` answering the base's (8 where 2);
+  - in the plugin: the preview on the model's default; `configChanged`'s least take not kept;
+    the figure read not kept; the preview's market given the base's precision for the quote;
+    the quote precision read as 0; the open market's query not asking `minTake`, and not
+    asking `quotePrecision` (each: the plugin's test);
+  - in the page: the dummy's check left out; its fee left out of the measure; a take handing
+    over exactly the least refused; what is received measured; the dummy's option ignored (the
+    dummy's tests, and the page's where the words are concerned); the whole-token bound left
+    out (`lib/price.test.ts`); the words not shown while the amount is typed (`app.test.tsx`).
+  One planted change passed every test and was TAKEN OUT rather than kept: the preview's
+  ledger was to give the quote token its precision (it says 0, as before; nothing reads it).
+- **Tests that trade small amounts** set the figure to one atom, as the small-amount vectors
+  do: two of `direct::` (`an_emptied_open_generation_is_swept_and_removed`,
+  `what_nobody_has_a_share_of_in_a_closed_level_goes_to_the_pot`), `indexed::` before its take
+  of one atom, the plugin's test host (`tests/common/mod.rs` `Host::on`) and one dummy test.
+  Two had an amount raised instead (`direct::a_trade_says_the_price_its_final_fill_reached`: a
+  sell of 100,000; `join::fold::her_own_trade_...`: a sell of 30,000), and the page's test of
+  two tokens buys 30 PSI where it bought 3. `tests/vectors-b/pool-leg-pinned` has the event's
+  eighth field. The join's random walk plays at the default: its market sells of under some
+  9,970 base atoms (it sells 500 to 120,500 a take) are now refused, by the chain and by the
+  mock alike, and the walk compares that as it compares every answer.
+
 ## Building and testing
 
 - The tests are compiled into the service crate (`#[path]` module in `service/src/lib.rs`): the

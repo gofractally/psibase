@@ -3,7 +3,7 @@
   "name": "proportion-enter-far-apart",
   "rules": ["4c", "4", "N6"],
   "note": "Rule 4c between tokens of very different atoms (the market of `proportion-far-apart`): base of precision 8, quote of precision 0, fee 3,000 ppm; after a buy and a sell the pots hold 150,000 base atoms and 7 quote atoms, and one quote atom is worth some 43,339 base atoms. One quote atom with at most 43,338 base atoms is `too much`; with 43,339 the two are in proportion and still buy no whole share while a pot holds something: rule 4's own `too few shares`. 7 quote atoms with at most exactly the figure, 303,368 base atoms: 263,331 shares for 260,050 base atoms and the 7; the 43,318 base atoms the shares do not cost never leave the sender's row. From the other side 123,456,789,012 base atoms with at most 3,000,000 quote atoms (the figure is 2,848,712). An entry several thousand times the pool, 200,000,000 quote atoms with no bound. Near the top: 400,000,000,000,000 quote atoms ask for more base than the sender holds (`insufficient funds`), 430,000,000,000,000 for more than a u64 (`overflow`).",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 8, "listable": true },
     { "id": 2, "precision": 0, "listable": true }
@@ -32,7 +32,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 3000, 3, 8, 0]
+            "fields": [1, 1, 2, 3000, 3, 8, 0, 0]
           },
           {
             "name": "poolChanged",

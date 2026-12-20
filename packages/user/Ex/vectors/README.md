@@ -39,7 +39,7 @@ kind, m, x, market, counts) are numbers.
   "v": 1,
   "name": "pool-leg-pinned",
   "rules": ["9", "N2", "TS A1"],             // what it exercises; the coverage report is built from this
-  "config": { "max_levels": 32 },            // optional; defaults of actions.md otherwise
+  "config": { "max_levels": 32, "min_take": "10000" },   // optional; defaults of actions.md otherwise
   "tokens": [ { "id": 1, "precision": 4, "listable": true }, ... ],
   "accounts": ["alice", "bob"],
   "funds": [ { "account": "alice", "token": 1, "spot": "..." , "wallet": "..." } ],   // rows before step 0
@@ -91,6 +91,7 @@ kind, m, x, market, counts) are numbers.
 | `take-pool` | rule 9 pool legs, the pinned numbers, the Ratio bound hit exactly, one atom either side of it | bound compared by division |
 | `take-level` | rule 9 level legs, TS G1, H2, N1, Q1, X2; `due` grows by exactly what the level is paid; a bid taken whole is paid the base its whole quote buys, at its bound and one atom under it | fee added to a reserve instead of the pot |
 | `take-limit` | N7: stops at `max_levels`; the rest is not taken; `atLeast` 0, partial, all; `filled too little`; passed-over levels count | counting pool legs as levels |
+| `take-least` | rule 9's least take and rule 11b (`setMinTake`): a take that would hand over, its fee with it, fewer atoms of the token it pays with than `min(max(1, figure), one whole token)` is `order too small`; at the default of 10,000, one atom under it and exactly at it, on each side; measured by the fill where a take fills in part; after `filled too little`; not asked of a `placeLimit`; the one-whole-token bound on a token of 2 decimals and of none; the figure set (`not owner`; 0 and 1 are one atom; held to a whole token), and `configChanged` saying both figures | the check left out; a take handing over exactly the least refused; what is received measured; the whole-token bound left out; the configured figure ignored; `setMinTake` by anybody |
 | `rest` | rule 6: remainder rests back; not rested when the level limit stopped it; not rested under the minimum; never crosses | resting at the typed limit's nearest grid price |
 | `claim` | rule 8, E5, TS A5, A6: partial claims, closed generations, the last order paid all its generation is due, what is left of a closed level's `R` to the pool | paying from another generation's `due` |
 | `cancel` | rule 7, 7b: with and without proceeds; `cancelAll` bound and answer (`{ cancelled, more }`: 34 orders, then the two left, then `nothing done`); a second cancel of the same order is `no order` (what a second device's expiration meets) | cancel pays `claimable` twice |
@@ -138,7 +139,7 @@ pool leg (`/Users/dlarimer/agents/c++/notes/trade-spec-stage1.md` section 3 and 
 ## In this folder (package A, 2026-12-18, contract list (8))
 
 This file is the contract's `vectors/README.md` as of change list (14) of `actions.md`, copied (one line differs: the `poolChanged` example in "Format" has its seventh field, the block's time, which the contract's file still lacks; and the families `proportion`, rule 4b, and `proportion-enter`, rule 4c, are this tree's additions of 2026-12-19; and since point 6, 2026-12-20, the example's fee is the
-fee inside what is handed over and its pool query asks `product`). The 95 `.vec.json` files beside
+fee inside what is handed over and its pool query asks `product`). The 99 `.vec.json` files beside
 it are WRITTEN BY THE MODEL (`packages/user/Ex/model`, `ex-vec gen`) from the scripts in
 `model/src/scenarios.rs`; nobody typed an `expect`. The figures worked out by hand are held apart,
 in `model/tests/hand.rs` and `model/tests/live.rs`. To check a build against them: read each file,
@@ -204,6 +205,18 @@ fresh read after every step") is a property of a driver, not of a file: the mode
   file that carries `extended` (those are of stage 2), another form, or a configuration figure
   stage 1 does not have. The tested model pays a maker when he is filled: a driver claims every
   open order after a take before it compares. All nine agree in both (since the bid taken whole).
+
+### `config.min_take` (point 6, (b), 2026-12-20)
+
+- `config` may say `min_take` (a u64 as text) beside `max_levels`: the service's least take as
+  the vector starts, 10,000 where it is not said. A driver sets it before step 0 (as `ex`, by
+  `setMinTake`) where it differs from the service's default; that set-up is no step and its
+  event is not compared.
+- Thirteen files that show small amounts on purpose say `"min_take": "1"`; the four of
+  `take-least` play at the default and set the figure in their own steps (`setMinTake`, rule
+  tag `11b`).
+- `marketCreated` has an eighth field, the quote token's precision, and `configChanged` two:
+  `[maxLevels, "<minTake>"]`.
 
 ### `found/`: traces the stress driver finds (package G)
 

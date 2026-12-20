@@ -170,25 +170,35 @@ fn the_new_events_and_fields() {
     assert!((0..4)
         .all(|step| events(step).is_empty() && v["steps"][step]["expect"]["refused"].is_null()));
     assert_eq!(common::refused(&v, 4), "no token");
-    // Event 0: (market, base, quote, feePpm, shareToken, basePrecision, sidePoolOf).
+    // Event 0: (market, base, quote, feePpm, shareToken, basePrecision, sidePoolOf, quotePrecision).
     assert_eq!(
         events(5)[0],
-        ("marketCreated".to_string(), j("[1, 1, 2, 1000, 3, 4, 0]"))
+        (
+            "marketCreated".to_string(),
+            j("[1, 1, 2, 1000, 3, 4, 0, 4]")
+        )
     );
     assert_eq!(
         events(6)[0],
-        ("marketCreated".to_string(), j("[2, 3, 2, 3000, 4, 4, 1]"))
+        (
+            "marketCreated".to_string(),
+            j("[2, 3, 2, 3000, 4, 4, 1, 4]")
+        )
     );
     assert_eq!(
         events(7)[0],
-        ("marketCreated".to_string(), j("[3, 1, 3, 0, 5, 4, 1]"))
+        ("marketCreated".to_string(), j("[3, 1, 3, 0, 5, 4, 1, 4]"))
     );
     // A market's creation says the market and its pool, and nothing of anybody's balance.
     let names: Vec<String> = events(6).into_iter().map(|e| e.0).collect();
     assert_eq!(names, ["marketCreated", "poolChanged"]);
     // Rule 11.
     assert_eq!(common::refused(&v, 8), "not owner");
-    assert_eq!(events(9), vec![("configChanged".to_string(), j("[5]"))]);
+    // (Both figures of the configuration: the level limit set, the least take as it stands.)
+    assert_eq!(
+        events(9),
+        vec![("configChanged".to_string(), j(r#"[5, "10000"]"#))]
+    );
 
     // Rule 4: `traded` from an entry whose conversion traded, and only then.
     let v = common::run("events-enter-conversion");
@@ -343,6 +353,8 @@ fn every_transfer_of_a_trade_names_it_and_no_other_does() {
 #[test]
 fn the_sequence_of_trades() {
     let mut m = common::state("events-open-config", 10);
+    // (Takes of 1,000 atoms: under the default least take, which is not what is looked at here.)
+    m.min_take = 1;
     let take = |market| ex_model::Action::Take {
         market,
         mode: 0,

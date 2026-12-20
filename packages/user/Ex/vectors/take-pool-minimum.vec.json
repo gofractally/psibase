@@ -3,7 +3,7 @@
   "name": "take-pool-minimum",
   "rules": ["9", "N6", "I6"],
   "note": "N6 in a take: no reserve is ever empty, and nothing more is kept. Pool 20,000 base to 4,000 quote. A buy of 15,000 leaves 5,000; a buy of 10,000 with no worst price is sold all but the pool's last atom, 4,999 for 16,000 * 4,999 = 79,984,000 (the product stays 80,000,000), and the rest of the order comes back; one more atom: `nothing done`. Then sells with no worst price. 1,000,000 are paid 80,000,000 - ceil(80,000,000 / 1,000,001) = 79,999,920 and leave 80 quote atoms. Of 1,000,000,000,000 the pool takes what it pays for and no more: 78,999,999, up to a base reserve of 80,000,000 (the product kept), for 79; the pool is down to its last quote atom and the rest of the order comes back. There a sell would be paid nothing: `nothing done`.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

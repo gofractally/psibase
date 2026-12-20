@@ -3,7 +3,7 @@
   "name": "timeless-long-rest",
   "rules": ["T0", "6", "7", "8", "9"],
   "note": "T0: an order has no time. An order placed at time 1,000 fills, is claimed and cancelled 95 years of seconds later exactly as it would the next second (only `traded` carries the time).",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

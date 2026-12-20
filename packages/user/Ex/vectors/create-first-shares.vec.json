@@ -3,7 +3,7 @@
   "name": "create-first-shares",
   "rules": ["3", "I4", "I5"],
   "note": "The first shares are the base amount (TS 3), whatever the quote; the share token is the next token id and has the base's precision.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 3000, 3, 4, 0]
+            "fields": [1, 1, 2, 3000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",
@@ -61,7 +61,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [2, 2, 1, 2000, 4, 4, 0]
+            "fields": [2, 2, 1, 2000, 4, 4, 0, 4]
           },
           {
             "name": "poolChanged",

@@ -3,7 +3,7 @@
   "name": "create-refusals",
   "rules": ["3", "N6", "E2"],
   "note": "Rule 3: every refusal in the order written (`pool too small`: no atom of the base, no atom of the quote); then a market, of one atom of each (N6: the least there is); `market exists` in both orientations; the same pair at another fee is a market of its own.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true },
@@ -48,7 +48,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 6, 4, 0]
+            "fields": [1, 1, 2, 1000, 6, 4, 0, 4]
           },
           {
             "name": "poolChanged",
@@ -75,7 +75,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [2, 2, 1, 100000, 7, 4, 0]
+            "fields": [2, 2, 1, 100000, 7, 4, 0, 4]
           },
           {
             "name": "poolChanged",
@@ -100,7 +100,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [3, 1, 2, 0, 8, 4, 0]
+            "fields": [3, 1, 2, 0, 8, 4, 0, 4]
           },
           {
             "name": "poolChanged",

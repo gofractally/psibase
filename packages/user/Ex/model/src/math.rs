@@ -32,6 +32,12 @@ pub const CANCEL_ALL_EXAMINED: usize = 2 * CANCEL_ALL_MAX;
 pub const MAX_FEE_PPM: u32 = 100_000;
 pub const MAX_LEVELS_DEFAULT: u32 = 32;
 pub const MAX_LEVELS_MOST: u32 = 1024;
+/// THE LEAST TAKE (point 6, (b)): the configuration's figure as a fresh
+/// service has it, in atoms of the token a take pays with. The tested
+/// model's sweeps run at this number (its `min_trade`); its own comment
+/// says the amount is not set, so here it is a figure of the
+/// configuration (`setMinTake`), not a constant of the rules.
+pub const MIN_TAKE_DEFAULT: u64 = 10_000;
 /// TS A4: a generation with `S > R * SHARE_RATIO` is closed before it is joined.
 pub const SHARE_RATIO: u128 = 65536;
 /// TS A4: shares are below this.
@@ -216,6 +222,19 @@ pub fn fee(a: u64, ppm: u32, f: Faults) -> u64 {
 /// `10^bp`; saturating far above any amount.
 pub fn pow10(bp: u8) -> u128 {
     10u128.checked_pow(bp as u32).unwrap_or(u128::MAX)
+}
+
+/// The least a take may hand over, in atoms of the token it pays with
+/// and of that token's `precision`: `max(1, figure)` atoms, held to ONE
+/// WHOLE TOKEN, so that a coarse token is not held to 10,000 whole
+/// tokens (a token with no decimals: one atom, which every take that
+/// trades hands over).
+pub fn least_take(figure: u64, precision: u8, f: Faults) -> u64 {
+    if f.has(Fault::LeastTakeNoTokenBound) {
+        // PLANTED: the figure as it is.
+        return figure.max(1);
+    }
+    (figure.max(1) as u128).min(pow10(precision)) as u64
 }
 
 /// N5: the smallest order at a price, base atoms.

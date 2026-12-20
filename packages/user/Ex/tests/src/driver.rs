@@ -210,6 +210,7 @@ impl Run {
                 arg(args, "atLeast"),
             ),
             "setMaxLevels" => b.set_max_levels(sender, arg(args, "n") as u32),
+            "setMinTake" => b.set_min_take(sender, arg(args, "n")),
             "toMargin" | "toSpot" | "withdrawMargin" => {
                 let w = crate::Wrapper::push_from(&b.chain, sender);
                 let (m, t, a) = (arg(args, "market") as u32, tk("token"), arg(args, "amount"));
@@ -335,6 +336,12 @@ pub(super) fn setup(chain: Chain, vector: &Value) -> Result<Run, String> {
     if let Some(n) = vector["config"].get("max_levels") {
         if num(n) != 32 {
             run.b.set_max_levels(EX, num(n) as u32).ok();
+        }
+    }
+    // The least take the vector plays at; none stated: the service's own.
+    if let Some(n) = vector["config"].get("min_take") {
+        if num(n) != crate::math::DEFAULT_MIN_TAKE {
+            run.b.set_min_take(EX, num(n)).ok();
         }
     }
     for f in vector["funds"]

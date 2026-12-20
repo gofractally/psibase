@@ -3,7 +3,7 @@
   "name": "take-level-sell-three",
   "rules": ["9", "E4", "I3"],
   "note": "The mirror: bids at 99.875, 99.75 and 99.625; a sell down to 99.625. The level's row pays the taker quote; the taker's base for the levels goes to PAID; the fee is base, to the pot.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

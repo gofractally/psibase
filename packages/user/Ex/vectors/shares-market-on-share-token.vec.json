@@ -3,7 +3,7 @@
   "name": "shares-market-on-share-token",
   "rules": ["3", "4", "5", "6", "9", "D 1.11"],
   "note": "A market whose base is another market's share token (token 3): the same rules, no special case. Alice lists her shares of market 1 against token 2; bob buys shares there and leaves market 1 with them; carol enters market 2 and gets its share token (4); a market on THAT share token too.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",
@@ -61,7 +61,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [2, 3, 2, 3000, 4, 4, 1]
+            "fields": [2, 3, 2, 3000, 4, 4, 1, 4]
           },
           {
             "name": "poolChanged",
@@ -208,7 +208,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [3, 4, 3, 0, 5, 4, 2]
+            "fields": [3, 4, 3, 0, 5, 4, 2, 4]
           },
           {
             "name": "poolChanged",

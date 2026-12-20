@@ -3,7 +3,7 @@
   "name": "claim-bid-pinned",
   "rules": ["8", "9", "TS G1", "TS Q1"],
   "note": "Trade's pinned bid: a bid level at (799, -3) holding 999,949 quote can buy at most 10,012 base; a sell reaches it by a pool leg of 625,586 and sells 5,000 into it for 499,375. Then the level is sold down until it cannot buy one atom more: it is closed in that take (Q1) and its last R goes back to its order by claim.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "1" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

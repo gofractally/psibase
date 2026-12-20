@@ -3,7 +3,7 @@
   "name": "open-once",
   "rules": ["0", "1", "2", "S1", "E6"],
   "note": "Rule 0: a spot row is opened once, on 0x23, by its owner's action; the deposit and the withdrawal are the person's own transfers; nobody else can pay into or take from the row.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true }
   ],

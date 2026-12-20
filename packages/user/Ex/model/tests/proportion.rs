@@ -103,10 +103,9 @@ fn planted(rng: &mut Rng) -> Model {
     for mk in 1..=2u32 {
         let (base, quote, share) = (mk * 10 + 1, mk * 10 + 2, mk * 10 + 3);
         let bp = rng.below(9) as u8;
+        let qp = rng.below(9) as u8;
         ledger.tokens.insert(base, token(bp, "issuer"));
-        ledger
-            .tokens
-            .insert(quote, token(rng.below(9) as u8, "issuer"));
+        ledger.tokens.insert(quote, token(qp, "issuer"));
         ledger.tokens.insert(share, token(bp, "ex"));
         ledger.accepted.extend([base, quote, share]);
         // N6: a reserve of any size from one atom up.
@@ -127,6 +126,7 @@ fn planted(rng: &mut Rng) -> Model {
             base,
             quote,
             bp,
+            qp,
             fee_ppm: FEES[rng.below(5) as usize],
             share_token: share,
             x,

@@ -3,7 +3,7 @@
   "name": "adv-first-inflation",
   "rules": ["3", "4", "5", "I6"],
   "note": "adv-first: mallory creates the least pool there is of the base, ONE atom (and 4,096 quote), so the one share there is stands for the whole pool; she cannot gift to the pool's row (`NoDeposits`), and swells the share by trading with herself at a fee of 10%. She cannot hand the pool base for nothing either: of each sell of 20,000 the pool takes the 4,095 it pays for (it is then down to its last quote atom) and the rest comes back, and each buy takes the 4,095 it sells back. So all that swells the share is the fee she pays into her own pot, 455 a trade: after 40 trades the one share stands for 9,101 base and 13,196 quote. Victor then enters with 1,000,000 base and 204,800 quote. With `atLeast` from the figures he saw he is refused (`too few shares`); without it he is minted the whole shares his holding pays for (22) and pays for those and no more; left at once, they give back what he paid in less at most two atoms a token: the first entrant chose no price he pays and took nothing from him.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "1" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -33,7 +33,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 100000, 3, 4, 0]
+            "fields": [1, 1, 2, 100000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

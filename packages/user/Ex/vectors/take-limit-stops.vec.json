@@ -3,7 +3,7 @@
   "name": "take-limit-stops",
   "rules": ["9", "N7"],
   "note": "N7 with max_levels = 3: five ask levels of 1,000; a buy for all of them stops after the third level (pool legs are not counted) and the rest is not taken; asking for all (`atLeast`) is `filled too little`; a part `atLeast` passes.",
-  "config": { "max_levels": 3 },
+  "config": { "max_levels": 3, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

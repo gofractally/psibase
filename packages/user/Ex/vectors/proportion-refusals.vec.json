@@ -3,7 +3,7 @@
   "name": "proportion-refusals",
   "rules": ["4b", "TS A3"],
   "note": "Rule 4b's refusals, in their order: `no market` (whatever the token and the amount); `not this market's token` (a token that does not exist; the market's own share token, which does), before the amount is looked at; `zero amount` (either token); `overflow` when the answer does not fit a u64. The usual market answers 100 quote a base exactly: 184,467,440,737,095,516 base is the most whose answer fits (18,446,744,073,709,551,600), one atom more is `overflow`, and so is 2^64 - 1; 2^64 - 1 quote is answered (184,467,440,737,095,517 base, rounded up). The sender holds nothing: a read takes nothing and needs nothing.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

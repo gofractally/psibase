@@ -175,6 +175,8 @@ export function OrderForm(props: {
     const sum = q ? (buy ? q.quote + q.fee + restsQuote : q.quote + restsQuote) : 0n;
     const under = !!q && amount > 0n && q.minimum > 0n && amount < q.minimum;
     const minimumText = under && q ? `Minimum ${px.base(q.minimum)} ${base} at this price` : "";
+    // A market order that would hand over less than the exchange's least: said while it is typed; a press sends nothing.
+    const smallText = !under && type === "market" && amount > 0n && q?.refused === "order too small" ? words(q.refused) : "";
 
     const full = type === "limit" && props.orderCount >= MAX_ORDERS;
     let goText = (buy ? "Buy " : "Sell ") + base, goClass = buy ? "" : "s", action: "trade" | "signin" | "deposit" | "transfer" = "trade"; // prettier-ignore
@@ -344,7 +346,7 @@ export function OrderForm(props: {
                 )}
             </div>
             <button id="go" className={goClass} disabled={busy || (action === "trade" && full)} onClick={() => void submit()}>{goText}</button>
-            <div id="msg" role="status">{msg || minimumText}</div>
+            <div id="msg" role="status">{msg || minimumText || smallText}</div>
         </section>
     ); // prettier-ignore
 }

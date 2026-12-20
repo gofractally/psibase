@@ -3,7 +3,7 @@
   "name": "rounding-wide-product",
   "rules": ["6", "N2", "N3"],
   "note": "N2's comparison needs more than 128 bits: the limit 18446744073709551615 / 1152921504606846976 (15.99...) against every grid price up to 1023 * 2^64. A buy rests at (1023, -6) = 15.984375.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 0, "listable": true },
     { "id": 2, "precision": 8, "listable": true }
@@ -32,7 +32,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 0, 0]
+            "fields": [1, 1, 2, 1000, 3, 0, 0, 8]
           },
           {
             "name": "poolChanged",

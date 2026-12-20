@@ -3,7 +3,7 @@
   "name": "enter-level-part",
   "rules": ["4"],
   "note": "The conversion ends inside a level: a bid of 50,000,000 base at 99.875 is more than the entrant needs; the level leg takes only what brings the holding into proportion.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

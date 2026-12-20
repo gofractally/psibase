@@ -820,3 +820,74 @@ went back to the maker with his claim, and the seller's next atom went through t
   after a take that is refused with anything but `nothing done` fails the file with that
   refusal's words (it was passed over, and showed only as a balance that differs). Each planted
   away and put back, each red in `tests/tested.rs`.
+
+### (b) The least take: a market order hands over at least the configuration's figure (2026-12-20)
+
+The second addition. The tested model has a least trade (`min_trade`, "in atoms of the token
+sold"); its own comment says the owner asked for a minimum order amount and that the amount is
+not set: its default is 0 and its sweeps run at 10,000. So here it is a FIGURE OF THE
+CONFIGURATION, beside the level limit and set the same way, not a constant of the rules.
+
+- **The rule** (`Model::least_take`, `math::least_take`). After the legs of a `take`, what the
+  taker HANDS OVER, the amount traded of the token he pays with and the fee with it (a buy:
+  quote and fee; a sell: base and fee), is at least `min(max(1, figure), 10^precision)` atoms,
+  the precision being that token's. Under it the take is refused with `order too small`, and
+  nothing moves. The figure is the configuration's `min_take`, 10,000 on a fresh model
+  (`math::MIN_TAKE_DEFAULT`).
+- **Never more than one whole token.** A figure in atoms would hold a token with 2 decimals to
+  100 whole tokens and a token with none to 10,000 of them; so the least is held to one whole
+  token of the token paid with: 100 atoms at 2 decimals, one atom at none (which every take
+  that trades hands over). The least is `max(1, figure)` atoms held to that: a figure of 0 and
+  a figure of 1 are both one atom.
+- **Where it stands among the refusals.** After the legs, after `filled too little` and
+  `nothing done`: a take that trades nothing says `nothing done` as before, a take whose
+  `atLeast` is not met says `filled too little` as before (`take-least-default` holds both
+  orders).
+- **By the fill, not by the request.** A take may fill in part (its worst price, the level
+  limit, a pool that pays no more); it is measured by what it would hand over, so a large
+  amount that fills a little is refused too (`take-least-default`: 1,000,000 asked, 9,989
+  filled inside the worst price). THE TESTED MODEL measures the amount ASKED (its trades fill
+  whole or are refused). The nine tested files have no trade under 10,000 atoms and agree at
+  the default, through this model and through the service.
+- **`take` only.** A `placeLimit` is held by N5 on its whole amount, the part that trades at
+  once with it: the least take is not asked of it (`take-least-default`'s last step: a limit
+  sell of 5,000 trades whole, handing over 5,006). An entry's conversion and an exit are not
+  takes.
+- **The market keeps the quote token's precision** (`Market.qp`, read once at creation as `bp`
+  is), for the buy's bound; `marketCreated` says it as its eighth field, `quotePrecision`.
+- **Rule 11b, `setMinTake(n)`** (numbered in this tree; the vectors' rule tag is `11b`). Only
+  `ex`: `not owner`. Any `n` (there is no `bad number`: the least is held between one atom and
+  one whole token whatever it is). `configChanged` now says the whole configuration,
+  `[maxLevels, minTake]`, whichever of the two was set.
+- **The planted faults**, family `take-least`, six: `LeastTakeNotChecked`, `LeastTakeOffByOne`
+  (a take handing over exactly the least is refused), `LeastTakeWrongSide` (what the taker
+  RECEIVES is measured, at that token's precision), `LeastTakeNoTokenBound`,
+  `LeastTakeDefaultUsed` (the configured figure ignored), `SetMinTakeAnySender`. Each fails a
+  vector of its family (`tests/hand.rs` `every_planted_fault_fails_its_family`, `ex-vec
+  faults`).
+- **The vectors**, four new, 99 files in all. `take-least-default` (6 and 6 decimals, 0.1%, a
+  pool of 10^9 : 10^9): a buy of 9,988 costs 9,989 and a fee of 10, 9,999 atoms, refused; of
+  9,989, 9,990 and 10, exactly 10,000, done; a sell of 9,989 and its fee of 10 refused, of
+  9,990 done; the part fill; `filled too little` before it; the limit order that is not held
+  to it. `take-least-side` (a pool of 10^9 : 10^11, so one base atom is 100 quote atoms): a
+  sell of 9,989 is refused though it is paid 998,880 quote atoms, and a buy of 100 base atoms
+  is done because it hands over 10,012: the side handed over is the one measured.
+  `take-least-coarse` (the base has 2 decimals, the quote none): a sell of 98 and its fee are
+  99, refused, of 99 done; a buy of ONE base atom, one quote atom and one of fee, is done.
+  `take-least-set` (rule 11b): `not owner`; 250; 0 and then 1, each letting a take of one atom
+  through; `setMaxLevels` saying the least take with it; 20,000,000, held to one whole token.
+- **Thirteen files set the figure to 1 in their own `config`** (`"min_take": "1"`), because
+  they show small amounts on purpose: `claim-partial`, `claim-bid-pinned`,
+  `take-level-passed-over`, `take-limit-passed-over`, `proportion-at-a-level`,
+  `proportion-enter-at-a-level`, `rounding-one-atom`, `rejected-still-paid`,
+  `events-px-small-take`, `history-two-takes-one-second`, `paid-dust`, `adv-first-inflation`,
+  `adv-rounding-small-trades`. Their steps and figures are as they were. Every file was written
+  again (`marketCreated` has its eighth field and `config` says `min_take`).
+- **By hand**: `tests/hand.rs` `the_least_take` (the least for ten figure and precision pairs,
+  to a whole token past a u64; the figures of the four files typed).
+- **Tests that trade small amounts play at 1**: the fuzz stream (`tests/fuzz.rs`) and the
+  sequence of `tests/live.rs` set `min_take = 1` on their model; their streams are otherwise as
+  they were. The stress driver's worlds do the same (`stress/FINDINGS.md`).
+- **What a person is told**: the refusal is the existing `order too small` (no new text). The
+  page says "Amount too small" under the form while such an amount is typed and a press sends
+  nothing; the terminal says the same words.

@@ -3,7 +3,7 @@
   "name": "paid-dust",
   "rules": ["E5", "E4", "I3"],
   "note": "`due` and `unclaimed` to the last atom (point 6, 3): two asks of 13 and 14 atoms are filled by one take for 2,704. Bob's claim is paid by its shares, 13/27 of 2,704 rounded down: 1,301. Dave's order is then alone in its generation and is paid ALL that is left of `due`, 1,403: its own 14/27, 1,402, and the atom the rounding left. Nothing goes PAID -> POOL, and `unclaimed` falls to 0 with that claim.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "1" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

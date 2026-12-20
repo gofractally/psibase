@@ -16,6 +16,9 @@ pub struct Market {
     pub base: u32,
     pub quote: u32,
     pub bp: u8,
+    /// The quote token's precision, read once at creation as `bp` is: a
+    /// buy's least take is held to one whole quote token.
+    pub qp: u8,
     pub fee_ppm: u32,
     pub share_token: u32,
     pub x: u64,
@@ -97,6 +100,8 @@ pub struct Model {
     pub next_market: u32,
     pub next_order: u64,
     pub max_levels: u32,
+    /// The least a take may hand over, in atoms (`math::least_take`).
+    pub min_take: u64,
     pub markets: BTreeMap<u32, Market>,
     pub levels: BTreeMap<LevelKey, Level>,
     pub orders: BTreeMap<u64, Order>,
@@ -174,6 +179,9 @@ pub enum Action {
     },
     SetMaxLevels {
         n: u32,
+    },
+    SetMinTake {
+        n: u64,
     },
     ToMargin {
         market: u32,
@@ -349,6 +357,7 @@ pub enum Event {
         share_token: u32,
         base_precision: u8,
         side_pool_of: u32,
+        quote_precision: u8,
     },
     /// `time`: the block's time, as `traded.time` of the same block (list (11)).
     PoolChanged {
@@ -398,9 +407,8 @@ pub enum Event {
         time: u32,
         seq: u64,
     },
-    ConfigChanged {
-        max_levels: u32,
-    },
+    /// The whole configuration, whichever figure was set.
+    ConfigChanged { max_levels: u32, min_take: u64 },
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -493,6 +501,7 @@ impl Model {
             next_market: 1,
             next_order: 1,
             max_levels: MAX_LEVELS_DEFAULT,
+            min_take: MIN_TAKE_DEFAULT,
             markets: BTreeMap::new(),
             levels: BTreeMap::new(),
             orders: BTreeMap::new(),
@@ -830,7 +839,23 @@ impl Run {
                     return no("bad number");
                 }
                 self.m.max_levels = *n;
-                self.extra.push(Event::ConfigChanged { max_levels: *n });
+                self.extra.push(Event::ConfigChanged {
+                    max_levels: *n,
+                    min_take: self.m.min_take,
+                });
+                Ok(Answer::None)
+            }
+            Action::SetMinTake { n } => {
+                if sender != EX && !self.f().has(Fault::SetMinTakeAnySender) {
+                    return no("not owner");
+                }
+                // Any number: the least is `max(1, n)` atoms, held to one
+                // whole token (`math::least_take`).
+                self.m.min_take = *n;
+                self.extra.push(Event::ConfigChanged {
+                    max_levels: self.m.max_levels,
+                    min_take: *n,
+                });
                 Ok(Answer::None)
             }
             Action::ToMargin { .. } | Action::ToSpot { .. } | Action::WithdrawMargin { .. } => {
@@ -923,6 +948,7 @@ impl Run {
             return no("market exists");
         }
         let bp = self.m.ledger.tokens[&base].precision;
+        let qp = self.m.ledger.tokens[&quote].precision;
         if x0 < MIN_RESERVE || y0 < MIN_RESERVE {
             return no("pool too small");
         }
@@ -958,6 +984,7 @@ impl Run {
                 base,
                 quote,
                 bp,
+                qp,
                 fee_ppm,
                 share_token,
                 x: x0,
@@ -992,6 +1019,7 @@ impl Run {
             share_token,
             base_precision: bp,
             side_pool_of,
+            quote_precision: qp,
         });
         Ok(id)
     }
@@ -1516,6 +1544,7 @@ impl Run {
         if l.base == 0 {
             return no("nothing done");
         }
+        self.least_take(mk, side == BUY, &l)?;
         self.pay_legs(mk, side == BUY, &l, 0)?;
         Ok(TakeResult {
             base: l.base,
@@ -1523,6 +1552,37 @@ impl Run {
             fee: l.fee,
             levels: l.levels,
         })
+    }
+
+    /// THE LEAST TAKE (point 6, (b)): a take that would hand over less
+    /// than the least is refused whole. Measured on what it HANDS OVER,
+    /// the amount traded of the token it pays with and the fee, which is
+    /// the tested model's `amount` of a trade (there a trade is filled
+    /// whole or refused; here a take that fills only in part is measured
+    /// by its fill). `take` only: an order that rests has N5.
+    fn least_take(&self, mk: u32, buy: bool, l: &Legs) -> R<()> {
+        let f = self.f();
+        if f.has(Fault::LeastTakeNotChecked) {
+            return Ok(());
+        }
+        let m = &self.m.markets[&mk];
+        let (hands, precision) = match (buy, f.has(Fault::LeastTakeWrongSide)) {
+            (true, false) => (l.quote as u128 + l.fee as u128, m.qp),
+            (false, false) => (l.base as u128 + l.fee as u128, m.bp),
+            // PLANTED: what the taker receives.
+            (true, true) => (l.base as u128, m.bp),
+            (false, true) => (l.quote as u128, m.qp),
+        };
+        let figure = if f.has(Fault::LeastTakeDefaultUsed) {
+            MIN_TAKE_DEFAULT
+        } else {
+            self.m.min_take
+        };
+        let least = least_take(figure, precision, f) as u128;
+        if hands < least || (f.has(Fault::LeastTakeOffByOne) && hands == least) {
+            return no("order too small");
+        }
+        Ok(())
     }
 
     // Rule 6.

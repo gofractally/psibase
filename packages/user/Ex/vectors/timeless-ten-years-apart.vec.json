@@ -3,7 +3,7 @@
   "name": "timeless-ten-years-apart",
   "rules": ["T0", "3", "4", "5", "6", "7", "7b", "8", "9"],
   "note": "T0: the same thirteen steps as the other `timeless-` vector with a different gap between blocks (a second, ten years). Results, refusals, transfers, rows and query answers are the same in both; only the `time` of each step and of `traded` differ (tests/hand.rs compares the two files). The last two steps name an order that is gone (filled and claimed): `no order`, what the cancel of a second device meets.",
-  "config": { "max_levels": 32 },
+  "config": { "max_levels": 32, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",

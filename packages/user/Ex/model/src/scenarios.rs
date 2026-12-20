@@ -20,7 +20,7 @@ const RICH: u64 = 10_000_000_000_000;
 
 pub fn vec(name: &str, rules: &[&str], note: &str) -> V {
     V {
-        v: json!({ "v": 1, "name": name, "rules": rules, "note": note, "config": { "max_levels": 32 }, "tokens": [], "accounts": [], "funds": [], "steps": [] }),
+        v: json!({ "v": 1, "name": name, "rules": rules, "note": note, "config": { "max_levels": 32, "min_take": "10000" }, "tokens": [], "accounts": [], "funds": [], "steps": [] }),
         clock: 1000,
     }
 }
@@ -73,6 +73,12 @@ impl V {
         self.v["config"]["max_levels"] = json!(n);
         self
     }
+    /// The least take the vector plays at (the default is the service's
+    /// own, 10,000 atoms): 1 where the vector's takes are of a few atoms.
+    pub fn min_take(mut self, n: u64) -> V {
+        self.v["config"]["min_take"] = json!(n.to_string());
+        self
+    }
     pub fn at(mut self, time: u32) -> V {
         self.clock = time;
         self
@@ -102,6 +108,63 @@ impl V {
     pub fn done(self) -> (String, Value) {
         (self.v["name"].as_str().unwrap().to_string(), self.v)
     }
+}
+
+/// THE LEAST TAKE (point 6, (b)): `take-least-*`. Tokens of 6 decimals
+/// where the figure itself is shown (one whole token is 1,000,000 atoms,
+/// over the default of 10,000), coarse tokens where the bound of one whole
+/// token is.
+fn least_takes() -> Vec<(String, Value)> {
+    let six = |name: &str, rules: &[&str], note: &str, quote: u64| {
+        let mut v = vec(name, rules, note).token(1, 6).token(2, 6);
+        for a in ["alice", "bob", "carol"] {
+            v = v.fund(a, 1, RICH).fund(a, 2, RICH);
+        }
+        v.step("alice", create(1, 2, 1_000_000_000, quote, 1000))
+    };
+    let mut coarse = vec("take-least-coarse", &["9"], "The least take is never more than ONE WHOLE TOKEN of the token paid with: min(max(1, figure), 10^precision). The base has 2 decimals (one token is 100 atoms), the quote none (one token is one atom); the figure is the default, 10,000. A sell of 98 hands over 99 with its fee of 1: `order too small`. A sell of 99 hands over 100, one whole token: taken (the figure alone would refuse it). A buy of one atom pays with a token that has no decimals: its least is one atom, and it is taken.")
+        .token(1, 2)
+        .token(2, 0);
+    for a in ["alice", "bob", "carol"] {
+        coarse = coarse.fund(a, 1, RICH).fund(a, 2, RICH);
+    }
+    vec![
+        six("take-least-default", &["9"], "Point 6, (b): a take that would hand over less than the least is refused `order too small`. The least is the configuration's figure, 10,000 atoms on a fresh service, of the token the take PAYS WITH; what is measured is what the take hands over, the amount traded and its fee. Pool 1,000,000,000 : 1,000,000,000 at 0.1%, tokens of 6 decimals. A buy of 9,988 costs 9,989 and a fee of 10: 9,999, refused. A buy of 9,989 costs 9,990 and 10: 10,000, taken. A sell of 9,989 hands over 9,989 and a fee of 10: 9,999, refused; of 9,990: 10,000, taken. Measured on the FILL: a sell of 1,000,000 whose worst price lets only a few thousand atoms through is refused whole (and `filled too little` comes first where `atLeast` asks for more); with a worst price that lets more than the least through it is filled in part. `take` only: a limit order of 5,000 that is filled at once is held by N5, not by the least take.", 1_000_000_000)
+            .step("carol", take(1, BUY, 9_988, ANY_BUY, 0))
+            .step("carol", take(1, BUY, 9_989, ANY_BUY, 0))
+            .step("bob", take(1, SELL, 9_989, ANY_SELL, 0))
+            .step("bob", take(1, SELL, 9_990, ANY_SELL, 0))
+            .step("bob", take(1, SELL, 1_000_000, (999_990, 1_000_000), 0))
+            .step("bob", take(1, SELL, 1_000_000, (999_990, 1_000_000), 1_000_000))
+            .step("bob", take(1, SELL, 1_000_000, (999_970, 1_000_000), 0))
+            .step("carol", limit(1, SELL, 5_000, (1, 2)))
+            .done(),
+        six("take-least-side", &["9"], "The least take is measured on what the taker HANDS OVER, not on what he gets. Pool 1,000,000,000 : 100,000,000,000 (a price of 100) at 0.1%, tokens of 6 decimals, the default figure of 10,000. A sell of 9,989 hands over 9,999 base with its fee and is refused, though it would be paid about 998,000 quote atoms. A buy of 100 base atoms is taken: it hands over 10,001 quote and a fee of 11, though it gets only 100 atoms. A buy of 99 hands over 9,911 and is refused.", 100_000_000_000)
+            .step("bob", take(1, SELL, 9_989, ANY_SELL, 0))
+            .step("carol", take(1, BUY, 100, ANY_BUY, 0))
+            .step("carol", take(1, BUY, 99, ANY_BUY, 0))
+            .done(),
+        coarse
+            .step("alice", create(1, 2, 1_000_000, 1_000_000, 1000))
+            .step("bob", take(1, SELL, 98, ANY_SELL, 0))
+            .step("bob", take(1, SELL, 99, ANY_SELL, 0))
+            .step("carol", take(1, BUY, 1, ANY_BUY, 0))
+            .done(),
+        six("take-least-set", &["9", "11b"], "Rule 11b: only `ex` sets the least take (`not owner`); any number, and the least is max(1, figure) atoms held to one whole token. `configChanged` says both figures of the configuration whichever was set. Pool 1,000,000,000 : 1,000,000,000 at 0.1%, tokens of 6 decimals. At 250: a sell of 248 hands over 249 and is refused, a sell of 249 hands over 250 and is taken (the default would refuse it). At 0 and at 1 a buy of one atom is taken: both mean no least. `setMaxLevels` then says the least take as it stands. At 20,000,000, more than one whole token (1,000,000 atoms): a sell of 998,999 hands over 999,999 with its fee of 1,000 and is refused; a sell of 999,000 hands over one whole token and is taken.", 1_000_000_000)
+            .step("mallory", set_least(1))
+            .step("ex", set_least(250))
+            .step("bob", take(1, SELL, 248, ANY_SELL, 0))
+            .step("bob", take(1, SELL, 249, ANY_SELL, 0))
+            .step("ex", set_least(0))
+            .step("carol", take(1, BUY, 1, ANY_BUY, 0))
+            .step("ex", set_least(1))
+            .step("carol", take(1, BUY, 1, ANY_BUY, 0))
+            .step("ex", set_max(8))
+            .step("ex", set_least(20_000_000))
+            .step("bob", take(1, SELL, 998_999, ANY_SELL, 0))
+            .step("bob", take(1, SELL, 999_000, ANY_SELL, 0))
+            .done(),
+    ]
 }
 
 /// The grid price `m / 8` as a limit.
@@ -198,6 +261,9 @@ pub fn take(market: u32, side: u8, amount: u64, worst: (u64, u64), at_least: u64
 pub fn set_max(v: u32) -> Step {
     ("setMaxLevels", json!({ "n": v }))
 }
+pub fn set_least(v: u64) -> Step {
+    ("setMinTake", json!({ "n": n(v) }))
+}
 pub fn move_tokens(token: u32, from: &str, to: &str, amount: u64) -> Step {
     (
         "tokens.transfer",
@@ -213,6 +279,7 @@ pub fn all() -> Vec<(String, Value)> {
     out.extend(basics());
     out.extend(book());
     out.extend(takes());
+    out.extend(least_takes());
     out.extend(pools());
     out.extend(proportions());
     out.extend(entries_in_proportion());
@@ -379,6 +446,7 @@ fn book() -> Vec<(String, Value)> {
             .step("bob", post(1, SELL, 1000, (u64::MAX, 1)))
             .done(),
         vec("claim-partial", &["8", "E4", "E5", "E6", "I3", "TS A5", "TS A6"], "Rule 8: two makers of 13 and 14 atoms in one ask generation; a part fill; claims that pay and keep the order; a claim with nothing to pay (`nothing done`); the fill of the rest closes the generation; the claims then remove the orders, and the last, alone by then, is paid what is left of `due`, the atom the other's rounding left with it (point 6, 3): nothing goes PAID -> POOL.")
+            .min_take(1)
             .usual()
             .step("carol", take(1, BUY, 624_414, p(801), 0))
             .step("bob", post(1, SELL, 13, p(801)))
@@ -411,6 +479,7 @@ fn book() -> Vec<(String, Value)> {
             .step("bob", claim(1))
             .done(),
         vec("claim-bid-pinned", &["8", "9", "TS G1", "TS Q1"], "Trade's pinned bid: a bid level at (799, -3) holding 999,949 quote can buy at most 10,012 base; a sell reaches it by a pool leg of 625,586 and sells 5,000 into it for 499,375. Then the level is sold down until it cannot buy one atom more: it is closed in that take (Q1) and its last R goes back to its order by claim.")
+            .min_take(1)
             .usual()
             .step("bob", post(1, BUY, 10_012, p(799)))
             .step("carol", take(1, SELL, 630_586, p(799), 630_586))
@@ -600,6 +669,7 @@ fn takes() -> Vec<(String, Value)> {
             .step("bob", take(1, SELL, 8, (1, 8), 0))
             .done(),
         vec("take-level-passed-over", &["9", "7", "N7", "TS G1", "TS X2"], "TS G1 and X2: two bids of 13 at 99.875 (1,299 quote each); a sell of 25 into the level; one order is cancelled: the level holds 51 quote and cannot buy one atom, but is still open. The next sell closes it and passes it over (it counts toward max_levels, not in `levels`) and fills the bid below.")
+            .min_take(1)
             .usual()
             .step("carol", take(1, SELL, 5_000_000, p(799), 0))
             .step("bob", post(1, BUY, 13, p(799)))
@@ -661,6 +731,7 @@ fn takes() -> Vec<(String, Value)> {
     );
     out.push(
         vec("take-limit-passed-over", &["9", "N7", "TS X2", "TS K1"], "A passed-over level uses the level limit up: with max_levels = 1 the sell that meets the bid level that cannot buy closes it and makes no leg after it: `nothing done`, and nothing is closed (the refusal changes nothing). The same order as a limit order rests nothing either (K1).")
+            .min_take(1)
             .usual()
             .step("carol", take(1, SELL, 5_000_000, p(799), 0))
             .step("bob", post(1, BUY, 13, p(799)))
@@ -845,6 +916,7 @@ fn proportions() -> Vec<(String, Value)> {
             .step("erin", proportion(1, 2, u64::MAX))
             .done(),
         vec("proportion-at-a-level", &["4b", "4", "TS G1"], "Rule 4b where a level rests at the pool's own price, on either side. FIRST an ask of 2,000,000 at 100.125 that a buy has walked the pool up to and partly filled: the answered amounts enter from the base side and from the quote side with no leg (the ask is not touched). THEN the pool is sold down to 99.875, where a bid is left that cannot buy one atom (TS G1: two bids of 13, a sell of 25 into them, one cancelled: 51 quote) above a bid of 1,000 at 99.75. From the base side the answer is over by under an atom of quote: the entry looks at the asks and touches nothing. From the quote side the answer is over by under an atom of BASE, so rule 4 looks at the bids: it closes the bid that cannot buy and passes it over (one `levelChanged`, closed), and still makes no leg: `sold`, `bought`, `fee` and `levels` are 0.")
+            .min_take(1)
             .usual()
             .step("bob", post(1, SELL, 2_000_000, p(801)))
             .step("carol", take(1, BUY, 1_500_000, p(801), 0))
@@ -941,6 +1013,7 @@ fn entries_in_proportion() -> Vec<(String, Value)> {
             .step("bob", enter_in(1, 2, 1, ANY))
             .done(),
         vec("proportion-enter-at-a-level", &["4c", "4", "TS G1"], "Rule 4c where a level rests at the pool's own price, on either side (the states of `proportion-at-a-level`). FIRST an ask of 2,000,000 at 100.125 that a buy has walked the pool up to and partly filled: an entry from the base side (1,000,000 base; the figure is 100,125,151 quote) and one from the quote side (100,000,000 quote; 998,751 base) make no leg and do not touch the ask. THEN the pool is sold down to 99.875, where a bid is left that cannot buy one atom (TS G1: 51 quote) above a bid of 1,000 at 99.75. From the base side (the figure is 99,875,026 quote) nothing of the book is touched. From the quote side the figure, 1,001,252 base, is over by under an atom of BASE, so rule 4 looks at the bids: it closes the bid that cannot buy and passes it over (one `levelChanged`, closed), as `enterPool` with the same two amounts does, and still makes no leg: `sold`, `bought`, `fee` and `levels` are 0 and nothing is on the tape.")
+            .min_take(1)
             .usual()
             .step("bob", post(1, SELL, 2_000_000, p(801)))
             .step("carol", take(1, BUY, 1_500_000, p(801), 0))
@@ -987,6 +1060,7 @@ fn edges() -> Vec<(String, Value)> {
     };
     let mut out = vec![
         vec("rounding-one-atom", &["9", "N4", "TS 1"], "One atom each way: a buy of 1 base atom pays ceil and a fee of at least one atom; a sell of 1 atom receives floor and pays a fee of one atom on top.")
+            .min_take(1)
             .usual()
             .step("bob", take(1, BUY, 1, ANY_BUY, 1))
             .step("bob", take(1, SELL, 1, ANY_SELL, 1))
@@ -1041,6 +1115,7 @@ fn edges() -> Vec<(String, Value)> {
             .step("bob", take(1, BUY, 100_000, ANY_BUY, 0))
             .done(),
         vec("rejected-still-paid", &["E6", "8", "9", "tokens A10"], "tokens-contract.md A10: a person who set \"reject\" on a token is still paid into SPOT by a fill and by a claim (the trustee's deposit does not consult the setting).")
+            .min_take(1)
             .usual()
             .step("bob", ("tokens.setReject", json!({ "token": 2, "on": true })))
             .step("bob", ("tokens.setReject", json!({ "token": 1, "on": true })))
@@ -1111,6 +1186,7 @@ fn edges() -> Vec<(String, Value)> {
             .step("bob", post(1, SELL, 2_229_304, (2512, 1)))
             .done(),
         vec("events-px-small-take", &["9"], "Lists 13, 14 (the stress driver's finding F2): `traded` carries `px`, the price REACHED by the final fill, as `Px { m, x }` = m * 2^x with 2^31 <= m < 2^32, and `last` is set from it by every trade. A pool at 1.0000 (m 2147483648, x -31), base precision 4. A take of 1 base atom pays 2 quote and a fee of 1; its `px` is the pool's price after it, 713000002 / 712999999 taken down: m 2147483657, not 2.0. A take of 20 atoms (the least order there, which printed 1.05 under list 12) and one of 100,000 say the pool's price after them too, and a sale of 1 atom moves it 6 steps of 2^-31 back. `final.queries` holds `market.last`, the last `px`.")
+            .min_take(1)
             .token(1, 4)
             .token(2, 8)
             .fund("alice", 1, RICH)
@@ -1155,6 +1231,7 @@ fn edges() -> Vec<(String, Value)> {
             .step("ex", set_max(5))
             .done(),
         vec("history-two-takes-one-second", &["9", "M"], "List (17): every transfer of a trade names it: `data.t` is the `seq` the action's `traded` carries, and nothing else tells two trades apart. A market with NO fee. Carol walks the pool up to bob's ask at 100.125 and into it. Then, in ONE second: dave buys 8 atoms wholly from that level (801 quote: its fill, his payment into PAID); erin sells into the pool, which is then the better price; dave buys 8 atoms again, wholly from the pool, for 801 quote too (his payment, the pool's fill). Dave's two takes are equal in market, side, order, base, quote and fee, their four transfers follow one another in the token service's sequence in the order ONE take's would, and only `t` says they are two. Carol's take and a placing that traded (frank's, whose rest names the trade too) name theirs; a placing that did not trade, a cancel and a claim name none.")
+            .min_take(1)
             .people()
             .fund("erin", 1, RICH)
             .fund("frank", 2, RICH)
@@ -1217,6 +1294,7 @@ fn edges() -> Vec<(String, Value)> {
     out.push(v.done());
     out.push(
         vec("paid-dust", &["E5", "E4", "I3"], "`due` and `unclaimed` to the last atom (point 6, 3): two asks of 13 and 14 atoms are filled by one take for 2,704. Bob's claim is paid by its shares, 13/27 of 2,704 rounded down: 1,301. Dave's order is then alone in its generation and is paid ALL that is left of `due`, 1,403: its own 14/27, 1,402, and the atom the rounding left. Nothing goes PAID -> POOL, and `unclaimed` falls to 0 with that claim.")
+            .min_take(1)
             .usual()
             .step("carol", take(1, BUY, 624_414, p(801), 0))
             .step("bob", post(1, SELL, 13, p(801)))
@@ -1312,6 +1390,7 @@ fn adversarial() -> Vec<(String, Value)> {
     out.push(adv_time("adv-time-crowd", 40, "adv-time: forty strangers place eighty orders in the same block as bob's and leave them twenty years. Dave's take, bob's claim and bob's cancels make exactly the transfers, results and events of `adv-time-alone` (tests/adversarial.rs compares the two): no action does work for orders it neither trades with nor names, whatever their number or age. Eight of the crowd then cancel in one block, each in their own action for their own two orders."));
     // First-entrant share inflation.
     let mut v = vec("adv-first-inflation", &["3", "4", "5", "I6"], "adv-first: mallory creates the least pool there is of the base, ONE atom (and 4,096 quote), so the one share there is stands for the whole pool; she cannot gift to the pool's row (`NoDeposits`), and swells the share by trading with herself at a fee of 10%. She cannot hand the pool base for nothing either: of each sell of 20,000 the pool takes the 4,095 it pays for (it is then down to its last quote atom) and the rest comes back, and each buy takes the 4,095 it sells back. So all that swells the share is the fee she pays into her own pot, 455 a trade: after 40 trades the one share stands for 9,101 base and 13,196 quote. Victor then enters with 1,000,000 base and 204,800 quote. With `atLeast` from the figures he saw he is refused (`too few shares`); without it he is minted the whole shares his holding pays for (22) and pays for those and no more; left at once, they give back what he paid in less at most two atoms a token: the first entrant chose no price he pays and took nothing from him.")
+        .min_take(1)
         .token(1, 4)
         .token(2, 4)
         .fund("mallory", 1, RICH)
@@ -1348,7 +1427,7 @@ fn adversarial() -> Vec<(String, Value)> {
     );
 
     // Rounding extraction over many small trades.
-    let mut v = vec("adv-rounding-small-trades", &["9", "4", "5", "N4", "I6"], "adv-rounding: mallory makes 60 round trips of one atom and of near-minimum sizes (buy then sell the same base), and enters and leaves the pool with dust. Every rounding is against her: her base ends where it began, her quote lower; the pot only grows.").usual().fund("mallory", 1, 1_000_000).fund("mallory", 2, 100_000_000);
+    let mut v = vec("adv-rounding-small-trades", &["9", "4", "5", "N4", "I6"], "adv-rounding: mallory makes 60 round trips of one atom and of near-minimum sizes (buy then sell the same base), and enters and leaves the pool with dust. Every rounding is against her: her base ends where it began, her quote lower; the pot only grows.").min_take(1).usual().fund("mallory", 1, 1_000_000).fund("mallory", 2, 100_000_000);
     for i in 0..60u64 {
         let d = 1 + (i % 5) * 3;
         v = v

@@ -3,7 +3,7 @@
   "name": "enter-stopped-by-limit",
   "rules": ["4", "N7"],
   "note": "The conversion stops at the level limit (max_levels = 1): two bid levels; the entry crosses one, and what it could not convert is returned (it never leaves the spot row).",
-  "config": { "max_levels": 1 },
+  "config": { "max_levels": 1, "min_take": "10000" },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
           },
           {
             "name": "poolChanged",
