@@ -506,9 +506,15 @@ pub mod service {
         );
     }
 
+    /// Who is told of a motion of `union`: its members now, and its account.
+    fn motion_readers(union: &Union) -> Vec<u64> {
+        let members: Vec<u64> = union.members.iter().map(|m| m.account.value).collect();
+        events::motion_readers(union.account.value, &members)
+    }
+
     /// Marks `motion` ended and stores it; erases the oldest ended
-    /// motions of its union beyond `MAX_PAST`.
-    fn end(mut motion: Motion, state: u8) {
+    /// motions of its union beyond `MAX_PAST`; and says so to `readers`.
+    fn end(mut motion: Motion, state: u8, readers: Vec<u64>) {
         motion.state = state;
         motion.ended = now();
         let table = MotionTable::read_write();
@@ -517,11 +523,26 @@ pub mod service {
             .into_iter()
             .filter(|m| m.state != OPEN)
             .collect();
+        let mut forgotten = Vec::new();
         if past.len() > MAX_PAST {
             for old in &past[..past.len() - MAX_PAST] {
                 table.erase(&old.id);
+                if forgotten.len() < events::MAX_FORGOTTEN {
+                    forgotten.push(old.id);
+                }
             }
         }
+        events::emit_motion(
+            events::MOTION_ENDED,
+            &events::MotionEnded {
+                id: motion.id,
+                account: motion.account,
+                state,
+                ended: motion.ended,
+                forgotten: psio::pssz::BoundedList(forgotten),
+            },
+            readers,
+        );
     }
 
     // ---- the union ---------------------------------------------------------
@@ -728,7 +749,7 @@ pub mod service {
                 continue;
             }
             if now >= old.closes {
-                end(old, EXPIRED);
+                end(old, EXPIRED, motion_readers(&union));
             } else {
                 open += 1;
             }
@@ -748,20 +769,38 @@ pub mod service {
         } else {
             Vec::new()
         };
-        MotionTable::read_write()
-            .put(&Motion {
+        let motion = Motion {
+            id,
+            account,
+            proposer: sender,
+            title,
+            actions,
+            votes,
+            opened: now,
+            closes: now + union.period,
+            state: OPEN,
+            ended: 0,
+        };
+        MotionTable::read_write().put(&motion).unwrap();
+        events::emit_motion(
+            events::MOTION_OPENED,
+            &events::MotionOpened {
                 id,
                 account,
                 proposer: sender,
-                title,
-                actions,
-                votes,
-                opened: now,
-                closes: now + union.period,
-                state: OPEN,
-                ended: 0,
-            })
-            .unwrap();
+                title: psio::pssz::BoundedString(motion.title.clone()),
+                opened: motion.opened,
+                closes: motion.closes,
+                voted_yes: voteYes,
+                votes: if voteYes {
+                    union.votes_of(sender).unwrap_or(0)
+                } else {
+                    0
+                },
+                passed: tally(&union, &motion).passed(),
+            },
+            motion_readers(&union),
+        );
         id
     }
 
@@ -786,7 +825,22 @@ pub mod service {
             when: now,
         });
         MotionTable::read_write().put(&motion).unwrap();
-        tally(&union, &motion).passed()
+        let count = tally(&union, &motion);
+        events::emit_motion(
+            events::VOTED,
+            &events::Voted {
+                id,
+                account: motion.account,
+                member: sender,
+                yes,
+                votes: union.votes_of(sender).unwrap_or(0),
+                when: now,
+                passed: count.passed(),
+                cannot_pass: count.cannot_pass(),
+            },
+            motion_readers(&union),
+        );
+        count.passed()
     }
 
     /// Carries out a motion that has passed: sends its actions as the
@@ -811,7 +865,7 @@ pub mod service {
             ));
         }
         let actions = motion.actions.clone();
-        end(motion, EXECUTED);
+        end(motion, EXECUTED, motion_readers(&union));
         // This service is the union's auth service: transact asks
         // nothing more for an action the union sends.
         for action in actions {
@@ -826,14 +880,19 @@ pub mod service {
     fn close(id: u64) {
         let motion = motion(id);
         check(motion.state == OPEN, CLOSED);
+        // (Told to the members the account has now, whether or not this service still governs it.)
+        let readers = match read::union(motion.account) {
+            Some(union) => motion_readers(&union),
+            None => vec![motion.account.value],
+        };
         if now() >= motion.closes {
-            end(motion, EXPIRED);
+            end(motion, EXPIRED, readers);
         } else {
             check(
                 get_sender() == motion.proposer,
                 "not authorized: a motion still open is closed only by its proposer",
             );
-            end(motion, WITHDRAWN);
+            end(motion, WITHDRAWN, readers);
         }
     }
 
