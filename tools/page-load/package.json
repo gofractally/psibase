@@ -3,6 +3,9 @@
   "private": true,
   "type": "module",
   "description": "Page-load baseline for gofractally/psibase#2315",
+  "scripts": {
+    "test": "node --test names.test.mjs"
+  },
   "dependencies": {
     "playwright-core": "1.65.1"
   }

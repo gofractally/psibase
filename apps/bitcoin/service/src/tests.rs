@@ -403,6 +403,72 @@ fn a_proven_deposit_is_held_for_its_owner_once(chain: Chain) -> Result<(), Error
     Ok(())
 }
 
+/// The faults this catches: a depositor who must wait for somebody else to
+/// bring Bitcoin's blocks here before their own proof counts; the bounty of
+/// a proof going to anybody but who brought it; a header taken through the
+/// bridge that the relay itself would refuse.
+#[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
+fn a_depositor_brings_the_headers_and_the_proof_and_needs_nobody(
+    chain: Chain,
+) -> Result<(), Error> {
+    let mut world = world(&chain)?;
+    let token = set_up(&chain, &world)?;
+    let alice = || Wrapper::push_from(&chain, world.alice);
+    let address = alice().newAddress().get()?;
+    let tx = paying(&address.script, 1_000_000);
+    let (block, siblings) = world.bitcoin.block_holding(&tx);
+    let on_top = world.bitcoin.block();
+    let (raw_tx, id) = (
+        btc::bitcoin::consensus::encode::serialize_hex(&tx),
+        block.block_hash().to_string(),
+    );
+    // NOBODY BROUGHT THE BLOCKS: the relay has not heard of the payment's.
+    let before = btcrelay::Wrapper::push(&chain).getState().get()?.height;
+    assert!(alice()
+        .deposit(raw_tx.clone(), id.clone(), siblings.clone(), 1, 0)
+        .get()
+        .is_err());
+
+    // A header with no proof of work is refused through the bridge as it
+    // is at the relay.
+    let mut forged = on_top;
+    forged.prev_blockhash = block.block_hash();
+    forged.nonce = forged.nonce.wrapping_add(1);
+    while forged.validate_pow(forged.target()).is_ok() {
+        forged.nonce = forged.nonce.wrapping_add(1);
+    }
+    assert!(alice()
+        .relayHeaders(vec![raw(&block), raw(&forged)])
+        .get()
+        .is_err());
+    assert_eq!(
+        btcrelay::Wrapper::push(&chain).getState().get()?.height,
+        before
+    );
+
+    // Alice brings them herself, and her proof: the relay has both
+    // blocks, and the bridge holds the deposit for her.
+    alice()
+        .relayHeaders(vec![raw(&block), raw(&on_top)])
+        .get()?;
+    assert_eq!(
+        btcrelay::Wrapper::push(&chain).getState().get()?.height,
+        before + 2
+    );
+    // (Brought again by somebody else meanwhile: passed over, not refused.)
+    alice().relayHeaders(vec![raw(&on_top)]).get()?;
+    alice().deposit(raw_tx, id, siblings, 1, 0).get()?;
+    let (hers, treasury) = (
+        held(&chain, token, world.alice),
+        held(&chain, token, world.treasury),
+    );
+    // Who proves is paid the proof's share of the fee: here that is the
+    // depositor, and nothing is held for the publisher.
+    assert_eq!(hers + treasury, 1_000_000, "{hers} + {treasury}");
+    assert_eq!(held(&chain, token, world.publisher), 0);
+    Ok(())
+}
+
 #[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
 fn a_withdrawal_is_locked_signed_by_two_providers_proven_and_retired(
     chain: Chain,
@@ -575,6 +641,18 @@ fn a_withdrawal_is_locked_signed_by_two_providers_proven_and_retired(
     Ok(())
 }
 
+/// What the app's client plugin asks the query service, in the plugin's
+/// own words, and its own reader of the answers. The plugin's tests play
+/// the node; HERE a real query service is asked those texts and its
+/// answers are read by that reader, so a field it no longer answers, or a
+/// number it writes another way, fails here.
+#[path = "../../client-plugin/src/queries.rs"]
+mod plugin;
+/// What the plugin makes of an answer: its own reader's data.
+fn read_as_the_plugin(answer: &serde_json::Value) -> plugin::Data {
+    plugin::data(&answer.to_string()).unwrap_or_else(|why| panic!("{why}: {answer}"))
+}
+
 /// A GraphQL query sent to the app's host as `user` (as nobody, for
 /// `None`): the whole reply. This is the door the app's client plugin
 /// asks at for the page (query/src/graphql.rs).
@@ -615,12 +693,33 @@ fn the_page_is_told_an_accounts_own_rows_only_and_the_bridges_state(
     assert_eq!(credited(&chain), serde_json::json!([true, false]));
 
     // The bridge's state is anybody's to read: the relay's network, depth and newest block.
-    let state = ask(
-        &chain,
-        None,
-        "query { bridge { ready network token required relayHeight relayTime minDeposit serviceFee } }",
-    );
+    // (Asked in the client plugin's own words: every field it reads is answered.)
+    let state = ask(&chain, None, plugin::BRIDGE_QUERY);
+    assert!(state["errors"].is_null(), "{state}");
     let bridge = &state["data"]["bridge"];
+    for field in [
+        "paused",
+        "reason",
+        "relayPaused",
+        "minDeposit",
+        "minWithdrawal",
+        "serviceFee",
+        "depositFeeBps",
+        "nextFeeBps",
+        "nextFeeAt",
+    ] {
+        assert!(!bridge[field].is_null(), "{field}: {state}");
+    }
+    // (The 64-bit figures, as the plugin's own reader reads them.)
+    let said = read_as_the_plugin(&state).bridge.unwrap();
+    assert_eq!(
+        (said.min_deposit, said.min_withdrawal, said.service_fee),
+        (
+            world.policy.min_deposit,
+            world.policy.min_withdrawal,
+            world.policy.service_fee
+        )
+    );
     let relay = btcrelay::Wrapper::push_from(&chain, world.publisher)
         .getState()
         .get()?;
@@ -634,19 +733,14 @@ fn the_page_is_told_an_accounts_own_rows_only_and_the_bridges_state(
 
     // What is an account's own is answered to that account...
     let mine = format!(
-        r#"query {{ mine(owner: "{}") {{ held addresses {{ index address }} withdrawals {{ id }} }} }}"#,
-        world.alice
+        r#"query {{ mine(owner: "{}") {} }}"#,
+        world.alice,
+        plugin::MINE_FIELDS
     );
     let own = ask(&chain, Some(world.alice), &mine);
-    assert_eq!(
-        own["data"]["mine"]["held"],
-        held(&chain, token, world.alice),
-        "{own}"
-    );
-    assert_eq!(
-        own["data"]["mine"]["addresses"].as_array().unwrap().len(),
-        1
-    );
+    let said = read_as_the_plugin(&own).mine.unwrap();
+    assert_eq!(said.held, held(&chain, token, world.alice), "{own}");
+    assert_eq!(said.addresses.len(), 1, "{own}");
     // ...and to nobody else: not to another account, and not to a visitor.
     for other in [Some(world.publisher), None] {
         let reply = ask(&chain, other, &mine);
@@ -661,5 +755,329 @@ fn the_page_is_told_an_accounts_own_rows_only_and_the_bridges_state(
             "{reply}"
         );
     }
+    Ok(())
+}
+
+use crate::ui::{status, BridgeUi};
+
+/// The bridge's UI events of the blocks finished since last asked (the
+/// block being built is finished first): each with who it was sent to
+/// (`None`: everybody).
+fn ui_events(chain: &Chain) -> Vec<(Option<Vec<AccountNumber>>, BridgeUi)> {
+    chain.finish_block();
+    chain.start_block();
+    chain
+        .take_events()
+        .iter()
+        .filter(|e| e.service == APP && e.kind == 0)
+        .map(|e| {
+            let event = psibase::unpack_event(&e.event).expect("a UI event");
+            (
+                event.readers,
+                BridgeUi::decode(event.r#type, &event.data).expect("a declared event"),
+            )
+        })
+        .collect()
+}
+
+fn text<const N: usize>(text: &str) -> psio::pssz::BoundedString<N> {
+    psio::pssz::BoundedString::try_from_string(text.to_string()).unwrap()
+}
+
+/// EVERY CHANGE THE APP'S PAGE SHOWS IS SAID ONCE, TO THE ACCOUNT IT
+/// CONCERNS AND TO NOBODY ELSE (gofractally/psibase#2583): an account's
+/// deposit address, its deposit's credit and its withdrawal as it moves
+/// (asked, cancelled, in a batch, signed, paid) to that account; the
+/// bridge's terms to everybody. An action that is refused says nothing.
+///
+/// The faults this catches: an emit left out of an action (the open page
+/// never hears of it, and shows a withdrawal as waiting that was paid);
+/// an account's withdrawal said to everybody, or to whoever proved it (the
+/// publisher is no reader of alice's money); a signature counted that the
+/// bridge does not have; a refused action saying something.
+#[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
+fn every_change_a_page_shows_is_one_ui_event_to_whom_it_concerns(
+    chain: Chain,
+) -> Result<(), Error> {
+    let mut world = world(&chain)?;
+    ui_events(&chain);
+    let token = set_up(&chain, &world)?;
+    // Set up: the bridge's terms, to everybody.
+    let terms = |deposit_fee_bps, next_fee_bps, next_fee_at| BridgeUi::Terms {
+        token,
+        network: text("regtest"),
+        paused: false,
+        reason: text(""),
+        min_deposit: 1_000,
+        min_withdrawal: 10_000,
+        service_fee: 100,
+        deposit_fee_bps,
+        next_fee_bps,
+        next_fee_at,
+    };
+    assert_eq!(ui_events(&chain), [(None, terms(0, 0, 0))]);
+
+    // A deposit address: to its owner.
+    let owner = world.alice;
+    let alice = || Wrapper::push_from(&chain, owner);
+    let (raw_tx, block, siblings) = deposit_made(&chain, &mut world, 1_000_000)?;
+    let address = alice().newAddress().get()?;
+    let said = ui_events(&chain);
+    assert_eq!(said.len(), 2, "one for each address: {said:?}");
+    assert_eq!(
+        said[1],
+        (
+            Some(vec![world.alice]),
+            BridgeUi::Address {
+                owner: world.alice,
+                index: address.index,
+                address: text(&address.address),
+            }
+        )
+    );
+
+    // A deposit proven by the publisher: said to the address's owner alone.
+    let txid = btc::bitcoin::consensus::encode::deserialize_hex::<Transaction>(&raw_tx)
+        .unwrap()
+        .compute_txid()
+        .to_string();
+    assert!(Wrapper::push_from(&chain, world.publisher)
+        .deposit(raw_tx.clone(), block.clone(), siblings.clone(), 0, 0)
+        .get()
+        .is_err());
+    assert_eq!(ui_events(&chain), [], "a refused proof says nothing");
+    Wrapper::push_from(&chain, world.publisher)
+        .deposit(raw_tx, block, siblings, 1, 0)
+        .get()?;
+    let credited = held(&chain, token, world.alice);
+    assert_eq!(
+        ui_events(&chain),
+        [(
+            Some(vec![world.alice]),
+            BridgeUi::Credited {
+                owner: world.alice,
+                txid: text(&txid),
+                vout: 0,
+                value: 1_000_000,
+                credited,
+            }
+        )]
+    );
+
+    // A withdrawal asked for, and taken back: its row each time, whole.
+    let to = {
+        let key = btc::bitcoin::CompressedPublicKey(
+            Xpub::from_str(&world.policy.xpubs[2])
+                .unwrap()
+                .derive_pub(
+                    &btc::bitcoin::secp256k1::Secp256k1::new(),
+                    &[btc::bitcoin::bip32::ChildNumber::from_normal_idx(77).unwrap()],
+                )
+                .unwrap()
+                .public_key,
+        );
+        btc::bitcoin::Address::p2wpkh(&key, btc::bitcoin::Network::Regtest).to_string()
+    };
+    let request = |id, status, batch, txid: &str| {
+        (
+            Some(vec![owner]),
+            BridgeUi::Request {
+                owner,
+                id,
+                address: text(&to),
+                amount: 500_000,
+                max_fee: 10_000,
+                service_fee: 100,
+                status,
+                batch,
+                txid: text(txid),
+            },
+        )
+    };
+    assert!(alice()
+        .withdraw(to.clone(), 2_000_000, 10_000)
+        .get()
+        .is_err());
+    assert_eq!(ui_events(&chain), [], "a refused withdrawal says nothing");
+    let first = alice().withdraw(to.clone(), 500_000, 10_000).get()?;
+    assert_eq!(ui_events(&chain), [request(first, status::QUEUED, 0, "")]);
+    alice().cancel(first).get()?;
+    assert_eq!(
+        ui_events(&chain),
+        [request(first, status::CANCELLED, 0, "")]
+    );
+
+    // Asked again, and put into a batch.
+    let second = alice().withdraw(to.clone(), 500_000, 10_000).get()?;
+    assert_ne!(second, first);
+    ui_events(&chain);
+    let batch = Wrapper::push_from(&chain, world.publisher)
+        .makeBatch()
+        .get()?;
+    // The batch's Bitcoin transaction is fixed from here on: its id is
+    // said with it, to the accounts it pays, before anybody signed.
+    let plan: btc::Plan = serde_json::from_str(
+        &chain
+            .open::<_, RevisionTable>()
+            .get_index_pk()
+            .get(&(batch, 0))
+            .unwrap()
+            .plan,
+    )
+    .unwrap();
+    let signed_said = |signed| {
+        (
+            Some(vec![world.alice]),
+            BridgeUi::Signed {
+                batch,
+                signed,
+                txid: text(&plan.txid),
+            },
+        )
+    };
+    assert_eq!(
+        ui_events(&chain),
+        [request(second, status::IN_BATCH, batch, ""), signed_said(0)]
+    );
+    // (And nobody can send it to Bitcoin yet: it is not whole.)
+    let payout_asked = format!("query {{ payout(batch: {batch}) }}");
+    assert_eq!(
+        read_as_the_plugin(&ask(&chain, None, &payout_asked)).payout,
+        Some(None)
+    );
+    // What the client plugin READS of it (its own words) is the row the
+    // event said: a plugin that starts now shows what one that was
+    // following shows.
+    let read = ask(
+        &chain,
+        Some(world.alice),
+        &format!(
+            r#"query {{ mine(owner: "{}") {} }}"#,
+            world.alice,
+            plugin::MINE_FIELDS
+        ),
+    );
+    let mine = read_as_the_plugin(&read).mine.unwrap();
+    let [w] = mine.withdrawals.as_slice() else {
+        panic!("one withdrawal in progress: {read}");
+    };
+    assert_eq!(
+        (w.id, w.address.clone(), w.amount, w.max_fee, w.service_fee),
+        (
+            second,
+            to.to_string(),
+            500_000,
+            10_000,
+            world.policy.service_fee
+        ),
+        "{read}"
+    );
+    assert_eq!(
+        (w.status, w.batch, w.signed, w.txid.as_str()),
+        (status::IN_BATCH, batch, 0, plan.txid.as_str()),
+        "{read}"
+    );
+    assert_eq!(mine.held, held(&chain, token, world.alice), "{read}");
+
+    // Each signer's signatures, as the bridge gathers them: how many it
+    // has now, to the accounts the batch pays.
+    for signer in 0..2u8 {
+        Wrapper::push_from(&chain, world.publisher)
+            .requestSigs(batch, 0, signer, 16)
+            .get()?;
+    }
+    chain.start_block();
+    chain.start_block();
+    assert_eq!(ui_events(&chain), [], "asking the signers says nothing");
+    for signer in 0..2u8 {
+        let links: Vec<_> = chain
+            .open::<_, SigningLinkTable>()
+            .get_index_pk()
+            .range((batch, 0, signer, 0)..=(batch, 0, signer, u32::MAX))
+            .collect();
+        for link in links {
+            let asked = signing::Wrapper::push_from(&chain, world.publisher)
+                .getRequest(link.request)
+                .get()?;
+            let signature =
+                signing_core::sign(&seed(signer as usize), asked.key, &asked.path, &asked.hash)
+                    .unwrap();
+            signing::Wrapper::push_from(&chain, world.providers[signer as usize])
+                .publishSig(link.request, signature)
+                .get()?;
+        }
+        Wrapper::push_from(&chain, world.publisher)
+            .gather(batch, 0, signer)
+            .get()?;
+        assert_eq!(ui_events(&chain), [signed_said(signer + 1)]);
+    }
+
+    // Bitcoin confirms the payment, and its proof settles the request.
+    let revision = chain
+        .open::<_, RevisionTable>()
+        .get_index_pk()
+        .get(&(batch, 0))
+        .unwrap();
+    let signed: Transaction = btc::decode(&revision.raw, 400_000).unwrap();
+    // Two have signed: the transaction is whole, it is the one whose id
+    // was said, and ANYBODY reads it here to send it to Bitcoin.
+    assert_eq!(signed.compute_txid().to_string(), plan.txid);
+    assert_eq!(
+        read_as_the_plugin(&ask(&chain, None, &payout_asked)).payout,
+        Some(Some(revision.raw.clone()))
+    );
+    let (block, siblings) = world.bitcoin.block_holding(&signed);
+    let on_top = world.bitcoin.block();
+    headers(&chain, &world, &[block, on_top])?;
+    Wrapper::push_from(&chain, world.publisher)
+        .complete(
+            revision.raw.clone(),
+            block.block_hash().to_string(),
+            siblings,
+            1,
+        )
+        .get()?;
+    assert_eq!(
+        ui_events(&chain),
+        [request(
+            second,
+            status::PAID,
+            batch,
+            &signed.compute_txid().to_string()
+        )]
+    );
+
+    // The deposit fee, set and then announced: the terms, to everybody.
+    assert!(alice().setDepFees(30, 10).get().is_err());
+    assert_eq!(ui_events(&chain), [], "a refused change says nothing");
+    Wrapper::push_from(&chain, APP).setDepFees(30, 10).get()?;
+    assert_eq!(ui_events(&chain), [(None, terms(30, 30, 0))]);
+    Wrapper::push_from(&chain, APP).setDepFees(50, 10).get()?;
+    let said = ui_events(&chain);
+    let [(
+        None,
+        BridgeUi::Terms {
+            deposit_fee_bps: 30,
+            next_fee_bps: 50,
+            next_fee_at,
+            ..
+        },
+    )] = said.as_slice()
+    else {
+        panic!("the fee that applies, and the one announced: {said:?}");
+    };
+    assert!(*next_fee_at > NOW as u64, "a day ahead: {next_fee_at}");
+    // And what the client plugin READS of the fee is what was said.
+    let read = ask(&chain, None, plugin::BRIDGE_QUERY);
+    let read_said = read_as_the_plugin(&read).bridge.unwrap();
+    assert_eq!(
+        (
+            read_said.deposit_fee_bps,
+            read_said.next_fee_bps,
+            read_said.next_fee_at
+        ),
+        (30, 50, *next_fee_at),
+        "{read}"
+    );
     Ok(())
 }

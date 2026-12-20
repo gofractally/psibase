@@ -18,8 +18,10 @@
 //     this script: the wallet's requests are answered below from that same
 //     chain, the coin this script says the wallet was paid, and what the
 //     wallet broadcasts.
-//   - WHOEVER PUBLISHES PROOFS AND MAKES BATCHES (anyone may) is side.sh, as
-//     the account `publisher`.
+//   - WHOEVER MAKES THE BATCH AND GATHERS THE SIGNERS' SIGNATURES (anyone
+//     may) is side.sh, as the account `publisher`. NOBODY brings a header
+//     or a proof for the person, and nobody sends the signed payment to
+//     Bitcoin: the page does each itself.
 // What is NOT played: the chain (a real node), the relay's check of every
 // header, the bridge's check of every proof, the three providers (their
 // real daemons, each with a secret of its own), the vault (it signs the
@@ -50,8 +52,9 @@ const REGTEST = { bech32: "bcrt", pubKeyHash: 0x6f, scriptHash: 0xc4, wif: 0xef 
 
 /** One step of tests/side.sh: its line of JSON. */
 const side = (...args) => JSON.parse(execFileSync("bash", [process.env.SIDE, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim().split("\n").pop());
-/** The simulated Bitcoin chain as bitcoin.py keeps it: its blocks' ids, by height. */
-const chain = () => JSON.parse(fs.readFileSync(process.env.BITCOIN_STATE, "utf8")).map((b) => b.id);
+/** The simulated Bitcoin chain as bitcoin.py keeps it: its blocks (each one's header and id), by height; and their ids. */
+const blocks = () => JSON.parse(fs.readFileSync(process.env.BITCOIN_STATE, "utf8"));
+const chain = () => blocks().map((b) => b.id);
 
 // ------------------------------------------------- the wallet's Esplora
 
@@ -97,7 +100,13 @@ const confirmedAt = (height) => ({ confirmed: true, block_height: height, block_
 const someone = { scriptpubkey: "0014" + "ab".repeat(20), scriptpubkey_address: addressOf("0014" + "ab".repeat(20)), value: 500000 };
 /** Transactions as Esplora tells them, newest last. */
 const txs = [];
-const coinAt = (txid, vout) => txs.find((t) => t.txid === txid)?.vout[vout];
+/**
+ * Coins of BEFORE THIS RUN: outputs the bridge held when the walk began, on a chain that stays up (what an earlier
+ * walk left it), which a payout may spend beside this run's deposit. Their values are the bridge's own plan's
+ * (side.sh gather); a real Esplora knows every coin, and says no transaction's fee without them.
+ */
+const before = new Map();
+const coinAt = (txid, vout) => txs.find((t) => t.txid === txid)?.vout[vout] ?? before.get(`${txid}:${vout}`);
 const esploraTx = (tx, status, prevout) => {
     const vin = Array.from({ length: tx.inputsLength }, (_, i) => {
         const input = tx.getInput(i);
@@ -144,8 +153,11 @@ const touching = (scriptHash) => {
     const is = (script) => script !== undefined && hex.encode(sha256(hex.decode(script))) === scriptHash;
     return txs.filter((t) => t.vout.some((o) => is(o.scriptpubkey)) || t.vin.some((i) => is(i.prevout?.scriptpubkey)));
 };
-/** What the wallet broadcast, as hex. */
+/** What the wallet broadcast, as hex; and each by its id. */
 const posted = [];
+const raws = new Map();
+/** The hash beside a transaction in its block, as bitcoin.py makes a block of two: what a proof of it names. */
+const OTHER = "ab".repeat(32);
 const elsewhere = new Set();
 const unplayed = new Set();
 
@@ -190,6 +202,7 @@ const esplora = (net) => async (route, p) => {
         posted.push(raw);
         // It joins the mempool: the wallet's next look finds it there.
         net.txs.push(esploraTx(btc.Transaction.fromRaw(hex.decode(raw), PARSE), { confirmed: false }, coinAt));
+        raws.set(net.txs[net.txs.length - 1].txid, raw);
         return text(net.txs[net.txs.length - 1].txid);
     }
     let m;
@@ -204,10 +217,23 @@ const esplora = (net) => async (route, p) => {
         const t = net.txs.find((x) => x.txid === m[1]);
         if (t) return json(m[2] ? t.status : t);
     }
+    // WHAT A PROOF IS MADE OF, which the page reads to bring its own: a block's header (the one bitcoin.py
+    // mined: the relay checks its proof of work), a transaction whole, and its place in its block.
+    if ((m = /^\/block\/([0-9a-f]{64})\/header$/.exec(p)) && net.headers) {
+        const block = net.headers().find((b) => b.id === m[1]);
+        if (block) return text(block.raw);
+    }
+    // (A transaction the server does not have is an answer too: the page asks before it sends a signed payment out.)
+    if ((m = /^\/tx\/([0-9a-f]{64})\/hex$/.exec(p))) return raws.has(m[1]) ? text(raws.get(m[1])) : route.fulfill({ status: 404, headers: cors, body: "Transaction not found" });
+    if ((m = /^\/tx\/([0-9a-f]{64})\/merkle-proof$/.exec(p))) {
+        const t = net.txs.find((x) => x.txid === m[1]);
+        if (t?.status.confirmed) return json({ block_height: t.status.block_height, merkle: [OTHER], pos: 1 });
+        return route.fulfill({ status: 404, headers: cors, body: "Transaction not found or is unconfirmed" });
+    }
     unplayed.add(`${net.name} ${route.request().method()} ${p.replace(/[0-9a-f]{64}/g, "<hash>")}`);
     return route.fulfill({ status: 404, headers: cors, body: "not found" });
 };
-const regtest = esplora({ name: "regtest", tip, hash: blockHash, time: blockTime, txs, takes: true });
+const regtest = esplora({ name: "regtest", tip, hash: blockHash, time: blockTime, txs, takes: true, headers: blocks });
 const T4_TIP = 100000;
 const testnet4 = esplora({
     name: "testnet4",
@@ -263,10 +289,14 @@ const shows = async (what, read, want, ms = T) => {
         await page.waitForTimeout(250);
     }
 };
-/** The page looks at Bitcoin and at the bridge again: its own Refresh button. */
+/**
+ * The WALLET looks at Bitcoin again: the Bridge screen's button for it. NOTHING OF THE BRIDGE IS ASKED BY IT. What the Bridge
+ * screen shows of the chain (what is held, a withdrawal's progress, whether a deposit is credited, the relay's newest
+ * block) is the answer of the app's live queries, which follows the chain by itself: the checks of those press nothing.
+ */
 const refresh = async () => {
     await app().getByTestId("tab-bridge").click();
-    await app().getByTestId("refresh").click();
+    await app().getByTestId("bridge-refresh").click();
 };
 const held = () => text(app().getByTestId("bridge-held"));
 const relay = () => text(app().getByTestId("relay"));
@@ -276,13 +306,18 @@ const inProgress = async () => {
     // (Each row as its three parts say it: what, how much, how far. A row's own button is not part of that.)
     return f.locator('[data-testid="in-progress"] li').evaluateAll((rows) => rows.map((li) => [...li.querySelectorAll(":scope > span")].map((part) => part.innerText.replace(/\s+/g, " ").trim()).join(" ")));
 };
-/** Refreshes until the "In progress" list is exactly `want`. */
-const progressIs = async (what, want) => {
+/**
+ * Waits until the "In progress" list is exactly `want`. `look`: the wallet looks at Bitcoin again meanwhile (a
+ * deposit's confirmations are Bitcoin's, which the wallet reads). Without it NOTHING IS PRESSED: the list must follow
+ * the chain by itself.
+ */
+const progressIs = async (what, want, look = true) => {
     const end = Date.now() + T;
     let have;
+    if (!look) await app().getByTestId("tab-bridge").click();
     for (;;) {
-        await refresh();
-        await page.waitForTimeout(1500);
+        if (look) await refresh();
+        await page.waitForTimeout(look ? 1500 : 500);
         have = await inProgress().catch(() => undefined);
         if (JSON.stringify(have) === JSON.stringify(want)) return;
         if (Date.now() > end) throw new Error(`${what}: "In progress" shows ${JSON.stringify(have)}, not ${JSON.stringify(want)}`);
@@ -318,17 +353,17 @@ await step(a, "the dock does not show an app the account has not added: the stor
     return `framed by home at ${new URL(app().url()).origin}`;
 });
 
-await step(a, "one app, as drawn: Wallet, Bridge, Settings and the Bitcoin network on the first line; no bar of its own under the dock's; the WALLET part and the BRIDGE part on one screen", async () => {
+await step(a, "one app, as drawn: Wallet, Bridge, Relay, Settings and the Bitcoin network on the first line; no bar of its own under the dock's; the Wallet screen shows a person's own bitcoin and nothing of the bridge's", async () => {
     const f = app();
     // FAULT CAUGHT: the first line lost a place (the Bridge place not added to the layout), or the page still draws
     // the wallet's own bar in the dock.
-    await shows("the three places", () => f.locator('[data-testid="places"] nav a').evaluateAll((links) => links.map((l) => l.textContent.trim()).join(" | ")), "Wallet | Bridge | Settings");
+    await shows("the four places", () => f.locator('[data-testid="places"] nav a').evaluateAll((links) => links.map((l) => l.textContent.trim()).join(" | ")), "Wallet | Bridge | Relay | Settings");
     check((await f.locator("header").count()) === 0, "the page draws a bar of its own in the dock");
     await shows("the network on the first line", () => text(f.getByTestId("network")), "Testnet4");
-    // FAULT CAUGHT: the two parts are not on one page (the Bridge part behind a route of its own), or a heading's
-    // words are not the mock's.
-    await shows("the Wallet part's heading", () => text(f.locator("#wallet-heading")), "WALLET your own bitcoin, keys in your vault");
-    await shows("the Bridge part's heading", () => text(f.locator("#bridge-heading")), "BRIDGE bitcoin held 2-of-3, a token on this network");
+    // FAULT CAUGHT: the two holdings on one screen again, as two figures under each other that read as one
+    // wallet's: what the bridge holds is a token held by others, and has a screen of its own.
+    await shows("the Wallet screen's heading", () => text(f.locator("#wallet-heading")), "WALLET bitcoin on Testnet4, spent only by your keys");
+    check((await f.locator("#bridge").count()) === 0, "the Bridge part is on the Wallet screen");
     for (const [name, testid] of [["Send", "send"], ["Receive", "receive"]]) check((await text(f.getByTestId(testid))) === name, `the ${name} button says "${await text(f.getByTestId(testid))}"`);
     await shows("the Activity heading", () => text(f.locator("#activity-heading")), "ACTIVITY");
     // FAULT CAUGHT: the vault does not answer this app under the dock (the page then shows "Set up your wallet" or
@@ -337,12 +372,18 @@ await step(a, "one app, as drawn: Wallet, Bridge, Settings and the Bitcoin netwo
     check(prompts() === 0, `opening the app asked for the passkey ${prompts()} times`);
 });
 
-await step(a, "the Bridge part reads the chain through the app's client plugin: nothing held yet, the relay's newest Bitcoin block; the bridge's bitcoin is on Regtest, so on Testnet4 nothing can be moved, and one press switches the wallet", async () => {
+await step(a, "the Bridge screen reads the chain through the app's client plugin: nothing held yet, written as a token and never as the wallet's bitcoin; the relay's newest Bitcoin block; the bridge's bitcoin is on Regtest, so on Testnet4 nothing can be moved, and one press switches the wallet", async () => {
     const f = app();
+    await f.getByTestId("tab-bridge").click();
+    await shows("the Bridge screen's heading", () => text(f.locator("#bridge-heading")), "BRIDGE a token on this network, backed by bitcoin three signers hold");
+    check((await f.locator("#wallet").count()) === 0, "the Wallet part is on the Bridge screen");
     // FAULT CAUGHT: the client plugin is not loaded or not answered in the dock, or the query service has no
     // /graphql door: the part says "Reading the bridge…" or "could not be read" and never a figure.
-    await shows("what the bridge holds", held, "0 BTC");
-    check((await text(f.locator("#bridge"))).includes("On this network 0 BTC held for you"), `the Bridge part says: ${(await text(f.locator("#bridge"))).slice(0, 200)}`);
+    await shows("what the bridge holds", held, "0 btc");
+    // FAULT CAUGHT: the bridge's figure written like the wallet's (the same unit, nothing saying it is a token, or
+    // nothing saying which Bitcoin network's coins back it).
+    check((await text(f.locator("#bridge"))).includes("0 btc token held for you"), `the Bridge screen says: ${(await text(f.locator("#bridge"))).slice(0, 200)}`);
+    await shows("what backs it", () => text(f.getByTestId("bridge-backing")), "Backed by bitcoin on Regtest, paid out by 2 of 3 signers.");
     // FAULT CAUGHT: the relay's height is not the chain's (read from the wrong row), or the block's time is read
     // with the wrong byte order (a date in 1970 or the far future, not a time ago).
     const height = side("height").height;
@@ -351,7 +392,7 @@ await step(a, "the Bridge part reads the chain through the app's client plugin: 
     // Regtest deposit address to a Testnet4 wallet.
     await shows("why nothing can be moved", () => text(f.getByTestId("bridge-other-network")), (have) => have.includes("holds its bitcoin on Regtest") && have.includes("looking at Testnet4"));
     check((await f.getByTestId("move-in").count()) === 0 && (await f.getByTestId("move-out").count()) === 0, "the two Move buttons are offered on another Bitcoin network");
-    await shot("02-two-parts-testnet4");
+    await shot("02-bridge-testnet4");
     await f.getByRole("button", { name: "Switch the wallet to Regtest" }).click();
     // FAULT CAUGHT: Regtest is not among the wallet's networks where the bridge is on it.
     await shows("the network on the first line", () => text(f.getByTestId("network")), "Regtest");
@@ -440,32 +481,50 @@ await step(a, "Move bitcoin in is a payment of the wallet's to the account's own
     return `to ${depositAddress.slice(0, 20)}…, txid ${deposit.txid.slice(0, 16)}…`;
 });
 
-await step(a, 'In progress follows the deposit: "0 of 2 confirmations" in the mempool, "1 of 2" in a block, then "2 of 2" waiting for its proof; the relay line follows each block', async () => {
+let relayBefore;
+await step(a, 'In progress follows the deposit: "0 of 2 confirmations" in the mempool, "1 of 2" in a block that NOBODY brings to the relay: the relay line stands still and nothing is held', async () => {
     // FAULT CAUGHT: the wallet's payments to the deposit address are not found in its history (the Bridge part
     // would say "Nothing is on its way" while bitcoin is on its way), or the count is not Bitcoin's.
     await progressIs("in the mempool", ["Deposit 0.01 0 of 2 confirmations"]);
-    const first = side("mine", deposit.raw);
+    relayBefore = side("height").height;
+    // (No relayer in this walk from here to the credit: `quiet` mines a block and tells the relay nothing.)
+    const first = side("quiet", deposit.raw);
     confirm(deposit.txid, first.height);
     deposit.block = first.id;
     await progressIs("in a block", ["Deposit 0.01 1 of 2 confirmations"]);
-    // FAULT CAUGHT: the relay line is read once and never again.
-    await shows("the relay line", relay, (have) => have.startsWith(`Relay: Bitcoin block ${first.height},`));
-    const second = side("mine");
-    await progressIs("one block on top", ["Deposit 0.01 2 of 2 confirmations, waiting for its proof here"]);
-    await shows("the relay line", relay, (have) => have.startsWith(`Relay: Bitcoin block ${second.height},`));
-    check((await held()) === "0 BTC", `before the proof the bridge holds ${await held()}`);
+    await shows("the relay line", relay, (have) => have.startsWith(`Relay: Bitcoin block ${relayBefore},`));
+    check((await held()) === "0 btc", `before the proof the bridge holds ${await held()}`);
     await shot("05-deposit-in-progress");
 });
 
-await step(a, "once anyone proves the payment, the bridge holds it for this account, less its fee, and it is no longer in progress", async () => {
-    side("deposit", deposit.raw, deposit.block, String(deposit.vout));
-    // FAULT CAUGHT: the deposit address was not this account's (the credit goes to another account and this one
-    // still holds 0), or what is held is read for the wrong account, or the bridge is asked about the output with
-    // its id's bytes in the wrong order (the row stays "in progress" for ever).
-    await progressIs("credited", []);
-    await shows("what the bridge holds", held, `${btcText(credited)} BTC`);
+await step(a, 'NOTHING IS SENT WITH NOBODY PRESSING: when Bitcoin has made the payment deep enough, the line says its proof waits for the person and what it costs them, the relay stands still and nothing is held. EACH PERSON BRINGS THEIR OWN PROOF: at "Prove it now" the page brings the two block headers the relay lacks and the proof, in one transaction signed as the account; nobody else does anything, and the bridge holds the deposit', async () => {
+    const second = side("quiet");
+    // FAULT CAUGHT: the page's part on for a person who never switched it on (this account was made in this walk and
+    // chose nothing): a transaction signed as them, on their fuel, that nobody pressed for. The line would say
+    // "bringing…" and go, and never say that it waits for the person; the relay would move and the deposit be held.
+    // (The wallet looks at Bitcoin again, which is how it learns the payment is two deep; nothing else is pressed.)
+    await progressIs("deep enough, and waiting for the person", ["Deposit 0.01 2 of 2 confirmations, waiting for you to prove it (uses your fuel)"]);
+    await shows("the relay line, with nothing sent", relay, (have) => have.startsWith(`Relay: Bitcoin block ${relayBefore},`));
+    check((await held()) === "0 btc", `before the press the bridge holds ${await held()}`);
+    await shows("the line's button", () => text(app().getByTestId("prove-deposit")), "Prove it now");
+    // FAULT CAUGHT: the press looks and sends nothing; the headers and the proof go in two transactions and the
+    // second is never sent; the proof names the block's hash or a sibling with its bytes in the wrong order (the
+    // chain refuses it and the row says its proof failed); the deposit address was not this account's (the credit
+    // goes elsewhere and this one still holds 0). Nobody in this walk brings a header or a proof but this press.
+    await app().getByTestId("prove-deposit").click();
+    await progressIs("credited by the person's own proof", []);
+    // FAULT CAUGHT: the relay learned nothing from the proof's transaction (the headers were not in it).
+    await shows("the relay line", relay, (have) => have.startsWith(`Relay: Bitcoin block ${second.height},`));
+    check(second.height === relayBefore + 2, `the relay was at ${relayBefore} and Bitcoin is at ${second.height}`);
+    // What is held: the amount less the bridge's fee as the screen said it, and not less (who proves is paid the
+    // proof's share of that fee, and here that is the depositor).
+    const now = await shows("what the bridge holds", held, (have) => /^0\.\d+ btc$/.test(have) && have !== "0 btc");
+    const sats = BigInt(now.slice(2, -4).padEnd(8, "0"));
+    check(sats >= credited && sats <= 1000000n, `the bridge holds ${now} for a deposit of 0.01 whose fee leaves ${btcText(credited)}`);
+    credited = sats;
+    check(prompts() === 0, `proving asked for the passkey ${prompts()} times`);
     await shot("06-held");
-    return `${btcText(credited)} BTC held`;
+    return `nothing sent until the press; then ${now} held, and the relay went from block ${relayBefore} to ${second.height} by the page's own transaction`;
 });
 
 await step(a, "a withdrawal that is in no batch yet can be taken back: Cancel is on its line, and what was set aside is held for the account again", async () => {
@@ -474,24 +533,20 @@ await step(a, "a withdrawal that is in no batch yet can be taken back: Cancel is
     await f.getByTestId("move-out-amount").fill("0.002");
     await f.getByTestId("move-out-ask").click();
     await f.getByTestId("move-out-done").waitFor({ timeout: 90000 });
-    await progressIs("asked for", ["Withdraw 0.002 waiting for the next batch"]);
-    await shows("what the bridge still holds", held, `${btcText(credited - 210100n)} BTC`);
-    // FAULT CAUGHT: Cancel sends another request's number, or the page does not read the bridge again: the line
+    await progressIs("asked for", ["Withdraw 0.002 waiting for the next batch"], false);
+    await shows("what the bridge still holds", held, `${btcText(credited - 210100n)} btc`);
+    // FAULT CAUGHT: Cancel sends another request's number, or what the chain said of it does not reach the page: the line
     // stays, or what is held stays short.
     await app().getByTestId("cancel-withdrawal").click();
-    await shows("what the bridge holds again", async () => {
-        await refresh();
-        await page.waitForTimeout(1000);
-        return held();
-    }, `${btcText(credited)} BTC`, 90000);
-    await progressIs("cancelled", []);
+    await shows("what the bridge holds again", held, `${btcText(credited)} btc`, 90000);
+    await progressIs("cancelled", [], false);
 });
 
 let payout;
 await step(a, "Move bitcoin out pays the wallet's own next address unless another is written; what is set aside is the amount, the fee limit and the service fee; one transaction, and it is in progress", async () => {
     const f = app();
     await f.getByTestId("move-out").click();
-    await shows("what is held, on the screen", () => text(f.getByTestId("move-out-held")), `Held for you: ${btcText(credited)} BTC`);
+    await shows("what is held, on the screen", () => text(f.getByTestId("move-out-held")), `Held for you: ${btcText(credited)} btc`);
     const to = (await f.getByTestId("move-out-to").inputValue()).trim();
     // FAULT CAUGHT: the address is not the wallet's own (empty, or the deposit address): bitcoin would be paid
     // where the wallet does not find it. That it IS the wallet's is shown two steps on, when the payment arrives.
@@ -506,36 +561,74 @@ await step(a, "Move bitcoin out pays the wallet's own next address unless anothe
     // refuses and the screen says "The bridge did not take it".
     await shows("what was done", () => text(f.getByTestId("move-out-done")), (have) => have.startsWith(`Asked the bridge to pay 0.005 bitcoin to ${to}, with at most 0.0001 in network fees.`), 90000);
     payout = { to };
-    await progressIs("asked for", ["Withdraw 0.005 waiting for the next batch"]);
+    await progressIs("asked for", ["Withdraw 0.005 waiting for the next batch"], false);
     // Less 500,000 + 10,000 + 100.
-    await shows("what the bridge still holds", held, `${btcText(credited - 510100n)} BTC`);
+    await shows("what the bridge still holds", held, `${btcText(credited - 510100n)} btc`);
 });
 
-await step(a, 'the withdrawal in progress names its batch and its signatures: "batch 1, signed 0 of 3", then "2 of 3" when two providers have signed', async () => {
+await step(a, 'the withdrawal in progress names its batch and its signatures: "batch 1, signed 0 of 3"; when two providers have signed, the line says the payment waits for the person and NOTHING IS SENT TO BITCOIN; at "Send it now" THE PAGE SENDS THE PAYMENT TO BITCOIN: nobody else broadcasts it', async () => {
     const { batch } = side("batch");
     // FAULT CAUGHT: the batch or the count of signatures is not read from the chain (a fixed text, or the count of
     // signing REQUESTS, which is 2 as soon as they are asked for).
-    await progressIs("in a batch", [`Withdraw 0.005 batch ${batch}, signed 0 of 3`]);
+    await progressIs("in a batch", [`Withdraw 0.005 batch ${batch}, signed 0 of 3`], false);
     // FAULT CAUGHT: Cancel is still offered for a withdrawal the bridge has committed to (the chain would refuse it).
     check((await app().getByTestId("cancel-withdrawal").count()) === 0, "Cancel is offered for a withdrawal that is in a batch");
-    payout.raw = side("gather").raw;
-    await progressIs("signed", [`Withdraw 0.005 batch ${batch}, signed 2 of 3`]);
+    const sentBefore = posted.length;
+    const gathered = side("gather");
+    payout.raw = gathered.raw;
+    payout.batch = batch;
+    payout.txid = txidOf(btc.Transaction.fromRaw(hex.decode(gathered.raw), PARSE));
+    // (What the payout spends that this run never saw: the bridge's, by its plan.)
+    for (const input of gathered.inputs) if (!coinAt(input.txid, input.vout)) before.set(`${input.txid}:${input.vout}`, { ...someone, value: input.value });
+    // FAULT CAUGHT: the page sends for a person who never switched that on (the line would go straight to "Sent to
+    // Bitcoin" and the server would have the payment); the bridge's word that two have signed does not reach the
+    // page (the line would stay at "signed 0 of 3"). NOTHING IS PRESSED up to here.
+    await progressIs("signed, and waiting for the person", [`Withdraw 0.005 batch ${batch}, signed 2 of 3, waiting for you to send it to Bitcoin`], false);
+    check(posted.length === sentBefore, `${posted.length - sentBefore} transactions were sent to Bitcoin with nobody pressing`);
+    await shows("the line's button", () => text(app().getByTestId("settle-payout")), "Send it now");
+    // FAULT CAUGHT: a signed payment sits on this network until somebody else sends it to Bitcoin (nobody in this
+    // walk does); the page sends something other than the transaction the signers signed; it is sent again at
+    // every look.
+    await app().getByTestId("settle-payout").click();
+    await progressIs("sent to Bitcoin at the press", [`Withdraw 0.005 batch ${batch}, signed 2 of 3, Sent to Bitcoin, waiting for a block`], false);
+    const sent = posted.slice(sentBefore);
+    check(sent.length === 1 && sent[0] === payout.raw, `the page sent ${sent.length} transactions to Bitcoin${sent.length ? `, the first ${sent[0] === payout.raw ? "being" : "NOT being"} the batch's` : ""}`);
+    check(txs.some((t) => t.txid === payout.txid), `the server does not have ${payout.txid}`);
     await shot("08-withdraw-signed");
 });
 
-await step(a, "when the signed transaction is confirmed and proven, nothing is in progress, the unused fee is back, and the bitcoin is in the wallet: one more line of activity", async () => {
+await step(a, 'OUT AS IN: Bitcoin confirms the payment in blocks NOBODY brings to the relay, and the line says its proof waits for the person and what it costs them; nothing is sent. THE SWITCH: "Send my proofs without asking" is off and says so; switched on, the page brings the headers and the payment\'s proof in one transaction with nothing else pressed; nothing is in progress, the unused fee is back, and the bitcoin is in the wallet', async () => {
     const tx = btc.Transaction.fromRaw(hex.decode(payout.raw), PARSE);
     const paid = Array.from({ length: tx.outputsLength }, (_, i) => ({ to: addressOf(hex.encode(tx.getOutput(i).script)), sats: tx.getOutput(i).amount }));
     check(paid[0].to === payout.to && paid[0].sats === 500000n, `the bridge's transaction pays ${paid.map((o) => `${o.to}=${o.sats}`).join(", ")}`);
-    const first = side("mine", payout.raw);
-    // The wallet's server learns of it as Bitcoin does: in that block.
-    txs.push(esploraTx(tx, confirmedAt(first.height), coinAt));
-    side("mine");
-    side("complete", payout.raw, first.id);
-    await progressIs("settled", []);
-    // FAULT CAUGHT: what is held is not read again after the bridge settled (it would still say what it said).
+    const relayWas = side("height").height;
+    // (No relayer and no publisher from here to the settlement: `quiet` mines a block and tells the relay nothing.)
+    const first = side("quiet", payout.raw);
+    confirm(payout.txid, first.height);
+    const second = side("quiet");
+    // FAULT CAUGHT: the proof sent for a person who never switched that on (the row would go, and the relay move);
+    // the page not looking at Bitcoin again for a payment it sent (the row would say "Sent to Bitcoin, waiting for
+    // a block" for ever, and the person would not know there is something to press).
+    // (The wallet looks at Bitcoin again, which is how the page learns the payment is two deep; nothing else is pressed.)
+    await progressIs("confirmed on Bitcoin, and waiting for the person", [`Withdraw 0.005 batch ${payout.batch}, signed 2 of 3, confirmed on Bitcoin, waiting for you to prove it (uses your fuel)`]);
+    await shows("the relay line, with nothing sent", relay, (have) => have.startsWith(`Relay: Bitcoin block ${relayWas},`));
+    await shows("the line's button", () => text(app().getByTestId("settle-payout")), "Prove it now");
+    // THE SWITCH. FAULT CAUGHT: it reads on for a person who never chose, or says nothing of what it does and at
+    // whose cost; switched on, the page still waits (the row would stay for ever: nobody in this walk brings a
+    // header or calls `complete`, and nothing but the switch is pressed); the proof is sent without the headers it
+    // stands on.
+    await app().getByTestId("tab-relay").click();
+    const part = app().getByTestId("own-proofs");
+    check((await part.getAttribute("aria-checked")) === "false", `"Send my proofs without asking" is ${await part.getAttribute("aria-checked")} for a person who never chose`);
+    await shows("what the switch says, off", () => text(app().getByTestId("own-proofs-says")), "Off: each waits for your press.");
+    await part.click();
+    await shows("what the switch says, on", () => text(app().getByTestId("own-proofs-says")), "On: sent as soon as each can be made, while this page is open, on your fuel.");
+    await progressIs("settled by the page's own proof, once switched on", [], false);
+    await shows("the relay line", relay, (have) => have.startsWith(`Relay: Bitcoin block ${second.height},`));
+    check(second.height > relayWas, `the relay was at ${relayWas} and Bitcoin is at ${second.height}`);
+    // FAULT CAUGHT: what is held does not follow the bridge settling (it would still say what it said).
     const now = await shows("what the bridge holds", held, (have) => {
-        const m = /^0\.(\d+) BTC$/.exec(have);
+        const m = /^0\.(\d+) btc$/.exec(have);
         const sats = m ? Number(m[1].padEnd(8, "0")) : 0;
         // More than before (the unused part of the fee limit came back), and less than if no fee had been paid.
         return BigInt(sats) > credited - 510100n && BigInt(sats) < credited - 500100n;
@@ -546,6 +639,51 @@ await step(a, "when the signed transaction is confirmed and proven, nothing is i
     await shows("the newest line of activity", () => text(f.locator("#wallet ul li").first()), (have) => have.includes("Received") && have.includes("+0.005"), 90000);
     await shot("09-settled");
     return `the bridge holds ${now}; the wallet received 0.005`;
+});
+
+await step(a, "the Relay screen shows the Bitcoin headers this network has, newest first, each with whether a proof may name it yet; a block mined now arrives with nothing pressed; its i says what the relay is and links to the write-up", async () => {
+    const f = app();
+    await f.getByTestId("tab-relay").click();
+    await shows("the Relay screen's heading", () => text(f.locator("#relay-heading")), "RELAY the Bitcoin block headers this network has");
+    const height = side("height").height;
+    // FAULT CAUGHT: the relay's blocks do not reach the page (the app's plugin does not hand the relay's answer on,
+    // or the relay's plugin has no list): the screen waits for ever.
+    await shows("the relay's newest block", () => text(f.getByTestId("relay-height")), String(height), 90000);
+    await shows("that it is live", () => text(f.getByTestId("relay-current")), "Live");
+    const rows = () => f.locator('[data-testid="relay-block"]').evaluateAll((rows) => rows.map((li) => [Number(li.dataset.height), li.dataset.provable === "true", li.innerText.replace(/\s+/g, " ").trim()]));
+    const kept = /^(\d+), from block (\d+)$/.exec(await text(f.getByTestId("relay-kept")));
+    check(kept !== null, `Headers kept says: ${await text(f.getByTestId("relay-kept"))}`);
+    const first = Number(kept[2]);
+    check(Number(kept[1]) === height - first + 1, `${kept[1]} headers kept from block ${first} at height ${height}`);
+    // FAULT CAUGHT: a block marked as one a proof may name before it is deep enough (two confirmations here), the
+    // list in another order than Bitcoin's, or a height whose row is missing.
+    let have = await rows();
+    const want = Math.min(height - first + 1, 100);
+    check(have.length === want, `${have.length} rows, not ${want}`);
+    check(have.every(([h], i) => h === height - i), `the heights are ${have.map(([h]) => h).slice(0, 8)}`);
+    check(have[0][1] === false && have[0][2].endsWith("1 more block"), `the newest row says: ${have[0][2]}`);
+    check(have.slice(1).every(([, provable, said]) => provable && said.endsWith("Proof may name it")), `the rows under it say: ${have.slice(1, 4).map((r) => r[2]).join(" / ")}`);
+    await shows("what a proof may name", () => text(f.getByTestId("relay-provable")), height - 1 === first ? `Block ${first}` : `Blocks ${first} to ${height - 1}`);
+    await shot("10-relay");
+    // FAULT CAUGHT: the screen is read once (a block Bitcoin makes while it is open never appears), or the block
+    // before it is not marked as one a proof may now name.
+    const next = side("mine");
+    await shows("the relay's newest block, with nothing pressed", () => text(f.getByTestId("relay-height")), String(next.height));
+    have = await rows();
+    check(have[0][0] === next.height && have[0][1] === false, `the newest row is ${have[0]}`);
+    check(have[1][0] === height && have[1][1] === true, `the row under it is ${have[1]}`);
+    check((await f.locator('[data-testid="relay-block"]').first().locator("span").nth(1).getAttribute("title")) === next.id, "the newest row's hash is not the block's");
+    // The i: what the relay is, in a few lines, and the write-up it links to.
+    await f.getByTestId("relay-info").click();
+    const note = f.getByRole("dialog");
+    await shows("the i's note", () => text(note), (said) => said.includes("checks each one's proof of work") && said.includes("Read the write-up"));
+    await note.getByRole("link", { name: "Read the write-up" }).click();
+    await shows("the write-up's title", () => text(f.locator("h1")), "What you hold here");
+    // FAULT CAUGHT: the write-up says the two holdings are the same kind of thing, or does not say who can move each.
+    await shows("who can move each", () => text(f.getByTestId("about-compare")), (said) => said.includes("Only your keys, in your vault") && said.includes("2 of the bridge's 3 signers"));
+    check((await f.locator("#relay-title").count()) === 1 && (await f.locator("#bridge-title").count()) === 1 && (await f.locator("#wallet-title").count()) === 1, "the write-up lacks a part");
+    await shot("11-write-up");
+    return `block ${next.height}, ${have.length} headers shown from block ${first}`;
 });
 
 await step(a, "Settings holds what the wallet's held: the networks (Regtest among them here), the kind of address, the wallets, the recovery phrase and the vault; nobody was asked for a passkey and the tab never left the dock", async () => {
