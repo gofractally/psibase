@@ -19,6 +19,7 @@
 
 pub use psi_client_api as api;
 
+pub mod coin;
 pub mod picture;
 pub mod query;
 pub mod wallet;
@@ -344,6 +345,24 @@ impl ApiHandler for Psi {
                 Err(error)
             }
         }
+    }
+
+    async fn coin(
+        &self,
+        _token: u32,
+        name: String,
+        side: u8,
+        detail: u8,
+    ) -> Result<pcp::coin::Coin> {
+        // To anybody, with no question, and of the arguments alone: no
+        // account is looked at and nothing is read (the form's rules).
+        pcp::coin::answer(side, detail, |side, detail| {
+            coin::drawn(&name, side, detail)
+        })
+    }
+
+    async fn account_kinds(&self) -> Result<Vec<pcp::account_kinds::AccountKind>> {
+        pcp::account_kinds::answer([(psi_core::HELD, api::HELD_NAME)])
     }
 }
 
