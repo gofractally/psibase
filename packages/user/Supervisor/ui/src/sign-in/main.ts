@@ -51,7 +51,7 @@ import {
     noteMaking,
     readHandoverRequest,
 } from "./handover-request";
-import { ACCOUNT_NAME, readDestination, resolveAppOrigin, siblingOrigin } from "./destination";
+import { APP_NAME, readDestination, resolveAppOrigin, siblingOrigin } from "./destination";
 import { logInLink, logInWords } from "./login-link";
 import { enterParams, enteringAgain, fromEnteringPage, lastStep, vaultPageAddress, viaEnteringPage } from "./enter";
 import { clearFast } from "./fast-switch";
@@ -583,7 +583,7 @@ const signOutEverywhere = async () => {
     // Each app drops its own session, and with it the network-wide
     // identity that usage is counted under. The destination is included so
     // that identity goes even if no app was entered from this page.
-    const hosts = new Set([...apps.filter((app) => ACCOUNT_NAME.test(app)), destination.app]);
+    const hosts = new Set([...apps.filter((app) => APP_NAME.test(app)), destination.app]);
     await Promise.allSettled(
         [...hosts].map(async (app) =>
             fetch(`${await resolveAppOrigin(app)}/common/end-session`, {
@@ -1765,7 +1765,7 @@ const start = async () => {
             const app = query.get("app") ?? "";
             const path = query.get("path") ?? "/";
             const safe = path.startsWith("/") && !path.startsWith("//") && !path.includes("\\");
-            const origin = app === "supervisor" ? window.location.origin : ACCOUNT_NAME.test(app) ? siblingOrigin(app) : "";
+            const origin = app === "supervisor" ? window.location.origin : APP_NAME.test(app) ? siblingOrigin(app) : "";
             if (origin) {
                 window.location.replace(
                     `${siblingOrigin("vault")}/passkey.html?${new URLSearchParams({
@@ -1812,7 +1812,7 @@ const start = async () => {
             // for anyone who is signed in, and the request goes with the
             // visitor to the vault's own page.)
             let placing = false;
-            if (ACCOUNT_NAME.test(app) && app !== "supervisor" && !(await vaultSharesStorage())) {
+            if (APP_NAME.test(app) && app !== "supervisor" && !(await vaultSharesStorage())) {
                 if (!fromEnteringPage()) {
                     window.location.replace(`${siblingOrigin(app)}/common/enter?${new URLSearchParams({ path: pathOk ? path : "/" })}`);
                     return;
@@ -1891,7 +1891,7 @@ const start = async () => {
     // cross-origin preflight.
     if (destination.explicit) {
         const served = new URL(await resolveAppOrigin(destination.app)).host.split(".")[0];
-        if (ACCOUNT_NAME.test(served)) {
+        if (APP_NAME.test(served)) {
             servedAt = served;
             destination.app = served;
         }
