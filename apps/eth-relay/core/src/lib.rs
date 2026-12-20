@@ -419,6 +419,49 @@ mod tests {
             assert_eq!(hex(fact.commitment()), proof["claim"]);
         }
     }
+    /// Each block of the test chain is the keccak-256 of its header; the
+    /// test beacon chain's finality is of that very header; each block
+    /// names the one before; and each proof is under its block's root.
+    #[test]
+    fn each_test_block_is_its_headers_hash_and_each_proof_is_under_its_roots() {
+        let f = fixture();
+        let mut parent = None;
+        for (name, finality) in [
+            ("config", "bootstrap"),
+            ("deposit", "deposit_update"),
+            ("completed", "completed_update"),
+        ] {
+            let block = &f["evm"][name]["block"];
+            let header = Witness::Header(block["header"].as_str().unwrap().into());
+            let Fact::Header(header) = header.check().unwrap() else {
+                panic!()
+            };
+            let header = serde_json::to_value(&header).unwrap();
+            assert_eq!(
+                header,
+                serde_json::json!({
+                    "block_hash": block["hash"],
+                    "parent_hash": block["parent_hash"],
+                    "state_root": block["state_root"],
+                    "receipts_root": block["receipts_root"],
+                    "block_number": block["number"],
+                })
+            );
+            assert_eq!(f["proofs"][finality]["fact"]["fact"]["execution"], header);
+            assert_eq!(
+                f["proofs"][name]["fact"]["fact"]["receipts_root"],
+                header["receipts_root"]
+            );
+            if let Some(parent) = parent {
+                assert_eq!(header["parent_hash"], parent);
+            }
+            parent = Some(header["block_hash"].clone());
+        }
+        assert_eq!(
+            f["proofs"]["account"]["fact"]["fact"]["state_root"],
+            f["evm"]["config"]["block"]["state_root"]
+        );
+    }
     #[test]
     fn altered_roots_paths_receipts_and_domains_are_rejected() {
         let f = fixture();
