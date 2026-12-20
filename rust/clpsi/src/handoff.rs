@@ -619,6 +619,9 @@ pub struct Delivery {
     pub sealed: String,
     /// `Ok((account, network))`, or why not.
     pub verdict: mpsc::Sender<Verdict>,
+    /// The listener's thread says here that the tab was answered: the
+    /// page that tells the verdict is written ([`answered_within`]).
+    pub answered: mpsc::Receiver<()>,
 }
 
 /// The terminal's verdict on a delivery: `Ok((account, network))`, or why
@@ -703,6 +706,122 @@ fn verdict_within(answer: &mpsc::Receiver<Verdict>, limit: Duration) -> Option<V
     answer.recv_timeout(limit).ok()
 }
 
+/// How long a terminal that signed in waits for the listener's thread to
+/// say that the tab was answered, before its session ends.
+pub const ANSWERED_WAIT: Duration = Duration::from_secs(1);
+
+/// THE TAB IS ANSWERED, on the listener's thread: the terminal's verdict
+/// is waited for (`answer`, at most `limit`), the page that tells it is
+/// written, AND ONLY THEN the thread says so (`said`). A terminal that
+/// signed in waits for that word before its session ends
+/// ([`answered_within`]): it does not pause for a time in which the page
+/// was probably written.
+fn answer_tab(
+    tab: &mut impl Write,
+    answer: &mpsc::Receiver<Verdict>,
+    limit: Duration,
+    said: &mpsc::Sender<()>,
+) {
+    match verdict_within(answer, limit) {
+        Some(Ok((account, network))) => respond(
+            tab,
+            "200 OK",
+            &html(
+                "Signed in",
+                &format!(
+                    "The terminal is signed in as {account} on {network}. You can close this tab."
+                ),
+            ),
+        ),
+        _ => respond(tab, "200 OK", &html("Not signed in", FAILED_PAGE)),
+    }
+    // (Where nobody waits for the word any more, it is said to nobody.)
+    let _ = said.send(());
+}
+
+/// THE TERMINAL WAITS FOR THE LISTENER'S THREAD TO SAY THAT THE TAB WAS
+/// ANSWERED, at most `limit`: it blocks in the receive until the thread
+/// said so, the thread is gone without a word, or the time is over.
+/// `true`: the thread said so.
+pub fn answered_within(answered: &mpsc::Receiver<()>, limit: Duration) -> bool {
+    answered.recv_timeout(limit).is_ok()
+}
+
+#[cfg(test)]
+impl Delivery {
+    /// For tests: a delivery nobody posted, with the ends a listener's
+    /// thread holds of it: where the terminal's verdict comes out, and
+    /// where that thread says that the tab was answered.
+    pub(crate) fn of_a_test(sealed: &str) -> (Delivery, mpsc::Receiver<Verdict>, mpsc::Sender<()>) {
+        let (verdict, answer) = mpsc::channel();
+        let (said, answered) = mpsc::channel();
+        let sealed = sealed.to_string();
+        (
+            Delivery {
+                sealed,
+                verdict,
+                answered,
+            },
+            answer,
+            said,
+        )
+    }
+
+    /// For tests: a delivery whose tab is `tab`, which a thread of its
+    /// own answers with the code a listener's thread answers its tab
+    /// with ([`answer_tab`]). No port is opened.
+    pub(crate) fn with_a_tab(tab: impl Write + Send + 'static) -> Delivery {
+        let (delivery, answer, said) = Delivery::of_a_test("");
+        std::thread::spawn(move || {
+            let mut tab = tab;
+            answer_tab(&mut tab, &answer, VERDICT_WAIT, &said)
+        });
+        delivery
+    }
+}
+
+/// For tests: a browser's tab that is no socket. What is written to it
+/// is kept, and NOTHING IS WRITTEN before the test lets it through: the
+/// first write is held until the gate's other end is sent to or dropped.
+#[cfg(test)]
+pub(crate) struct HeldTab {
+    pub written: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    gate: Option<mpsc::Receiver<()>>,
+}
+
+#[cfg(test)]
+impl HeldTab {
+    /// The tab, what is written to it, and what lets the writing through.
+    pub(crate) fn new() -> (
+        HeldTab,
+        std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+        mpsc::Sender<()>,
+    ) {
+        let written = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (open, gate) = mpsc::channel();
+        let tab = HeldTab {
+            written: written.clone(),
+            gate: Some(gate),
+        };
+        (tab, written, open)
+    }
+}
+
+#[cfg(test)]
+impl Write for HeldTab {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if let Some(gate) = self.gate.take() {
+            let _ = gate.recv();
+        }
+        self.written.lock().unwrap().extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// The page the browser's new tab shows. It is whole in itself: no script, no
 /// file fetched, and the reply's policy allows nothing but its own style.
 fn html(title: &str, text: &str) -> String {
@@ -745,7 +864,7 @@ fn html(title: &str, text: &str) -> String {
     )
 }
 
-fn respond(stream: &mut TcpStream, status: &str, body: &str) {
+fn respond(stream: &mut impl Write, status: &str, body: &str) {
     let _ = write!(
         stream,
         "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n{body}",
@@ -891,20 +1010,20 @@ impl Listener {
             }
             say(HANDOFF_RECEIVED);
             let (verdict, answer) = mpsc::channel();
-            if !hand(Delivery { sealed, verdict }) {
+            let (said, answered) = mpsc::channel();
+            let delivery = Delivery {
+                sealed,
+                verdict,
+                answered,
+            };
+            if !hand(delivery) {
                 respond(&mut stream, "410 Gone", &html("Not signed in", FAILED_PAGE));
                 return;
             }
             // The terminal opens it, checks it and asks the node; the tab
-            // waits for that.
-            match verdict_within(&answer, VERDICT_WAIT) {
-                Some(Ok((account, network))) => respond(
-                    &mut stream,
-                    "200 OK",
-                    &html("Signed in", &format!("The terminal is signed in as {account} on {network}. You can close this tab.")),
-                ),
-                _ => respond(&mut stream, "200 OK", &html("Not signed in", FAILED_PAGE)),
-            }
+            // waits for that, and the terminal is told when its page is
+            // written.
+            answer_tab(&mut stream, &answer, VERDICT_WAIT, &said);
             // One delivery: the port is closed with the listener.
             return;
         });
@@ -1601,6 +1720,68 @@ mod tests {
         let (started, limit) = (std::time::Instant::now(), Duration::from_millis(60));
         assert_eq!(verdict_within(&answer, limit), None);
         assert!(started.elapsed() >= limit);
+    }
+
+    /// A LISTENER'S THREAD SAYS THAT THE TAB WAS ANSWERED WHEN THE TAB'S
+    /// PAGE IS WRITTEN, AND NOT BEFORE; THE TERMINAL'S WAIT FOR THAT WORD
+    /// ENDS WITH IT, OR AT ITS LIMIT, which is a second. (The tab is no
+    /// socket: this test opens no port.)
+    ///
+    /// FAULTS CAUGHT: a thread that never says so (the wait is over at
+    /// its limit then: it does not hang); a thread that says so before
+    /// the page is written; a wait with no limit; a wait that is over
+    /// before its limit; another limit than a second.
+    #[test]
+    fn a_listeners_thread_says_that_the_tab_was_answered_when_its_page_is_written_and_the_wait_for_that_has_a_limit(
+    ) {
+        assert_eq!(ANSWERED_WAIT, Duration::from_secs(1));
+        let limit = Duration::from_secs(5);
+        // THE VERDICT IS IN AND THE PAGE IS NOT WRITTEN (the tab takes nothing before it is let through):
+        // the thread does not say that the tab was answered.
+        let (tab, written, let_through) = HeldTab::new();
+        let delivery = Delivery::with_a_tab(tab);
+        let signed_in: Verdict = Ok(("alice".to_string(), "psibase.example".to_string()));
+        delivery.verdict.send(signed_in).unwrap();
+        let said_early = delivery.answered.recv_timeout(Duration::from_millis(300));
+        assert!(
+            said_early.is_err() && written.lock().unwrap().is_empty(),
+            "the tab is said to be answered and its page is not written"
+        );
+        // THE PAGE IS WRITTEN: the thread says so, and the wait ends with that.
+        let_through.send(()).unwrap();
+        assert!(
+            answered_within(&delivery.answered, limit),
+            "the tab's page is written and its thread did not say so"
+        );
+        let page = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+        assert!(page.starts_with("HTTP/1.1 200 OK\r\n"), "{page}");
+        assert!(page.ends_with("</html>"), "{page}");
+        assert!(
+            page.contains("The terminal is signed in as alice on psibase.example."),
+            "{page}"
+        );
+
+        // A THREAD THAT NEVER SAYS SO, and is not gone: the wait is over at its limit, and not before.
+        // (It waits on a thread of its own: a wait with no limit is seen here, and hangs nothing.)
+        let (silent, answered) = mpsc::channel::<()>();
+        let (tx, waited) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (started, short) = (std::time::Instant::now(), Duration::from_millis(60));
+            let said = answered_within(&answered, short);
+            let _ = tx.send((said, started.elapsed() >= short));
+        });
+        assert_eq!(
+            waited.recv_timeout(limit),
+            Ok((false, true)),
+            "what the wait for a thread that never says so came to, and whether it took its limit"
+        );
+        drop(silent);
+        // THE THREAD IS GONE without a word: nothing is waited for.
+        let (said, answered) = mpsc::channel::<()>();
+        drop(said);
+        let started = std::time::Instant::now();
+        assert!(!answered_within(&answered, limit));
+        assert!(started.elapsed() < limit / 2);
     }
 
     #[test]

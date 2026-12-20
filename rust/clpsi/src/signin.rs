@@ -64,6 +64,11 @@ struct Handoff {
 /// takes it.
 pub type Hand = std::sync::Arc<dyn Fn(u64, Delivery) -> bool + Send + Sync>;
 
+/// The browser's tab that waits for an attempt's verdict, as the screen
+/// holds it: where the verdict goes, and where the listener's thread says
+/// that the tab was answered.
+type Tab = (mpsc::Sender<handoff::Verdict>, mpsc::Receiver<()>);
+
 /// How long a broker process waits for its terminal's answer to `want`
 /// before the user is asked for the passphrase.
 const ASK_WAIT: Duration = Duration::from_secs(3);
@@ -275,7 +280,7 @@ pub struct SignIn {
     root: String,
     chain: String,
     /// The browser's tab that waits to be told how its delivery went.
-    verdict: Option<mpsc::Sender<std::result::Result<(String, String), String>>>,
+    tab: Option<Tab>,
     /// Whether the link is also opened in a browser from here. THIS
     /// terminal's own word (in a broker process: its hello's). None: what
     /// this process's environment says (`$CLPSI_NO_BROWSER`), for a
@@ -320,7 +325,7 @@ impl SignIn {
             network: String::new(),
             root: String::new(),
             chain: String::new(),
-            verdict: None,
+            tab: None,
             opens: None,
             hand: None,
         }
@@ -544,7 +549,8 @@ impl SignIn {
             _ => false,
         };
         if waited_for {
-            self.take(&delivery.sealed, Some(delivery.verdict), vault);
+            let tab = (delivery.verdict, delivery.answered);
+            self.take(&delivery.sealed, Some(tab), vault);
         }
         waited_for
     }
@@ -622,12 +628,7 @@ impl SignIn {
     /// A sealed record, posted (with the tab that waits for the verdict)
     /// or pasted: opened, checked, the key put in the vault, and the node
     /// asked whether it is the account's.
-    fn take(
-        &mut self,
-        sealed: &str,
-        verdict: Option<mpsc::Sender<std::result::Result<(String, String), String>>>,
-        vault: &VaultClient,
-    ) {
+    fn take(&mut self, sealed: &str, tab: Option<Tab>, vault: &VaultClient) {
         let (record, passphrase, made, asked) = {
             let (Stage::Waiting(handoff) | Stage::Paste { handoff, .. }) = &self.stage else {
                 return;
@@ -639,8 +640,8 @@ impl SignIn {
                 handoff.offer.account.clone(),
             )
         };
-        let refuse = |verdict: &Option<mpsc::Sender<_>>, why: &str| {
-            if let Some(verdict) = verdict {
+        let refuse = |tab: &Option<Tab>, why: &str| {
+            if let Some((verdict, _)) = tab {
                 let _ = verdict.send(Err(why.to_string()));
             }
         };
@@ -650,8 +651,8 @@ impl SignIn {
                 // Not this sign-in's: said, and the wait goes on. (A page
                 // that posts once is done with it; its tab says so.)
                 self.message = format!("{error:#}.");
-                refuse(&verdict, &self.message);
-                if verdict.is_some() {
+                refuse(&tab, &self.message);
+                if tab.is_some() {
                     self.end_handoff();
                 }
                 return;
@@ -708,11 +709,11 @@ impl SignIn {
                     "The keys of {} were taken in, and this terminal does NOT act as {} yet: its vault is locked. Run `clpsi vault unlock` in a terminal, then choose {} here.",
                     record.account, record.account, record.account
                 );
-                refuse(&verdict, &self.message);
+                refuse(&tab, &self.message);
             }
             Ok((wrote, true)) => {
                 self.wrote = wrote;
-                self.verdict = verdict;
+                self.tab = tab;
                 if !self.accounts.contains(&record.account) {
                     self.accounts.push(record.account.clone());
                 }
@@ -724,7 +725,7 @@ impl SignIn {
             }
             Err(error) => {
                 self.message = format!("{error:#}");
-                refuse(&verdict, &self.message);
+                refuse(&tab, &self.message);
             }
         }
     }
@@ -792,10 +793,19 @@ impl SignIn {
     /// The node took the sign-in: the session ends and the next is that
     /// account's. What it came to, for the terminal's own process.
     pub fn succeeded(&mut self) -> Signed {
-        if let (Some(verdict), Stage::Working(attempt)) = (self.verdict.take(), &self.stage) {
+        self.succeeded_within(handoff::ANSWERED_WAIT)
+    }
+
+    /// `succeeded`, with how long the browser's tab is waited for at most.
+    fn succeeded_within(&mut self, limit: Duration) -> Signed {
+        if let (Some((verdict, answered)), Stage::Working(attempt)) = (self.tab.take(), &self.stage)
+        {
             let _ = verdict.send(Ok((attempt.account.clone(), self.network.clone())));
-            // The tab is answered before this session ends.
-            std::thread::sleep(Duration::from_millis(150));
+            // THE TAB IS ANSWERED BEFORE THIS SESSION ENDS: the listener's
+            // thread writes the tab's page and says so, and THAT is waited
+            // for here, not a time in which it probably did. The limit is
+            // for a thread that never says so: the session ends then too.
+            handoff::answered_within(&answered, limit);
         }
         let wrote = self.wrote.take();
         Signed {
@@ -807,7 +817,7 @@ impl SignIn {
 
     /// The node refused (or could not be asked): said, and back to the list.
     pub fn failed(&mut self, error: String, vault: &VaultClient) {
-        if let Some(verdict) = self.verdict.take() {
+        if let Some((verdict, _)) = self.tab.take() {
             let _ = verdict.send(Err(error.clone()));
         }
         if let Stage::Working(attempt) = &self.stage {
@@ -1540,9 +1550,8 @@ mod tests {
         let far = Instant::now() + Duration::from_secs(300);
         // (No record sealed to this terminal: said on the screen and to the tab when it is taken.)
         let delivery = || {
-            let (verdict, answer) = mpsc::channel();
-            let sealed = "bm90IGEgcmVjb3Jk".to_string();
-            (Delivery { sealed, verdict }, answer)
+            let (delivery, answer, _said) = Delivery::of_a_test("bm90IGEgcmVjb3Jk");
+            (delivery, answer)
         };
         let (mut screen, id) = SignIn::waiting_for_a_test(far);
         // ANOTHER HAND-OFF'S: dropped. The screen waits on, and that tab's verdict is nobody's.
@@ -1569,6 +1578,74 @@ mod tests {
         assert!(!screen.delivered(id, late, &vault));
         assert!(screen.waits_for_the_browser() && screen.message.is_empty());
         assert_eq!(answer.try_recv(), Err(Disconnected));
+    }
+
+    // A SIGN-IN THAT CAME FROM THE BROWSER ENDS ITS SESSION WHEN THE TAB IS
+    // ANSWERED, AND NOT BEFORE: `succeeded` returns when the listener's
+    // thread has written the tab's page and said so, or when the limit of
+    // the wait for that is over. (The tab is no socket, and it is answered
+    // by the code a listener's thread answers with: no port is opened.)
+    //
+    // FAULTS CAUGHT: the session ends before the answer is written (no
+    // wait at all; the pause of 150 ms that was here before); a thread
+    // that says so before it wrote; a thread that never says so holds
+    // the session, or the wait for it is over before its limit.
+    #[test]
+    fn a_sign_in_from_the_browser_ends_its_session_when_the_tab_is_answered_and_not_before() {
+        // The screen as it is while the node is asked about a key that a tab delivered.
+        let working = |delivery: Delivery| {
+            let mut screen = SignIn::new("", Vec::new(), "").on("psibase.example", "c0ffee");
+            screen.stage = Stage::Working(Attempt {
+                account: "alice".to_string(),
+                key: "alice".to_string(),
+                imported: true,
+            });
+            screen.tab = Some((delivery.verdict, delivery.answered));
+            screen
+        };
+
+        // THE TAB'S PAGE TAKES ITS TIME TO BE WRITTEN: the tab takes nothing before it is let through,
+        // which is 300 ms after the node's yes, or when the session has ended.
+        let (tab, written, let_through) = handoff::HeldTab::new();
+        let mut screen = working(Delivery::with_a_tab(tab));
+        let (ended, end) = mpsc::channel::<()>();
+        let beside = std::thread::spawn(move || {
+            let _ = end.recv_timeout(Duration::from_millis(300));
+            let _ = let_through.send(());
+        });
+        screen.succeeded_within(Duration::from_secs(10));
+        // What the tab had when the session ended: its whole page.
+        let page = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+        let _ = ended.send(());
+        beside.join().unwrap();
+        assert!(
+            page.ends_with("</html>"),
+            "the session ended and the tab's page was not written: {page:?}"
+        );
+        assert!(
+            page.contains("The terminal is signed in as alice on psibase.example."),
+            "{page}"
+        );
+
+        // A THREAD THAT NEVER SAYS SO does not hold the session: it ends when the limit of the wait is
+        // over, a second, and not before. The verdict was given all the same. (The screen is on a
+        // thread of its own: a wait with no end is seen here, and hangs nothing.)
+        let (delivery, answer, silent) = Delivery::of_a_test("");
+        let mut screen = working(delivery);
+        let (tx, session) = mpsc::channel();
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            screen.succeeded();
+            let _ = tx.send(started.elapsed() >= handoff::ANSWERED_WAIT);
+        });
+        assert_eq!(
+            session.recv_timeout(Duration::from_secs(10)),
+            Ok(true),
+            "whether the session ended, and whether the limit of the wait was over by then"
+        );
+        let signed_in: handoff::Verdict = Ok(("alice".to_string(), "psibase.example".to_string()));
+        assert_eq!(answer.try_recv(), Ok(signed_in));
+        drop(silent);
     }
 
     // THE SCREEN SAYS WHEN IT NEXT CHANGES BY TIME ALONE, AND SAYS SO ONLY

@@ -1934,9 +1934,8 @@ mod tests {
         let far = || Instant::now() + Duration::from_secs(300);
         // (No record sealed to this terminal: the screen that takes it says so, to the tab too.)
         let delivery = || {
-            let (verdict, answer) = std::sync::mpsc::channel();
-            let sealed = "bm90IGEgcmVjb3Jk".to_string();
-            (Delivery { sealed, verdict }, answer)
+            let (delivery, answer, _said) = Delivery::of_a_test("bm90IGEgcmVjb3Jk");
+            (delivery, answer)
         };
 
         // The screen's list: nothing on it changes with time, and nothing is to wake the terminal.
