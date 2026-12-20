@@ -237,7 +237,23 @@ pub enum Msg {
         app: String,
         turn: u64,
     },
+    /// WHAT A BROWSER DELIVERED TO THE LISTENER OF A TERMINAL'S SIGN-IN
+    /// SCREEN, and the number of the hand-off it listened for. It comes
+    /// from the listener's thread ([`Driver::hand_over`]): the loop, which
+    /// waits on this channel, is woken by the delivery itself.
+    HandedOver {
+        seat: SeatId,
+        handoff: u64,
+        delivery: crate::handoff::Delivery,
+    },
 }
+
+/// THE WAKE OF THE CLIENT'S OWN SIGN-IN SCREEN on a terminal is kept under
+/// this name ([`Driver::wake`]). No app has it (an account's name has no
+/// space), and no view is told of it: as with the home screen's (the empty
+/// name), the driver's step ends when it is due, and the terminal looks at
+/// its screen.
+pub const SIGN_IN_WAKE: &str = "sign in";
 
 /// A plugin's `account_names` or `account_of` that waits for the node: the
 /// one request it made, and what its answer is made of when the node's
@@ -1145,6 +1161,10 @@ pub struct Terminal {
     /// is, and its timer.
     wakes: HashMap<String, (u64, tokio::task::AbortHandle)>,
     wake_turn: u64,
+    /// What a browser delivered for this terminal's sign-in screen, with
+    /// the number of the hand-off it came for ([`Msg::HandedOver`]): until
+    /// the terminal takes it, at its next turn ([`Driver::handed_over`]).
+    handed: Vec<(u64, crate::handoff::Delivery)>,
     pub quit: bool,
     /// The user asked to be somebody else (`Some(None)`: nobody): the
     /// session ends and another begins. One user per broker.
@@ -2105,6 +2125,39 @@ impl Driver {
             .insert(app.to_string(), (turn, timer.abort_handle()));
     }
 
+    /// Which wake `app`'s view (or one of the terminal's own screens) has
+    /// pending on the terminal `seat`; none: it has none.
+    pub fn wake_pending(&self, seat: SeatId, app: &str) -> Option<u64> {
+        let terminal = self.terminals.get(&seat)?;
+        terminal.wakes.get(app).map(|(turn, _)| *turn)
+    }
+
+    /// WHERE THE LISTENER OF `seat`'S SIGN-IN SCREEN HANDS WHAT THE BROWSER
+    /// DELIVERED ([`crate::signin::Hand`]): into this driver's own channel.
+    /// The loop waits on that channel, so the delivery itself wakes it; no
+    /// screen looks for one from time to time.
+    pub fn hand_over(&self, seat: SeatId) -> crate::signin::Hand {
+        let tx = self.tx.clone();
+        std::sync::Arc::new(move |handoff, delivery| {
+            let handed = Msg::HandedOver {
+                seat,
+                handoff,
+                delivery,
+            };
+            tx.send(handed).is_ok()
+        })
+    }
+
+    /// What was handed over for `seat`'s sign-in screen since it last
+    /// asked: its to take, or to drop (the tab of a delivery that is
+    /// dropped is told that nobody was signed in).
+    pub fn handed_over(&mut self, seat: SeatId) -> Vec<(u64, crate::handoff::Delivery)> {
+        match self.terminals.get_mut(&seat) {
+            Some(terminal) => std::mem::take(&mut terminal.handed),
+            None => Vec::new(),
+        }
+    }
+
     /// A message to `app`'s view on the terminal `seat`, from the host
     /// itself: a key, a press, its size, what to present.
     pub fn tell_view(&mut self, seat: SeatId, app: &str, method: &str, body: Vec<u8>) {
@@ -2403,8 +2456,20 @@ impl Driver {
                     }
                     due
                 });
-                if due && !app.is_empty() {
+                // (The terminal's own screens are told nothing: its step ends, and it looks.)
+                if due && !app.is_empty() && app != SIGN_IN_WAKE {
                     self.tell_view(seat, &app, term::TICK, psio::to_pssz(&()));
+                }
+            }
+            // For a terminal's sign-in screen: the terminal takes it when it acts, after this step.
+            // (A terminal that is gone: dropped, and the tab is told that nobody was signed in.)
+            Msg::HandedOver {
+                seat,
+                handoff,
+                delivery,
+            } => {
+                if let Some(terminal) = self.terminals.get_mut(&seat) {
+                    terminal.handed.push((handoff, delivery));
                 }
             }
             Msg::PluginWake { app, turn } => self.wake_due(&app, turn),

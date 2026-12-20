@@ -1776,7 +1776,9 @@ fn test_sign_in(
         machine,
         account: account.to_string(),
     };
-    let listener = handoff::Listener::start(port, &offer.nonce)?;
+    let (hand, deliveries) = std::sync::mpsc::channel();
+    let hand = move |delivery| hand.send(delivery).is_ok();
+    let listener = handoff::Listener::start(port, &offer.nonce, hand)?;
     println!(
         "{}",
         serde_json::json!({ "link": offer.link(root), "code": offer.code(), "port": listener.port, "nonce": handoff::b64(&offer.nonce) })
@@ -1785,10 +1787,7 @@ fn test_sign_in(
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(300);
-    let Ok(delivery) = listener
-        .deliveries
-        .recv_timeout(std::time::Duration::from_secs(wait))
-    else {
+    let Ok(delivery) = deliveries.recv_timeout(std::time::Duration::from_secs(wait)) else {
         println!(
             "{}",
             serde_json::json!({ "ok": false, "error": "no browser reached this terminal in time" })
