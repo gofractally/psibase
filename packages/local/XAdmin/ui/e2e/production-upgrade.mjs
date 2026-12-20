@@ -85,6 +85,9 @@ const toDesktop = async () => {
 };
 const addFromStore = async (app) => {
     await toDesktop();
+    // (The store's list is behind the App Store's icon on the home screen.)
+    await page.locator('#track .slot[data-key="appstore"] .launch').click({ timeout: T });
+    await page.waitForSelector("#store-screen:not([hidden])", { timeout: T });
     await page.locator(`#store [data-store-app="${app}"]`).first().waitFor({ timeout: T });
     await page.locator(`#store [data-add="${app}"]`).first().click({ timeout: T });
     await page.waitForFunction((app) => window.__home?.store.apps.includes(app), app, { timeout: 90000 });
