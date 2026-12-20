@@ -42,12 +42,12 @@
             "name": "paramsChanged",
             "fields": [
               1,
-              { "speedPpm": 25000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8 }
+              { "speedPpm": 25000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 }
             ]
           },
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1000]
+            "fields": [1, "1870079266324480", 1000, "0", "28535145055", "2853514505500"]
           },
           {
             "name": "poolChanged",
@@ -60,21 +60,21 @@
       "time": 1001,
       "sender": "bob",
       "action": "setParams",
-      "args": { "market": 1, "params": { "speedPpm": 25000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8 } },
+      "args": { "market": 1, "params": { "speedPpm": 25000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 } },
       "expect": { "refused": "not owner" }
     },
     {
       "time": 1002,
       "sender": "ex",
       "action": "setParams",
-      "args": { "market": 9, "params": { "speedPpm": 25000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8 } },
+      "args": { "market": 9, "params": { "speedPpm": 25000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 } },
       "expect": { "refused": "no market" }
     },
     {
       "time": 1003,
       "sender": "ex",
       "action": "setParams",
-      "args": { "market": 1, "params": { "speedPpm": 20000, "slowWindow": 600, "exitRatePpm": 100000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8 } },
+      "args": { "market": 1, "params": { "speedPpm": 20000, "slowWindow": 600, "exitRatePpm": 100000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 } },
       "expect": {
         "refused": null,
         "result": null,
@@ -84,12 +84,12 @@
             "name": "paramsChanged",
             "fields": [
               1,
-              { "speedPpm": 20000, "slowWindow": 600, "exitRatePpm": 100000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8 }
+              { "speedPpm": 20000, "slowWindow": 600, "exitRatePpm": 100000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 }
             ]
           },
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1003]
+            "fields": [1, "1870079266324480", 1003, "0", "28535145055", "2939119940665"]
           }
         ]
       }
@@ -98,7 +98,7 @@
       "time": 1004,
       "sender": "ex",
       "action": "setParams",
-      "args": { "market": 0, "params": { "speedPpm": 25000, "slowWindow": 300, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 300, "exitGenerationsMax": 8 } },
+      "args": { "market": 0, "params": { "speedPpm": 25000, "slowWindow": 300, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 300, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 } },
       "expect": {
         "refused": null,
         "result": null,
@@ -108,7 +108,7 @@
             "name": "paramsChanged",
             "fields": [
               0,
-              { "speedPpm": 25000, "slowWindow": 300, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 300, "exitGenerationsMax": 8 }
+              { "speedPpm": 25000, "slowWindow": 300, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 300, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 }
             ]
           }
         ]
@@ -136,12 +136,12 @@
             "name": "paramsChanged",
             "fields": [
               2,
-              { "speedPpm": 25000, "slowWindow": 300, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 300, "exitGenerationsMax": 8 }
+              { "speedPpm": 25000, "slowWindow": 300, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 300, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 }
             ]
           },
           {
             "name": "clockChanged",
-            "fields": [2, "1870079266324480", 1005]
+            "fields": [2, "1870079266324480", 1005, "0", "28535145055", "2996190230775"]
           },
           {
             "name": "poolChanged",
@@ -157,7 +157,7 @@
       "args": { "market": 1, "mode": 0, "side": 0, "amount": "5000000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
       "expect": {
         "refused": null,
-        "result": { "base": "5000000", "quote": "502512563", "fee": "503016", "levels": 0, "stopped": 0 },
+        "result": { "base": "5000000", "quote": "502512563", "fee": "503016", "levels": 0, "stopped": 0, "surcharge": "0" },
         "transfers": [
           { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "503015579", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "5000000", "q": "502512563", "f": "503016", "t": "30064771072" } },
           { "token": 1, "from": "ex.ex.18.1", "to": "ex.bob.16.0", "amount": "5000000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "5000000", "q": "502512563", "t": "30064771072" } }
@@ -165,7 +165,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1006]
+            "fields": [1, "1870079266324480", 1006, "0", "28535145055", "3024725375830"]
           },
           {
             "name": "poolChanged",
@@ -193,7 +193,7 @@
       "time": 1606,
       "sender": "ex",
       "action": "setParams",
-      "args": { "market": 1, "params": { "speedPpm": 25000, "slowWindow": 60, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8 } },
+      "args": { "market": 1, "params": { "speedPpm": 25000, "slowWindow": 60, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 } },
       "expect": {
         "refused": null,
         "result": null,
@@ -203,12 +203,12 @@
             "name": "paramsChanged",
             "fields": [
               1,
-              { "speedPpm": 25000, "slowWindow": 60, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8 }
+              { "speedPpm": 25000, "slowWindow": 60, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 }
             ]
           },
           {
             "name": "clockChanged",
-            "fields": [1, "1872653885301183", 1606]
+            "fields": [1, "1872653885301183", 1606, "163409031321711", "28597263761", "3031309958666"]
           }
         ]
       }
@@ -225,7 +225,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1874150215395232", 2206]
+            "fields": [1, "1874150215395232", 2206, "137308977707825", "28597263761", "3031309958666"]
           }
         ]
       }
@@ -302,28 +302,36 @@
         }
       },
       {
-        "query": "public { config { defaults { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax } } }",
+        "query": "public { config { defaults { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm } } }",
         "answer": {
           "public": {
-            "config": { "defaults": { "speedPpm": 25000, "slowWindow": 300, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 300, "exitGenerationsMax": 8 } }
+            "config": { "defaults": { "speedPpm": 25000, "slowWindow": 300, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 300, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 } }
           }
         }
       },
       {
-        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax } } }",
+        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm } } }",
         "answer": {
           "public": {
-            "market": { "params": { "speedPpm": 25000, "slowWindow": 60, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8 } }
+            "market": { "params": { "speedPpm": 25000, "slowWindow": 60, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 } }
           }
         }
       },
       {
-        "query": "public { market(id: 1) { clock { time slow referenceReserves { base quote } } } }",
+        "query": "public { market(id: 1) { clock { time slow variance sample sum deviation referenceReserves { base quote } } } }",
         "answer": {
           "public": {
             "market": {
-              "clock": { "time": 2206, "slow": "1874150215395232", "referenceReserves": { "base": "995000076", "quote": "100502504832" } }
+              "clock": { "time": 2206, "slow": "1874150215395232", "variance": "137308977707825", "sample": "28597263761", "sum": "3031309958666", "deviation": "40591966", "referenceReserves": { "base": "995000076", "quote": "100502504832" } }
             }
+          }
+        }
+      },
+      {
+        "query": "public { market(id: 1) { surchargePot { base quote } } }",
+        "answer": {
+          "public": {
+            "market": { "surchargePot": { "base": "0", "quote": "0" } }
           }
         }
       },
@@ -344,20 +352,28 @@
         }
       },
       {
-        "query": "public { market(id: 2) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax } } }",
+        "query": "public { market(id: 2) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm } } }",
         "answer": {
           "public": {
-            "market": { "params": { "speedPpm": 25000, "slowWindow": 300, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 300, "exitGenerationsMax": 8 } }
+            "market": { "params": { "speedPpm": 25000, "slowWindow": 300, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 300, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 } }
           }
         }
       },
       {
-        "query": "public { market(id: 2) { clock { time slow referenceReserves { base quote } } } }",
+        "query": "public { market(id: 2) { clock { time slow variance sample sum deviation referenceReserves { base quote } } } }",
         "answer": {
           "public": {
             "market": {
-              "clock": { "time": 1005, "slow": "1870079266324480", "referenceReserves": { "base": "999999999", "quote": "99999999995" } }
+              "clock": { "time": 1005, "slow": "1870079266324480", "variance": "0", "sample": "28535145055", "sum": "2996190230775", "deviation": "15490000", "referenceReserves": { "base": "999999999", "quote": "99999999995" } }
             }
+          }
+        }
+      },
+      {
+        "query": "public { market(id: 2) { surchargePot { base quote } } }",
+        "answer": {
+          "public": {
+            "market": { "surchargePot": { "base": "0", "quote": "0" } }
           }
         }
       },

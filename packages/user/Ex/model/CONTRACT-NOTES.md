@@ -7985,3 +7985,85 @@ chain suite (`tests/run.sh` builds and runs in another tree with that tree's psi
 NOT TOUCHED, AND STALE BY ONE WORD: `packages/user/Ex/README.md`, "Not built", says rule 4c is
 built "without what stage 2 puts before its figure, the action's own clock step and its
 covers": the covers are gone from this model; the line is the service's to change.
+
+## 20 Dec, 16:29: PART 1, FIRST PIECE: the declared shapes, and the deviation in the clock row
+
+PART 1 is the clock and the trade protections in the tested shape (the averages and the
+deviation, the limit, the surcharge and its pot, the hand-over that knows the fee, the grid):
+my notes of 19 Dec, 23:57 and 20 Dec, 00:15 hold the tested model's lines and figures.
+
+THE SHAPES PART 1 DECLARES, as sent to the coordinator at JOB 1's end and passed by him word
+for word to the service's builder and to the second model builder (part 2, in its own tree).
+They are held exactly; a change goes to him BEFORE its commit.
+A. `open` bit 2 = the trade protections (clock, limit, surcharge, grid). Bit 32 = the exit
+   queue. The eight tested files that read the protections say `config.open` 2.
+B. The clock row, one a market, written at most once per market and block time:
+   market u32, time u32, slow i64, variance u128, sample i64, sum i128.
+C. Event 8 `clockChanged`: market u32, slow i64, time u32, variance u128, sample i64, sum i128.
+D. `MarginParams`, the six in place and two appended: speedPpm, slowWindow, exitRatePpm,
+   exitDay, exitGapCap, exitGenerationsMax, surchargeCapPpm (30,000, on fee and surcharge
+   together; at most 500,000), deviationFloorPpm (2,500). CONSTANTS, no rows: the sample 300 s,
+   the variance's window 3,600, the horizon 3,600 (the stored sum and variance are in their
+   units); 4 bands a deviation; the surcharge from the 5th band; growth 1,000; the unit is the
+   market's fee; the fee-aware hand-over on; 6,196 for a millionth in the logarithm.
+E. `poke(market u32)`: anyone; the market's clock step and nothing else; `no market`.
+F. A take's answer: `fee` is all the taker paid on top, the surcharge in it; stage 2 adds
+   `surcharge u64` beside `stopped`.
+G. The surcharge pot: a row of its own a market (market u32, base u64, quote u64), beside the
+   fee pots, counted in a share's worth with them, its atoms in the pool's token row. Event 9
+   `surchargeChanged`: market u32, base u64, quote u64 (the pots after the action). ADDED
+   TODAY, a detail of G and no change of it: in an action's fixed order event 9 stands right
+   after event 1 (`poolChanged`); the order is 0, 16, 8, 12, 1, 9, 2, 4, 3, 14, 5, 6, 17.
+
+THE COORDINATOR'S TWO ANSWERS OF 20 DEC (his; not the tested model's and not the owner's
+words; the first "told to the owner"):
+1. A MARKET MADE BETWEEN TWO WHOLE SAMPLES: the running sum starts as if the pool had stood
+   at its first price since the sample began; the tested case (a market made at a whole
+   sample) unchanged. Why it was asked: the tested model's clock starts at 0, so it has no such
+   case; read plainly, a market made 10 s before a sample's end has a first sample thirty times
+   too low and a deviation of many times the price for hours.
+2. THE WORDS of the two refusals: "not on the grid at this distance from the average", and
+   `nothing done` for a take the limit stops whole.
+
+WHAT THIS PIECE BUILDS
+- `src/clock.rs` `Deviation { variance, sample, sum }`: the tested model's `update_averages`
+  with `vol_twap` on (model.rs:853-881) and `sigma_q32` (:912-915), line for line: chain time
+  cut in samples of 300 s; the running sum adds the price's logarithm times the seconds it
+  stood; at a sample's end the sample is the sum over 300 (toward zero), the variance takes a
+  twelfth of the square of its change and keeps eleven twelfths; the first two ends in a gap
+  take a sample, every further one only decays; one deviation is the root of twelve
+  variances, at least `deviationFloorPpm` times 6,196. `Deviation::at` is answer 1 above.
+- The clock step moves the three figures with the average, from the same price over the same
+  gap (`stage2.rs` `clock_step`); `createMarket` starts them; event 8 carries them; the
+  clock's query answers them and the computed `deviation`.
+- The step check works them again from the state before (C2), and holds a market made by
+  the action to its pool's price and to answer 1.
+- The two parameters, with rule 21's condition `surchargeCapPpm` at most 500,000.
+- AS SHAPES ONLY, so that they are final for those who build beside this: the take's
+  `surcharge` (0), the surcharge pot's row and query (empty), event 9 (not sent). The
+  surcharge that fills them is the next piece. Nothing reads `speedPpm` in the tested form
+  yet either: the limit is still rule 9b's band, default 25,000, until the piece after.
+
+COMPARED WITH THE TESTED MODEL (the judge, `the_deviation_is_the_tested_models_on_its_own_
+prices`): this model's `Deviation` is fed the tested model's own pool as it stood before each
+step and its own clock, over the eight streams that read the protections and one stream with
+gaps of every kind (inside a sample, over one end, over two, and over many: 7,777 and 86,400
+seconds): after each of
+the tested model's 12 clock steps the variance, the last sample, the running sum and the
+deviation are the same figure for figure. Fed the price the step LEFT instead (the slip), it
+fails at `tested-limit-buy`, step 4 (sum 1,883,138,106,240 against 1,880,678,400,660).
+
+THE VECTOR `clock-first-sample` (answer 1, with figures): the market made at 1,190, ten
+seconds before the sample's end: `sum` 8,275,192,065,950, which is 290 times the price's
+logarithm 28,535,145,055. A take at 1,195; a poke at 1,200 ends the sample: `sample`
+28,536,180,366, variance 89,322,405,560, one deviation at its floor 15,490,000 (0.25%). A poke
+at 1,500: `sample` 28,597,263,761, variance 311,013,640,932,265, one deviation 61,091,437
+(nearly 1%).
+PLANTED: `FirstSampleFromNothing` (the sum starts at nothing: first sample 952,206,813, one
+deviation 27,582,938,241, the price 86 times over; the step check says so where the market is
+made) and `DeviationNotStepped` (the clock step leaves the three figures). Both are caught by
+the clock family's vectors and held by two hand tests with these figures.
+
+PINNED, NOTHING NEW. STILL TO BUILD OF PART 1: the limit in the tested form (the reserve at
+e^(speed / 10^6), `speedPpm` 50,000), the surcharge by bands with its pot and event 9, the
+hand-over that knows the fee, the grid. The judge's list of 23 steps is what they close.

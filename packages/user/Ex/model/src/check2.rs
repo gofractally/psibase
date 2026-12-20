@@ -245,6 +245,13 @@ pub fn check_step(
     }
     for (id, m2) in &after.s2.markets {
         let Some(b) = before.s2.markets.get(id) else {
+            // Rule 3: a market made by this action has its clock at its pool's own price,
+            // and its running sum as if that price had stood since the sample began.
+            let pool = &after.markets[id];
+            let want = clock::Deviation::at(pool.x, pool.y, m2.time);
+            if m2.slow != clock::slow_at(pool.x, pool.y) || m2.dev != want {
+                return fail(format!("C2: market {id} is made with the average {} and the deviation's figures {:?}; its pool gives {} and {want:?}", m2.slow, m2.dev, clock::slow_at(pool.x, pool.y)));
+            }
             continue;
         };
         if b != m2 && Some(*id) != named {
@@ -271,6 +278,14 @@ pub fn check_step(
         };
         if m2.slow != want {
             return fail(format!("C2: market {id}: the average is {} after a gap of {} s; the pool as the earlier block left it gives {want}", m2.slow, m2.time - b.time));
+        }
+        let want = if m2.time > b.time {
+            b.dev.after(pool.x, pool.y, b.time, m2.time)
+        } else {
+            b.dev
+        };
+        if m2.dev != want {
+            return fail(format!("C2: market {id}: the deviation's figures are {:?} after a gap of {} s; the pool as the earlier block left it gives {want:?}", m2.dev, m2.time - b.time));
         }
         if m2.params != b.params && !sets_params {
             return fail(format!(

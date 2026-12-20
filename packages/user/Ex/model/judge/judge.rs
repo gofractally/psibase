@@ -80,6 +80,7 @@
 //! every step at which the two differ is pinned with the figures of both. That list is what
 //! the stage 2 rebuild has to close.
 
+use ex_model::clock::Deviation;
 use ex_model::fault::{Fault, Faults};
 use ex_model::ledger::{flags, terms};
 use ex_model::model::{Action, Answer, OrderInput};
@@ -2782,6 +2783,76 @@ fn finding_far_from_the_average_an_order_must_be_on_a_coarser_grid_there() {
     assert_ne!(
         here(Faults::one(Fault::TakeSkipsLevels)),
         here(Faults::NONE)
+    );
+}
+
+/// THE DEVIATION'S ARITHMETIC IS THE TESTED MODEL'S. This model's `Deviation` is fed the
+/// tested model's own prices and times (its pool as it stood before each step, its clock)
+/// over every stream that reads the protections and over one with gaps of every kind (inside
+/// a sample, over one end, two, many), and must hold the tested model's variance, last sample,
+/// running sum and deviation after every step the tested model took.
+/// `after_the_step`: the slip of feeding the price the step LEFT; the comparison must fail.
+fn deviation_against_the_tested(after_the_step: bool) -> Result<usize, String> {
+    let gaps = vec![
+        Op::Buy(TAKER, 1_000_000),
+        Op::Wait(299),
+        Op::Sell(OTHER, 700_000),
+        Op::Wait(1),
+        Op::Buy(TAKER, 2_000_000),
+        Op::Wait(601),
+        Op::Sell(OTHER, 1_500_000),
+        Op::Wait(7_777),
+        Op::Buy(TAKER, 900_000),
+        Op::Wait(86_400),
+        Op::Sell(OTHER, 400_000),
+        Op::Wait(299),
+        Op::Buy(TAKER, 300_000),
+    ];
+    let streams = further_streams()
+        .into_iter()
+        .filter(|s| s.4)
+        .map(|s| (s.0, s.3))
+        .chain([("gaps", gaps)]);
+    let mut compared = 0;
+    for (name, stream) in streams {
+        let mut r = Reader::new(None, true);
+        let mut ours = Deviation::at(X0, Y0, r.t.now as u32);
+        let mut then = r.t.now;
+        for (i, op) in stream.iter().enumerate() {
+            let stood = (r.t.res[tm::BASE], r.t.res[tm::QUOTE]);
+            let before = (r.t.avg, r.t.vol_acc);
+            r.step(*op).map_err(|e| format!("{name}, step {i}: {e}"))?;
+            if (r.t.avg, r.t.vol_acc) == before {
+                // The tested model made no clock step (time alone passed, or it refused).
+                continue;
+            }
+            let (x, y) = if after_the_step {
+                (r.t.res[tm::BASE], r.t.res[tm::QUOTE])
+            } else {
+                stood
+            };
+            ours = ours.after(x, y, then as u32, r.t.now as u32);
+            then = r.t.now;
+            let tested = (r.t.avg.var, r.t.avg.last, r.t.vol_acc, r.t.sigma_q32());
+            let here = (ours.variance, ours.sample, ours.sum, ours.one(2_500));
+            if here != tested {
+                return Err(format!(
+                    "{name}, step {i} ({op:?}): variance, sample, sum, deviation here {here:?}, tested {tested:?}"
+                ));
+            }
+            compared += 1;
+        }
+    }
+    Ok(compared)
+}
+
+#[test]
+fn the_deviation_is_the_tested_models_on_its_own_prices() {
+    // Twelve clock steps of the tested model, every one the same in all four figures.
+    assert_eq!(deviation_against_the_tested(false), Ok(12));
+    assert_eq!(
+        deviation_against_the_tested(true),
+        Err("tested-limit-buy, step 4 (Buy(4, 30000000)): variance, sample, sum, deviation here (0, 31047539865, 1883138106240, 15490000), tested (0, 31047539865, 1880678400660, 15490000)".to_string())
     );
 }
 
