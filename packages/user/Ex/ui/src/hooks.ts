@@ -63,6 +63,11 @@ export type ReceiptState = "APPLIED" | "REFUSED";
 /** NONE: no expiration. ARMED: permission held, the plugin will send the cancel. ASK: no permission, the view asks at the time. DUE: the time has passed and the cancel is not yet in a block. */
 export type AutoState = "NONE" | "ARMED" | "ASK" | "DUE";
 export type StopState = "ARMED" | "ASK" | "SENT" | "DONE" | "FAILED" | "CANCELLED";
+/**
+ * STOP: a SELL is sent at or under its trigger, a BUY at or over it (a loss is stopped). TAKE_PROFIT: the other way
+ * about (a SELL at or over, a BUY at or under). Absent: STOP.
+ */
+export type StopKind = "STOP" | "TAKE_PROFIT";
 
 /** A price of the market's grid: m * 2^x quote atoms per base atom; 512 <= m <= 1023. Where an order RESTS. */
 export type Price = { m: number; x: number };
@@ -152,6 +157,9 @@ export type Stop = {
     /** SENT, DONE, FAILED: the transaction and, for FAILED, the service's text. */
     tx: string | null;
     refused: string | null;
+    /** The account it trades on (absent: SPOT) and which way its trigger is read (absent: STOP). */
+    mode?: Mode;
+    kind?: StopKind;
 };
 
 /**
@@ -246,7 +254,7 @@ export type OrderInput = { market: MarketId; mode: Mode; side: Side; /** Base at
     /** Ask in the same approval sheet for the one later cancel. False: the view asks at the time. */
     auto: boolean;
 };
-export type StopInput = { market: MarketId; side: Side; trigger: RatioInput; amount: Quantity; worst_price: RatioInput; at_least: Quantity; auto: boolean };
+export type StopInput = { market: MarketId; side: Side; trigger: RatioInput; amount: Quantity; worst_price: RatioInput; at_least: Quantity; auto: boolean; mode?: Mode; kind?: StopKind };
 /** A typed decimal price as the exact fraction, and where it would rest. */
 export type ParsedPrice = { limit: Ratio; rests_at: Price; shown: string };
 
@@ -326,7 +334,8 @@ export interface PluginIntents {
      */
     create_market(base: TokenId, quote: TokenId, base_amount: Quantity, quote_amount: Quantity, fee_ppm: Ppm): Promise<Receipt>;
     place_limit(order: OrderInput): Promise<Receipt>;
-    take(market: MarketId, side: Side, amount: Quantity, worst_price: RatioInput, at_least: Quantity): Promise<Receipt>;
+    /** Fills what fits inside the worst price now and returns the rest; nothing waits. `mode` absent: SPOT. */
+    take(market: MarketId, side: Side, amount: Quantity, worst_price: RatioInput, at_least: Quantity, mode?: Mode): Promise<Receipt>;
     cancel(order: OrderId): Promise<Receipt>;
     cancel_all(market: MarketId): Promise<Receipt>;
     claim(order: OrderId): Promise<Receipt>;
@@ -362,8 +371,13 @@ export type Settings = {
     /** How far under the previewed result an entry, an exit or a sale of shares may end and still stand. */
     tolerance: Ppm;
 };
-/** What is switched on. `stage2`: margin and lending (built against dummy data; on no network yet); the page shows the Stop order type with them. */
-export type Features = { stage2: boolean };
+/**
+ * What is switched on. `stage2`: margin and lending (built against dummy data; on no network yet); the page shows the
+ * Stop order type with them. `margin` (with `stage2`; 2026-12-20, a mock-up over the dummy hooks): the margin order
+ * form, the Positions tab and their sheets of components/margin.tsx, by the rules of lib/margin.ts. Without it
+ * `stage2` draws the margin screens of the design before.
+ */
+export type Features = { stage2: boolean; margin?: boolean };
 
 export interface PageHooks {
     /** Who is signed in: Home says. */
@@ -387,7 +401,10 @@ export type RateRule = { period: number; gain: Ppm; max_step: Ppm; floor: Ppm; c
 /** A market's margin side. */
 export type MarginMarket = {
     id: MarketId;
-    /** Collateral over what is borrowed, x 1000 (1250 = 1.25). */
+    /**
+     * Collateral over what is borrowed, x 1000 (1250 = 1.25). `creation_margin`: what must hold after anything leaves
+     * the margin account. `maintenance_margin`: where forced closing starts (the liq. price is drawn from it).
+     */
     creation_margin: number;
     maintenance_margin: number;
     borrowed: Pair;
@@ -403,7 +420,12 @@ export type MarginMarket = {
 export type OrderExtra = { id: OrderId; mode: Mode; earning: boolean; interest: Quantity; notice_ends: Time | null; after_notice: { price: Price; amount: Quantity } | null };
 /** One token in the Margin account, and what of it may leave now (to the exchange balance or the wallet) without breaking the margin limit. */
 export type MarginBalance = { token: TokenInfo; amount: Quantity; movable: Quantity };
-export type Position = { market: MarketId; borrowed: Pair; /** Borrowed over collateral. */ ratio: Ppm; line: Price | null; free: Pair };
+/**
+ * `entry`: the average price the position was opened at, from THE PLUGIN'S OWN RECORD of the person's margin trades
+ * (the exchange keeps balances and debt, not this). Null or absent: not known (nothing bought or sold on margin yet,
+ * or traded on a device whose record this one has not received).
+ */
+export type Position = { market: MarketId; borrowed: Pair; /** Borrowed over collateral. */ ratio: Ppm; line: Price | null; free: Pair; entry?: Ratio | null };
 /** Shares on their way out of a pool that lends. */
 export type Exit = { market: MarketId; shares: Quantity; paid: Pair; ends: Time | null };
 /** What an order on the Margin account, or a Lend order, would add to its `Quote`. */

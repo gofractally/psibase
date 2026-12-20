@@ -1,0 +1,71 @@
+/* MARGIN: the form's header and lines, the Positions rows, the sheets (components/margin.tsx). The palette and the
+   controls are ex.css's; nothing here names a colour of its own. */
+
+/* the margin level: a small bar from 1x to 2x and over, with a mark at what is needed (1.25x) */
+.lvl{display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.lvl .lb{position:relative;display:inline-block;width:72px;height:8px;border-radius:4px;background:var(--chip)}
+.lvl .lb i{display:block;height:100%;border-radius:4px;background:var(--up)}
+.lvl .lb u{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;border-radius:1px;background:var(--ink2)}
+.lvl.under .lb i,.lvl.near .lb i{background:var(--warn)}
+.lvl b{font-weight:600;min-width:40px;text-align:right}
+.warnink{color:var(--warn)}
+
+/* the form: how the account stands, above the order */
+.mhead{margin:10px 12px 0;padding:6px 10px;border:1px solid var(--line2);border-radius:8px;display:grid;gap:2px;font-size:13px;background:var(--bg)}
+.mhead>div{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:26px}
+.mhead>div>span:first-child{color:var(--ink2);white-space:nowrap}
+.mhead .mcoll{display:inline-flex;align-items:center;gap:2px;min-width:0}
+.mhead .mcoll b{font-weight:550;text-align:right}
+/* (the press area stays 44 high; the line does not grow with it) */
+.mhead .mini{margin:-9px -8px -9px 0}
+.mhead[data-standing=near]{border-color:var(--warn);background:var(--warn-soft)}
+.mhead[data-standing=under]{border-color:color-mix(in srgb,var(--warn) 50%,var(--line))}
+#form .fld>.lrow{display:flex;justify-content:space-between;gap:10px}
+#form .lrow b{color:var(--ink);font-weight:550}
+.tpline{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:2px 12px 0;font-size:13px;color:var(--ink2)}
+.sum .lvl{color:var(--ink)}
+.mhead .mwarn{justify-content:flex-start}
+#form .sum .lvl .lb{width:56px}
+#form .sum b{text-align:right}
+/* the button says why it is off, or what it offers in place: words, not a short label */
+#go.why,#go.offer{font-size:14px;line-height:1.25;white-space:normal;padding:8px 12px}
+#go.why:disabled{color:var(--ink2);font-weight:600}
+
+/* positions: a row for each market in which the person owes */
+#positions{display:grid}
+.pos{display:grid;gap:10px;padding:12px 12px 10px;border-bottom:1px solid var(--line2)}
+.pos[data-standing=near]{box-shadow:inset 3px 0 0 var(--warn)}
+.pos header{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap}
+.pos .pm{font-size:16px}
+.pos .psize{font-weight:550}
+.pos .sp{flex:1}
+.pos .ppl{display:flex;flex-direction:column;align-items:flex-end;line-height:1.2}
+.pos .ppl small{font-size:11px;color:var(--ink3)}
+.pos .ppl b{font-size:15px;font-weight:600;white-space:nowrap}
+.pos .ppl i{font-style:normal;font-weight:500;font-size:12.5px;margin-left:4px}
+.plevel{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;font-size:13px}
+.plevel>span:first-child{color:var(--ink2)}
+.plevel .lvl .lb{width:150px}
+.pgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 12px}
+.pgrid .stat b{font-size:14px;overflow-wrap:anywhere}
+.pgrid .stat.wide{grid-column:span 2}
+.pgrid .rate{color:var(--ink2);font-weight:450;font-size:12.5px}
+.pacts{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pacts .ghost:disabled{color:var(--ink3);border-style:dashed;cursor:not-allowed}
+.pwhy{font-size:12.5px;color:var(--warn);background:var(--warn-soft);padding:3px 9px;border-radius:999px;white-space:nowrap}
+#acct th small{font-weight:400;margin-left:4px}
+
+/* the sheets */
+.mdlg .fld>span i{font-style:normal;font-weight:550;float:right}
+.mdlg .sum .lvl .lb{width:96px}
+.mdlg .primary.why{max-width:250px;padding:6px 12px;font-size:13px;line-height:1.25;white-space:normal;color:var(--ink2)}
+.mdlg .mini:disabled{color:var(--ink3);cursor:not-allowed}
+
+@media (max-width:700px){
+  .pgrid{grid-template-columns:1fr 1fr}
+  .plevel .lvl .lb{width:110px}
+  .pacts .close,.pacts .ghost{flex:1 1 40%}
+  .pos .ppl{align-items:flex-start;flex:1 1 100%}
+  .pos .sp{display:none}
+  .mdlg .primary.why{max-width:none}
+}

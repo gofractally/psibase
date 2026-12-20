@@ -10,20 +10,28 @@
 //   ?markets=none                                 a network with no market yet
 //   ?stage2=on                                    margin, lending and stops (dummy data)
 //   ?show=position | risk                         (with stage2) something borrowed; near its limit
+//   ?margin=none | empty | long | edge | risk | short | waiting | stops
+//                                                 the margin form, the Positions tab and their sheets (turns stage2 on;
+//                                                 the form opens on Margin), and the state of the person's margin
+//                                                 account in BTC/USD (hooks-dummy.ts `MarginShow`). With it:
+//                                                 ?side=buy|sell ?type=limit|market|stop ?price= ?amount=<n>|max fill
+//                                                 the form; ?v=1|2 the two ways a limit that cannot wait is answered
 //   ?scheme=dark | light                          the person's setting; absent: Auto (the device's)
 //   ?tick=off | <milliseconds>                    the market stands still; or trades at that pace (once a second where
 //                                                 nothing is said; never faster than five times a second)
 //   ?market=1..  ?tab=chart|book|trades|order|account  ?view=price|depth|pool|rate
 import type { Scheme } from "./hooks";
-import { type Show, makeDummy, pace } from "./hooks-dummy";
+import { MARGIN_SHOWS, type MarginShow, type Show, makeDummy, pace } from "./hooks-dummy";
 
 const query = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
 const scheme = query.get("scheme");
 const show = (query.get("show") ?? "") as Show;
+const margin = MARGIN_SHOWS.find((m) => m === query.get("margin")) as MarginShow | undefined;
 
 export const hooks = makeDummy({
     show,
     stage2: query.get("stage2") === "on",
+    margin,
     markets: query.get("markets") === "none" ? "none" : undefined,
     scheme: scheme === "dark" || scheme === "light" ? (scheme as Scheme) : "auto",
     delay: 250,

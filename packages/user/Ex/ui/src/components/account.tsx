@@ -11,6 +11,7 @@ import { useLive } from "../lib/use";
 import { type Pending, expiryWords, pairName, prices, stopWords, tokenLabel, usePage } from "../view";
 import { PoolChart } from "./charts";
 import { RatioBar } from "./form";
+import { MarginPositions, type MarginSheet, marginOf } from "./margin";
 
 export type AccountTab = "orders" | "positions" | "balances" | "lending" | "history" | "pool";
 const MAX_ORDERS = 256;
@@ -32,12 +33,14 @@ export function Account(props: {
     marked: OrderId | null; setMarked: (id: OrderId | null) => void; punit: number; setPunit: (u: number) => void; pages: HistoryPages;
     /** The history's newest rows as the page holds them open; null: no answer yet, or it could not be read (`unread`). */
     tail: Entry[] | null; unread: boolean; kept: HistoryState;
+    /** A sheet of the margin account is opened (components/margin.tsx). */
+    openMargin: (sheet: MarginSheet) => void;
 }) {
     const page = usePage(), { features } = page; // prettier-ignore
     const n = props.orders.length, cap = n >= MAX_ORDERS - 16; // prettier-ignore
     const tabs: [AccountTab, string][] = [
         ["orders", "Open orders"],
-        ...(features.stage2 && props.mode === "MARGIN" ? ([["positions", "Positions"]] as [AccountTab, string][]) : []),
+        ...(features.stage2 && (features.margin || props.mode === "MARGIN") ? ([["positions", "Positions"]] as [AccountTab, string][]) : []),
         ["balances", "Balances"],
         ...(features.stage2 ? ([["lending", "Lending"]] as [AccountTab, string][]) : []),
         ["history", "History"],
@@ -66,7 +69,7 @@ export function Account(props: {
             <div id="acct">
                 {!page.user ? <Empty icon={<UserIcon />} />
                     : tab === "orders" ? <Orders {...props} />
-                    : tab === "positions" ? <Positions {...props} />
+                    : tab === "positions" ? (features.margin ? <MarginPositions positions={props.positions} orders={props.orders} extras={props.extras} stops={props.stops} open={props.openMargin} /> : <Positions {...props} />)
                     : tab === "balances" ? <Balances {...props} />
                     : tab === "lending" ? <Lending {...props} />
                     : tab === "history" ? <History tail={tail ?? []} known={tail !== null} unread={props.unread} kept={props.kept} orders={props.orders} seen={seen.current} back={back} setBack={setBack} pages={props.pages} />
@@ -102,7 +105,7 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
         await page.act(hooks.cancel(o.id), "Order cancelled");
         setLeaving((s) => { const next = new Set(s); next.delete(o.id); return next; }); // prettier-ignore
     };
-    const sideTag = (sell: boolean, stop = false) => <span className={"tag " + (sell ? "s" : "b")}>{stop ? (sell ? "Stop sell" : "Stop buy") : sell ? "Sell" : "Buy"}</span>;
+    const sideTag = (sell: boolean, stop = false, named?: string) => <span className={"tag " + (sell ? "s" : "b")}>{named ?? (stop ? (sell ? "Stop sell" : "Stop buy") : sell ? "Sell" : "Buy")}</span>;
     return (
         <>
             {(here > 1 || again) && (
@@ -140,16 +143,18 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
                         const reached = s.state === "ASK" && stopReached(m.pool, s.side, s.trigger);
                         const state = s.state === "DONE" ? "Done" : s.state === "FAILED" ? "Failed" : s.state === "SENT" ? "Sent" : !s.here ? "On another device" : s.watching ? "Armed" : "Not watching";
                         const does = stopWords(sell, s.state, s.here, px.text(px.ratio(s.trigger)));
+                        // (a stop of the Margin account goes by its familiar name)
+                        const named = s.kind === "TAKE_PROFIT" ? "Take profit" : s.mode === "MARGIN" ? "Stop loss" : undefined;
                         const fire = async () => {
                             if (!(await page.act(hooks.take(s.market, s.side, s.amount, s.worst_price, s.at_least), sell ? "Sold" : "Bought"))) void hooks.cancel_stop(s.id);
                         };
                         return (
                             <tr key={s.id} data-stop={s.id}>
                                 <td>
-                                    {pairName(m, page.markets)}<span className="show-n l2">{sideTag(sell, true)}</span>
+                                    {pairName(m, page.markets)}{s.mode === "MARGIN" && <span className="l2"><span className="tag">Margin</span></span>}<span className="show-n l2">{sideTag(sell, true, named)}</span>
                                     {does && <span className="show-n l2 does" data-does-n={s.id}>{does.says}{does.whileOpen && <span className="l2">{does.whileOpen}</span>}</span>}
                                 </td>
-                                <td className="hide-n">{sideTag(sell, true)}</td>
+                                <td className="hide-n">{sideTag(sell, true, named)}</td>
                                 <td>{px.text(px.ratio(s.trigger))}</td>
                                 <td>{px.base(s.amount)} {base}</td>
                                 <td className="hide-n"><span className={"tag" + (waits && !s.watching ? " wait" : "")}>{state}</span></td>
@@ -244,7 +249,7 @@ function Positions(props: { positions: Position[]; marginBalances: MarginBalance
 }
 
 // --------------------------------------------------------------- balances
-function Balances(props: { balances: Balance[]; marginBalances: MarginBalance[] }) {
+function Balances(props: { market: Market; balances: Balance[]; marginBalances: MarginBalance[]; openMargin: (sheet: MarginSheet) => void }) {
     const page = usePage(), { features } = page; // prettier-ignore
     const unread = props.balances.some((b) => b.wallet === null);
     if (!props.balances.length) {
@@ -263,26 +268,29 @@ function Balances(props: { balances: Balance[]; marginBalances: MarginBalance[] 
             )}
             <table>
                 <thead>
-                    <tr><th>Token</th><th>{features.stage2 ? "Spot" : "Available"}</th>{features.stage2 && <th>Margin</th>}<th className="hide-n">In orders</th><th className="hide-n">In wallet</th><th /></tr>
+                    <tr><th>Token</th><th>{features.stage2 ? "Spot" : "Available"}</th>{features.stage2 && <th id="th-margin">Margin{features.margin && <small>{pairName(props.market, page.markets)}</small>}</th>}<th className="hide-n">In orders</th><th className="hide-n">In wallet</th><th /></tr>
                 </thead>
                 <tbody>
                     {props.balances.map((b) => {
                         const t = b.token, label = tokenLabel(t, page.markets), has = b.spot > 0n; // prettier-ignore
                         const of = page.markets.find((m) => m.share_token === t.id), on = of && page.markets.find((m) => m.base.id === t.id); // prettier-ignore
                         const mg = props.marginBalances.find((x) => x.token.id === t.id)?.amount ?? 0n;
+                        // (the margin account is the open market's: of a token that is not one of its two there is none)
+                        const inMargin = features.margin ? marginOf(props.market, props.marginBalances, t) : mg;
                         const worth = of && of.pool.shares > 0n ? units((poolSize(of.pool, false) * b.spot) / of.pool.shares, of.quote.precision) : 0;
                         return (
                             <tr key={t.id} data-token={t.id} {...(of ? { "data-share": t.id } : {})}>
                                 <td><b>{label}</b>{of && <span className="dim hide-n" data-share-worth style={{ display: "block", fontSize: 12 }}>≈ {about(worth, of.quote.precision)} {tokenLabel(of.quote, page.markets)}</span>}</td>
                                 <td data-available>{amount(b.spot, t.precision)}</td>
-                                {features.stage2 && <td>{amount(mg, t.precision)}</td>}
+                                {features.stage2 && <td data-margin>{inMargin === null ? <span className="dim">—</span> : amount(inMargin, t.precision)}</td>}
                                 <td className="hide-n dim">{amount(b.in_orders, t.precision)}</td>
                                 <td className="hide-n dim">{b.wallet === null ? "—" : amount(b.wallet, t.precision)}</td>
                                 <td className="act">
                                     <button className="mini" data-fund="deposit" onClick={() => page.open({ kind: "fund", what: "deposit", token: t.id })}>Deposit</button>
                                     {(has || mg > 0n) && <button className="mini" data-fund="withdraw" onClick={() => page.open({ kind: "fund", what: "withdraw", token: t.id })}>Withdraw</button>}
                                     {on && <button className="mini" data-mk={on.id} onClick={() => page.go(on.id)}>Trade</button>}
-                                    {features.stage2 && !of && (has || mg > 0n) && <button className="mini" data-transfer={t.id} onClick={() => page.open({ kind: "transfer", token: t.id })}>Transfer</button>}
+                                    {features.stage2 && !features.margin && !of && (has || mg > 0n) && <button className="mini" data-transfer={t.id} onClick={() => page.open({ kind: "transfer", token: t.id })}>Transfer</button>}
+                                    {features.margin && inMargin !== null && (has || mg > 0n) && <button className="mini" data-move={t.id} onClick={() => props.openMargin({ kind: "move", market: props.market.id, dir: has ? "in" : "out", token: t.id })}>Move</button>}
                                 </td>
                             </tr>
                         ); // prettier-ignore

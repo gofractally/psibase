@@ -39,7 +39,7 @@ export function Strip({ market, stamp, punit, margin, marginMode }: { market: Ma
             <div className="stat"><small>Fee</small><b id="feestat">{pct(market.fee_ppm)}</b></div>
             {margin && marginMode && (
                 <>
-                    <div className="stat" id="marginbox"><small>Margin</small><b>{(margin.maintenance_margin / 1000).toFixed(2)}</b></div>
+                    <div className="stat" id="marginbox"><small>Margin</small><b>{((page.features.margin ? margin.creation_margin : margin.maintenance_margin) / 1000).toFixed(2)}</b></div>
                     <div className="stat" id="ratebox"><small>Borrow rate</small><b>{pct(margin.rate.quote)} {quote} · {pct(margin.rate.base)} {base}</b></div>
                 </>
             )}

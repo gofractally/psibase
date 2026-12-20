@@ -35,6 +35,8 @@ export const expiryTime = (choice: string, typed: string, now: number): number |
 export function OrderForm(props: {
     market: Market; book: Level[]; balances: Balance[]; marginBalances: MarginBalance[]; orderCount: number;
     mode: Mode; setMode: (m: Mode) => void;
+    /** False: this market has no margin side, and the form offers none. Absent: it has. */
+    marginOpen?: boolean;
     /** A price picked in the book. */
     picked: { price: Price; n: number } | null;
     onPending: (p: Pending | null, key: number) => void;
@@ -283,7 +285,7 @@ export function OrderForm(props: {
     const ratio = mq?.ratio_after ?? null, limitRatio = 1e6 / 1.25; // prettier-ignore
     return (
         <section className="panel" id="form">
-            {features.stage2 && (
+            {features.stage2 && props.marginOpen !== false && (
                 <div className="seg modes" id="modes">
                     <button aria-pressed={!mg} onClick={() => { props.setMode("SPOT"); setMsg(""); }}>Spot</button>
                     <button aria-pressed={mg} disabled={sharesMarket} onClick={() => { props.setMode("MARGIN"); setMsg(""); if (kind === "LEND") setKind("STANDARD"); }}>Margin</button>
