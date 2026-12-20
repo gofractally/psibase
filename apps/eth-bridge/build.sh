@@ -4,6 +4,10 @@
 #   ./build.sh          build the service, the query service, the client
 #                       plugin and the terminal view; the result is eth-bridge.app/
 #   ./build.sh test     run every test (no node needed)
+#   ./build.sh fixtures write the Ethereum test evidence again: this app's
+#                       core/fixtures/vault-fixture.json (offchain/fixtures
+#                       runs the checked-in vault in an EVM) and, from it,
+#                       the relay's core/fixtures/relay-fixture.json
 #
 # It needs, on PATH: cargo (with the targets wasm32-wasip1 and wasm32-unknown-unknown), node 22, unzip,
 # and psibase's own tools `cargo-psibase` and `psitest`. Two settings, both
@@ -54,12 +58,21 @@ test)
     [ -n "${CARGO_PSIBASE_PSITEST:-}" ] || need psitest "Set PSIBASE_BUILD to a psibase build tree."
     # The rules that need no chain (amounts, the EIP-712 digest, calldata).
     cargo test -p ethbridge-core
+    # The Ethereum test evidence: the checked-in fixture is what the
+    # generator writes now, and the vault's code hash is its code's. Native,
+    # in a workspace of its own (the EVM is linked into nothing else).
+    (cd offchain/fixtures && cargo test)
     # The client plugin against a scripted host, and the terminal view's screen.
     (cd client-plugin && cargo test)
     (cd cli && cargo test)
     # The service and the query service on a simulated chain, with the
     # relay's and the signing app's packages beside them (service/src/tests.rs).
     cargo psibase test -p ethbridge
+    exit 0
+    ;;
+fixtures)
+    (cd offchain/fixtures && cargo run)
+    ../eth-relay/build.sh fixture
     exit 0
     ;;
 esac
