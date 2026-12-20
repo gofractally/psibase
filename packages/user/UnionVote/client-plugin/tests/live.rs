@@ -82,6 +82,12 @@ struct World {
     fail: Option<&'static str>,
     /// The host has no stamped read (`read`, `read_at`): only the plain `query`.
     plain: bool,
+    /// The service answers what was not asked: `union` (another union), `stray` (a motion of another union
+    /// among a union's), `motion` (another motion).
+    lie: Option<&'static str>,
+    /// Reads are not answered until `release`: the requests that wait, with their queries.
+    hold: bool,
+    waiting: Vec<(u64, String)>,
     /// The reads the plugin had the host make: the query, and the block it was to be of or later.
     reads: Vec<(String, Option<u32>)>,
     /// The subscriptions the plugin made: the request and the query.
@@ -162,6 +168,9 @@ impl World {
             block: 40,
             fail: None,
             plain: false,
+            lie: None,
+            hold: false,
+            waiting: Vec::new(),
             reads: Vec::new(),
             subscriptions: Vec::new(),
             let_go: Vec::new(),
@@ -250,15 +259,19 @@ impl World {
             let asked = number(&argument(query, "account"));
             match self.unions.iter().find(|u| number(u.account) == asked) {
                 Some(union) => json!({
-                    "union": self.union_view(union),
+                    "union": self.union_view(match self.lie {
+                        Some("union") => self.unions.iter().find(|u| u.account != union.account).unwrap(),
+                        _ => union,
+                    }),
                     "motionsOf": self.motions.iter().rev()
-                        .filter(|m| m.listed && m.union == union.account)
+                        .filter(|m| m.listed && (m.union == union.account || self.lie == Some("stray")))
                         .map(|m| self.motion_view(m)).collect::<Vec<_>>()
                 }),
                 None => json!({ "union": null, "motionsOf": [] }),
             }
         } else if query.contains(" motion(id:") {
             let id: u64 = argument(query, "id").parse().unwrap();
+            let id = if self.lie == Some("motion") { 2 } else { id };
             json!({ "motion": self.motions.iter().find(|m| m.id == id).map(|m| self.motion_view(m)) })
         } else {
             panic!("the plugin asked the chain {query}");
@@ -308,6 +321,10 @@ impl World {
                             continue;
                         }
                         self.reads.push((query.clone(), at_least));
+                        if self.hold {
+                            self.waiting.push((id, query));
+                            continue;
+                        }
                         if let Some(words) = self.fail {
                             broker::reply(plugin, id, ERROR, psio::to_pssz(&words.to_string()));
                             continue;
@@ -339,6 +356,22 @@ impl World {
             }
         }
         panic!("the plugin never came to rest");
+    }
+
+    /// The reads that waited are answered, as the chain is now.
+    fn release(&mut self) {
+        self.hold = false;
+        for (id, query) in std::mem::take(&mut self.waiting) {
+            let read = Stamped {
+                body: self.answer(&query).into_bytes(),
+                block: Some(Stamp {
+                    number: self.block,
+                    id: "ab".repeat(32),
+                }),
+            };
+            broker::reply(plugin, id, OK, psio::to_pssz(&read));
+        }
+        self.serve();
     }
 
     /// The node's next message on the plugin's newest subscription.
@@ -1283,4 +1316,140 @@ fn what_is_public_is_answered_with_nobody_signed_in() {
     assert_eq!(world.read(), ["union tradeunion"]);
     let again = motion.field(&world.item(b).answer, "motion");
     assert_eq!(again["yes"], json!(36));
+}
+
+// FAULT: an answer that is not of what was asked is shown as if it were: another union under the asked one's
+// account, another union's motion among a union's, another motion under the asked id.
+#[test]
+fn an_answer_that_is_not_of_what_was_asked_is_refused() {
+    for reader in READERS {
+        for (lie, why) in [
+            (
+                "union",
+                "Union Vote's answer: not the union that was asked about",
+            ),
+            ("stray", "Union Vote's answer: a motion of another union"),
+        ] {
+            let mut world = World::start(reader);
+            world.lie = Some(lie);
+            let query = union_query("tradeunion");
+            let open = world.open(&query);
+            let item = world.item(open);
+            assert_eq!(
+                query.field(&item.answer, "union"),
+                Value::Null,
+                "{reader} {lie}"
+            );
+            assert_eq!(
+                query.failure(&item.answer).as_deref(),
+                Some(why),
+                "{reader} {lie}"
+            );
+            // (And none of its motions is said.)
+            let motions = motions_query("tradeunion");
+            let open = world.open(&motions);
+            let item = world.item(open);
+            assert_eq!(
+                motions.field(&item.answer, "motions"),
+                Value::Null,
+                "{reader} {lie}"
+            );
+        }
+        let mut world = World::start(reader);
+        world.lie = Some("motion");
+        let query = motion_query("1");
+        let open = world.open(&query);
+        let item = world.item(open);
+        assert_eq!(query.field(&item.answer, "motion"), Value::Null, "{reader}");
+        assert_eq!(
+            query.failure(&item.answer).as_deref(),
+            Some("Union Vote's answer: not the motion that was asked about"),
+            "{reader}"
+        );
+    }
+}
+
+// FAULT: a read that was asked for one account and returns after another signed in is held as the other's: the
+// first one's list of unions is the second one's, or a union is not read for the second because the first one's
+// late read is taken for it.
+#[test]
+fn a_read_that_returns_after_another_account_signed_in_is_dropped() {
+    for reader in READERS {
+        // THE LIST. The node has not answered the first account's read when another signs in.
+        let mut world = World::start(reader);
+        world.hold = true;
+        let query = Prepared::new("{ unions { account yours } }");
+        let open = world.open(&query);
+        assert_eq!(world.read(), [format!("unionsOf {reader}")], "{reader}");
+        broker::login(plugin, OTHER, "union-vote", &"07".repeat(32));
+        world.serve();
+        // Then it answers. What the first one's read went on to ask (its one union) is answered too, and all
+        // of it is dropped: the query, still open, is answered for the second account from reads of its own.
+        world.release();
+        assert_eq!(
+            world.read(),
+            [
+                "union tradeunion".to_string(),
+                format!("unionsOf {OTHER}"),
+                "union tradeunion".to_string(),
+                "union guild".to_string()
+            ],
+            "{reader}"
+        );
+        assert_eq!(
+            query.field(&world.item(open).answer, "unions"),
+            json!([{ "account": "tradeunion", "yours": 20 }, { "account": "guild", "yours": 5 }]),
+            "{reader}"
+        );
+        // ONE UNION, the same way: it is read again for the second account.
+        let mut world = World::start(reader);
+        world.hold = true;
+        let query = union_query("guild");
+        let open = world.open(&query);
+        assert_eq!(world.read(), ["union guild"], "{reader}");
+        broker::login(plugin, OTHER, "union-vote", &"07".repeat(32));
+        world.serve();
+        world.release();
+        assert_eq!(world.read(), ["union guild"], "{reader}");
+        assert_eq!(
+            query.field(&world.item(open).answer, "union")["yours"],
+            json!(5),
+            "{reader}"
+        );
+        // ONE MOTION, the same way.
+        let mut world = World::start(reader);
+        world.hold = true;
+        let query = motion_query("1");
+        let open = world.open(&query);
+        assert_eq!(world.read(), ["motion 1"], "{reader}");
+        broker::login(plugin, OTHER, "union-vote", &"07".repeat(32));
+        world.serve();
+        world.release();
+        assert_eq!(world.read(), ["motion 1"], "{reader}");
+        assert_eq!(
+            query.field(&world.item(open).answer, "motion")["id"],
+            json!("1"),
+            "{reader}"
+        );
+    }
+}
+
+// FAULT: the reader is still listed in a union that no longer acts by motion (the chain's own list of a member's
+// unions has only those that do).
+#[test]
+fn a_union_that_no_longer_acts_by_motion_leaves_the_readers_list() {
+    for reader in READERS {
+        let mut world = World::start(reader);
+        let query = Prepared::new("{ unions { account } }");
+        let open = world.open(&query);
+        world.follow();
+        world.items(open);
+        world.union_mut("tradeunion").governed = false;
+        world.members_changed("tradeunion");
+        assert_eq!(
+            query.field(&world.item(open).answer, "unions"),
+            json!([]),
+            "{reader}"
+        );
+    }
 }
