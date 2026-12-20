@@ -6,7 +6,7 @@ depend on; it has no page. What a page of another app shows of it (its
 finality, the headers it holds) is asked of the relay's client plugin,
 live.
 
-Owner: unassigned. State: live. Not installed by default.
+Owner: btc-eth session. State: live. Not installed by default.
 
 ```
 apps/eth-relay/
