@@ -1854,8 +1854,10 @@ fn test_sign_in(
             );
         }
     }
-    // The tab is answered before the listener goes.
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    // The tab is answered before the listener goes: its thread says when
+    // the tab's page is written, and that is waited for (with a limit, for
+    // a thread that never says so), not a time in which it probably was.
+    handoff::answered_within(&delivery.answered, handoff::ANSWERED_WAIT);
     Ok(())
 }
 

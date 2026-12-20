@@ -3144,6 +3144,19 @@ impl Broker {
             .min()
     }
 
+    /// The same WHILE A QUESTION IS OPEN: when the next of what is HELD
+    /// ends, if anything is held. Only that ends then, on real time. A
+    /// WAIT has no end while a question stays open, however long: it
+    /// moves by the time the question was open ([`Broker::expire`]), so
+    /// its deadline is not a time anything happens at.
+    pub fn next_held_deadline(&self) -> Option<u64> {
+        self.pending
+            .values()
+            .filter(|p| p.held && p.deadline != 0)
+            .map(|p| p.deadline)
+            .min()
+    }
+
     pub fn take_outside(&mut self) -> Vec<Outside> {
         std::mem::take(&mut self.outside)
     }
