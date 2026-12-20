@@ -168,6 +168,10 @@ enum Load {
     /// ([`sequencing`]) calls `getSequence` twice too and fails if the
     /// byte is 1. A transaction with a large action fails after all that.
     Sequence,
+    /// As [`Load::Sequence`], but `idxseq` is [`sharing`]: it takes its
+    /// whole share of sequence numbers for every event, and one number
+    /// more if the byte is 1.
+    SequenceShare,
 }
 
 /// A `transact` that, for every transaction, reads the count row of
@@ -321,6 +325,7 @@ fn transact(load: Load) -> Vec<u8> {
             | Load::Bench(_)
             | Load::SlowIfAction
             | Load::Sequence
+            | Load::SequenceShare
     ) {
         // B: its key is A's event number, its value what was read
         rest += &format!(
@@ -335,7 +340,7 @@ fn transact(load: Load) -> Vec<u8> {
         }
         rest += &format!("(drop {})\n", request(0, 1, "idxroot", (49, 1), (40, 5)));
     }
-    if load == Load::Sequence {
+    if matches!(load, Load::Sequence | Load::SequenceShare) {
         rest += "(i64.store (i32.const 400) (call $getSequence))\n";
         rest += "(i64.store (i32.const 408) (call $getSequence))\n";
         rest += "(i32.store8 (i32.const 416) (i32.gt_u (local.get $size) (i32.const 400)))\n";
@@ -403,7 +408,7 @@ fn transact(load: Load) -> Vec<u8> {
     {rest}))
 "#,
         events1 = DbId::Events3 as u32,
-        more_imports = if load == Load::Sequence {
+        more_imports = if matches!(load, Load::Sequence | Load::SequenceShare) {
             GET_SEQUENCE
         } else {
             ""
@@ -492,6 +497,45 @@ fn sequencing() -> Vec<u8> {
     (call $kvPut (local.get $h) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4))
     (if (i32.eq (i32.load8_u (i32.add (i32.const 1023) (local.get $size))) (i32.const 1))
       (then unreachable))))
+"#,
+    ))
+}
+
+/// An index service that calls `getSequence` 1,024 times for every event
+/// (the share of one index request, gofractally/psibase#2655), and once
+/// more if the last byte of the action (the last of the event's value) is
+/// 1. It stores the first number and the 1,024th under `s` and the count
+/// of the events before (kept in row `n`).
+fn sharing() -> Vec<u8> {
+    assemble(format!(
+        r#"
+(module
+  {IMPORTS}
+  {GET_SEQUENCE}
+  (memory (export "memory") 2)
+  (global $opened (mut i32) (i32.const -1))
+  (data (i32.const 16) "n")
+  (func $called (param $self i64) (param $sender i64) (param $size i32)
+    (local $h i32)
+    (local $left i32)
+    (if (i32.eq (global.get $opened) (i32.const -1))
+      (then (global.set $opened (call $own (local.get $self)))))
+    (local.set $h (global.get $opened))
+    (i32.store (i32.const 24) (i32.const 0))
+    (drop (call $kvGet (local.get $h) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4) (i32.const 0)))
+    (i64.store (i32.const 64) (call $getSequence))
+    (local.set $left (i32.const 1022))
+    (loop $l
+      (drop (call $getSequence))
+      (local.set $left (i32.sub (local.get $left) (i32.const 1)))
+      (br_if $l (local.get $left)))
+    (i64.store (i32.const 72) (call $getSequence))
+    (if (i32.eq (i32.load8_u (i32.add (i32.const 1023) (local.get $size))) (i32.const 1))
+      (then (drop (call $getSequence))))
+    (i32.store8 (i32.const 23) (i32.const 115))
+    (call $kvPut (local.get $h) (i32.const 23) (i32.const 5) (i32.const 64) (i32.const 16))
+    (i32.store (i32.const 24) (i32.add (i32.load (i32.const 24)) (i32.const 1)))
+    (call $kvPut (local.get $h) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4))))
 "#,
     ))
 }
@@ -1188,6 +1232,9 @@ fn genesis(load: Load) -> SignedTransaction {
     }
     if load == Load::Sequence {
         data.services.push(service("idxseq", 0, sequencing()));
+    }
+    if load == Load::SequenceShare {
+        data.services.push(service("idxseq", 0, sharing()));
     }
     if load == Load::Library {
         // A service built with the service library and not by this test
@@ -4924,4 +4971,68 @@ fn sequence_numbers_are_the_same_on_every_node() {
     }
     assert_eq!(follower.events(), node.events());
     assert_eq!(inline.events(), node.events());
+}
+
+/// What `idxseq` stored as [`sharing`]: for each event that did not fail,
+/// the first number it was given and the 1,024th.
+fn shared(rows: &Map) -> Vec<[u64; 2]> {
+    let rows = rows_of(rows, "idxseq");
+    let count = rows
+        .get(&b"n"[..])
+        .map_or(0, |n| u32::from_le_bytes(n[..].try_into().unwrap()));
+    let number = |bytes: &[u8]| u64::from_le_bytes(bytes.try_into().unwrap());
+    (0..count)
+        .map(|i| {
+            let own = &rows[&[&b"s"[..], &i.to_le_bytes()].concat()];
+            [number(&own[..8]), number(&own[8..])]
+        })
+        .collect()
+}
+
+/// The share of an index request (gofractally/psibase#2655): each request
+/// is answered 1,024 times, whatever the requests before it in the block
+/// took, and the call after that fails that request alone. What a failed
+/// request took is put back, so a node that follows has the same numbers.
+#[test]
+fn an_index_request_takes_no_more_than_its_share_of_sequence_numbers() {
+    let mut node = Node::new("share", Mode::Threads);
+    let mut inline = Node::new("share-inline", Mode::Inline);
+    let mut follower = Node::new("share-follower", Mode::Threads);
+    let load = Load::SequenceShare;
+    let (genesis_block, _) = node.produce_genesis(load);
+    inline.produce_genesis(load);
+    follower.apply(&genesis_block).unwrap();
+    let produce = |node: &mut Node, transactions: &[SignedTransaction]| {
+        let bc = node.begin();
+        for transaction in transactions {
+            let (trace, result) = bc.push_transaction(transaction.clone(), true, true);
+            assert!(result.is_ok(), "{trace}");
+        }
+        node.finish(&bc)
+    };
+    let transactions = [
+        // its event takes the whole share: counts 0 to 1,023
+        transaction(1),
+        // its event asks for one number more and fails
+        transaction_of(2, 500),
+        // its events have shares of their own, from where the first ended
+        transaction(3),
+        transaction(4),
+    ];
+    let (block, id) = produce(&mut node, &transactions);
+    assert_eq!(block.transactions.len(), 4);
+    // (the event that failed, and no other, is marked in the block's record)
+    assert_eq!(record_of(&block).map(|(_, failed)| failed.len()), Some(1));
+    let b = psinode_native::native_functions::sequence_seconds(block.header.time);
+    // (1,024 written out: not the node's constant)
+    let expected = vec![
+        [sequence(b, 2, 0), sequence(b, 2, 1023)],
+        [sequence(b, 2, 1024), sequence(b, 2, 2047)],
+        [sequence(b, 2, 2048), sequence(b, 2, 3071)],
+    ];
+    assert_eq!(shared(&node.rows(DbId::Events2)), expected);
+    assert_eq!(produce(&mut inline, &transactions).1, id);
+    assert_eq!(shared(&inline.rows(DbId::Events2)), expected);
+    assert_eq!(follower.apply(&block).unwrap(), id);
+    assert_eq!(shared(&follower.rows(DbId::Events2)), expected);
 }

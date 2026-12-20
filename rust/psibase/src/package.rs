@@ -21,7 +21,6 @@ use flate2::write::GzEncoder;
 use regex::Regex;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::cell::RefCell;
 use std::collections::{hash_map, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::File;

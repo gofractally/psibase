@@ -5,7 +5,7 @@ mod common;
 use chat_client_plugin::api::{OutPicture, Picture, MAX_PICTURE_BYTES};
 use chat_core::group::Group;
 use chat_core::keys::digest;
-use chat_core::wire::{self, Body, GroupPicture, Message, PictureRef, Sealed, What};
+use chat_core::wire::{Body, GroupPicture, Message, PictureRef, What};
 use chat_core::{seal, Identity};
 use common::*;
 
