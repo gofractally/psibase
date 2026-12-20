@@ -37,10 +37,12 @@
 //! Built natively the three imports are a thread-local outbox and clock
 //! ([`rt::testing`]), so a module's logic is tested with `cargo test`.
 
+pub mod account_kinds;
 pub mod apps;
 pub mod badge;
 pub mod call;
 pub mod card;
+pub mod coin;
 pub mod command;
 pub mod envelope;
 pub mod host;
@@ -50,6 +52,7 @@ pub mod message;
 pub mod message_calls;
 pub mod names;
 pub mod page;
+pub mod plain;
 pub mod rt;
 pub mod stamp;
 pub mod store;
