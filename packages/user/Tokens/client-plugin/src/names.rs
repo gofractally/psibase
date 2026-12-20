@@ -59,6 +59,12 @@ pub fn as_new() {
 /// as wanted and the text is given back as it is: whoever words a view
 /// does so inside [`worded`], which asks for what was wanted and words the
 /// view again.
+///
+/// THE USER'S OWN ACCOUNT IS WRITTEN AS THE SPELLING THE USER IS SIGNED IN
+/// UNDER (`host::user()`), by its NUMBER, and nobody is asked for it: a
+/// view tells what is the user's by holding an account to the `user` the
+/// plugin answered, and is never left with the `#` text of the user's own
+/// number beside it, whatever the host knows of names.
 pub fn written(account: &str) -> String {
     if !account.starts_with('#') {
         return account.to_string();
@@ -66,6 +72,9 @@ pub fn written(account: &str) -> String {
     let Some(number) = pcp::AccountNumber::from_text(account).map(|n| n.value) else {
         return account.to_string();
     };
+    if number == me() {
+        return host::user();
+    }
     if let Some(spelling) = KNOWN.with(|k| k.borrow().get(&number).cloned()) {
         return spelling;
     }
@@ -97,7 +106,8 @@ pub async fn learn_of(accounts: impl IntoIterator<Item = u64>) -> Result<()> {
         let k = k.borrow();
         accounts
             .into_iter()
-            .filter(|n| pcp::AccountNumber::new(*n).is_hashed() && !k.contains_key(n))
+            // (The user's own spelling is had: [`written`].)
+            .filter(|n| pcp::AccountNumber::new(*n).is_hashed() && !k.contains_key(n) && *n != me())
             .collect()
     });
     ask(unknown.into_iter().collect()).await

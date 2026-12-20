@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
 //
 // The page itself over the plugin played at its API (test/fake-plugin.ts):
-// what it draws from the plugin's answers in each of the mock-up's
-// scenarios, what a press becomes as a call of the client plugin, and that
-// it reads again when the plugin says the account's disk changed.
+// what it draws from the answers of the plugin's live queries in each of
+// the mock-up's scenarios, what a press becomes as a call of the client
+// plugin, and that what changes elsewhere shows by itself: the page makes
+// no read call, listens to no event, and keeps no timer that reads.
 import { act } from "react";
 import { type Root, createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -72,8 +73,9 @@ describe("a quiet network", () => {
         expect(said("tile-index")).toBe("Disk index16.4400psi / MB1 day average of spot");
         expect(said("whoami")).toBe("alice");
         expect(said("fuel-balance")).toBe("4812.4000psi");
-        // The page asked for the default range, 90 days, once.
-        expect(plugin.made("bars")).toEqual([{ days: 90 }]);
+        // The page opened the default range, 90 days, once; and read nothing by a call.
+        expect(plugin.asked("bars")).toEqual([{ days: 90 }]);
+        expect(plugin.calls).toEqual([]);
     });
 
     it("draws disk in MB or GB and never in bytes, with one measure to a chart", async () => {
@@ -107,8 +109,8 @@ describe("a quiet network", () => {
         await show(plugin);
         for (const days of [7, 30, 365]) {
             await press(find(`range-${days}`));
-            expect(plugin.made("bars").at(-1)).toEqual({ days });
-            expect(plugin.made("own_bars").at(-1)).toEqual({ days });
+            expect(plugin.asked("bars").at(-1)).toEqual({ days });
+            expect(plugin.asked("ownBars").at(-1)).toEqual({ days });
         }
         expect(said("tile-spot")).toContain("in 1 y");
         expect(find("range-365")?.getAttribute("aria-pressed")).toBe("true");
@@ -187,19 +189,21 @@ describe("an account with a reservation", () => {
         await show(plugin);
         expect(rows()).toHaveLength(20);
         await press(find("show-older"));
-        expect(plugin.made("history").at(-1)).toEqual({ count: 20, before: "20" });
+        expect(plugin.asked("history").at(-1)).toEqual({ count: 20, before: "20" });
         expect(rows()).toHaveLength(40);
         await press(find("show-older"));
         expect(rows()).toHaveLength(45);
         expect(find("show-older")).toBeNull();
     });
 
-    it("reserves: the three parts add up, the command is one call, and the page reads again", async () => {
+    it("reserves: the three parts add up, the command is the one call, and the page shows what it did with nothing read by a call", async () => {
         const plugin = new FakePlugin("alice").holds();
         await show(plugin);
-        expect(plugin.made("quote").at(-1)).toEqual({ bytes: 1_000_000 });
+        expect(plugin.asked("quote").at(-1)).toEqual({ bytes: 1_000_000 });
         await type(find<HTMLInputElement>("amount"), "10");
-        expect(plugin.made("quote").at(-1)).toEqual({ bytes: 10_000_000 });
+        expect(plugin.asked("quote").at(-1)).toEqual({ bytes: 10_000_000 });
+        // (The quote of the amount typed before is let go of: one is open.)
+        expect(plugin.open().filter((query) => query.name === "quote")).toHaveLength(1);
         expect(said("quote-curve")).toBe("168.2000 psi");
         expect(said("quote-network-surge")).toBe("0.0000 psi");
         expect(said("quote-total")).toBe("168.2000 psi");
@@ -207,12 +211,12 @@ describe("an account with a reservation", () => {
         expect(said("reserve-note")).toMatch(/^Giving these 10.0 MB back straight away would pay about [\d,.]+ psi: your average cost less 10%\. The surge fee is not returned\.$/);
         expect(said("fuel-note")).toBe("Paid from your fuel (4812.4000 psi).");
         expect(said("send")).toBe("Reserve 10.0 MB");
-        const holdings = plugin.made("holding").length;
+        const holdings = plugin.asked("holding").length;
         await press(find("send"));
-        expect(plugin.made("reserve")).toEqual([{ bytes: 10_000_000 }]);
+        expect(plugin.calls).toEqual([{ method: "reserve", args: { bytes: 10_000_000 } }]);
         expect(said("reserve-done")).toBe("Reserved 10.0 MB. Transaction a1b2c3d4e5f6…");
-        // The plugin said the disk changed: the account's part was read again, and shows it.
-        expect(plugin.made("holding").length).toBeGreaterThan(holdings);
+        // The plugin answered its open queries again: the page opened none anew, and shows it.
+        expect(plugin.asked("holding").length).toBe(holdings);
         expect(said("position-reserved")).toContain("119.8 MB");
         expect(rows()[0]).toContain("Reserve");
         expect(rows()[0]).toContain("+10.0 MB");
@@ -263,13 +267,13 @@ describe("an account with a reservation", () => {
 });
 
 describe("the bars of a range", () => {
-    it("draws a week as bars of two hours, a quarter as days, each read in one call", async () => {
+    it("draws a week as bars of two hours, a quarter as days, each range one query", async () => {
         const plugin = new FakePlugin("alice").holds();
         await show(plugin);
         expect(said("disk-surge")).toContain("one candle for each day");
         expect(said("spot-figures")).toBe("4 Dec at the end 16.82");
         await press(find("range-7"));
-        expect(plugin.made("bars")).toEqual([{ days: 90 }, { days: 7 }]);
+        expect(plugin.asked("bars")).toEqual([{ days: 90 }, { days: 7 }]);
         expect(said("disk-surge")).toContain("one candle for each 2 hours");
         // The bar still open is the last: it starts at midnight of the 4th.
         expect(said("spot-figures")).toBe("4 Dec 00:00 at the end 16.82");
@@ -284,7 +288,7 @@ describe("while the page is open", () => {
     it("follows each block's figures of the network: the tiles and the open bar, with nothing asked again", async () => {
         const plugin = new FakePlugin("alice").holds();
         await show(plugin);
-        const asked = plugin.calls.length;
+        const opened = plugin.opened.length;
         expect(said("spot-figures")).toBe("4 Dec at the end 16.82");
         await act(async () => plugin.block({ spot: 17.5, surgePpm: 100_000, pool: 950 * 1_000_000 }));
         expect(said("tile-spot")).toContain("17.5000");
@@ -298,28 +302,15 @@ describe("while the page is open", () => {
         // A closed bar did not.
         await key(find("spot-chart"), "ArrowLeft");
         expect(said("spot-figures")).toBe("3 Dec at the end 16.65");
-        expect(plugin.calls.slice(asked).filter((call) => call.method !== "overview_after")).toEqual([]);
-    });
-
-    it("asks for the network's figures as of a later block while the service does not say them, one question at a time", async () => {
-        const plugin = new FakePlugin("alice").holds();
-        await show(plugin);
-        // One question is open, for a block after the one shown.
-        expect(plugin.made("overview_after")).toEqual([{ block: 1_796_000 }]);
-        const asked = plugin.calls.length;
-        await act(async () => plugin.laterBlock({ spot: 17.5 }));
-        await settle();
-        expect(said("tile-spot")).toContain("17.5000");
-        expect(said("spot-figures")).toBe("4 Dec at the end 17.50");
-        expect(said("again")).toBe("block 1796005 · read again");
-        // Nothing else was read for it, and the next question waits its turn.
-        expect(plugin.calls.slice(asked).filter((call) => call.method !== "overview_after")).toEqual([]);
+        // Nothing was called and no query was opened for it.
+        expect(plugin.calls).toEqual([]);
+        expect(plugin.opened.length).toBe(opened);
     });
 
     it("follows the account's own transactions: its disk and fuel, with nothing of them asked again", async () => {
         const plugin = new FakePlugin("alice").holds();
         await show(plugin);
-        const asked = plugin.calls.length;
+        const opened = plugin.opened.length;
         // A file stored from another app: 9.8 MB from the reservation.
         await act(async () => plugin.stores(9_800_000));
         expect(said("position-reserved")).toContain("100.0 MB");
@@ -328,8 +319,10 @@ describe("while the page is open", () => {
         expect(rows()[0]).toContain("Use");
         expect(rows()[0]).toContain("-9.8 MB");
         expect(rows()[0]).toContain("from your reservation");
-        // Nothing of the account was read again; only the form's quote, which is for the reservation as it now is.
-        expect(plugin.calls.slice(asked).map((call) => call.method).filter((method) => method !== "overview_after")).toEqual(["quote"]);
+        // Nothing was called and no query was opened for it: the open ones were answered again (the form's quote
+        // among them, which is for the reservation as it now is).
+        expect(plugin.calls).toEqual([]);
+        expect(plugin.opened.length).toBe(opened);
     });
 });
 
@@ -448,7 +441,8 @@ describe("nobody signed in", () => {
         expect(find("whoami")).toBeNull();
         for (const part of ["own-disk", "positions", "history"]) expect(find(part)?.querySelector("[data-signed-out]")).toBeTruthy();
         // Nothing of an account was asked for.
-        for (const method of ["holding", "history", "own_bars", "fuel", "reserve", "give_back", "keep_history"] as const) expect(plugin.made(method)).toEqual([]);
+        for (const name of ["holding", "history", "ownBars", "fuel", "seen", "autoFill"] as const) expect(plugin.asked(name)).toEqual([]);
+        expect(plugin.calls).toEqual([]);
         // The market's price is still quoted, without an account's surge.
         expect(said("quote-total")).toBe("16.8200 psi");
         expect(said("quote-account-surge")).toBe("sign in to see");
@@ -471,7 +465,7 @@ describe("a network that does not bill", () => {
         expect(find("reserve")).toBeNull();
         expect(document.body.textContent).not.toMatch(/0\.0000|0\.0 MB/);
         // Nothing with a price was asked for; the settings are still to read.
-        for (const method of ["bars", "holding", "quote", "history"] as const) expect(plugin.made(method)).toEqual([]);
+        for (const name of ["bars", "holding", "quote", "history"] as const) expect(plugin.asked(name)).toEqual([]);
         expect(document.querySelectorAll('[data-testid="param"]').length).toBeGreaterThan(0);
     });
 });
@@ -511,7 +505,7 @@ describe("inside the dock", () => {
         expect(main.contains(find("fuel-balance"))).toBe(true);
         expect(said("fuel-balance")).toBe("4812.4000psi");
         await press(find("range-7"));
-        expect(plugin.made("bars").at(-1)).toEqual({ days: 7 });
+        expect(plugin.asked("bars").at(-1)).toEqual({ days: 7 });
         expect(said("again")).toMatch(/^block \d+ · read again$/);
         // The page still has a first heading.
         expect(document.querySelector("h1")?.textContent).toBe("Resources");
@@ -559,25 +553,26 @@ describe("get resources", () => {
         expect(said("fill-cost")).toBe("Your fuel is full: there is nothing to fill, and filling costs nothing.");
     });
 
-    it("fills now: one call of the plugin, and the fuel is read again", async () => {
+    it("fills now: one call of the plugin, and the fuel it then shows is the plugin's next answer", async () => {
         const plugin = new FakePlugin("alice").holds();
         await show(plugin);
-        const read = plugin.made("fuel").length;
+        const opened = plugin.opened.length;
         await press(find("fill"));
-        expect(plugin.made("fill")).toEqual([{}]);
+        expect(plugin.calls).toEqual([{ method: "fill", args: {} }]);
         expect(said("fill-done")).toBe("Your fuel was filled from your balance. Transaction f111f111f111…");
-        expect(plugin.made("fuel").length).toBeGreaterThan(read);
+        expect(plugin.opened.length).toBe(opened);
         expect(said("fuel-balance")).toBe("5000.0000psi");
         expect(said("fill-cost")).toContain("Your fuel is full");
     });
 
-    it("says the fill was made where the client answers no id for an applied transaction: the fuel is read, not assumed", async () => {
+    it("says the fill was made where the client answers no id for an applied transaction: the plugin's next answer shows more fuel, and nothing is read for it", async () => {
         const plugin = new FakePlugin("alice").holds();
         plugin.silentIds = true;
         await show(plugin);
         await press(find("fill"));
         expect(said("fill-done")).toBe("Your fuel was filled from your balance.");
         expect(said("fuel-balance")).toBe("5000.0000psi");
+        expect(plugin.calls).toEqual([{ method: "fill", args: {} }]);
     });
 
     it("marks the section on arrival", async () => {
@@ -753,7 +748,8 @@ describe("get resources", () => {
         expect(said("get-signed-out")).toContain("Sign in to see your fuel");
         expect(find("fill")).toBeNull();
         expect(find("auto-fill")).toBeNull();
-        for (const method of ["fuel", "fill", "auto_fill", "set_auto_fill"] as const) expect(plugin.made(method)).toEqual([]);
+        for (const name of ["fuel", "autoFill"] as const) expect(plugin.asked(name)).toEqual([]);
+        expect(plugin.calls).toEqual([]);
     });
 
     it("says there is nothing to get on a network that does not bill", async () => {

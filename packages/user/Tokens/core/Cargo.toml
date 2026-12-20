@@ -12,7 +12,8 @@ crate-type = ["rlib"]
 [dependencies]
 event-wire = { path = "../../EventWire", version = "0.29.0" }
 # The coder of a token's name (`name`): used by whoever makes a name from
-# text or shows one, never by the rules.
+# text or shows one, and by the rules where a name is given (`SetName`,
+# `CreateNamed` refuse a number that is no name's code).
 psio.workspace = true
 
 [features]
