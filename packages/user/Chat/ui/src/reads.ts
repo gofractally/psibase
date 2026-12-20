@@ -71,9 +71,11 @@ export interface ChatReads {
     messages(conv: Hex, last: number, before: number | null, tell: (now: Live<ThreadPage>) => void): () => void;
     /**
      * THE PERSON OPENED CHAT, OR CAME BACK TO THE LIST: where the node sends the plugin no events (`Live.followed`
-     * is false), this is when the plugin looks for what came. It is said by the one who draws the list
-     * (pages/shell.tsx), at those two moments and at no other: NEVER BY A TIMER. What it brings is answered by the
-     * open queries; nothing is answered here.
+     * is false), this is when the plugin looks for what came (its `refresh`; `opened` does the same for a
+     * conversation). It is said by the one who draws the list (pages/shell.tsx), at those two moments and at no
+     * other: NEVER BY A TIMER. What it brings is answered by the open queries; nothing is answered here, and a
+     * refusal (no seed is open, the node did not answer) is taken quietly: the mark already says that what is
+     * shown is not live, and the person's next action asks again.
      */
     refresh(): void;
 }

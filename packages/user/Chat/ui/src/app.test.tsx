@@ -23,6 +23,7 @@ import type { CallLine, ConvInfo, Hex } from "@/plugin";
 import type { Live, ThreadPage } from "@/reads";
 import type { CallMedia, Rtc } from "@/rtc/types";
 import { DAY, FakePlugin, NOON, hex16, pictureHash } from "@/test/fake-plugin";
+import { unanswered } from "@/test/unanswered";
 
 import { hashedName, readableName } from "../../../Tokens/ui/e2e/names.mjs";
 import { App, type Router, routes } from "./app";
@@ -91,6 +92,9 @@ const fakeRtc = (plugin: FakePlugin) => {
     };
     return { rtc, pressed, set, routed };
 };
+
+/** What the plugin refused and nobody heard, since the test began. */
+const left = unanswered();
 
 let root: Root;
 let router: Router;
@@ -1821,6 +1825,27 @@ describe("the account's chat key", () => {
         expect(find("list")).toBeTruthy();
     });
 
+    it("looks at the chat key again where all that changed is that the seed is open now (another view of Chat on this device opened it): it no longer says the vault is locked", async () => {
+        const first = new FakePlugin("alice");
+        await show(first);
+        await act(async () => root.unmount());
+        // (The account's file is there and the chain has no key of it yet.)
+        const plugin = new FakePlugin("alice");
+        plugin.file = first.file;
+        const vault = new FakeVault();
+        vault.locked = true;
+        await show(plugin, "/", { vault, setup: false });
+        expect(find("gate-locked")).toBeTruthy();
+        await say(() => {
+            plugin.seed = first.seed;
+            plugin.told();
+        });
+        expect(find("gate-locked")).toBeNull();
+        // (Its first key waits for the one press, as on any device: nothing was published for it.)
+        expect(find("gate-setup")).toBeTruthy();
+        expect(plugin.made("publish_keys")).toEqual([]);
+    });
+
     it("in the dock, where Files' question was put off, says what Files asks and asks again on the one press", async () => {
         // (In the dock the dock shows Files' question over this page and the call waits; "Not now" ends it with the
         // refusal and no hop: there is no page to go to.)
@@ -2159,5 +2184,66 @@ describe("leaving a group", () => {
         await key(find("group-name"), { key: "Enter" });
         expect(plugin.made("rename_group")).toEqual([{ conv: hex16(3), name: "Orchard" }]);
         expect(find("group-rename")).toBeNull();
+    });
+});
+
+// THE SEED THAT IS OPEN ON THE DEVICE IS ANOTHER ACCOUNT'S than the one signed in (issue 2828): the plugin fails
+// every method that answers or changes what is held with `locked`, and its queries say what a device with no open
+// seed says. The page stands as the account's standing says; what it asked the plugin on its own meanwhile, and was
+// refused, is nobody's failure to read.
+describe("the seed that is open is another account's", () => {
+    it("takes the plugin's `locked` quietly wherever the page asks it something without a press: the waiting work, that a conversation was opened and read, that the person types and stopped", async () => {
+        narrow = true;
+        const plugin = talking();
+        plugin.pending = 1;
+        for (const method of ["sync", "opened", "mark_read", "typing"]) plugin.refuses.set(method, "locked");
+        await show(plugin);
+        await say(() => plugin.emit("sync_wanted", {}));
+        await press(row(1));
+        await type(composer(), "h");
+        await type(composer(), "");
+        await press(find("back"));
+        expect(await left()).toEqual([]);
+        // (Each was asked, and refused.)
+        expect(plugin.made("sync")).toHaveLength(2);
+        expect(plugin.made("opened")).toEqual([{ conv: hex16(1) }]);
+        expect(plugin.made("mark_read")).toEqual([{ conv: hex16(1) }]);
+        expect(plugin.made("typing")).toEqual([{ conv: hex16(1), on: true }, { conv: hex16(1), on: false }]);
+        // (Nothing of it is drawn: the list is there, and no failure is said.)
+        expect(find("list")).toBeTruthy();
+        expect(document.querySelector('[role="alert"]')).toBeNull();
+    });
+
+    it("stands as the plugin says the account stands: this account's seed is read from its file and handed over, and no failure is drawn on the way", async () => {
+        const plugin = new FakePlugin("alice");
+        await show(plugin);
+        expect(find("list")).toBeTruthy();
+        const own = plugin.seed;
+        const handed = plugin.made("unlock").length;
+        await say(() => {
+            plugin.anothers = true;
+            plugin.told();
+        });
+        expect(plugin.made("unlock").slice(handed)).toEqual([{ seed: own }]);
+        expect(plugin.anothers).toBe(false);
+        expect(find("list")).toBeTruthy();
+        expect(document.querySelector('[role="alert"]')).toBeNull();
+        expect(await left()).toEqual([]);
+    });
+
+    it("says that the vault is locked where this account's seed cannot be read, as on a device that never opened it; and never an error", async () => {
+        const plugin = new FakePlugin("alice");
+        const { vault } = await show(plugin);
+        const handed = plugin.made("unlock").length;
+        vault.locked = true;
+        await say(() => {
+            plugin.anothers = true;
+            plugin.told();
+        });
+        expect(find("gate-locked")).toBeTruthy();
+        expect(find("gate-error")).toBeNull();
+        expect(find("list")).toBeNull();
+        expect(plugin.made("unlock")).toHaveLength(handed);
+        expect(await left()).toEqual([]);
     });
 });

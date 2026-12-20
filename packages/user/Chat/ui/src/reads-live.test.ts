@@ -16,24 +16,32 @@ import { sameAccount } from "@/lib/account";
 import type { ConvInfo } from "@/plugin";
 import type { ListPage, Live, Standing, ThreadPage } from "@/reads";
 import { ENDED, type LivePlugin, liveReads } from "@/reads-live";
+import { unanswered } from "@/test/unanswered";
 
 const fixture = (name: string) => new Uint8Array(fs.readFileSync(path.resolve(__dirname, "fixtures", `${name}.bin`)));
 
 type Item = Parameters<Parameters<LivePlugin["live"]>[1]>[0];
 type Opened = { query: Uint8Array; onItem: (item: Item) => void; onEnd?: (error?: string) => void; stopped: boolean };
 
-/** A plugin whose `live` a test answers by hand. */
-const pluginOf = () => {
+/** A plugin whose `live` a test answers by hand, and whose `call` is written down (`refuses`: how it answers one). */
+const pluginOf = (refuses?: () => Promise<unknown>) => {
     const opened: Opened[] = [];
+    const called: [string, unknown][] = [];
     const plugin: LivePlugin = {
         live: (query, onItem, onEnd) => {
             const one: Opened = { query, onItem, onEnd, stopped: false };
             opened.push(one);
             return () => void (one.stopped = true);
         },
+        call: (method, args) => {
+            called.push([method, args]);
+            return refuses ? refuses() : Promise.resolve(null);
+        },
     };
-    return { opened, reads: liveReads(plugin) };
+    return { opened, called, reads: liveReads(plugin) };
 };
+/** What the plugin refused and nobody heard, since the test began. */
+const left = unanswered();
 const heard = <T>() => {
     const said: Live<T>[] = [];
     return { said, tell: (now: Live<T>) => void said.push(now) };
@@ -84,10 +92,26 @@ describe("the page's prepared queries", () => {
         expect(lines.said).toEqual([answered({ rows: [], more: false, next: null })]);
     });
 
-    it("has nothing to say to the plugin yet when the person opened Chat or came back to the list: no query is opened for it", () => {
-        const { opened, reads } = pluginOf();
+    it("tell the plugin that the person opened Chat or came back to the list by its `refresh`: once each time it is said, and no query is opened for it", async () => {
+        const { opened, called, reads } = pluginOf();
         reads.refresh();
+        await left();
+        expect(called).toEqual([["refresh", {}]]);
+        reads.refresh();
+        await left();
+        expect(called).toEqual([["refresh", {}], ["refresh", {}]]);
         expect(opened).toEqual([]);
+    });
+
+    it.each([
+        ["no seed is open", () => Promise.reject(new Error("locked: the chat seed has not been opened on this device yet"))],
+        ["another account's seed is open", () => Promise.reject(new Error("locked"))],
+        ["the plugin cannot be asked at all", () => { throw new Error("the page is not in the dock"); }],
+    ] as const)("take it quietly when the plugin refuses that (%s): the refusal is heard, and nothing is said of it", async (_why, refuses) => {
+        const { called, reads } = pluginOf(refuses);
+        reads.refresh();
+        expect(await left()).toEqual([]);
+        expect(called).toEqual([["refresh", {}]]);
     });
 
     it("say nothing yet of a list while the account's seed is not open: no answer, and no failure", () => {
@@ -105,6 +129,21 @@ describe("the page's prepared queries", () => {
         opened[0].onItem(item(fixture("standing.readable.ready.answer"), { pending: true, followed: false }));
         expect(said[0]).toMatchObject({ pending: true, followed: false, error: undefined });
         expect(said[0].data?.status.unlocked).toBe(true);
+    });
+
+    it("tell on the plugin's words when it ends a query it cannot complete, of whatever kind, and open none again: that is the person's to do", () => {
+        const STUCK = "Chat could not complete this answer: what it read for it was not what it lacked";
+        const { opened, reads } = pluginOf();
+        const info = heard<ConvInfo | null>();
+        const lines = heard<ThreadPage>();
+        const list = heard<ListPage>();
+        reads.conversation(NOBODYS, info.tell);
+        reads.messages(NOBODYS, 40, null, lines.tell);
+        reads.list("requests", 50, null, list.tell);
+        for (const one of opened) one.onEnd!(STUCK);
+        for (const { said } of [info, lines, list]) expect(said).toEqual([{ data: undefined, error: STUCK, pending: false, followed: false }]);
+        expect(opened).toHaveLength(3);
+        expect(opened.map((one) => one.stopped)).toEqual([false, false, false]);
     });
 
     it("say why in words when a query ends or its answer cannot be read, and tell nobody once it is closed", () => {
@@ -135,6 +174,7 @@ describe("the page's prepared queries", () => {
             live: () => {
                 throw new Error("the page is not in the dock");
             },
+            call: () => Promise.resolve(null),
         }).standing(tell);
         expect(said).toEqual([{ data: undefined, error: "the page is not in the dock", pending: false, followed: false }]);
         stop();

@@ -244,9 +244,18 @@ export type Methods = {
     /**
      * THE VIEW OPENED A CONVERSATION (a query starts nothing, so the view says it): what is held in it for the other
      * account's first chat key is looked at again, a direct channel to the people in it is wanted, and names that
-     * are not fresh are asked for. No transaction. What it brings is said by the open queries.
+     * are not fresh are asked for. No transaction. What it brings is said by the open queries. While the node sends
+     * the plugin no events it then also does what `refresh` does, and is answered when that is done.
      */
     opened: In<OnConv, null>;
+    /**
+     * THE PERSON OPENED CHAT, OR CAME BACK TO THE LIST. While the node sends the plugin its service's events this
+     * does nothing: they say all that changes. While it sends none, this is when the plugin reads, once, what the
+     * chain holds for the account that it has not heard of; what that brings is said by the open queries. Fails
+     * where no seed is open, and with the reason where the node did not answer the read: nothing tries again until
+     * the person acts again.
+     */
+    refresh: In<Record<string, never>, null>;
     attachment: In<OnConv & { id: Hex; index: number }, Hex>;
     /** The message's id. It is stored at once ("sending"); the call returns when its transaction was applied or refused (the line's `state` says which). */
     send_text: In<OnConv & { text: string; reply_to: Hex | null; attachments: OutAttachment[] }, Hex>;

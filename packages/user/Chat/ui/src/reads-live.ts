@@ -6,6 +6,11 @@
 // to `clientPlugin().live`; every answer comes as bytes and is read here,
 // typed, and handed on as the records the page draws.
 //
+// A QUERY THE PLUGIN CANNOT GO ON ANSWERING ENDS, with its words (the session
+// is over, or the plugin could not complete the answer): that is told on
+// as a failure and the query is NOT opened again here. The view shows the
+// words; what opens it again is the person (Try again, or going there again).
+//
 // Nothing here asks twice, hears an event, keeps a timer or keeps an answer.
 import type { PqlTypedQuery } from "psio/pql-runtime";
 
@@ -20,9 +25,10 @@ import type { ChatReads, ListPage, Live, ThreadPage } from "@/reads";
 /** One answer as common-lib hands it over (`LiveItem`). */
 type Item = { block: number; pending: boolean; followed: boolean; answer: Uint8Array };
 
-/** What this needs of the plugin: common-lib's `clientPlugin().live`. */
+/** What this needs of the plugin: common-lib's `clientPlugin().live`, and the one intent that goes with what is shown (`refresh`). */
 export type LivePlugin = {
     live(prepared: Uint8Array, onItem: (item: Item) => void, onEnd?: (error?: string) => void): () => void;
+    call(method: "refresh", args: Record<string, never>): Promise<unknown>;
 };
 
 /** How every field but `status` and `knocks` fails while the account's chat seed is not open on this device (the plugin's `LOCKED`). */
@@ -170,7 +176,9 @@ export const liveReads = (plugin: LivePlugin): ChatReads => ({
     conversation: (conv, tell) => watch(plugin, conversationQuery, { conv }, (data, failed) => (data.conversation === null ? (failed === undefined ? null : undefined) : infoOf(data.conversation)), tell),
     messages: (conv, last, before, tell) =>
         watch(plugin, messagesQuery, { conv, last, before }, (data, failed) => (data.messages === null ? (failed === undefined ? NO_LINES : undefined) : threadOf(data.messages)), tell),
-    // THE LIST INTENT: the plugin has no method for it yet (it reads its inbox when the seed is opened and when the
-    // node's events come again). Until it has, nothing is said.
-    refresh: () => undefined,
+    // THE LIST INTENT: the plugin's `refresh`. (A refusal is taken quietly: ./reads.ts says why.)
+    refresh: () =>
+        void Promise.resolve()
+            .then(() => plugin.call("refresh", {}))
+            .catch(() => undefined),
 });

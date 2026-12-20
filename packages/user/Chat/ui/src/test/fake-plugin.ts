@@ -62,6 +62,9 @@ export const pictureHash = (bytes: Hex): string => {
 export const NOON = Date.UTC(2026, 11, 10, 12);
 export const DAY = 86_400_000;
 
+/** The methods that answer whoever is signed in, whatever seed is open (the plugin's `mine()` is not asked). */
+const ANSWERED_TO_ANYONE = new Set<string>(["make_seed_needed", "unlock", "settings_read", "settings_write", "contacts_lookup", "peer_in", "call_start", "call_accept", "call_decline", "call_hangup", "call_sdp"]);
+
 export class FakePlugin implements ChatPlugin, ChatReads {
     calls: Call[] = [];
     /** Every live query that was opened, in order; `open`: how many are open now. */
@@ -75,8 +78,16 @@ export class FakePlugin implements ChatPlugin, ChatReads {
     private watches = new Set<() => void>();
     /** Each open live query: ends it, saying why. */
     private endings = new Set<(why: string) => void>();
-    /** How often the page said that the person opened Chat or came back to the list (`refresh`). */
+    /** How often the plugin was told that the person opened Chat or came back to the list (`refresh`), and took it. */
     refreshed = 0;
+    /**
+     * THE SEED THAT IS OPEN HERE IS ANOTHER ACCOUNT'S than the one signed in (somebody else signed in after it was
+     * opened): every method that answers or changes what is held fails with `locked`, and the queries say what a
+     * device with no open seed says, until this account's seed is handed over (`unlock`).
+     */
+    anothers = false;
+    /** The methods the plugin fails, and with what words: what a test makes it refuse, whatever it holds. */
+    refuses = new Map<string, string>();
     private session = 1;
     private stateHandlers = new Set<(state: ClientPluginState) => void>();
     convs: Conv[] = [];
@@ -284,7 +295,7 @@ export class FakePlugin implements ChatPlugin, ChatReads {
             { query: which, first, after },
             () => {
                 // (The seed is not open: the plugin says of the lists nothing yet.)
-                if (this.seed === null) return undefined;
+                if (!this.mine) return undefined;
                 const all = this.convs
                     .filter((c) => c.request === (which === "requests"))
                     .map((c) => this.lineOf(c))
@@ -301,7 +312,7 @@ export class FakePlugin implements ChatPlugin, ChatReads {
         return this.watch<ConvInfo | null>(
             { query: "conversation", conv },
             () => {
-                if (this.seed === null) return undefined;
+                if (!this.mine) return undefined;
                 const c = this.convs.find((x) => x.conv === conv);
                 return c ? this.infoOf(c) : null;
             },
@@ -313,7 +324,7 @@ export class FakePlugin implements ChatPlugin, ChatReads {
         return this.watch<ThreadPage>(
             { query: "messages", conv, last, before },
             () => {
-                if (this.seed === null) return undefined;
+                if (!this.mine) return undefined;
                 const c = this.convs.find((x) => x.conv === conv);
                 if (!c) return { rows: [], more: false, next: null };
                 const end = before === null ? c.count : Math.min(before, c.count);
@@ -325,8 +336,13 @@ export class FakePlugin implements ChatPlugin, ChatReads {
             tell,
         );
     }
+    /** (As ../reads-live.ts: the plugin's `refresh`, and a refusal is taken quietly.) */
     refresh() {
-        this.refreshed++;
+        void this.call("refresh", {}).catch(() => undefined);
+    }
+    /** What is held is the signed-in account's to ask for. */
+    private get mine() {
+        return this.seed !== null && !this.anothers;
     }
     /** As the plugin says who is in a conversation: a group's members, the person among them; of a conversation of two, the other account (of the one with oneself, the account itself). */
     private infoOf(c: Conv): ConvInfo {
@@ -386,18 +402,22 @@ export class FakePlugin implements ChatPlugin, ChatReads {
         return {
             // (Who is signed in, as the host has the name: as it was typed.)
             user: this.user,
-            unlocked: this.seed !== null,
-            published: this.seed !== null && this.seed === this.chainSeed,
-            mismatch: this.seed !== null && this.chainSeed !== null && this.seed !== this.chainSeed,
-            key_version: this.keyVersion,
-            device: this.seed === null ? "" : "d1".repeat(16),
+            unlocked: this.mine,
+            published: this.mine && this.seed === this.chainSeed,
+            mismatch: this.mine && this.chainSeed !== null && this.seed !== this.chainSeed,
+            // (Another account's seed is open: nothing is known of this one but who it is and how introductions travel.)
+            key_version: this.anothers ? 0 : this.keyVersion,
+            device: this.mine ? "d1".repeat(16) : "",
             introducer: "none",
-            pending: this.pending,
+            pending: this.anothers ? 0 : this.pending,
         };
     }
 
     async call<K extends keyof Methods>(method: K, args: Methods[K]["args"]): Promise<Methods[K]["result"]> {
         this.calls.push({ method, args: args as Record<string, unknown> });
+        if (this.anothers && !ANSWERED_TO_ANYONE.has(method)) throw new Error("locked");
+        const refused = this.refuses.get(method);
+        if (refused !== undefined) throw new Error(refused);
         const a = args as Record<string, never>;
         const answer = (): unknown => {
             switch (method as keyof Methods) {
@@ -410,6 +430,7 @@ export class FakePlugin implements ChatPlugin, ChatReads {
                 case "unlock":
                     if (!/^[0-9a-f]{64}$/.test(a.seed)) throw new Error("a chat seed is 32 bytes");
                     this.seed = a.seed;
+                    this.anothers = false;
                     this.emit("status", {});
                     this.emit("changed", { conv: "" });
                     return this.statusNow();
@@ -452,6 +473,10 @@ export class FakePlugin implements ChatPlugin, ChatReads {
                 case "opened":
                     if (this.seed === null) throw new Error("locked");
                     this.conv(a.conv);
+                    return null;
+                case "refresh":
+                    if (this.seed === null) throw new Error("locked: the chat seed has not been opened on this device yet");
+                    this.refreshed++;
                     return null;
                 case "attachment": {
                     const { conv, id, index } = args as Methods["attachment"]["args"];
