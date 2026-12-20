@@ -478,7 +478,7 @@ FAULTS_DUE = [
  ('DU4', "rule 24: `OWED` does not fall by the interest that became due: it is counted twice (I1'; the model's DueOwedKept)", [(LN, '        d.owed = d.owed.checked_sub(interest).ok_or("fault: owed")?;\n        d.due = add(d.due, interest)?;\n', '        d.due = add(d.due, interest)?;\n')], 'stage2_due_lender_leaves'),
  ('DU5', "rule 24: `claimDue` pays the part of a figure the POOL row holds and leaves the rest due (the model's DuePaidInPart)", [(D, '            let due = p.due[t];\n            if due == 0 || self.w.look(token, &pool).amount < due {\n                continue;\n            }\n            let d = &mut self.debt[t];\n            d.due = d.due.checked_sub(due).ok_or("fault: pool due")?;\n            p.due[t] = 0;\n', '            let due = p.due[t].min(self.w.look(token, &pool).amount);\n            if due == 0 {\n                continue;\n            }\n            let d = &mut self.debt[t];\n            d.due = d.due.checked_sub(due).ok_or("fault: pool due")?;\n            p.due[t] -= due;\n')], 'stage2_due_lender_leaves'),
  ('DU6', "rule 24: `claimDue` pays without asking the POOL row (`pool is lent out` lost: the transfer is the token service's to refuse; the model's DueClaimUnasked)", [(D, '            if due == 0 || self.w.look(token, &pool).amount < due {\n', '            if due == 0 {\n')], 'stage2_due_lender_leaves'),
- ('DU7', "rule 24: a position row that holds nothing but a due figure is removed (the figure is lost and `DUE` keeps it; the model's DueRowRemoved)", [(D, '        if p == Position::default() {\n', '        if (Position { due: [0, 0], ..p }) == Position::default() {\n')], 'stage2_due_lender_leaves'),
+ ('DU7', "rule 24: a position row that holds nothing but a due figure is removed (the figure is lost and `DUE` keeps it; the model's DueRowRemoved)", [(D, '        if p == Position::default() {\n', '        if (Position { due: [0, 0], ..p }) == Position::default() {\n')], 'stage2_due_cover_excess'),
  ('DU8', "K4: a cover's excess is sent without asking the POOL row: THE STOP RETURNS, every action whose K1 covers that account is refused in the token service's words (the model's ExcessUntested)", [(D, '        let owed = excess > 0 && {\n', '        let owed = excess > 0 && false && {\n')], 'an_emptied_pool_row'),
  ('DU8v', "K4: the same fault under the model's vector", [(D, '        let owed = excess > 0 && {\n', '        let owed = excess > 0 && false && {\n')], 'stage2_due_cover_excess'),
  ('DU9', "K4: an excess the row does not hold is dropped: neither figure rises (the model's ExcessDropped)", [(D, '                    p.due[t] = mine;\n                    self.debt[t].due = all;\n', '                    let _ = (mine, all);\n')], 'stage2_due_cover_excess'),
@@ -618,6 +618,25 @@ EQUIVALENT = [
 # `karol3` every join test stops at the rig's people (seen at the merge itself, cf221a4562, before the mend).
 # THE TREE's NUMBERS NO LONGER FOLLOW THE TEXT, so RG2 (the pool sorted by name) can now be red under a
 # vector too, not only under the unit test's numbering; not run.
+# 2026-12-19, THE DUE FIGURE (FAULTS_DUE, 24) and the thirteen whose text moved with it (IN2 CV2 CV3 CV8 K9 LE1
+# LE2 LE2b LE27 LE28 LE29 LE47 PO1), on the first machine, the tree at a0b18e4144, one build and one filtered
+# test each: ALL 37 RED. `due-lender-leaves`: step 15, the cancel refused `pool is lent out` (DU1); the audit's
+# I1' there (DU3, DU4: the interest dropped, or counted twice) and I19 (DU3b); step 16, `claimDue` succeeds where
+# the vector says `pool is lent out` (DU5: the row holds a part) or is refused `insufficient balance`, the token
+# service's own words (DU6); step 20, I19 and I1' (DU14, DU14b); step 21, `pool is lent out` for `nothing to
+# claim` (DU13); event 7 at step 15 (DU15). `due-claim-filled` step 15: the claim refused whole (DU2); I19's step
+# for an order that stays (DU2b). `due-cover-excess`: step 23, the poke refused `insufficient balance` (DU8v);
+# the audit's I1' and I19 (DU9, DU9b), I9 (DU10: 99 counted and not in the row), event 10 (DU16); step 24, the
+# margin take refused `insufficient balance` for `pool is lent out` (DU11); step 25, I19 (DU7: carol's row went
+# with her last collateral, `DUE` 99 and no position). DU7 WAS GREEN under `due-lender-leaves` (its first
+# filter): the lender of both those vectors keeps a lend order, so his row stays whatever the plant does.
+# `an_emptied_pool_row_does_not_stop_the_market`: THE STOP RETURNS, alice's poke is refused `insufficient
+# balance` (DU8). The two unit tests: a second `look` (DU12), `pool is lent out` where the quote is to be paid
+# (DU12b). The upgrade test: `pool is lent out` for `nothing to claim` (DU13u), the audit's I1' (DU18). The
+# thirteen: PO1 `lend-earn-pool-lent-out` step 15, `insufficient balance`; IN2 `interest-pin` step 6 and LE1,
+# LE2, LE28 `lend-earn-settle` steps 7 and 10, I1'; LE2b its events; LE27 I11; CV2 `least-cover-partial` and CV3
+# `least-cover-whole` step 9; CV8 `cover-step-whole` step 8, I9 and I10; K9 `hold-cannot-cover` step 7, `fault:
+# cover`; LE47 the own vector `notice-earns-nothing-beside-earning` step 16; LE29 `lend-leave-free` step 17.
 RED_WITH_2F = ['Q%d' % i for i in range(1, 17)]
 RED_BEFORE_2F = ['W1', 'W2', 'W3', 'W4', 'O1', 'O2', 'O3', 'CR1', 'CR2', 'CR3', 'T1', 'T2', 'T4', 'T5']
 # `--todo`: the rest of 2f, then what of 2a and 2b never ran, then the 14 to run again.

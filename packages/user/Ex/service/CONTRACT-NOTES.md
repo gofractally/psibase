@@ -1439,6 +1439,34 @@ summary and those lines agree.
   where its vector expects success or a text of `ex`), `ex upgrade` 1 passed in 62.8 s. Both rows of the test log name d500401c4a, the pure
   merge, because the suites ran on the working tree before it was committed.
 
+### Planted, each seen red on a0b18e4144 and put back (37 of 37)
+
+The list's `FAULTS_DUE` (24) and the thirteen plants restated on the lines as they are now (IN2, CV2,
+CV3, CV8, K9, LE1, LE2, LE2b, LE27, LE28, LE29, LE47, PO1). The model's eleven plants of the family
+`due` and their twins here:
+
+| the model's plant | here | red by |
+|---|---|---|
+| DueCancelRefused | DU1 | `due-lender-leaves` step 15: the cancel is refused `pool is lent out` |
+| ClaimRefusedWhole | DU2 | `due-claim-filled` step 15: the claim is refused whole |
+| DueInterestDropped | DU3 | `due-lender-leaves` step 15: the audit's I1' |
+| DueOwedKept | DU4 | the same step: I1' (the interest counted in `OWED` and in `DUE`) |
+| DuePaidInPart | DU5 | its step 16: `claimDue` succeeds where the row holds a part |
+| DueClaimUnasked | DU6 | its step 16: refused `insufficient balance`, the token service's words |
+| DueRowRemoved | DU7 | `due-cover-excess` step 25: I19 (`DUE` 99 and no position row) |
+| ExcessUntested | DU8, DU8v | THE STOP RETURNS: the emptied-row play's first poke, and `due-cover-excess` step 23, refused `insufficient balance` |
+| ExcessDropped | DU9 | `due-cover-excess` step 23: I1' |
+| ExcessOwedHeld | DU10 | the same step: I9 (99 counted as collateral and not in the margin row) |
+| BorrowRowUnasked | DU11 | its step 24: the margin take refused `insufficient balance` for `pool is lent out` |
+| RowAlarmOff | none | the service has no alarm of its own (item 20, above) |
+
+The service's own: the interest of an order that stays moved to the figure (DU2b, I19's step); I19's
+two halves (DU3b, DU9b); `claimDue` leaving `DUE` or the account's figure (DU14, DU14b); `nothing to
+claim` lost (DU13, and DU13u under the upgrade test); a read more (DU12) and a token left unpaid
+(DU12b), each by its unit test alone; events 7 and 10 (DU15, DU16); `DUE` not zero at a market's
+start (DU18, the upgrade test's audit). DU7 was green under its first filter and is red under the
+right one: the lender of `due-lender-leaves` keeps a lend order, so his row stays whatever is planted.
+
 ### NO REACHABLE STATE (not planted, not counted)
 
 Each is held in the model by a test on a typed state and has no play: C4c's whole-or-nothing (a
