@@ -1036,7 +1036,21 @@ name = "ethrelay-pkg"
 version = "0.29.0"
 dependencies = [
  "ethrelay",
+ "ethrelay-query",
  "ethrelay-validate",
+]
+
+[[package]]
+name = "ethrelay-query"
+version = "0.29.0"
+dependencies = [
+ "ethrelay",
+ "psibase",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
