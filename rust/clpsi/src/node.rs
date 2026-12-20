@@ -682,12 +682,15 @@ impl Node {
         Ok(Some((site_file(service, path, reply).await?, etag)))
     }
 
+    /// Where the `packages` service gives a service's schema.
+    fn schema_url(&self, service: psibase::AccountNumber) -> Result<Url> {
+        self.url("packages", &psibase::schema_path(service))
+    }
+
     /// A service's schema (its actions with their argument types), as the
     /// `packages` service gives it.
-    pub async fn schema(&self, service: &str) -> Result<psibase::ServiceSchema> {
-        let request = self
-            .client
-            .get(self.url("packages", &format!("/schema?service={service}"))?);
+    pub async fn schema(&self, service: psibase::AccountNumber) -> Result<psibase::ServiceSchema> {
+        let request = self.client.get(self.schema_url(service)?);
         let reply = self.authorized(request).send().await?;
         if !reply.status().is_success() {
             bail!("{service}: no schema ({})", reply.status());
@@ -994,6 +997,36 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    // The schema of a hashed service is asked for by its number's text,
+    // `#...`: written into the address as it is, the `#` begins the
+    // fragment, which is not sent, and the node is asked for no service.
+    #[test]
+    fn a_hashed_services_schema_is_asked_for_by_its_whole_number() {
+        let node = Node::new("https://psibase.example", None, None, false).unwrap();
+        for name in ["tkaghnhqw", "tkbznonku", "abcdefghijklmnopqrstuvwx+7"] {
+            let service = psibase::AccountNumber::from_exact(name).unwrap();
+            let url = node.schema_url(service).unwrap();
+            assert_eq!(url.host_str(), Some("packages.psibase.example"));
+            assert_eq!((url.path(), url.fragment()), ("/schema", None), "{name}");
+            // What the service reads (psibase::HttpRequest::query).
+            let request = psibase::HttpRequest {
+                target: format!("{}?{}", url.path(), url.query().unwrap()).into(),
+                ..Default::default()
+            };
+            assert_eq!(
+                request.query().get("service"),
+                Some(&service.to_string()),
+                "{name}"
+            );
+        }
+        let hashed = psibase::AccountNumber::from_exact("tkbznonku").unwrap();
+        assert_eq!(hashed.to_string(), "#lahl5g6q6hxia");
+        assert_eq!(
+            node.schema_url(hashed).unwrap().as_str(),
+            "https://packages.psibase.example/schema?service=%23lahl5g6q6hxia"
+        );
     }
 
     #[test]
