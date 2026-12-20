@@ -5,10 +5,21 @@
 //! shows it as text only, and makes no link of anything in it.
 
 use psibase_client_plugin::{interface, Connection, Page};
-use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+use psio::{GraphqlObject, JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 /// An app as a card shows it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
 pub struct Card {
     pub account: String,
     pub name: String,
@@ -33,7 +44,18 @@ pub struct Card {
 }
 
 /// How an app is rated.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
 pub struct Rating {
     pub reviews: u64,
     /// The average to one decimal ("4.6"); "" where there is no review.
@@ -43,7 +65,18 @@ pub struct Rating {
 }
 
 /// A review of an app: an account's rating and its own words.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
 pub struct Review {
     pub account: String,
     /// The account's own name for itself (Profile), or "".
@@ -57,7 +90,18 @@ pub struct Review {
 }
 
 /// An app the app works with.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
 pub struct WorksWith {
     pub account: String,
     /// The name people know it by; the account's name where it has none.
@@ -66,7 +110,18 @@ pub struct WorksWith {
 }
 
 /// An app's page.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
 pub struct AppPage {
     pub card: Card,
     /// The developer account's own name for itself, or "".
@@ -90,9 +145,67 @@ pub struct AppPage {
     pub my_review: Option<Review>,
 }
 
+/// A LIVE QUERY'S ANSWERS (`live(query)`, gofractally/psibase#2583): what
+/// its fields give beside the records above. The schema a query is
+/// prepared against is the file `schema.bin` beside this crate's manifest
+/// ([`live::SCHEMA`]); the same as text, with every field's description,
+/// is `schema.graphql`.
+pub mod live {
+    use super::{Card, Review};
+    use psio::{GraphqlObject, PsszPack, PsszUnpack, ToPsszSchema};
+
+    /// The schema the plugin publishes: what queries are prepared against.
+    /// (Kept the plugin's own by a test of the plugin's crate.)
+    pub const SCHEMA: &[u8] = include_bytes!("../schema.bin");
+
+    /// The most cards `cards(accounts)` names, and `myApps` gives.
+    pub const MAX_CARDS: usize = 200;
+    /// The most cards `apps(first)` gives, and the most reviews
+    /// `reviews(first)` gives.
+    pub const MAX_LISTED: u32 = 480;
+
+    /// One card of a list, and where the list goes on after it.
+    #[derive(
+        Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
+    )]
+    pub struct AppEdge {
+        pub node: Card,
+        pub cursor: String,
+    }
+
+    /// The listed apps a view shows, in the order of their names, from the
+    /// first one.
+    #[derive(
+        Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
+    )]
+    pub struct Apps {
+        pub edges: Vec<AppEdge>,
+        /// There are more than were asked for: ask with a larger `first`.
+        pub has_next_page: bool,
+    }
+
+    /// An app's reviews, newest first, from the newest.
+    #[derive(
+        Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
+    )]
+    pub struct Reviews {
+        pub reviews: Vec<Review>,
+        /// There are older ones: ask with a larger `first`.
+        pub has_next_page: bool,
+    }
+}
+
 interface! {
     pub trait Api = "appstore" {
         fn login(user: String, service: String, chain: String);
+
+        /// A LIVE QUERY of this app's own view (the dock speaks as it):
+        /// `query` is a request prepared against the schema this plugin
+        /// publishes ([`live::SCHEMA`]); it is answered at once and again
+        /// whenever its answer changes (the service's UI events, which
+        /// the plugin follows for a signed-in account). Nothing is read
+        /// because time passed.
+        fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
 
         /// The store's categories, in its order.
         fn categories() -> Vec<String>;

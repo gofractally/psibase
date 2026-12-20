@@ -318,6 +318,27 @@ psibase_page_queries(Tokens_js
     OUT ${TOKENS_DIR}/ui/src/generated
 )
 
+# The Resources page: its live queries (packages/system/VirtualServer/ui/src/queries),
+# prepared against the schema vserver's client plugin publishes.
+set(VSERVER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/VirtualServer)
+psibase_page_queries(VServer_js
+    SCHEMA ${VSERVER_DIR}/client-plugin/schema.bin
+    SDL ${VSERVER_DIR}/client-plugin/schema.graphql
+    QUERIES ${VSERVER_DIR}/ui/src/queries
+    OUT ${VSERVER_DIR}/ui/src/generated
+)
+
+# The App Store's page: its live queries (packages/user/AppStore/ui/src/queries),
+# each prepared against the schema its app's client plugin publishes. (The
+# Contacts page prepares its own when it is built: its pql-prepared.vite.ts.)
+set(APPSTORE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/AppStore)
+psibase_page_queries(AppStore_js
+    SCHEMA ${APPSTORE_DIR}/client-plugin/api/schema.bin
+    SDL ${APPSTORE_DIR}/client-plugin/api/schema.graphql
+    QUERIES ${APPSTORE_DIR}/ui/src/queries
+    OUT ${APPSTORE_DIR}/ui/src/generated
+)
+
 # The example and test of the step above (tools/page-queries-example): a
 # page built as every yarn page is, with one prepared query. It is in no
 # package. Its tests are t-page-queries-example-test and

@@ -1,0 +1,3 @@
+query($first: Int!, $category: String!, $search: String!) {
+  apps(first: $first, category: $category, search: $search) { edges { node { account name line category icon banner control added preAdded published updated reviews average } } hasNextPage }
+}
