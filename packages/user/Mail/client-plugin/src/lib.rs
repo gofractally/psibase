@@ -14,7 +14,9 @@
 //!   accounts' file for this account from THEIR files, and has the vault
 //!   give the secret of each box (`host::app_decap`: the plugin never has a
 //!   key). A letter counts only if it says it is from the account whose
-//!   files it was in, and to this account.
+//!   files it was in, and to this account: compared as accounts, by number
+//!   ([`letters::is_for`]), since the service says a hashed sender by the
+//!   text of its number and the letter says it by name.
 //! - READ STATE is a table on the device. Opening signs nothing.
 //!
 //! EVERY CALL IS THIS APP'S OWN VIEW'S (the page, the terminal view): what
@@ -124,6 +126,8 @@ fn data(answer: &str) -> Result<Value> {
 }
 
 /// One page of `notices`: who left one, and where the next page starts (None: that was the last).
+/// The service says an account by the text of its NUMBER: a name, or `#` and 13 characters for a
+/// hashed account ([`letters::account`] reads both).
 pub fn read_notices(answer: &str) -> Result<(Vec<String>, Option<String>)> {
     let data = data(answer)?;
     let page = &data["notices"];
@@ -133,7 +137,7 @@ pub fn read_notices(answer: &str) -> Result<(Vec<String>, Option<String>)> {
         .iter()
         .map(|name| {
             name.as_str()
-                .filter(|name| letters::number_of(name).is_some())
+                .filter(|name| letters::account(name).is_some())
                 .map(str::to_string)
                 .ok_or_else(|| bad("from is not an account's name"))
         })
@@ -145,7 +149,7 @@ pub fn read_notices(answer: &str) -> Result<(Vec<String>, Option<String>)> {
         true => Some(
             page["endCursor"]
                 .as_str()
-                .filter(|name| letters::number_of(name).is_some())
+                .filter(|name| letters::account(name).is_some())
                 .ok_or_else(|| bad("endCursor is not an account's name"))?
                 .to_string(),
         ),

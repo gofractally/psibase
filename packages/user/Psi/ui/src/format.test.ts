@@ -1,7 +1,7 @@
 // How figures and times are said, and what is taken as an amount.
 import { describe, expect, it } from "vitest";
 
-import { amount, axisShort, dayIn, dayOf, left, lengthOf, moons, percent, share, short, tickFar, tickOf, typedAmount, u64, when } from "./format";
+import { amount, axisShort, dayIn, dayOf, left, lengthOf, moons, percent, priceOf, share, short, tickFar, tickOf, typedAmount, u64, when, yearlyOf } from "./format";
 
 describe("figures", () => {
     // THE FAULT THIS CATCHES: an amount written short of its places, or grouped from the wrong end.
@@ -25,6 +25,13 @@ describe("figures", () => {
 
     it("writes a yield kept in hundredths of a percent as a percentage", () => {
         expect([percent(1323n), percent(0n), percent(5n), percent(100000000n)]).toEqual(["13.23%", "0.00%", "0.05%", "1,000,000.00%"]);
+    });
+
+    // THE FAULTS THIS CATCHES: a price the plugin says is something and under the smallest unit written as a row of
+    // zeros, or one that is nothing written as small; the most that is said of a yield written as the yield.
+    it("says a price under the smallest unit as less than it, and the most of a yield as at least that", () => {
+        expect([priceOf(2500n, 4, false), priceOf(0n, 4, true), priceOf(0n, 8, true), priceOf(0n, 4, false)]).toEqual(["0.2500", "<0.0001", "<0.00000001", "0.0000"]);
+        expect([yearlyOf(1323n, false), yearlyOf(100000000n, true), yearlyOf(100000000n, true, true), yearlyOf(100000000n, false, true)]).toEqual(["13.23%", "≥1,000,000.00%", "at least 1,000,000.00%", "1,000,000.00%"]);
     });
 
     // THE FAULTS THIS CATCHES: a share rounded up past what it is, or a part that is something said to be
