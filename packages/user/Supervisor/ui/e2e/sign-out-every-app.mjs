@@ -24,6 +24,9 @@
 //      in as ONE; a sign-up (1) does not, so the sign-out of 3 says nothing of it. 7a: that host holds a session as
 //      ONE, and names ONE when asked with the browser's cookies and with the token alone. 7b: ONE presses "Sign out"
 //      again. 7c: the three things of step 4, held of the supervisor's own host, before any other page is opened.
+//      WHERE THE BROWSER KEEPS THE FRAME UNDER HOME'S PAGE APART from the sign-in pages' storage (the frame says so
+//      itself, by noting the account for them), the token is in a key store that frame cannot reach: the third thing
+//      is then held once ONE has opened the sign-in page from Home, which is what gives the token up there.
 //
 // Every press is made where the thing is drawn, once it is at rest; one that is not inside the window without
 // scrolling, or has something else drawn over it, is a RED (said, and the walk fails). Each step says how many
@@ -44,7 +47,8 @@
 //   - the tab closed while the sign-out is under way;
 //   - a host that goes on refusing (here the refusal is lifted before the next sign-in page);
 //   - an app whose session the sign-in pages' key store never heard of;
-//   - a browser that keeps a framed page's storage apart from the sign-in pages' own.
+//   - a browser that keeps a framed page's storage apart from the sign-in pages' own, for the apps of steps 2 to 5
+//     (step 7 holds the supervisor's own host there too).
 // AND NOT THIS CHANGE'S: an app that TWO entered at its own address stays TWO's there after ONE logs in at Home
 // over TWO, who never signed out. Each app's own address has a session of its own.
 //
@@ -726,7 +730,8 @@ await step(`6. the wallet ${ONE} then opens from Home shows ${ONE}'s, not ${TWO}
 // ONE: that is held FIRST (7a: without it, what follows would pass with nothing ended). Then ONE signs out of Home
 // again (7b), and the three things of step 4 are held of the supervisor's own host (7c), before any page is opened.
 // ON A NODE WHOSE SUPERVISOR IS FROM BEFORE host/sign-out.ts ENDED THAT HOST (bytemaster/head 1a5a44bcba) 7a and 7b
-// pass and each line of 7c is a FAIL: this step runs to its end against either, and says each line.
+// pass and each line of 7c is a FAIL, in either kind of browser: this step runs to its end against either node, and
+// says each line.
 const OWN = "supervisor";
 /** The token the supervisor's own host's cookie held as ONE, before the sign-out of 7b. */
 let ownToken;
@@ -765,6 +770,14 @@ await step(`7b. ${ONE} presses Home's "Sign out" again, from Home's first page: 
     return `Home: ${JSON.stringify(await homeState(page))}`;
 });
 // 7c. Each line is said, and any one fails the walk. (Nothing is opened meanwhile.)
+// WHETHER THE FRAME THAT SIGNED ONE OUT IS KEPT APART from the sign-in pages' storage is the frame's own word, read
+// here before any sign-in page takes it up: kept apart, it NOTES the account for them in a cookie of this host
+// (left-list.ts); otherwise it writes their record itself and notes no account. Kept apart, the token this host's
+// cookie held is in a key store that frame cannot reach: it has the host drop its cookie (the first two lines, at
+// once, in either case), and A SIGN-IN PAGE gives the token up as it starts (left-list.ts `endOwn`). So the third
+// line is held at once where the frame is not kept apart, and, where it is, once ONE has opened the sign-in page by
+// the one press a signed-out Home offers. The line says which it was.
+const keptApart = ((await context.cookies(`${origin(OWN)}/`)).find((c) => c.name === "__Host-OUT")?.value ?? "").split(".").includes(ONE);
 await step(`7c. the supervisor's own host: GET /common/whoami with the browser's cookies answers {"account":null}`, async () => {
     // FAULT CAUGHT: the dock's sign-out ending only the apps the sign-in pages' record lists (host/sign-out.ts
     // without `SUPERVISOR_APP` among them; bytemaster/head 1a5a44bcba): this host goes on answering as ONE.
@@ -778,13 +791,25 @@ await step(`7c. the supervisor's own host: the browser holds no session cookie f
     const now = (await sessions()).find((s) => s.app === OWN);
     if (now) throw new Error(`the browser still holds a session cookie for the supervisor's own host (${now.token === ownToken ? "the one it had" : "another"}), and it is ${now.sub}'s`);
 }, { fatal: false });
-await step(`7c. the supervisor's own host: GET /common/whoami with the token the cookie held answers {"account":null}`, async () => {
-    // FAULT CAUGHT: a sign-out that only has this host drop its cookie and never gives the token up at the node (no
-    // key store's part for the app \`supervisor\`): a copy of the token still opens this host as ONE. (7a held that
-    // the node names ONE for this very question before the sign-out.)
+await step(`7c. the supervisor's own host: GET /common/whoami with the token the cookie held answers {"account":null}${keptApart ? `, once ${ONE} has opened the sign-in page from Home (the frame that signed out is kept apart from the key store that holds the token)` : ""}`, async () => {
     check(ownToken, `no token was read in 7a: nothing to ask with`);
-    const now = await whoami(OWN, `${SESSION}=${ownToken}`);
-    check(now === NOBODY, `the token ${ONE}'s cookie held at the supervisor's own host is still taken: it answers ${now}`);
-    return now;
+    const ask = () => whoami(OWN, `${SESSION}=${ownToken}`);
+    if (!keptApart) {
+        // FAULT CAUGHT: a sign-out that only has this host drop its cookie and never gives the token up at the node
+        // (no key store's part for the app \`supervisor\`): a copy of the token still opens this host as ONE. (7a
+        // held that the node names ONE for this very question before the sign-out.)
+        const now = await ask();
+        check(now === NOBODY, `the token ${ONE}'s cookie held at the supervisor's own host is still taken: it answers ${now}`);
+        return now;
+    }
+    // FAULT CAUGHT: a sign-in page that does not log this host out where its key store still has it entered as an
+    // account its record marks as signed out (no \`endOwn\`, or one that does not find the account the frame noted):
+    // the token stays the account's at the node for as long as it lives, whoever opens the sign-in page.
+    const before = await ask();
+    await press(page, page.getByText("Sign up / Sign in", { exact: true }).first(), "Home, signed out");
+    let now = before;
+    await until(`the token given up at the node, with a sign-in page open`, async () => hostOf(page) === `supervisor.${root}` && (now = await ask()) === NOBODY, 30000).catch(() => {});
+    check(now === NOBODY, `the token ${ONE}'s cookie held at the supervisor's own host is still taken with the sign-in page open (${short(page.url())}): it answers ${now}`);
+    return `before the sign-in page was opened: ${before}; with it open: ${now}`;
 }, { fatal: false });
 await finish();
