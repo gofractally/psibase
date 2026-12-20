@@ -3,8 +3,8 @@
 // their own (Chromium's virtual one, with PRF), enter by the network's front page:
 //
 //   1, 2. each signs up through the host's invite: ONE passkey made, in the vault's window, and they are in Home;
-//   3, 4. each sends the other 1 of the network's token from the wallet, opened from Home's own menu: ONE
-//         transaction each, pushed by their own browser, which the node took;
+//   3, 4. each sends the other 1 of the network's token from the wallet, opened by its icon on Home's home screen:
+//         ONE transaction each, pushed by their own browser, which the node took;
 //   5, 6. each signs out in Home and signs in again: the passkey is presented at the vault's page and nowhere else;
 //   7.    after signing in again the first sends 1 more: the key the new session holds signs.
 //
@@ -17,6 +17,7 @@
 //       node production-people.mjs
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { isHashed } from "../../../Tokens/ui/e2e/names.mjs";
 import { CA, HOST, PORT, RUN, handOff } from "./chain-lib.mjs";
 
 const hand = handOff();
@@ -28,9 +29,16 @@ process.env.SHOTS = path.join(RUN, "shots");
 const { person, step, check, carryOn, pressSignInAtWww, frameOf, root, HOME, T, done } = await import(pathToFileURL(path.join(RUN, "walk/lib.mjs")).href);
 
 const letters = (n) => Array.from({ length: n }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
-// (Free names: four characters or more, with a digit.)
-const A = `al${letters(4)}${Math.floor(Math.random() * 90) + 10}`;
-const B = `bo${letters(4)}${Math.floor(Math.random() * 90) + 10}`;
+// (Free names: four characters or more, with a digit, and of the READABLE kind, drawn until one is: about one name
+// in eight of this shape is stored hashed, Tokens ui/e2e/names.mjs, and a run is not to differ from the next by that.)
+const freeName = (prefix) => {
+    for (let i = 0; i < 10000; i += 1) {
+        const name = `${prefix}${letters(4)}${Math.floor(Math.random() * 90) + 10}`;
+        if (!isHashed(name)) return name;
+    }
+    throw new Error(`no readable name was found under ${prefix} in 10000 tries`);
+};
+const A = freeName("al"), B = freeName("bo"); // prettier-ignore
 const PSI = hand.chain.tokenId;
 const reds = [];
 const red = (what) => {
@@ -101,14 +109,35 @@ const signsUp = async (p, name) => {
     return `${name}: in Home; passkey for ${keys[0].rpId}; prompts: ${said(asked)}`;
 };
 
-/** The wallet in the person's Home, opened from Home's own menu of the network's apps. */
+/**
+ * The wallet in the person's Home: one of every account's apps, opened by its icon on Home's home screen (with an
+ * app in front, the home screen is behind the network's menu and its row "Home").
+ */
 const wallet = async (p, name) => {
     if (!frameOf(p.page, "tokens") || (await p.page.evaluate(() => window.__home?.active)) !== "tokens") {
-        await press(p, p.page, "#net", "Home's bar: the network's menu");
-        await p.page.waitForSelector("#panel-net.open", { timeout: T });
-        const row = p.page.locator('#panel-net.open [data-open="tokens"]:visible').first();
-        if (!(await row.isVisible().catch(() => false))) await press(p, p.page, '#panel-net.open [data-do="net-all"]:visible', "the menu: all apps");
-        await press(p, p.page, row, "the menu: Wallet");
+        if (await p.page.evaluate(() => window.__home?.active ?? null)) {
+            await press(p, p.page, "#net", "Home's bar: the network's menu");
+            await p.page.waitForSelector("#panel-net.open", { timeout: T });
+            await press(p, p.page, '#panel-net.open [data-do="desktop"]:visible', 'the menu: "Home"');
+        }
+        const icon = p.page.locator('#launcher-root:not([hidden]) #track .slot[data-key="tokens"] .launch');
+        await icon.waitFor({ state: "visible", timeout: T });
+        // (The menu goes from over the home screen as it closes: the icon is pressed once it is what the window
+        // shows there. Waited for no longer than 5 s: what is over it then, the press says.)
+        await p.page
+            .waitForFunction(
+                () => {
+                    const icon = document.querySelector('#track .slot[data-key="tokens"] .launch');
+                    if (!icon) return false;
+                    const r = icon.getBoundingClientRect();
+                    const at = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+                    return !!at && (icon === at || icon.contains(at) || at.contains(icon));
+                },
+                null,
+                { timeout: 5000 },
+            )
+            .catch(() => {});
+        await press(p, p.page, icon, "the home screen: the wallet's icon");
     }
     await p.page.waitForFunction(() => window.__home?.active === "tokens", null, { timeout: T });
     for (const end = Date.now() + 90000; ; ) {
@@ -189,7 +218,7 @@ const a = await one();
 const b = await one();
 await step(a, `1. ${A} signs up by passkey from the front page and is in Home`, () => signsUp(a, A));
 await step(b, `2. ${B}, on another device, the same`, () => signsUp(b, B));
-await step(a, `3. ${A} sends ${B} 1 from the wallet, opened from Home's menu: ONE transaction, which the node took`, () => sends(a, A, B));
+await step(a, `3. ${A} sends ${B} 1 from the wallet, opened by its icon on Home's home screen: ONE transaction, which the node took`, () => sends(a, A, B));
 await step(b, `4. ${B} sends ${A} 1: ONE transaction of ${B}'s own`, () => sends(b, B, A));
 await step(a, `5. ${A} signs out in Home and signs in again by passkey`, () => signsOutAndIn(a, A));
 await step(b, `6. ${B} signs out and in again`, () => signsOutAndIn(b, B));

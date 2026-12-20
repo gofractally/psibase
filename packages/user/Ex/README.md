@@ -69,7 +69,22 @@ walks load the Playwright that is cached on the machine (`PLAYWRIGHT`).
 |---|---|---|
 | the chain | `node chain.mjs` (stays up); `node chain-ask.mjs install <Ex.psi> [--reinstall]`, `... stop` | boots the node with its gate on, hands the producer over by passkey (no test flag), installs the package |
 | ex walk production | `node production-people.mjs` | two people sign up and in with passkeys (Chromium's own authenticator) and each sends one transaction |
-| ex walk chromium, ex walk webkit | `EX_VEC=<ex-vec> [ENGINE=webkit] node ex-walk.mjs` | two people under Home's dock (1280 light; 390 dark), two tokens of different places (4 and 8): add from Home's store, the network's first market made from the page and paid in from the wallet (on a chain that has none), wallet read and deposits, a market of their own and what the page then says is in the wallet (looked at, nothing pressed; `STOP=figure` ends the run there), a limit order and a take, collect, cancel by press and at its time (typed in the device's time, which is not UTC), the pool, a press made at once, history, withdraw; the exchange's own address in a tab (signed in, signed out, another person signed in); sign out, another person in the same browser, and in again. Every figure is compared with the model's (`ex-vec`), to the atom |
+| ex walk chromium, ex walk webkit | `EX_VEC=<ex-vec> [ENGINE=webkit] node ex-walk.mjs` | two people under Home's dock (1280 light; 390 dark), two tokens of different places (4 and 8): added in the store's list behind the App Store's icon and opened by its icon on Home's home screen, the network's first market made from the page and paid in from the wallet (on a chain that has none), wallet read and deposits, a market of their own and what the page then says is in the wallet (looked at, nothing pressed; `STOP=figure` ends the run there), a limit order and a take, collect, cancel by press and at its time (typed in the device's time, which is not UTC), the pool, a press made at once, history (the pool entered and left and the market made are lines, with what was pooled of both tokens), withdraw; the exchange's own address in a tab (signed in: handed to Home at the same place; signed out: the network's sign-in page, which names that place to come back to; another person signed in); sign out, another person in the same browser, and in again. Every figure is compared with the model's (`ex-vec`), to the atom |
+
+ON THE SHARED WALK CHAIN (the keeper of `packages/system/MultiAuth/ui/e2e`,
+https on port 8631; 2026-12-20, head 9a13cbc66c) the three walks were run
+as they are, through that chain's loader, which changes text in memory
+for one run: the four constants of `chain-lib.mjs` (run folder, name,
+port, proxy), and the places of the walk's own files and pictures and of
+the copy of Home's walk library (`production-people.mjs`), which were kept
+in a folder of the walker's. No tracked file differs for it. The names
+the walks draw are of the readable kind (about one name in eight of
+their shape is stored hashed; what the pages do for such a name is not
+walked). NOT DONE: the walks stand on their own copy of the walk library
+and of the keeper's scripts, written before head had its own
+(`MultiAuth/ui/e2e/walk-lib.mjs`, which UnionVote's node walk uses);
+moving onto head's needs two things of it first: a time zone for a
+person, and a press on a long page that a person scrolls to.
 
 A walk presses what is drawn where it is drawn: it says so where a
 control was outside the window or under something else, and never
