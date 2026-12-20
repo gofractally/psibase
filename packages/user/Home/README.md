@@ -2161,6 +2161,9 @@ cd packages/user/CommonApi/common/packages/common-lib && yarn test
 # queries carry the person's sign-in and not that account's, so its plugin reads nothing of it; the walk prints
 # that line with "OPEN (issue 2855)", counts it apart, and is red the day it holds while still marked. With
 # HASHED_ACCOUNT=1 point 9 is said as not walked: the page "New shared account" makes no account of such a name.
+# On a chain where NO APP SAYS A BADGE the walk can show points 1 to 3 only: `STOP_AFTER_POINT=3` ends it there
+# (point 4 is not begun, the last line says "points 1-3 only" and is never the whole walk's); held with no chain
+# by `node e2e/badges-node-plan.selftest.mjs [--faults]`.
 # POINT 11 WAS NEVER RUN: `AT_LIMIT=1` needs a node with no place for the browser's sockets, `--max-websockets
 # <N>` with N other sockets subscribed first (the file's head says why 0 is not that state); the keeper has no
 # switch for the option.

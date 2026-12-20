@@ -74,8 +74,11 @@
 // Playwright's WebKit with a software passkey (walk-lib.mjs says both): NOT Safari.
 //
 //   [ENGINE=webkit] [VIEW=1280x900|390x844] [HASHED_USER=1] [HASHED_ACCOUNT=1] [APP=<a row's app>] [AT_LIMIT=1]
-//   [SHOTS=<a folder for pictures>] [WALK_STOP=1]
+//   [SHOTS=<a folder for pictures>] [WALK_STOP=1] [STOP_AFTER_POINT=3]
 //       node badges-node.mjs
+// STOP_AFTER_POINT=3 IS FOR A CHAIN ON WHICH NO APP SAYS A BADGE: the walk ends after point 3, point 4 is not
+// begun, and the last line says "points 1-3 only" (./badges-node-plan.mjs, held by its selftest with faults
+// planted). Such a run is never a whole run of this walk.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -84,6 +87,7 @@ import { fileURLToPath } from "node:url";
 import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
 import { handOff, keeper, pushAsProducer } from "../../../../system/MultiAuth/ui/e2e/chain-lib.mjs";
 import { hashedName, kindOf, numberText, readableName } from "../../../Tokens/ui/e2e/names.mjs";
+import { lastLine, lastPointOf, leftOut, walkPoints } from "./badges-node-plan.mjs";
 import { ago, askedOnce, atLimit, counted, inRole, leftSignedOut, notified, placed, seen, signedOut, switchedOff } from "./badges-node-steps.mjs";
 import { played } from "./notify-steps.mjs";
 import { leaveSettings } from "./settings-steps.mjs";
@@ -110,6 +114,15 @@ const APPS = [
 /** WHERE THE PERSON MAKES AN ACCOUNT TO ACT AS (step 9): the app whose page the row "＋ New shared account" of Home's account menu opens. */
 const SHARED_APP = "auth-multi";
 
+/** HOW FAR THIS RUN WALKS (./badges-node-plan.mjs): null, the whole walk; 3, it ends after point 3 (STOP_AFTER_POINT=3: a chain on which no app says a badge). */
+let UNTIL;
+try {
+    UNTIL = lastPointOf(process.env);
+    if (UNTIL !== null && process.env.AT_LIMIT === "1") throw new Error("a node at its limit is walked by point 11 alone (AT_LIMIT=1), which no run that ends after point 3 reaches");
+} catch (e) {
+    console.error(`not started: ${e.message}`);
+    process.exit(2);
+}
 const VIEWS = ["1280x900", "390x844"];
 // (No size named: each size is walked by a run of its own, one after the other.)
 if (process.env.VIEW === undefined) {
@@ -534,17 +547,28 @@ try {
     });
     if (AT_LIMIT) await step("11. a node at its limit: what is shown is as of a moment, and says so", () => atLimit(t, ROW));
     else {
-        await step("2, 3. loaded anew: the chain's time is asked once for each \"live\" of Home's host and known within a block; then each app is asked once, as its own view", () => askedOnce(t));
-        await step("4. counts change with no reload", () => counted(t, ROW));
-        await step('5. "ago" follows the chain\'s time, the device\'s clock a day ahead', () => ago(t, ROW));
-        await step("6. opening the list clears the bell's number, and it stays cleared", () => seen(t, ROW));
-        await step("7. a press on a notice shows the app at the notice's place", () => placed(t, ROW));
-        await step("8. the app's switch: off, it is not asked after a reload; on again, asked once", () => switchedOff(t, ROW));
-        await step(`set-up for 9: ${NAME} makes ${ROLE}, an account to act as, on the page "New shared account"`, makeRole);
-        if (roleRefused === undefined) await step("9. another account in use: its own badges, nothing of the person's; back, the person's own", () => inRole(t, ROW));
-        else console.log(`     NOT WALKED ${p.tag} step 9, another account in use: the page "New shared account" makes no account named ${ROLE} ("${roleRefused}")`);
-        await step("10. a notification of the system: none in sight; out of sight one, and its press opens the place", () => notified(t, ROW));
-        say(heads.length === 0, `on a node that tells the page of its blocks, Home's own page asked for no head in the whole walk (${heads.length} requests)`);
+        // (The walk's parts, each from the point it begins at: the plan begins those this run walks, and no other.)
+        await walkPoints(
+            [
+                { from: 2, run: () => step("2, 3. loaded anew: the chain's time is asked once for each \"live\" of Home's host and known within a block; then each app is asked once, as its own view", () => askedOnce(t)) },
+                {
+                    from: 4,
+                    run: async () => {
+                        await step("4. counts change with no reload", () => counted(t, ROW));
+                        await step('5. "ago" follows the chain\'s time, the device\'s clock a day ahead', () => ago(t, ROW));
+                        await step("6. opening the list clears the bell's number, and it stays cleared", () => seen(t, ROW));
+                        await step("7. a press on a notice shows the app at the notice's place", () => placed(t, ROW));
+                        await step("8. the app's switch: off, it is not asked after a reload; on again, asked once", () => switchedOff(t, ROW));
+                        await step(`set-up for 9: ${NAME} makes ${ROLE}, an account to act as, on the page "New shared account"`, makeRole);
+                        if (roleRefused === undefined) await step("9. another account in use: its own badges, nothing of the person's; back, the person's own", () => inRole(t, ROW));
+                        else console.log(`     NOT WALKED ${p.tag} step 9, another account in use: the page "New shared account" makes no account named ${ROLE} ("${roleRefused}")`);
+                        await step("10. a notification of the system: none in sight; out of sight one, and its press opens the place", () => notified(t, ROW));
+                    },
+                },
+            ],
+            UNTIL,
+        );
+        say(heads.length === 0, `on a node that tells the page of its blocks, Home's own page asked for no head in all that was walked (${heads.length} requests)`);
     }
     say(errors.length === 0, `Home's own page said no error (${errors.length}${errors.length ? `: ${errors.slice(0, 3).join(" | ")}` : ""})`);
     if (cut.length) console.log(`     ${cut.length} request${cut.length === 1 ? "" : "s"} of the page cut off by a reload of the walk's own, which ${ENGINE} writes as an error: ${[...new Set(cut)].join(" | ")}`);
@@ -558,6 +582,7 @@ try {
 // ------------------------------------------------------------------ what it cost, and how it ended
 console.log(`${reds.length ? "FAIL" : "ok  "} ${p.tag} every press was made where the thing is drawn${reds.length ? `: NOT ${reds.length} (${reds.join(" | ")})` : ""}`);
 if (notes.length) console.log(`     ${notes.length} note(s), above`);
+if (leftOut(UNTIL)) console.log(`     NOT WALKED ${p.tag} ${leftOut(UNTIL)}`);
 console.log(`     NOT WALKED ${p.tag} ${AT_LIMIT ? "steps 1 to 10: the node is at its limit, where nothing changes by itself" : "step 11, a node at its limit: this chain's node has a place for the browser's socket (AT_LIMIT=1, on a chain started so)"}`);
 // (WHAT HOME'S OWN HOST SAID OF ITSELF AFTER EACH LOAD of a page of Home's, with its time since that load: for whoever
 // reads the host's states. Said by the supervisor's frame in Home's page, on the dock's own channel.)
@@ -572,5 +597,5 @@ console.log(`     NOT WALKED ${p.tag} ${AT_LIMIT ? "steps 1 to 10: the node is a
 console.log(`cost [${ENGINE} ${VIEW}] ${await tally(p).catch((e) => `not counted: ${e.message}`)}`);
 await closeBrowser();
 const failed = counts.fail + (reds.length ? 1 : 0);
-console.log(`the apps' badges in Home, on a chain, ${ENGINE} ${VIEW}: ${counts.ok} passed, ${failed} failed, ${opened} open (issue ${OPEN_ISSUE}), ${Math.round((Date.now() - began) / 1000)} s`);
+console.log(lastLine({ engine: ENGINE, view: VIEW, until: UNTIL, passed: counts.ok, failed, opened, issue: OPEN_ISSUE, seconds: Math.round((Date.now() - began) / 1000) }));
 process.exit(failed ? 1 : 0);
