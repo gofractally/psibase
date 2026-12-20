@@ -60,10 +60,12 @@ pub fn checked(
     if to.is_empty() {
         return Err("Say who the letter is for.".into());
     }
-    if number_of(to).is_none() {
+    // WHO IT IS FOR IS AN ACCOUNT, by its name or by the text of its number, and is not the writer under
+    // either text: the two are compared by number.
+    let Some(receiver) = account(to) else {
         return Err(format!("{to:?} is not a name on this network."));
-    }
-    if to == user {
+    };
+    if account(user) == Some(receiver) {
         return Err("A letter goes to somebody else.".into());
     }
     if subject.trim().is_empty() && body.trim().is_empty() {

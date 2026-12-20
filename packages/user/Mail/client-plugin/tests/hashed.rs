@@ -350,3 +350,34 @@ fn no_two_accounts_have_one_file_and_a_files_name_needs_no_escaping() {
     );
     assert_eq!(outbox_account("bob").as_deref(), Some("bob"));
 }
+
+// ---- an account is taken by its name or by its number's text, and compared by number ----
+
+#[test]
+fn who_a_letter_is_for_is_an_account_under_either_text_and_never_its_writer() {
+    let checked = |user: &str, to: &str| letters::checked(user, to, "A subject", "A line.", "");
+    // The receiver, by its name or by the text of its number.
+    assert_eq!(checked("bob", HASHED), Ok(None));
+    assert_eq!(checked("bob", HASHED_NUMBER), Ok(None));
+    assert_eq!(checked(HASHED_NUMBER, "bob"), Ok(None));
+    // A LETTER GOES TO SOMEBODY ELSE: the writer is the writer under either text.
+    let own = Err("A letter goes to somebody else.".to_string());
+    assert_eq!(checked(HASHED, HASHED), own);
+    assert_eq!(checked(HASHED, HASHED_NUMBER), own);
+    assert_eq!(checked(HASHED_NUMBER, HASHED), own);
+    assert_eq!(checked("bob", "bob"), own);
+    // What is no primary account's text is nobody.
+    for nobody in [
+        "Bob",
+        "bob+1",
+        "#",
+        "#lahl5g6q6hxi",
+        "two words",
+        "_lahl5g6q6hxia",
+    ] {
+        assert_eq!(
+            checked("bob", nobody),
+            Err(format!("{nobody:?} is not a name on this network.")),
+        );
+    }
+}
