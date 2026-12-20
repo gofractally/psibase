@@ -5,9 +5,9 @@
 //   - a page CONNECTS (`attach`): at once, it has nothing to show yet;
 //   - a plugin subscribes to anything but what the node's close ended (what
 //     it subscribes to again at once, as plugins do, is held): at once;
-//   - a page CALLS its plugin, or OPENS A LIVE QUERY on it: not within the
-//     floor since the node last said so, for that only asks again what the
-//     close ended;
+//   - a page CALLS its plugin, or OPENS A LIVE QUERY on it, or its window
+//     COMES TO THE FRONT: not within the floor since the node last said so,
+//     for that only asks again what the close ended;
 //   - a plugin's own call: never.
 // And what the pages are told meanwhile: `not live`, once.
 // (The socket's own rules, with the played socket alone: events-reconnect.test.ts.)
@@ -211,6 +211,20 @@ describe("the host at a node that has no place for its event socket", () => {
         h.host.live(wallet.channel, 2, new Uint8Array([1]));
         expect(h.connections.length).toBe(3);
         expect(h.timers).toEqual([]);
+    });
+
+    it("a page's window that COMES TO THE FRONT is a moment under the floor, like a call: none inside it, one after; and a page that is not attached is nobody's moment", async () => {
+        const h = made();
+        const wallet = await h.turnedAway();
+        h.clock.now += NO_PLACE_FLOOR_MS - 1;
+        h.host.pageFront(wallet.channel);
+        expect(h.connections.length).toBe(1);
+        h.clock.now += 1;
+        // (A page this host does not have: one that closed, or another host's.)
+        h.host.pageFront(h.page("tokens").channel);
+        expect(h.connections.length).toBe(1);
+        h.host.pageFront(wallet.channel);
+        expect(h.connections.length).toBe(2);
     });
 
     it("a call the host refuses before any plugin hears of it (its byte values are not bytes) is no moment", async () => {

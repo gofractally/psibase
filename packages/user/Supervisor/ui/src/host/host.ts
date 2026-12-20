@@ -619,14 +619,24 @@ export class ClientHost {
     /**
      * A PERSON'S MOMENT, as far as this host sees one: a page connected (`attach`: a navigation; `page`), a page
      * called its app's plugin (`call`: an action) or opened a live query on it (`live`: a view was built, or its
-     * "Try again" pressed). A plugin's own call (`hostCall`) is none, whatever it asks. The event socket is told:
-     * where the node said it has no place for this host (1013), it is asked again THEN, and no timer asks it
-     * (events.ts `moment`): at once for a page that connected, which has nothing to show yet; for the others, which
-     * would only ask again what was asked, not within the socket's floor. This host cannot see a press: a page that
-     * calls of its own accord is taken for one, and the floor bounds what that can cause.
+     * "Try again" pressed), or a page's window came to the front (`pageFront`: the frame's word). A plugin's own
+     * call (`hostCall`) is none, whatever it asks. The event socket is told: where the node said it has no place
+     * for this host (1013), it is asked again THEN, and no timer asks it (events.ts `moment`): at once for a page
+     * that connected, which has nothing to show yet; for the others, which would only ask again what was asked,
+     * not within the socket's floor. This host cannot see a press: a page that calls of its own accord is taken
+     * for one, and the floor bounds what that can cause.
      */
     private moment(page = false) {
         this.socket?.moment(page);
+    }
+
+    /**
+     * THE WINDOW OF THE PAGE `channel` CAME TO THE FRONT (the frame saw its document become visible: frame.ts). A
+     * person looks at it again: a moment, held under the socket's floor like a call, for what the page shows was
+     * asked before. Only for a page that is attached here.
+     */
+    pageFront(channel: Channel) {
+        if (this.channels.has(channel)) this.moment();
     }
 
     /** A page of `channel.app` is there: its plugin is started if it is not. */

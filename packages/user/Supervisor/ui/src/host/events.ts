@@ -29,11 +29,12 @@
 //     (`moment(true)`: whoever holds this socket says so), or a query is
 //     subscribed to that is not one of those the node's close ended
 //     (`subscribe`). A view a person opens is not left empty.
-//   - AT A PERSON'S MOMENT (`moment()`: a page called), for what would only
-//     ask again what that close ended: not sooner than `NO_PLACE_FLOOR_MS`
-//     after the node last said so. That floor is a BOUND on what such
-//     moments cause, not a wait that ends in anything: a moment inside it is
-//     dropped, and when it is over nothing happens until the next moment.
+//   - AT A PERSON'S MOMENT (`moment()`: a page called, or its window came
+//     to the front), for what would only ask again what that close ended:
+//     not sooner than `NO_PLACE_FLOOR_MS` after the node last said so. That
+//     floor is a BOUND on what such moments cause, not a wait that ends in
+//     anything: a moment inside it is dropped, and when it is over nothing
+//     happens until the next moment.
 //   - NEVER for a subscription that asks again what that close ended (a
 //     plugin subscribes again at once when its subscription ends, answered
 //     or not): that is held for the next connection. So a node that closes
@@ -403,8 +404,8 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
          * A PERSON'S MOMENT, said by whoever holds this socket (host.ts). Where the node's last word was that it
          * has no place, it is asked again NOW, on a new connection, with everything that is subscribed to; never
          * while an attempt is under way. `page`: a page connected, and has nothing to show yet: at once. Otherwise
-         * (a page called its plugin, or opened a live query on it) it would only ask again what the node's close
-         * ended: not within `NO_PLACE_FLOOR_MS` of that word. Nothing is scheduled: a moment inside the floor
+         * (a page called its plugin, opened a live query on it, or came to the front) it would only ask again what
+         * the node's close ended: not within `NO_PLACE_FLOOR_MS` of that word. Nothing is scheduled: a moment inside the floor
          * is dropped. Anywhere else (never connected, connecting, live, a drop's retry waiting) a moment does
          * nothing. (A clock that was set back does not hold the floor: the moment connects.)
          */
