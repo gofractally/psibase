@@ -69,7 +69,7 @@ import { noteKeyMissing, noteVaultLocked } from "./vault-locked";
 import { aboutTo, progressFor, progressOver, waitingOn } from "./progress";
 import { namedApps, refused, warmApps, whyNot } from "./warm";
 import { type VaultAnswer, vaultPage, vaultRequest } from "./vault-client";
-import { asksVault, signed, signedButApart } from "./signed-mark";
+import { asksVault, signed, signedButApart, takenUpKey } from "./signed-mark";
 import { DOCK_APP, underDock } from "./host/origin";
 import { markSent } from "./host/failure";
 
@@ -1316,7 +1316,7 @@ export class Supervisor implements AppInterface {
         if (!latest) return;
         const at = typeof held?.at === "number" ? held.at : 0;
         // What this frame took up last for the app, in its own storage: the keys' account and when they were placed.
-        const MARK = `psibase.taken-up.v1.${app}`;
+        const MARK = takenUpKey(app);
         const note = () => {
             try {
                 window.localStorage.setItem(MARK, JSON.stringify({ account: latest, at }));

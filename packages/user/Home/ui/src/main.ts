@@ -48,7 +48,7 @@
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
-import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askRuling, askedFrom, askedOnce, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, asksStandingFirst, unframedGets, mayGoOn, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
+import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askRuling, askedFrom, askedOnce, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, asksStandingFirst, unframedGets, mayGoOn, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
 import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
 import { type Action, type Role, type Standing, connectRoles, connectRolesSend, makeAccountWays, menuOffers, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
@@ -333,12 +333,15 @@ const freshWord = () => wordOf(crypto.getRandomValues(new Uint8Array(WORD_BYTES)
 const slotIs = (app: string, frame: HTMLIFrameElement, slot: Slot) => {
     if (frames.get(app) !== frame) return;
     slots.set(app, slot);
+    // (AND A FRAME THAT ASKED FOR SOMEBODY, `signInAsked`: the dock's words are over its place from then on, whether
+    // its page had come up or not. An app's own page that said hello and then asked is as covered as a slot is.)
+    const covered = !!slot.cover || atSignIn.has(frame);
     // (Not drawn, dock.css; and `inert`: no press, no key, and the focus leaves a document that had it.)
-    if (slot.cover) frame.dataset.waiting = "1";
+    if (covered) frame.dataset.waiting = "1";
     else delete frame.dataset.waiting;
-    frame.toggleAttribute("inert", !!slot.cover || underAsk || underBackground);
+    frame.toggleAttribute("inert", covered || underAsk || underBackground);
     // (The keys were in the document that is now covered: they come back to the dock.)
-    if (slot.cover && document.activeElement === frame) frame.blur();
+    if (covered && document.activeElement === frame) frame.blur();
     const was = `${silent.has(app)}${left.has(app)}`;
     if (slot.cover === "silent") silent.add(app);
     else silent.delete(app);
@@ -671,6 +674,12 @@ const unloadAll = () => {
  * to hold the sign-in page (`atSignIn`), for as long as it is the slot's frame. A page that says no hello and
  * nothing else starts no round: the dock's line, as before.
  *
+ * OR THE APP'S OWN PAGE SAYS SO, one that did come up (its host answers nobody too) and is for somebody only: the
+ * library's asking for sign-in (arrive.ts `pageAsksSignIn`), pressed for or not, heard from the slot's own frame
+ * window at the app's own origin. It is taken by the same function (`signInAsked`), so the frame is marked the same
+ * way (`atSignIn`: its place needs somebody, whichever of the two pages said it), its page is not drawn and takes no
+ * press from then on (`slotIs`), and all that follows holds for it.
+ *
  * THE ROUND IS THE BAR'S OWN, started as the bar's call starts it (`account.signIn` with `placeForRound()`): the same
  * address of the sign-in page, the same request, and the place to come back to is THIS TAB'S ADDRESS, the dock's own,
  * without its fragment. Nothing a link, a page or the message said is in it but the path the dock is already at. No
@@ -704,6 +713,9 @@ const sendVisitor = (app: string): void => {
 const signInAsked = (app: string, frame: HTMLIFrameElement): void => {
     if (frames.get(app) !== frame || left.has(app) || atSignIn.has(frame)) return;
     atSignIn.add(frame);
+    // (Its place is the dock's from here on: a page that had come up is not drawn and takes no press. `slotIs`.)
+    const slot = slots.get(app);
+    if (slot) slotIs(app, frame, slot);
     sendVisitor(app);
     // (Not taken, `visitorRound` said "line": the dock's line is over the place at once, not when the wait runs out.)
     if (app === active) draw();
@@ -3928,9 +3940,19 @@ window.addEventListener("message", (event: MessageEvent) => {
             }
             return ownTab(m.href);
         case "account":
+            // THE APP'S PAGE ASKS FOR SOMEBODY (the library's own call to sign in; pressed for or not: the words do not
+            // say, and the dock does not ask). By who the dock KNOWS is there (arrive.ts `pageAskGets`). AN ACCOUNT:
+            // its own panel, for the app in front, as before. A VISITOR: taken as the sign-in page's own asking is
+            // (`signInAsked`): this slot's own frame, the dock's own round, once for a place, and the dock's words over
+            // the place meanwhile and after. NOT KNOWN YET: nothing. No round is started here, and nothing the
+            // message carries is read but that it is this asking.
+            if (pageAsksSignIn(m.want)) {
+                const gets = pageAskGets(knownWho(answered, who));
+                if (gets === "round") return signInAsked(app, page.frame);
+                return void (gets === "panel" && app === active && openPanel("me"));
+            }
             // The person pressed, in the app in front, for a round only a top-level page can make.
             if (app !== active) return;
-            if (m.want === "sign-in" || m.want === "switch") return who ? openPanel("me") : void account.signIn({ path: placeForRound() });
             if (m.want === "manage") return show(KEYS_APP, undefined, true);
             // "Account & keys" asks for the tab: for the passkey (always used on the vault's own page) or a step of the sign-in page (desk.ts `keysMayGo`).
             if (m.want === "go") return void (app === KEYS_APP && keysMayGo(m.href, here) && location.assign(m.href));

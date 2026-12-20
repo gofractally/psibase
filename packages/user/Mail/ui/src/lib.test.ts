@@ -83,3 +83,16 @@ describe("a letter's own place", () => {
         }
     });
 });
+
+describe("a letter whose writer gave it no time at all", () => {
+    it("is shown with none, in the list and on its own page: a stranger's number breaks nothing", () => {
+        const noon = Date.UTC(2026, 11, 10, 12);
+        // (The most a letter can say, 2^64 - 1 milliseconds, is past every date there is.)
+        for (const time of [2 ** 64, "18446744073709551615", 8.64e15 + 1]) {
+            expect(listTime(time, noon, "en-US", "UTC")).toBe("");
+            expect(fullTime(time, "en-US", "UTC")).toBe("");
+        }
+        // The last date there is, is one.
+        expect(listTime(8.64e15, noon, "en-US", "UTC")).toBe("Sep 13, 275760");
+    });
+});
