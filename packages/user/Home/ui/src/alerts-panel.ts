@@ -1,0 +1,52 @@
+// THE BELL BY THE ACCOUNT'S NAME, AND THE LIST IT OPENS ("Alerts"): what the apps would tell the person now (badges.ts).
+//
+// THE BELL carries the number of notices the person has not seen on this device, written as an icon's count is
+// (badge-core.ts `countText`); none to see: the bell alone. THE LIST is headed "Alerts", the newest first across the
+// apps. A row is ONE PRESS (it brings its app forward at the notice's place):
+//     the app's mark and its listed name, AS HOME DRAWS THEM, and how long ago;
+//     under them the notice's two lines, the app's own words.
+// HOME CANNOT CHECK AN APP'S WORDS: they are put in the page AS TEXT, never as markup, and always under the name and
+// the mark that are Home's. A row that was not seen when the list was opened is marked (`new`). Nothing to list:
+// "No alerts".
+//
+// Built with the dock's own `el` and `mark`, handed in: this file touches no page, and is tested without one.
+import { countText } from "./badge-core";
+import type { AlertRow } from "./badges";
+
+type El = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string, string>, ...kids: (Node | string)[]) => HTMLElementTagNameMap[K];
+
+/** The bell's id in the bar, and its list's. */
+export const ALERTS_BELL = "alerts";
+export const ALERTS_PANEL = "panel-alerts";
+/** What a row is pressed by: the app, and the notice's id in digits. */
+export const ALERT_APP = "data-alert-app";
+export const ALERT_ID = "data-alert-id";
+export const ALERTS_HEAD = "Alerts";
+export const ALERTS_NONE = "No alerts";
+
+/** The bell's words for who does not see it: what it opens, and how many are new. */
+export const bellLabel = (unseen: number): string => (countText(unseen) ? `${ALERTS_HEAD}, ${countText(unseen)} new` : ALERTS_HEAD);
+
+/** The bell: `unseen` notices were not seen (0: no number, and the bell stays); `open`: its list is. */
+export const alertsBell = (el: El, unseen: number, open: boolean): HTMLElement =>
+    el(
+        "button",
+        { id: ALERTS_BELL, class: "btn", type: "button", "aria-label": bellLabel(unseen), "aria-haspopup": "true", "aria-expanded": String(open), "aria-controls": ALERTS_PANEL },
+        el("span", { class: "bell", "aria-hidden": "true" }),
+        ...(countText(unseen) ? [el("span", { class: "count", "aria-hidden": "true" }, countText(unseen))] : []),
+    );
+
+/** The list: `rows` as badges.ts gives them, `name` the app's listed name. */
+export const alertsPanel = (el: El, mark: (app: string, name: string) => Node, rows: readonly AlertRow[], name: (app: string) => string): (Node | string)[] => [
+    el("h2", { class: "alerts-head" }, ALERTS_HEAD),
+    ...(rows.length
+        ? rows.map((row) =>
+              el(
+                  "button",
+                  { class: `alert${row.fresh ? " new" : ""}`, type: "button", [ALERT_APP]: row.app, [ALERT_ID]: row.id },
+                  mark(row.app, name(row.app)),
+                  el("span", { class: "alert-words" }, el("span", { class: "alert-from" }, el("span", { class: "alert-app" }, name(row.app)), el("span", { class: "alert-ago" }, row.ago)), el("b", { class: "alert-title" }, row.title), el("span", { class: "alert-text" }, row.text)),
+              ),
+          )
+        : [el("p", { class: "alerts-none" }, ALERTS_NONE)]),
+];
