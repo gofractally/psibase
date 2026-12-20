@@ -29,20 +29,27 @@
 //   8. WITH LEAVE the same call gives the rows: the transfer, with the node's id, its state and its block, and the
 //      bytes only when one row is asked for. Taken back, the call is refused again.
 //      THE LEAVE IS WRITTEN BY THIS PROGRAM, in the supervisor's own frame (`signedLog.setReader`, which no page of an
-//      app can reach), STANDING IN FOR HOME: the question and the switch are Home's to show, and no Home has them yet.
+//      app can reach), STANDING IN FOR HOME'S SWITCH: a page at its own address is in no Home, and nobody is asked
+//      for it. (Home's own question is step 9's.)
 //   9. AN APP SHOWN INSIDE HOME. Activity's own address takes the tab to Home, at Activity's page in the App Store
 //      (an app is used in Home, and Home opens only an app the person has added). "Add app" there is a transaction
 //      of the App Store's page, which Home shows: its row names THE APP STORE as the app, and Home as the page that
-//      showed it (not Home as the app). Activity then opens in Home and says, in its own words, that Home does not
-//      pass the log to apps yet: nothing of the log is shown to it.
+//      showed it (not Home as the app). Activity then opens in Home and reads the log, and HOME ASKS THE PERSON, on
+//      its own sheet, naming the app by its account. Until the answer Activity shows no row and has no line.
+//        - "Not now": the sheet goes, Activity is refused (`no-leave`) and shows no row, and the app has a line
+//          without leave.
+//        - Asked again at once (Activity's "Ask me again", the one reading its page says follows a press): NOBODY IS
+//          ASKED within the minute, and it is refused again.
+//        - A minute after the no, the same press has Home ask once more. "Allow": Activity shows every row of the
+//          log, each by its place, and the app's line says it may read.
 //  10. Signed out, the log is not read (a page with nobody signed in is refused), and it is still there: the rows are
 //      the person's own and are kept.
 //
 // NOT COVERED HERE (unit tests hold them; ../../SIGNED-LOG.md says what each is):
-//   - the question Home puts, its one-a-minute bound, and the Settings switch (signed-ask.test.ts,
-//     frame-signed-ask.test.ts): no Home asks yet;
-//   - the Activity app reading the log in Home (packages/user/Activity): the Home of this tree does not pass the log
-//     to apps. Step 9 holds what it says until then, and is the step to change when Home does;
+//   - the rest of Home's question and the Settings switch (Home's own tests, and signed-ask.test.ts,
+//     frame-signed-ask.test.ts here): a press before the sheet has been in view for Home's moment, the × and Escape,
+//     a question nobody answers, two sheets at once, the switch that takes the leave back;
+//   - what Activity shows of a row (packages/user/Activity/tests): step 9 holds that each row of the log is listed;
 //   - a page that ends between the note and the answer, a store that refuses the note, more notes than are kept
 //     (signed-log.test.ts);
 //   - Safari and Firefox: this walk is Chromium's;
@@ -386,7 +393,7 @@ await step("WITH LEAVE (written by this program in the supervisor's frame, stand
     return `${said.rows.length} rows to the page, the transfer ${mine.state} ${mine.answer.block.number}; the wallet stays on the list as an app without leave`;
 });
 
-await step("AN APP SHOWN INSIDE HOME: Activity's address opens its page in the App Store, in Home; \"Add app\" is a row that names the App Store, shown in Home; Activity then says Home does not pass the log yet", async () => {
+await step("AN APP SHOWN INSIDE HOME: Activity's address opens its page in the App Store, in Home; \"Add app\" is a row that names the App Store, shown in Home. Activity reads and HOME ASKS: nothing is read until the answer; \"Not now\" is a line without leave; asked again at once, nobody is asked; a minute on Home asks again, and with \"Allow\" Activity shows every row", async () => {
     await page.goto(`${origin("activity")}/`);
     await page.waitForURL((u) => u.host === `home.${root}`, { timeout: 60000 });
     const frameAt = (app) => page.frames().find((f) => f !== page.mainFrame() && f.url().startsWith(`${origin(app)}/`));
@@ -412,11 +419,61 @@ await step("AN APP SHOWN INSIDE HOME: Activity's address opens its page in the A
     check(r.answer?.block?.number === added.reply.block?.number && r.answer.block.id === added.reply.block.id, `the row's block is ${JSON.stringify(r.answer?.block)}; the node said ${JSON.stringify(added.reply.block)}`);
     const activity = frameAt("activity");
     check(activity, `Activity did not open in Home after it was added; Home is at ${page.url()}`);
-    await activity.locator("text=Home does not pass the log to apps yet.").waitFor({ state: "visible", timeout: 30000 });
-    const says = (await activity.locator("body").innerText()).replace(/\s+/g, " ").trim();
-    check(!says.includes(added.reply.id.slice(0, 8)) && !/appstore|tokens/.test(says), `Activity shows something of the log: "${says.slice(0, 200)}"`);
+    // ACTIVITY'S OWN WORDS (packages/user/Activity/site/js/ways.js): while Home's question is up, and refused for want of leave.
+    const ASKING = "Home is asking you.";
+    const NO_LEAVE = "Activity has not been given leave to read what you sent.";
+    const sheet = page.locator("#signed-ask");
+    /** The rows Activity lists, each by the place its line links to. */
+    const listed = () => activity.locator("a.li").evaluateAll((links) => links.map((a) => a.getAttribute("href")));
+    /** Activity's line among the apps that asked to read the log, as the supervisor's frame keeps it. */
+    const lineOf = async () => (await readersOf(A)).find((line) => line.app === "activity");
+    /** Presses one of the sheet's answers once the sheet has been up for longer than Home takes no press (Home/ui/src/signed-core.ts `SIGNED_HOLD_MS`), and waits for the sheet to go. */
+    const answer = async (press) => {
+        await page.waitForTimeout(1600);
+        await page.click(press);
+        await sheet.waitFor({ state: "detached", timeout: 15000 });
+    };
+    // HOME ASKS. Activity's first reading is put to the person on Home's own sheet over the stage: it names the app
+    // by its account and has the two presses. Until the answer Activity says so, shows no row, and has no line.
+    await sheet.waitFor({ state: "visible", timeout: 30000 });
+    const title = (await page.locator("#signed-ask-title").innerText()).replace(/\s+/g, " ").trim();
+    check(title.includes("@activity"), `Home's question is titled "${title}"`);
+    check((await page.locator("#signed-ask-allow").count()) === 1 && (await page.locator("#signed-ask-not-now").count()) === 1, `Home's question has not its two presses: "${(await sheet.innerText()).replace(/\s+/g, " ").slice(0, 300)}"`);
+    await activity.locator(`text=${ASKING}`).waitFor({ state: "visible", timeout: 15000 });
+    check((await listed()).length === 0, `while Home asks, Activity lists ${JSON.stringify(await listed())}`);
+    check((await lineOf()) === undefined, `before any answer, Activity has the line ${JSON.stringify(await lineOf())}`);
+    if (shots) await page.screenshot({ path: `${shots}/home-asks.png` });
+    // "NOT NOW": the sheet goes, Activity is refused and shows no row, and the app has a line without leave.
+    await answer("#signed-ask-not-now");
+    const refusedAt = Date.now();
+    await activity.locator(`text=${NO_LEAVE}`).waitFor({ state: "visible", timeout: 15000 });
+    check((await listed()).length === 0, `after "Not now", Activity lists ${JSON.stringify(await listed())}`);
+    const no = await lineOf();
+    check(no && no.allowed === false, `after "Not now", Activity's line is ${JSON.stringify(no ?? "none")}`);
+    // ASKED AGAIN AT ONCE, by Activity's own press: within the minute NOBODY IS ASKED, and it is refused again.
+    const again = activity.locator('button:has-text("Ask me again")');
+    await again.click();
+    await page.waitForTimeout(4000);
+    check((await sheet.count()) === 0, `Home asked again ${Date.now() - refusedAt} ms after "Not now"`);
+    await activity.locator(`text=${NO_LEAVE}`).waitFor({ state: "visible", timeout: 15000 });
+    check((await listed()).length === 0 && (await lineOf())?.allowed === false, `asked again within the minute, Activity lists ${JSON.stringify(await listed())} and its line is ${JSON.stringify(await lineOf())}`);
+    // A MINUTE AFTER THE NO the same press has Home ask once more. "ALLOW": Activity shows every row of the log,
+    // each by its place, and its line says it may read.
+    await page.waitForTimeout(Math.max(0, refusedAt + 62000 - Date.now()));
+    await again.click();
+    await sheet.waitFor({ state: "visible", timeout: 30000 });
+    const askedAgain = Date.now() - refusedAt;
+    await activity.locator(`text=${ASKING}`).waitFor({ state: "visible", timeout: 15000 });
+    await answer("#signed-ask-allow");
+    await activity.locator("a.li").first().waitFor({ state: "visible", timeout: 30000 });
+    const all = await rowsOf(A);
+    const links = await listed();
+    check(links.length === all.length && all.every((each) => links.includes(`#/tx/${each.at}/${each.name}`)), `Activity lists ${JSON.stringify(links)}; the log has ${JSON.stringify(all.map((each) => `#/tx/${each.at}/${each.name}`))}`);
+    check(links.includes(`#/tx/${r.at}/${r.name}`) && links.includes(`#/tx/${row.at}/${row.name}`), `Activity does not list "Add app" (${r.at}/${r.name}) and the transfer (${row.at}/${row.name}): ${JSON.stringify(links)}`);
+    const yes = await lineOf();
+    check(yes && yes.allowed === true, `after "Allow", Activity's line is ${JSON.stringify(yes ?? "none")}`);
     if (shots) await page.screenshot({ path: `${shots}/activity-in-home.png` });
-    return `${acts.join(", ")} for ${r.app}, shown in ${r.shell}, in block ${r.answer.block.number}; Activity: "${says.slice(0, 120)}"`;
+    return `${acts.join(", ")} for ${r.app}, shown in ${r.shell}, in block ${r.answer.block.number}; Home asked "${title}"; "Not now": no row, a line without leave; asked again at once: nobody asked; asked again ${Math.round(askedAgain / 1000)} s after the no, Home asked, and with "Allow" Activity lists ${links.length} of the log's ${all.length} rows`;
 });
 
 await step("SIGNED OUT, the log is not read, and it is kept: the wallet's page is refused, and the rows are all there for the account", async () => {

@@ -4,9 +4,10 @@
 //   1. K, an account held by a key file, is brought to device A with its key (the sign-in page's import), and
 //      claims its welcome in the wallet: transactions device A sends.
 //   2. Device A has HOME open in one tab, as K, and a page of the wallet in another. Home's top window is listened
-//      to by this program for the supervisor's notice (`dock-signed-elsewhere`), as Home's own script would. The
-//      frame's ready message, heard there, names what it has ("signed", "signed-elsewhere") and the app that shows
-//      the log.
+//      to by this program, BESIDE HOME'S OWN SCRIPT, for the supervisor's notice (`dock-signed-elsewhere`) and for
+//      what the frame answers Home's own question (`signed-missed`). The frame's ready message, heard there, names
+//      what it has ("signed", "signed-elsewhere") and the app that shows the log. Home asked what was missed when
+//      it loaded, was answered that nothing was, and draws no line.
 //   3. WHAT DEVICE A SENDS IS NEVER CALLED ANOTHER'S. A sends 0.5 psi. Its row is its own (`path` "plugin"); the
 //      chain's event is written on it (`applied`: the block the node answered the push with); no row says
 //      "elsewhere"; Home is posted nothing.
@@ -15,27 +16,38 @@
 //      "elsewhere" whose id is the id of the transaction that left device B (the SHA-256 this program takes of the
 //      bytes as they left B, and the id the node answered B), in the block the node told B. And Home's top window
 //      on A was posted ONE notice, from the supervisor's origin: which account, that id, that block, when, and
-//      the row's place. Asked from Home's top window (`signed-missed`), it is what the person was not told of; the
+//      the row's place. HOME DRAWS ITS OWN LINE FOR IT (`#signed-elsewhere`: one transaction, the account named),
+//      and once the line has been in view for Home's own wait HOME SAYS THE PERSON HAS SEEN IT (`signed-told`): the
+//      row is kept with that time, and asked from Home's top window (`signed-missed`) nothing is given again. The
 //      wallet's page, asking the same of its own frame, is refused. Device B's own log has it as its own row, and
 //      no row "elsewhere".
 //   6. THE OTHER WAY. A sends; B has it as "elsewhere"; A does not.
 //   7. WHAT IS APPLIED AS ANOTHER ACCOUNT IS NOT K'S: the command line pays K (K is paid, not the sender). Neither
 //      device gets a row or a notice for it.
 //   8. ONCE. Home's tab on A is loaded again (the host goes on in its worker): nothing is posted for what was
-//      already told. Then every tab of A is closed (the worker ends) and opened again: the rows are there, nothing
-//      is posted for them, and the next transaction B sends is posted once.
-//   9. HOME WAS CLOSED. Home's tab on A closes and B sends: A, with only the wallet's page open, writes the row.
-//      Home, opened after, is posted nothing; asked from its top window, the supervisor gives it every row nobody
-//      said the person was shown, that one first. Home says they were told (`signed-told`): none is given again,
-//      nor after a reload, and the rows are kept with the time.
+//      already told, and Home draws no line for it. Then every tab of A is closed (the worker ends) and opened
+//      again: the rows are there, nothing is posted or drawn for them, and the next transaction B sends is posted
+//      once and drawn once.
+//   9. HOME WAS CLOSED. Home's tab on A closes and B sends: A, with only the wallet's page open, writes the row,
+//      and NOBODY SAID THE PERSON WAS SHOWN IT: the wallet's page is refused both of the dock's actions, and the row
+//      is as it was. Home, opened after, is posted nothing. HOME'S OWN SCRIPT ASKS (`signed-missed`), and the
+//      supervisor gives it every row nobody said the person was shown, that one first. Home draws its line for
+//      them and, the line seen, says so (`signed-told`): none is given again, nor after a reload, where Home draws
+//      no line; and the rows are kept with the time.
 //  10. AN APP WITH LEAVE READS THEM (`clientPlugin().signedLog`): a row "elsewhere" comes with its id, its block and
 //      "in-block", no bytes, no app, no action; and by its time and name, alone. (The leave is written by this
 //      program in the supervisor's own frame, standing in for Home: signed-log.mjs says why.)
 //
 // NOT COVERED HERE:
-//   - Home's own notification (its words, where it is drawn, the system notification) and its asking when it
-//     loads: Home's, not built in this tree. Steps 5 and 9 hold what the supervisor posts to Home's top window and
-//     answers it there; this program posts the dock's actions from that window, as Home's script would.
+//   - The rest of Home's own notice: the device's own notification, the press that opens the app that may read
+//     the record, the ×, and how long the line must be in view before Home says it was seen (Home's rules and
+//     Home's tests: ../../../Home/ui/src/signed-core.ts). Steps 2, 5, 8 and 9 hold that Home's line is drawn and what
+//     it counts, what the supervisor posts to Home's top window and answers Home there, and that the row is kept as
+//     told once Home has said so. This program also posts the dock's actions from that window itself, beside
+//     Home's script, to read what the supervisor lists.
+//   - A TAB OF HOME'S THAT IS BEHIND ANOTHER: in this browser every tab says it is the one looked at, so Home's
+//     line is always seen after Home's wait. What is listed while nobody has seen a line is held in step 9, where
+//     Home is closed.
 //   - What was applied while no tab of the account was open: not noticed (../../SIGNED-LOG.md, "Not built").
 //   - A page that ends between its note and its answer, several hosts hearing one event, an event handed twice by
 //     the node (signed-applied.test.ts, host-applied.test.ts, frame-background.test.ts).
@@ -155,6 +167,9 @@ const device = async (label) => {
     await context.addInitScript((harnessPath) => {
         if (window.top !== window) return;
         window.heardElsewhere = [];
+        // What the supervisor's frame answered HOME'S OWN question what was missed (`signed-missed`): every such
+        // answer that came to this top window for a question that is not this program's (`askDock`'s).
+        window.heardMissed = [];
         // What a frame of the supervisor's says it has when it is ready, and the frame that said it first: the one
         // this top window holds. `askDock` posts it one of the dock's actions, as Home's script would, and gives the
         // answer with the origin the browser says it came from.
@@ -165,6 +180,8 @@ const device = async (label) => {
             const data = event.data;
             const payload = data && data.payload;
             if (payload && payload.kind === "dock-signed-elsewhere") window.heardElsewhere.push({ from: event.origin, type: data.type, channel: data.channel, payload, heardAt: Date.now() });
+            if (payload && Array.isArray(payload.missed) && !waiting.has(data.id) && !waiting.has(payload.id))
+                window.heardMissed.push({ from: event.origin, channel: data.channel, ok: payload.ok, more: payload.more, missed: payload.missed.map((m) => [m.id, m.block, m.at, m.name]), heardAt: Date.now() });
             if (data && data.type === "CLIENT_HOST_READY") {
                 window.heardReady.push({ from: event.origin, answers: data.answers, signedReader: data.signedReader });
                 held ??= { window: event.source, origin: event.origin };
@@ -242,6 +259,20 @@ const missedBy = async (page) => {
     check(said.from === origin("supervisor") && said.answer?.ok === true && Array.isArray(said.answer.missed), `asked what was missed, Home's top window was answered ${JSON.stringify(said).slice(0, 300)}`);
     return said.answer.missed.map((m) => [m.id, m.block, m.at, m.name]);
 };
+/** What the supervisor's frame answered HOME'S OWN SCRIPT when it asked what was missed, each answer as it came: `{ from, channel, ok, more, missed: [id, block, at, name][], heardAt }`. Once one has come: all of them; none in `ms`: undefined. */
+const askedByHome = (page, ms = 15000) =>
+    until(async () => {
+        const said = await page.evaluate(() => window.heardMissed ?? []);
+        return said.length ? said : undefined;
+    }, ms);
+/** HOME'S OWN LINE for what this browser did not send (Home/ui/src/signed.tsx `#signed-elsewhere`), as its page has it: how many it counts, its words, and the app its press opens; undefined: Home draws none. */
+const lineOf = (page) =>
+    page.evaluate(() => {
+        const line = document.querySelector("#signed-elsewhere");
+        return line ? { count: line.getAttribute("data-count"), says: line.innerText.replace(/\s+/g, " ").trim(), opens: line.querySelector("#signed-elsewhere-open")?.getAttribute("data-app") ?? undefined } : undefined;
+    });
+/** Home's line counts `count` transactions as `K`'s, in Home's own words. */
+const lineSays = (line, count) => line !== undefined && line.count === String(count) && line.says.includes(`@${K}`) && line.says.includes("not sent from this browser");
 /** Sends `amount` psi to R from a device's page of the wallet (the wallet's client plugin): the push as it left, once the node answered. */
 const sendFrom = async (d, amount, memo) => {
     const from = d.pushes.length;
@@ -346,7 +377,7 @@ await step(`${K}, held by a key file, is brought to device A with its key, and c
     return `${a.pushes.length} transaction(s) left device A; ${mine.length} row(s), none "elsewhere"`;
 });
 
-await step("device A has Home open in another tab, as the same account; this program listens in Home's top window as Home's script would", async () => {
+await step("device A has Home open in another tab, as the same account; this program listens in Home's top window beside Home's own script, which asked what was missed and draws no line", async () => {
     a.home = await a.context.newPage();
     await a.home.goto(`${origin("home")}/`);
     await a.home.waitForFunction(() => Array.isArray(window.heardElsewhere), null, { timeout: 30000 });
@@ -361,8 +392,13 @@ await step("device A has Home open in another tab, as the same account; this pro
     const ready = (await a.home.evaluate(() => window.heardReady)).filter((r) => r.from === origin("supervisor"));
     check(ready.length > 0 && ready.every((r) => r.answers?.includes("signed") && r.answers.includes("signed-elsewhere") && r.signedReader === "activity"), `the supervisor's frame told Home's top window ${JSON.stringify(ready)}`);
     check(JSON.stringify(await missedBy(a.home)) === "[]", "Home is told of something missed before anything was sent");
+    // HOME'S OWN SCRIPT ASKED THE SAME when it loaded: the supervisor's frame answered it that nothing was missed, and Home draws no line.
+    const asked = await askedByHome(a.home);
+    check(asked && asked.every((said) => said.from === origin("supervisor") && said.ok === true && said.more === false && said.missed.length === 0), `Home's own question what was missed was answered ${JSON.stringify(asked ?? "nothing in 15 s").slice(0, 400)}`);
+    const line = await lineOf(a.home);
+    check(line === undefined, `before anything was sent, Home's line says ${JSON.stringify(line)}`);
     if (shots) await a.home.screenshot({ path: `${shots}/a-home.png` });
-    return `Home at ${short(a.home.url())}, entered as ${who}`;
+    return `Home at ${short(a.home.url())}, entered as ${who}; its own question what was missed was answered ${asked.length} time(s), with nothing`;
 });
 
 let own;
@@ -391,7 +427,7 @@ await step(`${K} is brought to device B, another browser profile, with the same 
 });
 
 let other;
-await step('THE DECIDING STEP: device B sends, and DEVICE A, WHICH DID NOTHING, has a row "elsewhere" with that id and block, and Home on A is posted one notice', async () => {
+await step('THE DECIDING STEP: device B sends, and DEVICE A, WHICH DID NOTHING, has a row "elsewhere" with that id and block, and Home on A is posted one notice, draws its line for it, and says the person has seen it', async () => {
     const before = { rows: (await rowsOf(a)).length, pushes: a.pushes.length };
     other = await sendFrom(b, "0.2500", "no surprises: from device B");
     const row = await until(async () => (await elsewhereOf(a)).find((r) => r.id === other.id), 20000);
@@ -412,21 +448,28 @@ await step('THE DECIDING STEP: device B sends, and DEVICE A, WHICH DID NOTHING, 
     const { kind, session, ...said } = notice.payload;
     check(typeof session === "number", "the notice names no session of the host");
     check(JSON.stringify(said) === JSON.stringify({ account: K, id: other.id, block: other.reply.block.number, at: row.at, name: row.name }), `the notice says ${JSON.stringify(said)}`);
-    // NOBODY SAID THE PERSON WAS SHOWN IT: asked from Home's top window, it is what was missed, with the row's place.
-    // The wallet's page, an app's top window at its own address, is refused the same question.
-    const missed = await missedBy(a.home);
-    check(JSON.stringify(missed) === JSON.stringify([[other.id, other.reply.block.number, row.at, row.name]]), `what Home missed is ${JSON.stringify(missed)}`);
+    // HOME'S OWN LINE, drawn by Home's script from that notice: one transaction, the account named, in Home's words.
+    const line = await until(() => lineOf(a.home), 5000);
+    check(lineSays(line, 1), `Home's line on A is ${JSON.stringify(line ?? "not drawn 5 s after the notice")}`);
+    // HOME SAYS THE PERSON HAS SEEN IT, once its line has been in view for Home's own wait: the row is kept with
+    // that time, and asked from Home's top window nothing is given again. The line stays until it is closed.
+    const seen = await until(async () => (await elsewhereOf(a)).find((r) => r.id === other.id && r.told !== undefined), 10000);
+    check(seen, `10 s after Home drew its line, nobody has said the person saw ${other.id}: ${JSON.stringify((await elsewhereOf(a)).map((r) => [r.id.slice(0, 12), r.told]))}`);
+    check(seen.told >= notice.heardAt && seen.told <= Date.now(), `the row was told at ${seen.told}; the notice was heard at ${notice.heardAt}`);
+    check(JSON.stringify(await missedBy(a.home)) === "[]", `what Home said the person has seen is given to it again: ${JSON.stringify(await missedBy(a.home))}`);
+    check(lineSays(await lineOf(a.home), 1), `once seen, Home's line on A is ${JSON.stringify((await lineOf(a.home)) ?? "gone")}`);
+    // The wallet's page, an app's top window at its own address, is refused both of the dock's actions. (That an
+    // app's word changes nothing is held where no Home is open to say the same: "HOME WAS CLOSED".)
     const app = await askDock(a.page, "signed-missed");
     check(app.answer?.ok === false && app.answer.why === "not-the-dock", `the wallet's page asked what was missed and was answered ${JSON.stringify(app).slice(0, 300)}`);
     const appTold = await askDock(a.page, "signed-told", { ids: [other.id] });
     check(appTold.answer?.ok === false && appTold.answer.why === "not-the-dock", `the wallet's page said the person was told and was answered ${JSON.stringify(appTold).slice(0, 300)}`);
-    check(JSON.stringify(await missedBy(a.home)) === JSON.stringify(missed), "an app's word changed what Home is given");
     // DEVICE B: its own, and nothing else.
     const theirs = await until(async () => (await rowsOf(b)).find((r) => r.id === other.id && r.applied), 15000);
     check(theirs && theirs.path === "plugin" && theirs.applied.block === other.reply.block.number, `device B's row of its own transaction is ${JSON.stringify(theirs ?? "missing").slice(0, 300)}`);
     check((await elsewhereOf(b)).length === 0, "device B calls a transaction another's");
     if (shots) await a.home.screenshot({ path: `${shots}/a-home-told.png` });
-    return `id ${other.id.slice(0, 16)}… in block ${row.applied.block}; counted from when device B's browser had the node's answer: A heard the chain's event ${row.at - other.answeredAt} ms after, and Home on A was posted ${notice.heardAt - other.answeredAt} ms after (on channel "${notice.channel}"); this program read B's answer ${other.readAt - other.answeredAt} ms after B had it`;
+    return `id ${other.id.slice(0, 16)}… in block ${row.applied.block}; counted from when device B's browser had the node's answer: A heard the chain's event ${row.at - other.answeredAt} ms after, and Home on A was posted ${notice.heardAt - other.answeredAt} ms after (on channel "${notice.channel}"); this program read B's answer ${other.readAt - other.answeredAt} ms after B had it; Home's line: "${line.says}", and Home said the person had seen it ${seen.told - notice.heardAt} ms after the notice`;
 });
 
 let back;
@@ -452,11 +495,15 @@ await step(`WHAT IS APPLIED AS ANOTHER ACCOUNT IS NOT ${K}'S: the command line p
     return `still ${after.a} rows on A and ${after.b} on B`;
 });
 
-await step("ONCE: Home's tab loaded again is posted nothing for what was told; every tab closed and opened again, the rows are there and nothing is posted for them; the next one is posted once", async () => {
+await step("ONCE: Home's tab loaded again is posted nothing for what was told, and draws no line; every tab closed and opened again, the rows are there and nothing is posted or drawn for them; the next one is posted once and drawn once", async () => {
     await a.home.reload();
     await a.home.waitForFunction(() => Array.isArray(window.heardElsewhere), null, { timeout: 30000 });
     await sleep(7000);
     check((await heardBy(a.home)).length === 0, `Home, loaded again, was posted ${JSON.stringify(await heardBy(a.home))}`);
+    // (Home's own script asked again when it loaded: what it said the person has seen is not given to it, and it draws no line.)
+    const again = await askedByHome(a.home);
+    check(again && again.every((said) => said.ok === true && said.missed.length === 0), `Home, loaded again, asked what was missed and was answered ${JSON.stringify(again ?? "nothing in 15 s").slice(0, 400)}`);
+    check((await lineOf(a.home)) === undefined, `Home, loaded again, draws ${JSON.stringify(await lineOf(a.home))}`);
     const before = await rowsOf(a);
     // Every tab of device A closes: its host's worker ends with the last of them.
     await a.home.close();
@@ -473,50 +520,80 @@ await step("ONCE: Home's tab loaded again is posted nothing for what was told; e
     const after = await rowsOf(a);
     check(JSON.stringify(after.map((r) => [r.path, r.id, r.applied?.block])) === JSON.stringify(before.map((r) => [r.path, r.id, r.applied?.block])), `the rows changed: ${before.length} before, ${after.length} after`);
     check((await heardBy(a.home)).length === 0, `Home, opened again, was posted ${JSON.stringify(await heardBy(a.home))}`);
+    check((await lineOf(a.home)) === undefined, `Home, opened again, draws ${JSON.stringify(await lineOf(a.home))}`);
     const next = await sendFrom(b, "0.0625", "no surprises: from device B again");
     const heard = await until(async () => ((await heardBy(a.home)).length ? heardBy(a.home) : undefined), 20000);
     check(heard && heard.length === 1 && heard[0].payload.id === next.id && heard[0].payload.block === next.reply.block.number, `Home on A was posted ${JSON.stringify(heard)} for ${next.id}`);
+    const line = await until(() => lineOf(a.home), 5000);
+    check(lineSays(line, 1), `Home's line on A for the next one is ${JSON.stringify(line ?? "not drawn 5 s after the notice")}`);
     await sleep(7000);
     check((await heardBy(a.home)).length === 1, "the notice was posted again");
     check((await elsewhereOf(a)).filter((r) => r.id === next.id).length === 1, "the transaction has not exactly one row");
+    // (Seen in Home's line for longer than Home waits: Home has said so, the line still counts one, and it is not given again.)
+    check((await elsewhereOf(a)).find((r) => r.id === next.id)?.told !== undefined, "7 s after Home drew its line, nobody has said the person saw the next one");
+    check(lineSays(await lineOf(a.home), 1), `Home's line on A is ${JSON.stringify((await lineOf(a.home)) ?? "gone")}`);
+    check(JSON.stringify(await missedBy(a.home)) === "[]", "what Home said the person has seen is given to it again");
     return `${after.length} rows kept over the closing; the next transaction from device B was posted once, ${heard[0].heardAt - next.answeredAt} ms after B's browser had the node's answer (this program read it ${next.readAt - next.answeredAt} ms later)`;
 });
 
-await step("HOME WAS CLOSED: device B sends while device A has only the wallet's page open. Home, opened after, is posted nothing, and is given it when it asks; told, it is not given again", async () => {
+await step("HOME WAS CLOSED: device B sends while device A has only the wallet's page open, and the wallet's word changes nothing. Home, opened after, is posted nothing; it asks, is given it, and draws its line; once Home says the person has seen it, it is not given again", async () => {
     await a.home.close();
     await sleep(1000);
     const late = await sendFrom(b, "0.0312", "no surprises: while Home on A is closed");
     const row = await until(async () => (await elsewhereOf(a)).find((r) => r.id === late.id), 20000);
     check(row && row.applied?.block === late.reply.block.number && row.told === undefined, `device A, with no Home open, has ${JSON.stringify(row ?? "no row")} for ${late.id}`);
+    // AN APP'S WORD CHANGES NOTHING. No Home is open on the device to say anything: the wallet's page, an app's top
+    // window at its own address, is refused both of the dock's actions, and the row is as it was.
+    const app = await askDock(a.page, "signed-missed");
+    check(app.answer?.ok === false && app.answer.why === "not-the-dock", `the wallet's page asked what was missed and was answered ${JSON.stringify(app).slice(0, 300)}`);
+    const appTold = await askDock(a.page, "signed-told", { ids: [late.id] });
+    check(appTold.answer?.ok === false && appTold.answer.why === "not-the-dock", `the wallet's page said the person was told and was answered ${JSON.stringify(appTold).slice(0, 300)}`);
+    await sleep(1500);
+    // WHAT NOBODY SAID THE PERSON WAS SHOWN, as the rows have it before Home opens, the newest first.
+    const untold = (await elsewhereOf(a)).filter((r) => r.told === undefined).map((r) => [r.id, r.applied.block, r.at, r.name]);
+    check(untold.length > 0 && untold[0][0] === late.id && untold[0][1] === late.reply.block.number, `after the wallet's word, the rows nobody was told of are ${JSON.stringify(untold)}`);
     a.home = await a.context.newPage();
     await a.home.goto(`${origin("home")}/`);
     await a.home.waitForFunction(() => Array.isArray(window.heardElsewhere) && window.heardReady.length > 0, null, { timeout: 30000 });
+    // HOME'S OWN SCRIPT ASKS when it loads, and the supervisor's frame gives it exactly those rows, on the dock's channel.
+    const asked = await askedByHome(a.home);
+    check(asked, "15 s after Home opened, its top window has heard no answer to Home's own question what was missed");
+    const [first] = asked;
+    check(first.from === origin("supervisor") && first.ok === true && first.more === false && JSON.stringify(first.missed) === JSON.stringify(untold), `Home asked what was missed and was answered ${JSON.stringify(first).slice(0, 600)}; the rows not told of are ${JSON.stringify(untold)}`);
+    // (The row's place reads that one row.)
+    const [, , at_, name] = first.missed[0];
+    const one = (await rowsOf(a)).find((r) => r.at === at_ && r.name === name);
+    check(one && one.id === late.id, `the place Home was given is the row ${JSON.stringify(one ?? "none").slice(0, 200)}`);
+    // HOME DRAWS ITS LINE FOR THEM, in its own words.
+    const line = await until(() => lineOf(a.home), 5000);
+    check(lineSays(line, untold.length), `Home, opened after, draws ${JSON.stringify(line ?? "no line in 5 s")} for ${untold.length} missed`);
+    // HOME SAYS THE PERSON HAS SEEN THEM, once its line has been in view for Home's own wait: each row is kept with
+    // that time, and none is given again.
+    const kept = await until(async () => {
+        const rows = (await elsewhereOf(a)).filter((r) => untold.some(([id]) => id === r.id));
+        return rows.length === untold.length && rows.every((r) => r.told !== undefined) ? rows : undefined;
+    }, 10000);
+    check(kept, `10 s after Home drew its line, the rows are ${JSON.stringify((await elsewhereOf(a)).map((r) => [r.id.slice(0, 12), r.told]))}`);
+    check(kept.every((r) => r.told >= first.heardAt && r.told <= Date.now()), `the rows told of are ${JSON.stringify(kept.map((r) => [r.id.slice(0, 12), r.told]))}; Home was answered at ${first.heardAt}`);
+    check(JSON.stringify(await missedBy(a.home)) === "[]", "what was told is given again");
+    // NOTHING WAS POSTED FOR IT: what was applied while Home was closed is asked for, not told a second way.
+    // (Longer than the reader ever waits before it says "elsewhere": signed-applied.ts `LAST_MS`.)
     await sleep(7000);
     check((await heardBy(a.home)).length === 0, `Home, opened after, was posted ${JSON.stringify(await heardBy(a.home))}`);
-    // WHAT HOME IS GIVEN WHEN IT ASKS: every row "elsewhere" nobody said the person was shown, the newest first.
-    const untold = (await elsewhereOf(a)).filter((r) => r.told === undefined).map((r) => [r.id, r.applied.block, r.at, r.name]);
-    const missed = await missedBy(a.home);
-    check(JSON.stringify(missed) === JSON.stringify(untold) && missed[0][0] === late.id && missed[0][1] === late.reply.block.number, `Home was given ${JSON.stringify(missed)}; the rows not told of are ${JSON.stringify(untold)}`);
-    // (The row's place reads that one row.)
-    const [, , at, name] = missed[0];
-    const one = (await rowsOf(a)).find((r) => r.at === at && r.name === name);
-    check(one && one.id === late.id, `the place Home was given is the row ${JSON.stringify(one ?? "none").slice(0, 200)}`);
-    // HOME SAYS THE PERSON WAS SHOWN THEM: none is given again, here or after a reload, and each row is kept.
-    const before = Date.now();
-    const told = await askDock(a.home, "signed-told", { ids: missed.map(([id]) => id) });
-    check(told.answer?.ok === true, `Home said the person was told and was answered ${JSON.stringify(told).slice(0, 300)}`);
-    check(JSON.stringify(await missedBy(a.home)) === "[]", "what was told is given again");
-    const kept = (await elsewhereOf(a)).filter((r) => missed.some(([id]) => id === r.id));
-    check(kept.length === missed.length && kept.every((r) => r.told >= before - 1000 && r.told <= Date.now()), `the rows told of are ${JSON.stringify(kept.map((r) => [r.id.slice(0, 12), r.told]))}`);
+    // AFTER A RELOAD Home's own question is answered with nothing, Home draws no line, and nothing is given again.
     await a.home.reload();
     await a.home.waitForFunction(() => Array.isArray(window.heardElsewhere) && window.heardReady.length > 0, null, { timeout: 30000 });
+    const again = await askedByHome(a.home);
+    check(again && again.every((said) => said.ok === true && said.missed.length === 0), `after a reload Home's own question was answered ${JSON.stringify(again ?? "nothing in 15 s").slice(0, 400)}`);
+    await sleep(2500);
+    check((await lineOf(a.home)) === undefined, `after a reload Home draws ${JSON.stringify(await lineOf(a.home))}`);
     check(JSON.stringify(await missedBy(a.home)) === "[]", "after a reload, what was told is given again");
     // What is not a list of ids is refused, and so is the question on another channel than the dock's own.
     const bad = await askDock(a.home, "signed-told", { ids: "all" });
     check(bad.answer?.ok === false && bad.answer.why === "not-a-line", `"all" was answered ${JSON.stringify(bad).slice(0, 200)}`);
     const off = await askDock(a.home, "signed-missed", {}, "dock/appstore");
     check(off.answer?.ok === false && off.answer.why === "not-the-dock", `on dock/appstore it was answered ${JSON.stringify(off).slice(0, 200)}`);
-    return `${missed.length} given to Home when it asked, the newest ${late.id.slice(0, 16)}… in block ${late.reply.block.number}; none after it said they were told`;
+    return `${untold.length} given to Home when it asked on loading (on channel "${first.channel}"), the newest ${late.id.slice(0, 16)}… in block ${late.reply.block.number}; Home's line: "${line.says}"; Home said the person had seen it ${Math.min(...kept.map((r) => r.told)) - first.heardAt} ms after its answer; none given after`;
 });
 
 await step('AN APP WITH LEAVE READS THEM: a row "elsewhere" comes with its id, its block and "in-block", and nothing that is not known', async () => {
