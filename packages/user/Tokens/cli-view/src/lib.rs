@@ -751,8 +751,6 @@ enum Act {
     Submit,
     /// A draft that is complete: done at once.
     Place(api::Draft),
-    /// The activity is read again (the fuel switch).
-    Reload(Tab),
     /// The user's decision of another app's request.
     Decide(String, bool),
     /// The same, approved with a standing permission of these limits.
@@ -1240,12 +1238,6 @@ async fn run_act(act: Act) {
         Act::Place(draft) => {
             working().await;
             placed(draft).await;
-        }
-        Act::Reload(tab) => {
-            if let Err(error) = load(tab).await {
-                say(&Err(error));
-            }
-            redraw();
         }
         Act::Decide(id, allow) => decide(id, allow, None).await,
         Act::DecideStanding(id, each, total, days) => {

@@ -39,8 +39,13 @@
 //!   the item carries. Never the device's clock, never "when the plugin
 //!   heard". Whether an `at` is a block's time or its author's word (for
 //!   items that are not on the chain) is the plugin's business: the reader
-//!   treats both alike, and refuses any `at` later than the `notAfter` its
-//!   caller passes (the time of the newest block that caller knows).
+//!   treats both alike. It HOLDS BACK a notice whose `at` is later than the
+//!   `notAfter` its caller passes (the time of the newest block that caller
+//!   knows), until the chain's time has reached it: till then the notice is
+//!   not shown and not announced, and the rest of the badge stands. A
+//!   plugin that can know the chain's time leaves an item from the future
+//!   out of its notices itself, and makes no id from a time later than
+//!   that, since it keeps only its eight newest by id.
 //! - `badge_changed` carries the WHOLE new value, and is raised only when
 //!   the value differs from what was last said for the signed-in account.
 //!
@@ -61,12 +66,20 @@
 //! badge::say(&me, &value);
 //! ```
 //!
+//! RIGHT AFTER THE ACCOUNT CHANGED a plugin still holds the value of the
+//! account before: [`answer`] fails ("not the one signed in") and [`say`]
+//! says nothing, until the plugin has read the new account's data and calls
+//! [`say`] with it. The reader takes that failure for "no badge yet": it
+//! keeps listening, and the `badge_changed` that follows is the account's
+//! first value there.
+//!
 //! THE READER is `readBadge` of the pages' library
 //! (`packages/user/CommonApi/common/packages/common-lib/src/badge.ts`). It
 //! trusts nothing a plugin says: it holds the same limits and the same rule
 //! for a path, and what it refuses it refuses WHOLE: the app then has no
-//! badge. What [`Badge::of`] builds is that form in everything but a
-//! notice's time, which is the plugin's to say rightly.
+//! badge. What [`Badge::of`] builds is that form. (A notice's time is the
+//! plugin's to say rightly: one that has not come is not refused, it is
+//! held back, as `at` says above.)
 
 use crate::{Error, Result};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};

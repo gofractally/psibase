@@ -3,7 +3,15 @@
     "compilerOptions": {
         "tsBuildInfoFile": ".tmp/tsconfig.app.tsbuildinfo",
         "lib": ["ESNext", "DOM", "DOM.Iterable"],
-        "baseUrl": "./"
+        "baseUrl": "./",
+        "paths": {
+            // Which hooks the page is built with is the build's choice (vite.config.mts: the live ones;
+            // vitest.config.mts: the dummy). The types are the live module's: both are `HomeHooks`.
+            "#hooks": ["src/hooks-live.ts"],
+            // (A `paths` here takes the place of the shared one: the library's lines are said again.)
+            "@psibase/common-lib": ["../../CommonApi/common/packages/common-lib/src"],
+            "@psibase/common-lib/*": ["../../CommonApi/common/packages/common-lib/src/*"]
+        }
     },
     "include": ["src"]
 }

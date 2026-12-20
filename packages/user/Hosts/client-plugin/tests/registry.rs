@@ -62,7 +62,7 @@ fn only_names_go_into_a_query() {
         "a b",
         "a.b",
         "a\\",
-        "waytoolongaccountname",
+        "waytoolongaccountname-xyz",
     ] {
         assert!(host_query(bad).is_err(), "{bad:?}");
     }

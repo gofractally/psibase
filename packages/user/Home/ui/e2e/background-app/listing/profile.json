@@ -1,0 +1,8 @@
+{
+    "name": "Stamp Card",
+    "summary": "A test app: it adds a stamp to your card by itself.",
+    "category": "tools",
+    "links": {
+        "source": "https://github.com/gofractally/psibase/tree/main/packages/user/Home/ui/e2e/background-app"
+    }
+}

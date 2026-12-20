@@ -214,17 +214,26 @@ export const MAX_SHOWN_BYTES = 256;
 export interface ApprovalSheet {
     /** "As <account>": the account in use. */
     title: string;
+    /** THE DOCK'S OWN SENTENCE OF WHAT "Approve" DOES, over the list: who signs, where, as whom it is sent, and that it may wait. Nothing the app wrote is in it. */
+    says: string;
+    /** The dock's own line over the list: whose naming the lines under it are. */
+    named: string;
     /** EVERY action the app asked for, in order. */
     actions: { line: string; details: string }[];
     approve: string;
     cancel: string;
 }
 /**
- * WHAT THE SHEET SAYS: the account, and every action of `handed[0]` (WHAT THE APP ASKED FOR, never what a layer made
- * of it), in order, each as "<service> · <method>", its argument behind "Details": the size, and the bytes up to a bound.
+ * WHAT THE SHEET SAYS: the account; THE DOCK'S OWN SENTENCE of what "Approve" does (issue 2701: the surface that
+ * takes an approval says in its own fixed words what is approved); and every action of `handed[0]` (WHAT THE APP
+ * ASKED FOR, never what a layer made of it), in order, each as "<service> · <method>", its argument behind
+ * "Details": the size, and the bytes up to a bound. A line is the app's own naming (the method is any text it
+ * chose): it is drawn set apart as the app's, under the dock's line that says so (approvals.ts `approvalBody`).
  */
 export const approvalOf = (relay: Relay, nameOf: (account: string) => string): ApprovalSheet => ({
     title: `As ${nameOf(relay.order[0])}`,
+    says: `Approve signs the actions below on this device and sends them as ${nameOf(relay.order[0])}. If ${nameOf(relay.order[0])} needs more approvals, they wait as a proposal.`,
+    named: "What the app asked to send, as it named it:",
     actions: (relay.handed[0] ?? []).map((action) => {
         const hex = typeof action.data === "string" && /^(?:[0-9a-f]{2})*$/i.test(action.data) ? action.data : undefined;
         const bytes = hex === undefined ? 0 : hex.length / 2;
