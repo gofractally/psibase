@@ -10,6 +10,10 @@ import { SUPERVISOR_APP } from "../host/origin";
 // The app and path come from the URL, so they are checked here and nothing
 // else is trusted: the app must be a plain service name on this network and
 // the path must stay on that app.
+// (AN APP'S NAME, whatever this constant is called: a letter first. An ACCOUNT's
+// name is `accountNamePattern`, beside `appNamePattern` in account-form.ts, and
+// may begin with a digit; nothing that names a person or an account is held to
+// this one.)
 export const ACCOUNT_NAME = appNamePattern;
 
 export interface Destination {
