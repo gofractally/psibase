@@ -92,36 +92,14 @@ try {
         return frame;
     };
     const notFound = async (page) => words(await page.locator("body").innerText().catch(() => "")) === "Not found";
-    /**
-     * Home's account menu, open and DRAWN FOR GOOD. Home draws the menu's rows again whenever what they say changes
-     * (a new person's fuel and roles arrive just after sign-up), and the library's press looks at a row twice: where
-     * it is, then what is on top there. A row that was drawn again between the two looks is no longer in the page at
-     * the second, which then reads the window's corner: "on top: header#top", a red that is the walk's and not the
-     * page's (seen once in seven openings; build probes say the row is on top at its centre at every frame). So a
-     * row is pressed once the menu has been the same for twelve drawn frames. A condition, not a pause.
-     */
-    const menuAtRest = async (p) => {
-        const menu = await accountMenu(p);
-        await until("the account menu drawn for good", () =>
-            p.page.evaluate(async () => {
-                const panel = document.querySelector("#panel-me.open");
-                if (!panel) return false;
-                const was = panel.innerHTML;
-                for (let frame = 0; frame < 12; frame += 1) {
-                    await new Promise((drawn) => requestAnimationFrame(drawn));
-                    if (panel.innerHTML !== was) return false;
-                }
-                return true;
-            }),
-        );
-        return menu;
-    };
 
     await step(one, `1. ${ONE} signs up by passkey from the front page and is in Home`, () => signUp(one, ONE));
 
     if (runs(2))
         await step(one, `2. ONE press of the account menu's "＋ New shared account": the page is under the dock, nothing added, and THE ADDRESS IS READ`, async () => {
-            const menu = await menuAtRest(one);
+            // (The library's account menu is open AND DRAWN FOR GOOD: Home draws its rows again when what they say
+            // changes, as a new person's fuel and roles do just after sign-up. gofractally/psibase#2758.)
+            const menu = await accountMenu(one);
             await inView(one.page, menu.locator(ROW), 'the menu\'s row "New shared account"');
             const before = counted(one);
             await press(one, one.page, one.page, `#panel-me.open ${ROW}:visible`, 'the account menu: "＋ New shared account"');
@@ -203,7 +181,7 @@ try {
 
     if (runs(6))
         await step(one, "6. (iv) A PLACE WITH NO ENDING has the address it always had: the Wallet from the account menu", async () => {
-            const menu = await menuAtRest(one);
+            const menu = await accountMenu(one);
             const row = menu.locator("#me-money");
             await inView(one.page, row, 'the menu\'s row "Wallet"');
             const wallet = await row.getAttribute("data-open");

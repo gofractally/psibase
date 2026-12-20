@@ -12,6 +12,7 @@
 import { type ClientPluginState, dock } from "@psibase/common-lib";
 
 import type { Mine, PictureBytes } from "./hooks";
+import { pictureAddress } from "./picture-address";
 import { shrink } from "./picture-file";
 import { plugin, watchMine } from "./plugin-live";
 import { proposedWords } from "./proposed";
@@ -63,7 +64,7 @@ watchMine((item) => {
     // (What the person already typed is theirs.)
     if (!name.value) name.value = saved.displayName;
     if (!bio.value) bio.value = saved.bio;
-    if (saved.picture && !chosen) showPicture(saved.pictureBlock ? `${saved.picture}?v=${saved.pictureBlock}` : saved.picture);
+    if (saved.picture && !chosen) showPicture(pictureAddress(saved.picture, saved.pictureBlock));
 });
 
 // ----------------------------------------------------------- the picture
