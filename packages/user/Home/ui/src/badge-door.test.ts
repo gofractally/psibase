@@ -3,8 +3,7 @@
 // chain's time is not known; whose answers are taken; and what another session and another account do.
 //
 // `ask` and `hear` are the dock's question of a plugin and a plugin's event (carry.ts `ask`, `on`) as the test answers
-// them; what the supervisor says of the host behind a channel is said to the door as the page says it (`hostSaid`,
-// `hostRuns`). The reader and the follower are the pages' library's own (common-lib badge.ts), not played, and so is
+// them; what the supervisor says of the host behind a channel is said to the door as the page says it (`hostRuns`). The reader and the follower are the pages' library's own (common-lib badge.ts), not played, and so is
 // the clock (chain-time.ts).
 //
 // EVERY TEST IS PLAYED TWICE: signed in under a name whose number reads back as the name, and under one whose number
@@ -87,9 +86,10 @@ for (const [kind, draw] of [
             door.began(who);
             const keeper = badges({ channel: door.badgeChannel, chainTime: door.chainTime, kept: keptMarks(storeOf(), "net.example"), origin: (app) => `https://${app}.net.example` });
             keeper.follow(who, who === null ? [] : APPS);
-            const live = (session = 3) => door.hostSaid(DOCK, "live", session);
+            /** Home's own host says it is live (`another`: as another session than before). */
+            const live = (another = false) => door.hostRuns(DOCK, who ?? "", another, true);
             const runAs = (user: string, another = false) => {
-                for (const app of APPS) door.hostRuns(app, user, another);
+                for (const app of APPS) door.hostRuns(app, user, another, true);
             };
             if (!quiet) {
                 live();
@@ -109,15 +109,18 @@ for (const [kind, draw] of [
 
         describe("while the chain's time is not known", () => {
             it("nobody signed in: nothing is asked of any plugin, the dock's own among them, though its host is live and somebody watches the time", async () => {
-                const { asked, door, keeper } = page(null);
+                const { asked, door, keeper, live } = page(null);
                 watched(door);
-                door.hostSaid(DOCK, "live", 4);
+                live(true);
                 await settled();
                 expect(asked).toEqual([]);
                 expect(keeper.known()).toBe(false);
             });
-            it("signed in, and Home's host has not said it is live: nothing is asked", async () => {
-                const { asked } = page(ME, true);
+            it("signed in, and Home's host has not said it is live, or says it is not: nothing is asked", async () => {
+                const { asked, door } = page(ME, true);
+                await settled();
+                expect(asked).toEqual([]);
+                door.hostRuns(DOCK, ME, false, false);
                 await settled();
                 expect(asked).toEqual([]);
             });
@@ -146,26 +149,26 @@ for (const [kind, draw] of [
             });
             it("another app's host saying it is live asks nothing of Home's plugin", async () => {
                 const { asked, door } = page(ME, true);
-                door.hostSaid("wallet1", "live", 3);
+                door.hostRuns("wallet1", ME, false, true);
                 await settled();
                 expect(asked).toEqual([]);
             });
             it("nobody watches the time any more: the dock's next host is not asked, and its plugin's event is heard by nobody", async () => {
-                const { asked, door, keeper, hearing } = page();
+                const { asked, keeper, hearing, live } = page();
                 expect(hearing(DOCK, "chain_time_changed")).toBe(1);
                 // (The keeper lets go of its watch when nobody is followed for anybody; the door is not told who is signed in by that.)
                 keeper.follow(null, []);
-                door.hostSaid(DOCK, "live", 4);
+                live(true);
                 await settled();
                 expect(asked).toEqual([`${DOCK} chain_time`]);
                 expect(hearing(DOCK, "chain_time_changed")).toBe(0);
             });
             it("one of two who watch the time stops: it is still wanted, and the dock's next host is asked", async () => {
-                const { asked, door, hearing } = page();
+                const { asked, door, hearing, live } = page();
                 const mine = watched(door);
                 mine.stop();
                 expect(hearing(DOCK, "chain_time_changed")).toBe(1);
-                door.hostSaid(DOCK, "live", 4);
+                live(true);
                 await settled();
                 expect(asked).toEqual([`${DOCK} chain_time`, `${DOCK} chain_time`]);
             });
@@ -249,8 +252,8 @@ for (const [kind, draw] of [
         describe("whose answers are taken", () => {
             it("an app whose host has not said who it runs as: what its plugin answers is shown to nobody", async () => {
                 const { keeper, door, answerAll } = page(ME, true);
-                door.hostSaid(DOCK, "live", 3);
-                door.hostRuns("talk3", ME, false);
+                door.hostRuns(DOCK, ME, false, true);
+                door.hostRuns("talk3", ME, false, true);
                 answerAll(SAYS(), T);
                 await settled();
                 answerAll(SAYS(), T);
@@ -259,7 +262,7 @@ for (const [kind, draw] of [
             });
             it("a host that runs as somebody else: its plugin's answer and its event are shown to nobody", async () => {
                 const { keeper, door, answerAll, tells } = page();
-                door.hostRuns("wallet1", OTHER, false);
+                door.hostRuns("wallet1", OTHER, false, true);
                 answerAll(SAYS(), T);
                 await settled();
                 answerAll(SAYS(), T);
@@ -285,7 +288,7 @@ for (const [kind, draw] of [
                 await settled();
                 answerAll(SAYS(), T);
                 await settled();
-                door.hostRuns("wallet1", ME, true);
+                door.hostRuns("wallet1", ME, true, true);
                 expect(keeper.counts()).toEqual({ talk3: 12 });
                 expect(asked.slice(1 + APPS.length)).toEqual(["wallet1 badge"]);
                 answerAll({ wallet1: { count: 1, notices: [] } }, T);
@@ -293,13 +296,13 @@ for (const [kind, draw] of [
                 expect(keeper.counts()).toEqual({ wallet1: 1, talk3: 12 });
             });
             it("the same session said again asks nobody", async () => {
-                const { asked, door, runAs, answerAll } = page();
+                const { asked, live, runAs, answerAll } = page();
                 answerAll(SAYS(), T);
                 await settled();
                 answerAll(SAYS(), T);
                 await settled();
                 runAs(ME);
-                door.hostSaid(DOCK, "live", 3);
+                live();
                 await settled();
                 expect(asked.length).toBe(1 + APPS.length);
             });
@@ -309,7 +312,7 @@ for (const [kind, draw] of [
                 await settled();
                 answerAll(SAYS(), T);
                 await settled();
-                live(4);
+                live(true);
                 expect(asked.slice(1 + APPS.length)).toEqual([`${DOCK} chain_time`]);
                 // (The new session's plugin knows no time yet: none is taken back.)
                 answerAll(SAYS(), null);
@@ -327,8 +330,8 @@ for (const [kind, draw] of [
                 keeper.follow(OTHER, APPS);
                 // (The time is the chain's, not the account's: the apps are asked at once.)
                 expect(asked.slice(before).sort()).toEqual(APPS.map((app) => `${app} badge`).sort());
-                // (Whatever its number: the host of the account before is gone.)
-                live(3);
+                // (Though it is not said to be another session: the host of the account before is gone.)
+                live();
                 expect(asked.slice(before + APPS.length)).toEqual([`${DOCK} chain_time`]);
                 runAs(OTHER);
                 answerAll({ talk3: { count: 2, notices: [notice(70, T - 60)] } }, T);
@@ -358,7 +361,7 @@ for (const [kind, draw] of [
                 const before = asked.length;
                 // (The keeper is not told yet: its watch of the time is still open.)
                 door.began(null);
-                live(6);
+                live(true);
                 await settled();
                 expect(asked.length).toBe(before);
             });

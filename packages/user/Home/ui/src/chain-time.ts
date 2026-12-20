@@ -12,7 +12,8 @@
 //   - IT GOES ON AND NEVER BACK. A time that is not later than the one known is not taken; and "none" after a time
 //     (the plugin's stream ended, its host lost the network) takes nothing back: the chain was at least that far.
 //   - NO TIMER AND NO POLLING. The plugin is asked ONCE each time Home's own host comes to say it is live (its first
-//     word of it, another session of it, connected again after it said it was not), while somebody wants the time
+//     word of it, another session of it, connected again after it said it was not: `hostSaid`, by the Carrier's word
+//     that comes after what was asked of the session before was ended), while somebody wants the time
 //     (`want`): the plugin there follows the head from the question on. Every other time comes by the plugin's event,
 //     a block at a time, heard for as long as somebody wants the time. Wanted again after a while it was not: asked
 //     again, once (what the plugin said meanwhile was not heard).
@@ -39,8 +40,8 @@ export type ChainClockDeps = {
 
 export const chainClock = (deps: ChainClockDeps) => {
     let time: ChainTime = NOT_KNOWN;
-    /** Home's own host as it last said its state: the session that says it is live (`true`: it named none); undefined: it is not live. */
-    let live: number | true | undefined;
+    /** Home's own host said it is live, the last time it said what it is. */
+    let live = false;
     /** The plugin was asked since that host came to say so: once for each time it does. */
     let asked = false;
     let wanted = false;
@@ -55,7 +56,7 @@ export const chainClock = (deps: ChainClockDeps) => {
         for (const tell of [...subs]) tell(told);
     };
     const ask = () => {
-        if (!wanted || live === undefined || asked) return;
+        if (!wanted || !live || asked) return;
         asked = true;
         deps.ask().then(take, () => undefined);
     };
@@ -76,17 +77,19 @@ export const chainClock = (deps: ChainClockDeps) => {
             wanted = on;
             ask();
         },
-        /** Home's own host said its state, on the dock's channel to its own plugin (carry.ts `hostState`). */
-        hostSaid(status: string, session?: number) {
-            const now = status === "live" ? (session ?? true) : undefined;
-            // (It came to say it is live, as this session: the plugin there is asked, once.)
-            if (now !== live) asked = false;
-            live = now;
+        /**
+         * Home's own host said what it is, on the dock's channel to its own plugin (carry.ts `hostRuns`): whether it is
+         * live, and whether it is another session than the one before.
+         */
+        hostSaid(isLive: boolean, another: boolean) {
+            // (It came to say it is live, or it is another session: the plugin there is asked, once.)
+            if (!live || another) asked = false;
+            live = isLive;
             ask();
         },
         /** The account changed: the host before is gone, and the next one is asked when it says it is live. */
         forget() {
-            live = undefined;
+            live = false;
         },
         /** Told each time the time known is a later one, with it. Returns the stop. */
         subscribe(tell: (time: number) => void) {

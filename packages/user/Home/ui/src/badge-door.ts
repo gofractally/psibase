@@ -68,18 +68,16 @@ export const badgeDoor = (deps: BadgeDoorDeps) => {
 
     return {
         ...hooks,
-        /** A host said its state on the dock's channel to `app`'s plugin (carry.ts `hostState`): Home's own is the one the chain's time is asked of. */
-        hostSaid(app: string, status: string, session?: number) {
-            if (app === deps.own) clock.hostSaid(status, session);
-        },
         /**
-         * WHO THE HOST BEHIND THE DOCK'S CHANNEL TO `app` RUNS AS (carry.ts `hostRuns`). `another`: it is another
-         * session than the one the channel talked to before, and what was asked of that one is ended.
+         * WHAT THE HOST BEHIND THE DOCK'S CHANNEL TO `app` SAYS OF ITSELF (carry.ts `hostRuns`): who it runs as;
+         * `another`: it is another session than the one the channel talked to before, and what was asked of that one
+         * is ended; `live`: it says it is live. Home's own host is the one the chain's time is asked of.
          */
-        hostRuns(app: string, user: string, another: boolean) {
+        hostRuns(app: string, user: string, another: boolean, live: boolean) {
             const host = hostOf(app);
             host.user = user;
             if (another) for (const over of [...host.over]) over();
+            if (app === deps.own) clock.hostSaid(live, another);
         },
         /** WHO IS SIGNED IN NOW (null: nobody): the channels of the account before are closed, and none runs as anybody until its host says so. */
         began(who: string | null) {

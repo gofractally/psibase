@@ -26,7 +26,7 @@
 //
 // THE APPS' BADGES (hooks.ts `BadgeHooks`) are each app's own plugin's to say, on the dock's channel to it, and the
 // chain's time is Home's own plugin's (badge-door.ts, chain-time.ts): no app is named for them here. What the dock's
-// one supervisor says of the host behind each channel is handed on to them (`hostSaid`, `hostRuns`).
+// one supervisor says of the host behind each channel is handed on to them (`hostRuns`).
 import type { PqlPrepared, PqlResponse } from "../../../../../external/psio/js/src/pql-prepared";
 import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { CONTACTS_APP, FUEL_APP, HOSTS_APP, INVITE_APP, KEY_ROOTS_APP, PROFILE_APP, REGISTRY_APP, WALLET_APP } from "./asks";
@@ -135,8 +135,8 @@ const fromHex = (text: string) => {
     return out;
 };
 
-/** The live hooks: Home's own, the apps' badges, and what the supervisor says of the host behind each of the dock's channels (carry.ts `hostState`, `hostRuns`). */
-export type LiveHooks = HomeHooks & BadgeHooks & Pick<BadgeDoor, "hostSaid" | "hostRuns">;
+/** The live hooks: Home's own, the apps' badges, and what the supervisor says of the host behind each of the dock's channels (carry.ts `hostRuns`). */
+export type LiveHooks = HomeHooks & BadgeHooks & Pick<BadgeDoor, "hostRuns">;
 
 export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): LiveHooks => {
     let door: Door | undefined;
@@ -440,7 +440,6 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): LiveHook
         },
         badgeChannel: badge.badgeChannel,
         chainTime: badge.chainTime,
-        hostSaid: badge.hostSaid,
         hostRuns: badge.hostRuns,
 
         backgroundAsks: (onEvent) => {

@@ -53,25 +53,25 @@ describe("what counts as a time", () => {
 describe("when Home's own plugin is asked", () => {
     it("nothing is asked while nobody wants the time, though the host is live", () => {
         const { clock, asks } = plugin();
-        clock.hostSaid("live", 7);
+        clock.hostSaid(true, false);
         expect(asks.length).toBe(0);
         expect(clock.now()).toBe(NOT_KNOWN);
     });
     it("nothing is asked before the host says it is live", () => {
         const { clock, asks } = plugin();
         clock.want(true);
-        clock.hostSaid("starting", 0);
+        clock.hostSaid(false, false);
         expect(asks.length).toBe(0);
     });
     it("wanted, and the host says it is live: asked once", () => {
         const { clock, asks } = plugin();
         clock.want(true);
-        clock.hostSaid("live", 7);
+        clock.hostSaid(true, false);
         expect(asks.length).toBe(1);
     });
     it("wanted while the host is live already: asked at once, once", () => {
         const { clock, asks } = plugin();
-        clock.hostSaid("live", 7);
+        clock.hostSaid(true, false);
         clock.want(true);
         clock.want(true);
         expect(asks.length).toBe(1);
@@ -79,62 +79,55 @@ describe("when Home's own plugin is asked", () => {
     it("the host says again that it is live, as the same session: not asked again", () => {
         const { clock, asks } = plugin();
         clock.want(true);
-        clock.hostSaid("live", 7);
-        clock.hostSaid("live", 7);
-        expect(asks.length).toBe(1);
-    });
-    it("a host that names no session is asked once too", () => {
-        const { clock, asks } = plugin();
-        clock.want(true);
-        clock.hostSaid("live");
-        clock.hostSaid("live");
+        clock.hostSaid(true, false);
+        clock.hostSaid(true, false);
         expect(asks.length).toBe(1);
     });
     it("another session of the host: its plugin is asked", () => {
         const { clock, asks } = plugin();
         clock.want(true);
-        clock.hostSaid("live", 7);
-        clock.hostSaid("live", 8);
+        clock.hostSaid(true, false);
+        clock.hostSaid(true, true);
         expect(asks.length).toBe(2);
     });
     it("connected again after the host said it was not: asked again", () => {
         const { clock, asks } = plugin();
         clock.want(true);
-        clock.hostSaid("live", 7);
-        clock.hostSaid("stale", 7);
+        clock.hostSaid(true, false);
+        clock.hostSaid(false, false);
         expect(asks.length).toBe(1);
-        clock.hostSaid("live", 7);
+        clock.hostSaid(true, false);
         expect(asks.length).toBe(2);
     });
-    it("nothing is asked of a host that says it is not live", () => {
+    it("nothing is asked of a host that says it is not live, another session or not", () => {
         const { clock, asks } = plugin();
         clock.want(true);
-        clock.hostSaid("not live", 7);
-        clock.hostSaid("stale", 7);
+        clock.hostSaid(false, false);
+        clock.hostSaid(false, true);
         expect(asks.length).toBe(0);
     });
-    it("another account: nothing is asked until its host says it is live, and then it is, whatever its number", () => {
+    it("another account: nothing is asked until its host says it is live, and then it is, though it is not said to be another session", () => {
         const { clock, asks } = plugin();
         clock.want(true);
-        clock.hostSaid("live", 7);
+        clock.hostSaid(true, false);
         clock.forget();
         clock.want(true);
         expect(asks.length).toBe(1);
-        clock.hostSaid("live", 7);
+        clock.hostSaid(true, false);
         expect(asks.length).toBe(2);
     });
     it("nobody wants it any more: the next host is not asked", () => {
         const { clock, asks } = plugin();
         clock.want(true);
-        clock.hostSaid("live", 7);
+        clock.hostSaid(true, false);
         clock.want(false);
-        clock.hostSaid("live", 8);
+        clock.hostSaid(true, true);
         expect(asks.length).toBe(1);
     });
     it("wanted again after a while it was not, of the same host: asked again, once", () => {
         const { clock, asks } = plugin();
         clock.want(true);
-        clock.hostSaid("live", 7);
+        clock.hostSaid(true, false);
         clock.want(false);
         clock.want(false);
         expect(asks.length).toBe(1);
@@ -148,7 +141,7 @@ describe("when the plugin's event is heard", () => {
     it("not while nobody wants the time: what the plugin says then is not taken", () => {
         const { clock, told, hearing, say } = plugin();
         expect(hearing()).toBe(0);
-        clock.hostSaid("live", 7);
+        clock.hostSaid(true, false);
         expect(hearing()).toBe(0);
         say({ time: 100 });
         expect(clock.now()).toBe(NOT_KNOWN);
@@ -184,7 +177,7 @@ describe("what is taken of what the plugin says", () => {
     it("not known until the plugin has said a time", async () => {
         const { clock, asks, told, settled } = plugin();
         clock.want(true);
-        clock.hostSaid("live", 7);
+        clock.hostSaid(true, false);
         expect(clock.now()).toBe(NOT_KNOWN);
         asks[0].answer(null);
         await settled();
@@ -194,7 +187,7 @@ describe("what is taken of what the plugin says", () => {
     it("the answer's time is the chain's time, and whoever follows it is told", async () => {
         const { clock, asks, told, settled } = plugin();
         clock.want(true);
-        clock.hostSaid("live", 7);
+        clock.hostSaid(true, false);
         asks[0].answer(1_797_724_800);
         await settled();
         expect(clock.now()).toBe(1_797_724_800);
@@ -203,7 +196,7 @@ describe("what is taken of what the plugin says", () => {
     it("the event's time is taken, where the answer had none", async () => {
         const { clock, asks, told, say, settled } = plugin();
         clock.want(true);
-        clock.hostSaid("live", 7);
+        clock.hostSaid(true, false);
         asks[0].answer(null);
         await settled();
         say({ time: 1_797_724_803 });
@@ -222,7 +215,7 @@ describe("what is taken of what the plugin says", () => {
     it("the time never goes back: an earlier one is not taken, by the event or by an answer", async () => {
         const { clock, asks, told, say, settled } = plugin();
         clock.want(true);
-        clock.hostSaid("live", 7);
+        clock.hostSaid(true, false);
         say({ time: 200 });
         say({ time: 150 });
         asks[0].answer(120);
@@ -233,7 +226,7 @@ describe("what is taken of what the plugin says", () => {
     it("no time after a time takes nothing back", async () => {
         const { clock, asks, told, say, settled } = plugin();
         clock.want(true);
-        clock.hostSaid("live", 7);
+        clock.hostSaid(true, false);
         say({ time: 200 });
         say({ time: null });
         say({});
@@ -255,11 +248,11 @@ describe("what is taken of what the plugin says", () => {
     it("a question that fails is not known yet, silently: nothing is asked again, and the event is still heard", async () => {
         const { clock, asks, told, say, settled } = plugin();
         clock.want(true);
-        clock.hostSaid("live", 7);
-        asks[0].fail("home has no method chain_time");
+        clock.hostSaid(true, false);
+        asks[0].fail("no such method");
         await settled();
         expect(clock.now()).toBe(NOT_KNOWN);
-        clock.hostSaid("live", 7);
+        clock.hostSaid(true, false);
         expect(asks.length).toBe(1);
         say({ time: 400 });
         expect(told).toEqual([400]);

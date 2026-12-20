@@ -4,7 +4,7 @@
 // whoever follows.
 //
 // The door is the dock's way to the plugins as the test answers it (carry.ts `ask`, `on`). What the supervisor says of
-// the host behind a channel is said to the hooks as the page says it (`hostSaid`, `hostRuns`).
+// the host behind a channel is said to the hooks as the page says it (`hostRuns`).
 //
 // EVERY TEST IS PLAYED TWICE: signed in under a name whose number reads back as the name, and under one whose number
 // is a hash (Tokens e2e/names.mjs).
@@ -82,8 +82,8 @@ for (const [kind, draw] of [
             hooks.began(ME);
             const keeper = badges({ channel: hooks.badgeChannel, chainTime: hooks.chainTime, kept: keptMarks(storeOf(), "net.example"), origin: (app) => `https://${app}.net.example` });
             keeper.follow(ME, APPS);
-            hooks.hostSaid(DOCK, "live", 3);
-            for (const app of APPS) hooks.hostRuns(app, ME, false);
+            hooks.hostRuns(DOCK, ME, false, true);
+            for (const app of APPS) hooks.hostRuns(app, ME, false, true);
             return { ...played, hooks, keeper };
         };
         const shown = (keeper: ReturnType<typeof badges>) => [keeper.counts(), keeper.unseen(), keeper.rows().map((row) => `${row.app} ${row.id}`)];
