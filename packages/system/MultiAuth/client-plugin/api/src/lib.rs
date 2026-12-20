@@ -347,6 +347,18 @@ interface! {
         /// whenever that changes. For the app's own view.
         fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
 
+        // ---- the app's badge ----
+        /// THE BADGE of shared accounts, in the one form every app says
+        /// its badge in (`psibase_client_plugin::badge`), for the account
+        /// that is signed in: `count` is how many things wait for THAT
+        /// account's own word (the open proposals it may approve, that
+        /// are short of their approvals and that it has neither approved
+        /// nor rejected; the invites to it that it has not answered), and
+        /// there is one notice for each, a proposal's under the
+        /// proposal's own number. Made from what the plugin holds; what
+        /// only waits to be sent is not counted. For the app's own view.
+        fn badge() -> psibase_client_plugin::badge::Badge;
+
         // ---- commands (the signed-in person's own transactions) ----
         /// True: the approvals needed are there now.
         fn approve(id: u64) -> bool;
@@ -410,6 +422,11 @@ pub mod events {
             /// listens for it. Told for every change the plugin is sent,
             /// whoever made it and whoever is signed in.
             fn roles_members_changed(account: String);
+
+            /// The badge is another now (`badge`): the whole new value,
+            /// told only when it differs from what the signed-in account
+            /// was last told.
+            fn badge_changed(badge: psibase_client_plugin::badge::Badge);
         }
     }
 

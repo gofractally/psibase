@@ -135,6 +135,25 @@ impl Account {
             .iter()
             .any(|(member, level)| *member == account && *level >= PROPOSE)
     }
+
+    /// How many approvals `proposal` needs: the account's for a change of
+    /// who controls it, or for a send.
+    fn needs(&self, proposal: &Proposal) -> u32 {
+        if proposal.control {
+            self.control
+        } else {
+            self.needed
+        }
+    }
+
+    /// IT HAS THE APPROVALS IT NEEDS, as they are held: those of who
+    /// approves now, each once (`fold` keeps them so, as the service
+    /// does). (The service also counts no two approvals given by the same
+    /// one key; which key gave an approval is not held here. The
+    /// proposal's own page asks the service.)
+    fn ready(&self, proposal: &Proposal) -> bool {
+        proposal.approved.len() as u32 >= self.needs(proposal)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -204,6 +223,8 @@ pub fn changed() -> Signal {
 /// Each open query is evaluated again, and answered again if its answer differs.
 pub fn announce() {
     CHANGED.with(Signal::notify_all);
+    // (What waits for the person may be another number now: the badge's keeper is handed it.)
+    crate::badge::look();
 }
 
 /// Whether changes made elsewhere arrive by themselves: false once a
@@ -266,19 +287,8 @@ pub fn groups(user: u64) -> (Vec<Group>, bool) {
                     .iter()
                     .map(|proposal| {
                         let has = proposal.approved.contains(&user);
-                        let needed = if proposal.control {
-                            account.control
-                        } else {
-                            account.needed
-                        };
-                        // IT HAS THE APPROVALS IT NEEDS, as they are held:
-                        // those of who approves now, each once (`fold`
-                        // keeps them so, as the service does). (The
-                        // service also counts no two approvals given by
-                        // the same one key; which key gave an approval is
-                        // not held here. The proposal's own page asks the
-                        // service.)
-                        let ready = proposal.approved.len() as u32 >= needed;
+                        let needed = account.needs(proposal);
+                        let ready = account.ready(proposal);
                         let pending =
                             !has && s.pending.approvals.iter().any(|(_, id)| *id == proposal.id);
                         any |= pending;
@@ -376,6 +386,70 @@ pub fn invites(user: u64) -> (Vec<Invite>, bool) {
             .collect();
         invites.sort_by(|a, b| a.account.cmp(&b.account));
         (invites, any)
+    })
+}
+
+/// WHAT WAITS FOR THE PERSON'S OWN WORD, as it is held: what the app's
+/// badge counts (`crate::badge`). Every account is its number.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Waits {
+    /// The open proposals that wait for the person's approval: (the
+    /// account, the proposal's number, what it would send as (the
+    /// service, its method), in order).
+    pub proposals: Vec<(u64, u64, Vec<(u64, String)>)>,
+    /// The accounts whose invite to the person is not answered.
+    pub invites: Vec<u64>,
+}
+
+/// Whether anything is held of `user`: their picture was read.
+pub fn holds(user: u64) -> bool {
+    with(|s| user != 0 && s.user == user && s.held.is_some())
+}
+
+/// Whether the picture is ANOTHER person's than `user`: somebody else was
+/// signed in before, in this instance, and the events that are followed
+/// are theirs.
+pub fn anothers(user: u64) -> bool {
+    with(|s| s.user != 0 && s.user != user)
+}
+
+/// What waits for `user` (their number) in what is held; none: nothing is
+/// held of them ([`holds`]).
+///
+/// A PROPOSAL WAITS FOR THE PERSON while they may approve it (an Approve
+/// member of its account), it is short of the approvals it needs, and they
+/// have said nothing to it: it does so no more once the chain says they
+/// approved or rejected it, or that it is gone (sent, withdrawn, expired,
+/// rejected for good). One that has its approvals waits to be SENT, which
+/// anybody of the account who may can do: it is nobody's own.
+/// AN INVITE WAITS from when it is made until the chain says it ended
+/// (accepted, declined, withdrawn).
+///
+/// AS THE CHAIN SAID IT: what the person did here that the chain has not
+/// yet said (`Pending`) changes nothing of this. And no clock is read: a
+/// proposal past its `expires` waits until the chain says it expired.
+pub fn waits(user: u64) -> Option<Waits> {
+    with(|s| {
+        let held = s.held.as_ref().filter(|_| user != 0 && s.user == user)?;
+        let mut waits = Waits::default();
+        for (number, account) in &held.accounts {
+            if !account.approver(user) {
+                continue;
+            }
+            for proposal in &account.proposals {
+                if account.ready(proposal)
+                    || proposal.approved.contains(&user)
+                    || proposal.rejected.contains(&user)
+                {
+                    continue;
+                }
+                waits
+                    .proposals
+                    .push((*number, proposal.id, proposal.methods.clone()));
+            }
+        }
+        waits.invites = held.invites.keys().copied().collect();
+        Some(waits)
     })
 }
 
