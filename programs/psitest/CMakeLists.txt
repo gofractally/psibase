@@ -102,6 +102,17 @@ add_test(NAME psitest-index COMMAND psitest-index)
 set_tests_properties(psitest-index PROPERTIES
     ENVIRONMENT "PSITEST_EXECUTABLE=$<TARGET_FILE:psitest>" TIMEOUT 300)
 
+# Removing is refused: a module that asks for a file and an empty directory
+# to be removed is told "not supported" for both, and both are still there
+# (the module looks, and exits with 0 only then).
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/remove-test/empty")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/remove-test/file" "kept\n")
+add_test(NAME psitest-module-remove-is-refused
+    COMMAND psitest "${psitest_modules}/remove.wat"
+            "${CMAKE_CURRENT_BINARY_DIR}/remove-test/file"
+            "${CMAKE_CURRENT_BINARY_DIR}/remove-test/empty")
+set_tests_properties(psitest-module-remove-is-refused PROPERTIES TIMEOUT 60)
+
 # No engine but wasmtime is tried.
 add_test(NAME psitest-module-unknown-import
     COMMAND psitest "${psitest_modules}/unknown-import.wat")

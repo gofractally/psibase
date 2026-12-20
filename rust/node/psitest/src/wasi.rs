@@ -26,6 +26,7 @@ const ERRNO_FAULT: u32 = 21;
 const ERRNO_INVAL: u32 = 28;
 const ERRNO_IO: u32 = 29;
 const ERRNO_NOENT: u32 = 44;
+const ERRNO_NOSYS: u32 = 52;
 const ERRNO_OVERFLOW: u32 = 61;
 
 const FILETYPE_UNKNOWN: u8 = 0;
@@ -640,6 +641,27 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
             Ok(0)
         },
     )?;
+
+    // Removing a file or a directory is NOT SUPPORTED: both refuse and touch
+    // nothing. They are here only so that a test module loads: Catch2 links
+    // std::remove into every test module since v3.11.0 (its session's exit
+    // guard file, which no test of ours asks for), and wasi's remove()
+    // imports these two.
+    for name in ["path_unlink_file", "path_remove_directory"] {
+        linker.func_wrap(
+            WASI,
+            name,
+            |mut caller: Caller<'_, State>,
+             _fd: u32,
+             path: u32,
+             path_len: u32|
+             -> HostResult<u32> {
+                let size = memory_size(&mut caller);
+                check_span(size, path, path_len)?;
+                Ok(ERRNO_NOSYS)
+            },
+        )?;
+    }
 
     linker.func_wrap(
         WASI,
