@@ -1912,6 +1912,12 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
 
                     await step("APPROVE: the user declines: the page goes back, the shop hears \"declined\", nothing is pushed, and the id is used up", async () => {
                         const from = pushes.length;
+                        // THE PERSON READS FOR MORE THAN TEN SECONDS BEFORE PRESSING. The page follows the supervisor's
+                        // `go` back to the asker only when it answers something the page asked; a rule that knew
+                        // only "a call was answered in the last ten seconds" left a slow reader on "You declined
+                        // this" (and, since the page reads by live queries and no call is answered before the
+                        // press, a fast one too): the press's own call, still open, is what the `go` answers.
+                        await tab.waitForTimeout(11000);
                         await Promise.all([backAtShop(tab), tab.getByTestId("approve-no").click()]);
                         await walletHere();
                         const r = await walletRequest(id);
@@ -1932,6 +1938,8 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                         await settled(tab);
                         const says = (await tab.getByTestId("approve-standing").innerText()).trim();
                         expect(says.includes(`@${SHOP} also asked to make payments like this one without asking again. That is not given here`) && !(await tab.getByTestId("approve-also").isVisible()), `the page says: ${says}`);
+                        // (As for the decline above: Approve pressed after more than ten seconds on the page still goes back.)
+                        await tab.waitForTimeout(11000);
                         await Promise.all([backAtShop(tab), tab.getByTestId("approve-yes").click()]);
                         await walletHere();
                         const given = await walletTab.evaluate(() => window.plugin.call("payment_permissions", window.page1));

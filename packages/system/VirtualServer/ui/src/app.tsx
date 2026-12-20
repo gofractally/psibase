@@ -167,9 +167,9 @@ const History = ({
     );
 };
 
-const Positions = ({ own }: { own: Own }) => {
+const Positions = ({ own, onRetry }: { own: Own; onRetry: () => void }) => {
     const holding = own.holding.value;
-    if (!holding) return <Unread problem={own.holding.problem ?? ""} />;
+    if (!holding) return <Unread problem={own.holding.problem ?? ""} onRetry={onRetry} />;
     return (
         <>
             <div className="overflow-x-auto">
@@ -257,7 +257,7 @@ const series = (bars: Bar[]) => ({
  */
 export const App = ({ plugin, ownTab = true }: { plugin: ResourcesPlugin; ownTab?: boolean }) => {
     const [range, setRange] = useState<(typeof RANGES)[number]>(RANGES[2]);
-    const { user, network, own, history, moreHistory, showOlder, again } = useResources(plugin, range.days);
+    const { user, network, own, history, moreHistory, showOlder, again, autoFill } = useResources(plugin, range.days);
     const stamp = (time: number) => barText(time, range.seconds);
     /** Has the network keep the account's history, or stop: the plugin's sentence if it could not. */
     const keepHistory = async (on: boolean): Promise<string | null> => {
@@ -277,8 +277,11 @@ export const App = ({ plugin, ownTab = true }: { plugin: ResourcesPlugin; ownTab
     const fuel = own?.fuel.value ?? null;
 
     const body = () => {
-        if (user === undefined || !network) return <p className="text-muted-foreground p-6 text-sm">Reading the network…</p>;
-        if (!overview) return <div className="p-4"><Unread problem={network.overview.problem ?? ""} /></div>;
+        if (!network) return <p className="text-muted-foreground p-6 text-sm">Reading the network…</p>;
+        // THE PLUGIN COULD NOT BE STARTED, OR ITS FIRST QUERY FAILED: why, and the one thing to press. Never a page
+        // that goes on "Reading" for ever.
+        if (!overview) return <div className="p-4" data-testid="page-failed"><Unread problem={network.overview.problem ?? ""} onRetry={again} /></div>;
+        if (user === undefined) return <p className="text-muted-foreground p-6 text-sm">Reading the network…</p>;
         if (!overview.billing) {
             return (
                 <div className="rs-body space-y-2 p-3">
@@ -307,14 +310,14 @@ export const App = ({ plugin, ownTab = true }: { plugin: ResourcesPlugin; ownTab
                 <div className="grid grid-cols-1 gap-2 md:grid-cols-2 2xl:grid-cols-3">
                     <Card id="cpu-price" title="CPU price" sub={`${tokenLabel} per ms`.trim()}>
                         {noBars ? (
-                            <Unread problem={noBars} />
+                            <Unread problem={noBars} onRetry={again} />
                         ) : (
                             <Chart kind="line" id="cpu" title="CPU price over time" times={drawn.at} stamp={stamp} series={{ label: "at the end", color: 1, values: drawn.cpu }} format={priceText} />
                         )}
                     </Card>
                     <Card id="net-price" title="Network price" sub={`${tokenLabel} per kB`.trim()}>
                         {noBars ? (
-                            <Unread problem={noBars} />
+                            <Unread problem={noBars} onRetry={again} />
                         ) : (
                             <Chart kind="line" id="net" title="Network price over time" times={drawn.at} stamp={stamp} series={{ label: "at the end", color: 1, values: drawn.net }} format={priceText} />
                         )}
@@ -330,7 +333,7 @@ export const App = ({ plugin, ownTab = true }: { plugin: ResourcesPlugin; ownTab
                             ]}
                         />
                         {noBars ? (
-                            <Unread problem={noBars} />
+                            <Unread problem={noBars} onRetry={again} />
                         ) : (
                             <Chart
                                 kind="stack"
@@ -351,7 +354,7 @@ export const App = ({ plugin, ownTab = true }: { plugin: ResourcesPlugin; ownTab
                     </Card>
                     <Card id="disk-spot" title="Disk spot price" sub={`${perMb}, from the curve`}>
                         {noBars ? (
-                            <Unread problem={noBars} />
+                            <Unread problem={noBars} onRetry={again} />
                         ) : (
                             <Chart kind="line" id="spot" title="Disk spot price over time" times={drawn.at} stamp={stamp} series={{ label: "at the end", color: 1, values: drawn.spot }} format={priceText} />
                         )}
@@ -365,7 +368,7 @@ export const App = ({ plugin, ownTab = true }: { plugin: ResourcesPlugin; ownTab
                             ]}
                         />
                         {noBars ? (
-                            <Unread problem={noBars} />
+                            <Unread problem={noBars} onRetry={again} />
                         ) : (
                             <Chart kind="candle" id="surge" title="Disk surge fee over time" times={drawn.at} stamp={stamp} candles={drawn.surge} format={priceText} fromZero />
                         )}
@@ -376,12 +379,12 @@ export const App = ({ plugin, ownTab = true }: { plugin: ResourcesPlugin; ownTab
                         ) : !own ? (
                             <p className="text-muted-foreground py-4 text-sm">Reading your disk…</p>
                         ) : !holding ? (
-                            <Unread problem={own.holding.problem ?? ""} />
+                            <Unread problem={own.holding.problem ?? ""} onRetry={again} />
                         ) : (
                             <>
                                 {holding.history_on ? (
                                     own.bars.problem ? (
-                                        <Unread problem={own.bars.problem} />
+                                        <Unread problem={own.bars.problem} onRetry={again} />
                                     ) : (
                                         <>
                                             <Key
@@ -452,7 +455,7 @@ export const App = ({ plugin, ownTab = true }: { plugin: ResourcesPlugin; ownTab
                     ) : !own ? (
                         <p className="text-muted-foreground py-4 text-sm">Reading your disk…</p>
                     ) : (
-                        <Positions own={own} />
+                        <Positions own={own} onRetry={again} />
                     )}
                 </Card>
 
@@ -462,9 +465,9 @@ export const App = ({ plugin, ownTab = true }: { plugin: ResourcesPlugin; ownTab
                     ) : !own ? (
                         <p className="text-muted-foreground py-4 text-sm">Reading your history…</p>
                     ) : !own.holding.value ? (
-                        <Unread problem={own.holding.problem ?? ""} />
+                        <Unread problem={own.holding.problem ?? ""} onRetry={again} />
                     ) : own.history.problem ? (
-                        <Unread problem={own.history.problem} />
+                        <Unread problem={own.history.problem} onRetry={again} />
                     ) : (
                         <History holding={own.holding.value} rows={history} more={moreHistory} onOlder={() => void showOlder()} onKeep={keepHistory} />
                     )}
@@ -493,7 +496,7 @@ export const App = ({ plugin, ownTab = true }: { plugin: ResourcesPlugin; ownTab
                         </tbody>
                     </table>
                 ) : (
-                    <Unread problem={network?.params.problem ?? ""} />
+                    <Unread problem={network?.params.problem ?? ""} onRetry={again} />
                 )}
                 <p className="text-muted-foreground pt-2 text-xs">To read. Proposing a change is not available here yet.</p>
             </Card>
@@ -508,11 +511,12 @@ export const App = ({ plugin, ownTab = true }: { plugin: ResourcesPlugin; ownTab
             user={user ?? ""}
             billing={overview?.billing === true}
             fuel={fuel}
-            problem={own?.fuel.problem ?? null}
-            reading={Boolean(user) && overview?.billing === true && !own}
+            problem={own?.fuel.problem ?? autoFill?.problem ?? null}
+            reading={Boolean(user) && overview?.billing === true && (!own || !autoFill)}
             overview={overview}
+            kept={autoFill?.value ?? null}
             onSignIn={signIn}
-            onChanged={again}
+            onRetry={again}
         />
     );
 
