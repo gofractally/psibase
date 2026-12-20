@@ -99,8 +99,9 @@ fn files() -> files::apps::api::Proxy<Remote> {
 
 /// `notify(to)`.
 pub fn notify_action(to: &str) -> Result<Vec<u8>> {
-    let to = letters::number_of(to).ok_or_else(|| Error::new("not an account's name"))?;
-    Ok(psio::to_pssz(&(to,)))
+    // (The receiver by its NUMBER, whichever way it was written.)
+    let to = letters::account(to).ok_or_else(|| Error::new("not an account's name"))?;
+    Ok(psio::to_pssz(&(to.value,)))
 }
 
 pub fn notices_query(after: &str) -> String {

@@ -50,14 +50,26 @@ Known limit: letters dated ahead that a device first sees at one read, and
 whose ids start with the same 20 bits, share one notice of the badge. The
 count is the truth; a notice may stand for more than one letter.
 
-The `<receiver>` of `apps/mail/to/<receiver>` is made from the receiver's
-NUMBER (`api::outbox_name`), so it is one text however the account was
-written: a readable account's name as it is, and for a hashed account `_`
-and the 13 characters of its number's text (`_lahl5g6q6hxia`; the number's
-own text starts with `#`, which an address would have to escape, and no
-name has a `_`). The sender who writes the file, the receiver who reads it
-and the list of the letters sent all make or read the name there. A file
-in `to/` whose name is not one an account's number gives is not read.
+The `<receiver>` of `apps/mail/to/<receiver>` is THE ACCOUNT'S OWN TEXT, the
+text of its number (`api::outbox_name`), so it is one text however the
+account was written: a readable account's name (`bob`), and for a hashed
+account `#` and 13 characters (`#lahl5g6q6hxia`), the one written form such
+an account has everywhere. It is no rule of Mail's: Files takes the text as
+a name as it is, and where a name goes into an address it is escaped there.
+The sender who writes the file, the receiver who reads it and the list of
+the letters sent all make or read the name there. A file in `to/` whose
+name is not the text its own number gives (a hashed account's name, say) is
+not read.
+
+Wherever Mail takes an account (who a letter is for, the notice, what a box
+is bound to, who wrote a letter that was found) it takes the account's name
+or the text of its number, and compares by number. A letter says its writer
+as the writer's host wrote it. One thing waits outside Mail: the key
+directory (KeyRoots) is asked for the receiver's key with the text that was
+typed and takes a name only, so a letter to an account typed as `#` and 13
+characters is refused there (`"#..." is not an account name`); the test
+`a_letter_to_an_account_typed_as_its_number_is_sent_and_found` is ignored
+until it does.
 
 A box is `eph[33] || AES-256-GCM(pssz(Letter))` as `psibase_app_keys::seal_to`
 makes it, bound to the network, the account it is for, the app `mail` and a
