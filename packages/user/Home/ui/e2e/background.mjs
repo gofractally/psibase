@@ -199,27 +199,6 @@ try {
     /** How many stamps the card of `account` has, by the chain's own word (the app's service's `stamps`, read in a transaction the producer's account sends). */
     const stamps = (account) => reads(APP, "stamps", { account });
 
-    /**
-     * Home's account menu, open and DRAWN FOR GOOD (address-reload.mjs says why: Home draws the menu's rows again
-     * whenever what they say changes, and a row drawn again between the two looks of a press is a red of the walk's,
-     * not the page's). A condition, not a pause.
-     */
-    const menuAtRest = async (p) => {
-        const menu = await accountMenu(p);
-        await until("the account menu drawn for good", () =>
-            p.page.evaluate(async () => {
-                const panel = document.querySelector("#panel-me.open");
-                if (!panel) return false;
-                const was = panel.innerHTML;
-                for (let frame = 0; frame < 12; frame += 1) {
-                    await new Promise((drawn) => requestAnimationFrame(drawn));
-                    if (panel.innerHTML !== was) return false;
-                }
-                return true;
-            }),
-        );
-        return menu;
-    };
     /** Home's own page with its grid of icons in front: where a new person is, or by the network's menu. */
     const toGrid = async (p) => {
         const { page } = p;
@@ -268,7 +247,8 @@ try {
     /** Settings, section Apps, from the account's menu, with the app's switch scrolled into sight if it is there. */
     const toSwitches = async (p) => {
         const { page } = p;
-        await menuAtRest(p);
+        // (The library's account menu is open AND DRAWN FOR GOOD: Home draws its rows again when what they say changes.)
+        await accountMenu(p);
         await press(p, page, page, '#panel-me.open [data-do="me-settings"]:visible', 'the account menu: "Settings"');
         await page.waitForSelector("#settings:not([hidden])", { timeout: T });
         const pane = page.locator('#settings .st-pane[data-section="apps"]');
