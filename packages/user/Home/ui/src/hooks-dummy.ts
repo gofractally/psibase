@@ -13,14 +13,19 @@
 // which apps may read it, its question when an app's page reads with no line (`signedAsk`, the test's or the mock's
 // hand), its refusals, its notice of a transaction this browser did not send (`signedSeen`), its rows of those the
 // person was not told of (`signedFound`: one found while Home was closed), and what its frame's hello names (`names`).
+//
+// THE APPS' BADGES (hooks.ts `BadgeHooks`) are answered as each app's client plugin answers its own view: what the
+// sample says the app's badge is, in the one form (rust/psibase_client_plugin/src/badge.rs) as a page is handed it; an
+// app the sample says nothing for has no `badge` method. `badgeSay` is a plugin saying another value (its
+// `badge_changed`). The chain's time is the sample's own number (`chainTime`): no clock is read for it.
 import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
-import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundWhy, ChangedKey, Fuel, HomeHooks, Money, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedRow, SignedWhy, Watch } from "./hooks";
+import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundWhy, BadgeHooks, ChangedKey, Fuel, HomeHooks, Money, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedRow, SignedWhy, Watch } from "./hooks";
 import type { Role } from "./roles-hooks";
 import { elsewhereOf } from "./signed-wire";
 import type { StoreCard } from "./store";
 
 /** Everything watched, by its name in `HomeHooks`. */
-export type Watched = "fuel" | "money" | "changedKeys" | "rolesOf" | "myApps" | "apps" | "featured" | "app" | "settingsFile" | "isContact" | "provider" | "backgroundList" | "signedList";
+export type Watched = "fuel" | "money" | "changedKeys" | "rolesOf" | "myApps" | "apps" | "featured" | "app" | "settingsFile" | "isContact" | "provider" | "backgroundList" | "signedList" | "chainTime";
 /** What is read once. */
 export type ReadOnce = "categories" | "claimants" | "myHosts" | "madeMe";
 /** What the person does. */
@@ -38,6 +43,10 @@ export type Shown = "answered" | "pending" | "not-followed" | "waiting" | { erro
 
 const card = (account: string, name: string, line: string, category: string): StoreCard => ({ account, name, line, category, icon: "", preAdded: false });
 const role = (account: string, level: Role["level"], more: Partial<Role> = {}): Role => ({ account, authService: "auth-multi", level, public: false, owned: false, deeper: false, waiting: 0, ready: 0, ...more });
+
+/** The chain's time when the sample is first shown, in seconds: a number of the sample's own (no clock is read for it). */
+export const SAMPLE_TIME = 1_800_000_000;
+const [MINUTE, HOUR, DAY] = [60, 3600, 86400];
 
 /** The sample: one person's dock on a small network. */
 const sample = () => ({
@@ -80,6 +89,35 @@ const sample = () => ({
     signed: [] as SignedLine[],
     /** The supervisor's rows of the transactions applied as an account that this browser did not send, each with whether Home said the person was shown it. None. */
     elsewhere: [] as (SignedRow & { account: string; told: boolean })[],
+    /** The chain's time, in seconds: of the newest block the page was told of. */
+    chainTime: SAMPLE_TIME,
+    /**
+     * WHAT EACH APP'S CLIENT PLUGIN SAYS ITS BADGE IS, by app, as a page is handed it (badge.rs: a count, and at most
+     * eight notices, each an id, two lines of plain text, a place inside the app, and the time it is of). An app that
+     * is not here has no `badge` method.
+     */
+    badges: {
+        // (Three things wait; two of them it tells of, one from days ago.)
+        tokens: {
+            count: 3,
+            notices: [
+                { id: 41, title: "12.00 USD from carol3", text: "Waiting for you to accept", path: "/pending/41", at: SAMPLE_TIME - 20 },
+                { id: 38, title: "5.0000 psi from bob22", text: "Waiting for you to accept", path: "/pending/38", at: SAMPLE_TIME - 3 * DAY - 2 * HOUR },
+            ],
+        },
+        // (An id past what a page's number holds: said as digits in text.)
+        chat: { count: 12, notices: [{ id: "9007199254740993", title: "bob22", text: "Are we still on for Thursday?", path: "/with/bob22", at: SAMPLE_TIME - 2 * MINUTE }] },
+        // (More than an icon writes as it is.)
+        mail: { count: 1203, notices: [{ id: 7, title: "erin5", text: "Invoice for November", path: "/inbox/7", at: SAMPLE_TIME - HOUR }] },
+        // (Nothing waits.)
+        ipfs: { count: 0, notices: [] },
+        // (A count, and nothing to tell.)
+        vserver: { count: 2, notices: [] },
+        // (NOT THE FORM: a path that would take a press out of the app. Refused whole: this app has no badge.)
+        forum: { count: 5, notices: [{ id: 3, title: "Gardeners", text: "A reply to your topic", path: "https://forum.example/t/3", at: SAMPLE_TIME - MINUTE }] },
+        // (A notice stamped with a time that has not come: held back until the chain's time has reached it. The count is the app's own, and stands.)
+        exchange: { count: 1, notices: [{ id: 9, title: "Order filled", text: "Sold 10.0000 psi at 2.10", path: "/orders/9", at: SAMPLE_TIME + 10 * MINUTE }] },
+    } as Record<string, unknown>,
 });
 /** The supervisor's own limit: "Allow" pressed on a question that was up for less is refused (`too-soon`). */
 const SHOWN_AT_LEAST_MS = 1200;
@@ -140,6 +178,14 @@ export const hooksDummy = () => {
     };
     /** Whoever is told of each transaction an app submits in the background. */
     const acts = new Set<(event: BackgroundActed) => void>();
+    /** Whoever follows each app's badge (its `badge_changed`), whoever is told that the plugins' sessions are over, and each `badge` that was asked: of which app, as whom. */
+    const badgeHeard = new Map<string, Set<(args: unknown) => void>>();
+    const badgeSessions = new Set<() => void>();
+    const badgeAsked: { app: string; as: string }[] = [];
+    /** The plugins were started again (another account, or the sample is another): whoever follows one is told its session is over. */
+    const badgeOver = () => {
+        for (const over of [...badgeSessions]) over();
+    };
     /** What the supervisor says of an answer or a switch: its refusal where one was set (`refuse`), else what `turn` says having done it. */
     const turned = <What extends Turned>(what: What, args: unknown, turn: () => WhyOf<What> | undefined): Promise<{ ok: true } | { ok: false; why: WhyOf<What> }> => {
         done.push({ did: what, with: args });
@@ -185,11 +231,12 @@ export const hooksDummy = () => {
             said("changedKeys");
         });
 
-    const hooks: HomeHooks = {
+    const hooks: HomeHooks & BadgeHooks = {
         connect: () => undefined,
         began(account) {
             if (account !== null) data.account = account;
             for (const value of [...open.keys()]) said(value);
+            badgeOver();
         },
         fuel: watch("fuel", () => ({ ...data.fuel })),
         money: (token) => watch("money", () => (data.money[token] ? { ...data.money[token] } : null)),
@@ -319,6 +366,27 @@ export const hooksDummy = () => {
                 for (const row of data.elsewhere) if (row.account === data.account && ids.includes(row.id)) row.told = true;
                 return undefined;
             }),
+
+        // ---- the apps' badges, as each app's client plugin answers its own view (rust/psibase_client_plugin/src/badge.rs) ----
+        chainTime: watch("chainTime", () => data.chainTime),
+        badgeChannel: (app) => ({
+            // (What the plugin says now, as a page is handed it: its own copy. An app the sample says nothing for has no such method.)
+            call: (method) => {
+                badgeAsked.push({ app, as: data.account });
+                return Object.hasOwn(data.badges, app) ? Promise.resolve(structuredClone(data.badges[app])) : Promise.reject(new Error(`${app} has no method ${method}`));
+            },
+            on: (_event, handler) => {
+                let of = badgeHeard.get(app);
+                if (!of) badgeHeard.set(app, (of = new Set()));
+                of.add(handler);
+                return () => void of.delete(handler);
+            },
+            state: () => ({ user: data.account }),
+            onSession: (handler) => {
+                badgeSessions.add(handler);
+                return () => void badgeSessions.delete(handler);
+            },
+        }),
     };
 
     return {
@@ -422,6 +490,17 @@ export const hooksDummy = () => {
         signedFound(id: string, how: { account?: string; block?: number; at?: number; name?: string } = {}) {
             found(id, how);
         },
+        /**
+         * AN APP'S PLUGIN SAYS ITS BADGE IS ANOTHER (its `badge_changed`, with the whole new value): what it answers
+         * from here on, and whoever follows the app is told, each with a copy of its own. `value` is whatever a plugin
+         * could say: what is made of it is the reader's.
+         */
+        badgeSay(app: string, value: unknown) {
+            data.badges[app] = value;
+            for (const hear of [...(badgeHeard.get(app) ?? [])]) hear({ badge: structuredClone(value) });
+        },
+        /** Each `badge` that was asked, in order: of which app, as whom. */
+        badgeAsked,
         /** What the supervisor's frame says it answers of the record (its hello's `answers`): what it does not name it does not have. Whoever watches the list is handed it as it is then. */
         names(calls: readonly string[]) {
             named = [...calls];
@@ -444,6 +523,7 @@ export const hooksDummy = () => {
             refusals.clear();
             done.length = 0;
             retried.length = 0;
+            badgeAsked.length = 0;
             // (The questions that were up are over.)
             const were = asks;
             asks = [];
@@ -452,6 +532,8 @@ export const hooksDummy = () => {
             signedAsks = [];
             for (const one of wereSigned) tellSigned({ kind: "dock-signed-over", session: one.session, ask: one.ask });
             for (const value of [...open.keys()]) said(value);
+            // (And the plugins say the sample's badges again: as plugins that were started again.)
+            badgeOver();
         },
     };
 };
