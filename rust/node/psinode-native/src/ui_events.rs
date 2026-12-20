@@ -3575,11 +3575,19 @@ mod tests {
                         0,
                         packed("", 1, "plain", Some(&["alice"]), [0; 32]),
                     ),
-                    // The mark, and nobody: the empty account names nobody
+                    // The mark, and nobody: the empty account names nobody,
+                    // and so does a list of no accounts. THE NODE KEEPS THE
+                    // MARK ON BOTH (a UI event with named readers): "marked"
+                    // is not "has a reader", and this is where that is held.
                     emitted(
                         "tokens",
                         0,
                         packed("", 1 | MARK, "nobody", Some(&[""]), [0; 32]),
+                    ),
+                    emitted(
+                        "tokens",
+                        0,
+                        packed("", 1 | MARK, "no list", Some(&[]), [0; 32]),
                     ),
                     emitted(
                         "symbol",
