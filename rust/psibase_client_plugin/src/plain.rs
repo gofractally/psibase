@@ -4,6 +4,11 @@
 //! Such a line is short, it is one line, and every character of it is
 //! SHOWN: a character that is written as nothing, or that turns the text
 //! around it, could make a name look empty, or look like another name.
+//!
+//! THIS IS A SHARED RULE: an app that keeps a person's own name for a
+//! thing (a token, a contact, a folder, a device) holds it to [`line`]
+//! and does not write a rule of its own, so that a name one app refuses
+//! is refused by every app, for the same reason.
 
 /// A character that is written as nothing, or that turns the text around
 /// it: a zero-width space, the marks of a direction (an override, an

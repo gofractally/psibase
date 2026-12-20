@@ -344,11 +344,24 @@ fn an_apps_holding_offers_what_its_terms_allow_this_user() {
             .map(|r| (r.party.as_str(), r.name.as_str()))
             .collect::<Vec<_>>(),
         [
-            ("bridge", "Holding · type 17"),
+            // (No app's type is in a row's name: gofractally/psibase#2848.)
+            ("bridge", "Holding"),
             // An app's tag is its number: the escrow's ticket 8, never the
             // word 8 is the code of.
-            ("escrowapp", "Holding 8 · type 20"),
-            ("exchange", "Holding · type 16")
+            ("escrowapp", "Holding 8"),
+            ("exchange", "Holding")
+        ]
+    );
+    // The type is among each row's marks, after its terms.
+    assert_eq!(
+        h.rows
+            .iter()
+            .map(|r| marks(r).last().copied())
+            .collect::<Vec<_>>(),
+        [
+            Some("Account type 17"),
+            Some("Account type 20"),
+            Some("Account type 16")
         ]
     );
     // The beneficiary may withdraw: all of it at once by the row's own
@@ -392,7 +405,11 @@ fn an_apps_holding_offers_what_its_terms_allow_this_user() {
     assert!(exchange.note.is_empty());
     assert_eq!(
         marks(exchange),
-        ["You and @exchange may withdraw", "Kept when empty"]
+        [
+            "You and @exchange may withdraw",
+            "Kept when empty",
+            "Account type 16"
+        ]
     );
     // Only its trustee moves it: said where an action would stand. (One
     // of several under a tag: added to by the one transfer.)
@@ -410,7 +427,10 @@ fn an_apps_holding_offers_what_its_terms_allow_this_user() {
     let bridge = row_of(h, "bridge");
     assert_eq!(labels(&bridge.actions), ["Withdraw", "Deposit more"]);
     assert_eq!(bridge.actions[0].draft.amount, "3.0000");
-    assert_eq!(marks(bridge), ["Only you may withdraw", "All or nothing"]);
+    assert_eq!(
+        marks(bridge),
+        ["Only you may withdraw", "All or nothing", "Account type 17"]
+    );
     // A holding under one of the token rule's own types (none of a
     // keeper's): taken back by the one transfer, whole or in part.
     let plain = Case {
@@ -459,7 +479,10 @@ fn what_is_held_for_others_offers_what_each_rows_terms_allow_the_trustee() {
         ["Take back", "Deposit more"]
     );
     assert_eq!(row_of(b, "bob").actions[0].draft.option, between::TAKE_BACK);
-    assert_eq!(marks(row_of(b, "bob")), ["Only you may withdraw"]);
+    assert_eq!(
+        marks(row_of(b, "bob")),
+        ["Only you may withdraw", "Account type 16"]
+    );
     // The beneficiary alone: the trustee cannot take it back.
     let carol = row_of(b, "carol");
     assert_eq!(
@@ -471,7 +494,10 @@ fn what_is_held_for_others_offers_what_each_rows_terms_allow_the_trustee() {
         labels(&row_of(b, "dave").actions),
         ["Take back", "Deposit more"]
     );
-    assert_eq!(marks(row_of(b, "dave")), ["You and @dave may withdraw"]);
+    assert_eq!(
+        marks(row_of(b, "dave")),
+        ["You and @dave may withdraw", "Account type 16"]
+    );
     // All or nothing: the whole amount, which is not the user's to change.
     let erin = row_of(b, "erin");
     assert_eq!(labels(&erin.actions), ["Take back all", "Deposit more"]);
@@ -487,14 +513,15 @@ fn what_is_held_for_others_offers_what_each_rows_terms_allow_the_trustee() {
     assert_eq!(
         (frank.name.as_str(), labels(&frank.actions)),
         // (Its tag is the user's own number for it, 3: shown as 3.)
-        ("Holding 3 · type 18", vec!["Deposit more"])
+        ("Holding 3", vec!["Deposit more"])
     );
     assert_eq!(
         marks(frank),
         [
             "You and @frank may withdraw",
             "Anyone may deposit",
-            "Kept when empty"
+            "Kept when empty",
+            "Account type 18"
         ]
     );
     // Standing orders: whose, and withdrawing one's own.
@@ -504,7 +531,8 @@ fn what_is_held_for_others_offers_what_each_rows_terms_allow_the_trustee() {
         [
             "You and @gina may withdraw",
             "Your standing order",
-            "@gina's standing order"
+            "@gina's standing order",
+            "Account type 16"
         ]
     );
     assert_eq!(gina.marks[1].tone, "order");

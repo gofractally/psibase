@@ -208,6 +208,28 @@ type Query {
   token. It fails with `not-signed-in` if nobody is signed in.
   """
   ownNames(tokens: [Int!]!): [String!]
+  """
+  One side of the coin of each of these tokens (at most 100), in the
+  order given: what the token's ISSUER'S client plugin drew, or the
+  two tokens it said the coin is halves of, or neither (a view then
+  draws the wallet's own disc). `side`: 0 the front (the token), 1
+  the back (its issuer). `detail`: 0 as a list shows it (a drawing
+  of at most 4,096 bytes), 1 large (at most 16,384). A VIEW SHOWS A
+  DRAWING ONLY AS AN IMAGE (the `src` of an `img`), never as markup
+  of its own page, in a box whose size is the view's own; and it
+  says what the token is in its own text beside it: a coin is its
+  issuer's drawing, and may look like another token's. WHO IS
+  ASKED: only an issuer the person has accepted a token of (they
+  agreed to its terms), and only for its tokens that are in the
+  person's list; once, and what it answered is kept on this device
+  (at most 200 coins an account); `redraw_coin` forgets a token's.
+  Without a coin for every other token, and for each coin while it
+  is on its way: the field is answered at once and again when a
+  coin comes. Nothing of the person is passed to an issuer's
+  plugin: the token's number and its name. It fails with
+  `not-signed-in` if nobody is signed in.
+  """
+  coins(tokens: [Int!]!, side: Int!, detail: Int!): [ShownCoin!]
 }
 
 """
@@ -691,7 +713,12 @@ type GroupRow {
   party: String!
   """
   What the address is for: "Fuel", "Welcome · waiting", "Payment ·
-  waiting", "Holding · type 16", a sub-account's name, "Balance".
+  waiting", a sub-account's name, "Balance"; for any other escrow
+  what its keeper calls that kind of account where the keeper is
+  the token's issuer and its client plugin said so ("Auction
+  account"), else "Holding"; then the tag's number where it has a
+  tag ("Holding 3"). The type's number is not in it: it is the
+  last of `marks` ("Account type 16").
   For a payment that waits it begins with what its sender wrote (cut
   to a few words): text a person wrote, never searched for names.
   """
@@ -1523,4 +1550,47 @@ type ListedToken {
   status: String!
   "The accounts written `@name` in `to_claim`."
   names: [String!]!
+}
+
+"""
+ONE SIDE OF ONE TOKEN'S COIN AS A VIEW SHOWS IT (the live field
+`coins`). One of three: its issuer's drawing (`svg`); the halves of
+two other tokens' coins (`halves`: two of them); or neither, and a
+view draws the wallet's own plain disc.
+
+A VIEW SHOWS A DRAWING ONLY AS AN IMAGE (the `src` of an `img`), never
+as markup of its own page, in a box whose size is the view's own; and
+it says what the token is in its own text beside it. A coin is its
+issuer's drawing, and may look like another token's.
+"""
+type ShownCoin {
+  "The token's number."
+  token: Int!
+  "Its issuer's drawing: one whole SVG document; empty: there is none."
+  svg: String!
+  """
+  Where its issuer said the coin is half of each of two other
+  tokens' coins: the two, the left half first; empty otherwise. A
+  view shows the left half of the first beside the right half of the
+  second, under a rim of its own.
+  """
+  halves: [CoinHalf!]!
+}
+
+"One half of a coin that is halves ([`ShownCoin::halves`])."
+type CoinHalf {
+  "The token whose coin the half is of."
+  token: Int!
+  """
+  That token as it is called ("psi"), where it is in the person's
+  list; empty otherwise. What a view letters its own plain half
+  with.
+  """
+  label: String!
+  """
+  That token's coin, the same side at the same size, where its
+  issuer may be asked and drew one: one whole SVG document, shown
+  only as an image; empty: a view draws its own plain half.
+  """
+  svg: String!
 }

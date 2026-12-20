@@ -5378,10 +5378,7 @@ fn a_tokens_groups_are_read_from_both_of_its_lists_at_a_block() {
             .iter()
             .map(|r| (r.party.as_str(), r.name.as_str()))
             .collect::<Vec<_>>(),
-        [
-            ("bob", "Payment · waiting"),
-            ("exchange", "Holding · type 16")
-        ]
+        [("bob", "Payment · waiting"), ("exchange", "Holding")]
     );
     assert_eq!(g.held_for_you.rows[0].actions[0].label, "Claim");
     assert_eq!(g.held_by_you.rows[0].actions[0].label, "Take back");

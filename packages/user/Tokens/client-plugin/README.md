@@ -174,6 +174,51 @@ reads the row (a list opened, or its own next change), not at once.
 `tests/own_list.rs` holds all of the above, with a hashed issuer the host
 spells, one it does not, and a readable one.
 
+## A token's coin, and an app's names for its accounts (gofractally/psibase#2848)
+
+A token is shown as a coin with two sides, which its ISSUER'S client plugin
+draws, and what an app calls an account it keeps for a person ("Auction
+account") is the app's to say. Both are forms of the shared crate
+(`psibase_client_plugin::coin`, `::account_kinds`: each module's head is its
+rule); `src/coins.rs` is the wallet's side, and its head is the rule here.
+
+WHO IS ASKED. A plugin that is called runs as the person who is signed in,
+so asking tells the asked app, on this device, that this person's wallet
+showed its token. Only an issuer the person has ACCEPTED A TOKEN OF is asked
+anything: for a coin of its tokens that are in the person's list, and for
+its kinds where it keeps a row of the token for the person. Nobody else:
+not an app that holds a row for the person (anybody can open one), not the
+issuer of a token a link names, nobody for a visitor. What follows from it:
+somebody who sends a person a token of an issuer they ALREADY accepted has
+that issuer asked for one more of its own tokens; nobody can have a NEW
+issuer asked. What is passed is the token's number and its name (a coin),
+or nothing (kinds).
+
+ONCE, AND KEPT ON THE DEVICE. A coin is one row a side and size
+(`KeptCoin`, by the account's NUMBER and the issuer's), an app's kinds one
+row (`KeptKinds`); at most 200 coins an account (`CoinShelf` lists them,
+the oldest first, and the oldest is given up). What is kept is not asked
+again; what failed is not asked again while the plugin runs; `redraw_coin`
+forgets one token's coins. No clock anywhere. A list never waits for a
+coin: the live field `coins(tokens, side, detail)` is answered at once from
+what is had and again when a coin comes.
+
+WHAT COMES BACK IS UNTRUSTED. A drawing is one SVG document held to the
+form's allow list, refused whole where it does not pass, checked again
+when it is read from the device, and shown by a view ONLY as an image, in
+a box whose size is the view's, beside the token's name in the wallet's
+own words. A coin may also be "half of each of two other tokens' coins"
+(a share of a pool): each half is had under the same rule as any coin, a
+half whose own coin is halves is not followed, and the cut and the rim are
+the wallet's.
+
+A ROW'S NAME. An escrow an app keeps is "Holding" (with its tag's number
+where it has one), or what the token's issuer calls that kind of account;
+the type's number is the row's last mark and no longer in its name.
+
+`tests/coins.rs` holds all of the above; `tests/groups.rs` and
+`tests/words.rs` the row's name and mark.
+
 ## Who may call what
 
 Every method answers one class of caller (`src/callers.rs`: the table
@@ -478,10 +523,14 @@ SAYS is answered here, so that no view computes a word. Pure functions in
   whose issuer keeps its balances the issuer's answer). A row's NAME is
   what the address is for: `Fuel`; a payment that waits is
   `<what its sender wrote, cut to 18 characters> · waiting`, or
-  `Payment · waiting`; any other escrow is `Holding · type <n>`, or its
-  tag where that is a name (`deal-7 · type 20`); a sub-account is its
-  name. (The wallet knows no app's types: what an exchange calls its
-  trading balance is "Holding · type 16" until an app can say.) A row's
+  `Payment · waiting`; any other escrow is `Holding`, with its tag's
+  number where it has a tag (`Holding 3`); a sub-account is its name.
+  The type an app gave an escrow is not in the name: it is the last of
+  the row's marks (`Account type 16`). Where the escrow's keeper is the
+  token's ISSUER, the user accepted the token, and the issuer's client
+  plugin says what it calls that kind of account (the form
+  `account_kinds`: `Auction account`), the row is called that in place
+  of `Holding` (`coins.rs`: who is asked, once, and what is kept). A row's
   ACTIONS are drafts, done as any (`form`, `place`): `Claim`, `Accept
   <token>'s terms to claim` (the acceptance and the claim, one
   transaction: its form says whose terms), `Send back`, `Take back`,

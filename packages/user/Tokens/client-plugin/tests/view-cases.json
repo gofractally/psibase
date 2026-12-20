@@ -25060,7 +25060,7 @@
       ]
     },
     {
-      "name": "a row's action: Deposit more (Holding 8 · type 20, what apps hold for the account: one it may withdraw from, one only the app moves)",
+      "name": "a row's action: Deposit more (Holding 8, what apps hold for the account: one it may withdraw from, one only the app moves)",
       "asked": {
         "kind": "between",
         "token": 1,
@@ -25182,7 +25182,7 @@
       ]
     },
     {
-      "name": "a row's action: Take back all (Holding · type 17, what the account holds for others, by its terms)",
+      "name": "a row's action: Take back all (Holding, what the account holds for others, by its terms)",
       "asked": {
         "kind": "between",
         "token": 1,
@@ -25309,7 +25309,7 @@
       ]
     },
     {
-      "name": "a row's action: Withdraw my standing order (Holding · type 16, what the account holds for others, by its terms)",
+      "name": "a row's action: Withdraw my standing order (Holding, what the account holds for others, by its terms)",
       "asked": {
         "kind": "order",
         "token": 1,
@@ -34331,7 +34331,7 @@
               "key": "bridge/alice/17/0",
               "what": "holding",
               "party": "bridge",
-              "name": "Holding · type 17",
+              "name": "Holding",
               "memo": "",
               "amount": "3.0000",
               "figure": "3.0000",
@@ -34344,6 +34344,10 @@
                 },
                 {
                   "text": "All or nothing",
+                  "tone": "plain"
+                },
+                {
+                  "text": "Account type 17",
                   "tone": "plain"
                 }
               ],
@@ -34486,13 +34490,18 @@
               "key": "escrowapp/alice/20/8",
               "what": "holding",
               "party": "escrowapp",
-              "name": "Holding 8 · type 20",
+              "name": "Holding 8",
               "memo": "",
               "amount": "9.0000",
               "figure": "9.0000",
               "note": "only @escrowapp moves it",
               "detail": [],
-              "marks": [],
+              "marks": [
+                {
+                  "text": "Account type 20",
+                  "tone": "plain"
+                }
+              ],
               "actions": [
                 {
                   "label": "Deposit more",
@@ -34592,7 +34601,7 @@
               "key": "exchange/alice/16/0",
               "what": "holding",
               "party": "exchange",
-              "name": "Holding · type 16",
+              "name": "Holding",
               "memo": "",
               "amount": "12.5000",
               "figure": "12.5000",
@@ -34605,6 +34614,10 @@
                 },
                 {
                   "text": "Kept when empty",
+                  "tone": "plain"
+                },
+                {
+                  "text": "Account type 16",
                   "tone": "plain"
                 }
               ],
@@ -34807,17 +34820,17 @@
         "Name",
         "Amount",
         "bridge",
-        "Holding · type 17",
+        "Holding",
         "3.0000",
         "Withdraw",
         "Deposit more",
         "escrowapp",
-        "Holding 8 · type 20",
+        "Holding 8",
         "9.0000",
         "only @escrowapp moves it",
         "Deposit more",
         "exchange",
-        "Holding · type 16",
+        "Holding",
         "12.5000",
         "Withdraw",
         "Deposit more",
@@ -34832,14 +34845,17 @@
         "bridge/alice/17/0": [
           "Only you may withdraw",
           "All or nothing",
+          "Account type 17",
           "Place a standing order"
         ],
         "escrowapp/alice/20/8": [
+          "Account type 20",
           "Place a standing order"
         ],
         "exchange/alice/16/0": [
           "You and @exchange may withdraw",
           "Kept when empty",
+          "Account type 16",
           "Place a standing order"
         ],
         "alice/alice/0/0": [
@@ -34949,7 +34965,7 @@
               "key": "alice/bob/16/0",
               "what": "holding",
               "party": "bob",
-              "name": "Holding · type 16",
+              "name": "Holding",
               "memo": "",
               "amount": "1.0000",
               "figure": "1.0000",
@@ -34958,6 +34974,10 @@
               "marks": [
                 {
                   "text": "Only you may withdraw",
+                  "tone": "plain"
+                },
+                {
+                  "text": "Account type 16",
                   "tone": "plain"
                 }
               ],
@@ -35100,13 +35120,18 @@
               "key": "alice/carol/16/0",
               "what": "holding",
               "party": "carol",
-              "name": "Holding · type 16",
+              "name": "Holding",
               "memo": "",
               "amount": "2.0000",
               "figure": "2.0000",
               "note": "only @carol moves it",
               "detail": [],
-              "marks": [],
+              "marks": [
+                {
+                  "text": "Account type 16",
+                  "tone": "plain"
+                }
+              ],
               "actions": [
                 {
                   "label": "Deposit more",
@@ -35206,7 +35231,7 @@
               "key": "alice/dave/16/0",
               "what": "holding",
               "party": "dave",
-              "name": "Holding · type 16",
+              "name": "Holding",
               "memo": "",
               "amount": "3.0000",
               "figure": "3.0000",
@@ -35215,6 +35240,10 @@
               "marks": [
                 {
                   "text": "You and @dave may withdraw",
+                  "tone": "plain"
+                },
+                {
+                  "text": "Account type 16",
                   "tone": "plain"
                 }
               ],
@@ -35357,7 +35386,7 @@
               "key": "alice/erin/17/0",
               "what": "holding",
               "party": "erin",
-              "name": "Holding · type 17",
+              "name": "Holding",
               "memo": "",
               "amount": "4.0000",
               "figure": "4.0000",
@@ -35370,6 +35399,10 @@
                 },
                 {
                   "text": "All or nothing",
+                  "tone": "plain"
+                },
+                {
+                  "text": "Account type 17",
                   "tone": "plain"
                 }
               ],
@@ -35514,7 +35547,7 @@
               "key": "alice/frank/18/3",
               "what": "holding",
               "party": "frank",
-              "name": "Holding 3 · type 18",
+              "name": "Holding 3",
               "memo": "",
               "amount": "0.0000",
               "figure": "0.0000",
@@ -35531,6 +35564,10 @@
                 },
                 {
                   "text": "Kept when empty",
+                  "tone": "plain"
+                },
+                {
+                  "text": "Account type 18",
                   "tone": "plain"
                 }
               ],
@@ -35633,7 +35670,7 @@
               "key": "alice/gina/16/0",
               "what": "holding",
               "party": "gina",
-              "name": "Holding · type 16",
+              "name": "Holding",
               "memo": "",
               "amount": "6.0000",
               "figure": "6.0000",
@@ -35651,6 +35688,10 @@
                 {
                   "text": "@gina's standing order",
                   "tone": "order"
+                },
+                {
+                  "text": "Account type 16",
+                  "tone": "plain"
                 }
               ],
               "actions": [
@@ -35804,31 +35845,31 @@
         "Name",
         "Amount",
         "bob",
-        "Holding · type 16",
+        "Holding",
         "1.0000",
         "Take back",
         "Deposit more",
         "carol",
-        "Holding · type 16",
+        "Holding",
         "2.0000",
         "only @carol moves it",
         "Deposit more",
         "dave",
-        "Holding · type 16",
+        "Holding",
         "3.0000",
         "Take back",
         "Deposit more",
         "erin",
-        "Holding · type 17",
+        "Holding",
         "4.0000",
         "Take back all",
         "Deposit more",
         "frank",
-        "Holding 3 · type 18",
+        "Holding 3",
         "0.0000",
         "Deposit more",
         "gina",
-        "Holding · type 16",
+        "Holding",
         "6.0000",
         "Take back",
         "Deposit more",
@@ -35837,30 +35878,36 @@
       "says_when_open": {
         "alice/bob/16/0": [
           "Only you may withdraw",
+          "Account type 16",
           "Place a standing order"
         ],
         "alice/carol/16/0": [
+          "Account type 16",
           "Place a standing order"
         ],
         "alice/dave/16/0": [
           "You and @dave may withdraw",
+          "Account type 16",
           "Place a standing order"
         ],
         "alice/erin/17/0": [
           "Only you may withdraw",
           "All or nothing",
+          "Account type 17",
           "Place a standing order"
         ],
         "alice/frank/18/3": [
           "You and @frank may withdraw",
           "Anyone may deposit",
           "Kept when empty",
+          "Account type 18",
           "Place a standing order"
         ],
         "alice/gina/16/0": [
           "You and @gina may withdraw",
           "Your standing order",
           "@gina's standing order",
+          "Account type 16",
           "Withdraw my standing order"
         ],
         "alice/alice/0/0": [
@@ -35999,7 +36046,7 @@
               "key": "exchange/alice/16/0",
               "what": "holding",
               "party": "exchange",
-              "name": "Holding · type 16",
+              "name": "Holding",
               "memo": "",
               "amount": "12.5000",
               "figure": "12.5000",
@@ -36016,6 +36063,10 @@
                 },
                 {
                   "text": "Kept when empty",
+                  "tone": "plain"
+                },
+                {
+                  "text": "Account type 16",
                   "tone": "plain"
                 }
               ],
@@ -36090,7 +36141,7 @@
               "key": "alice/bob/16/0",
               "what": "holding",
               "party": "bob",
-              "name": "Holding · type 16",
+              "name": "Holding",
               "memo": "",
               "amount": "1.0000",
               "figure": "1.0000",
@@ -36103,6 +36154,10 @@
                 },
                 {
                   "text": "You and @bob may withdraw",
+                  "tone": "plain"
+                },
+                {
+                  "text": "Account type 16",
                   "tone": "plain"
                 }
               ],
@@ -36176,7 +36231,7 @@
         "5.0000",
         "Frozen by the token's issuer: it can be neither claimed nor sent back nor taken back until it is unfrozen.",
         "exchange",
-        "Holding · type 16",
+        "Holding",
         "12.5000",
         "Frozen by the token's issuer: nothing goes in or out until it is unfrozen.",
         "HELD BY YOU FOR OTHERS",
@@ -36186,7 +36241,7 @@
         "Name",
         "Amount",
         "bob",
-        "Holding · type 16",
+        "Holding",
         "1.0000",
         "Frozen by the token's issuer: nothing goes in or out until it is unfrozen.",
         "10.0000",
@@ -36202,11 +36257,13 @@
           "Frozen",
           "You and @exchange may withdraw",
           "Kept when empty",
+          "Account type 16",
           "Place a standing order"
         ],
         "alice/bob/16/0": [
           "Frozen",
           "You and @bob may withdraw",
+          "Account type 16",
           "Place a standing order"
         ],
         "alice/alice/0/0": [
@@ -36338,7 +36395,7 @@
               "key": "exchange/alice/16/0",
               "what": "holding",
               "party": "exchange",
-              "name": "Holding · type 16",
+              "name": "Holding",
               "memo": "",
               "amount": "12.5000",
               "figure": "12.5000",
@@ -36351,6 +36408,10 @@
                 },
                 {
                   "text": "Kept when empty",
+                  "tone": "plain"
+                },
+                {
+                  "text": "Account type 16",
                   "tone": "plain"
                 }
               ],
@@ -36384,7 +36445,7 @@
               "key": "alice/bob/16/0",
               "what": "holding",
               "party": "bob",
-              "name": "Holding · type 16",
+              "name": "Holding",
               "memo": "",
               "amount": "1.0000",
               "figure": "1.0000",
@@ -36393,6 +36454,10 @@
               "marks": [
                 {
                   "text": "You and @bob may withdraw",
+                  "tone": "plain"
+                },
+                {
+                  "text": "Account type 16",
                   "tone": "plain"
                 }
               ],
@@ -36429,7 +36494,7 @@
         "5.0000",
         "The token is cancelled: nothing of it moves again.",
         "exchange",
-        "Holding · type 16",
+        "Holding",
         "12.5000",
         "The token is cancelled: nothing of it moves again.",
         "HELD BY YOU FOR OTHERS",
@@ -36439,7 +36504,7 @@
         "Name",
         "Amount",
         "bob",
-        "Holding · type 16",
+        "Holding",
         "1.0000",
         "The token is cancelled: nothing of it moves again.",
         "10.0000",
@@ -36452,10 +36517,12 @@
         ],
         "exchange/alice/16/0": [
           "You and @exchange may withdraw",
-          "Kept when empty"
+          "Kept when empty",
+          "Account type 16"
         ],
         "alice/bob/16/0": [
-          "You and @bob may withdraw"
+          "You and @bob may withdraw",
+          "Account type 16"
         ],
         "alice/alice/0/0": [
           "What others send waits for you"
@@ -36827,7 +36894,7 @@
               "key": "exchange/alice/16/0",
               "what": "holding",
               "party": "exchange",
-              "name": "Holding · type 16",
+              "name": "Holding",
               "memo": "",
               "amount": "40",
               "figure": "40",
@@ -36840,6 +36907,10 @@
                 },
                 {
                   "text": "Kept when empty",
+                  "tone": "plain"
+                },
+                {
+                  "text": "Account type 16",
                   "tone": "plain"
                 }
               ],
@@ -37278,7 +37349,7 @@
         "Name",
         "Amount",
         "exchange",
-        "Holding · type 16",
+        "Holding",
         "40",
         "Withdraw",
         "Deposit more",
@@ -37299,6 +37370,7 @@
         "exchange/alice/16/0": [
           "You and @exchange may withdraw",
           "Kept when empty",
+          "Account type 16",
           "Place a standing order",
           "Freeze",
           "Take as issuer"

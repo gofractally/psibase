@@ -36,6 +36,7 @@ pub mod logic;
 pub mod standing;
 
 pub mod callers;
+pub mod coins;
 #[cfg(feature = "audit-faults")]
 pub mod faults;
 pub mod live;
@@ -67,7 +68,7 @@ psibase_client_plugin::export! {
     interfaces: [api::api::Tag, api::events::api::Tag],
     tables: [state::Token, state::Balance, state::Waiting, state::HeldRow, state::Sync, state::RequestRow, state::Watched,
         state::Issued, state::StandingRow, state::Reader, state::Asked, state::SubName, state::StandingTo, state::Approved,
-        own_list::OwnList],
+        own_list::OwnList, coins::KeptCoin, coins::CoinShelf, coins::KeptKinds],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         // (The host's switch: say what is answered from the picture.)
         if let Some(taken) = client_picture::host_message(&m) {

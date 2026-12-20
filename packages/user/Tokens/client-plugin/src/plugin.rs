@@ -484,6 +484,25 @@ pub async fn own_balance(token_id: u32) -> Result<Option<api::OneBalance>> {
 const SEES_AND_KEEPS: u8 =
     tokens_core::token_flag::ISSUER_SEES_ALL | tokens_core::token_flag::KEEPS_HISTORY;
 
+/// WHETHER THE USER ACCEPTED A TOKEN OF THIS ISSUER (the account of this
+/// number): they agreed to its terms, which is what lets the wallet ask
+/// that issuer's client plugin for anything (`coins`). Of the user's
+/// balances as the wallet's tables hold them.
+fn accepted_a_token_of(issuer: u64) -> bool {
+    let shown = state::shown().unwrap_or_default();
+    shown
+        .balances
+        .iter()
+        .filter(|balance| balance.accepted)
+        .filter_map(|balance| {
+            shown
+                .tokens
+                .iter()
+                .find(|token| token.id == balance.token_id)
+        })
+        .any(|token| crate::names::number_of(&state::token_info(token).issuer) == Some(issuer))
+}
+
 async fn known_token(id: u32) -> Result<api::TokenInfo> {
     token(id)
         .await?
@@ -2998,6 +3017,30 @@ impl ApiHandler for Tokens {
                 }
                 false => None,
             };
+            // WHAT THE TOKEN'S ISSUER CALLS THE ACCOUNT IT KEEPS FOR THE
+            // USER: its client plugin's to say, and asked only where the
+            // user accepted a token of that issuer and the issuer holds
+            // a row of this one for them (`coins`: who is asked, and
+            // when). At once from what is had; the rows are worded again
+            // when it answers.
+            let issuer = crate::names::number_of(&info.issuer).filter(|n| *n != 0);
+            let held_by_issuer = group_lines.iter().any(|line| {
+                line.address.kind >= api::link::FIRST_KEEPER_KIND
+                    && api::same_account(&line.address.beneficiary, &user)
+                    && api::same_account(&line.address.trustee, &info.issuer)
+            });
+            let kinds = match issuer {
+                // (`info` names its issuer by its spelling where the host
+                // has one: `token`.)
+                Some(issuer)
+                    if held_by_issuer
+                        && crate::coins::addressed(&info.issuer)
+                        && accepted_a_token_of(issuer) =>
+                {
+                    crate::coins::kinds_of(me, issuer, &info.issuer).await?
+                }
+                _ => Vec::new(),
+            };
             // (Its accounts by their spellings.)
             let mut groups = crate::names::worded_now(|| {
                 show::groups(show::GroupFacts {
@@ -3010,6 +3053,7 @@ impl ApiHandler for Tokens {
                     kept: kept.clone(),
                     more_mine: after_mine.is_some(),
                     more_held: after_held.is_some(),
+                    kinds: &kinds,
                 })
             })
             .await?;
@@ -5845,5 +5889,11 @@ impl ApiHandler for Tokens {
         own_view_only()?;
         signed_in()?;
         crate::own_list::fold_issuer(issuer, folded).await
+    }
+
+    async fn redraw_coin(&self, token: u32) -> Result<()> {
+        own_view_only()?;
+        signed_in()?;
+        crate::coins::redraw(token).await
     }
 }

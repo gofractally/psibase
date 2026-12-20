@@ -413,6 +413,16 @@ fn one(method: &str) -> Envelope {
     found.remove(0)
 }
 
+/// WHAT THE PLUGIN ASKED OF OTHER APPS' PLUGINS with `method` since this
+/// was last asked: each request as it went out (to whom, its number, its
+/// bytes), taken.
+pub fn asked_of_apps(method: &str) -> Vec<Envelope> {
+    take(method)
+        .into_iter()
+        .filter(|e| e.to != HOST && e.in_reply_to.is_none())
+        .collect()
+}
+
 /// What the host keeps of one of the plugin's kept tables: each row's key
 /// and the row, as the plugin wrote them.
 pub fn kept_rows(table: &str) -> Vec<(Vec<u8>, Vec<u8>)> {

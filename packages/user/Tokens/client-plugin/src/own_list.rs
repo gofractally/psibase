@@ -227,7 +227,7 @@ pub fn issuer_moved(
 /// a number itself, `state::token_info` and `names::called`: one that
 /// does not read back is a fault of the plugin's, and a group of "no
 /// issuer" that can be neither folded nor moved would hide it.)
-fn issuer_of(token: &api::TokenInfo) -> std::result::Result<u64, String> {
+pub fn issuer_of(token: &api::TokenInfo) -> std::result::Result<u64, String> {
     names::number_of(&token.issuer)
         .filter(|number| *number != 0)
         .ok_or_else(|| issuer_not_read(token.id, &token.issuer))

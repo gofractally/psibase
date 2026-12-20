@@ -5,7 +5,7 @@
 //! (`rt::testing`), as an app's own tests read it.
 
 use pcp::account_kinds::{self, AccountKind};
-use pcp::coin::{self, Coin};
+use pcp::coin::{self, Coin, Halves};
 use pcp::envelope::{Envelope, HOST, OK};
 use pcp::rt::testing as host;
 use pcp::{Incoming, LocalFuture, Result};
@@ -36,6 +36,12 @@ fn drawn(token: u32, name: &str, side: u8, detail: u8) -> Option<String> {
     })
 }
 
+/// The two tokens a pool's share is named after ("pool-3-4").
+fn pair_of(name: &str) -> Option<(u32, u32)> {
+    let (left, right) = name.strip_prefix("pool-")?.split_once('-')?;
+    Some((left.parse().ok()?, right.parse().ok()?))
+}
+
 // ---------------------------------------------------------------------
 // A plugin that keeps the rules
 
@@ -56,6 +62,11 @@ mod good {
 
     impl ApiHandler for Plugin {
         async fn coin(&self, token: u32, name: String, side: u8, detail: u8) -> Result<Coin> {
+            // A share of a pool of two tokens: its front is half of each
+            // of theirs. The pair is in the name: nothing is read for it.
+            if let (coin::FRONT, Some((left, right))) = (side, pair_of(&name)) {
+                return coin::halves(token, side, detail, left, right);
+            }
             coin::answer(side, detail, |side, detail| {
                 drawn(token, &name, side, detail)
             })
@@ -185,6 +196,7 @@ mod scripts {
         async fn coin(&self, _token: u32, _name: String, _side: u8, _detail: u8) -> Result<Coin> {
             Ok(Coin {
                 svg: document(r#"<image href="https://example.org/seen.png"/>"#),
+                halves: None,
             })
         }
         async fn account_kinds(&self) -> Result<Vec<AccountKind>> {
@@ -381,6 +393,10 @@ mod wallet {
             detail: u8,
         ) -> Result<String> {
             Ok(match coin::ask(&issuer, token, &name, side, detail).await {
+                Ok(Coin {
+                    halves: Some(halves),
+                    ..
+                }) => format!("halves: {} {}", halves.left, halves.right),
                 Ok(coin) => coin.svg,
                 Err(none) => format!("none: {}", none.message()),
             })
@@ -454,8 +470,118 @@ fn the_wallet_passes_the_token_and_its_name_and_nothing_of_the_holder() {
 
     // A coin that is allowed is taken as it is.
     let good = drawn(7, "b271213", coin::BACK, coin::LARGE).unwrap();
-    let answer = wallet_answers(&asked, OK, psio::to_pssz(&Coin { svg: good.clone() }));
+    let answer = wallet_answers(
+        &asked,
+        OK,
+        psio::to_pssz(&Coin {
+            svg: good.clone(),
+            halves: None,
+        }),
+    );
     assert_eq!(psio::from_pssz::<String>(&answer).unwrap(), good);
+}
+
+/// A COIN THAT IS HALVES OF TWO OTHER TOKENS' COINS: two numbers and no
+/// picture. The faults this catches: a plugin that reads to find the
+/// pair; halves that come WITH a drawing (which of the two would a wallet
+/// show?); halves of the token itself, of one token twice, or of no
+/// token, which a wallet would go round on or cut from nothing.
+#[test]
+fn a_coin_may_be_halves_of_two_other_tokens_and_nothing_else_with_it() {
+    // The plugin says it the same to everybody, and asks nobody.
+    let got = coin::testing::asked(
+        good::dispatcher,
+        "mint",
+        9,
+        "pool-3-4",
+        coin::FRONT,
+        coin::LIST,
+    )
+    .unwrap()
+    .expect("a coin");
+    assert_eq!(
+        got,
+        Coin {
+            svg: String::new(),
+            halves: Some(Halves { left: 3, right: 4 }),
+        }
+    );
+    // Its back is its issuer's own drawing, as any coin's.
+    let back = coin::testing::asked(
+        good::dispatcher,
+        "mint",
+        9,
+        "pool-3-4",
+        coin::BACK,
+        coin::LIST,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!((back.halves, back.svg.is_empty()), (None, false));
+    // A pair that names the token itself is no coin: said, to everybody.
+    assert_eq!(
+        coin::testing::asked(
+            good::dispatcher,
+            "mint",
+            9,
+            "pool-9-4",
+            coin::FRONT,
+            coin::LIST
+        ),
+        Ok(None)
+    );
+
+    // THE WALLET'S SIDE: the two numbers, as they came.
+    let shown = |name: &str| {
+        psio::to_pssz(&(
+            "mint".to_string(),
+            9u32,
+            name.to_string(),
+            coin::FRONT,
+            coin::LIST,
+        ))
+    };
+    let said = |coin: Coin| {
+        let asked = wallet_asks("shown", shown("pool-3-4"));
+        psio::from_pssz::<String>(&wallet_answers(&asked, OK, psio::to_pssz(&coin))).unwrap()
+    };
+    let halves = |left, right| Some(Halves { left, right });
+    assert_eq!(
+        said(Coin {
+            svg: String::new(),
+            halves: halves(3, 4)
+        }),
+        "halves: 3 4"
+    );
+    // Refused whole: with a drawing, of itself, of one token twice, of none.
+    for coin in [
+        Coin {
+            svg: document(""),
+            halves: halves(3, 4),
+        },
+        Coin {
+            svg: String::new(),
+            halves: halves(9, 4),
+        },
+        Coin {
+            svg: String::new(),
+            halves: halves(3, 9),
+        },
+        Coin {
+            svg: String::new(),
+            halves: halves(3, 3),
+        },
+        Coin {
+            svg: String::new(),
+            halves: halves(0, 4),
+        },
+        Coin {
+            svg: String::new(),
+            halves: halves(3, 0),
+        },
+    ] {
+        assert_eq!(said(coin), format!("none: {}", coin::NOT_HALVES));
+    }
 }
 
 #[test]
@@ -479,7 +605,7 @@ fn the_wallet_refuses_whole_a_coin_that_is_not_allowed_and_takes_every_failure_f
         document(r#"<image href="https://example.org/seen.png"/>"#),
         document(&" ".repeat(coin::LIST_MAX_BYTES)),
     ] {
-        let got = said(OK, psio::to_pssz(&Coin { svg }));
+        let got = said(OK, psio::to_pssz(&Coin { svg, halves: None }));
         assert!(got.starts_with("none: coin: "), "{got}");
     }
     // Not a coin at all.

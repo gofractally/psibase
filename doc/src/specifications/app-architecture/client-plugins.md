@@ -778,6 +778,20 @@ comparison first.
   nobody else. An app's events go to its own views only, so the landing page asks the cards
   again every second or two while it is looked at; a card is answered from what a plugin
   holds, with no request to the node.
+- **A token's coin is its issuer's to draw; an app's kinds of account are the app's to name
+  (gofractally/psibase#2848).** Two more conventions, as optional as `card`
+  (`rust/psibase_client_plugin/src/coin.rs`, `account_kinds.rs`; each module's head is the
+  rule). `coin(token, name, side, detail) -> Coin`: one side of a token's coin, as one SVG
+  document held to an allow list, or "half of each of two other tokens' coins" (two numbers,
+  which the wallet puts together). `account_kinds() -> [(kind, name)]`: what the app calls
+  the kinds of account it keeps for people ("Auction account"). Both are a function of their
+  arguments and of the plugin's own code: no query, no table, no clock, the same answer to
+  every caller; a plugin's tests hold it to that with the kit in each module (`testing`).
+  The wallet's plugin asks them through the broker and passes nothing of the person. A
+  called plugin runs as the person who is signed in, so WHO IS ASKED is a rule of the
+  wallet's (`packages/user/Tokens/client-plugin/src/coins.rs`): only an issuer the person
+  accepted a token of, once, and the answer is kept on the device. What an issuer drew is
+  untrusted: a view shows it only as an image.
 - **What needs no account needs none.** A broker for nobody (the guest) gives every plugin
   `login("", service, chain)`; public reads work; nothing reaches the vault. The chain's head
   is a host subscription that asks nothing of any service (`host.subscribe_head`), so a
@@ -2310,6 +2324,15 @@ Known shortcuts and gaps in the prototype:
   drafts, a composer of more than one line (`\n` in the line stands for a new line), a
   community's hue as a colour, opening a topic AT a post (the plugin has no page "around
   post N", so a notification opens its topic from the top).
+
+- **Coins and an app's kinds of account (#2848).** *Built, on the branch of pull request
+  2871:* the two forms and their kits (`rust/psibase_client_plugin/src/coin.rs`,
+  `account_kinds.rs`, `plain.rs`); psi's plugin answering both
+  (`packages/user/Psi/client-plugin/src/coin.rs`); the wallet's plugin asking, keeping and
+  answering its own view (`packages/user/Tokens/client-plugin/src/coins.rs`, the live field
+  `coins`, the call `redraw_coin`). *Not built:* a host call "as nobody"
+  (gofractally/psibase#2866), which would let a wallet ask any issuer; an app's kinds asked
+  of a keeper that is not the token's issuer.
 
 ## Where legacy code departs from these principles
 

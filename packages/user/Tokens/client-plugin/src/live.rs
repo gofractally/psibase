@@ -92,6 +92,7 @@
 use crate::api::live_schema::MAX_TOKENS;
 use crate::api::{self, ApiHandler};
 use crate::callers;
+use crate::coins;
 use crate::named::Named;
 use crate::names;
 use crate::own_list;
@@ -124,6 +125,31 @@ thread_local! {
     /// How many times the person changed their own list of tokens (a name
     /// of their own, the order, the groups: `own_list`).
     static OWN_LIST: Cell<u64> = const { Cell::new(0) };
+}
+
+thread_local! {
+    /// How many times a coin came from an issuer's plugin, or was
+    /// forgotten (`coins`).
+    static COINS: Cell<u64> = const { Cell::new(0) };
+    /// How many times an app's plugin said what it calls its kinds of
+    /// account (`coins::kinds_of`).
+    static KINDS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Says that a coin an open query may show came from its issuer's plugin,
+/// or was forgotten (`coins`): the queries that select coins are answered
+/// from what is had now, and nothing else is read again: it is no change
+/// of the chain's.
+pub fn announce_coins() {
+    let _ = COINS.try_with(|n| n.set(n.get() + 1));
+    let _ = CHANGED.try_with(Signal::notify_all);
+}
+
+/// Says that an app's plugin said what it calls its kinds of account
+/// (`coins::kinds_of`): a token's rows are worded again.
+pub fn announce_kinds() {
+    let _ = KINDS.try_with(|n| n.set(n.get() + 1));
+    let _ = CHANGED.try_with(Signal::notify_all);
 }
 
 /// Says that the person changed their own list of tokens on this device
@@ -314,6 +340,18 @@ pub enum Need {
     /// account is never what another's query is answered from, though no
     /// host signs a second account into a live instance.
     OwnList(u64),
+    /// One side, at one size, of the coins of `tokens`, as far as they
+    /// are had (`coins::shown`), for the account of this NUMBER.
+    /// `listed`: the tokens of the person's list, each with whether its
+    /// issuer's plugin may be asked, as the field decided it from the
+    /// person's balances.
+    Coins {
+        user: u64,
+        listed: Vec<coins::Wanted>,
+        tokens: Vec<u32>,
+        side: u8,
+        detail: u8,
+    },
 }
 
 impl Need {
@@ -328,6 +366,13 @@ impl Need {
             // (The device's, and changed only by this plugin's own
             // intents: no event of the chain makes it be read again.)
             Need::OwnList(_) => OWN_LIST.with(Cell::get),
+            // (Had from what this plugin holds, at no cost: taken again
+            // with every change, so that what an earlier list of tokens
+            // was answered from is let go.)
+            Need::Coins { .. } => data().wrapping_add(COINS.with(Cell::get)),
+            // (A token's rows are worded with what its issuer's plugin
+            // calls its kinds of account.)
+            Need::Groups { .. } => data().wrapping_add(KINDS.with(Cell::get)),
             _ => data(),
         }
     }
@@ -516,6 +561,13 @@ async fn read(need: &Need, floor: u32) -> Result<Outcome> {
         }
         Need::Request(id) => kept(wallet.request(id.clone()).await?),
         Need::OwnList(user) => kept(own_list::kept_of(*user).await?),
+        Need::Coins {
+            user,
+            listed,
+            tokens,
+            side,
+            detail,
+        } => kept(coins::shown(*user, listed, tokens, *side, *detail).await?),
         Need::AddressHistory {
             token,
             address: a,
@@ -999,6 +1051,85 @@ impl Root<'_> {
         Ok(self
             .get::<own_list::OwnList>(Need::OwnList(crate::names::me()))?
             .map(|own| tokens.into_iter().map(|token| own.name_of(token)).collect()))
+    }
+
+    /// One side of the coin of each of these tokens (at most 100), in the
+    /// order given: what the token's ISSUER'S client plugin drew, or the
+    /// two tokens it said the coin is halves of, or neither (a view then
+    /// draws the wallet's own disc). `side`: 0 the front (the token), 1
+    /// the back (its issuer). `detail`: 0 as a list shows it (a drawing
+    /// of at most 4,096 bytes), 1 large (at most 16,384). A VIEW SHOWS A
+    /// DRAWING ONLY AS AN IMAGE (the `src` of an `img`), never as markup
+    /// of its own page, in a box whose size is the view's own; and it
+    /// says what the token is in its own text beside it: a coin is its
+    /// issuer's drawing, and may look like another token's. WHO IS
+    /// ASKED: only an issuer the person has accepted a token of (they
+    /// agreed to its terms), and only for its tokens that are in the
+    /// person's list; once, and what it answered is kept on this device
+    /// (at most 200 coins an account); `redraw_coin` forgets a token's.
+    /// Without a coin for every other token, and for each coin while it
+    /// is on its way: the field is answered at once and again when a
+    /// coin comes. Nothing of the person is passed to an issuer's
+    /// plugin: the token's number and its name. It fails with
+    /// `not-signed-in` if nobody is signed in.
+    fn coins(
+        &self,
+        tokens: Vec<u32>,
+        side: u8,
+        detail: u8,
+    ) -> std::result::Result<Option<Vec<api::ShownCoin>>, String> {
+        self.own()?;
+        if host::user().is_empty() {
+            return Err(NOT_SIGNED_IN.to_string());
+        }
+        if tokens.len() > MAX_TOKENS {
+            return Err(format!("at most {MAX_TOKENS} tokens are read in one query"));
+        }
+        if side > pcp::coin::BACK {
+            return Err(pcp::coin::NO_SUCH_SIDE.to_string());
+        }
+        if pcp::coin::max_bytes(detail).is_none() {
+            return Err(pcp::coin::NO_SUCH_DETAIL.to_string());
+        }
+        // WHOSE PLUGIN MAY BE ASKED, AND FOR WHAT (`coins`): an issuer the
+        // person has accepted a token of, for its tokens in the person's
+        // list; nobody else, and for nothing else.
+        let Some(balances) =
+            self.get::<Connection<api::BalanceLine>>(Need::Balances(pcp::page::MAX_PAGE))?
+        else {
+            return Ok(None);
+        };
+        // (An issuer that does not read as an account, or whose spelling
+        // the host does not have, has no plugin to ask.)
+        let issuer = |line: &api::BalanceLine| {
+            names::number_of(&line.token.issuer)
+                .filter(|n| *n != 0 && coins::addressed(&line.token.issuer))
+        };
+        let lines = || balances.edges.iter().map(|edge| &edge.node);
+        let accepted: BTreeSet<u64> = lines()
+            .filter(|line| line.accepted)
+            .filter_map(issuer)
+            .collect();
+        let listed: Vec<coins::Wanted> = lines()
+            .map(|line| {
+                let issuer = issuer(line).filter(|issuer| accepted.contains(issuer));
+                coins::Wanted {
+                    may: issuer.is_some(),
+                    token: line.token.id,
+                    issuer: issuer.unwrap_or_default(),
+                    app: line.token.issuer.clone(),
+                    name: line.token.name.clone(),
+                    label: line.token.label.clone(),
+                }
+            })
+            .collect();
+        self.get::<Vec<api::ShownCoin>>(Need::Coins {
+            user: names::me(),
+            listed,
+            tokens,
+            side,
+            detail,
+        })
     }
 }
 

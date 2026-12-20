@@ -2293,7 +2293,12 @@ pub struct GroupRow {
     /// you", its beneficiary under "held by you"; empty under "yours".
     pub party: String,
     /// What the address is for: "Fuel", "Welcome · waiting", "Payment ·
-    /// waiting", "Holding · type 16", a sub-account's name, "Balance".
+    /// waiting", a sub-account's name, "Balance"; for any other escrow
+    /// what its keeper calls that kind of account where the keeper is
+    /// the token's issuer and its client plugin said so ("Auction
+    /// account"), else "Holding"; then the tag's number where it has a
+    /// tag ("Holding 3"). The type's number is not in it: it is the
+    /// last of `marks` ("Account type 16").
     /// For a payment that waits it begins with what its sender wrote (cut
     /// to a few words): text a person wrote, never searched for names.
     pub name: String,
@@ -2501,6 +2506,75 @@ pub mod own_list {
     pub const MOST_PLACES: usize = 1000;
     /// What a search that matched nothing says.
     pub const NO_MATCH: &str = "No token of yours matches.";
+}
+
+/// A TOKEN'S COIN (gofractally/psibase#2848): what the wallet keeps of
+/// what a token's issuer's client plugin drew
+/// (`psibase_client_plugin::coin`).
+pub mod coins {
+    /// The most coins kept on one device for one account (a side at a
+    /// size is one coin). Past it the oldest is given up; it is asked for
+    /// again when it is next shown after the plugin starts anew.
+    pub const MOST_KEPT: usize = 200;
+}
+
+/// ONE SIDE OF ONE TOKEN'S COIN AS A VIEW SHOWS IT (the live field
+/// `coins`). One of three: its issuer's drawing (`svg`); the halves of
+/// two other tokens' coins (`halves`: two of them); or neither, and a
+/// view draws the wallet's own plain disc.
+///
+/// A VIEW SHOWS A DRAWING ONLY AS AN IMAGE (the `src` of an `img`), never
+/// as markup of its own page, in a box whose size is the view's own; and
+/// it says what the token is in its own text beside it. A coin is its
+/// issuer's drawing, and may look like another token's.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct ShownCoin {
+    /// The token's number.
+    pub token: u32,
+    /// Its issuer's drawing: one whole SVG document; empty: there is none.
+    pub svg: String,
+    /// Where its issuer said the coin is half of each of two other
+    /// tokens' coins: the two, the left half first; empty otherwise. A
+    /// view shows the left half of the first beside the right half of the
+    /// second, under a rim of its own.
+    pub halves: Vec<CoinHalf>,
+}
+
+/// One half of a coin that is halves ([`ShownCoin::halves`]).
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct CoinHalf {
+    /// The token whose coin the half is of.
+    pub token: u32,
+    /// That token as it is called ("psi"), where it is in the person's
+    /// list; empty otherwise. What a view letters its own plain half
+    /// with.
+    pub label: String,
+    /// That token's coin, the same side at the same size, where its
+    /// issuer may be asked and drew one: one whole SVG document, shown
+    /// only as an image; empty: a view draws its own plain half.
+    pub svg: String,
 }
 
 /// A token as the person's own list shows it ([`TokenList`]): what
@@ -3931,6 +4005,15 @@ interface! {
         /// Folds the group of `issuer`'s tokens away (`folded`), or opens
         /// it again. `issuer` as for `move_issuer`. Own view, signed in.
         fn fold_issuer(issuer: String, folded: bool);
+        /// Forgets the coins kept on this device of the token `token`
+        /// (both sides, at both sizes), so that its issuer's client
+        /// plugin is asked for them once more: for a person who was told
+        /// the issuer changed its drawing. A coin is asked for once and
+        /// then kept; nothing else asks again, and nothing asks because
+        /// time passed. The live field `coins` is answered again, first
+        /// without the coin (the wallet's own disc) and again when the
+        /// issuer's plugin has drawn it. Own view, signed in.
+        fn redraw_coin(token: u32);
     }
 }
 

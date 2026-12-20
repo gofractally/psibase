@@ -38,7 +38,16 @@ pub struct Case {
 
 impl Case {
     pub fn groups(&self) -> api::Groups {
+        self.groups_named(&[])
+    }
+    /// The same, where the token's issuer's plugin said what it calls
+    /// its kinds of account.
+    pub fn groups_named(
+        &self,
+        kinds: &[psibase_client_plugin::account_kinds::AccountKind],
+    ) -> api::Groups {
         show::groups(GroupFacts {
+            kinds,
             me: ME,
             token: &self.token,
             lines: &self.lines,

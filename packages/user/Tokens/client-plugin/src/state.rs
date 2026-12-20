@@ -387,6 +387,7 @@ thread_local! {
 pub fn as_new() {
     client_picture::as_new();
     crate::names::as_new();
+    crate::coins::as_new();
     STATE.with(|s| {
         *s.borrow_mut() = State {
             status: sync::STARTING,

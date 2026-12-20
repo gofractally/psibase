@@ -9804,8 +9804,10 @@ Used by: `Group.rows`, `Groups.balance`.
 
 - `party` is the trustee under "held for you" and the beneficiary under "held by you".
 - `name` examples: "Balance"; a sub-account's name; "Fuel"; "Payment · waiting"; for a
-  waiting payment with a memo, the memo's first 18 characters and " · waiting"; "Holding ·
-  type 16" for any other escrow, or its tag where that is a name ("deal-7 · type 20").
+  waiting payment with a memo, the memo's first 18 characters and " · waiting"; "Holding"
+  for any other escrow, with its tag's number where it has a tag ("Holding 3"), or in place
+  of "Holding" what the token's issuer calls that kind of account ("Auction account"). The
+  escrow's type is the last of `marks` ("Account type 16").
 - For fuel, where a `FuelSaid` was given, `amount` and `figure` are the credit and what
   waits together, and `detail` says each part.
 - `note` examples: "only @vserver moves it"; a sentence that the row is frozen; a sentence

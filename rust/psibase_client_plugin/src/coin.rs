@@ -7,7 +7,7 @@
 //! plugins:
 //!
 //! ```text
-//! coin(token: u32, name: String, side: u8, detail: u8) -> Coin { svg }
+//! coin(token: u32, name: String, side: u8, detail: u8) -> Coin { svg, halves }
 //! ```
 //!
 //! This is a CONVENTION, optional for a plugin, like [`crate::card`]: a
@@ -29,6 +29,15 @@
 //! - `svg`: one whole `<svg>` document that [`allowed`] passes: at most
 //!   [`LIST_MAX_BYTES`] or [`LARGE_MAX_BYTES`], `viewBox="0 0 64 64"`, made
 //!   of the few elements and attributes listed there.
+//! - `halves`: in place of a drawing, "THIS COIN IS HALF OF EACH OF TWO
+//!   OTHER TOKENS' COINS" ([`Halves`]: two token numbers, and no picture).
+//!   For a token that stands for a pair (a share of a pool of A and B):
+//!   its issuer cannot have A's and B's coins, which are other issuers'
+//!   to draw, so it only says which two, and THE WALLET puts them
+//!   together: the left half of the one's coin beside the right half of
+//!   the other's, the same side at the same size, under a rim of the
+//!   wallet's own. The pair is in the token's name, as everything a coin
+//!   is made of. A coin is a drawing or halves, never both.
 //!
 //! # The rules of the form
 //!
@@ -65,6 +74,13 @@
 //! - [`allowed`] is the SECOND lock: an allow list. What it does not name
 //!   is refused, and a coin that does not pass is refused WHOLE: nothing of
 //!   it is kept or shown.
+//! - HALVES ARE TWO NUMBERS AND NOTHING THE WALLET SHOWS AS THEY CAME.
+//!   Each half is that token's own coin, which the wallet has only under
+//!   the rule it asks for ANY coin by (its issuer is asked or is not, as
+//!   for a token in the list); a half it has no coin for is the wallet's
+//!   own plain half. A half whose own coin is halves is NOT followed (the
+//!   wallet's plain half): nothing here goes round. The cut and the rim
+//!   are the wallet's.
 //! - A coin cannot say whose it is. An issuer WILL draw a coin that looks
 //!   like another token's, so a coin is never what identifies a token: the
 //!   wallet writes the token's unique name beside every coin, in its own
@@ -104,8 +120,49 @@ pub const WAIT_MS: u64 = 10_000;
 /// One side of a token's coin.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Coin {
-    /// One whole `<svg>` document that [`allowed`] passes.
+    /// One whole `<svg>` document that [`allowed`] passes; empty where
+    /// the coin is `halves`.
     pub svg: String,
+    /// In place of a drawing: the coin is half of each of two other
+    /// tokens' coins, which the wallet puts together. None: the coin is
+    /// `svg`.
+    pub halves: Option<Halves>,
+}
+
+/// A coin that is half of each of two other tokens' coins: the left half
+/// of `left`'s beside the right half of `right`'s, the same side at the
+/// same size. Two tokens' numbers: neither is 0, they differ, and neither
+/// is the token the coin is of ([`halves_allowed`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Halves {
+    pub left: u32,
+    pub right: u32,
+}
+
+/// A coin that is halves and comes with a drawing, or whose halves are
+/// not two other tokens.
+pub const NOT_HALVES: &str = "coin: halves are of two other tokens, and no drawing comes with them";
+
+/// Whether `halves` can be the coin of the token `token`.
+pub fn halves_allowed(token: u32, halves: &Halves) -> core::result::Result<(), &'static str> {
+    let (left, right) = (halves.left, halves.right);
+    if left == 0 || right == 0 || left == right || left == token || right == token {
+        return Err(NOT_HALVES);
+    }
+    Ok(())
+}
+
+/// WHETHER `coin` IS A COIN OF THE TOKEN `token` AT `detail`: a drawing
+/// that is allowed ([`allowed`]), or halves of two other tokens with no
+/// drawing ([`halves_allowed`]). The one check of an answer: a plugin's
+/// own ([`answer`], [`halves`]), the wallet's ([`ask`]), and of what a
+/// wallet kept.
+pub fn held_to(coin: &Coin, token: u32, detail: u8) -> core::result::Result<(), &'static str> {
+    match &coin.halves {
+        Some(halves) if coin.svg.is_empty() => halves_allowed(token, halves),
+        Some(_) => Err(NOT_HALVES),
+        None => allowed(&coin.svg, detail),
+    }
 }
 
 /// How long a document is at most at `detail`; None: no such detail.
@@ -538,7 +595,28 @@ pub fn answer(side: u8, detail: u8, draw: impl FnOnce(u8, u8) -> Option<String>)
     }
     let svg = draw(side, detail).ok_or_else(|| Error::new(NOT_DRAWN))?;
     allowed(&svg, detail).map_err(Error::new)?;
-    Ok(Coin { svg })
+    Ok(Coin { svg, halves: None })
+}
+
+/// What a plugin's method `coin` returns for a token that stands for a
+/// pair: "half of the coin of `left`, half of the coin of `right`"
+/// ([`Halves`]), held to the form. `token`: the token the coin is of.
+///
+/// As for [`answer`], the pair is made of the method's arguments (the
+/// token's name says it) and of nothing that is read.
+pub fn halves(token: u32, side: u8, detail: u8, left: u32, right: u32) -> Result<Coin> {
+    if side != FRONT && side != BACK {
+        return Err(Error::new(NO_SUCH_SIDE));
+    }
+    if max_bytes(detail).is_none() {
+        return Err(Error::new(NO_SUCH_DETAIL));
+    }
+    let halves = Halves { left, right };
+    halves_allowed(token, &halves).map_err(Error::new)?;
+    Ok(Coin {
+        svg: String::new(),
+        halves: Some(halves),
+    })
 }
 
 /// The wallet's side: asks the client plugin of the app `issuer` for one
@@ -550,8 +628,10 @@ pub fn answer(side: u8, detail: u8, draw: impl FnOnce(u8, u8) -> Option<String>)
 /// A failure is "no coin of the issuer's", whatever it was: an account
 /// that is no app a host loads, an app with no client plugin, a plugin
 /// without the method, a plugin that draws none for this token, one that
-/// did not answer in [`WAIT_MS`], and a drawing that is not allowed
-/// ([`allowed`]), which is refused whole. The caller draws its own disc.
+/// did not answer in [`WAIT_MS`], and an answer that is no coin of this
+/// token ([`held_to`]: a drawing that is not allowed, halves that are not
+/// two other tokens), which is refused whole. The caller draws its own
+/// disc.
 pub async fn ask(issuer: &str, token: u32, name: &str, side: u8, detail: u8) -> Result<Coin> {
     let body = psio::to_pssz(&(token, name.to_string(), side, detail));
     let answer = Remote::to(issuer.to_string())
@@ -560,7 +640,7 @@ pub async fn ask(issuer: &str, token: u32, name: &str, side: u8, detail: u8) -> 
         .await?;
     let coin: Coin =
         psio::from_pssz(&answer).map_err(|_| Error::new("coin: the answer is not a coin"))?;
-    allowed(&coin.svg, detail).map_err(Error::new)?;
+    held_to(&coin, token, detail).map_err(Error::new)?;
     Ok(coin)
 }
 
@@ -605,7 +685,7 @@ pub mod testing {
         };
         let coin: Coin =
             psio::from_pssz(&answer).map_err(|_| "coin: the answer is not a coin".to_string())?;
-        allowed(&coin.svg, detail).map_err(str::to_string)?;
+        held_to(&coin, token, detail).map_err(str::to_string)?;
         Ok(Some(coin))
     }
 
@@ -890,6 +970,36 @@ mod tests {
                 .message(),
             NOT_AN_ELEMENT
         );
+        // HALVES: two other tokens, on a side and at a size there is.
+        assert_eq!(
+            halves(9, FRONT, LIST, 3, 4).unwrap(),
+            Coin {
+                svg: String::new(),
+                halves: Some(Halves { left: 3, right: 4 })
+            }
+        );
+        for (left, right) in [(9, 4), (3, 9), (3, 3), (0, 4), (3, 0)] {
+            assert_eq!(
+                halves(9, FRONT, LIST, left, right).unwrap_err().message(),
+                NOT_HALVES
+            );
+        }
+        assert_eq!(
+            halves(9, 2, LIST, 3, 4).unwrap_err().message(),
+            NO_SUCH_SIDE
+        );
+        assert_eq!(
+            halves(9, FRONT, 2, 3, 4).unwrap_err().message(),
+            NO_SUCH_DETAIL
+        );
+        // One check of every answer: a drawing, or halves, never both.
+        let both = Coin {
+            svg: document(""),
+            halves: Some(Halves { left: 3, right: 4 }),
+        };
+        assert_eq!(held_to(&both, 9, LIST), Err(NOT_HALVES));
+        let neither = Coin::default();
+        assert_eq!(held_to(&neither, 9, LIST), Err(NOT_A_DOCUMENT));
         // The side and the detail are handed to the drawing as they were asked.
         let which =
             |side: u8, detail: u8| Some(document(&format!(r#"<circle r="{side}{detail}"/>"#)));

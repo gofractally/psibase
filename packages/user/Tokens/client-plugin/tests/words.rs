@@ -674,7 +674,38 @@ fn an_account_has_one_fixed_route() {
         ..api::Address::held("escrow", "alice", 20)
     };
     assert_eq!(show::route("alice", 3, &ticket), "/token/3/escrow/20/8");
-    assert_eq!(show::holding_name(&market), "Holding 3 · type 16");
+    // THE TYPE'S NUMBER IS NOT IN THE NAME (it is a mark of the row): an
+    // app's numbering is nothing a person reads.
+    assert_eq!(show::holding_name(&market, &[]), "Holding 3");
+    assert_eq!(
+        show::type_mark(&market).map(|mark| mark.text),
+        Some("Account type 16".to_string())
+    );
+    // Where its keeper's plugin named the kind, it is called that; a
+    // name for another kind names nothing here.
+    let kind = |kind: u8, name: &str| psibase_client_plugin::account_kinds::AccountKind {
+        kind,
+        name: name.to_string(),
+    };
+    assert_eq!(
+        show::holding_name(&market, &[kind(17, "Savings"), kind(16, "Trading balance")]),
+        "Trading balance 3"
+    );
+    assert_eq!(
+        show::holding_name(&market, &[kind(17, "Savings")]),
+        "Holding 3"
+    );
+    let untagged = api::Address::held("exchange", "alice", 16);
+    assert_eq!(
+        show::holding_name(&untagged, &[kind(16, "Trading balance")]),
+        "Trading balance"
+    );
+    assert_eq!(show::holding_name(&untagged, &[]), "Holding");
+    // An escrow of no type has no type to say.
+    assert_eq!(
+        show::type_mark(&api::Address::held("exchange", "alice", 0)),
+        None
+    );
     let named = api::Address {
         tag: api::tag_of_name("rainy-day").unwrap(),
         kind: 16,

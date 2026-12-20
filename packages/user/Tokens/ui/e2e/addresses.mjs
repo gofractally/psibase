@@ -617,11 +617,14 @@ await step("5.1", "A sets an escrow up for B before funding it: it is listed, em
     await toast(page, "The escrow is set up");
     const row = rowOf(page, "beneficiary", B, KIND);
     // The row is listed by the number that was typed.
-    await row.locator('[data-testid="row-name"]').getByText(`Holding ${DEMO_TAG} · type ${KIND}`, { exact: true }).waitFor({ timeout: T });
+    // (The type's number is not in the name: it is the row's last mark,
+    // gofractally/psibase#2848.)
+    await row.locator('[data-testid="row-name"]').getByText(`Holding ${DEMO_TAG}`, { exact: true }).waitFor({ timeout: T });
     await rowFigureIs(row, "0.0000");
     await hasMark(row, `You and @${B} may withdraw`);
     await hasMark(row, "Your standing order");
-    const shown = await marks(row);
+    await hasMark(row, `Account type ${KIND}`);
+    const shown = (await marks(row)).filter((m) => m !== `Account type ${KIND}`);
     if (shown.some((m) => /\d/.test(m))) throw new Error("a mark shows a number: " + shown.join(" | "));
     if (shown.includes("Anyone may deposit") || shown.includes("All or nothing")) throw new Error("terms that were not chosen are shown: " + shown.join(" | "));
     return `${shown.join(" | ")}; ${await snap(a, "escrow-set-up")}`;
