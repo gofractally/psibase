@@ -446,19 +446,20 @@ in 8kb circular buffer in a single row in the DB".
      written in place;
      (b) a market's FIRST trade, which packs the ring row whole, with its six lists of points
      full (pool changes only, before): 14 rows written (16 likewise), 6 removed.
-     THE FIGURES BELOW ARE OF THE WRITER BEFORE `ex+2`'s head row and the ring's `fee` went
-     (a record then wrote one row more, 16 bytes, and the ring's row was 12 bytes shorter):
-     NOT MEASURED AGAIN since. The two tests at the limit pass with the writer as it is.
-     MEASURED by bisection on the stated gas (`build/runs/gas2.txt`, 2026-12-19), with the
-     ring, the 91-byte record and the taker's own line (bob takes every trade of the test, so
-     in (a) his line goes over his oldest, and (b) is also his first line): (a) recorded at
-     722,500 gas, lost at 721,250; (b) recorded at 662,890, lost at 662,031. Before the line
-     (the 74-byte record) they were 678,750 and 615,078; with one row a trade (500 kept) the
+     MEASURED by bisection on the stated gas (`build/runs/gas2.txt`), with the ring, the
+     91-byte record and the taker's own line (bob takes every trade of the test, so in (a) his
+     line goes over his oldest, and (b) is also his first line). LAST ON 2026-12-20, at the
+     merge with head 9a13cbc66c, with the writer as it is (no head row of `ex+2`'s own, the
+     ring's record without its fee, the pool's lines): (a) recorded at 707,031 gas, lost at
+     706,250; (b) recorded at 655,781, lost at 654,765. On 2026-12-19, when a record still
+     wrote `ex+2`'s own head row (one row more, 16 bytes) and the ring's row was 12 bytes
+     shorter, they were 722,500 (lost at 721,250) and 662,890 (lost at 662,031); before the
+     line (the 74-byte record) 678,750 and 615,078; with one row a trade (500 kept) the
      worst was (a) at 691,250. (A pool change is cheaper than either: no candle, no ring. A
      record handed for a line alone is measured below, "A person's own lines".)
   3. `ex` states 1,000,000 gas a record (`index::GAS`), as before the ring. THE RULE FOR A
      LIMIT: the measured worst leaves at least a quarter of the limit unused. Here it leaves
-     27.75% (the limit is the measured worst and 38%). The margin is for the compiled code,
+     29.3% (the limit is the measured worst and 41%). The margin is for the compiled code,
      the only thing the count depends on: another compiler or library version moves it; no
      data does.
   4. The test `only_the_newest_trades_candles_and_points_are_kept` runs (a) five times (1,445
@@ -555,23 +556,29 @@ in 8kb circular buffer in a single row in the DB".
   billing is built, each account that takes or is paid once leaves 123 bytes on every node, and
   up to 12,912 if it goes on, paid by nobody. A record adds at most one line and, once, the
   head.
-- THE GAS, measured by bisection on the stated figure (`build/runs/gas2.txt`), the record of 91
+- THE GAS, measured by bisection on the stated figure (`build/runs/gas2.txt`; last on
+  2026-12-20, at the merge with head 9a13cbc66c, with the writer as it is), the record of 91
   bytes and the sender's line with it:
   (a) the worst record (a trade that starts a new candle and a new point in all six intervals
   with all twelve lists full, the tape's ring and the taker's lines wrapping): recorded at
-  722,500, lost at 721,250 (it was 678,750 before the line);
+  707,031, lost at 706,250 (722,500 on 2026-12-19, when a record still wrote `ex+2`'s own
+  head row; 678,750 before the line);
   (b) a market's first trade with its six lists of points full, which is also the taker's first
-  line: recorded at 662,890, lost at 662,031 (it was 615,078);
-  (c) a record of kind `PAID` (the market's row, the head, one line row; when it was
-  measured, `ex+2`'s own head row too, gone since): a person's first line recorded at 100,156, lost at 100,000; every line of a
-  person up to one that takes the place of their oldest (149 payouts) recorded at 100,625,
-  lost at 100,468.
+  line: recorded at 655,781, lost at 654,765 (662,890 on 2026-12-19; 615,078 before the line);
+  (c) a record of kind `PAID` (the market's row, the head, one line row): a person's first
+  line recorded at 85,156, lost at 85,000; every line of a person up to one that takes the
+  place of their oldest (149 payouts) recorded at 85,625, lost at 85,468 (100,156 and 100,625
+  on 2026-12-19, with `ex+2`'s own head row).
+  (a) and both of (c) are each about 15,000 under their figure of the day before, which is
+  what one row put less a record would save; between the two measures lie that change, the
+  ring's record without its fee, the pool's lines and the trains head took since, and they
+  were not measured apart.
   The work of a line is the same for a person's first and for every later one (the head read,
   one row put, the head put): it does not depend on 148 or on what the person holds.
   THE RULE FOR A LIMIT: the measured worst leaves at least a quarter of the limit unused.
-  `index::GAS` stays 1,000,000: (a) leaves 27.75% of it unused. `index::GAS_PAID` is 140,000:
-  (c) leaves 28.1% of it unused. A claim's sender states 140,000 gas where it stated none (a
-  record of this kind would otherwise state 1,000,000).
+  `index::GAS` stays 1,000,000: (a) leaves 29.3% of it unused. `index::GAS_PAID` stays 140,000
+  (set when (c) was 100,625): (c) leaves 38.8% of it unused. A claim's sender states 140,000
+  gas where it stated none (a record of this kind would otherwise state 1,000,000).
 - THE TESTS (`tests/src/lines.rs`; the bounds test in `tests/src/indexed.rs`, where bob takes
   all 1,445 trades), each with the planted faults that turn it red:
   - `a_persons_lines_are_their_own_takes_and_their_orders_payouts` (a chain; every figure
@@ -592,7 +599,9 @@ in 8kb circular buffer in a single row in the DB".
     more than was asked.
   - `a_payout_alone_writes_a_persons_first_line`,
     `a_payout_alone_writes_a_line_over_a_persons_oldest` (a chain; 1 and 149 payouts, each a
-    record of its own): `GAS_PAID` under the measured cost (100,000: "records were lost").
+    record of its own): `GAS_PAID` under the measured cost ("records were lost": at 100,000
+    when it was planted on 2026-12-19; since the measure of 2026-12-20 the two lose their
+    records at 85,000 and at 85,468, and 100,000 would pass).
   - `only_the_newest_trades_candles_and_points_are_kept` and
     `a_markets_first_trade_makes_its_ring_when_its_points_are_full`: `GAS` under (a) and
     under (b) ("records were lost").
@@ -642,10 +651,13 @@ itself did that no row of `ex` keeps: it ENTERED a market's pool, it LEFT one.
   line row put, the head put (87 bytes a line up to the person's 148th, 36 once for the head,
   then 0), as a take's record does. These records state `index::GAS` (1,000,000) as before.
   A pool change without a trade wrote 7 rows, 567 bytes; an entry or an exit now writes 9, 690.
-  NOT MEASURED AGAIN YET: the dearest record is still a trade with the sender's line, which an
-  entry's conversion at full lists now equals but for the 18 bytes of `pooled`; the test of
-  1,445 exits (`a_markets_first_trade_makes_its_ring_when_its_points_are_full`) now writes a
-  line with each and passes at the limit. The figures are measured once more at the final tip.
+  MEASURED AGAIN WITH THE POOL'S LINES (2026-12-20, `build/runs/gas2.txt`; the figures are
+  under "A person's own lines", THE GAS): the two dearest records are still trades with the
+  sender's line, recorded at 707,031 and at 655,781 of the 1,000,000 stated. The second is the
+  test of 1,445 exits (`a_markets_first_trade_makes_its_ring_when_its_points_are_full`), each
+  of which now writes a line and is recorded. NOT MEASURED BY ITSELF: an entry's or an exit's
+  own record. An entry's conversion at full lists does a trade's work and reads 18 bytes more
+  (`pooled`); no test bisects the gas on such a record.
 - THE TESTS (`tests/src/lines.rs`), each red under the planted faults named:
   - `a_pool_entered_or_left_is_a_line_of_what_was_pooled` (a chain: a creation; an entry in
     proportion; an entry with base alone, whose conversion is on the tape by the one record;

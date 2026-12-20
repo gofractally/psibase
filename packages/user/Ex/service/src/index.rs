@@ -36,37 +36,38 @@ pub const THREAD: u32 = 2;
 /// person's own lines". The node sums what a transaction states; on this
 /// head no service reads the sum.)
 ///
-/// MEASURED (build/runs/gas2.txt, by bisection on the two tests named),
-/// with the record of 91 bytes and the sender's own line (`ex+2`: the head
-/// read, one line row put, the head put), AND BEFORE `ex+2` STOPPED
-/// WRITING A HEAD ROW OF ITS OWN (16 bytes a record) and the ring's record
-/// lost its fee (the ring's row 12 bytes longer): not measured again
-/// since; the two tests pass at the limit with the writer as it is.
-/// The worst record is recorded at 722,500 gas and lost at 721,250. It is
+/// MEASURED (build/runs/gas2.txt, by bisection on the two tests named;
+/// last on 2026-12-20 at the merge with head 9a13cbc66c, with the writer
+/// as it is), with the record of 91 bytes and the sender's own line
+/// (`ex+2`: the head read, one line row put, the head put).
+/// The worst record is recorded at 707,031 gas and lost at 706,250. It is
 /// a trade that starts a new candle and a new point in all six intervals
-/// with all twelve lists full: 16 rows written (17 when measured) and 12
-/// removed, the ring's
+/// with all twelve lists full: 16 rows written and 12 removed, the ring's
 /// 8 KB row read and put back with one record changed, the taker's line
 /// over their oldest (the test of the bounds,
 /// `only_the_newest_trades_candles_and_points_are_kept`). The other dear
 /// record, a market's first trade, which packs its ring row whole, with
 /// its six lists of points full, and is the taker's first line, is
-/// recorded at 662,890 and lost at 662,031
+/// recorded at 655,781 and lost at 654,765
 /// (`a_markets_first_trade_makes_its_ring_when_its_points_are_full`).
-/// Before the line the two were 678,750 and 615,078. The work is a fixed
+/// (On 2026-12-19, when `ex+2` still wrote a head row of its own a record
+/// and the ring's record had its fee, the two were 722,500 and 662,890;
+/// before the line, 678,750 and 615,078.) The work is a fixed
 /// number of rows of fixed size: nothing a record holds (amounts, the
 /// market, the time), nothing the ring holds and nothing the sender holds
 /// adds to it; a record only chooses between the branches, and these take
 /// the dearest of each. THE RULE FOR A LIMIT: the measured worst leaves at
-/// least a quarter of the limit unused. Here it leaves 27.75% (the limit
-/// is the measured figure and 38%): the count is the compiled code's, so a
+/// least a quarter of the limit unused. Here it leaves 29.3% (the limit
+/// is the measured figure and 41%): the count is the compiled code's, so a
 /// new compiler or library moves it, and the two tests fail if it ever
 /// passes the limit.
 ///
-/// SINCE THE POOL LINES (2026-12-20) an entry and an exit write the
-/// sender's line too (the same three steps a take's record makes), and
-/// their record is 109 bytes: the branches a record chooses between are
-/// the same, and the dearest is still a trade with its sender's line.
+/// SINCE THE POOL LINES (2026-12-20; the figures above are measured with
+/// them) an entry and an exit write the sender's line too (the same three
+/// steps a take's record makes), and their record is 109 bytes: the
+/// branches a record chooses between are the same, and the dearest is
+/// still a trade with its sender's line. (An entry's or an exit's own
+/// record was not bisected by itself.)
 pub const GAS: u64 = 1_000_000;
 
 /// The most gas the indexing of a record of kind [`PAID`] may use: a
@@ -76,15 +77,17 @@ pub const GAS: u64 = 1_000_000;
 /// head read, one line row put, the head put: no tape, no candle, no
 /// point.
 ///
-/// MEASURED (build/runs/gas2.txt, when `ex+2` still wrote a head row of
-/// its own a record; not measured again since): a person's first line (their head is
-/// made) is recorded at 100,156 and lost at 100,000
+/// MEASURED (build/runs/gas2.txt; last on 2026-12-20 at the merge with
+/// head 9a13cbc66c, with the writer as it is): a person's first line
+/// (their head is made) is recorded at 85,156 and lost at 85,000
 /// (`a_payout_alone_writes_a_persons_first_line`); every line of a person
-/// up to one over their oldest (149 payouts) is recorded at 100,625 and
-/// lost at 100,468 (`a_payout_alone_writes_a_line_over_a_persons_oldest`).
-/// By the rule of [`GAS`]: the measured worst leaves 28.1% of this limit
-/// unused (the limit is the measured figure and 39%). The two tests fail
-/// if a rebuild ever passes it.
+/// up to one over their oldest (149 payouts) is recorded at 85,625 and
+/// lost at 85,468 (`a_payout_alone_writes_a_line_over_a_persons_oldest`).
+/// (On 2026-12-19, when `ex+2` still wrote a head row of its own a
+/// record, the two were 100,156 and 100,625, and the limit was set by
+/// them.) By the rule of [`GAS`]: the measured worst leaves 38.8% of this
+/// limit unused (the limit is the measured figure and 63%). The two tests
+/// fail if a rebuild ever passes it.
 pub const GAS_PAID: u64 = 140_000;
 
 pub const TRADED: u8 = 0;

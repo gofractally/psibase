@@ -17,7 +17,7 @@ live queries.
 |---|---|---|
 | `ex` | `service` | the actions and the events (rules: `model`, the same code) |
 | `r-ex` (ex+1) | `query-service` | the queries of `ex`, and the app's site served from Files |
-| `ex-index` (ex+2) | `index-service` | the tape (a ring of the newest 240 trades a market), candles, pool points |
+| `ex-index` (ex+2) | `index-service` | the tape (a ring of the newest 240 trades a market), candles, pool points; each person's own lines (their newest 148) |
 
 The site is the folder `site` of the `ex` account's files (`site-store =
 "files"`):
@@ -130,9 +130,13 @@ the token service's words).
 - TIMES on the page are the device's own, written the device's way; a
   time that is typed is the device's time; no zone is named outside
   Details. The terminal view writes UTC digits and names no zone (below).
-- HISTORY. One line a trade: every transfer of a trade names the trade
-  (`t`, its `seq`), and the person's transfers of one `(market, t)` are one
-  line at its average. Any other transfer is a line alone.
+- HISTORY. A trade the person made as the taker (one line, at its
+  average), a payout of their orders' proceeds, and a pool they entered
+  or left are the exchange's OWN LINES of the person (`me.history` on
+  `r-ex`, kept by `ex-index`: a line an action of the person's own, their
+  newest 148, answered to them alone). Their deposits and withdrawals are
+  read from the token service's transfers of the pair (on a chain: "Not
+  built" below). No line is put together from the legs of a transfer.
 - ANOTHER SERVICE THAT ENTERS A POOL "AT THE MARKET'S OWN RATIO" asks `ex`
   first: `inProportion(market, token, amount)` (rule 4b, a read: no row,
   no transfer, no event) answers the least amount of the market's other
@@ -171,8 +175,9 @@ the token service's words).
   answers from the pair's chain. Only the transfers of rows opened with
   `Terms::LINKS` (bit 8) are on a chain; a pair with no chain reads empty
   and nothing is refused. `ex` opens its rows without the bit, so over a
-  chain the history has the person's trades and payouts (the exchange's
-  own lines of them, `me.history`) and no deposit and no withdrawal.
+  chain the history has the person's trades, payouts and pool entries and
+  exits (the exchange's own lines of them, `me.history`) and no deposit
+  and no withdrawal.
   (For a list that could NOT be read, whatever failed it, the page and
   the terminal view say "Not available" with Refresh; the node's words are behind Details: H3,
   2026-12-18.) What linking costs and touches:
