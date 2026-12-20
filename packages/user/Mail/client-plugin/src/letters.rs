@@ -112,12 +112,13 @@ pub fn receiver_key(key: &KeyOf) -> Result<[u8; 33], String> {
 }
 
 fn scope(chain: &[u8; 32], account: &str, app: &str) -> Result<keys::Scope, String> {
-    let (Some(account), Some(app)) = (number_of(account), number_of(app)) else {
+    // (The account by its NUMBER, whichever way the host writes it: a box is bound to the account.)
+    let (Some(account), Some(app)) = (self::account(account), number_of(app)) else {
         return Err("not an account's name".into());
     };
     Ok(keys::Scope {
         chain_id: *chain,
-        account,
+        account: account.value,
         app,
     })
 }

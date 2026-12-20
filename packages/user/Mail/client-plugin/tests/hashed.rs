@@ -400,3 +400,80 @@ fn the_notice_names_the_receiver_by_number_under_either_text() {
         );
     }
 }
+
+#[test]
+fn an_account_the_host_writes_by_its_number_sends_and_its_own_copy_is_its_own() {
+    let mut world = World::with(&[HASHED, "bob"]);
+    // Signed in under the text of its number: the letter is sealed and stored all the same.
+    let letter = world
+        .send(HASHED_NUMBER, "bob", "Hi", "From a number.", "")
+        .unwrap();
+    assert_eq!(letter.state, sent::SENT);
+    let inbox = world.inbox("bob");
+    assert_eq!((inbox.letters.len(), inbox.unopened), (1, 0));
+    // (The letter says its writer as the writer's host wrote it.)
+    assert_eq!(
+        (inbox.letters[0].id.as_str(), inbox.letters[0].from.as_str()),
+        (letter.id.as_str(), HASHED_NUMBER)
+    );
+    assert_eq!(inbox.letters[0].body, "From a number.");
+    // ITS OWN COPY is the account's, under either text: the box is bound to the account's number.
+    for signed_in in [HASHED_NUMBER, HASHED] {
+        let own = world.sent(signed_in);
+        assert_eq!(own.len(), 1, "{signed_in}");
+        assert_eq!(
+            (own[0].id.as_str(), own[0].to.as_str()),
+            (letter.id.as_str(), "bob")
+        );
+    }
+    // A NUMBERED ACCOUNT (`bob+1`) is no letter's account: nothing is sealed to one or from one.
+    let (bob, writer) = (common::Person::new("bob"), common::Person::new(HASHED));
+    let sealed = |from: &str, to: &str| {
+        letters::seal(
+            &mail_client_plugin::api::Letter {
+                id: vec![1; 16],
+                from: from.into(),
+                to: to.into(),
+                subject: "A subject".into(),
+                body: "A line.".into(),
+                time_ms: 1,
+                in_reply_to: None,
+            },
+            &common::CHAIN,
+            common::APP,
+            &bob.receiver_key(),
+            &writer.own_key(mail_client_plugin::api::OWN_KEY),
+            &[21; 32],
+            &[22; 32],
+        )
+        .map(|_| ())
+    };
+    assert_eq!(sealed(HASHED_NUMBER, "bob"), Ok(()));
+    let none = Err("not an account's name".to_string());
+    assert_eq!(sealed(HASHED_NUMBER, "bob+1"), none);
+    assert_eq!(sealed("tkbznonku+1", "bob"), none);
+}
+
+/// WAITS FOR THE KEY DIRECTORY. Mail takes the receiver under either text,
+/// and the key directory, asked for the receiver's key, takes a NAME only:
+/// `"#lahl5g6q6hxia" is not an account name` is what the person reads.
+#[test]
+#[ignore = "waits for KeyRoots: key_of takes an account's name only (KeyRoots/client-plugin/api/src/lib.rs number_of, client-plugin/src/lib.rs account_query)"]
+fn a_letter_to_an_account_typed_as_its_number_is_sent_and_found() {
+    let mut world = World::with(&[HASHED, "bob"]);
+    world
+        .send(HASHED_NUMBER, "bob", "Hi", "From a number.", "")
+        .unwrap();
+    let got = world.inbox("bob").letters[0].clone();
+    // bob answers whoever the letter says wrote it: the text of a number.
+    let answer = world
+        .send("bob", &got.from, "Re: Hi", "And back.", &got.id)
+        .unwrap();
+    assert_eq!(answer.state, sent::SENT);
+    assert_eq!(files_of(&world, "bob"), [HASHED_FILE]);
+    for signed_in in [HASHED, HASHED_NUMBER] {
+        let inbox = world.inbox(signed_in);
+        assert_eq!((inbox.letters.len(), inbox.unopened), (1, 0), "{signed_in}");
+        assert_eq!(inbox.letters[0].in_reply_to, got.id);
+    }
+}
