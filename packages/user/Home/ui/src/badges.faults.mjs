@@ -3,10 +3,12 @@
 // and the list as drawn (alerts-panel.ts), when the list gives way to a notice of Home's own (alerts-page.ts), the
 // dummy hooks' apps and chain (hooks-dummy.ts), the system's notifications and their switch (notify-core.ts), the
 // switches as drawn (notify-settings.ts); and the live half: the chain's time or not known (chain-time.ts), the way to
-// each app's badge (badge-door.ts), the live hooks' part in it (hooks-live.ts), and the Carrier's word of who a host
-// runs as (carry.ts).
+// each app's badge (badge-door.ts), the live hooks' part in it (hooks-live.ts), the Carrier's word of who a host runs
+// as (carry.ts), what Home's page holds of all of it: whose badges, of which apps, the bell (badges-home.ts), and the
+// apps' switches as the account's settings keep them (desk.ts); and the page's own use of it (main.ts, which is read
+// by its test, not loaded).
 //
-//   node src/badges.faults.mjs [badge-core|badges|alerts-panel|alerts-page|hooks-dummy|notify-core|notify-settings|chain-time|badge-door|hooks-live|carry]      (from packages/user/Home/ui; Node 22, offline)
+//   node src/badges.faults.mjs [badge-core|badges|alerts-panel|alerts-page|hooks-dummy|notify-core|notify-settings|chain-time|badge-door|hooks-live|carry|badges-home|desk|main]      (from packages/user/Home/ui; Node 22, offline)
 //
 // A fault here is what a careless edit makes: every function keeps its name and what it takes, and does the wrong
 // thing. Each part and its tests are copied to a scratch folder of this run's own, inside this package and outside
@@ -394,7 +396,8 @@ const SETTINGS_FAULTS = [
 
 const SAID = "(typeof said === \"number\" && Number.isInteger(said) && said > 0 && said <= 0xffff_ffff ? said : NOT_KNOWN);";
 const TAKEN_TIME = "if (told === NOT_KNOWN || (time !== NOT_KNOWN && told <= time)) return;";
-const MAY_ASK = "if (!wanted || live === undefined || asked) return;";
+const MAY_ASK = "if (!wanted || !live || asked) return;";
+const COMES_LIVE = "            if (!live || another) asked = false;\n";
 const ASKS_IT = "deps.ask().then(take, () => undefined);";
 const HEARS_IT = "    const heard = (record: unknown) => take(typeof record === \"object\" && record !== null ? (record as { time?: unknown }).time : undefined);\n";
 const HEARD_WHILE = "            if (on) unhear ??= deps.hear(heard);\n";
@@ -405,16 +408,17 @@ const CLOCK_FAULTS = [
     ["the last second 32 bits hold is no time", SAID, SAID.replace("said <= 0xffff_ffff", "said < 0xffff_ffff")],
     ["a text of digits counts as a time", SAID, "(Number.isInteger(Number(said)) && Number(said) > 0 && Number(said) <= 0xffff_ffff ? Number(said) : NOT_KNOWN);"],
     ["until the plugin says a time, the device's clock is the time", "    let time: ChainTime = NOT_KNOWN;\n", "    let time: ChainTime = Math.floor(Date.now() / 1000);\n"],
-    ["the plugin is asked though nobody wants the time", MAY_ASK, "if (live === undefined || asked) return;"],
+    ["the plugin is asked though nobody wants the time", MAY_ASK, "if (!live || asked) return;"],
     ["the plugin is asked before its host says it is live", MAY_ASK, "if (!wanted || asked) return;"],
-    ["the plugin is asked at every word of its host", MAY_ASK, "if (!wanted || live === undefined) return;"],
-    ["another session of the host, or the host connected again, is not asked", "            if (now !== live) asked = false;\n", ""],
-    ["a host that says it is not live counts as live", `const now = status === "live" ? (session ?? true) : undefined;`, "const now = session ?? true;"],
-    ["a host that names no session is never asked", `const now = status === "live" ? (session ?? true) : undefined;`, `const now = status === "live" ? session : undefined;`],
-    ["the host's word does not have the plugin asked", "            live = now;\n            ask();", "            live = now;"],
+    ["the plugin is asked at every word of its host", MAY_ASK, "if (!wanted || !live) return;"],
+    ["another session of the host, or the host connected again, is not asked", COMES_LIVE, ""],
+    ["another session of the host is not asked", COMES_LIVE, "            if (!live) asked = false;\n"],
+    ["the host connected again is not asked", COMES_LIVE, "            if (another) asked = false;\n"],
+    ["a host that says it is not live counts as live", "            live = isLive;\n", "            live = true;\n"],
+    ["the host's word does not have the plugin asked", "            live = isLive;\n            ask();", "            live = isLive;"],
     ["wanted while the host is live already: not asked until the host speaks again", "            wanted = on;\n            ask();", "            wanted = on;"],
     ["once wanted, wanted for good", "            wanted = on;\n", "            wanted ||= on;\n"],
-    ["another account: its host is taken for the one before", "        forget() {\n            live = undefined;\n        },", "        forget() {},"],
+    ["another account: its host is taken for the one before", "        forget() {\n            live = false;\n        },", "        forget() {},"],
     ["the plugin's answer is not taken", ASKS_IT, "deps.ask().then(() => undefined, () => undefined);"],
     ["a question that fails is asked again at once", ASKS_IT, "deps.ask().then(take, () => void ((asked = false), ask()));"],
     ["the plugin's event is not heard", HEARD_WHILE, "            if (on) void deps.hear;\n"],
@@ -431,6 +435,7 @@ const CLOCK_FAULTS = [
     ["who stopped following the time is still told", "return () => void subs.delete(tell);", "return () => undefined;"],
 ];
 
+const OWN_HOST = "            if (app === deps.own) clock.hostSaid(live, another);";
 const WATCH_HANDS = "            if (now !== NOT_KNOWN) hand(now);\n";
 const RUNS_AS = "            host.user = user;\n";
 const OVER = "            if (another) for (const over of [...host.over]) over();\n";
@@ -443,8 +448,10 @@ const DOOR_FAULTS = [
     ["the last watch stopped: the time is still wanted", "                watching--;\n                clock.want(signedIn && watching > 0);\n", "                watching--;\n"],
     ["nobody signed in counts as somebody", "            signedIn = who !== null;\n", "            signedIn = true;\n"],
     ["signed out: the time is still wanted", "            signedIn = who !== null;\n            clock.want(signedIn && watching > 0);\n", "            signedIn = who !== null;\n"],
-    ["any app's host saying it is live has the dock's plugin asked", "            if (app === deps.own) clock.hostSaid(status, session);", "            clock.hostSaid(status, session);"],
-    ["the dock's own host is not heard", "            if (app === deps.own) clock.hostSaid(status, session);", "            if (app !== deps.own) clock.hostSaid(status, session);"],
+    ["any app's host saying it is live has the dock's plugin asked", OWN_HOST, "            clock.hostSaid(live, another);"],
+    ["the dock's own host is not heard", OWN_HOST, "            if (app !== deps.own) clock.hostSaid(live, another);"],
+    ["the dock's own host is taken for live whatever it says", OWN_HOST, OWN_HOST.replace("(live, another)", "(true, another)")],
+    ["another session of the dock's own host is not said to the clock", OWN_HOST, OWN_HOST.replace("(live, another)", "(live, false)")],
     ["the chain's time is asked of each app's plugin, not the dock's own", "ask: () => deps.ask(deps.own, CHAIN_TIME)", `ask: () => deps.ask("wallet1", CHAIN_TIME)`],
     ["the time's event is not heard", "hear: (handler) => deps.hear(deps.own, CHAIN_TIME_CHANGED, handler)", "hear: () => () => undefined"],
     ["one of two who watch the time stops: it is wanted no longer", "                watching--;\n                clock.want(signedIn && watching > 0);\n", "                watching--;\n                clock.want(false);\n"],
@@ -471,7 +478,7 @@ const LIVE_FAULTS = [
 ];
 
 const CARRY_SOURCE = readFileSync(path.join(here, "carry.ts"), "utf8");
-const RUNS = `                    deps.hostRuns?.(mine.app, userOfState(m.payload) ?? "", !!session && before !== undefined && session !== before);\n`;
+const RUNS = `                    deps.hostRuns?.(mine.app, userOfState(m.payload) ?? "", !!session && before !== undefined && session !== before, status === "live");\n`;
 const ENDS = "                    if (mine.session !== undefined && session !== undefined && session !== mine.session) endAsks(mine, SESSION_ENDED);\n";
 /** From where what was asked of the last session is ended, to where who the host runs as is said. */
 const ENDS_TO_RUNS = CARRY_SOURCE.slice(CARRY_SOURCE.indexOf(ENDS), CARRY_SOURCE.indexOf(RUNS) + RUNS.length);
@@ -483,7 +490,142 @@ const CARRY_FAULTS = [
     ["another session is never said to be another", RUNS, RUNS.replace("!!session && before !== undefined && session !== before", "false")],
     ["who a host runs as is said under the dock's own name, whatever app's channel said it", RUNS, RUNS.replace("mine.app", "DOCK")],
     ["who a host runs as is never said", RUNS, ""],
+    ["a host is said to be live whatever it says", RUNS, RUNS.replace(`status === "live"`, "true")],
+    ["a host that is not connected for now is said to be live", RUNS, RUNS.replace(`status === "live"`, `status !== "starting"`)],
+    ["a host is never said to be live", RUNS, RUNS.replace(`status === "live"`, "false")],
     ["another session is said before what was asked of the last one was ended", ENDS_TO_RUNS, `${RUNS}${ENDS_TO_RUNS.replace(RUNS, "")}`],
+];
+
+const PLAN = "known.account === null || known.parted ? { who: null, apps: [] } : { who: known.account, apps: known.listed && known.settled ? followedOf(known.apps, known.switches) : [] };";
+const BELL = "bell: (): number | undefined => (keeper.known() ? keeper.unseen() : undefined),";
+const RAISED_FOR = `who: () => (as === null ? "" : String(accountNumberFromString(as))),`;
+const HOME_FAULTS = [
+    ["nobody signed in: the apps handed in are followed all the same", PLAN, PLAN.replace("{ who: null, apps: [] }", "{ who: null, apps: followedOf(known.apps, known.switches) }")],
+    ["this device's supervisor is not the account's: its badges are followed all the same", PLAN, PLAN.replace("known.account === null || known.parted ?", "known.account === null ?")],
+    ["the apps are asked before the account's settings are the ones to go by", PLAN, PLAN.replace("known.listed && known.settled ?", "known.listed ?")],
+    ["the apps this device kept from before are asked before the store has said the account's", PLAN, PLAN.replace("known.listed && known.settled ?", "known.settled ?")],
+    ["an app whose switch is off is followed", PLAN, PLAN.replace("followedOf(known.apps, known.switches)", "[...known.apps]")],
+    ["the apps are followed in the alphabet's order, not the store's", PLAN, PLAN.replace("followedOf(known.apps, known.switches)", "followedOf(known.apps, known.switches).sort()")],
+    ["what the page knows is not said to the keeper", "            keeper.follow(plan.who, plan.apps);\n", ""],
+    ["every app handed in is followed, whatever the plan", "            keeper.follow(plan.who, plan.apps);\n", "            keeper.follow(plan.who, known.apps);\n"],
+    ["a bell with no number while nothing can be known", BELL, "bell: (): number | undefined => keeper.unseen(),"],
+    ["no bell, ever", BELL, "bell: (): number | undefined => undefined,"],
+    ["the bell carries how many alerts there are, seen or not", BELL, "bell: (): number | undefined => (keeper.known() ? keeper.rows().length : undefined),"],
+    ["no icon has a count", "        counts: () => keeper.counts(),", "        counts: () => ({}),"],
+    ["the list has no rows", "        rows: () => keeper.rows(),", "        rows: () => [],"],
+    ["opening the list is not seeing", "        opened: () => keeper.opened(),", "        opened: () => undefined,"],
+    ["the list put away: its rows are drawn as new the next time", "        closed: () => keeper.closed(),", "        closed: () => undefined,"],
+    ["whoever draws is never told", "subscribe: (draw: () => void) => keeper.subscribe(draw),", "subscribe: (_draw: () => void) => () => undefined,"],
+    ["who stopped being told is still told", "subscribe: (draw: () => void) => keeper.subscribe(draw),", "subscribe: (draw: () => void) => (keeper.subscribe(draw), () => undefined),"],
+    ["a notice's press brings its app forward at its first page, not the notice's place", "        deps.show(app, place);\n", "        deps.show(app, deps.origin(app));\n"],
+    ["a notice its app says no longer brings the app forward", "        if (place === null) return false;\n", "        if (place === null) return (deps.show(app, deps.origin(app)), true);\n"],
+    ["a press that opened nothing says it opened", "        if (place === null) return false;\n", "        if (place === null) return true;\n"],
+    ["a press that opened says it opened nothing", "        deps.show(app, place);\n        return true;", "        deps.show(app, place);\n        return false;"],
+    ["an app's own address is not the one handed in", "        origin: deps.origin,", "        origin: () => \"https://elsewhere.example\","],
+    ["what was seen is kept under one name for every chain", "kept: keptMarks(deps.storage, deps.chain),", "kept: keptMarks(deps.storage, \"chain\"),"],
+    ["what is new is handed to nobody", "        announce: (app, notices) => tells.announce(app, notices),\n", ""],
+    ["notifications are raised for nobody", RAISED_FOR, `who: () => "",`],
+    ["a notification is raised under the account's name as the page spells it", RAISED_FOR, `who: () => as ?? "",`],
+    ["who is followed is not kept for what is raised", "            as = plan.who;\n", ""],
+    ["a notification is raised under the app's account, not its listed name", "        name: deps.name,", "        name: (app) => app,"],
+    ["a notification's press does not bring the window forward", "        focus: deps.focus,", "        focus: () => undefined,"],
+    ["a notification's press opens nothing", "        open: (app, id) => void open(app, id),", "        open: () => undefined,"],
+    ["a notification is raised while the window is in sight", "        hidden: deps.hidden,", "        hidden: () => true,"],
+    ["the switch kept off on this device is not regarded when a notice comes", "        switchedOff: () => kept.off(),", "        switchedOff: () => false,"],
+    ["the switch shows on though it was switched off here", "notifyNow: (): NotifyState => notifyState(deps.device(), kept.off()),", "notifyNow: (): NotifyState => notifyState(deps.device(), false),"],
+    ["a press on the switch asks nobody and changes nothing", "notifyPress: () => notifyPress(deps.device(), kept),", "notifyPress: () => Promise.resolve(),"],
+    ["the device's clock is taken for the chain's time", "        chainTime: deps.hooks.chainTime,", "        chainTime: (onItem) => (onItem({ pending: false, followed: true, data: Math.floor(Date.now() / 1000) }), () => undefined),"],
+    ["every app's badge is asked of one app's plugin", "        channel: deps.hooks.badgeChannel,", "        channel: () => deps.hooks.badgeChannel(\"wallet1\"),"],
+    ["what is read of the page says nobody is followed", "reading: () => ({ as, known:", "reading: () => ({ as: null, known:"],
+    ["what is read of the page says nothing was refused", "refused: keeper.refused() }),", "refused: {} }),"],
+];
+
+const CLEAN_BADGES = "(!value || typeof value !== \"object\" || Array.isArray(value) ? undefined : switchesOf(value, isApp));";
+const DESK_FAULTS = [
+    ["the switches are not taken from the settings", "    ...(cleanBadges(values.badges) ? { badges: cleanBadges(values.badges) } : {}),\n", ""],
+    ["the switches are taken as they are written, on or off, whatever the name", CLEAN_BADGES, CLEAN_BADGES.replace("switchesOf(value, isApp)", "(value as Record<string, boolean>)")],
+    ["a name that is no app's is taken among the switches", CLEAN_BADGES, CLEAN_BADGES.replace("switchesOf(value, isApp)", "switchesOf(value, () => true)")],
+    ["a list is taken as switches", CLEAN_BADGES, CLEAN_BADGES.replace(" || Array.isArray(value)", "")],
+    ["a word is taken as switches", CLEAN_BADGES, CLEAN_BADGES.replace(` || typeof value !== "object"`, "")],
+    ["nothing is taken as switches", CLEAN_BADGES, CLEAN_BADGES.replace("!value || ", "")],
+    ["a record that switches nothing off is dropped", CLEAN_BADGES, "(!value || typeof value !== \"object\" || Array.isArray(value) || !Object.keys(switchesOf(value, isApp)).length ? undefined : switchesOf(value, isApp));"],
+];
+
+const W_SHOW = "        closePanel();\n        endWelcome();\n        tryAgain(app);\n        show(app, `${at.pathname}${at.search}${at.hash}`, true, undefined, \"pressed\");\n";
+const W_KNOWN_END = "        settled: !!settings && (rolePath.length > 0 || settingsTried === settings),\n    });\n";
+const W_DRAWN = "    // (Whose badges are followed, and of which apps: by what is known now.)\n    followBadges();\n    drawTop();\n    drawPanels();\n";
+const W_TRIED = "            settingsTried = mine;\n            followBadges();\n";
+const W_UNSEEN = "    const unseen = who ? badgeHome.bell() : undefined;\n";
+const W_BELL = "    bellAs(bell, alertsBell(el, unseen ?? 0, panel === \"alerts\"));\n";
+const W_SUBSCRIBED = "    if (panel === \"alerts\" && badgeHome.bell() === undefined) closePanel();\n    drawTop();\n    drawPanels();\n    drawLauncher();\n";
+const W_POSTED = "whenPosted($(\"bg-notice-root\"), () => {\n    if (panel === \"alerts\") closePanel();\n});\n";
+const W_BELL_PRESS = "return panel === \"alerts\" ? closePanel() : openPanel(\"alerts\");";
+const W_ROW_PRESS = "    if (alert) return void badgeHome.open(alert.getAttribute(ALERT_APP) ?? \"\", alert.getAttribute(ALERT_ID) ?? \"\");\n";
+const W_NOTIFY = "            return void badgeHome.notifyPress().then(() => drawPanels());\n";
+const W_TURNED = "            putSettings({ badges: badgeTurned(now, app, !followsBadge(now, app)) });\n            draw();\n";
+const W_HOST = "        hostRuns: (app, user, another, live) => hooks.hostRuns(app, user, another, live),\n";
+/** The faults in the page's own use of the badges (main.ts): what a careless edit of the page makes. */
+const WIRING_FAULTS = [
+    ["the holder is handed hooks whose chain's time is never told", "homeBadges({\n    hooks,\n", "homeBadges({\n    hooks: { badgeChannel: hooks.badgeChannel, chainTime: () => () => undefined },\n"],
+    ["every chain is one chain to what this device keeps", "    chain: NETWORK,\n", "    chain: \"\",\n"],
+    ["an app's address is taken to be the dock's own", "    origin: (app) => originOf(app, here),\n    device:", "    origin: () => location.origin,\n    device:"],
+    ["what was seen is kept for as long as the tab is, not on the device", "storage: { getItem: (key) => localStorage.getItem(key), setItem: (key, value) => localStorage.setItem(key, value), removeItem: (key) => localStorage.removeItem(key) },", "storage: { getItem: (key) => sessionStorage.getItem(key), setItem: (key, value) => sessionStorage.setItem(key, value), removeItem: (key) => sessionStorage.removeItem(key) },"],
+    ["the browser is taken to have no notifications", "    device: (): Device | undefined => (typeof Notification === \"undefined\" ? undefined : Notification),\n", "    device: (): Device | undefined => undefined,\n"],
+    ["a window that has not the keys is taken to be out of sight", "    hidden: () => document.visibilityState === \"hidden\",\n", "    hidden: () => !document.hasFocus(),\n"],
+    ["a notification's press does not bring the window forward", "    focus: () => window.focus(),\n", "    focus: () => undefined,\n"],
+    ["a notification is raised under the app's account, not what the dock's list calls it", "    name: (app) => appOf(app)?.name ?? app,\n    focus:", "    name: (app) => app,\n    focus:"],
+    ["a notice's press leaves the list open over the app", W_SHOW, W_SHOW.replace("        closePanel();\n", "")],
+    ["a notice's press opens its app where it was last, not at the notice's place", W_SHOW, W_SHOW.replace("`${at.pathname}${at.search}${at.hash}`", "undefined")],
+    ["a notice's press frames the app by a way of its own, past the one rule", W_SHOW, W_SHOW.replace("        show(app, ", "        showVisitor(app, ").replace(", true, undefined, \"pressed\");", ", true);")],
+    ["the badges are asked again on a timer", W_KNOWN_END, `${W_KNOWN_END}window.setInterval(() => followBadges(), 60_000);\n`],
+    ["an app is named among those followed", "        apps: apps.map((one) => one.app),\n", "        apps: [...apps.map((one) => one.app), FUEL_APP],\n"],
+    ["what the page knows is not said when it draws", W_DRAWN, W_DRAWN.replace("    followBadges();\n", "")],
+    ["what the page knows is said after the bar and the panels were drawn", W_DRAWN, "    drawTop();\n    drawPanels();\n    followBadges();\n"],
+    ["in a role the person's own badges are followed", "        account: who ? inUse(who, rolePath) : null,\n", "        account: who,\n"],
+    ["the badges are followed though this device's supervisor is another account's", "        parted: apart !== undefined,\n", "        parted: false,\n"],
+    ["the apps this device kept from before are taken for the store's word", "        listed: dockRead,\n", "        listed: true,\n"],
+    ["the account's switches are not handed on", "        switches: settings?.get().badges,\n", "        switches: undefined,\n"],
+    ["the apps are followed before the account's settings were read", W_KNOWN_END, W_KNOWN_END.replace("!!settings && (rolePath.length > 0 || settingsTried === settings)", "true")],
+    ["in a role the settings are waited for, and no file of theirs is ever read", W_KNOWN_END, W_KNOWN_END.replace("(rolePath.length > 0 || settingsTried === settings)", "settingsTried === settings")],
+    ["the settings' file was tried, and that is not kept", W_TRIED, "            followBadges();\n"],
+    ["the settings' file was tried, and the page does not say what it knows", W_TRIED, "            settingsTried = mine;\n"],
+    ["the settings of an account that is gone count as tried for the next", W_TRIED, "            settingsTried = settings;\n            followBadges();\n"],
+    ["once the two keepers agree again the settings' file is not read", "        apart = undefined;\n        // (The two had parted when the file was to be read, above: read now.)\n        if (syncedAt === 0) syncSettings();\n", "        apart = undefined;\n"],
+    ["the supervisor's word of each host does not reach the hooks", W_HOST, ""],
+    ["every host is said to be live, whatever it says", W_HOST, W_HOST.replace("another, live),", "another, true),")],
+    ["no icon of the home screen has a count", "        counts: badgeHome.counts(),\n", "        counts: {},\n"],
+    ["a bell for nobody", W_UNSEEN, "    const unseen = badgeHome.bell();\n"],
+    ["a bell while nothing can be said of any app", "    bell.hidden = unseen === undefined;\n", "    bell.hidden = !who;\n"],
+    ["the bell carries how many alerts there are, seen or not", W_BELL, W_BELL.replace("unseen ?? 0", "badgeHome.rows().length")],
+    ["the bell never says its list is open", W_BELL, W_BELL.replace("panel === \"alerts\"", "false")],
+    ["the list's rows are named by the apps' accounts", "alertsPanel(el, mark, badgeHome.rows(), (app) => appOf(app)?.name ?? app, badgeHome.notifyNow() === \"ask\");", "alertsPanel(el, mark, badgeHome.rows(), (app) => app, badgeHome.notifyNow() === \"ask\");"],
+    ["the switch stands at the top of the list whatever the browser says", "alertsPanel(el, mark, badgeHome.rows(), (app) => appOf(app)?.name ?? app, badgeHome.notifyNow() === \"ask\");", "alertsPanel(el, mark, badgeHome.rows(), (app) => appOf(app)?.name ?? app, true);"],
+    ["Settings has no switch for notifications or for any app", "            ...notifyRows(el, badgeHome.notifyNow(), apps.map((one) => ({ app: one.app, name: one.name, mark: mark(one.app, one.name) })), settings?.get().badges),\n", ""],
+    ["Settings draws every app's switch as on", "settings?.get().badges),\n            synced ?", "undefined),\n            synced ?"],
+    ["the home screen is not drawn again when an app says another count", W_SUBSCRIBED, W_SUBSCRIBED.replace("    drawLauncher();\n", "")],
+    ["the bar is not drawn again when the number by the bell is another", W_SUBSCRIBED, W_SUBSCRIBED.replace("    drawTop();\n", "")],
+    ["the list stays open with no bell", W_SUBSCRIBED, W_SUBSCRIBED.replace("    if (panel === \"alerts\" && badgeHome.bell() === undefined) closePanel();\n", "")],
+    ["the list stays over a notice of Home's own that is posted", W_POSTED, ""],
+    ["the list stays over a question of Home's own that comes up", "    if (up && panel === \"alerts\") closePanel();\n", ""],
+    ["what the holder has cannot be read from the page", "        return badgeHome.reading();\n", "        return {};\n"],
+    ["a press on the bell never closes its list", W_BELL_PRESS, "return openPanel(\"alerts\");"],
+    ["opening the list is not seeing", "    if (which === \"alerts\" && moved) badgeHome.opened();\n", ""],
+    [
+        "the list is seen before it is the panel that is open",
+        "    panel = which;\n    forgot = false;\n    document.body.dataset.panel = which;\n    // (OPENING THE LIST OF ALERTS IS SEEING: the number by the bell clears, and what it lists is kept as seen.)\n    if (which === \"alerts\" && moved) badgeHome.opened();\n",
+        "    forgot = false;\n    if (which === \"alerts\" && moved) badgeHome.opened();\n    panel = which;\n    document.body.dataset.panel = which;\n",
+    ],
+    ["the list of before is put away once another panel is the one that is open", "    if (panel === \"alerts\" && moved) badgeHome.closed();\n    panel = which;\n", "    panel = which;\n    if (panel === \"alerts\" && moved) badgeHome.closed();\n"],
+    ["another panel opened over the list: its rows are drawn as new the next time", "    if (panel === \"alerts\" && moved) badgeHome.closed();\n", ""],
+    ["the list closed: its rows are drawn as new the next time", "    if (was === \"alerts\") badgeHome.closed();\n", ""],
+    ["a row's press opens whatever notice is first", W_ROW_PRESS, W_ROW_PRESS.replace("alert.getAttribute(ALERT_ID) ?? \"\"", "badgeHome.rows()[0]?.id ?? \"\"")],
+    ["a row's press also closes the list where nothing opened", W_ROW_PRESS, "    if (alert) return void (badgeHome.open(alert.getAttribute(ALERT_APP) ?? \"\", alert.getAttribute(ALERT_ID) ?? \"\"), closePanel());\n"],
+    ["a press anywhere in the list opens its first notice", "const alert = target.closest<HTMLElement>(`#${ALERTS_PANEL} [${ALERT_APP}]`);", "const alert = document.querySelector<HTMLElement>(`#${ALERTS_PANEL} [${ALERT_APP}]`);"],
+    ["the browser is asked a turn after the press", W_NOTIFY, "            return void Promise.resolve().then(() => badgeHome.notifyPress()).then(() => drawPanels());\n"],
+    ["the switch is not drawn again when the browser has answered", W_NOTIFY, "            return void badgeHome.notifyPress();\n"],
+    ["an app's switch can only be turned off", W_TURNED, W_TURNED.replace("!followsBadge(now, app)", "false")],
+    ["an app's switch is written and the app is still followed until something else draws", W_TURNED, W_TURNED.replace("            draw();\n", "")],
+    ["an app's switch is turned for a name that is no app's", "        case BADGE_DO: {\n            // THE PERSON TURNS AN APP'S SWITCH \"Badges and alerts\": one of the account's settings. Off: that app is\n            // asked nothing from now, and its count and its alerts are gone (`followBadges`, in `draw`).\n            const app = t.dataset.app;\n            if (!who || !settings || !app || !isApp(app)) return;", "        case BADGE_DO: {\n            const app = t.dataset.app;\n            if (!who || !settings || !app) return;"],
 ];
 
 /** The parts: the file the faults go into, and its tests. */
@@ -499,6 +641,9 @@ const SETS = [
     { name: "badge-door", model: "badge-door.ts", tests: "badge-door.test.ts", faults: DOOR_FAULTS },
     { name: "hooks-live", model: "hooks-live.ts", tests: "hooks-live-badges.test.ts", faults: LIVE_FAULTS },
     { name: "carry", model: "carry.ts", tests: "carry-host-runs.test.ts", faults: CARRY_FAULTS },
+    { name: "badges-home", model: "badges-home.ts", tests: "badges-home.test.ts", faults: HOME_FAULTS },
+    { name: "desk", model: "desk.ts", tests: "desk-badges.test.ts", faults: DESK_FAULTS },
+    { name: "main", model: "main.ts", tests: "badges-wiring.test.ts", faults: WIRING_FAULTS },
 ];
 /** `node src/badges.faults.mjs badges`: one part only. */
 const only = process.argv[2];
