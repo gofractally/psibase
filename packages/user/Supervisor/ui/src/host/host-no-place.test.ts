@@ -1,7 +1,9 @@
 // @vitest-environment node
 // THE HOST AT A NODE THAT HAS NO PLACE FOR ITS EVENT SOCKET (the node answers
 // what is asked on the socket and closes it with 1013: events.ts). No timer
-// asks such a node again. What does, and when, as this host sees it:
+// asks such a node its queries again: the one timer makes a bare PROBE,
+// which asks nothing until the node keeps it. What does ask, and when, as
+// this host sees it:
 //   - a page CONNECTS (`attach`): at once, it has nothing to show yet;
 //   - a plugin subscribes to anything but what the node's close ended (what
 //     it subscribes to again at once, as plugins do, is held): at once;
@@ -18,7 +20,7 @@
 // `connecting` is not a `starting` for it, and the node's word that the
 // socket is subscribed is not a second `live`. (A follower that asks once
 // at each `live` asked twice at every load.)
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { HostCall } from "./broker";
 import { NO_PLACE_FLOOR_MS } from "./events";
@@ -141,17 +143,41 @@ const made = () => {
 
 // (WHO IS SIGNED IN has no part in any of this: the name reaches nothing that is looked at here, and no account is compared.)
 describe("the host at a node that has no place for its event socket", () => {
-    it("the page is told `not live`, once; NO timer is set; and nothing connects as time passes or when the plugin subscribes again (its own call is no moment)", async () => {
+    it("the page is told `not live`, once; the ONE timer set is the probe's (30 to 60 s, spread by chance: a quarter of the way here); and nothing connects as time passes or when the plugin subscribes again (its own call is no moment, and sets no timer)", async () => {
         const h = made();
-        const wallet = await h.turnedAway();
+        const chance = vi.spyOn(Math, "random").mockReturnValue(0.25);
+        const wallet = await h.turnedAway().finally(() => chance.mockRestore());
         expect(wallet.states().at(-1)).toBe(NOT_LIVE);
         expect(wallet.states().filter((s) => s === NOT_LIVE)).toEqual([NOT_LIVE]);
-        expect(h.timers).toEqual([]);
+        expect(h.timers.map((t) => t.ms)).toEqual([37_500]);
         expect(h.connections.length).toBe(1);
         h.clock.now += 60 * 60_000;
         await h.subscribe("tokens");
         expect(h.connections.length).toBe(1);
-        expect(h.timers).toEqual([]);
+        expect(h.timers.length).toBe(1);
+    });
+
+    it("THE PROBE: the timer's connection asks NO query and the pages are told nothing; a probe turned away changes nothing; when the node keeps one, what the plugin holds is asked then, the page is told `live`, and the chain's id is asked for, once", async () => {
+        const h = made();
+        const wallet = await h.turnedAway();
+        const before = wallet.states().length;
+        h.timers[0].run();
+        expect(h.connections.length).toBe(2);
+        h.connections[1].onopen({});
+        expect(h.connections[1].sent.length).toBe(1);
+        expect(h.asked(1)).toEqual([]);
+        h.connections[1].onclose(FULL);
+        expect(wallet.states().slice(before)).toEqual([]);
+        expect(h.timers.length).toBe(2);
+        h.timers[1].run();
+        h.connections[2].onopen({});
+        expect(h.asked(2)).toEqual([]);
+        expect(h.stamps.asked).toBe(0);
+        h.say(2, { type: "subscribed", block: 12 });
+        await turns();
+        expect(h.asked(2)).toEqual([2]);
+        expect(wallet.states().slice(before)).toEqual(["live"]);
+        expect(h.stamps.asked).toBe(1);
     });
 
     it("INSIDE THE FLOOR a page that connects is served at once: one connection, on which what the plugins hold is asked again", async () => {
@@ -166,7 +192,6 @@ describe("the host at a node that has no place for its event socket", () => {
         // Its own plugin's first subscription goes on the same connection.
         await h.subscribe("echo");
         expect(h.asked(1)).toEqual([2, 3]);
-        expect(h.timers).toEqual([]);
     });
 
     it("INSIDE THE FLOOR a plugin's subscription to a query that the node's close did not end connects at once; its next one to the same, after the close that ended it, does not", async () => {
@@ -184,7 +209,6 @@ describe("the host at a node that has no place for its event socket", () => {
         await h.subscribe("echo");
         await h.subscribe("tokens");
         expect(h.connections.length).toBe(2);
-        expect(h.timers).toEqual([]);
     });
 
     it("INSIDE THE FLOOR a page's call, and a live query it opens, make NO connection (they would only ask again what the close ended); the floor over, each makes one", async () => {
@@ -195,7 +219,6 @@ describe("the host at a node that has no place for its event socket", () => {
         h.host.live(wallet.channel, 1, new Uint8Array([1]));
         await turns();
         expect(h.connections.length).toBe(1);
-        expect(h.timers).toEqual([]);
         // A page's call.
         h.clock.now += 1;
         h.host.call(wallet.channel, 2, "balance", "{}");
@@ -210,7 +233,6 @@ describe("the host at a node that has no place for its event socket", () => {
         expect(h.connections.length).toBe(2);
         h.host.live(wallet.channel, 2, new Uint8Array([1]));
         expect(h.connections.length).toBe(3);
-        expect(h.timers).toEqual([]);
     });
 
     it("a page's window that COMES TO THE FRONT is a moment under the floor, like a call: none inside it, one after; and a page that is not attached is nobody's moment", async () => {
@@ -256,7 +278,6 @@ describe("the host at a node that has no place for its event socket", () => {
         await turns();
         expect(wallet.states().slice(before)).toEqual(["live"]);
         expect(h.stamps.asked).toBe(1);
-        expect(h.timers).toEqual([]);
     });
 });
 
