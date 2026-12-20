@@ -1380,6 +1380,12 @@ impl App {
             network: &self.network,
             connection: &driver.connection,
             block: driver.head.map(|h| h.block),
+            // (The app whose view is drawn, and no other: an answer given
+            // to an app in the background says nothing of this screen.)
+            behind: match (&self.signin, &self.front) {
+                (None, Some(app)) if chooser.is_none() => driver.behind.get(app).copied(),
+                _ => None,
+            },
             hint,
             notice: &self.notice,
             told: self.told_shown().map(|told| (told, self.told.len() - 1)),
@@ -1845,6 +1851,48 @@ mod tests {
             app.notice,
             "shop was updated on the network: it was started again"
         );
+    }
+
+    /// THE TITLE BAR SAYS "NOT LIVE" FOR THE APP IN FRONT THAT WAS GIVEN AN
+    /// ANSWER OF TOO EARLY A BLOCK ([`Driver::behind`]), and for no other:
+    /// not while another app is in front, and not on the home screen.
+    ///
+    /// FAULTS CAUGHT: the mark is not handed to the screen; any app's
+    /// mark is said of the app in front.
+    #[test]
+    fn the_bar_says_not_live_for_the_app_in_front_that_was_given_an_early_answer() {
+        let (mut driver, _plugin, _home) = a_driver("tui-behind", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let mut app = App::new(&mut driver, 1, false, Vec::new(), "psibase.test", (100, 20));
+        driver.open_view(1, "shop", Box::new(Fake::default()));
+        app.open.push("shop".to_string());
+        app.front = Some("shop".to_string());
+        app.settle(&mut driver);
+        let title = |app: &App, driver: &Driver| {
+            let text = app.grid(driver).to_text();
+            text.lines().next().unwrap().to_string()
+        };
+        let mark = crate::driver::Behind {
+            asked: 77,
+            answered: 76,
+        };
+        assert!(!title(&app, &driver).contains("not live"));
+        // Another app's answer says nothing of this screen.
+        driver.behind.insert("mall".to_string(), mark);
+        assert!(!title(&app, &driver).contains("not live"));
+        driver.behind.insert("shop".to_string(), mark);
+        let said = title(&app, &driver);
+        assert!(
+            said.contains("shop") && said.ends_with("◍ not live #76"),
+            "{said}"
+        );
+        // The home screen is no app's.
+        app.front = None;
+        assert!(!title(&app, &driver).contains("not live"));
+        // Its next answer of that block: the mark is gone, and the bar says nothing of it.
+        app.front = Some("shop".to_string());
+        driver.behind.remove("shop");
+        assert!(!title(&app, &driver).contains("not live"));
     }
 
     /// What clpsi tells of a transaction an app sent in the background is
