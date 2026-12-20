@@ -49,6 +49,19 @@ add_test(
 # Exit 3 is "rustfmt is not installed here": shown as skipped, never as passed.
 set_tests_properties(rs-test-fmt PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 3)
 
+# Every member of the old-style plugins' workspace (packages/Cargo.toml) is
+# in the `exclude` list of each workspace above it (packages/system,
+# packages/user). Without its line, cargo started from a plugin's own
+# manifest takes the nearer workspace for its root and fails; the build
+# starts from packages/Cargo.toml and never notices. Reads manifests only;
+# needs no build.
+add_test(
+    NAME plugin-workspace-excludes
+    COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tools/check-plugin-workspace-excludes.py ${CMAKE_SOURCE_DIR}
+)
+# Exit 3 is "this Python has no tomllib": shown as skipped, never as passed.
+set_tests_properties(plugin-workspace-excludes PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 3)
+
 # Every client plugin the build's packages ship imports `psi.send`: none was
 # built with the runtime's test host (a workspace-hack crate can turn that
 # feature on for every plugin without any crate asking for it).
