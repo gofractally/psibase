@@ -11,7 +11,8 @@
 // listener added. What an imported module does when it is merely imported is not run here, and not covered.
 //
 // The entry is not matched as text: it is compiled (TypeScript's own `transpileModule`, from the page's own
-// `typescript`) and run. A plain site's script has no compiler: its imports must be named ones, each on a line.
+// `typescript`) and run. A plain site's script has no compiler: its imports must be named ones, each on a line
+// (and an `import("…")` in it is written down in `started` as `import <name>`, the module not loaded).
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
@@ -26,12 +27,14 @@ const LIBRARY = /^(@psibase\/common-lib|\/common\/common-lib\.js)$/;
  * @param {string} how.file the entry file's path
  * @param {string} how.address the page's address, as the browser has it
  * @param {boolean} how.framed in a frame of another page (Home's); false: the top of its tab
+ * @param {Record<string, unknown>} [how.real] imports that are NOT played, by the name the entry imports them under:
+ *        the module itself, for an entry whose first question needs a real answer (a constant, a pure function)
  * @param {{ transpileModule: Function, ModuleKind: { CommonJS: number }, ScriptTarget: { ES2022: number }, JsxEmit: { ReactJSX: number } }} [how.ts]
  *        the page's own `typescript`; without it the entry is a plain script
  * @returns {{ went: string[], started: string[] }} where the tab was sent (`location.replace`, `assign`), and
  *          what the entry called or set as it loaded
  */
-export const entryAtLoad = ({ file, address, framed, ts }) => {
+export const entryAtLoad = ({ file, address, framed, ts, real = {} }) => {
     /** @type {string[]} */
     const went = [];
     /** @type {string[]} */
@@ -82,7 +85,9 @@ export const entryAtLoad = ({ file, address, framed, ts }) => {
             get: (_, key) => (key === "__esModule" ? true : key === "onlyInHome" ? () => onlyInHome(/** @type {any} */ (window)) : played(String(key))),
         },
     );
-    const require = (/** @type {string} */ from) => (LIBRARY.test(from) ? library : played(from, QUIET.test(from)));
+    const require = (/** @type {string} */ from) => (from in real ? real[from] : LIBRARY.test(from) ? library : played(from, QUIET.test(from)));
+    /** A plain script's `import("…")`: written down as `import <name>`; the module it asks for is played. */
+    const load = (/** @type {string} */ from) => (started.push(`import ${from}`), Promise.resolve(played(from)));
 
     const source = readFileSync(file, "utf8");
     let code;
@@ -92,12 +97,13 @@ export const entryAtLoad = ({ file, address, framed, ts }) => {
             compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: false },
         }).outputText;
     } else {
-        code = source.replace(/^import (\{[^}]+\}) from "([^"]+)";$/gm, 'const $1 = require("$2");');
+        code = source.replace(/^import (\{[^}]+\}) from "([^"]+)";$/gm, 'const $1 = require("$2");').replace(/\bimport\(/g, "__import(");
         if (/^import\b/m.test(code)) throw new Error(`${file}: an import that is not a line of named imports`);
     }
     const context = vm.createContext({
         ...window,
         require,
+        __import: load,
         exports: {},
         fetch: played("fetch"),
         sessionStorage: played("sessionStorage"),

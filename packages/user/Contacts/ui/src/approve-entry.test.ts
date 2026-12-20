@@ -1,28 +1,28 @@
-// THE PAGE'S ENTRY (approve.ts, which approve.html loads), RUN AS THE BROWSER RUNS IT AT LOAD, with a played window and
-// the library's own `onlyInHome` (packages/entry-at-load.mjs says what is played and how).
-// THE FAULT THIS HOLDS OFF: this page drawing, asking or making its plugin at the app's own address, where an app
-// is not used (gofractally/psibase#2892).
+// THE APPROVAL SHEET'S ENTRY (approve.ts, which approve.html loads), RUN AS THE BROWSER RUNS IT AT LOAD, with a played
+// window and the library's own `onlyInHome` (packages/entry-at-load.mjs says what is played and how).
+//
+// approve.html is the question's sheet: the dock frames it, and the host sends a top-level page to it. Unlike the
+// app's page it is NOT handed to Home at the top of a tab (gofractally/psibase#2892: whether it answers there at all
+// is the host's to decide, in one place).
+// THE FAULT THIS HOLDS OFF: the sheet leaving for Home, where it would open in the app's place with no word of who
+// asked, and the question the person was sent to answer never being put.
 import path from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 import { entryAtLoad } from "../../../../entry-at-load.mjs";
 
-const load = (address: string, framed: boolean) => entryAtLoad({ file: path.resolve(__dirname, "approve.ts"), address, framed, ts });
+const load = (framed: boolean) => entryAtLoad({ file: path.resolve(__dirname, "approve.ts"), address: "https://contacts.net.example:8443/approve.html?request=7&user=alice", framed, ts });
 
-describe("Contacts' approval page is used in Home, never at its own address", () => {
-    it("AT ITS OWN ADDRESS nothing starts, and the tab is handed to Home with the app open at the same place", () => {
-        for (const [own, inHome] of [
-            ["https://contacts.net.example:8443/approve.html?request=7&user=alice", "https://home.net.example:8443/@contacts/approve.html?request=7&user=alice"],
-        ]) {
-            const page = load(own, false);
-            expect(page.started).toEqual([]);
-            expect(page.went).toEqual([inHome]);
-        }
+describe("Contacts' approval sheet is the question's sheet, wherever it is opened", () => {
+    it("AT THE TOP OF A TAB it starts and the tab goes nowhere: its plugin is made, the sheet's elements are found and the plugin's state is followed", () => {
+        const page = load(false);
+        expect(page.went).toEqual([]);
+        expect(page.started).toEqual(expect.arrayContaining(["@/lib/live.livePlugin", "document.getElementById", "@/lib/live.livePlugin().onState"]));
     });
 
-    it("IN HOME'S FRAME the tab goes nowhere and the page starts: its plugin is made, the page's elements are found and the plugin's state is followed", () => {
-        const page = load("https://contacts.net.example:8443/approve.html?request=7&user=alice", true);
+    it("IN THE DOCK'S FRAME it starts too", () => {
+        const page = load(true);
         expect(page.went).toEqual([]);
         expect(page.started).toEqual(expect.arrayContaining(["@/lib/live.livePlugin", "document.getElementById", "@/lib/live.livePlugin().onState"]));
     });

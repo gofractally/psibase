@@ -9,7 +9,7 @@
 // nothing: in the dock the dock takes this page away and the asking app's
 // call goes on; on this app's own host the host sends the person back to
 // the app that asked.
-import { type ClientPluginState, onlyInHome } from "@psibase/common-lib";
+import type { ClientPluginState } from "@psibase/common-lib";
 
 import { livePlugin } from "@/lib/live";
 import { type Asking, type Contact, ROWS, type Stop, watchRows } from "@/lib/plugin";
@@ -18,190 +18,183 @@ import { why } from "@/lib/words";
 
 import { identiconElement } from "./identicon";
 
-// CONTACTS' APPROVAL PAGE IS USED IN HOME, NEVER AT ITS OWN ADDRESS (common-lib `onlyInHome`, the one
-// hand-over every app makes): at the top of its tab this page hands the tab to Home, open at the same place, and
-// does nothing else: no plugin is made, nothing is drawn, nobody is asked.
-const start = () => {
-    const plugin = livePlugin();
-    const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const plugin = livePlugin();
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
-    const asked = new URLSearchParams(window.location.search);
-    const id = asked.get("request") ?? "";
-    const forUser = asked.get("user");
+const asked = new URLSearchParams(window.location.search);
+const id = asked.get("request") ?? "";
+const forUser = asked.get("user");
 
-    const add = $<HTMLButtonElement>("add");
-    const skip = $<HTMLButtonElement>("skip");
-    const nickname = $<HTMLInputElement>("called");
-    const choices = $<HTMLUListElement>("choices");
-    const moreChoices = $<HTMLButtonElement>("more-choices");
-    const status = $("status");
-    const say = (text: string, bad = false) => {
-        status.className = bad ? "fine bad" : "fine";
-        status.textContent = text;
-    };
+const add = $<HTMLButtonElement>("add");
+const skip = $<HTMLButtonElement>("skip");
+const nickname = $<HTMLInputElement>("called");
+const choices = $<HTMLUListElement>("choices");
+const moreChoices = $<HTMLButtonElement>("more-choices");
+const status = $("status");
+const say = (text: string, bad = false) => {
+    status.className = bad ? "fine bad" : "fine";
+    status.textContent = text;
+};
 
-    let asking: Asking | null = null;
-    let words: Words = wordsFor(null, null, forUser, false);
-    /** The request as its watch said it last (while the person's answer is on its way, that is not drawn). */
-    let latest: Asking | null = null;
-    /** The person decided: nothing a watch says is drawn any more. */
-    let over = false;
-    /** The person's answer is on its way. */
-    let held = false;
+let asking: Asking | null = null;
+let words: Words = wordsFor(null, null, forUser, false);
+/** The request as its watch said it last (while the person's answer is on its way, that is not drawn). */
+let latest: Asking | null = null;
+/** The person decided: nothing a watch says is drawn any more. */
+let over = false;
+/** The person's answer is on its way. */
+let held = false;
 
-    const draw = (user: string | null | undefined, known: boolean) => {
-        words = wordsFor(asking, user, forUser, known);
-        $("title").textContent = words.title;
-        $("about").textContent = words.about;
-        $("more").textContent = words.more;
-        $("naming").hidden = !words.naming;
-        add.hidden = !words.add;
-        add.textContent = words.add;
-        skip.hidden = !words.skip;
-        skip.textContent = words.skip;
-        choices.hidden = words.answer !== "pick";
-        const suggestion = words.add ? suggestionOf(asking) : undefined;
-        const face = $("face");
-        face.hidden = !suggestion;
-        if (suggestion) face.replaceChildren(identiconElement(suggestion.account, 96));
-        return suggestion;
-    };
+const draw = (user: string | null | undefined, known: boolean) => {
+    words = wordsFor(asking, user, forUser, known);
+    $("title").textContent = words.title;
+    $("about").textContent = words.about;
+    $("more").textContent = words.more;
+    $("naming").hidden = !words.naming;
+    add.hidden = !words.add;
+    add.textContent = words.add;
+    skip.hidden = !words.skip;
+    skip.textContent = words.skip;
+    choices.hidden = words.answer !== "pick";
+    const suggestion = words.add ? suggestionOf(asking) : undefined;
+    const face = $("face");
+    face.hidden = !suggestion;
+    if (suggestion) face.replaceChildren(identiconElement(suggestion.account, 96));
+    return suggestion;
+};
 
-    /** Every button of the page, on or off together: one answer is given at a time. */
-    const hold = (off: boolean) => {
-        held = off;
-        add.disabled = skip.disabled = moreChoices.disabled = off;
-        for (const button of choices.querySelectorAll("button")) button.disabled = off;
-    };
+/** Every button of the page, on or off together: one answer is given at a time. */
+const hold = (off: boolean) => {
+    held = off;
+    add.disabled = skip.disabled = moreChoices.disabled = off;
+    for (const button of choices.querySelectorAll("button")) button.disabled = off;
+};
 
-    /** Decided. Where nobody takes this page away or sends the person back, it says what was done. */
-    const decided = (text: string) => {
-        over = true;
-        asking = null;
-        $("naming").hidden = add.hidden = skip.hidden = choices.hidden = moreChoices.hidden = true;
-        $("more").textContent = "";
-        $("about").textContent = text;
-    };
+/** Decided. Where nobody takes this page away or sends the person back, it says what was done. */
+const decided = (text: string) => {
+    over = true;
+    asking = null;
+    $("naming").hidden = add.hidden = skip.hidden = choices.hidden = moreChoices.hidden = true;
+    $("more").textContent = "";
+    $("about").textContent = text;
+};
 
-    /** One press. `call`: the plugin's answer; a problem it says (a nickname that is taken) leaves the question open. */
-    const answer = (call: () => Promise<{ problem: string; text: string } | null>, done: string) => {
-        hold(true);
-        say("");
-        call().then(
-            (outcome) => {
-                if (!outcome?.problem) return decided(done);
-                hold(false);
-                show();
-                say(outcome.text, true);
-            },
-            (e) => {
-                hold(false);
-                show();
-                say(why(e), true);
-            },
-        );
-    };
+/** One press. `call`: the plugin's answer; a problem it says (a nickname that is taken) leaves the question open. */
+const answer = (call: () => Promise<{ problem: string; text: string } | null>, done: string) => {
+    hold(true);
+    say("");
+    call().then(
+        (outcome) => {
+            if (!outcome?.problem) return decided(done);
+            hold(false);
+            show();
+            say(outcome.text, true);
+        },
+        (e) => {
+            hold(false);
+            show();
+            say(why(e), true);
+        },
+    );
+};
 
-    // ---- `pick`: the user's contacts, each a button ----
+// ---- `pick`: the user's contacts, each a button ----
 
-    const row = (contact: Contact) => {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "choice";
-        button.dataset.account = contact.account;
-        button.disabled = held;
-        const name = contact.nickname || contact.display_name;
-        if (name) button.append(Object.assign(document.createElement("b"), { textContent: name }));
-        button.append(Object.assign(document.createElement("span"), { className: "acct", textContent: `@${contact.account}` }));
-        button.addEventListener("click", () => answer(() => plugin.call("choose", { id, account: contact.account }), `The ${asking?.app ?? ""} app is given @${contact.account}.`));
-        const item = document.createElement("li");
-        item.append(button);
-        return item;
-    };
-    /** How many contacts are offered, and the watch of them: another when more are asked for. */
-    let offered = ROWS;
-    let stopChoices: Stop | undefined;
-    const watchChoices = () => {
-        stopChoices?.();
-        stopChoices = watchRows(plugin, offered, null, (item) => {
-            if (over) return;
-            if (item.data === undefined) return say(item.error ?? "", true);
-            choices.replaceChildren(...item.data.contacts.map(row));
-            moreChoices.hidden = item.data.contacts.length >= item.data.total;
-            if (!item.data.total) say("You have no contacts yet.");
-        });
-    };
-    moreChoices.addEventListener("click", () => {
-        offered += ROWS;
-        watchChoices();
+const row = (contact: Contact) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "choice";
+    button.dataset.account = contact.account;
+    button.disabled = held;
+    const name = contact.nickname || contact.display_name;
+    if (name) button.append(Object.assign(document.createElement("b"), { textContent: name }));
+    button.append(Object.assign(document.createElement("span"), { className: "acct", textContent: `@${contact.account}` }));
+    button.addEventListener("click", () => answer(() => plugin.call("choose", { id, account: contact.account }), `The ${asking?.app ?? ""} app is given @${contact.account}.`));
+    const item = document.createElement("li");
+    item.append(button);
+    return item;
+};
+/** How many contacts are offered, and the watch of them: another when more are asked for. */
+let offered = ROWS;
+let stopChoices: Stop | undefined;
+const watchChoices = () => {
+    stopChoices?.();
+    stopChoices = watchRows(plugin, offered, null, (item) => {
+        if (over) return;
+        if (item.data === undefined) return say(item.error ?? "", true);
+        choices.replaceChildren(...item.data.contacts.map(row));
+        moreChoices.hidden = item.data.contacts.length >= item.data.total;
+        if (!item.data.total) say("You have no contacts yet.");
     });
+};
+moreChoices.addEventListener("click", () => {
+    offered += ROWS;
+    watchChoices();
+});
 
-    /** Whether the account suggested is a contact already, as its watch said; undefined: not said yet. */
-    let known: boolean | undefined;
-    let stopKnown: Stop | undefined;
-    let offeredName = false;
+/** Whether the account suggested is a contact already, as its watch said; undefined: not said yet. */
+let known: boolean | undefined;
+let stopKnown: Stop | undefined;
+let offeredName = false;
 
-    /** Draws the request as it was said last. */
-    const show = () => {
-        // (While the person's answer is on its way nothing is drawn over the question: `decided` says what became of it,
-        // or the question is drawn again as it is then.)
-        if (over || held) return;
-        asking = latest;
-        const suggestion = suggestionOf(asking);
-        if (suggestion && !stopKnown) {
-            // (Said before the question is drawn: "Add" is not offered for somebody who is a contact.)
-            stopKnown = plugin.watchContact(suggestion.account, (item) => {
-                if (item.data === undefined) {
-                    known ??= false;
-                    show();
-                    return say(item.error ?? "", true);
-                }
-                known = !!item.data;
-                show();
-            });
-        }
-        if (suggestion && known === undefined) return;
-        if (draw(user, !!known) && !known && !offeredName) {
-            offeredName = true;
-            nickname.value = suggestion?.nickname ?? "";
-        }
-        if (words.answer === "pick" && !stopChoices) watchChoices();
-    };
-
-    let user: string | null | undefined;
-    const begin = (state: ClientPluginState) => {
-        user = state.user;
-        if (!state.user || !id || (forUser && forUser !== state.user)) return void draw(state.user, false);
-        plugin.watchRequest(id, (item) => {
-            if (over) return;
+/** Draws the request as it was said last. */
+const show = () => {
+    // (While the person's answer is on its way nothing is drawn over the question: `decided` says what became of it,
+    // or the question is drawn again as it is then.)
+    if (over || held) return;
+    asking = latest;
+    const suggestion = suggestionOf(asking);
+    if (suggestion && !stopKnown) {
+        // (Said before the question is drawn: "Add" is not offered for somebody who is a contact.)
+        stopKnown = plugin.watchContact(suggestion.account, (item) => {
             if (item.data === undefined) {
-                draw(user, false);
+                known ??= false;
+                show();
                 return say(item.error ?? "", true);
             }
-            latest = item.data;
+            known = !!item.data;
             show();
         });
-    };
+    }
+    if (suggestion && known === undefined) return;
+    if (draw(user, !!known) && !known && !offeredName) {
+        offeredName = true;
+        nickname.value = suggestion?.nickname ?? "";
+    }
+    if (words.answer === "pick" && !stopChoices) watchChoices();
+};
 
-    add.addEventListener("click", () => {
-        if (words.answer === "add") answer(() => plugin.call("answer_suggestion", { id, add: true, nickname: nickname.value }), "They are one of your contacts.");
-        else if (words.answer === "resolve") answer(() => plugin.call("answer_request", { id, allow: true }), `The ${asking?.app ?? ""} app may look up names in your contacts.`);
-    });
-    skip.addEventListener("click", () => {
-        if (words.answer === "add") answer(() => plugin.call("answer_suggestion", { id, add: false, nickname: "" }), "Nothing was added.");
-        else if (words.answer === "resolve") answer(() => plugin.call("answer_request", { id, allow: false }), "Not allowed. Nothing was kept.");
-        else if (words.answer === "pick") answer(() => plugin.call("choose", { id, account: "" }), "Nobody was chosen.");
-    });
-    nickname.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" && !add.disabled && words.answer === "add") answer(() => plugin.call("answer_suggestion", { id, add: true, nickname: nickname.value }), "They are one of your contacts.");
-    });
-
-    let started = false;
-    plugin.onState((state) => {
-        if (started || state.status === "starting") return;
-        started = true;
-        begin(state);
+let user: string | null | undefined;
+const begin = (state: ClientPluginState) => {
+    user = state.user;
+    if (!state.user || !id || (forUser && forUser !== state.user)) return void draw(state.user, false);
+    plugin.watchRequest(id, (item) => {
+        if (over) return;
+        if (item.data === undefined) {
+            draw(user, false);
+            return say(item.error ?? "", true);
+        }
+        latest = item.data;
+        show();
     });
 };
 
-if (!onlyInHome()) start();
+add.addEventListener("click", () => {
+    if (words.answer === "add") answer(() => plugin.call("answer_suggestion", { id, add: true, nickname: nickname.value }), "They are one of your contacts.");
+    else if (words.answer === "resolve") answer(() => plugin.call("answer_request", { id, allow: true }), `The ${asking?.app ?? ""} app may look up names in your contacts.`);
+});
+skip.addEventListener("click", () => {
+    if (words.answer === "add") answer(() => plugin.call("answer_suggestion", { id, add: false, nickname: "" }), "Nothing was added.");
+    else if (words.answer === "resolve") answer(() => plugin.call("answer_request", { id, allow: false }), "Not allowed. Nothing was kept.");
+    else if (words.answer === "pick") answer(() => plugin.call("choose", { id, account: "" }), "Nobody was chosen.");
+});
+nickname.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !add.disabled && words.answer === "add") answer(() => plugin.call("answer_suggestion", { id, add: true, nickname: nickname.value }), "They are one of your contacts.");
+});
+
+let started = false;
+plugin.onState((state) => {
+    if (started || state.status === "starting") return;
+    started = true;
+    begin(state);
+});

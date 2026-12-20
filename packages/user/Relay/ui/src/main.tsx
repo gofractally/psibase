@@ -12,15 +12,19 @@ import { Toaster } from "@shared/shadcn/ui/sonner";
 import "@shared/styles/globals.css";
 
 import { type Plugin, relayOf } from "@/lib/relay";
-import { routeOf } from "@/lib/routes";
+import { APPROVE, routeOf } from "@/lib/routes";
 import { browserExchange, dockExchange } from "@/lib/windows";
 import * as W from "@/lib/words";
 
 import { AddNetwork, NetworkPage, Networks, useUser } from "./pages";
 
-// NETWORKS (RELAY'S PAGE, AND ITS APPROVAL PAGE) IS USED IN HOME, NEVER AT ITS OWN ADDRESS (common-lib `onlyInHome`, the one
-// hand-over every app makes): at the top of its tab this page hands the tab to Home, open at the same place, and
-// does nothing else: no plugin is made, nothing is drawn, nobody is asked.
+// NETWORKS IS USED IN HOME, NEVER AT ITS OWN ADDRESS (common-lib `onlyInHome`, the one hand-over every app makes): at
+// the top of its tab this page hands the tab to Home, open at the same place, and does nothing else: no plugin is
+// made, nothing is drawn, nobody is asked.
+//
+// NOT THE APPROVAL SHEET (approve.html, which loads this same file: ./lib/routes.ts `APPROVE`). It is the question's
+// sheet: the dock frames it, and the host sends a top-level page to it. It starts wherever it is opened, as before;
+// whether it answers at the top of a tab at all is the host's to decide, in one place, and not this page's.
 const start = () => {
     // This page's own app's client plugin: nothing here names a service.
     const framed = window.top !== window;
@@ -82,4 +86,4 @@ const start = () => {
     );
 };
 
-if (!onlyInHome()) start();
+if (window.location.pathname === APPROVE || !onlyInHome()) start();
