@@ -42,7 +42,11 @@ describe("a question that is up", () => {
         const page = (key: string) => ({ key, send: (payload: DockSignedAsk | DockSignedOver) => void (sent[key] ??= []).push(payload) });
         const pass = (ms: number) => {
             now += ms;
-            for (const timer of timers) if (!timer.off && timer.at <= now) (timer.off = true), timer.run();
+            for (const timer of timers) {
+                if (timer.off || timer.at > now) continue;
+                timer.off = true;
+                timer.run();
+            }
         };
         const ended = (promise: Promise<AskEnd>) => {
             const said: { end?: AskEnd } = {};

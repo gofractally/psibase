@@ -15,6 +15,20 @@ import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/ac
 /** Who Home is open as: an account; `null`: nobody (a visitor); `undefined`: not known yet. */
 export type Who = string | null | undefined;
 
+// THE APPS WHOSE CLIENT PLUGINS THE DOCK ASKS BY NAME, as each app's own view (hooks-live.ts asks; main.ts says which
+// of them the dock's own questions may go to). The store's is in store.ts (`STORE_APP`); the dock's own in carry.ts.
+/** The app whose plugin says the account's fuel, and where "get resources" is (the Supervisor's `FUEL_APP`). */
+export const FUEL_APP = "vserver";
+/** The app whose plugin says a balance (the Supervisor's `WALLET_APP`). */
+export const WALLET_APP = "tokens";
+export const CONTACTS_APP = "contacts";
+export const PROFILE_APP = "profiles";
+export const KEY_ROOTS_APP = "key-roots";
+export const HOSTS_APP = "hosts";
+export const INVITE_APP = "invite";
+/** The role registry's app: the one whose client plugin the dock asks which accounts an account may act as. */
+export const REGISTRY_APP = "roles";
+
 /** Whether Home may ask anything of another app: only for an account that is signed in. Not for a visitor, and not before it is known. */
 export const mayAskApps = (who: Who): who is string => typeof who === "string" && who.length > 0;
 

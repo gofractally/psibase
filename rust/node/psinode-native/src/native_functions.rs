@@ -1127,7 +1127,7 @@ fn check_handle_write(bucket: &Bucket, db_mode: &DbMode) -> Result<()> {
         .map_err(|text| Error::caused(Cause::Refused, text))
 }
 
-fn refuse_open(host: &NativeFunctions, tc: &TransactionContext, refused: OpenRefused) -> Error {
+fn refuse_open(refused: OpenRefused) -> Error {
     match refused {
         // (the node's refusal: it returns to no service)
         // (a number that is no mode is the argument's content)
@@ -1910,7 +1910,7 @@ impl Host for NativeFunctions {
             host.is_privileged(),
             host.is_local(),
         )
-        .map_err(|refused| refuse_open(host, &tc, refused))?;
+        .map_err(refuse_open)?;
         let mode = KvMode::from_u32(mode).expect("check_open accepted the mode");
         Ok(host
             .buckets

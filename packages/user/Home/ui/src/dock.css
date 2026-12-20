@@ -81,6 +81,9 @@ img.mark.icon { background: none; object-fit: cover; padding: 0; }
 .fuel { display: block; height: 5px; border-radius: 3px; background: var(--track); overflow: hidden; }
 .fuel i { display: block; height: 100%; background: var(--ok); border-radius: inherit; }
 .fuel.low i { background: var(--warn); }
+/* NO NETWORK HAS ONE SIGN, and no new shape: the fuel bar loses its green, on the bar's button and in the account's
+   panel. Nothing else changes: every value stays as last seen. Its tip: "No network". */
+.fuel.off i { background: var(--dim); }
 .who .fuel, .ava .fuel { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; border-radius: 2px; }
 #me .ava { display: none; }
 
@@ -116,6 +119,8 @@ body[data-width="narrow"] #scrim { background: rgba(0, 0, 0, .5); }
 .panel.open { transform: none; opacity: 1; visibility: visible; transition: transform .16s ease-out, opacity .16s ease-out; }
 #panel-net { left: calc(8px + env(safe-area-inset-left, 0px)); }
 #panel-me, #panel-intro { right: calc(8px + env(safe-area-inset-right, 0px)); width: 290px; }
+/* (A role's row holds its account, "as yourself", what waits and its level on one line: ten more pixels.) */
+#panel-me { width: 300px; }
 body[data-width="narrow"] #panel-net, body[data-width="narrow"] #panel-me, body[data-width="narrow"] #panel-intro { top: var(--top); left: 0; right: 0; width: auto; max-width: none; max-height: calc(100% - var(--top) - env(safe-area-inset-bottom, 0px)); padding: 8px calc(8px + env(safe-area-inset-right, 0px)) 8px calc(8px + env(safe-area-inset-left, 0px));
     border: 0; border-bottom: 1px solid var(--line); border-radius: 0 0 16px 16px; transform: translateY(-105%); opacity: 1; transition: transform .18s ease-out, visibility 0s .18s; }
 body[data-width="narrow"] #panel-net.open, body[data-width="narrow"] #panel-me.open, body[data-width="narrow"] #panel-intro.open { transform: none; transition: transform .18s ease-out; }
@@ -129,6 +134,17 @@ button.item:hover, a.item:hover { background: var(--hi); }
 .item.make { min-height: 44px; }
 .item small { display: block; color: var(--dim); font-size: 12px; }
 .item .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* CANNOT START: the app's own short reason and the one press, in the value's own place. The dot is the dock's notice
+   dot, here on the row, and on the bar's button where the row is in the panel that button opens. */
+.dot.notice { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
+.item.cant { cursor: pointer; }
+.item.cant .why { flex: 1; min-width: 0; color: var(--dim); }
+.item.cant .again { flex: none; color: var(--acc); font-weight: 600; font-size: 13px; white-space: nowrap; }
+body[data-width="narrow"] .item.cant .again { font-size: 15px; }
+/* (In a list of the landing page: the first row of the list's own card.) */
+#tiles .item.cant, .rows-card .item.cant { min-height: 44px; padding: 8px 12px; border-radius: 0; }
+#stray .dot.notice { margin-right: 8px; vertical-align: 1px; }
+#stray b { color: var(--text); font-weight: 600; }
 .item.dim { color: var(--dim); }
 .head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 4px 2px 9px; font-size: 11px; color: var(--dim); text-transform: uppercase; letter-spacing: .06em; min-height: 28px; }
 .link { border: 0; background: none; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; padding: 4px 6px; border-radius: 6px; }
@@ -187,19 +203,21 @@ body[data-view="app"] #stage { overflow: hidden; }
 /* A frame whose page has not said hello yet: the dock's own ground shows, not the page before it took the dock's scheme (main.ts `frameFor`). */
 #stage > iframe[data-waiting] { visibility: hidden; }
 #stage iframe.on { display: block; }
-#welcome, #desktop { max-width: 1040px; margin: 0 auto; padding: 40px 24px; }
-body[data-width="narrow"] #welcome, body[data-width="narrow"] #desktop { padding: 20px 16px; }
+#welcome { max-width: 1040px; margin: 0 auto; padding: 40px 24px; }
+body[data-width="narrow"] #welcome { padding: 20px 16px; }
 #welcome { text-align: center; padding-top: 18vh !important; }
 #unreached { text-align: center; padding: 18vh 24px 0; margin: 0; color: var(--dim); }
 h1 { font-size: 26px; margin: 0 0 18px; }
-/* ---- the landing page: the dock's own page, when no app is in front ---- */
-#desktop { max-width: 640px; }
-#desktop h1 { margin-bottom: 6px; }
-#find-row { display: flex; align-items: center; gap: 8px; min-height: 40px; margin: 0 0 18px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bar); color: var(--dim); }
-#find-row:focus-within { border-color: var(--acc); }
-#find { flex: 1; min-width: 0; height: 38px; border: 0; outline: 0; background: none; color: var(--text); font: inherit; }
-#find::placeholder { color: var(--dim); }
-#tiles { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 14px; background: var(--card); overflow: hidden; }
+/* ---- the landing page: the dock's own page, when no app is in front. It fills the stage: the account's apps as a
+   home screen, or the App Store's list behind the store's icon (launcher.css); or, alone, the line of an address
+   that led nowhere (#lead) or the reason the apps could not be read (#tiles). ---- */
+#desktop { display: flex; flex-direction: column; height: 100%; }
+#find-row, #store-find-row { display: flex; align-items: center; gap: 8px; min-height: 40px; margin: 0 0 18px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bar); color: var(--dim); }
+#find-row:focus-within, #store-find-row:focus-within { border-color: var(--acc); }
+#find, #store-find { flex: 1; min-width: 0; height: 38px; border: 0; outline: 0; background: none; color: var(--text); font: inherit; }
+#find::placeholder, #store-find::placeholder { color: var(--dim); }
+#tiles { flex: none; display: flex; flex-direction: column; width: min(640px, calc(100% - 48px)); margin: 40px auto 0; border: 1px solid var(--line); border-radius: 14px; background: var(--card); overflow: hidden; }
+body[data-width="narrow"] #tiles { width: calc(100% - 32px); margin-top: 20px; }
 #tiles:empty { display: none; }
 .app-row { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 8px 12px; color: inherit; text-decoration: none; border-top: 1px solid var(--line); }
 .app-row:first-child { border-top: 0; }
@@ -211,11 +229,9 @@ h1 { font-size: 26px; margin: 0 0 18px; }
 .app-words small { color: var(--dim); font-size: 12.5px; }
 .app-open { flex: none; padding: 5px 14px; border-radius: 999px; background: var(--hi); color: var(--acc); font-weight: 600; }
 .app-row:hover .app-open { background: var(--track); }
-#none { color: var(--dim); margin: 14px 2px; }
-/* The account's own apps, and under them the store's list (main.ts, "the store"). */
+/* The store's list (main.ts, "the store"). */
 .list-head { margin: 0 2px 8px; font-size: 13px; font-weight: 600; color: var(--dim); letter-spacing: 0.02em; text-transform: uppercase; }
 .list-sub { margin: 0 2px 8px; font-size: 13px; font-weight: 600; color: var(--dim); }
-#store { margin-top: 28px; }
 .list-head-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 #store-all { color: var(--acc); text-decoration: none; font-weight: 600; padding: 4px 2px; }
 #store-cats { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
@@ -238,15 +254,16 @@ body[data-width="narrow"] .list-head, body[data-width="narrow"] .list-sub { font
 body[data-width="narrow"] .chip { min-height: 44px; padding: 0 16px; font-size: 15px; }
 body[data-width="narrow"] .store-about { min-height: 64px; }
 body[data-width="narrow"] #store-all { min-height: 44px; display: inline-grid; place-items: center; }
-body[data-width="narrow"] #find-row { min-height: 44px; }
-body[data-width="narrow"] #find { height: 44px; font-size: 17px; }
+body[data-width="narrow"] #find-row, body[data-width="narrow"] #store-find-row { min-height: 44px; }
+body[data-width="narrow"] #find, body[data-width="narrow"] #store-find { height: 44px; font-size: 17px; }
 body[data-width="narrow"] .app-row { min-height: 64px; }
 body[data-width="narrow"] .app-words small { font-size: 14px; }
 /* (The whole row is the link, 64 pt high. Its "Open" marks where to press, itself 44 pt.) */
 body[data-width="narrow"] .app-open { min-width: 64px; min-height: 44px; display: grid; place-items: center; padding: 0 14px; }
 .sub, .hint, small { color: var(--soft); }
 .sub { margin: 0; font-size: 12px; }
-#lead { margin: 0 0 18px; color: var(--soft); max-width: 60ch; }
+#lead { flex: none; width: min(640px, calc(100% - 48px)); margin: 40px auto 18px; color: var(--soft); }
+body[data-width="narrow"] #lead { width: calc(100% - 32px); margin-top: 20px; }
 #lead:empty { display: none; }
 
 .press { display: inline-block; padding: 9px 16px; border-radius: 10px; border: 1px solid transparent; background: var(--go); color: var(--on-acc); font-weight: 600; text-decoration: none; text-align: center; }
@@ -319,6 +336,11 @@ body[data-width="narrow"] #ask .ask-x { width: 44px; height: 44px; }
 
 /* (The offer to block an app that asked again at once: the same bar, said while the dock's window is up, so over its dimmed part.) */
 #bar #block-offer b { font-weight: 600; }
+/* What allowing means, in the dock's question about a host for an app's files: a line of its own under the question, in sight. */
+#bar #host-means { display: block; margin-top: 6px; color: var(--soft); font-size: 12.5px; line-height: 1.4; }
+/* (A phone has no room for the question beside its answers: the question on rows of its own, the two answers under it, side by side.) */
+body[data-width="narrow"] #bar #host-ask { flex: 1 0 100%; }
+body[data-width="narrow"] #bar #host-ask ~ .press { flex: 1; }
 #bar .bar-x { flex: none; width: 44px; height: 44px; border: 0; border-radius: 10px; background: none; color: var(--soft); font-size: 22px; line-height: 42px; }
 #bar .bar-x:hover, #bar .bar-x:focus-visible { background: var(--line); color: var(--text); }
 /* (Settings: an app the account blocked, and the press that lets it ask again.) */

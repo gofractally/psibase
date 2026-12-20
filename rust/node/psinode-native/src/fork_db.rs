@@ -1050,7 +1050,7 @@ pub fn execute_block_state(
     system_context: &Rc<SystemContext>,
     writer: &WriterPtr,
     prev: &BlockHeaderState,
-    mut state: BlockHeaderState,
+    state: BlockHeaderState,
     block: &SignedBlock,
     // Rust only: whether the block's state is stored under its id (not in
     // catch-up: see [`ForkDb::execute_fork`]).
@@ -1200,7 +1200,6 @@ fn execute_checked_block_state(
 /// their hash links: before a path is executed, and when catch-up ends).
 #[cfg(feature = "test-faults")]
 pub mod store_fault {
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Mutex;
     /// What is armed: the place (with its kind), the number of the visit
     /// that fails, the visits so far.

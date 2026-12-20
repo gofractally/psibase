@@ -20,6 +20,7 @@ use psibase_app_keys as keys;
 use psibase_client_plugin::envelope::{Envelope, HOST, OK};
 use psibase_client_plugin::host::api::args;
 use psibase_client_plugin::host::{app_key, AppKey, Applied, DecapItem};
+use psibase_client_plugin::names::AccountNumber;
 use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::store::Store;
 use std::collections::{BTreeMap, BTreeSet};
@@ -189,7 +190,9 @@ impl World {
             .notices
             .iter()
             .filter(|(to, _)| to == user)
-            .map(|(_, from)| format!("\"{from}\""))
+            // (As Mail's query service says a sender: the text of the account's NUMBER, which for a
+            // hashed account is `#` and 13 characters, not the name.)
+            .map(|(_, from)| format!("\"{}\"", AccountNumber::new(number(from)).text()))
             .collect();
         format!(
             "{{\"data\":{{\"notices\":{{\"from\":[{}],\"hasNextPage\":false,\"endCursor\":\"\"}}}}}}",
@@ -281,7 +284,14 @@ impl World {
                     ("ipfs", "app_read_of") => {
                         let (account, path): (String, String) =
                             psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&self.files.get(&(account, path)).cloned())
+                        // (Files takes an account as its name or as the text of its number.)
+                        let asked = AccountNumber::from_text(&account).map(|account| account.value);
+                        let found = self
+                            .files
+                            .iter()
+                            .find(|((owner, at), _)| Some(number(owner)) == asked && *at == path)
+                            .map(|(_, bytes)| bytes.clone());
+                        psio::to_pssz(&found)
                     }
                     ("ipfs", "app_list") => {
                         let (path,): (String,) = psio::from_pssz(&envelope.body).unwrap();

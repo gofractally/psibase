@@ -397,9 +397,9 @@ export const signUp = async (p, name) => {
         }
         const v = p.lastOpened && !p.lastOpened.isClosed() ? p.lastOpened : undefined;
         if (!home && v && hostOf(v) === `vault.${ROOT}`) {
-            const title = words(await v.locator("#title").innerText().catch(() => ""));
+            const title = words(await v.locator("#title").innerText({ timeout: 1000 }).catch(() => ""));
             if (title !== "The account was not created" && (await v.locator("#act:not([hidden])").isVisible().catch(() => false))) {
-                const label = words(await v.locator("#act").innerText().catch(() => ""));
+                const label = words(await v.locator("#act").innerText({ timeout: 1000 }).catch(() => ""));
                 // (The vault's window offers its one button where the passkey was asked for before a press: once per screen.)
                 if (`${title}/${label}` !== acted) {
                     acted = `${title}/${label}`;
@@ -434,13 +434,93 @@ export const fromAccountMenu = async (p, row, app, what) => {
     return until(`${app} under the dock`, async () => ((await homeState(page)).active === app ? frameOf(page, app) : undefined));
 };
 
-/** An app the network's panel lists (the bar's first button), opened by its row there: its frame, once Home says it is in front. */
-export const fromNetworkPanel = async (p, app, what) => {
+// ------------------------------------------------------------------ Home's home screen
+/** Whether Home's home screen is what the window shows: Home's own page in front, with the person's icons (not an app, not the store's list). */
+const homeScreenUp = (page) =>
+    page
+        .evaluate(() => {
+            const track = document.querySelector("#launcher-root:not([hidden]) #track");
+            return !!track && track.getClientRects().length > 0 && !!track.querySelector(".slot");
+        })
+        .catch(() => false);
+/**
+ * HOME'S HOME SCREEN IN FRONT, as a person gets there: from the store's list by its "‹ Home"; with an app in front
+ * by the network's button (the bar's first) and its row "Home". Where it is in front already nothing is pressed.
+ */
+export const homeScreen = async (p) => {
     const { page } = p;
-    if (!(await page.locator("#panel-net.open").count())) await press(p, page, page, "#net", "Home's bar: the network's button");
-    await page.waitForSelector("#panel-net.open", { timeout: T });
-    await press(p, page, page, `#panel-net.open [data-open="${app}"]:visible`, what);
-    return until(`${app} under the dock`, async () => ((await homeState(page)).active === app ? frameOf(page, app) : undefined));
+    if (await homeScreenUp(page)) return;
+    if (await page.locator("#store-screen:not([hidden]) #store-back").isVisible().catch(() => false)) await press(p, page, page, "#store-back", 'the store\'s list: "‹ Home"');
+    else {
+        if (!(await page.locator("#panel-net.open").count())) await press(p, page, page, "#net", "Home's bar: the network's button");
+        await page.waitForSelector("#panel-net.open", { timeout: T });
+        await press(p, page, page, '#panel-net.open [data-do="desktop"]:visible', 'the network\'s panel: "Home"');
+    }
+    await until("Home's home screen in front", () => homeScreenUp(page));
+};
+/**
+ * AN APP OPENED AS A PERSON OPENS ONE: by its icon on Home's home screen (`homeScreen` brings that to the front).
+ * An icon that stands on another page is reached by that page's dot; an app in a folder by the folder's icon, then
+ * its own in the folder's panel (which folder holds it: Home's own record of the person's layout); a folder that was
+ * left open is used where it holds the app, and closed by a press beside it where it does not. Each is a press
+ * where the thing is drawn, under the rule of `press`: a thing pressed out of view is a RED. An app that has no icon
+ * there is opened no other way: the step fails. Its frame, once Home says it is in front.
+ */
+export const fromHomeScreen = async (p, app, what) => {
+    const { page } = p;
+    await homeScreen(p);
+    const place = await until(`an icon of ${app} on Home's home screen, on a page or in a folder`, () =>
+        page.evaluate((app) => {
+            const pager = document.getElementById("pager");
+            const screenOf = (key) => {
+                const slot = [...document.querySelectorAll("#track .slot")].find((one) => one.dataset.key === key);
+                if (!slot || !pager.clientWidth) return undefined;
+                const cell = slot.getBoundingClientRect(), box = pager.getBoundingClientRect(); // prettier-ignore
+                return Math.round((cell.left + cell.width / 2 - box.left + pager.scrollLeft - pager.clientWidth / 2) / pager.clientWidth);
+            };
+            const own = screenOf(app);
+            if (own !== undefined) return { screen: own };
+            const folder = (window.__home?.settings?.values?.launcher?.pages ?? []).flat().find((item) => typeof item === "object" && item !== null && Array.isArray(item.apps) && item.apps.includes(app));
+            const at = folder ? screenOf(folder.id) : undefined;
+            return at === undefined ? undefined : { screen: at, folder: folder.id, name: folder.name };
+        }, app),
+    );
+    const frame = () => until(`${app} under the dock`, async () => ((await homeState(page)).active === app ? frameOf(page, app) : undefined));
+    // (A FOLDER LEFT OPEN is open still when the home screen comes back, as on a phone, and is drawn over every icon
+    // of the screen. The app is in it: its icon there is the one press. It is not: the dimmed ground beside the
+    // folder is pressed first, which closes it.)
+    const open = await page.evaluate(() => {
+        const folder = document.getElementById("folder");
+        return folder && !folder.hidden && folder.dataset.gone !== "1" ? [...folder.querySelectorAll("#folder-grid .slot")].map((slot) => slot.dataset.key) : undefined;
+    });
+    if (open?.includes(app)) {
+        await press(p, page, page, `#folder-grid .slot[data-key="${app}"] .launch`, what);
+        return frame();
+    }
+    if (open) {
+        const panel = await atRest(page, page.locator("#folder-panel"));
+        check(panel, "a folder is open on the home screen and its panel is not drawn");
+        const beside = await page.evaluate((panel) => {
+            const spots = [[panel.x / 2, panel.y + panel.height / 2], [(panel.x + panel.width + innerWidth) / 2, panel.y + panel.height / 2], [panel.x + panel.width / 2, (panel.y + panel.height + innerHeight) / 2]]; // prettier-ignore
+            const at = spots.find(([x, y]) => x >= 0 && y >= 0 && x < innerWidth && y < innerHeight && document.elementFromPoint(x, y)?.id === "folder-scrim");
+            return at ? { x: at[0], y: at[1] } : undefined;
+        }, panel);
+        check(beside, "a folder is open on the home screen and no dimmed ground beside it is in the window to press");
+        await page.mouse.click(beside.x, beside.y);
+        p.presses += 1;
+        await until("the open folder closed by the press beside it", () => page.evaluate(() => document.getElementById("folder").hidden || document.getElementById("folder").dataset.gone === "1"));
+    }
+    const inFront = () => page.evaluate((n) => Math.abs(document.getElementById("pager").scrollLeft - n * document.getElementById("pager").clientWidth) < 0.6, place.screen);
+    if (!(await inFront())) {
+        await press(p, page, page, `#dots .dot[data-n="${place.screen}"]`, `the home screen: the dot of page ${place.screen + 1}`);
+        await until(`page ${place.screen + 1} of the home screen in front`, inFront);
+    }
+    if (place.folder) {
+        await press(p, page, page, `#track .slot[data-key="${place.folder}"] .launch`, `the home screen: the folder "${place.name}"`);
+        await page.locator(`#folder-grid .slot[data-key="${app}"] .launch`).waitFor({ state: "visible", timeout: T });
+        await press(p, page, page, `#folder-grid .slot[data-key="${app}"] .launch`, what);
+    } else await press(p, page, page, `#track .slot[data-key="${app}"] .launch`, what);
+    return frame();
 };
 
 /**
