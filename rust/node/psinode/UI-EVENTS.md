@@ -289,11 +289,14 @@ executing thread          dispatch thread                 node's thread
   channel per move of the commit point (a number and an id). It is not
   sent when the dispatch thread is 64 blocks behind. The marked events
   ride in the block the thread hands over anyway. It never waits.
-* **Bounds:** the outbox keeps at most 1,024 blocks, 16,384 marked
-  events and 4 MiB of their data (the oldest go; fields of `EventLimits`,
-  which no option of the node sets yet); at most 256 released blocks wait
-  for the node's thread (`marked::MAX_BLOCKS_WAITING`; one more is not
-  taken). What goes over a bound is dropped and counted. A call that fails is counted, logged (the
+* **Bounds,** all named in one place with what each means
+  (`ui_events.rs`, `marked_bounds`): the outbox keeps at most 1,024
+  blocks, 16,384 marked events and 4 MiB of their data (the oldest go);
+  at most 256 released blocks wait for the node's thread (one more is not
+  taken); the commit point is not said while the dispatch thread is 64
+  blocks behind. They are constants: an option for one has to be taken
+  by both nodes' option parsers, and none is. What goes over a bound is
+  dropped and counted. A call that fails is counted, logged (the
   first, then at each doubling) and not made again; it does not turn the
   hand-off off.
 * **Once.** A block leaves the outbox when it is released, so nothing is

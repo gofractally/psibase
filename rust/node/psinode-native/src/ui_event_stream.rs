@@ -372,7 +372,9 @@ impl Publisher {
     /// much and more (a commit point only rises), and the blocks that are
     /// dropped meanwhile leave the outbox nothing to release.
     pub fn committed(&self, block_num: BlockNum, block_id: Checksum256) {
-        if !self.outlet_on() || self.blocks_waiting() >= MAX_BLOCKS_WAITING {
+        if !self.outlet_on()
+            || self.blocks_waiting() >= crate::ui_events::marked_bounds::COMMIT_NOT_SAID_BEHIND
+        {
             return;
         }
         let _ = self.tx.send(Item::Committed(block_num, block_id));

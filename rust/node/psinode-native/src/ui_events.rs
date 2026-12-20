@@ -436,9 +436,9 @@ impl Default for EventLimits {
         EventLimits {
             max_subscribers: AtomicU32::new(4096),
             lag_budget_ms: AtomicU32::new(50),
-            outbox_blocks: AtomicU32::new(1024),
-            outbox_events: AtomicU32::new(16384),
-            outbox_bytes: AtomicU32::new(4 << 20),
+            outbox_blocks: AtomicU32::new(marked_bounds::OUTBOX_BLOCKS),
+            outbox_events: AtomicU32::new(marked_bounds::OUTBOX_EVENTS),
+            outbox_bytes: AtomicU32::new(marked_bounds::OUTBOX_BYTES),
         }
     }
 }
@@ -513,6 +513,39 @@ pub struct PublishedBlock {
 // ---------------------------------------------------------------------------
 // The outbox: marked events that wait for their block to be irreversible
 // ---------------------------------------------------------------------------
+
+/// Every bound of the hand-off of marked events
+/// (gofractally/psibase#2856), in one place, with what each means. They
+/// are constants of the node today: an option for one of them has to be
+/// taken by both nodes' option parsers (the C++ node has no outlet and
+/// would accept it and do nothing). Whoever makes one an option finds it
+/// here and nowhere else. What goes over a bound is dropped and counted
+/// ([`Counters::marked_dropped`]); nothing here ever waits.
+pub mod marked_bounds {
+    /// The outbox keeps a record of at most this many blocks above the
+    /// last irreversible one. One more, and the oldest goes with its
+    /// marked events. It is how far the commit point may fall behind the
+    /// head before marked events are lost: with a block a second, about
+    /// 17 minutes. (The default of [`super::EventLimits::outbox_blocks`].)
+    pub const OUTBOX_BLOCKS: u32 = 1024;
+    /// At most this many marked events wait in the outbox for their
+    /// block to be irreversible. Over it, the oldest go. (The default of
+    /// [`super::EventLimits::outbox_events`].)
+    pub const OUTBOX_EVENTS: u32 = 16_384;
+    /// At most this many bytes of their data wait there (an event's data
+    /// is at most 2,048 bytes). Over it, the oldest go. (The default of
+    /// [`super::EventLimits::outbox_bytes`].)
+    pub const OUTBOX_BYTES: u32 = 4 << 20;
+    /// At most this many released blocks wait for the node's thread to
+    /// call `x-notify` (`psinode-http`, `marked.rs`). One more is not
+    /// taken: its marked events are dropped.
+    pub const CALLS_WAITING: u64 = 256;
+    /// The executing thread does not say where its commit point is while
+    /// the dispatch thread has this many blocks waiting, which is the
+    /// stream's own bound on blocks (a block beyond it is dropped too):
+    /// the next commit point says as much and more.
+    pub const COMMIT_NOT_SAID_BEHIND: u64 = crate::ui_event_stream::MAX_BLOCKS_WAITING;
+}
 
 /// Where the marked events of irreversible blocks go
 /// (gofractally/psibase#2856): whoever runs the node-local service

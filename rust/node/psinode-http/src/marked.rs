@@ -41,8 +41,9 @@ use psinode_native::ui_events::{MarkedOutlet, UiEventHub};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-/// How many blocks' marked events may wait for the node's thread.
-pub const MAX_BLOCKS_WAITING: u64 = 256;
+/// How many blocks' marked events may wait for the node's thread (named
+/// with the hand-off's other bounds, `ui_events::marked_bounds`).
+pub const MAX_BLOCKS_WAITING: u64 = psinode_native::ui_events::marked_bounds::CALLS_WAITING;
 
 /// The action of `x-notify` that is handed a block's marked events.
 pub const MARKED_METHOD: &str = "marked";
