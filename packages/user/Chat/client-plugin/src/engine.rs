@@ -3716,6 +3716,61 @@ pub async fn catch_up() -> Result<()> {
     Ok(())
 }
 
+thread_local! {
+    /// A read that the person's action asked for ([`refresh`]) is in flight.
+    static CATCHING: Cell<bool> = const { Cell::new(false) };
+    /// Notified when that read is no longer in flight.
+    static CAUGHT: pcp::Signal = pcp::Signal::new();
+    /// How the read that was in flight last ended; none: it was let go of
+    /// before its end (whoever asked for it withdrew).
+    static CAUGHT_AS: RefCell<Option<Result<()>>> = const { RefCell::new(None) };
+}
+
+/// The one read in flight. However it goes (to its end, or dropped with
+/// the task of a call that was withdrawn), it is in flight no more, how it
+/// ended is kept, and whoever waited for it is woken.
+struct Catching(Option<Result<()>>);
+
+impl Drop for Catching {
+    fn drop(&mut self) {
+        let _ = CAUGHT_AS.try_with(|ended| *ended.borrow_mut() = self.0.take());
+        let _ = CATCHING.try_with(|catching| catching.set(false));
+        let _ = CAUGHT.try_with(pcp::Signal::notify_all);
+    }
+}
+
+/// THE PERSON ACTED OR NAVIGATED (`opened`, `refresh`). WHILE THE NODE
+/// SENDS THIS PLUGIN NO EVENTS that is when what came meanwhile is read:
+/// once, the read that is made when the events come back ([`catch_up`]).
+/// What it brings is taken as an event's would be, and the views and the
+/// open queries are told what changed. While the events come nothing is
+/// read: they say it all.
+///
+/// AT MOST ONE SUCH READ IS IN FLIGHT. Whoever asks while one is, waits
+/// for it, and its end is theirs (its failure too); only where it was let
+/// go of before its end does the one that waited read. Nothing here waits
+/// for a time and nothing tries again: a read that failed is said to
+/// whoever asked, and the next one is the person's next action.
+pub async fn refresh() -> Result<()> {
+    loop {
+        if crate::live::followed() {
+            return Ok(());
+        }
+        if !CATCHING.get() {
+            break;
+        }
+        CAUGHT.with(pcp::Signal::clone).wait().await;
+        if let Some(ended) = CAUGHT_AS.with(|ended| ended.borrow().clone()) {
+            return ended;
+        }
+    }
+    CATCHING.set(true);
+    let mut one = Catching(None);
+    let ended = catch_up().await;
+    one.0 = Some(ended.clone());
+    ended
+}
+
 // ------------------------------------------------------- the live events
 
 /// One of the service's live events, as a subscriber is sent it.

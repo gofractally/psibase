@@ -757,7 +757,15 @@ impl ApiHandler for Chat {
         identity()?;
         let (id, row) = conv_row(&conv)?;
         open_conv(&id, &row).await;
-        Ok(())
+        // (And where the node sends no events, what came meanwhile is read now: the person acted.)
+        engine::refresh().await
+    }
+
+    async fn refresh(&self) -> Result<()> {
+        me()?;
+        mine()?;
+        identity()?;
+        engine::refresh().await
     }
 
     async fn make_seed_needed(&self) -> Result<bool> {

@@ -496,7 +496,27 @@ interface! {
         /// user). What that brings is said by the open queries. Fails
         /// with `locked` where the queries do, and where there is no such
         /// conversation.
+        ///
+        /// WHILE THE NODE SENDS NO EVENTS (an item's `followed` is false)
+        /// it also does what [`refresh`](Api::refresh) does, after the
+        /// rest, and is answered when that is done; where that read
+        /// failed, with its failure.
         fn opened(conv: String);
+        /// THE PERSON OPENED CHAT, OR CAME BACK TO THE LIST. While the
+        /// node sends the plugin its service's events this does nothing:
+        /// they say all that changes. WHILE IT SENDS NONE (an item's
+        /// `followed` is false) nothing of others arrives by itself, and
+        /// the plugin reads nothing because time passed: this is when it
+        /// reads, once, what the chain holds for the account that it has
+        /// not heard of (the keys of the accounts it knows, and the inbox
+        /// to its end), and what that brings is said by the open queries
+        /// and the events, as always. Answered when it is done; a read the
+        /// node did not answer fails this call with the reason, and
+        /// nothing tries again until the person acts again. At most one
+        /// such read is on its way: a call that comes meanwhile waits for
+        /// it and ends as it ends. Fails with `locked` where the queries
+        /// do.
+        fn refresh();
         /// Whether the account has no chat keys on the chain: a view that
         /// finds no seed file then makes a seed. (With a key row and no
         /// seed file, the seed is on another device or lost.)

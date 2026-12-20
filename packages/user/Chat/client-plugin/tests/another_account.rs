@@ -109,6 +109,7 @@ macro_rules! locked {
 locked! {
     publish_keys: |_s| ();
     sync: |_s| ();
+    refresh: |_s| ();
     conversations: |_s| (Page::first(5),);
     conversation: |s| (s.conv.clone(),);
     messages: |s| (s.conv.clone(), Page::last(5));

@@ -20,6 +20,12 @@
 //! - when the node begins or stops sending this plugin the service's
 //!   events ([`following`]).
 //!
+//! WHILE THE NODE SENDS NO EVENTS (`followed` is false in every item)
+//! nothing of others arrives by itself and nothing is read because time
+//! passed: what came meanwhile is read when the person acts or navigates
+//! (`opened`, `refresh`: `engine::refresh`), and what that brings is said
+//! here as an event's would be.
+//!
 //! Nothing here reads a clock or starts a timer.
 
 use crate::engine::{self, hex};
@@ -84,6 +90,11 @@ pub fn following(now: bool) {
     if FOLLOWED.replace(now) != now {
         say();
     }
+}
+
+/// Whether the node sends this plugin the service's events now.
+pub fn followed() -> bool {
+    FOLLOWED.get()
 }
 
 /// Serves the live query the running task was asked: an answer now, and
