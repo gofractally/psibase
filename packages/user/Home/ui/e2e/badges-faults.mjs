@@ -19,6 +19,10 @@ const ICONS = "src/launcher.css";
 const DOCK = "src/dock.css";
 /** The dummy-hooks page's own: what stands around the keeper there, as Home's page stands around it. */
 const MOCK = "src/launcher-mock.tsx";
+/** The dummy hooks: the apps' plugins and the node, played. */
+const DUMMY = "src/hooks-dummy.ts";
+/** The one judgment of whether a host is connected, and the words of its sign. */
+const LINK = "src/host-link.ts";
 
 const KEPT = [
     "                return number === 0n ? new Map() : marksOf(storage.getItem(MARKS_KEY), chain, String(number), (app) => appNamePattern.test(app));",
@@ -39,6 +43,16 @@ const COUNT_AT = "top: 0; right: calc(50% - var(--mark) / 2 - 9px);";
 const COUNT_INK = "background: var(--count); color: var(--on-count); font-size: 12.5px;";
 const BELL_BOX = "#alerts { position: relative; flex: none; justify-content: center; min-width: 36px; padding: 0 8px; }";
 const ROW_PRESS = "    closePanel();\n    showAt(app, place);";
+const SIGN = `el("span", { id: ALERTS_NOT_LIVE, class: "fuel off", role: "img", "aria-label": NO_NETWORK, title: NO_NETWORK }, el("i"))`;
+const HEADING = `    el("h2", { class: "alerts-head" }, ...(notLive ? [el("span", { class: "alerts-title" }, ALERTS_HEAD, ${SIGN})] : [ALERTS_HEAD])),\n`;
+const IF_READ = "                if (read) again(since);\n";
+const ASKS_AGAIN = "            of.follower?.stop();\n            start(app, of, wanted.as);";
+const NOT_LIVE = "return account !== null && time !== undefined && asOf;";
+const TITLE_BOX = ".alerts-title { position: relative; display: inline-grid; padding-bottom: 6px; }";
+const TITLE_LINE = ".alerts-title .fuel { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; border-radius: 2px; }";
+const NET_PRESS = "        net = !net;\n        dummy.headLost(!net);\n        return draw();";
+const BAR_NOW = `        bar.classList.toggle("off", !net);\n        bar.title = fuelTip();`;
+const HEAD_READ = `                    toldTime = time;\n                    said("chainTime");\n                    return lost;`;
 
 /** `find` stands exactly once in `file`; `put` takes its place. */
 const FAULTS = [
@@ -78,7 +92,7 @@ const FAULTS = [
     // ---- the list: where it is, what it lists, how it is drawn ----
     { name: "a wide window: the list is not hung at the window's right", file: DOCK, find: "#panel-me, #panel-intro, #panel-alerts { right:", put: "#panel-me, #panel-intro { right:" },
     { name: "a phone: the list is not as wide as the window", file: DOCK, find: `body[data-width="narrow"] #panel-intro, body[data-width="narrow"] #panel-alerts { top: var(--top);`, put: `body[data-width="narrow"] #panel-intro { top: var(--top);` },
-    { name: "the list has no head", file: PANEL, find: `    el("h2", { class: "alerts-head" }, ALERTS_HEAD),\n`, put: "" },
+    { name: "the list has no head", file: PANEL, find: HEADING, put: "" },
     { name: "with nothing to list the list says nothing", file: PANEL, find: `        : [el("p", { class: "alerts-none" }, ALERTS_NONE)]),`, put: "        : [])," },
     { name: "the list is the oldest first", file: KEEPER, find: "return mergeNotices(said).map(", put: "return mergeNotices(said).reverse().map(" },
     { name: "a notice that was seen leaves the list", file: KEEPER, find: "(of.picture?.notices.length ? [{ app, notices: of.picture.notices }] : [])", put: "(of.picture?.notices.length ? [{ app, notices: of.picture.notices.filter((one) => one.id > (marks.get(app)?.seen ?? -1n)) }] : [])" },
@@ -132,8 +146,54 @@ const FAULTS = [
     { name: "nobody is told when Home posts a notice of its own", file: PAGE, find: "        if (more) posted();\n", put: "" },
 
     // ---- who is asked, and how often ----
-    { name: "each app is asked twice", file: KEEPER, find: "{ call: (method) => channel.call(method), on:", put: "{ call: (method) => (void channel.call(method).catch(() => undefined), channel.call(method)), on:" },
+    { name: "each app is asked twice", file: KEEPER, find: "                    const asked = channel.call(method);\n", put: "                    void channel.call(method).catch(() => undefined);\n                    const asked = channel.call(method);\n" },
     { name: "every app is asked again whenever the person's apps are handed in", file: KEEPER, find: "if (following.has(app)) continue;", put: "if (following.has(app)) unfollow(app);" },
+
+    // ---- a node that tells the page of no block: what is shown is as of a moment, and the one sign of it ----
+    { name: "opening the list is no moment", file: KEEPER, find: "            // (And it is a moment: where nothing comes by itself, what the list shows is brought up to date.)\n            atMoment(++moments);\n", put: "" },
+    { name: "an app brought forward is no moment to the keeper", file: KEEPER, find: "        moment() {\n            atMoment(++moments);\n        },", put: "        moment() {},"  },
+    { name: "the page's start is no moment", file: KEEPER, find: "            if (since !== undefined) atMoment(since);\n", put: "" },
+    { name: "the apps are asked again at a moment though the node tells the page of every block", file: KEEPER, find: IF_READ, put: "                again(since);\n" },
+    { name: "no app is asked again at a moment", file: KEEPER, find: IF_READ, put: "                void read;\n" },
+    { name: "each app is asked twice at a moment", file: KEEPER, find: ASKS_AGAIN, put: `${ASKS_AGAIN}\n${ASKS_AGAIN}` },
+    { name: "only the first app is asked again at a moment", file: KEEPER, find: "        for (const [app, of] of following) {\n            if (of.at >= since || of.under > 0) continue;", put: "        for (const [app, of] of [...following].slice(0, 1)) {\n            if (of.at >= since || of.under > 0) continue;" },
+    { name: "an app that was asked once is never asked again", file: KEEPER, find: "                    asked.then(over, over);\n", put: "" },
+    { name: "the keeper never says that what is shown is as of a moment", file: KEEPER, find: NOT_LIVE, put: "return false;" },
+    { name: "the keeper says that what is shown is as of a moment while the node tells of every block", file: KEEPER, find: NOT_LIVE, put: "return account !== null && time !== undefined;" },
+    { name: "the title's line is drawn with the fuel's green", file: PANEL, find: SIGN, put: SIGN.replace(`class: "fuel off"`, `class: "fuel"`) },
+    { name: "the title's line has no words, for who sees it or who does not", file: PANEL, find: SIGN, put: SIGN.replace(`role: "img", "aria-label": NO_NETWORK, title: NO_NETWORK`, `"aria-hidden": "true"`) },
+    { name: "the title's line says Not live", file: PANEL, find: SIGN, put: SIGN.replaceAll("NO_NETWORK", `"Not live"`) },
+    { name: "the title's line is no picture to who does not see it", file: PANEL, find: SIGN, put: SIGN.replace(`role: "img", `, "") },
+    { name: "the title's line has no tip", file: PANEL, find: SIGN, put: SIGN.replace(", title: NO_NETWORK", "") },
+    { name: "the title carries the line while the list is live", file: PANEL, find: HEADING, put: HEADING.replace("...(notLive ? [", "...(notLive || !notLive ? [") },
+    { name: "a sentence under the title says the list is not live", file: PANEL, find: HEADING, put: HEADING.replace(`${SIGN})]`, `${SIGN}, el("small", {}, "Not live"))]`) },
+    { name: "the line is the heading's own, not held to the title's word", file: PANEL, find: HEADING, put: HEADING.replace(`[el("span", { class: "alerts-title" }, ALERTS_HEAD, ${SIGN})]`, `[ALERTS_HEAD, ${SIGN}]`) },
+    { name: "the title's line is not filled from end to end", file: DOCK, find: ".alerts-title .fuel i { width: 100%; }", put: ".alerts-title .fuel i { width: 40%; }" },
+    { name: "the title's line runs as wide as the list", file: DOCK, find: TITLE_BOX, put: TITLE_BOX.replace("inline-grid", "grid") },
+    { name: "the title's line is drawn over the title's word", file: DOCK, find: TITLE_BOX, put: TITLE_BOX.replace("padding-bottom: 6px", "padding-bottom: 0") },
+    { name: "the title's line is a bar as thick as a finger's rule", file: DOCK, find: TITLE_LINE, put: TITLE_LINE.replace("height: 3px", "height: 9px") },
+    { name: "the title's line is laid over the top of the word, not under it", file: DOCK, find: TITLE_LINE, put: TITLE_LINE.replace("bottom: 0", "top: 0") },
+    { name: "the line without network keeps the fuel's green", file: DOCK, find: ".fuel.off i { background: var(--dim); }", put: ".fuel.off i { background: var(--ok); }" },
+    { name: "no network is said in other words", file: LINK, find: `export const NO_NETWORK = "No network";`, put: `export const NO_NETWORK = "Offline";` },
+    { name: "the page's list is never told that it is not live", file: MOCK, find: `notifyNow() === "ask", keeper.notLive()));`, put: `notifyNow() === "ask"));` },
+    { name: "the page does not say that an app was opened", file: MOCK, find: "    keeper.moment();\n    draw();\n};", put: "    draw();\n};" },
+    { name: "going back to the home screen is a moment", file: MOCK, find: `const home = () => {\n    view = "home";\n    draw();`, put: `const home = () => {\n    view = "home";\n    keeper.moment();\n    draw();` },
+    { name: "the page starts with no network, whatever its address", file: MOCK, find: "    net = !NOT_LIVE;\n", put: "    net = false;\n" },
+    { name: "a page that is to start at such a node starts at one that tells it of every block", file: MOCK, find: "    if (NOT_LIVE) dummy.headLost(true, false);\n", put: "" },
+    { name: "the fuel's line keeps its green while there is no network", file: MOCK, find: BAR_NOW, put: BAR_NOW.replace(`toggle("off", !net)`, `toggle("off", false)`) },
+    { name: "the fuel's line is emptied while there is no network", file: MOCK, find: BAR_NOW, put: `${BAR_NOW}\n        if (!net) (bar.firstChild as HTMLElement).style.width = "0%";` },
+    { name: "the fuel's tip says the fuel while there is no network", file: MOCK, find: "const fuelTip = () => (net ? `Fuel: ${fuelNow()}%` : NO_NETWORK);", put: "const fuelTip = () => `Fuel: ${fuelNow()}%`;" },
+    { name: "the Network switch greys the line and the node goes on telling the page", file: MOCK, find: NET_PRESS, put: NET_PRESS.replace("        dummy.headLost(!net);\n", "") },
+    { name: "the Network switch never connects again", file: MOCK, find: NET_PRESS, put: NET_PRESS.replace("net = !net;\n        dummy.headLost(!net);", "net = false;\n        dummy.headLost(true);") },
+    { name: "the node telling the page of no block is itself a moment", file: MOCK, find: NET_PRESS, put: NET_PRESS.replace("        return draw();", "        keeper.moment();\n        return draw();") },
+    { name: "A TIMER: while the node tells the page of no block a moment comes again and again by itself", file: MOCK, find: NET_PRESS, put: NET_PRESS.replace("        return draw();", "        if (!net) window.setInterval(() => keeper.moment(), 20);\n        return draw();") },
+    { name: "the head is asked of a node on the network", file: DUMMY, find: "            headRead.push(data.account);\n", put: "            headRead.push(data.account);\n            void fetch(\"/common/tapos/head\", { cache: \"no-store\" }).catch(() => undefined);\n" },
+    { name: "no block: an app's other value reaches the page by its event all the same", file: DUMMY, find: "            if (lost) return void unsaid.add(app);\n", put: "" },
+    { name: "no block: a later block's time reaches the page by itself", file: DUMMY, find: "(lost ? toldTime : data.chainTime) as number", put: "data.chainTime" },
+    { name: "a moment reads the head while the node tells the page of every block", file: DUMMY, find: "            if (!lost) return Promise.resolve(false);\n", put: "" },
+    { name: "connected again: no plugin says the value it holds", file: DUMMY, find: "                for (const hear of [...(badgeHeard.get(app) ?? [])]) hear({ badge: structuredClone(data.badges[app]) });\n", put: "" },
+    { name: "the time that a moment read is not handed to the page", file: DUMMY, find: HEAD_READ, put: HEAD_READ.replace(`                    said("chainTime");\n`, "") },
+    { name: "a moment's read answers that nothing was read", file: DUMMY, find: HEAD_READ, put: HEAD_READ.replace("return lost;", "return false;") },
 ];
 
 await faultRun({ faults: FAULTS, walk: "badges-mock.mjs", me: "badges-faults.mjs", scratchName: "badges-faults" });

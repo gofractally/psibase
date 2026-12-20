@@ -35,7 +35,7 @@ const FOLLOWS = "switches?.[app] !== false;";
 const TURNED = "return on ? others : { ...others, [app]: false };";
 const OTHERS = "filter(([name, value]) => name !== app && value === false)";
 const TAKEN = ".filter(([app, value]) => isApp(app) && value === false)";
-/** [what goes wrong, the text as it is (it must be there exactly once), the text with the fault]. */
+/** [what goes wrong, the text as it is (it must be there exactly once), the text with the fault]; a fault that takes two changes names the second pair after the first. */
 const CORE_FAULTS = [
     ["no count is written as 0", "(!Number.isSafeInteger(count) || count <= 0 ?", "(!Number.isSafeInteger(count) || count < 0 ?"],
     ["a count that is no whole number is written", "(!Number.isSafeInteger(count) || count <= 0 ?", "(Number.isNaN(count) || count <= 0 ?"],
@@ -90,7 +90,14 @@ const DRAWN = `JSON.stringify([picture.count, picture.refused ?? "", picture.not
 const READ_KEPT = "return number === 0n ? new Map() : marksOf(storage.getItem(MARKS_KEY), chain, String(number), (app) => appNamePattern.test(app));";
 const WRITE_KEPT = "if (number !== 0n) storage.setItem(MARKS_KEY, withMarks(storage.getItem(MARKS_KEY), chain, String(number), marks));";
 const WHILE_OPEN = "        if (open && picture.notices.length) {\n            for (const notice of picture.notices) if (was.seen === undefined || notice.id > was.seen) fresh.add(keyOf(app, notice.id));\n            if (was.seen === undefined || picture.notices[0].id > was.seen) now.seen = picture.notices[0].id;\n        }";
-const LATER = "if (typeof told.data !== \"number\" || Number.isNaN(told.data) || (time !== undefined && told.data <= time)) return;";
+const LATER = "if (time !== undefined && told.data <= time) return void (turned && !opening && emit());";
+const FOLLOW_END = "            if (changed) emit();\n            if (since !== undefined) atMoment(since);\n";
+const SKIPS = "if (of.at >= since || of.under > 0) continue;";
+const IF_READ = "                if (read) again(since);\n";
+const ASKS_AGAIN = "            of.follower?.stop();\n            start(app, of, wanted.as);";
+const NOT_LIVE = "return account !== null && time !== undefined && asOf;";
+const A_MOMENT = "        moment() {\n            atMoment(++moments);\n        },";
+const OPENED_MOMENT = "            // (And it is a moment: where nothing comes by itself, what the list shows is brought up to date.)\n            atMoment(++moments);\n";
 const ANOTHER = "                for (const app of [...following.keys()]) unfollow(app);\n                fresh.clear();\n                open = false;\n                account = who;\n                marks = who === null ? new Map() : deps.kept.read(who);";
 const STATE = "state: () => ({ user: sameAccount(channel.state().user, as) ? as : channel.state().user })";
 const WANTED = "wanted = who === null ? undefined : { as: who, apps: [...apps] };";
@@ -134,7 +141,8 @@ const BADGES_FAULTS = [
     ["an app that is followed no longer is still listened to", "        following.get(app)?.follower?.stop();\n", ""],
     ["an app that is followed no longer keeps its picture", "        following.get(app)?.follower?.stop();\n        following.delete(app);", "        following.get(app)?.follower?.stop();"],
     ["an app that is followed no longer loses what was seen of it", "        following.get(app)?.follower?.stop();\n        following.delete(app);", "        following.get(app)?.follower?.stop();\n        following.delete(app);\n        marks.delete(app);"],
-    ["an earlier time of the chain is taken", LATER, `if (typeof told.data !== "number" || Number.isNaN(told.data)) return;`],
+    ["an earlier time of the chain is taken", LATER, LATER.replace("told.data <= time", "told.data === time")],
+    ["what is no number is taken for the chain's time", "if (typeof told.data !== \"number\" || Number.isNaN(told.data)) return;\n", ""],
     ["a later block does not have the apps' values read again", "            for (const of of [...following.values()]) of.follower?.again();\n", "            void following;\n"],
     ["every call of follow is another account", "const another = who === null || account === null ? who !== account : !sameAccount(who, account);", "const another = true;"],
     ["another account: the followers of the first go on", ANOTHER, ANOTHER.replace("                for (const app of [...following.keys()]) unfollow(app);\n", "")],
@@ -161,8 +169,8 @@ const BADGES_FAULTS = [
     ["a channel is held to the account's text as the channel spells it", STATE, "state: () => channel.state()"],
     ["a channel is taken to run as the account, whoever it runs as", STATE, "state: () => ({ user: as })"],
     ["a notice is in time whatever the chain's time", "notAfter: () => time ?? Number.NaN }", "notAfter: () => Number.POSITIVE_INFINITY }"],
-    ["the same account and apps again: told to draw all the same", "            if (changed) emit();\n        },", "            emit();\n        },"],
-    ["who is followed changed: nobody is told to draw", "            if (changed) emit();\n        },", "        },"],
+    ["the same account and apps again: told to draw all the same", FOLLOW_END, FOLLOW_END.replace("if (changed) emit();", "emit();")],
+    ["who is followed changed: nobody is told to draw", FOLLOW_END, FOLLOW_END.replace("            if (changed) emit();\n", "")],
     ["an app that says no count has a count of none drawn", "of.picture && of.picture.count > 0 ?", "of.picture && of.picture.count >= 0 ?"],
     ["what was seen is not held against what is listed: every notice counts as not seen", UNSEEN, UNSEEN.replace("marks.get(app)?.seen", "undefined")],
     ["what was shown counts as seen", UNSEEN, UNSEEN.replace("marks.get(app)?.seen", "marks.get(app)?.seen ?? marks.get(app)?.shown")],
@@ -188,13 +196,41 @@ const BADGES_FAULTS = [
     ["a press finds a notice by the start of its id", "notices.find((one) => String(one.id) === id);", "notices.find((one) => String(one.id).startsWith(id));"],
     ["what was refused is said for nobody", "(of.picture?.refused ? [[app, of.picture.refused] as const] : [])", "(of.picture?.refused ? [] : [])"],
     ["whoever stopped drawing is still told", "            return () => void subs.delete(draw);", "            return () => undefined;"],
+    // ---- a node that tells the page of no block: what is shown is as of a moment ----
+    ["an app whose ask is under way is asked a second time at a moment", SKIPS, "if (of.at >= since) continue;"],
+    ["an app that was asked at this very moment is asked again for it", SKIPS, "if (of.under > 0) continue;"],
+    ["an ask is not marked with the moment it is made at", "                    of.at = moments;\n", ""],
+    ["an app that was asked once counts as being asked for good", "                    asked.then(over, over);\n", ""],
+    ["an app whose ask failed counts as being asked for good", "asked.then(over, over);", "asked.then(over, () => undefined);"],
+    ["THE LIVE ROAD AND THE FALL-BACK BOTH: the apps are asked again at a moment though no time was read for it", IF_READ, "                again(since);\n"],
+    ["the apps are asked again only where NO time was read", IF_READ, "                if (!read) again(since);\n"],
+    ["no app is ever asked again at a moment", IF_READ, "                void read;\n"],
+    ["a moment whose reading fails throws where nobody takes it", "            () => undefined,\n        );\n    };\n    const timeOn", "            (failed) => {\n                throw failed;\n            },\n        );\n    };\n    const timeOn"],
+    ["SIGNED OUT: a moment still has the head's time read", "if (wanted === undefined || !deps.moment) return;", "if (!deps.moment) return;"],
+    ["an app that is asked again loses what it showed until it answers", ASKS_AGAIN, "            of.follower?.stop();\n            of.picture = undefined;\n            of.drawn = undefined;\n            start(app, of, wanted.as);"],
+    ["an app that is asked again is still listened to by its follower of before", ASKS_AGAIN, "            start(app, of, wanted.as);"],
+    ["an app is asked with no mark: what it said before is new again", "mark: marks.get(app)?.shown, notAfter:", "mark: undefined, notAfter:"],
+    ["opening the list is no moment", OPENED_MOMENT, ""],
+    ["an app brought forward is no moment", A_MOMENT, "        moment() {},"],
+    ["an app brought forward counts as the moment before it: nobody is asked for it", A_MOMENT, A_MOMENT.replace("atMoment(++moments);", "atMoment(moments);")],
+    ["another account in use, and the page's start, are no moment", FOLLOW_END, FOLLOW_END.replace("            if (since !== undefined) atMoment(since);\n", "")],
+    ["every time the page says who is followed is a moment", "const since = another && who !== null ? ++moments : undefined;", "const since = who !== null ? ++moments : undefined;"],
+    ["THE SIGN IS MISSING WHILE NOT LIVE: what is shown never counts as of a moment", NOT_LIVE, "return false;"],
+    ["THE SIGN IS SHOWN WHILE LIVE: what is shown counts as of a moment whenever it can be shown", NOT_LIVE, "return account !== null && time !== undefined;"],
+    ["the sign is said with nobody signed in", NOT_LIVE, "return time !== undefined && asOf;"],
+    ["a time handed as followed is taken for one that is not, and the other way round", "            asOf = !told.followed;\n", "            asOf = told.followed;\n"],
+    ["the time is followed no longer, or again: whoever draws is not told", LATER, LATER.replace("return void (turned && !opening && emit());", "return;")],
+    ["a time said again as it was has whoever draws told", LATER, LATER.replace("return void (turned && !opening && emit());", "return void (!opening && emit());")],
+    ["the time is followed no longer, said with a later time: whoever draws is not told", "            if (turned && !opening) emit();\n", ""],
 ];
 
 const BELL_COUNT = `        ...(countText(unseen) ? [el("span", { class: "count", "aria-hidden": "true" }, countText(unseen))] : []),`;
 const ROW_WORDS = `el("span", { class: "alert-words" }, el("span", { class: "alert-from" }, el("span", { class: "alert-app" }, name(row.app)), el("span", { class: "alert-ago" }, row.ago)), el("b", { class: "alert-title" }, row.title), el("span", { class: "alert-text" }, row.text)),`;
 const ROW_MARK = "                  mark(row.app, name(row.app)),\n";
 const NONE = `        : [el("p", { class: "alerts-none" }, ALERTS_NONE)]),\n];`;
-const HEADING = `    el("h2", { class: "alerts-head" }, ALERTS_HEAD),\n`;
+const SIGN = `el("span", { id: ALERTS_NOT_LIVE, class: "fuel off", role: "img", "aria-label": NO_NETWORK, title: NO_NETWORK }, el("i"))`;
+const TITLE = `el("span", { class: "alerts-title" }, ALERTS_HEAD, ${SIGN})`;
+const HEADING = `    el("h2", { class: "alerts-head" }, ...(notLive ? [${TITLE}] : [ALERTS_HEAD])),\n`;
 const ASK_ROW = `    ...(ask ? [notifySwitch(el, "ask", ALERTS_ASK)] : []),\n`;
 const PANEL_FAULTS = [
     ["the bell has another id", `export const ALERTS_BELL = "alerts";`, `export const ALERTS_BELL = "bell";`],
@@ -206,7 +242,7 @@ const PANEL_FAULTS = [
     ["the bell's words say 0 new", "? `${ALERTS_HEAD}, ${countText(unseen)} new` : ALERTS_HEAD);", "? `${ALERTS_HEAD}, ${countText(unseen)} new` : `${ALERTS_HEAD}, 0 new`);"],
     ["the drawn number is read out beside the bell's words", BELL_COUNT, BELL_COUNT.replace(`{ class: "count", "aria-hidden": "true" }`, `{ class: "count" }`)],
     ["the bell never says its list is open", `"aria-expanded": String(open),`, `"aria-expanded": "false",`],
-    ["the list has no heading", `    el("h2", { class: "alerts-head" }, ALERTS_HEAD),\n`, ""],
+    ["the list has no heading", HEADING, ""],
     ["the list is headed Notifications", `export const ALERTS_HEAD = "Alerts";`, `export const ALERTS_HEAD = "Notifications";`],
     ["the rows are drawn in the opposite order", "        ? rows.map((row) =>", "        ? [...rows].reverse().map((row) =>"],
     ["a row is not a button", `                  "button",\n                  { class: \`alert`, `                  "div",\n                  { class: \`alert`],
@@ -233,6 +269,21 @@ const PANEL_FAULTS = [
     ["the switch at the top of the list is drawn on", ASK_ROW, ASK_ROW.replace(`"ask"`, `"on"`)],
     ["the switch at the top of the list is drawn as one that cannot be pressed", ASK_ROW, ASK_ROW.replace(`"ask"`, `"refused"`)],
     ["the switch at the top of the list has the id of the one in Settings", `export const ALERTS_ASK = "alerts-ask";`, `export const ALERTS_ASK = "notify-switch";`],
+    // ---- not live: the title carries the one sign of "no network" ----
+    ["THE SIGN IS MISSING WHILE NOT LIVE: the title is the word alone, whatever is said", HEADING, `    el("h2", { class: "alerts-head" }, ALERTS_HEAD),\n`],
+    ["THE SIGN IS SHOWN WHILE LIVE: the title carries the line whatever is said", HEADING, HEADING.replace("...(notLive ? [", "...(notLive || !notLive ? [")],
+    ["the line is under the title while live, and gone while not", HEADING, HEADING.replace("...(notLive ? [", "...(!notLive ? [")],
+    ["a sentence says the list is not live", TITLE, TITLE.replace(/\)$/, `, el("small", {}, "Not live"))`)],
+    ["the line is drawn with the fuel's green", SIGN, SIGN.replace(`class: "fuel off"`, `class: "fuel"`)],
+    ["the line is not the fuel bar's", SIGN, SIGN.replace(`class: "fuel off"`, `class: "off"`)],
+    ["the line has no words for who does not see it", SIGN, SIGN.replace(`role: "img", "aria-label": NO_NETWORK, `, "")],
+    ["the line is not said to be a picture", SIGN, SIGN.replace(`role: "img", `, "")],
+    ["the line has no tip", SIGN, SIGN.replace(`, title: NO_NETWORK`, "")],
+    ["the line says other words than the fuel bar's own", SIGN, SIGN.replaceAll("NO_NETWORK", `"Not live"`)],
+    ["the line has nothing that fills it", SIGN, SIGN.replace(`, el("i"))`, ")")],
+    ["the line has another id", `export const ALERTS_NOT_LIVE = "alerts-not-live";`, `export const ALERTS_NOT_LIVE = "not-live";`],
+    ["the line stands before the word", TITLE, TITLE.replace(`ALERTS_HEAD, ${SIGN}`, `${SIGN}, ALERTS_HEAD`)],
+    ["the line is not held to the word: it is the heading's own, as wide as the list", TITLE, `ALERTS_HEAD, ${SIGN}`],
 ];
 
 const MORE = "now.some((line) => !before.includes(line));";
@@ -244,17 +295,22 @@ const PAGE_FAULTS = [
 ];
 
 const CALL = "return Object.hasOwn(data.badges, app) ? Promise.resolve(structuredClone(data.badges[app])) : Promise.reject(new Error(`${app} has no method ${method}`));";
-const SAY = "            data.badges[app] = value;\n            for (const hear of [...(badgeHeard.get(app) ?? [])]) hear({ badge: structuredClone(value) });";
+const SAY = "            for (const hear of [...(badgeHeard.get(app) ?? [])]) hear({ badge: structuredClone(value) });";
+const CHAIN_WATCH = "chainTime: (onItem) => watch(\"chainTime\", () => (lost ? toldTime : data.chainTime) as number)((now) => onItem(lost ? { ...now, followed: false } : now)),";
+const HEAD_READ = "                    toldTime = time;\n                    said(\"chainTime\");\n                    return lost;";
+const HEAD_FAILED = "                () => {\n                    headReading = undefined;\n                    return false;";
+const HEAD_LOST = "            toldTime = on && known ? data.chainTime : undefined;\n            said(\"chainTime\");";
+const SAYS_HELD = "                for (const hear of [...(badgeHeard.get(app) ?? [])]) hear({ badge: structuredClone(data.badges[app]) });\n";
 const DUMMY_FAULTS = [
     ["the sample's time is the device's clock", "export const SAMPLE_TIME = 1_800_000_000;", "export const SAMPLE_TIME = Math.floor(Date.now() / 1000);"],
-    ["the chain's time is always the sample's first", `chainTime: watch("chainTime", () => data.chainTime),`, `chainTime: watch("chainTime", () => SAMPLE_TIME),`],
+    ["the chain's time is always the sample's first", CHAIN_WATCH, CHAIN_WATCH.replace("() => (lost ? toldTime : data.chainTime) as number", "() => SAMPLE_TIME")],
     ["a plugin hands out the sample's own record, not a copy", CALL, CALL.replace("structuredClone(data.badges[app])", "data.badges[app]")],
     ["an app with no badge answers an empty one", CALL, CALL.replace("Promise.reject(new Error(`${app} has no method ${method}`))", "Promise.resolve({ count: 0, notices: [] })")],
     ["an ask is not noted", "                badgeAsked.push({ app, as: data.account });\n", ""],
     ["an ask is noted as the sample's first person's, whoever is signed in", "badgeAsked.push({ app, as: data.account });", `badgeAsked.push({ app, as: "alice1" });`],
     ["a plugin's new value is told to the followers of every app", SAY, SAY.replace("[...(badgeHeard.get(app) ?? [])]", "[...badgeHeard.values()].flatMap((of) => [...of])")],
     ["a plugin's new value is told as the caller's own record", SAY, SAY.replace("structuredClone(value)", "value")],
-    ["a plugin's new value is told and not kept", SAY, SAY.replace("            data.badges[app] = value;\n", "")],
+    ["a plugin's new value is told and not kept", "            data.badges[app] = value;\n            // (THE NODE TELLS", "            // (THE NODE TELLS"],
     ["a follower that stopped is still told", "                return () => void of.delete(handler);", "                return () => undefined;"],
     ["a channel always runs as the sample's first person", "state: () => ({ user: data.account }),", `state: () => ({ user: "alice1" }),`],
     ["another account: no session is said to be over", "            for (const value of [...open.keys()]) said(value);\n            badgeOver();\n        },\n        fuel:", "            for (const value of [...open.keys()]) said(value);\n        },\n        fuel:"],
@@ -267,6 +323,27 @@ const DUMMY_FAULTS = [
     ["the sample has no count past what an icon writes", "mail: { count: 1203,", "mail: { count: 203,"],
     ["the sample has no app with nothing waiting", "        ipfs: { count: 0, notices: [] },\n", ""],
     ["the sample has no app with a count and nothing to tell", "vserver: { count: 2, notices: [] },", `vserver: { count: 2, notices: [{ id: 1, title: "a", text: "b", path: "", at: SAMPLE_TIME }] },`],
+    // ---- a node that tells the page of no block ----
+    ["no block: the time is handed as one that is followed", CHAIN_WATCH, CHAIN_WATCH.replace("onItem(lost ? { ...now, followed: false } : now)", "onItem(now)")],
+    ["no block: a later block's time reaches who watches by itself", CHAIN_WATCH, CHAIN_WATCH.replace("(lost ? toldTime : data.chainTime) as number", "data.chainTime")],
+    ["no block: a plugin's other value is told by its event all the same", "            if (lost) return void unsaid.add(app);\n", ""],
+    ["a moment has the head read while the node tells the page of every block", "            if (!lost) return Promise.resolve(false);\n", ""],
+    ["a moment while the head is being read has it read a second time", "            if (headReading) return headReading;\n", ""],
+    ["a reading of the head is not noted", "            headRead.push(data.account);\n", ""],
+    ["a reading of the head is noted as the sample's first person's, whoever is signed in", "headRead.push(data.account);", `headRead.push("alice1");`],
+    ["the time that was read is not handed to who watches", HEAD_READ, HEAD_READ.replace("                    said(\"chainTime\");\n", "")],
+    ["the time that was read is not taken", HEAD_READ, HEAD_READ.replace("                    toldTime = time;\n", "")],
+    ["a moment answers that no time was read, whatever was", HEAD_READ, HEAD_READ.replace("return lost;", "return false;")],
+    ["a moment answers that a time was read though the node tells of every block again", HEAD_READ, HEAD_READ.replace("return lost;", "return true;")],
+    ["a reading that failed answers that a time was read", HEAD_FAILED, HEAD_FAILED.replace("return false;", "return true;")],
+    ["a reading that failed is never over: no later moment reads", HEAD_FAILED, HEAD_FAILED.replace("                    headReading = undefined;\n", "")],
+    ["a reading that answered is never over: no later moment reads", "                (time) => {\n                    headReading = undefined;\n", "                (time) => {\n"],
+    ["a page that was told no time is handed the sample's when the node tells it of no block", HEAD_LOST, HEAD_LOST.replace("on && known ? data.chainTime", "on ? data.chainTime")],
+    ["the node tells of no block from here on, or does again: who watches the time is not told", HEAD_LOST, HEAD_LOST.replace("\n            said(\"chainTime\");", "")],
+    ["the node tells of every block again: no plugin says the value it holds", SAYS_HELD, ""],
+    ["the node tells of every block again: a plugin says the value it holds as the sample's own record", SAYS_HELD, SAYS_HELD.replace("structuredClone(data.badges[app])", "data.badges[app]")],
+    ["reset: the node still tells the page of no block", "            lost = false;\n            toldTime = undefined;\n", "            toldTime = undefined;\n"],
+    ["reset keeps the readings of the head", "            headRead.length = 0;\n", ""],
     ["the sample's wallet tells of one notice", `                { id: 38, title: "5.0000 psi from bob22", text: "Waiting for you to accept", path: "/pending/38", at: SAMPLE_TIME - 3 * DAY - 2 * HOUR },\n`, ""],
 ];
 
@@ -395,11 +472,19 @@ const SETTINGS_FAULTS = [
 ];
 
 const SAID = "(typeof said === \"number\" && Number.isInteger(said) && said > 0 && said <= 0xffff_ffff ? said : NOT_KNOWN);";
-const TAKEN_TIME = "if (told === NOT_KNOWN || (time !== NOT_KNOWN && told <= time)) return;";
+const TAKEN_TIME = "if (now === NOT_KNOWN || (time !== NOT_KNOWN && now <= time)) return;";
 const MAY_ASK = "if (!wanted || !live || asked) return;";
 const COMES_LIVE = "            if (!live || another) asked = false;\n";
-const ASKS_IT = "deps.ask().then(take, () => undefined);";
-const HEARS_IT = "    const heard = (record: unknown) => take(typeof record === \"object\" && record !== null ? (record as { time?: unknown }).time : undefined);\n";
+const ASKS_IT = "deps.ask().then(plugin, () => undefined);";
+const HEARS_IT = "    const heard = (record: unknown) => plugin(typeof record === \"object\" && record !== null ? (record as { time?: unknown }).time : undefined);\n";
+const FORGET_HOST = "            live = false;\n            told = false;\n            serve(false);\n        },";
+const WANT_OFF = "                asked = false;\n                // (And nobody waits for a moment of theirs.)\n                serve(false);\n";
+const PLUGIN_SAID = "        if (timeSaid(said) !== NOT_KNOWN) {\n            told = true;\n            // (The plugin's road serves the moment that waited: nothing is requested for it.)\n            serve(false);\n        }";
+const READ_OK = "                reading = undefined;\n                if (!wanted) return false;\n                take(said);\n                return lost && timeSaid(said) !== NOT_KNOWN;";
+const READ_FAILED = "                // (It failed: nothing is known by it, and nothing asks again.)\n                reading = undefined;\n                return false;";
+const HOST_LOST = "            lost = now;\n            told = false;\n            for (const tell of [...roads]) tell();\n";
+const SERVES_OWED = "            if (!owed) return;\n            const waits = owed;\n            owed = undefined;\n            void read().then(waits.serve);";
+const AT_MOMENT = "            if (!wanted) return Promise.resolve(false);\n            if (lost) return read();\n            if (told) return Promise.resolve(false);\n            if (!owed) {";
 const HEARD_WHILE = "            if (on) unhear ??= deps.hear(heard);\n";
 const CLOCK_FAULTS = [
     ["0 counts as a time", SAID, SAID.replace("said > 0", "said >= 0")],
@@ -418,30 +503,65 @@ const CLOCK_FAULTS = [
     ["the host's word does not have the plugin asked", "            live = isLive;\n            ask();", "            live = isLive;"],
     ["wanted while the host is live already: not asked until the host speaks again", "            wanted = on;\n            ask();", "            wanted = on;"],
     ["once wanted, wanted for good", "            wanted = on;\n", "            wanted ||= on;\n"],
-    ["another account: its host is taken for the one before", "        forget() {\n            live = false;\n        },", "        forget() {},"],
+    ["another account: its host is taken for the one before", FORGET_HOST, FORGET_HOST.replace("            live = false;\n", "")],
     ["the plugin's answer is not taken", ASKS_IT, "deps.ask().then(() => undefined, () => undefined);"],
-    ["a question that fails is asked again at once", ASKS_IT, "deps.ask().then(take, () => void ((asked = false), ask()));"],
+    ["a question that fails is asked again at once", ASKS_IT, "deps.ask().then(plugin, () => void ((asked = false), ask()));"],
     ["the plugin's event is not heard", HEARD_WHILE, "            if (on) void deps.hear;\n"],
-    ["the event's record is taken for the time itself", HEARS_IT, "    const heard = (record: unknown) => take(record);\n"],
+    ["the event's record is taken for the time itself", HEARS_IT, "    const heard = (record: unknown) => plugin(record);\n"],
     ["the plugin's event is heard though nobody wants the time", HEARS_IT, `${HEARS_IT}    deps.hear(heard);\n`],
     ["each time it is said to be wanted, the event is heard by one more", HEARD_WHILE, "            if (on) unhear = deps.hear(heard);\n"],
     ["nobody wants the time any more: the event is still heard", "                unhear?.();\n                unhear = undefined;\n", "                unhear = undefined;\n"],
     ["wanted again: the event is not heard again", "                unhear?.();\n                unhear = undefined;\n", "                unhear?.();\n"],
-    ["wanted again after a while it was not: the plugin is not asked again", "                asked = false;\n            }\n            wanted = on;\n", "            }\n            wanted = on;\n"],
-    ["an earlier time is taken", TAKEN_TIME, "if (told === NOT_KNOWN) return;"],
-    ["the same time is told again", TAKEN_TIME, TAKEN_TIME.replace("told <= time", "told < time")],
-    ["no time after a time makes it not known again", TAKEN_TIME, "if (told === NOT_KNOWN) return void (time = NOT_KNOWN);\n        if (time !== NOT_KNOWN && told <= time) return;"],
-    ["whoever follows the time is not told", "        for (const tell of [...subs]) tell(told);\n", ""],
+    ["wanted again after a while it was not: the plugin is not asked again", WANT_OFF, WANT_OFF.replace("                asked = false;\n", "")],
+    ["A TIME GOING BACKWARDS IS TAKEN: an earlier time, the plugin's or the head's", TAKEN_TIME, "if (now === NOT_KNOWN) return;"],
+    ["the same time is told again", TAKEN_TIME, TAKEN_TIME.replace("now <= time", "now < time")],
+    ["no time after a time makes it not known again", TAKEN_TIME, "if (now === NOT_KNOWN) return void (time = NOT_KNOWN);\n        if (time !== NOT_KNOWN && now <= time) return;"],
+    ["whoever follows the time is not told", "        for (const tell of [...subs]) tell(now);\n", ""],
     ["who stopped following the time is still told", "return () => void subs.delete(tell);", "return () => undefined;"],
+    // ---- a node that tells the page of no block: the head is read at a moment ----
+    ["THE LIVE ROAD AND THE FALL-BACK BOTH: a moment has the head requested while the host is connected", AT_MOMENT, AT_MOMENT.replace("            if (lost) return read();\n            if (told) return Promise.resolve(false);\n", "            if (lost || told) return read();\n")],
+    ["a moment before the plugin's first time has the head requested, on a host that is connected", AT_MOMENT, AT_MOMENT.replace("            if (lost) return read();\n            if (told) return Promise.resolve(false);\n", "            if (lost || !told) return read();\n            if (told) return Promise.resolve(false);\n")],
+    ["A REQUEST MADE TWICE FOR ONE MOMENT: a moment while a request is under way makes a second", "        if (reading) return reading;\n", ""],
+    ["A REQUEST MADE ON A TIMER: once the host is not connected the head is requested again and again", HOST_LOST, HOST_LOST.replace("            told = false;\n", "            told = false;\n            if (lost) setInterval(() => void read(), 30_000);\n")],
+    ["a request that failed is made again after a wait", READ_FAILED, READ_FAILED.replace("                return false;", "                setTimeout(() => void read(), 5_000);\n                return false;")],
+    ["a request that failed is never over: no later moment requests", READ_FAILED, READ_FAILED.replace("                reading = undefined;\n", "")],
+    ["a request that failed answers that a time was read", READ_FAILED, READ_FAILED.replace("return false;", "return true;")],
+    ["a request that was answered is never over: no later moment requests", READ_OK, READ_OK.replace("                reading = undefined;\n", "")],
+    ["SIGNED OUT: a moment has the head requested", AT_MOMENT, AT_MOMENT.replace("            if (!wanted) return Promise.resolve(false);\n", "")],
+    ["signed out while the head was being read: its time is taken all the same", READ_OK, READ_OK.replace("                if (!wanted) return false;\n", "")],
+    ["what the head says is not taken", READ_OK, READ_OK.replace("                take(said);\n", "")],
+    ["a head that says no time answers that a time was read", READ_OK, READ_OK.replace("return lost && timeSaid(said) !== NOT_KNOWN;", "return lost;")],
+    ["a time read as the host connects again answers that the apps are to be asked", READ_OK, READ_OK.replace("return lost && timeSaid(said) !== NOT_KNOWN;", "return timeSaid(said) !== NOT_KNOWN;")],
+    ["a moment answers that no time was read, whatever was", READ_OK, READ_OK.replace("return lost && timeSaid(said) !== NOT_KNOWN;", "return false;")],
+    ["a head that cannot even be requested throws out of the moment", "        } catch {\n            return Promise.resolve(false);\n        }", "        } catch (failed) {\n            throw failed;\n        }"],
+    ["THE SIGN IS MISSING WHILE NOT LIVE: the time is said to be followed whatever the host says", "followed: (): boolean => !lost,", "followed: (): boolean => true,"],
+    ["THE SIGN IS SHOWN WHILE LIVE: the time is said to be followed only while the host is NOT connected", "followed: (): boolean => !lost,", "followed: (): boolean => lost,"],
+    ["the host's word said again as it was is taken for another", "            if (lost === now) return;\n", ""],
+    ["connected again: the plugin's time of before the loss counts as said since", HOST_LOST, HOST_LOST.replace("            told = false;\n", "")],
+    ["the time is followed no longer, or again: who follows that is not told", HOST_LOST, HOST_LOST.replace("            for (const tell of [...roads]) tell();\n", "")],
+    ["who stopped following whether the time is followed is still told", "return () => void roads.delete(tell);", "return () => undefined;"],
+    ["not connected any more: the moment that waited is never served", SERVES_OWED, "            void owed;"],
+    ["not connected any more: the moment that waited is served with nothing requested", SERVES_OWED, SERVES_OWED.replace("void read().then(waits.serve);", "waits.serve(false);")],
+    ["not connected any more: the head is requested at once, whether or not a moment waits", SERVES_OWED, "            const waits = owed;\n            owed = undefined;\n            if (lost) void read().then((was) => waits?.serve(was));"],
+    ["the plugin's first time leaves the moment that waited unserved", PLUGIN_SAID, PLUGIN_SAID.replace("            // (The plugin's road serves the moment that waited: nothing is requested for it.)\n            serve(false);\n", "")],
+    ["the plugin's first time serves the moment that waited as if a time had been read for it", PLUGIN_SAID, PLUGIN_SAID.replace("serve(false);", "serve(true);")],
+    ["the plugin said a time, and a later moment still waits for one", PLUGIN_SAID, PLUGIN_SAID.replace("            told = true;\n", "")],
+    ["a plugin that says no time serves the moment that waited: at a node that tells of no block the head is never read for the page's start", PLUGIN_SAID, PLUGIN_SAID.replace("if (timeSaid(said) !== NOT_KNOWN) {", "{")],
+    ["signed out: the moment that waited goes on waiting", WANT_OFF, WANT_OFF.replace("                // (And nobody waits for a moment of theirs.)\n                serve(false);\n", "")],
+    ["another account: the moment that waited goes on waiting", FORGET_HOST, FORGET_HOST.replace("            serve(false);\n", "")],
+    ["another account: the plugin's time of the account before counts as said to it", FORGET_HOST, FORGET_HOST.replace("            told = false;\n", "")],
+    ["a second moment before the plugin's first time leaves the first one unserved", "            if (!owed) {\n                let serve", "            {\n                let serve"],
 ];
 
 const OWN_HOST = "            if (app === deps.own) clock.hostSaid(live, another);";
-const WATCH_HANDS = "            if (now !== NOT_KNOWN) hand(now);\n";
+const WATCH_HANDS = "                if (now !== NOT_KNOWN) onItem({ pending: false, followed: clock.followed(), data: now });\n";
+const WATCH_OPENED = "            clock.want(signedIn);\n            hand();\n";
+const HOST_STATE = "            if (app !== deps.own) return;\n            const changed = link.said(app, status, session);\n            if (changed) clock.hostLost(changed === \"lost\");";
 const RUNS_AS = "            host.user = user;\n";
 const OVER = "            if (another) for (const over of [...host.over]) over();\n";
 const DOOR_FAULTS = [
-    ["while the time is not known, whoever watches is handed the device's clock", WATCH_HANDS, "            hand(now !== NOT_KNOWN ? now : Math.floor(Date.now() / 1000));\n"],
-    ["a watch opened once the time is known is not handed it", WATCH_HANDS, ""],
+    ["while the time is not known, whoever watches is handed the device's clock", WATCH_HANDS, "                onItem({ pending: false, followed: clock.followed(), data: now !== NOT_KNOWN ? now : Math.floor(Date.now() / 1000) });\n"],
+    ["a watch opened once the time is known is not handed it", WATCH_OPENED, "            clock.want(signedIn);\n"],
     ["a watch that is opened does not have the plugin asked", "            watching++;\n            clock.want(signedIn);\n", "            watching++;\n"],
     ["a watch that is stopped is still handed the time", "            return () => {\n                stop();\n", "            return () => {\n"],
     ["a watch that is stopped still counts as watching", "                watching--;\n", ""],
@@ -465,16 +585,42 @@ const DOOR_FAULTS = [
     ["another session of one app's host is told to who follows any app", OVER, "            if (another) for (const of of hosts.values()) for (const over of [...of.over]) over();\n"],
     ["another account: the channels still run as the one before", "            for (const host of hosts.values()) host.user = \"\";\n", ""],
     ["another account: the dock's host of before is taken for the next", "            clock.forget();\n", ""],
+    // ---- a node that tells the page of no block ----
+    ["THE SIGN IS MISSING WHILE NOT LIVE: the time is handed as followed whatever the dock's host says", WATCH_HANDS, WATCH_HANDS.replace("followed: clock.followed()", "followed: true")],
+    ["THE SIGN IS SHOWN WHILE LIVE: the time is handed as not followed whatever the dock's host says", WATCH_HANDS, WATCH_HANDS.replace("followed: clock.followed()", "followed: false")],
+    ["followed no longer, or again: the time is not handed again to say so", "            const stopRoad = clock.onRoad(hand);\n", "            const stopRoad = clock.onRoad(() => undefined);\n"],
+    ["a watch that is stopped is still handed the time when it is followed no longer", "                stop();\n                stopRoad();\n", "                stop();\n"],
+    ["a moment is not put to the clock: the head is never read", "        moment: () => clock.moment(),", "        moment: () => Promise.resolve(false),"],
+    ["THE LIVE ROAD AND THE FALL-BACK BOTH: every moment answers that a time was read for it", "        moment: () => clock.moment(),", "        moment: () => clock.moment().then(() => true),"],
+    ["any app's host that is not connected any more counts as the dock's own", HOST_STATE, HOST_STATE.replace("            if (app !== deps.own) return;\n", "").replace("link.said(app, status, session)", "link.said(deps.own, status, session)")],
+    ["the dock's own host is not heard when it says it is not connected", HOST_STATE, HOST_STATE.replace("if (app !== deps.own) return;", "if (app === deps.own) return;")],
+    ["not connected any more is never said to the clock", HOST_STATE, HOST_STATE.replace("            if (changed) clock.hostLost(changed === \"lost\");", "            void changed;")],
+    ["connected again is not said to the clock", HOST_STATE, HOST_STATE.replace("if (changed) clock.hostLost(changed === \"lost\");", "if (changed === \"lost\") clock.hostLost(true);")],
+    ["not connected and connected again are each taken for the other", HOST_STATE, HOST_STATE.replace("changed === \"lost\"", "changed !== \"lost\"")],
+    ["a host that never was connected counts as one that is not any more", HOST_STATE, HOST_STATE.replace("            const changed = link.said(app, status, session);\n            if (changed) clock.hostLost(changed === \"lost\");", "            link.said(app, status, session);\n            if (status !== \"starting\") clock.hostLost(status !== \"live\");")],
+    ["the head is not requested as it was handed in: the device's clock is taken for it", "head: () => deps.head() });", "head: () => Promise.resolve(Math.floor(Date.now() / 1000)) });"],
 ];
 
 const GIVES = "            for (const tell of [...heard.told]) tell(block, record);";
-const DOOR_MADE = "const badge = badgeDoor({ own: DOCK, ask, hear: (app, event, tell) => hear(app, event, (_block, record) => tell(record)) });";
+const DOOR_MADE = "const badge = badgeDoor({ own: DOCK, ask, hear: (app, event, tell) => hear(app, event, (_block, record) => tell(record)), head });";
+const HEAD_TIME = "const HEAD_TIME = (): Promise<number> => fetchHead().then((head) => secondsOf(head.time));";
 const LIVE_FAULTS = [
     ["an event reaches whoever hears it without its record", GIVES, "            for (const tell of [...heard.told]) tell(block, undefined);"],
     ["the block an event is of is handed on as its record", DOOR_MADE, DOOR_MADE.replace("(_block, record) => tell(record)", "(block) => tell(block)")],
     ["the chain's time is asked of another app's plugin than the dock's own", DOOR_MADE, DOOR_MADE.replace("own: DOCK", "own: FUEL_APP")],
     ["the badges' questions are not put through the door", DOOR_MADE, DOOR_MADE.replace("ask, hear", `ask: () => Promise.reject(new Error("not asked")), hear`)],
     ["another account is not said to the badges' channels", "            badge.began(now);\n", ""],
+    // ---- a node that tells the page of no block ----
+    ["the head is never requested: what is handed in for it is not the door's", DOOR_MADE, DOOR_MADE.replace(", head });", ", head: () => Promise.reject(new Error(\"not read\")) });")],
+    ["a moment is not the door's", "        moment: badge.moment,\n", "        moment: () => Promise.resolve(false),\n"],
+    ["what a host says of its state does not reach the door", "        hostState: badge.hostState,\n", "        hostState: () => undefined,\n"],
+    ["every app's host is said to the door as the dock's own", "        hostState: badge.hostState,\n", "        hostState: (_app, status, session) => badge.hostState(DOCK, status, session),\n"],
+    ["the head's time is the device's clock, and nothing is requested", HEAD_TIME, HEAD_TIME.replace("fetchHead().then((head) => secondsOf(head.time))", "Promise.resolve(Math.floor(Date.now() / 1000))")],
+    ["the head block's number is taken for its time", HEAD_TIME, HEAD_TIME.replace("secondsOf(head.time)", "head.blockNum")],
+    ["the head of another address than Home's own is read", HEAD_TIME, HEAD_TIME.replace("fetchHead()", "fetchHead(\"https://elsewhere.example\")")],
+    ["the head's time is read by the browser's own reading of a date, not the tree's reader", HEAD_TIME, HEAD_TIME.replace("secondsOf(head.time)", "Math.round(Date.parse(head.time) / 1000)")],
+    ["a head that could not be read is the device's clock", HEAD_TIME, HEAD_TIME.replace("secondsOf(head.time));", "secondsOf(head.time)).catch(() => Math.floor(Date.now() / 1000));")],
+    ["a head whose time is no time is still read by the browser's own reading of whatever it says", HEAD_TIME, HEAD_TIME.replace("fetchHead().then((head) => secondsOf(head.time))", "fetch(\"/common/tapos/head\", { cache: \"no-store\" }).then((reply) => reply.json()).then((head) => Number(head.time) || secondsOf(head.time))")],
 ];
 
 const CARRY_SOURCE = readFileSync(path.join(here, "carry.ts"), "utf8");
@@ -538,6 +684,13 @@ const HOME_FAULTS = [
     ["every app's badge is asked of one app's plugin", "        channel: deps.hooks.badgeChannel,", "        channel: () => deps.hooks.badgeChannel(\"wallet1\"),"],
     ["what is read of the page says nobody is followed", "reading: () => ({ as, known:", "reading: () => ({ as: null, known:"],
     ["what is read of the page says nothing was refused", "refused: keeper.refused() }),", "refused: {} }),"],
+    // ---- a node that tells the page of no block ----
+    ["an app brought forward is not said to the keeper as a moment", "        moment: () => keeper.moment(),\n", "        moment: () => undefined,\n"],
+    ["the keeper has no way to a moment: the head is never read, and no app is asked again", "        moment: () => deps.hooks.moment(),\n", ""],
+    ["THE LIVE ROAD AND THE FALL-BACK BOTH: the keeper is answered that a time was read at every moment", "        moment: () => deps.hooks.moment(),\n", "        moment: () => deps.hooks.moment().then(() => true),\n"],
+    ["THE SIGN IS MISSING WHILE NOT LIVE: the page is never told that what is shown is as of a moment", "        notLive: () => keeper.notLive(),\n", "        notLive: () => false,\n"],
+    ["THE SIGN IS SHOWN WHILE LIVE: the page is always told that what is shown is as of a moment", "        notLive: () => keeper.notLive(),\n", "        notLive: () => true,\n"],
+    ["what is read of the page never says it is not live", "notLive: keeper.notLive(), counts:", "notLive: false, counts:"],
 ];
 
 const CLEAN_BADGES = "(!value || typeof value !== \"object\" || Array.isArray(value) ? undefined : switchesOf(value, isApp));";
@@ -564,6 +717,11 @@ const W_ROW_PRESS = "    if (alert) return void badgeHome.open(alert.getAttribut
 const W_NOTIFY = "            return void badgeHome.notifyPress().then(() => drawPanels());\n";
 const W_TURNED = "            putSettings({ badges: badgeTurned(now, app, !followsBadge(now, app)) });\n            draw();\n";
 const W_HOST = "        hostRuns: (app, user, another, live) => hooks.hostRuns(app, user, another, live),\n";
+const W_PANEL = "alertsPanel(el, mark, badgeHome.rows(), (app) => appOf(app)?.name ?? app, badgeHome.notifyNow() === \"ask\", badgeHome.notLive());";
+const W_STATE = "        hostState: (app, status, session) => {\n            onHostState(app, status, session);\n            hooks.hostState(app, status, session);\n        },\n";
+const W_MOMENT = "    opened(desk, app, route);\n    // (AN APP IS OPENED OR BROUGHT FORWARD: a moment for the apps' badges. Where the node tells the page of no block,\n    // what they show is brought up to date now; where it does, nothing is asked. badges-home.ts `moment`.)\n    badgeHome.moment();\n";
+const W_SHOW_TOP = "    if (!isApp(app)) return;\n    if (!who) return showVisitor(app, path, push, asker);\n";
+const W_FUEL_TIP = "title: link.down ? NO_NETWORK : `Fuel: ${fuel.percent}%` }, filled);";
 /** The faults in the page's own use of the badges (main.ts): what a careless edit of the page makes. */
 const WIRING_FAULTS = [
     ["the holder is handed hooks whose chain's time is never told", "homeBadges({\n    hooks,\n", "homeBadges({\n    hooks: { badgeChannel: hooks.badgeChannel, chainTime: () => () => undefined },\n"],
@@ -598,8 +756,21 @@ const WIRING_FAULTS = [
     ["a bell while nothing can be said of any app", "    bell.hidden = unseen === undefined;\n", "    bell.hidden = !who;\n"],
     ["the bell carries how many alerts there are, seen or not", W_BELL, W_BELL.replace("unseen ?? 0", "badgeHome.rows().length")],
     ["the bell never says its list is open", W_BELL, W_BELL.replace("panel === \"alerts\"", "false")],
-    ["the list's rows are named by the apps' accounts", "alertsPanel(el, mark, badgeHome.rows(), (app) => appOf(app)?.name ?? app, badgeHome.notifyNow() === \"ask\");", "alertsPanel(el, mark, badgeHome.rows(), (app) => app, badgeHome.notifyNow() === \"ask\");"],
-    ["the switch stands at the top of the list whatever the browser says", "alertsPanel(el, mark, badgeHome.rows(), (app) => appOf(app)?.name ?? app, badgeHome.notifyNow() === \"ask\");", "alertsPanel(el, mark, badgeHome.rows(), (app) => appOf(app)?.name ?? app, true);"],
+    ["the list's rows are named by the apps' accounts", W_PANEL, W_PANEL.replace("(app) => appOf(app)?.name ?? app", "(app) => app")],
+    ["the switch stands at the top of the list whatever the browser says", W_PANEL, W_PANEL.replace("badgeHome.notifyNow() === \"ask\"", "true")],
+    ["THE SIGN IS MISSING WHILE NOT LIVE: the list is drawn without what the holder says of it", W_PANEL, W_PANEL.replace(", badgeHome.notLive());", ");")],
+    ["THE SIGN IS SHOWN WHILE LIVE: the list is always drawn as not live", W_PANEL, W_PANEL.replace("badgeHome.notLive());", "true);")],
+    ["the list's sign goes by the fuel bar's own judgment of the page's host, not by what the badges are", W_PANEL, W_PANEL.replace("badgeHome.notLive());", "link.down);")],
+    ["the fuel bar's tip while there is no network is other words than the list's sign", W_FUEL_TIP, W_FUEL_TIP.replace("link.down ? NO_NETWORK :", "link.down ? \"Offline\" :")],
+    ["an app opened or brought forward is no moment", W_MOMENT, W_MOMENT.replace("    badgeHome.moment();\n", "")],
+    ["only an app whose page is not loaded yet is a moment: one that is brought forward is none", W_MOMENT, W_MOMENT.replace("    badgeHome.moment();\n", "    if (!frames.has(app)) badgeHome.moment();\n")],
+    ["a place where no app comes forward is a moment", W_MOMENT, W_MOMENT.replace("    badgeHome.moment();\n", ""), W_SHOW_TOP, W_SHOW_TOP + "    badgeHome.moment();\n"],
+    ["A REQUEST MADE ON A TIMER: the page says a moment again and again", W_KNOWN_END, `${W_KNOWN_END}window.setInterval(() => badgeHome.moment(), 60_000);\n`],
+    ["every time the page draws is a moment", W_DRAWN, W_DRAWN.replace("    followBadges();\n", "    followBadges();\n    badgeHome.moment();\n")],
+    ["what the supervisor says of each host's state does not reach the hooks", W_STATE, W_STATE.replace("            hooks.hostState(app, status, session);\n", "")],
+    ["the hooks are told of each host's state, and the page's own judgment of it is not", W_STATE, W_STATE.replace("            onHostState(app, status, session);\n", "")],
+    ["every app's host is said to the hooks as the dock's own", W_STATE, W_STATE.replace("hooks.hostState(app, status, session);", "hooks.hostState(DOCK_APP, status, session);")],
+    ["every host is said to the hooks as live, whatever it says", W_STATE, W_STATE.replace("hooks.hostState(app, status, session);", "hooks.hostState(app, \"live\", session);")],
     ["Settings has no switch for notifications or for any app", "            ...notifyRows(el, badgeHome.notifyNow(), apps.map((one) => ({ app: one.app, name: one.name, mark: mark(one.app, one.name) })), settings?.get().badges),\n", ""],
     ["Settings draws every app's switch as on", "settings?.get().badges),\n            synced ?", "undefined),\n            synced ?"],
     ["the home screen is not drawn again when an app says another count", W_SUBSCRIBED, W_SUBSCRIBED.replace("    drawLauncher();\n", "")],
@@ -675,11 +846,17 @@ try {
         const source = readFileSync(path.join(here, set.model), "utf8");
         const tests = moved(readFileSync(path.join(here, set.tests), "utf8"), set.model);
         // (Copy 000 is the part as it is: every test must be green there.)
-        const copies = [source, ...set.faults.map(([what, as, faulty]) => {
-            const times = source.split(as).length - 1;
-            if (times !== 1) throw new Error(`"${what}": the text to change is in ${set.model} ${times} times, not once:\n${as}`);
-            if (as === faulty) throw new Error(`"${what}": the fault changes nothing`);
-            return source.replace(as, () => faulty);
+        const copies = [source, ...set.faults.map(([what, ...changes]) => {
+            let made = source;
+            for (let at = 0; at < changes.length; at += 2) {
+                const [as, faulty] = [changes[at], changes[at + 1]];
+                // (In the part as it is, and still in the copy: a fault's second change is beside its first, not inside it.)
+                const times = source.split(as).length - 1;
+                if (times !== 1 || made.split(as).length !== 2) throw new Error(`"${what}": the text to change is in ${set.model} ${times} times, not once:\n${as}`);
+                if (as === faulty) throw new Error(`"${what}": the fault changes nothing`);
+                made = made.replace(as, () => faulty);
+            }
+            return made;
         })];
         copies.forEach((model, n) => {
             const dir = path.join(scratch, "src", tag(set, n));

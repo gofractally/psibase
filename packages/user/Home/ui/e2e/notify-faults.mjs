@@ -22,14 +22,14 @@ const MOCK = "src/launcher-mock.tsx";
 
 const NOW = "const notifyNow = () => notifyState(notifyDevice(), notifyKept.off());";
 const PRESS = "if (target.closest(`[data-do=\"${NOTIFY_DO}\"]`)) return void notifyPress(notifyDevice(), notifyKept).then(() => draw());";
-const LIST = `alertsPanel(el, mark, keeper.rows(), nameOf, notifyNow() === "ask")`;
+const LIST = `alertsPanel(el, mark, keeper.rows(), nameOf, notifyNow() === "ask", keeper.notLive())`;
 const KEPT = "const notifyKept = keptNotify({ getItem: (key) => localStorage.getItem(key), setItem: (key, value) => localStorage.setItem(key, value), removeItem: (key) => localStorage.removeItem(key) });";
 const FOLLOW = "followedOf(apps.map((one) => one.app), badgeSwitches));";
 const TURN = "        turnBadge(badged.dataset.app);\n        return draw();";
 const OPEN_NOTICE = "    closePanel();\n    showAt(app, place);\n    $(view";
 const GENERAL = "notifyRows(el, notifyNow(), SIGNED_IN ? apps.map((one) => ({ app: one.app, name: one.name, mark: mark(one.app, one.name) })) : [], badgeSwitches)";
 const ASK_ROW = `    ...(ask ? [notifySwitch(el, "ask", ALERTS_ASK)] : []),\n`;
-const HEADING = `    el("h2", { class: "alerts-head" }, ALERTS_HEAD),\n`;
+const HEADING = `    el("h2", { class: "alerts-head" }, ...(notLive ? [el("span", { class: "alerts-title" }, ALERTS_HEAD, el("span", { id: ALERTS_NOT_LIVE, class: "fuel off", role: "img", "aria-label": NO_NETWORK, title: NO_NETWORK }, el("i")))] : [ALERTS_HEAD])),\n`;
 const ASKED = "const answer = await device.requestPermission();";
 const ON_ONLY = `notifyState(device, deps.switchedOff()) !== "on"`;
 const RAISE = "const made = new device(deps.name(app), { body: bodyOf(notice), tag: `badge ${of}` });";
@@ -66,8 +66,8 @@ const FAULTS = [
     { name: "the switch stands at the top of the list whether or not the person was asked", file: PANEL, find: ASK_ROW, put: `    notifySwitch(el, "ask", ALERTS_ASK),\n` },
     { name: "the switch stands over the list's heading", file: PANEL, find: `${HEADING}${ASK_ROW}`, put: `${ASK_ROW}${HEADING}` },
     { name: "the switch at the top of the list is drawn on", file: PANEL, find: ASK_ROW, put: ASK_ROW.replace(`"ask"`, `"on"`) },
-    { name: "the list is not told that the person was never asked", file: MOCK, find: LIST, put: "alertsPanel(el, mark, keeper.rows(), nameOf)" },
-    { name: "the list has the switch until the person refuses", file: MOCK, find: LIST, put: `alertsPanel(el, mark, keeper.rows(), nameOf, notifyNow() !== "refused" && notifyNow() !== "none")` },
+    { name: "the list is not told that the person was never asked", file: MOCK, find: LIST, put: "alertsPanel(el, mark, keeper.rows(), nameOf, false, keeper.notLive())" },
+    { name: "the list has the switch until the person refuses", file: MOCK, find: LIST, put: `alertsPanel(el, mark, keeper.rows(), nameOf, notifyNow() !== "refused" && notifyNow() !== "none", keeper.notLive())` },
 
     // ---- what the switch shows ----
     { name: "the switch is named Alerts", file: ROWS, find: `export const NOTIFY_NAME = "Notifications";`, put: `export const NOTIFY_NAME = "Alerts";` },
