@@ -55,6 +55,7 @@ import { siblingUrl } from "@psibase/common-lib/rpc";
 import { noteAsked } from "../asked-list";
 import { loadGuestSession } from "../guest-session";
 import { accountFor, signedOutHere } from "../sign-in/device";
+import { takenUp } from "../signed-mark";
 import type { ConsentStores, HostTransaction } from "./consent";
 import { enteredAs, takeUpFor } from "./entered-as";
 import { failure } from "./failure";
@@ -62,7 +63,7 @@ import { accountsOf } from "./accounts-of";
 import { refusedAs } from "./call-as";
 import { blockNumber } from "./floor";
 import { freshFloor, recordFloor } from "./floor-record";
-import { DOCK_APP, serviceFromOrigin } from "./origin";
+import { DOCK_APP, serviceFromOrigin, underDock } from "./origin";
 import { hostSet } from "./host-set";
 import { type Acting, type NotConfirmed, actingOf, hostKey, readOf, stackVerdict, toldAs } from "./acting";
 import { viewOf } from "./shell";
@@ -517,7 +518,9 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
      */
     const seeds = new Map<string, Promise<void>>();
     /** `legacy.seed`, told whether the key store's record is behind the sign-in pages' for the origin's app (./entered-as.ts `takeUpFor`). */
-    const takeUp = (origin: string, again: boolean): Promise<void> => takeUpFor(legacy.seed, origin, again, serviceFromOrigin(origin), accountFor, sessionOf, signedOutHere);
+    /** NOT ASKED where this frame is kept apart and nothing is left to take up (./entered-as.ts `nothingLeft`: the key store's record, this frame's note and the vault's frame name one account). */
+    const takeUp = (origin: string, again: boolean): Promise<void> =>
+        takeUpFor(legacy.seed, origin, again, serviceFromOrigin(origin), accountFor, sessionOf, signedOutHere, legacy.held ? { held: legacy.held, mark: takenUp, dock: () => underDock() } : undefined);
     const seeded = (origin: string): Promise<void> => {
         if (!legacy.seed) return Promise.resolve();
         let seed = seeds.get(origin);
