@@ -2842,7 +2842,8 @@ impl Broker {
                         (a.from, a.app, Some(a.ask), Some(a.answer))
                     }
                 };
-            if !valid_app(&other) || !valid_app(&app) {
+            // (The other account is a PERSON'S, which may begin with a digit; the app is an app's.)
+            if !valid_person(&other) || !valid_app(&app) {
                 return Err(no("not an account's name, or not an app's"));
             }
             if other == self.user {
@@ -3191,6 +3192,24 @@ pub fn valid_app(name: &str) -> bool {
         // operator's node, not by the chain. No client plugin is loaded
         // from one. (Default deny; revisit only if someone needs it.)
         && !name.starts_with("x-")
+}
+
+/// Whether `name` can be A PERSON'S ACCOUNT (the other account of an ask):
+/// an account's name BY THE TREE'S ONE RULE, as
+/// [`psibase_client_plugin::names::typed_number`] reads a spelling a person
+/// typed (`is_account_name`, rust/psibase_names/src/account_number.rs: 1 to
+/// 24 lowercase letters, digits and single hyphens between them; A DIGIT MAY
+/// COME FIRST; never the `#` text of a number, never empty). No rule is
+/// written here beside it. Two kinds of account that rule takes are no
+/// person's and are left out: a numbered account of a service (`name+N`),
+/// and a name beginning `x-`, which is a node-local service's (the accounts
+/// service refuses it to everybody but itself: "reserved for infrastructure
+/// providers"). An app's name is [`valid_app`], which also begins with a
+/// letter.
+fn valid_person(name: &str) -> bool {
+    !name.contains('+')
+        && !name.starts_with("x-")
+        && psibase_client_plugin::names::typed_number(name).is_some()
 }
 
 /// Whether the user is asked before a transaction is signed. Not when
@@ -6894,6 +6913,121 @@ mod tests {
         nobody.add_plugin(KEY_DIRECTORY, Box::new(guest.clone()));
         assert!(nobody.pump().is_empty());
         assert!(said_no(&guest, 1).starts_with("not-signed-in: "));
+    }
+
+    /// gofractally/psibase#2851. THE OTHER ACCOUNT of an ask is a PERSON'S: an
+    /// account's name by the tree's one rule, which may begin with a digit. It
+    /// was held to an app's name (a letter first), so nobody could ask a person
+    /// with such a name for their key, or answer them: the key directory's
+    /// plugin was told "not an account's name, or not an app's". The app is an
+    /// app's name as before.
+    #[test]
+    fn nobody_could_ask_a_person_whose_name_begins_with_a_digit_for_a_key_or_answer_them() {
+        // The three calls of the key directory's plugin for one pair of names, signed in as `user`:
+        // what reached the host, and the plugin (for what it was told of the rest).
+        let three = |user: &str, other: &str, app: &str| {
+            let call = |request: u64, method: &str, body: Vec<u8>| Envelope {
+                to: "host".into(),
+                method: method.into(),
+                request,
+                body,
+                ..Envelope::default()
+            };
+            let (other, app) = (other.to_string(), app.to_string());
+            let mut broker = Broker::new(user, "c");
+            let directory = Fake::default();
+            directory.send_next(call(
+                1,
+                KEY_ASK,
+                psio::to_pssz(&(other.clone(), app.clone())),
+            ));
+            directory.send_next(call(
+                2,
+                KEY_ANSWER,
+                psio::to_pssz(&(other.clone(), app.clone(), vec![5u8; 49])),
+            ));
+            directory.send_next(call(
+                3,
+                KEY_ANSWER_OPEN,
+                psio::to_pssz(&(other, app, vec![5u8; 49], vec![5u8; 66])),
+            ));
+            broker.add_plugin(KEY_DIRECTORY, Box::new(directory.clone()));
+            let reached: Vec<String> = broker.pump().into_iter().map(|c| c.method).collect();
+            (reached, directory)
+        };
+        let refused = |user: &str, other: &str, app: &str, why: &str| {
+            let (reached, directory) = three(user, other, app);
+            assert!(
+                reached.is_empty(),
+                "{other:?} in {app:?}, as {user:?}: {reached:?}"
+            );
+            for local in [1, 2, 3] {
+                let told = said_no(&directory, local);
+                assert!(
+                    told.contains(why),
+                    "{other:?} in {app:?}, as {user:?}, request {local}: {told}"
+                );
+            }
+        };
+        // One name whose number reads back as the name, one whose number is a hash of it, one of the
+        // longest an account's may be.
+        let (readable, hashed, longest) = ("4you", "2fast4u-9", "4bcdefghijklmnopqrstuvwx");
+        let number = |name: &str| AccountNumber::from_text(name).unwrap();
+        let text_of_a_number = number(hashed).text();
+        // (A guard on this test's own names, not on the broker.)
+        if number(readable).is_hashed()
+            || !number(hashed).is_hashed()
+            || longest.len() != 24
+            || !text_of_a_number.starts_with('#')
+        {
+            panic!("the names of this test are not of the kinds it says");
+        }
+        // SUCH A PERSON IS ASKED AND ANSWERED: each of the three reaches the host, whoever is signed in.
+        for (user, person) in [
+            ("alice", readable),
+            ("alice", hashed),
+            ("alice", longest),
+            (readable, hashed),
+            (hashed, readable),
+        ] {
+            assert_eq!(
+                three(user, person, "chat").0,
+                [KEY_ASK, KEY_ANSWER, KEY_ANSWER_OPEN],
+                "{person:?}, as {user:?}"
+            );
+        }
+        // WHAT IS NO PERSON'S ACCOUNT is refused on each of the three, and nothing of it reaches a host: a
+        // node-local service's name, a numbered account of a service, the text of a number, none, a hyphen at
+        // either end or two together, more than 24 characters.
+        let too_long = "a".repeat(25);
+        for not in [
+            "x-admin",
+            "bob+1",
+            text_of_a_number.as_str(),
+            "",
+            "bob-",
+            "-bob",
+            "bo--b",
+            too_long.as_str(),
+        ] {
+            refused(
+                "alice",
+                not,
+                "chat",
+                "not an account's name, or not an app's",
+            );
+        }
+        // THE APP is an app's name as before: a digit first is none, whoever the other account is.
+        refused(
+            "alice",
+            readable,
+            "4chat",
+            "not an account's name, or not an app's",
+        );
+        // NOBODY ASKS THEMSELVES, whatever their name begins with (such a person was told their name was none).
+        for user in [readable, hashed] {
+            refused(user, user, "chat", "nobody asks themselves");
+        }
     }
 
     #[test]
