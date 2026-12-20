@@ -49,7 +49,8 @@ describe("an account that arrived, taken up by the first sign-in page of a brows
         // The page's own forgetting, which comes again later in its start, finds nothing to forget.
         await forget();
         expect(device()?.accounts.map((a) => a.name)).toEqual(["bob"]);
-        expect(document.cookie).not.toContain("ARRIVED=e");
+        // (The note is gone: the cookie is not there, or is there with nothing in it.)
+        expect(document.cookie).not.toMatch(/ARRIVED=[^;]/);
     });
 
     it("records of ANOTHER network are forgotten first; the arrival stays", async () => {
@@ -84,7 +85,8 @@ describe("the arriving frame, where its storage is the sign-in pages' own", () =
         expect(device()?.apps).toEqual({ home: "bob" });
         expect(JSON.parse(window.localStorage.getItem(SESSION)!).token).toBe("t");
         expect(window.localStorage.getItem(NETWORK)).toBeNull();
-        expect(document.cookie).not.toContain("ARRIVED=e");
+        // (And no note is left for a sign-in page to take up a second time.)
+        expect(document.cookie).not.toMatch(/ARRIVED=[^;]/);
     });
 });
 
