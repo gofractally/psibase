@@ -438,16 +438,20 @@ await step(`1. ${ONE} signs up by passkey from Home's "Sign up / Sign in": in Ho
 // (`>> visible=true` after an attribute's brackets, never a colon and "visible": the page's stylesheet is made from
 // every word in this folder that looks like a style's name, and brackets followed by that do. Written that way,
 // in a selector or in a comment, this file would change the bytes of the page.)
-/** `app` opened from Home as a person opens it: its row on Home's first page, or in the network's menu. Its frame. */
+/**
+ * `app` opened from Home as a person opens it: by its icon on Home's home screen, which is brought to the front first
+ * where it is not (another app is in front: the network's menu, "Home"). The icon is pressed under the rule of
+ * `press`: one that is not in the window as it stands (on another page of the home screen) is a RED, and an app in a
+ * folder has no icon there to press; these people have few apps and arrange none. Its frame.
+ */
 const openInHome = async (p, app) => {
-    const tile = p.locator(`#desktop:not([hidden]) #tiles a.app-row[data-open="${app}"]`).first();
-    const vp = p.viewportSize();
-    const box = (await tile.isVisible().catch(() => false)) ? await tile.boundingBox() : null;
-    if (box && box.y >= 0 && box.y + box.height <= vp.height) await press(p, tile, `Home's first page, the row of ${app}`);
-    else {
+    const screen = p.locator("#launcher-root:not([hidden]) #track");
+    if (!(await screen.isVisible().catch(() => false))) {
         await press(p, "#net", "Home's bar, the network's menu");
-        await press(p, `#panel-net.open [data-open="${app}"] >> visible=true`, `the network's menu, the row of ${app}`);
+        await press(p, '#panel-net.open [data-do="desktop"] >> visible=true', "the network's menu, Home");
     }
+    await screen.waitFor({ state: "visible", timeout: T });
+    await press(p, `#track .slot[data-key="${app}"] .launch`, `Home's home screen, the icon of ${app}`);
     return until(`the frame of ${app} in Home`, async () => frameOf(p, app));
 };
 /** Who `app`'s own host takes the page in `frame` (or the tab `frame`) for, asked by that page. */
