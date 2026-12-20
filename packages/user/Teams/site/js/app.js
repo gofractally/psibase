@@ -765,10 +765,10 @@
             const answer = await data.team(team);
             if (still()) state.team = answer;
         }
-        // A CONVERSATION THAT IS NOT THERE (an address that names one the team has not; a channel whose maker's
-        // files could not be read this time): the team's first one is shown in its place. Nothing kept for it on
-        // this device (what was typed and not sent) is touched.
-        const first = still() && view && view.kind === "conversation" && !conversation(view.id) ? firstOf(state.team) : "";
+        // A CONVERSATION THAT IS NOT THERE (a draft kept for a channel the team has not now; a channel whose
+        // maker's files could not be read this time): the one the team opens in is shown in its place (js/ways.js
+        // `opens`). Nothing kept for it on this device (what was typed and not sent) is touched.
+        const first = still() && view && view.kind === "conversation" && !conversation(view.id) ? window.TeamsWays.opens(state.team, "") : "";
         if (first) return leaveThread(), openConversation(first, true);
         if (team && thread) {
             const answer = await data.thread(team, thread.conversation, thread.root.id);
@@ -782,11 +782,6 @@
     const leaveThread = () => {
         state.thread = null;
         if (root.getAttribute("data-pane") === "thread") pane("main");
-    };
-    // The conversation a team opens in: general, else its first channel. "": it has none (that can be read now).
-    const firstOf = (team) => {
-        const first = team && (team.channels.find((c) => c.name === "general") || team.channels[0]);
-        return first ? first.id : "";
     };
     // `conversation`: the one the address asks for (js/ways.js `place`); where the team has no such one, and
     // without it, the team opens in its first channel. Nothing else is opened on the way: what is opened is read.
