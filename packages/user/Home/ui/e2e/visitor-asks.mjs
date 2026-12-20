@@ -30,11 +30,13 @@
 // EVERY CHECK HERE IS TURNED RED BY A FAULT PLANTED IN THE DOCK'S PAGE: visitor-asks-faults.mjs plants them and says
 // which fault turns which check red. What the walk only stands on is no check (the steps' `need`).
 //
-// WHAT THIS CANNOT SHOW: the network's own sign-in page, signing in and coming back to the place as the account; an
-// app's real page (Teams, Chat) asking; the node sending a frame to the sign-in page (visitor-taken.mjs, on a chain);
-// a browser that shows the dock's page again as it was after Back (a browser whose every request the walk answers
-// keeps no page: here the page is always loaded anew, and the steps' branch for a page shown as it was is taken by no
-// run of this file). A real finger. Real Safari: Playwright's WebKit is not Safari.
+// WHAT THIS CANNOT SHOW: the network's own sign-in page, signing in and coming back to the place as the account, and
+// an app's real page asking (visitor-asks-node.mjs, on a chain: there the asking is one press on Invite's own
+// "Sign in", because no app on head asks by itself; an asking with nobody's press is shown only here); the node
+// sending a frame to the sign-in page (visitor-taken.mjs, on a chain); a browser that shows the dock's page again as
+// it was after Back (a browser whose every request the walk answers keeps no page: here the page is always loaded
+// anew, and the steps' branch for a page shown as it was is taken by no run of this file). A real finger. Real
+// Safari: Playwright's WebKit is not Safari.
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
