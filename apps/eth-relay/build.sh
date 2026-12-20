@@ -8,7 +8,7 @@
 #                       beacon (core's example dev_beacon): native programs,
 #                       not part of the folder
 #   ./build.sh fixture  write core/fixtures/relay-fixture.json again from the
-#                       bridge's test chain (../eth-bridge/build.sh fixtures
+#                       bridge's test chain (../ethereum/build.sh fixtures
 #                       makes that chain's file first, then runs this)
 #
 # It needs, on PATH: cargo (with the target wasm32-wasip1), node 22, unzip,

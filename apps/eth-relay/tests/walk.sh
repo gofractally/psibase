@@ -8,7 +8,7 @@
 # is made by core's example `dev_beacon`: a beacon chain whose committee is
 # one known key 512 times and whose clock is this run's, around blocks of
 # the bridge's test chain (the checked-in vault run in an EVM,
-# apps/eth-bridge/offchain/fixtures) saved in core/fixtures/relay-fixture.json. The BLS
+# apps/ethereum/offchain/fixtures) saved in core/fixtures/relay-fixture.json. The BLS
 # signatures and the proofs are real and are really checked, by the
 # deployed validator, on the chain.
 #

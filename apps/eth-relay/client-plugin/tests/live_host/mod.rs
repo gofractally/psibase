@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 
 pub const APP: &str = "ethrelay";
 /// Who asks in these tests: another app's plugin (the Ethereum bridge's).
-pub const ASKER: &str = "ethbridge";
+pub const ASKER: &str = "eth";
 
 thread_local! {
     static OUT: RefCell<Vec<Envelope>> = RefCell::default();
