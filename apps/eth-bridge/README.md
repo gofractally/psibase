@@ -156,15 +156,21 @@ and the terminal view do not depend on it.
 Solidity compiler **0.8.30** (`0.8.30+commit.73712a01`) makes of
 `offchain/contracts/EthVault.sol` with the EVM version `shanghai`, the
 optimizer on at 200 runs and no metadata hash. The file records those
-settings. With the compiler's own `solc` program:
+settings. The compiler is its own JavaScript build, run by Node with
+nothing from npm: `soljson-v0.8.30+commit.73712a01.js` from
+`https://binaries.soliditylang.org/bin/` (sha256
+`81475c98b6d2094a821fd9d7b6278556d8095ccc23e0b8a1029b1c08a89cd4b2`, as that
+site's `list.json` says). Keep the download in a folder of its own.
 
 ```sh
-solc --evm-version shanghai --optimize --optimize-runs 200 --metadata-hash none \
-     --combined-json abi,bin,bin-runtime offchain/contracts/EthVault.sol
+node offchain/contracts/compile.mjs <soljson.js> --check   # is EthVault.json what the compiler makes?
+node offchain/contracts/compile.mjs <soljson.js>           # prints the record anew
 ```
 
-In `EthVault.json`, `abi` is the output's `abi`, `bytecode` is `0x` and its
-`bin`, and `runtime` is `0x` and its `bin-runtime`. Then:
+The check was run on 20 December 2026: the compiler makes the checked-in
+`bytecode` and `runtime` byte for byte. The record printed has `compiler`,
+`settings`, `abi`, `bytecode` and `runtime` as `EthVault.json` has them.
+Then:
 
 ```sh
 (cd offchain/fixtures && cargo run -- runtime-keccak)
