@@ -268,6 +268,87 @@ pub fn members_changed(body: &[u8], service: u64) -> Option<String> {
     (event.account != 0).then(|| psibase_names::account_number_to_string(event.account))
 }
 
+/// Which of the service's events say that a motion was opened, that a
+/// member voted, and that a motion ended (`union_vote::events`).
+pub const MOTION_OPENED_EVENT: u8 = 7;
+pub const VOTED_EVENT: u8 = 8;
+pub const MOTION_ENDED_EVENT: u8 = 9;
+
+/// The data of `MOTION_OPENED_EVENT`, as the service packs it
+/// (`union_vote::events::MotionOpened`; an account packs as its number).
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema)]
+pub struct MotionOpenedData {
+    pub id: u64,
+    /// The union.
+    pub account: u64,
+    pub proposer: u64,
+    pub title: psio::pssz::BoundedString<120>,
+    /// Block times, seconds.
+    pub opened: u32,
+    pub closes: u32,
+    /// The proposer voted yes in the same action, with the `votes` it holds.
+    pub voted_yes: bool,
+    pub votes: u32,
+    /// The service's own count as it was opened.
+    pub passed: bool,
+}
+
+/// The data of `VOTED_EVENT` (`union_vote::events::Voted`).
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema)]
+pub struct VotedData {
+    pub id: u64,
+    pub account: u64,
+    pub member: u64,
+    pub yes: bool,
+    /// The votes the member holds, as counted.
+    pub votes: u32,
+    /// Block time, seconds.
+    pub when: u32,
+    /// The service's own count after this vote.
+    pub passed: bool,
+    pub cannot_pass: bool,
+}
+
+/// The data of `MOTION_ENDED_EVENT` (`union_vote::events::MotionEnded`).
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema)]
+pub struct MotionEndedData {
+    pub id: u64,
+    pub account: u64,
+    /// 1 executed, 2 expired, 3 withdrawn.
+    pub state: u8,
+    /// Block time, seconds.
+    pub ended: u32,
+    /// The ended motions of the union that are no longer kept.
+    pub forgotten: psio::pssz::BoundedList<u64, 64>,
+}
+
+/// One thing the service said, as a subscriber is sent it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Heard {
+    /// The members of this union changed (its account, as text).
+    Members(String),
+    Opened(MotionOpenedData),
+    Voted(VotedData),
+    Ended(MotionEndedData),
+}
+
+/// An event's body as a subscriber is sent it: what `service` said. None:
+/// another service's event, an event this plugin does not know, or data
+/// that is not the event's.
+pub fn heard(body: &[u8], service: u64) -> Option<Heard> {
+    let (emitter, index, data) = event_wire::unpack_body(body)?;
+    if emitter != service {
+        return None;
+    }
+    match index {
+        MEMBERS_CHANGED_EVENT => members_changed(body, service).map(Heard::Members),
+        MOTION_OPENED_EVENT => psio::from_pssz(data).ok().map(Heard::Opened),
+        VOTED_EVENT => psio::from_pssz(data).ok().map(Heard::Voted),
+        MOTION_ENDED_EVENT => psio::from_pssz(data).ok().map(Heard::Ended),
+        _ => None,
+    }
+}
+
 /// What the plugin tells its views for the events of one update: one
 /// `roles_members_changed` per member change in it, in order.
 pub fn to_tell(events: &[Vec<u8>], service: u64) -> Vec<api::events::MembersChanged> {
@@ -299,6 +380,15 @@ async fn evaluate(query: &[u8], opened: &Cell<bool>) -> Result<Live> {
     // (With nobody signed in too: a union and a motion are public.)
     if !needs.is_empty() {
         picture::ensure(&user, &needs).await;
+        // (What another query is reading is waited for: no answer is sent
+        // that lacks what is on its way.)
+        loop {
+            let read = picture::changed().wait();
+            if !picture::being_read(&needs) {
+                break;
+            }
+            read.await;
+        }
         root = query::Root::of(&user);
         answer = psio::graphql::service::answer(&root, query, &limits);
     }
@@ -307,8 +397,8 @@ async fn evaluate(query: &[u8], opened: &Cell<bool>) -> Result<Live> {
         block: picture::block(),
         // (A live query changes nothing: nothing is shown ahead of the chain.)
         pending: false,
-        // (A union's members are kept current where the node sends this plugin the service's events and
-        // the account is told of that union. A motion never is: the answer says so.)
+        // (A union's members and its motions are kept current where the node sends this plugin the
+        // service's events and the account is told of that union: a member of it, or the union itself.)
         followed: picture::followed() && !root.not_followed(),
         answer,
     })

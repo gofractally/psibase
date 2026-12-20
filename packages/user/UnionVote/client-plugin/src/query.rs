@@ -18,8 +18,8 @@ pub struct Root {
     /// never by two texts (gofractally/psibase#2718).
     user: u64,
     needs: RefCell<BTreeSet<Need>>,
-    /// The answer has something in it that nothing keeps current: a
-    /// motion, or a union whose changes this account is not told.
+    /// The answer has something in it that nothing keeps current: a union,
+    /// or a motion of one, whose changes this account is not told.
     not_followed: Cell<bool>,
 }
 
@@ -151,15 +151,41 @@ impl Root {
         }
     }
 
+    /// Whether the signed-in account is told what happens at the union
+    /// `account`: it is one of its members as they are held, or the union.
+    fn told_of(&self, account: u64) -> bool {
+        self.user != 0
+            && (account == self.user
+                || matches!(picture::union(account), Some(Slot::Found(union))
+                    if union.votes_of(self.user).is_some()))
+    }
+
+    /// A motion that is held, as a view is answered it. Ok(None): it was
+    /// heard of and what it would send is not read yet (noted). It fails
+    /// with why that read failed.
+    fn whole(&self, motion: &MotionHeld) -> Result<Option<Motion>, String> {
+        if !motion.args {
+            if let Some(why) = picture::args_failed(motion.id) {
+                return Err(why);
+            }
+            self.need(Need::Motion(motion.id));
+            return Ok(None);
+        }
+        Ok(Some(self.motion_said(motion)))
+    }
+
     /// The motions `ids` as they are held, in that order. (Each is held
     /// where its union's list is.)
-    fn motions_said(&self, ids: &[u64]) -> Vec<Motion> {
-        ids.iter()
-            .filter_map(|id| match picture::motion(*id) {
-                Some(Slot::Found(motion)) => Some(self.motion_said(&motion)),
-                _ => None,
-            })
-            .collect()
+    fn motions_said(&self, ids: &[u64]) -> Result<Vec<Motion>, String> {
+        let mut said = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(Slot::Found(motion)) = picture::motion(*id) {
+                if let Some(motion) = self.whole(&motion)? {
+                    said.push(motion);
+                }
+            }
+        }
+        Ok(said)
     }
 
     /// The signed-in account's unions, by their numbers. Ok(None): not
@@ -215,11 +241,15 @@ impl Root {
     }
 
     /// The motions kept for a union, the newest first: every open one, and
-    /// the last that ended. null: they were not read yet. As of the
-    /// plugin's last read: nothing tells it of a motion.
+    /// the last that ended. null: they were not read yet. Kept current for
+    /// a member of the union and for the union itself (each motion opened,
+    /// each vote and each end is told to them); for anybody else as of the
+    /// plugin's last read. A motion's time left, and that its voting
+    /// period is over, are as of the newest time of the chain the plugin
+    /// heard: it has no clock.
     fn motions(&self, union: String) -> Result<Option<Vec<Motion>>, String> {
         let asked = self::account(&union)?;
-        // (A union's motions are read with the union. Nothing tells the plugin of a motion.)
+        // (A union's motions are read with the union.)
         match picture::union(asked) {
             None => {
                 self.need(Need::Union(asked));
@@ -228,22 +258,37 @@ impl Root {
             Some(Slot::Failed(why)) => return Err(why),
             Some(_) => {}
         }
-        self.not_followed.set(true);
-        Ok(picture::motions_of(asked).map(|ids| self.motions_said(&ids)))
+        if !self.told_of(asked) {
+            self.not_followed.set(true);
+        }
+        match picture::motions_of(asked) {
+            Some(ids) => Ok(Some(self.motions_said(&ids)?)),
+            None => Ok(None),
+        }
     }
 
     /// One motion, by its number in digits; null: there is none, or it was
-    /// not read yet. As of the plugin's last read.
+    /// not read yet. Kept current where its union is held and the account
+    /// is a member of it or the union itself; else as of the plugin's last
+    /// read. Its time left is as `motions` says.
     fn motion(&self, id: String) -> Result<Option<Motion>, String> {
         let id: u64 = id
             .parse()
             .map_err(|_| format!("{id:?} is not a motion's number"))?;
-        self.not_followed.set(true);
         match picture::motion(id) {
-            Some(Slot::Found(motion)) => Ok(Some(self.motion_said(&motion))),
-            Some(Slot::Absent) => Ok(None),
+            Some(Slot::Found(motion)) => {
+                if !self.told_of(motion.union.number) {
+                    self.not_followed.set(true);
+                }
+                self.whole(&motion)
+            }
+            Some(Slot::Absent) => {
+                self.not_followed.set(true);
+                Ok(None)
+            }
             Some(Slot::Failed(why)) => Err(why),
             None => {
+                self.not_followed.set(true);
                 self.need(Need::Motion(id));
                 Ok(None)
             }
@@ -251,17 +296,20 @@ impl Root {
     }
 
     /// The motions that wait for the signed-in account's vote: open,
-    /// within their voting period when they were read, in a union the
-    /// account is a member of, and not voted on by it. The newest first.
-    /// null: they were not read yet. As of the plugin's last read. It
-    /// fails as `unions` does.
+    /// within their voting period as of the newest time of the chain the
+    /// plugin heard, in a union the account is a member of, and not voted
+    /// on by it. The newest first. null: they were not read yet. Kept
+    /// current: the account is told of the motions of its unions. It fails
+    /// as `unions` does.
     fn awaiting(&self) -> Result<Option<Vec<Motion>>, String> {
         let Some(unions) = self.mine()? else {
             return Ok(None);
         };
-        self.not_followed.set(true);
         let mut waiting = Vec::new();
         for account in unions {
+            if !self.told_of(account) {
+                self.not_followed.set(true);
+            }
             for id in picture::motions_of(account).unwrap_or_default() {
                 if let Some(Slot::Found(motion)) = picture::motion(id) {
                     let voted = motion
@@ -270,7 +318,9 @@ impl Root {
                         .any(|vote| vote.member.number == self.user);
                     // (`closed`: it ended, or its voting period is over.)
                     if !motion.closed && !voted {
-                        waiting.push((motion.id, self.motion_said(&motion)));
+                        if let Some(said) = self.whole(&motion)? {
+                            waiting.push((motion.id, said));
+                        }
                     }
                 }
             }

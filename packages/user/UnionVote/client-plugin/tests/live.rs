@@ -894,9 +894,9 @@ fn what_waits_for_the_readers_vote_is_said_from_what_is_held() {
     }
 }
 
-// FAULT: an answer with a motion in it says it is kept current; a union
-// the reader is told nothing of says so too; a union of the reader's does
-// not say so once the node sends the service's events, or says so before.
+// FAULT: a union the reader is told nothing of, or a motion of one, says
+// it is kept current; a union of the reader's, or its motions, do not say
+// so once the node sends the service's events, or say so before.
 #[test]
 fn an_answer_says_whether_it_is_kept_current() {
     for reader in READERS {
@@ -921,29 +921,46 @@ fn an_answer_says_whether_it_is_kept_current() {
         assert!(world.subscriptions[0]
             .1
             .contains(&format!("unionsOf(member: \"{reader}\")")));
-        // IT ANSWERS: the reader's own union is kept current, and says so, with no read. The motions and the
-        // union the reader is no member of say nothing new: they are as of their read.
+        // IT ANSWERS: the reader's own union and its motions are kept current, and say so, with no read.
+        // The union the reader is no member of says nothing new: it is as of its read.
+        world.read();
         world.follow();
         assert!(world.item(a).followed, "{reader}");
-        assert_eq!(world.items(b).len() + world.items(c).len(), 0, "{reader}");
+        assert!(world.item(b).followed, "{reader}");
+        assert_eq!(world.items(c).len(), 0, "{reader}");
+        assert_eq!(world.read(), Vec::<String>::new(), "{reader}");
         let (b, c) = (world.open(&motions), world.open(&others));
         assert_eq!(
             (world.item(b).followed, world.item(c).followed),
-            (false, false),
+            (true, false),
             "{reader}"
         );
-        // The reader's unions as a list are kept current; what waits for its vote is motions.
+        // The reader's unions as a list are kept current; so is what waits for its vote in them.
         let (list, waiting) = (unions_query(), awaiting_query());
         let (d, e) = (world.open(&list), world.open(&waiting));
         assert_eq!(
             (world.item(d).followed, world.item(e).followed),
-            (true, false),
+            (true, true),
             "{reader}"
         );
-        // One motion by its id is as of its read too.
-        let one = motion_query("2");
-        let g = world.open(&one);
-        assert!(!world.item(g).followed, "{reader}");
+        // One motion by its id: of the reader's union, kept current; of a union the reader is no member
+        // of (held, as `others` read it), as of its read; and so the motions of that union.
+        let (one, theirs, their_list) =
+            (motion_query("2"), motion_query("7"), motions_query("guild"));
+        let (g, h, i) = (
+            world.open(&one),
+            world.open(&theirs),
+            world.open(&their_list),
+        );
+        assert_eq!(
+            (
+                world.item(g).followed,
+                world.item(h).followed,
+                world.item(i).followed
+            ),
+            (true, false, false),
+            "{reader}"
+        );
         // A UNION THAT IS THE READER ITSELF is told its own changes.
         world.unions.push(Kept {
             account: reader,
@@ -1043,12 +1060,12 @@ fn the_readers_list_follows_its_being_added_to_a_union_and_taken_out_of_one() {
     }
 }
 
-// WHAT A MEMBER LOSES while nothing tells the plugin of a motion: another
-// member's vote is not seen until a view says to read again.
+// WHERE NOTHING WAS SAID (the node told this plugin of no event): what
+// is held stays as it is until a view says to read again.
 // FAULT: `check` reads nothing, or not what is held; it reads what is not
-// held; a motion's change is said without a read.
+// held; a motion's change is said with no event and no read.
 #[test]
-fn a_vote_by_another_is_seen_only_when_a_view_says_to_read_again() {
+fn with_nothing_said_a_change_is_seen_when_a_view_says_to_read_again() {
     for reader in READERS {
         let mut world = World::start(reader);
         let (motions, waiting, old) = (
@@ -1083,7 +1100,7 @@ fn a_vote_by_another_is_seen_only_when_a_view_says_to_read_again() {
             "{reader}"
         );
         let item = world.item(a);
-        assert_eq!((item.block, item.followed), (44, false), "{reader}");
+        assert_eq!((item.block, item.followed), (44, true), "{reader}");
         let m = &motions.field(&item.answer, "motions")[0];
         assert_eq!(
             (&m["yes"], &m["passed"]),

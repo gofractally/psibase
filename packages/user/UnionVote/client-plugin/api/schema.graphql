@@ -19,21 +19,28 @@ type Query {
   union(account: String!): Union
   """
   The motions kept for a union, the newest first: every open one, and
-  the last that ended. null: they were not read yet. As of the
-  plugin's last read: nothing tells it of a motion.
+  the last that ended. null: they were not read yet. Kept current for
+  a member of the union and for the union itself (each motion opened,
+  each vote and each end is told to them); for anybody else as of the
+  plugin's last read. A motion's time left, and that its voting
+  period is over, are as of the newest time of the chain the plugin
+  heard: it has no clock.
   """
   motions(union: String!): [Motion!]
   """
   One motion, by its number in digits; null: there is none, or it was
-  not read yet. As of the plugin's last read.
+  not read yet. Kept current where its union is held and the account
+  is a member of it or the union itself; else as of the plugin's last
+  read. Its time left is as `motions` says.
   """
   motion(id: String!): Motion
   """
   The motions that wait for the signed-in account's vote: open,
-  within their voting period when they were read, in a union the
-  account is a member of, and not voted on by it. The newest first.
-  null: they were not read yet. As of the plugin's last read. It
-  fails as `unions` does.
+  within their voting period as of the newest time of the chain the
+  plugin heard, in a union the account is a member of, and not voted
+  on by it. The newest first. null: they were not read yet. Kept
+  current: the account is told of the motions of its unions. It fails
+  as `unions` does.
   """
   awaiting: [Motion!]
 }

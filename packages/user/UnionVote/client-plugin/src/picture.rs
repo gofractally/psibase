@@ -16,8 +16,18 @@
 //!   and that union is read again ([`members_changed`]). The event says
 //!   which union and not what changed, so this is one read an event that
 //!   carried the members would spare.
-//! - NOTHING TELLS THE PLUGIN OF A MOTION. What is held of one is as of
-//!   the last read.
+//! - A UNION'S MOTIONS ARE KEPT CURRENT for a member of it and for the
+//!   union itself: the service says each motion opened, each vote and each
+//!   end to them, and what is held is brought up to it with no read
+//!   ([`fold`]). One thing an event does not carry: what a motion would
+//!   send (its actions). A motion that was heard of and never read is read
+//!   once, by its id, when a query first shows it.
+//! - THE PLUGIN HAS NO CLOCK. The chain's time is what the service's
+//!   events say (when a motion was opened, voted on, ended): a motion's
+//!   time left, and that its voting period is over, are as of the newest
+//!   time heard or the last read. A period that ends with nobody doing
+//!   anything is told by no event; it shows at the next thing heard, or
+//!   when a view says to read again.
 //! - Nothing here pauses, and nothing here reads because time passed.
 //! - Another account signs in: everything held is dropped ([`signed_in`]).
 //!
@@ -25,7 +35,7 @@
 //! evaluated again, and says something only where its answer is another.
 
 use crate::api::events::MembersChanged;
-use crate::{account_number, checked};
+use crate::{account_number, checked, Heard, MotionEndedData, MotionOpenedData, VotedData};
 use psibase_client_plugin::{host, Error, Result, Signal};
 use serde_json::Value;
 use std::cell::RefCell;
@@ -90,8 +100,13 @@ pub struct MotionHeld {
     pub proposer: Named,
     pub title: String,
     pub actions: Vec<ActionHeld>,
+    /// `actions` is what the motion would send. False: the motion was heard
+    /// of and not read yet, and what it would send is not known.
+    pub args: bool,
     pub opened: String,
     pub closes: String,
+    /// `closes` in seconds; 0: not known.
+    pub closes_secs: u32,
     pub votes: Vec<VoteHeld>,
     pub not_voted: Vec<MemberHeld>,
     pub yes: u64,
@@ -140,6 +155,15 @@ struct Held {
     motions_of: BTreeMap<u64, Vec<u64>>,
     /// The newest block anything held was read at.
     block: u32,
+    /// The block a union with its list of motions, and a motion, was READ at (0: the host did not say).
+    union_block: BTreeMap<u64, u32>,
+    motion_block: BTreeMap<u64, u32>,
+    /// The motions held that are not closed.
+    open: BTreeSet<u64>,
+    /// The newest time of the chain an event said, seconds.
+    time: u32,
+    /// A motion heard of whose read failed: why.
+    args_failed: BTreeMap<u64, String>,
     /// What is being read now.
     reading: BTreeSet<Need>,
     /// The subscription to the service's events is asked for or held.
@@ -205,6 +229,11 @@ pub fn motion(id: u64) -> Option<Slot<Rc<MotionHeld>>> {
 /// The union's motions, the newest first; None: not read.
 pub fn motions_of(account: u64) -> Option<Vec<u64>> {
     with(|held| held.motions_of.get(&account).cloned())
+}
+
+/// Why the read of a motion that was heard of and never read failed.
+pub fn args_failed(id: u64) -> Option<String> {
+    with(|held| held.args_failed.get(&id).cloned())
 }
 
 /// The newest block anything held was read at.
@@ -296,6 +325,23 @@ fn named(row: &Value, name: &str) -> Result<Named> {
     Ok(Named { number, text })
 }
 
+type Seconds = psio::time::TimePoint<psio::time::Seconds>;
+
+/// A block time as the query service writes it.
+fn time_text(seconds: u32) -> String {
+    Seconds::from_ticks(seconds as i64)
+        .to_rfc3339()
+        .unwrap_or_default()
+}
+
+/// The seconds of a block time the query service wrote; 0: not one.
+fn time_seconds(text: &str) -> u32 {
+    Seconds::from_rfc3339(text)
+        .ok()
+        .and_then(|time| u32::try_from(time.ticks()).ok())
+        .unwrap_or(0)
+}
+
 fn unhex(text: &str) -> Option<Vec<u8>> {
     if text.len() % 2 != 0 || !text.is_ascii() {
         return None;
@@ -339,6 +385,7 @@ fn motion_of(row: &Value) -> Result<MotionHeld> {
             "a state that is none of open, executed, expired, withdrawn",
         ));
     }
+    let closes = text(row, "closes")?;
     Ok(MotionHeld {
         id: number(row, "id")?,
         union: named(row, "account")?,
@@ -356,8 +403,10 @@ fn motion_of(row: &Value) -> Result<MotionHeld> {
                 })
             })
             .collect::<Result<_>>()?,
+        args: true,
         opened: text(row, "opened")?,
-        closes: text(row, "closes")?,
+        closes_secs: time_seconds(&closes),
+        closes,
         votes: list(row, "votes")?
             .iter()
             .map(|vote| {
@@ -413,6 +462,18 @@ fn read_at_block(held: &mut Held, block: u32) {
     held.block = held.block.max(block);
 }
 
+/// `motion` is what is held of its id now, as of a read at `block`.
+fn put_motion(held: &mut Held, motion: MotionHeld, block: u32) {
+    let id = motion.id;
+    if motion.closed {
+        held.open.remove(&id);
+    } else {
+        held.open.insert(id);
+    }
+    held.motion_block.insert(id, block);
+    held.motions.insert(id, Slot::Found(Rc::new(motion)));
+}
+
 /// Reads one union with its motions, and holds what was read. `user`: the
 /// account it is read for (what is read for an account that is no longer
 /// signed in is dropped).
@@ -456,8 +517,10 @@ async fn load_union(user: u64, account: u64, at_least: Option<u32>) -> Result<()
                 // that names it is answered as of that read.)
                 held.motions_of
                     .insert(account, motions.iter().map(|motion| motion.id).collect());
+                held.union_block.insert(account, block);
                 for motion in motions {
-                    held.motions.insert(motion.id, Slot::Found(Rc::new(motion)));
+                    held.args_failed.remove(&motion.id);
+                    put_motion(held, motion, block);
                 }
                 Ok(())
             }
@@ -493,19 +556,28 @@ async fn load_motion(user: u64, id: u64) -> Result<()> {
         match read {
             Ok((motion, block)) => {
                 read_at_block(held, block);
-                held.motions.insert(
-                    id,
-                    match motion {
-                        Some(motion) => Slot::Found(Rc::new(motion)),
-                        None => Slot::Absent,
-                    },
-                );
+                held.args_failed.remove(&id);
+                match motion {
+                    Some(motion) => put_motion(held, motion, block),
+                    None => {
+                        held.open.remove(&id);
+                        held.motions.insert(id, Slot::Absent);
+                    }
+                }
                 Ok(())
             }
             Err(error) => {
-                held.motions
-                    .entry(id)
-                    .or_insert_with(|| Slot::Failed(error.text().to_string()));
+                match held.motions.get(&id) {
+                    // (Heard of and never read: what is held of it cannot be shown, and this is why.)
+                    Some(Slot::Found(motion)) if !motion.args => {
+                        held.args_failed.insert(id, error.text().to_string());
+                    }
+                    Some(_) => {}
+                    None => {
+                        held.motions
+                            .insert(id, Slot::Failed(error.text().to_string()));
+                    }
+                }
                 Err(error)
             }
         }
@@ -513,7 +585,11 @@ async fn load_motion(user: u64, id: u64) -> Result<()> {
 }
 
 /// Reads the signed-in account's unions, each with its motions.
-async fn load_mine(user: u64, name: &str) -> Result<()> {
+/// Reads the unions `name` is a member of, and each of them: all of them
+/// with `again`, else those that are not held. (One that is held is kept
+/// current by what the service says to its members, and is not read for
+/// being listed.)
+async fn load_mine(user: u64, name: &str, again: bool) -> Result<()> {
     let read: Result<(Vec<u64>, u32)> = async {
         let (data, block) = ask(mine_query(name)?, None).await?;
         let unions = list(&data, "unionsOf")?
@@ -543,6 +619,9 @@ async fn load_mine(user: u64, name: &str) -> Result<()> {
     };
     let mut failed = None;
     for account in &unions {
+        if !again && with(|held| matches!(held.unions.get(account), Some(Slot::Found(_)))) {
+            continue;
+        }
         if let Err(error) = load_union(user, *account, None).await {
             failed.get_or_insert(error);
         }
@@ -570,7 +649,7 @@ pub async fn ensure(name: &str, needs: &BTreeSet<Need>) {
         }
         // (A read that fails is that thing's answer: the query says why.)
         let _ = match need {
-            Need::Mine => load_mine(user, name).await,
+            Need::Mine => load_mine(user, name, false).await,
             Need::Union(account) => load_union(user, *account, None).await,
             Need::Motion(id) => load_motion(user, *id).await,
         };
@@ -580,6 +659,12 @@ pub async fn ensure(name: &str, needs: &BTreeSet<Need>) {
     if read {
         announce();
     }
+}
+
+/// One of `needs` is being read for another query: that read says when it
+/// ended ([`changed`]).
+pub fn being_read(needs: &BTreeSet<Need>) -> bool {
+    with(|held| needs.iter().any(|need| held.reading.contains(need)))
 }
 
 /// A query that is opened reads again what could not be read before.
@@ -592,6 +677,7 @@ pub fn forget_failures() {
             .retain(|_, slot| !matches!(slot, Slot::Failed(_)));
         held.motions
             .retain(|_, slot| !matches!(slot, Slot::Failed(_)));
+        held.args_failed.clear();
     });
 }
 
@@ -617,7 +703,7 @@ pub async fn check(name: &str) -> Result<()> {
     let mut failed = None;
     let mut read: BTreeSet<u64> = BTreeSet::new();
     if mine {
-        match load_mine(user, name).await {
+        match load_mine(user, name, true).await {
             // (Each union of the list was read with it.)
             Ok(()) => {
                 if let Some(Slot::Found(unions)) = with(|held| held.mine.clone()) {
@@ -680,6 +766,238 @@ async fn members_changed(name: &str, account: u64, block: u32) {
     announce();
 }
 
+/// Whether something said in `block` is news to what was read at `read`.
+/// (A read is of its block's end. A host that says no block: every event
+/// is taken, and each fold leaves alone what already has it.)
+fn newer(read: Option<&u32>, block: u32) -> bool {
+    block == 0 || read.map_or(true, |read| *read == 0 || *read < block)
+}
+
+/// An account by its number, worded as `among` words it; else by the text of its number.
+fn name_of(number: u64, among: &[MemberHeld]) -> Named {
+    among
+        .iter()
+        .find(|member| member.account.number == number)
+        .map(|member| member.account.clone())
+        .unwrap_or_else(|| Named {
+            number,
+            text: psibase_names::account_number_to_string(number),
+        })
+}
+
+/// The block a motion was read at (what a fold leaves as it is).
+fn read_block(held: &Held, id: u64) -> u32 {
+    held.motion_block.get(&id).copied().unwrap_or(0)
+}
+
+/// THE CHAIN'S TIME IS `now`, an event of `block` said. Every motion held
+/// that is not closed has that much less time left, and one whose voting
+/// period is over is closed (`expired`, with no end yet, as the query
+/// service says it). Whether anything changed.
+fn heard_time(held: &mut Held, now: u32, block: u32) -> bool {
+    if now <= held.time {
+        return false;
+    }
+    held.time = now;
+    let mut changed = false;
+    for id in held.open.clone() {
+        let Some(Slot::Found(motion)) = held.motions.get(&id).cloned() else {
+            continue;
+        };
+        if motion.closes_secs == 0 || !newer(held.motion_block.get(&id), block) {
+            continue;
+        }
+        let left = motion.closes_secs.saturating_sub(now);
+        let over = now >= motion.closes_secs;
+        if left == motion.seconds_left && !over {
+            continue;
+        }
+        let mut motion = (*motion).clone();
+        motion.seconds_left = left;
+        if over {
+            motion.closed = true;
+            motion.state = "expired".to_string();
+        }
+        let read = read_block(held, id);
+        put_motion(held, motion, read);
+        changed = true;
+    }
+    changed
+}
+
+/// A MOTION WAS OPENED at a union that is held: it is the first of the
+/// union's motions, as the event says it. What it would send is not in
+/// the event (`args`).
+fn opened(held: &mut Held, event: &MotionOpenedData, block: u32) -> bool {
+    let Some(Slot::Found(union)) = held.unions.get(&event.account).cloned() else {
+        return false;
+    };
+    if !newer(held.union_block.get(&event.account), block) {
+        return false;
+    }
+    let Some(list) = held.motions_of.get(&event.account) else {
+        return false;
+    };
+    // (Ids only grow: one that is not newer than the newest listed was read with the list, or is gone.)
+    if list.first().is_some_and(|newest| *newest >= event.id) || list.contains(&event.id) {
+        return false;
+    }
+    let proposer = name_of(event.proposer, &union.members);
+    let voted = event.voted_yes;
+    let motion = MotionHeld {
+        id: event.id,
+        union: union.account.clone(),
+        proposer: proposer.clone(),
+        title: event.title.0.clone(),
+        actions: Vec::new(),
+        args: false,
+        opened: time_text(event.opened),
+        closes: time_text(event.closes),
+        closes_secs: event.closes,
+        votes: if voted {
+            vec![VoteHeld {
+                member: proposer,
+                yes: true,
+                votes: event.votes,
+                when: time_text(event.opened),
+            }]
+        } else {
+            Vec::new()
+        },
+        not_voted: union
+            .members
+            .iter()
+            .filter(|member| !(voted && member.account.number == event.proposer))
+            .cloned()
+            .collect(),
+        yes: if voted { event.votes as u64 } else { 0 },
+        no: 0,
+        total: union.total_votes,
+        needed: union.needed,
+        passed: event.passed,
+        cannot_pass: false,
+        executed: false,
+        closed: false,
+        state: "open".to_string(),
+        ended: String::new(),
+        seconds_left: event.closes.saturating_sub(event.opened),
+    };
+    // (As of just before this block: what the same block says of it after is news to it.)
+    put_motion(held, motion, block.saturating_sub(1));
+    if let Some(list) = held.motions_of.get_mut(&event.account) {
+        list.insert(0, event.id);
+    }
+    heard_time(held, event.opened, block);
+    true
+}
+
+/// A MEMBER VOTED on a motion that is held: its vote is added, with the
+/// service's own count after it.
+fn voted(held: &mut Held, event: &VotedData, block: u32) -> bool {
+    let Some(Slot::Found(motion)) = held.motions.get(&event.id).cloned() else {
+        return false;
+    };
+    if !newer(held.motion_block.get(&event.id), block)
+        || motion.state != "open"
+        || motion
+            .votes
+            .iter()
+            .any(|vote| vote.member.number == event.member)
+    {
+        return false;
+    }
+    let mut motion = (*motion).clone();
+    let member = name_of(event.member, &motion.not_voted);
+    motion
+        .not_voted
+        .retain(|other| other.account.number != event.member);
+    motion.votes.push(VoteHeld {
+        member,
+        yes: event.yes,
+        votes: event.votes,
+        when: time_text(event.when),
+    });
+    if event.yes {
+        motion.yes += event.votes as u64;
+    } else {
+        motion.no += event.votes as u64;
+    }
+    motion.passed = event.passed;
+    motion.cannot_pass = event.cannot_pass;
+    let read = read_block(held, event.id);
+    put_motion(held, motion, read);
+    heard_time(held, event.when, block);
+    true
+}
+
+/// A MOTION ENDED: one that is held says how and when; and the ended
+/// motions the chain no longer keeps leave the union's list, and one of
+/// them that is held is held as what the chain has of it now: nothing.
+fn ended(held: &mut Held, event: &MotionEndedData, block: u32) -> bool {
+    let mut changed = false;
+    if let Some(Slot::Found(motion)) = held.motions.get(&event.id).cloned() {
+        let state = match event.state {
+            1 => "executed",
+            2 => "expired",
+            3 => "withdrawn",
+            _ => return false,
+        };
+        // (Open, or closed by the time alone: it has no end yet.)
+        if newer(held.motion_block.get(&event.id), block) && motion.ended.is_empty() {
+            let mut motion = (*motion).clone();
+            motion.state = state.to_string();
+            motion.closed = true;
+            motion.executed = event.state == 1;
+            motion.passed = motion.passed || motion.executed;
+            motion.ended = time_text(event.ended);
+            motion.seconds_left = 0;
+            let read = read_block(held, event.id);
+            put_motion(held, motion, read);
+            changed = true;
+        }
+    }
+    if !event.forgotten.0.is_empty() && newer(held.union_block.get(&event.account), block) {
+        if let Some(list) = held.motions_of.get_mut(&event.account) {
+            let before = list.len();
+            list.retain(|id| !event.forgotten.0.contains(id));
+            changed |= list.len() != before;
+        }
+    }
+    for id in &event.forgotten.0 {
+        if matches!(held.motions.get(id), Some(Slot::Found(_)))
+            && newer(held.motion_block.get(id), block)
+        {
+            held.open.remove(id);
+            held.motions.insert(*id, Slot::Absent);
+            changed = true;
+        }
+    }
+    changed |= heard_time(held, event.ended, block);
+    changed
+}
+
+/// WHAT THE SERVICE SAID OF A MOTION in block `block`, for the account
+/// `user`: what is held is brought up to it. Nothing is read. What is not
+/// held stays not held. Whether anything held changed.
+pub fn fold(user: u64, event: &Heard, block: u32) -> bool {
+    with(|held| {
+        if held.user != user || user == 0 {
+            return false;
+        }
+        let changed = match event {
+            Heard::Members(_) => false,
+            Heard::Opened(event) => opened(held, event, block),
+            Heard::Voted(event) => voted(held, event, block),
+            Heard::Ended(event) => ended(held, event, block),
+        };
+        if changed {
+            // (What is held is as of that block now.)
+            read_at_block(held, block);
+        }
+        changed
+    })
+}
+
 /// Follows the service's events for the account that is signed in, if
 /// they are not followed already. (With nobody signed in it ends at once.)
 pub fn start_following() {
@@ -713,14 +1031,26 @@ async fn follow(sign_in: u64) -> Result<()> {
             if !with(|held| std::mem::replace(&mut held.followed, true)) {
                 announce();
             }
-            for MembersChanged { account } in crate::to_tell(&update.events, service) {
-                // (The views are told as they always were; what is held is brought up to the change.)
-                crate::tell(MembersChanged {
-                    account: account.clone(),
-                });
-                if let Some(number) = account_number(&account) {
-                    members_changed(&name, number, update.block).await;
+            // EACH THING THE SERVICE SAID, in the order it said it.
+            let user = account_number(&name).unwrap_or(0);
+            let mut folded = false;
+            for body in &update.events {
+                match crate::heard(body, service) {
+                    Some(Heard::Members(account)) => {
+                        // (The views are told as they always were; what is held is brought up to the change.)
+                        crate::tell(MembersChanged {
+                            account: account.clone(),
+                        });
+                        if let Some(number) = account_number(&account) {
+                            members_changed(&name, number, update.block).await;
+                        }
+                    }
+                    Some(event) => folded |= fold(user, &event, update.block),
+                    None => {}
                 }
+            }
+            if folded {
+                announce();
             }
         }
         if with(|held| std::mem::replace(&mut held.followed, false)) {
