@@ -885,11 +885,19 @@ fn what_a_payment_can_be_taken_as_follows_the_clock() {
     let asks = open.press("c");
     assert_eq!(asks, vec![Ask::ClaimDay { day: 95 }]);
     open.run(asks);
-    assert_eq!(open.sent(), vec![("psi", "claimDay".to_string())]);
+    // (One transaction: the service's action, and after it the person's own transfer of the
+    // day's psi home, which the wallet added when they said yes.)
+    assert_eq!(
+        open.sent(),
+        vec![
+            ("psi", "claimDay".to_string()),
+            ("tokens", "transfer".to_string())
+        ]
+    );
     assert_eq!(
         open.said(),
         (
-            "The day's psi is yours, held at psi.".to_string(),
+            "The day's psi is yours: in your balance, or held at psi if you said no.".to_string(),
             Kind::Good
         )
     );
@@ -934,14 +942,20 @@ fn what_a_payment_can_be_taken_as_follows_the_clock() {
         }]
     );
     open.run(asks);
-    assert_eq!(open.sent(), vec![("psi", "redeem".to_string())]);
-    // What is said of it is true whether the psi landed or waits (the wallet's to decide, as the
-    // person set it): never that it is held at psi, where a redeemed bond's psi does not go.
+    // (One transaction: the redemption, and after it the person's own transfer of the psi home.)
+    assert_eq!(
+        open.sent(),
+        vec![
+            ("psi", "redeem".to_string()),
+            ("tokens", "transfer".to_string())
+        ]
+    );
+    // What is said of it is true whether they said yes in the wallet or no (the plugin's answer
+    // does not say which).
     assert_eq!(
         open.said(),
         (
-            "Redeemed: the psi is sent to your balance. If it waits in your Wallet, accept it there."
-                .to_string(),
+            "Redeemed. The psi is in your balance, or held at psi if you said no.".to_string(),
             Kind::Good
         )
     );
@@ -1133,7 +1147,14 @@ fn what_is_held_at_psi_is_taken_out_and_a_matured_bond_redeemed() {
         }]
     );
     open.run(asks);
-    assert_eq!(open.sent(), vec![("psi", "redeemBonds".to_string())]);
+    // (One transaction: the redemption, and after it the person's own transfer of the psi home.)
+    assert_eq!(
+        open.sent(),
+        vec![
+            ("psi", "redeemBonds".to_string()),
+            ("tokens", "transfer".to_string())
+        ]
+    );
     assert_eq!(
         open.press("t"),
         vec![Ask::TakeOut {

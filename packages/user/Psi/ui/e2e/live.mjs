@@ -500,8 +500,8 @@ const dark = await lookIs("dark");
 const light = await lookIs("light");
 say(`11. Home's Appearance (ground / words / table): Dark, the page is ${dark.said}; Light, ${light.said}`);
 
-// 12 to 17, ONLY WITH WALK_LATER=1: the page's other presses, beside the terminal view. They wait for two closings and
-// two maturities: about half an hour where closings are ten minutes apart and a moon is one closing, and not to be
+// 12 to 18, ONLY WITH WALK_LATER=1: the page's other presses, beside the terminal view. They wait for a closing and
+// three maturities: about forty minutes where closings are ten minutes apart and a moon is one closing, and not to be
 // waited for on a network of real moons. They want the Wallet's `heldBy` to be current (PR 2658 at f096df3ee5 or
 // later under this package): on an older base what is held at psi is one change behind, and step 12 stops.
 const later = [];
@@ -511,15 +511,16 @@ if (process.env.WALK_LATER === "1") {
     await until("the page, drawn for the account again", async () => (await view.locator(".markets tbody tr:not(.panel-row)").count()) === 7 && (await view.locator("#who").textContent()) === `@${NAME}`);
     const markL = await view.evaluate(() => (window.__laterMark = `${Date.now()}`));
     const saidNow = () => view.evaluate(() => { const s = document.getElementById("said"); return s && !s.hidden ? s.textContent : ""; });
-    // (A press, the Wallet's question approved where it asks one, and the sentence the page then says.)
-    const press = async (button, sentence, what) => {
+    // (A press, the Wallet's question answered where it asks one (approved, or with `answer` "decline" declined), and
+    // the sentence the page then says.)
+    const press = async (button, sentence, what, answer = "approve") => {
         await uncovered(`before ${what}`);
         const t0 = Date.now();
         let asked = "";
         await button.click();
         await until(`"${sentence}" after ${what}`, async () => {
             const f = home.frames().find((x) => x.parentFrame() === home.mainFrame() && hostOf(x) === `tokens.${root}` && x.url().includes("/approve.html"));
-            if (f && !asked && (await f.locator("#decide:not([hidden]) #approve").isVisible().catch(() => false))) { asked = `${words(await f.locator("#asker").innerText())} ${words(await f.locator("#asks").innerText())}`; await f.locator("#approve").click(); }
+            if (f && !asked && (await f.locator("#decide:not([hidden]) #approve").isVisible().catch(() => false))) { asked = `${words(await f.locator("#asker").innerText())} ${words(await f.locator("#asks").innerText())}`; await shot(`later-wallet-asks-${answer}`); await f.locator(`#${answer}`).click(); }
             const s = await saidNow();
             if (s && s !== sentence) { say(`WALK STOPPED: after ${what} the page said "${s}"`); await stop(1); }
             return s === sentence;
@@ -566,6 +567,15 @@ if (process.env.WALK_LATER === "1") {
     await until("what the second amount would buy, under it", async () => /^As the pool stands: ≈ /.test(words(await view.locator(".panel .estimate").innerText())), 20000);
     const paid2 = await press(view.locator(".panel button.primary"), "Paid in.", "the second payment");
     say(`13. ${LATER_PAYS} psi paid into the first pool of the closing now open (${words(await closingNow())}): "Paid in." ${paid2.ms} ms after the press${paid2.asked ? "; the Wallet asked" : ""}`);
+    // (A payment into the first pool of whatever closing is open, and "Paid in.": the third is made the same way.)
+    const payFirstPool = async (amount, what) => {
+        await go("auctions");
+        if ((await leftNow()) < 120) { const was = await closingNow(); await until("the next closing", async () => (await closingNow()) !== was, 400000, 1000); }
+        await view.locator(".markets tbody tr:not(.panel-row)").nth(0).locator("button").click();
+        await view.locator("#pay-amount").fill(String(amount));
+        await until(`what ${what} would buy, under it`, async () => /^As the pool stands: ≈ /.test(words(await view.locator(".panel .estimate").innerText())), 20000);
+        return press(view.locator(".panel button.primary"), "Paid in.", what);
+    };
 
     // 14. a budget line paid by whoever asks
     await go("budget");
@@ -598,11 +608,13 @@ if (process.env.WALK_LATER === "1") {
     const within = async (fn, ms, every = 500) => { for (const end = Date.now() + ms; ; ) { const got = await fn().catch(() => undefined); if (got || Date.now() > end) return got; await new Promise((r) => setTimeout(r, every)); } };
     const same = (a, b) => Math.abs(a - b) < 1e-6;
     const sum = (list) => list.reduce((all, x) => all + x, 0);
-    const REDEEMED = "Redeemed: the psi is sent to your balance. If it waits in your Wallet, accept it there.";
+    const REDEEMED = "Redeemed. The psi is in your balance, or held at psi if you said no.";
 
-    // 15. the bond matures: its tokens are redeemed, the terminal view open beside with no key sent. THE PSI IS SENT TO THE
-    // ACCOUNT'S OWN BALANCE by psi. A new account's Wallet asks before it lets in what another account sends, so the psi
-    // waits there: nothing of it is held at psi, the Wallet says what waits, and accepted there it is the account's own.
+    // 15. the bond matures: its tokens are redeemed, the terminal view open beside with no key sent. A new account's
+    // Wallet asks before it lets in what another account sends, so psi does not send the psi to the balance by itself:
+    // THE WALLET'S OWN PAGE COMES UP IN HOME AND ASKS, before anything is sent. Approved there, the redemption and the
+    // account's own transfer of the psi home are ONE transaction: the psi is in its balance, nothing waits, nothing is
+    // left at psi.
     await go("yours");
     const redeemBond = bondRow.locator("button", { hasText: /^Redeem for/ });
     say(`15. Yours, before the maturity: "${words(await bondRow.innerText())}"; waiting for it`);
@@ -622,55 +634,77 @@ if (process.env.WALK_LATER === "1") {
     const wantOwed = fix(num(beforeR.owed) - num(bought));
     const afterR = await until("the open terminal view to show the redemption", async () => { const now = termSays(outR.split("----\n").at(-2) ?? ""); return now.owed === wantOwed ? now : undefined; }, 60000, 200);
     watching.kill();
-    // (What waits is the Wallet's to say, a moment after psi's own events; and a payment into what is held at psi would
-    // come to the page by the Wallet's plugin too: the figure at psi is read after the Wallet has been asked.)
-    const waits15 = (await within(async () => { const now = await waitsFromPsi(); return now.length ? now : undefined; }, 15000)) ?? [];
-    const walletWaiting = await walletPsi();
-    const viewWaiting = await walletView();
+    // (The Wallet's figures come a moment after psi's own events: looked for a while, then said as they are.)
+    const walletYes = (await within(async () => { const now = await walletPsi(); return same(now.own, wallet15.own + num(bought)) ? now : undefined; }, 20000)) ?? (await walletPsi());
+    const waits15 = await waitsFromPsi();
+    const viewYes = await walletView();
     const heldAfter = num((await heldPsi()) || "0");
     await shot("later-redeemed");
-    say(`    "${redeemWords}": the page said "${REDEEMED}" ${redeemed.ms} ms after the press; held at psi: ${fix(heldBefore)} psi then ${fix(heldAfter)}; THE OPEN TERMINAL VIEW, no key sent: owed on bonds ${beforeR.owed} then ${afterR.owed}, matured and not redeemed ${beforeR.matured} then ${afterR.matured}, reserves ${beforeR.reserves} then ${afterR.reserves}`);
-    say(`    THE WALLET (its plugin, called from the terminal): psi sent by another "${wallet15.state}"; the account's own ${fix(wallet15.own)} psi then ${fix(walletWaiting.own)}; waiting, sent by psi: ${waits15.length ? waits15.map(fix).join(" + ") : "nothing"} (before the press: ${waited15.length ? waited15.map(fix).join(" + ") : "nothing"}); held for the account ${fix(wallet15.heldFor)} then ${fix(walletWaiting.heldFor)}; ITS TERMINAL VIEW: Yours ${fix(viewWaiting.own)} psi, "${viewWaiting.waiting}", "${viewWaiting.sent}"`);
+    say(`    "${redeemWords}": THE WALLET'S PAGE IN HOME ASKED: "${redeemed.asked.slice(0, 200) || "NOTHING"}"; approved; the page said "${REDEEMED}" ${redeemed.ms} ms after the press; held at psi: ${fix(heldBefore)} psi then ${fix(heldAfter)}; THE OPEN TERMINAL VIEW, no key sent: owed on bonds ${beforeR.owed} then ${afterR.owed}, matured and not redeemed ${beforeR.matured} then ${afterR.matured}, reserves ${beforeR.reserves} then ${afterR.reserves}`);
+    say(`    THE WALLET (its plugin, called from the terminal): psi sent by another "${wallet15.state}"; the account's own ${fix(wallet15.own)} psi then ${fix(walletYes.own)}; waiting, sent by psi: ${waits15.length ? waits15.map(fix).join(" + ") : "nothing"} (before the press: ${waited15.length ? waited15.map(fix).join(" + ") : "nothing"}); held for the account ${fix(wallet15.heldFor)} then ${fix(walletYes.heldFor)}; ITS TERMINAL VIEW: Yours ${fix(viewYes.own)} psi, "${viewYes.waiting}"`);
     later.push([`15 a matured bond's tokens are redeemed on the page for one psi each (${bought} bonds: "${redeemWords}")`, redeemWords === `Redeem for ${bought} psi`]);
     later.push([`15 the open terminal view followed the redemption, no key sent: owed, matured and reserves each less by it (${afterR.owed} / ${afterR.matured} / ${afterR.reserves})`, afterR.matured === fix(num(beforeR.matured) - num(bought)) && afterR.reserves === fix(num(beforeR.reserves) - num(bought))]);
-    later.push([`15 the redeemed psi is not held at psi: the figure at psi did not rise (${fix(heldBefore)} psi then ${fix(heldAfter)})`, heldAfter === heldBefore]);
-    later.push([`15 where the Wallet asks first ("${wallet15.state}") the psi waits in the Wallet, sent by psi, and is not yet the account's own (waiting ${fix(sum(waits15))} of ${bought} redeemed; own ${fix(wallet15.own)} then ${fix(walletWaiting.own)})`, wallet15.state === "ask" && waited15.length === 0 && same(sum(waits15), num(bought)) && same(walletWaiting.own, wallet15.own)]);
-    // Accepted in the Wallet (all that waits for the account): it is the account's own.
-    const accepting = waits15.length ? await walletCall("accept_all", { token: 0 }) : undefined;
-    const walletAccepted = (await within(async () => { const now = await walletPsi(); return same(now.own, wallet15.own + num(bought)) ? now : undefined; }, 20000)) ?? (await walletPsi());
-    const waitsLeft = await waitsFromPsi();
-    const viewAccepted = await walletView();
-    say(`    accepted in the Wallet: ${accepting ? `"${accepting.said?.text ?? accepting.text.slice(0, 160)}"` : "nothing waited, nothing was accepted"}; the account's own ${fix(walletWaiting.own)} psi then ${fix(walletAccepted.own)}; still waiting, sent by psi: ${waitsLeft.length ? waitsLeft.map(fix).join(" + ") : "nothing"}; its terminal view: Yours ${fix(viewAccepted.own)} psi, "${viewAccepted.waiting}"`);
-    later.push([`15 accepted in the Wallet, the account's own balance rose by the bonds redeemed, and nothing of it waits (${fix(wallet15.own)} + ${bought} = ${fix(walletAccepted.own)})`, same(walletAccepted.own, wallet15.own + num(bought)) && waitsLeft.length === 0]);
+    later.push([`15 where the Wallet asks first ("${wallet15.state}") its own page asked before anything was sent, naming psi and the psi redeemed ("${redeemed.asked.slice(0, 120)}")`, wallet15.state === "ask" && /psi/.test(redeemed.asked) && redeemed.asked.includes(bought)]);
+    later.push([`15 approved there, the psi is the account's own in the one press: its balance rose by the bonds redeemed, nothing waits and nothing is left at psi (${fix(wallet15.own)} + ${bought} = ${fix(walletYes.own)}; waiting ${fix(sum(waits15))}; at psi ${fix(heldBefore)} then ${fix(heldAfter)})`, same(walletYes.own, wallet15.own + num(bought)) && waited15.length === 0 && waits15.length === 0 && heldAfter === heldBefore]);
 
-    // 16. the account sets its Wallet to accept psi: from then on what another account sends it of psi lands
-    const setting = await walletCall("set_token_state", { token: wallet15.token, state: "accept" });
-    const wallet16 = await within(async () => { const now = await walletPsi(); return now.state === "accept" ? now : undefined; }, 20000);
-    if (!wallet16) { say(`WALK STOPPED: the Wallet did not take the setting: ${setting.text.slice(0, 300)}`); await stop(1); }
-    say(`16. the Wallet set to accept psi (its plugin's set_token_state, called from the terminal): "${setting.said?.text ?? ""}"; psi sent by another: "${wallet16.state}"`);
+    // (A third payment, into the first pool of the closing now open: redeemed in step 18.)
+    const THIRD_PAYS = LATER_PAYS + 1;
+    const paid3 = await payFirstPool(THIRD_PAYS, "the third payment");
+    say(`    ${THIRD_PAYS} psi paid into the first pool of the closing now open (${words(await closingNow())}), for step 18: "Paid in." ${paid3.ms} ms after the press`);
 
-    // 17. the second payment's pool matures: redeemed straight from the pool. The Wallet lets psi in now: the psi is in
-    // the account's own balance in the one press, nothing waits and nothing is held at psi.
-    const paid2Words = `${fix(LATER_PAYS)} psi`;
-    const bid2 = tableRows.filter({ hasText: paid2Words }).filter({ hasText: "moon" }).first();
+    // 16. the second payment's pool matures: redeemed straight from the pool, AND THE WALLET'S QUESTION DECLINED. The
+    // bond is redeemed all the same: its psi is held at psi, nothing reached the balance, nothing waits.
+    await go("yours");
+    const rowPaying = (amount) => tableRows.filter({ hasText: `${fix(amount)} psi` }).filter({ hasText: "moon" }).first();
+    const bid2 = rowPaying(LATER_PAYS);
     const redeemPool = bid2.locator("button", { hasText: /^Redeem for/ });
-    say(`17. Yours, before the second pool's maturity: "${words(await bid2.innerText())}"; waiting for it`);
+    say(`16. Yours, before the second pool's maturity: "${words(await bid2.innerText())}"; waiting for it`);
     await until('"Redeem for ..." on the second payment\'s row, by itself', async () => redeemPool.isVisible(), LONG, 1000);
     const bought2 = (words(await bid2.innerText()).match(/([\d,.]+) bonds/) ?? [])[1] ?? "?";
-    const wallet17 = await walletPsi();
-    const held17 = num((await heldPsi()) || "0");
-    const redeemed2 = await press(redeemPool, REDEEMED, "the pool's \"Redeem for ...\"");
-    await until("the second payment's row gone from the pools", async () => (await tableRows.filter({ hasText: paid2Words }).filter({ hasText: "moon" }).count()) === 0, 30000);
-    const walletLanded = (await within(async () => { const now = await walletPsi(); return same(now.own, wallet17.own + num(bought2)) ? now : undefined; }, 20000)) ?? (await walletPsi());
-    const waits17 = await waitsFromPsi();
-    const view17 = await walletView();
-    const held17After = num((await heldPsi()) || "0");
-    await shot("later-redeemed-pool");
+    const wallet16 = await walletPsi();
+    const held16 = num((await heldPsi()) || "0");
+    const redeemed2 = await press(redeemPool, REDEEMED, "the pool's \"Redeem for ...\"", "decline");
+    await until("the second payment's row gone from the pools", async () => (await rowPaying(LATER_PAYS).count()) === 0, 30000);
+    const held16After = (await within(async () => { const now = num((await heldPsi()) || "0"); return same(now, held16 + num(bought2)) ? now : undefined; }, 20000)) ?? num((await heldPsi()) || "0");
+    const walletNo = await walletPsi();
+    const waits16 = await waitsFromPsi();
+    await shot("later-redeemed-declined");
     const noToken = (await tableRows.filter({ hasText: /\bb\d{6,}\b/ }).count()) === 0;
-    say(`    redeemed from the pool, its bonds never taken as a token: the page said so ${redeemed2.ms} ms after the press; the account's own ${fix(wallet17.own)} psi then ${fix(walletLanded.own)}, nothing accepted by hand; waiting, sent by psi: ${waits17.length ? waits17.map(fix).join(" + ") : "nothing"}; the Wallet's terminal view: Yours ${fix(view17.own)} psi, "${view17.waiting}"; held at psi: ${fix(held17)} psi then ${fix(held17After)}; a bond's token under Bonds: ${noToken ? "none" : "ONE"}`);
-    later.push([`17 a matured pool's bonds never taken as a token are redeemed straight from it, and no token of the bond is made (${bought2} bonds)`, bought2 !== "?" && noToken]);
-    later.push([`17 where the Wallet accepts psi the redeemed psi is the account's own in the one press: its balance rose by the bonds redeemed, nothing waits, and the figure at psi did not rise (${fix(wallet17.own)} + ${bought2} = ${fix(walletLanded.own)}; waiting ${fix(sum(waits17))}; at psi ${fix(held17)} then ${fix(held17After)})`, bought2 !== "?" && same(walletLanded.own, wallet17.own + num(bought2)) && waits17.length === 0 && held17After === held17]);
-    later.push(["12 to 17 the page was not loaded again", (await view.evaluate(() => window.__laterMark)) === markL]);
+    say(`    redeemed from the pool, its bonds never taken as a token; THE WALLET'S PAGE ASKED: "${redeemed2.asked.slice(0, 200) || "NOTHING"}"; DECLINED; the page said "${REDEEMED}" ${redeemed2.ms} ms after the press; held at psi: ${fix(held16)} psi then ${fix(held16After)}; the account's own ${fix(wallet16.own)} psi then ${fix(walletNo.own)}; waiting, sent by psi: ${waits16.length ? waits16.map(fix).join(" + ") : "nothing"}; a bond's token under Bonds: ${noToken ? "none" : "ONE"}`);
+    later.push([`16 a matured pool's bonds never taken as a token are redeemed straight from it, and no token of the bond is made (${bought2} bonds)`, bought2 !== "?" && noToken]);
+    later.push([`16 declined in the Wallet, the bond is redeemed all the same and its psi is held at psi: the figure at psi rose by it, the balance did not, nothing waits (at psi ${fix(held16)} + ${bought2} = ${fix(held16After)}; own ${fix(wallet16.own)} then ${fix(walletNo.own)}; waiting ${fix(sum(waits16))})`, bought2 !== "?" && !!redeemed2.asked && same(held16After, held16 + num(bought2)) && same(walletNo.own, wallet16.own) && waits16.length === 0]);
+    // What is held at psi is taken out when the account likes: "Take out", the Wallet's question approved.
+    const heldRow = tableRows.filter({ has: view.locator("th", { hasText: /^\s*psi\s*$/ }) }).first();
+    const tookOut = await press(heldRow.locator("button", { hasText: "Take out" }), "Moved to your balance.", '"Take out" on the psi held at psi');
+    const walletOut = (await within(async () => { const now = await walletPsi(); return same(now.own, wallet16.own + held16After) ? now : undefined; }, 20000)) ?? (await walletPsi());
+    say(`    "Take out" on what is held at psi${tookOut.asked ? "; the Wallet asked; approved" : ""}: the account's own ${fix(walletNo.own)} psi then ${fix(walletOut.own)}`);
+    later.push([`16 what was left at psi is taken out to the balance afterwards (${fix(walletNo.own)} + ${fix(held16After)} = ${fix(walletOut.own)})`, same(walletOut.own, walletNo.own + held16After)]);
+
+    // 17. the account sets its Wallet to accept psi: from then on what another account sends it of psi lands
+    const setting = await walletCall("set_token_state", { token: wallet15.token, state: "accept" });
+    const wallet17 = await within(async () => { const now = await walletPsi(); return now.state === "accept" ? now : undefined; }, 20000);
+    if (!wallet17) { say(`WALK STOPPED: the Wallet did not take the setting: ${setting.text.slice(0, 300)}`); await stop(1); }
+    say(`17. the Wallet set to accept psi (its plugin's set_token_state, called from the terminal): "${setting.said?.text ?? ""}"; psi sent by another: "${wallet17.state}"`);
+
+    // 18. the third payment's pool matures: redeemed straight from the pool. The Wallet lets psi in now: NO QUESTION IS
+    // ASKED, psi pays the balance itself in the one press, nothing waits and nothing is held at psi.
+    const bid3 = rowPaying(THIRD_PAYS);
+    const redeemPool3 = bid3.locator("button", { hasText: /^Redeem for/ });
+    say(`18. Yours, before the third pool's maturity: "${words(await bid3.innerText())}"; waiting for it`);
+    await until('"Redeem for ..." on the third payment\'s row, by itself', async () => redeemPool3.isVisible(), LONG, 1000);
+    const bought3 = (words(await bid3.innerText()).match(/([\d,.]+) bonds/) ?? [])[1] ?? "?";
+    const wallet18 = await walletPsi();
+    const held18 = num((await heldPsi()) || "0");
+    const redeemed3 = await press(redeemPool3, REDEEMED, "the third pool's \"Redeem for ...\"");
+    await until("the third payment's row gone from the pools", async () => (await rowPaying(THIRD_PAYS).count()) === 0, 30000);
+    const walletLanded = (await within(async () => { const now = await walletPsi(); return same(now.own, wallet18.own + num(bought3)) ? now : undefined; }, 20000)) ?? (await walletPsi());
+    const waits18 = await waitsFromPsi();
+    const view18 = await walletView();
+    const held18After = num((await heldPsi()) || "0");
+    await shot("later-redeemed-pool");
+    say(`    redeemed from the pool: the Wallet asked ${redeemed3.asked ? `"${redeemed3.asked.slice(0, 120)}"` : "nothing"}; the page said so ${redeemed3.ms} ms after the press; the account's own ${fix(wallet18.own)} psi then ${fix(walletLanded.own)}; waiting, sent by psi: ${waits18.length ? waits18.map(fix).join(" + ") : "nothing"}; the Wallet's terminal view: Yours ${fix(view18.own)} psi, "${view18.waiting}"; held at psi: ${fix(held18)} psi then ${fix(held18After)}`);
+    later.push([`18 where the Wallet accepts psi it is asked nothing and the redeemed psi is the account's own in the one press: its balance rose by the bonds redeemed, nothing waits, and the figure at psi did not rise (${fix(wallet18.own)} + ${bought3} = ${fix(walletLanded.own)}; waiting ${fix(sum(waits18))}; at psi ${fix(held18)} then ${fix(held18After)})`, bought3 !== "?" && !redeemed3.asked && same(walletLanded.own, wallet18.own + num(bought3)) && waits18.length === 0 && held18After === held18]);
+    later.push(["12 to 18 the page was not loaded again", (await view.evaluate(() => window.__laterMark)) === markL]);
     await uncovered("after the later steps");
 }
 

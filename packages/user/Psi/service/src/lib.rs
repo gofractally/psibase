@@ -365,7 +365,7 @@ pub mod service {
     use psibase::services::token_types::{Precision, Quantity, TokenName};
     use psibase::services::tokens::{
         Address, Kind, Proxies, Terms, TokenSettings, TransferFlags, Wrapper as Tokens,
-        STATE_ACCEPT,
+        RECEIVE_LANDS, STATE_ACCEPT,
     };
     use psibase::*;
 
@@ -513,22 +513,31 @@ pub mod service {
         Address::held(get_service(), account, HELD)
     }
 
-    /// WHERE A REDEEMED BOND'S PSI IS SENT: the redeemer's own balance
-    /// (the owner, 2026-12-20: "when you redeem bonds it should go direct
-    /// to user:user not psi:user then psi:user to user:user"). Psi is the
-    /// sender of that transfer, so what happens to it on arriving is the
-    /// token service's rule for a deposit by another account, as the
-    /// redeemer set it for psi (`tokens.setState`): it LANDS (accept); it
-    /// WAITS at `{psi, redeemer, waiting, the transfer's number}` until the
-    /// redeemer takes it in its wallet (ask, which is how an account
-    /// starts); or it is REFUSED, and the redemption with it (reject).
-    /// Where the reserves cover a part only, the reserves' part and the
-    /// newly issued part are two transfers, and wait as two. One that
-    /// waits and is declined goes back to psi's own balance: `count` adds
-    /// it to the reserves. (Nothing here asks the token service which of
-    /// the three it will be: the redeemer's wallet shows what waits.)
-    fn paid_out(account: AccountNumber) -> Address {
-        Address::own(account)
+    /// WHERE PSI PAYS WHAT IS AN ACCOUNT'S (a redeemed bond's psi, a day's
+    /// psi for btc): INTO THE ACCOUNT'S OWN BALANCE WHERE THE PAYMENT
+    /// LANDS THERE, and otherwise into what the account holds at psi. The
+    /// owner, 2026-12-20: "It should redeem directly to your balance,
+    /// asking you to accept from this sender as part of the same
+    /// transaction ... psi -> user:user or psi -> psi:user".
+    ///
+    /// Psi is the sender of that payment, so whether it lands is the token
+    /// service's rule for a deposit by another account, which is asked
+    /// here (`canReceive`): it lands where the account lets psi sent by
+    /// others in (`tokens.setState`, accept). Where it would wait (ask,
+    /// which is how an account starts, and an account that never accepted
+    /// psi) or be refused (reject), it is held at psi, from where only the
+    /// account's own transfer takes it: the account's wallet adds that
+    /// transfer to the same transaction where its person says yes. SO
+    /// NOTHING PSI PAYS EVER WAITS, AND NO REDEMPTION IS REFUSED FOR HOW A
+    /// WALLET IS SET. (The reserves' part and the newly issued part of one
+    /// payment have the one sender, psi: one answer is for both.)
+    fn home(c: &Config, account: AccountNumber) -> Address {
+        let lands = Tokens::call().canReceive(c.token, own(), Address::own(account));
+        if lands == RECEIVE_LANDS {
+            Address::own(account)
+        } else {
+            held(account)
+        }
     }
 
     /// One movement in the token service, sent by this account.
@@ -818,16 +827,15 @@ pub mod service {
     }
 
     /// REDEEMS THE SENDER'S BONDS OF A POOL THAT WERE NEVER TAKEN AS
-    /// TOKENS, from their maturity on: one psi a bond, SENT TO THE
-    /// SENDER'S OWN BALANCE (`paid_out`); out of the reserves first, the
+    /// TOKENS, from their maturity on: one psi a bond, INTO THE SENDER'S
+    /// OWN BALANCE WHERE ITS WALLET LETS PSI'S PAYMENT LAND, and otherwise
+    /// into what it holds at psi (`home`); out of the reserves first, the
     /// rest newly issued.
     ///
     /// Emits `Bid` (to the sender; nothing is left), `Maturing` and
     /// `Totals` (public).
     ///
-    /// Refused: "nothing of yours is there"; "that bond has not matured";
-    /// the token service's words where the sender's own balance takes
-    /// nothing from psi ("the receiver rejects this token").
+    /// Refused: "nothing of yours is there"; "that bond has not matured".
     #[action]
     fn redeem(closing: u32, term: u8) {
         let c = config();
@@ -839,7 +847,7 @@ pub mod service {
         bid_gone(&bid);
         if bonds > 0 {
             let mut t = totals();
-            let minted = pay(&c, &mut t, paid_out(sender), bonds, "bonds redeemed");
+            let minted = pay(&c, &mut t, home(&c, sender), bonds, "bonds redeemed");
             t.redeemed = plus(t.redeemed, bonds);
             t.minted_redeem = plus(t.minted_redeem, minted);
             add_maturing(maturity, 0, bonds);
@@ -849,15 +857,16 @@ pub mod service {
 
     /// REDEEMS `amount` OF THE BOND THAT MATURES AT `maturity`, as
     /// tokens the sender holds at psi, from its maturity on: the tokens
-    /// are retired and one psi each is SENT TO THE SENDER'S OWN BALANCE
-    /// (`paid_out`); out of the reserves first, the rest newly issued.
+    /// are retired and one psi each is paid INTO THE SENDER'S OWN BALANCE
+    /// WHERE ITS WALLET LETS PSI'S PAYMENT LAND, and otherwise into what
+    /// it holds at psi (`home`); out of the reserves first, the rest newly
+    /// issued.
     ///
     /// Emits `Maturing` and `Totals` (public).
     ///
     /// Refused: "no such bond"; "that bond has not matured"; "amount must
     /// be more than zero"; the token service's words where the sender
-    /// does not hold that many at psi, or where its own balance takes
-    /// nothing from psi ("the receiver rejects this token").
+    /// does not hold that many at psi.
     #[action]
     fn redeemBonds(maturity: u32, amount: u64) {
         let c = config();
@@ -873,7 +882,7 @@ pub mod service {
             "redeemed",
         );
         let mut t = totals();
-        let minted = pay(&c, &mut t, paid_out(sender), amount, "bonds redeemed");
+        let minted = pay(&c, &mut t, home(&c, sender), amount, "bonds redeemed");
         t.redeemed = plus(t.redeemed, amount);
         t.minted_redeem = plus(t.minted_redeem, minted);
         add_maturing(maturity, 0, amount);
@@ -941,8 +950,11 @@ pub mod service {
 
     /// PAYS THE SENDER ITS PSI OF A DAY THAT IS OVER: its share of the
     /// psi that day sold (what it paid, of the btc the day took, rounded
-    /// down), into what it holds at psi; out of the reserves first, the
-    /// rest newly issued.
+    /// down), INTO ITS OWN BALANCE WHERE ITS WALLET LETS PSI'S PAYMENT
+    /// LAND, and otherwise into what it holds at psi (`home`; the owner,
+    /// 2026-12-20: "Your day's PSI bought with BTC also requires a claim
+    /// ... and that should go straight to your psi"); out of the reserves
+    /// first, the rest newly issued.
     ///
     /// Emits `BtcBid` (to the sender; nothing is left), `Totals` (public).
     ///
@@ -967,7 +979,7 @@ pub mod service {
         .emit(&[sender]);
         if psi > 0 {
             let mut t = totals();
-            let minted = pay(&c, &mut t, held(sender), psi, "psi for btc");
+            let minted = pay(&c, &mut t, home(&c, sender), psi, "psi for btc");
             t.paid_btc = plus(t.paid_btc, psi);
             t.minted_btc = plus(t.minted_btc, minted);
             put_totals(&t);

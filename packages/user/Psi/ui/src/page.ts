@@ -493,7 +493,7 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
         if (mine.moreBids || mine.moreBtcBids) out.push(h("p", { class: "muted small" }, "The first 64 are shown. Take those to see the rest."));
 
         const held = (mine.held ?? []).filter((x) => (x.token === cfg.token || (cfg.btc !== 0 && x.token === cfg.btc)) && x.amount > 0n);
-        out.push(head("h2", "Held at psi", "Bonds you took and a day's psi are kept for you at psi until you take them out to your own balance. A redeemed bond's psi is not kept here: it is sent to your balance.", "held"));
+        out.push(head("h2", "Held at psi", "Bonds you took are kept for you at psi until you take them out. So is psi you were paid and chose not to move to your balance.", "held"));
         if (mine.heldFailed) out.push(h("p", { class: "empty" }, "Not known."));
         else if (mine.held === null) out.push(h("p", { class: "empty" }, "…"));
         else if (!held.length) out.push(h("p", { class: "empty" }, "Nothing."));

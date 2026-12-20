@@ -429,11 +429,11 @@ describe("Yours", () => {
         expect(text("h2 .info-box span")).toEqual([
             "A bond is a token named for the day it matures. From that day it is redeemed for one psi, sent to your own balance. If your Wallet asks before it lets psi in, the psi waits there until you accept it.",
             "A payment stays in its pool until the pool closes. Then you take its bonds, or, once they have matured, their psi.",
-            "Bonds you took and a day's psi are kept for you at psi until you take them out to your own balance. A redeemed bond's psi is not kept here: it is sent to your balance.",
+            "Bonds you took are kept for you at psi until you take them out. So is psi you were paid and chose not to move to your balance.",
         ]);
         // (A redeemed bond's psi is sent to the person's own balance, where the Wallet lets it land or has it wait:
         // what is said is true of both, and never that it is held at psi.)
-        const redeemed = "Redeemed: the psi is sent to your balance. If it waits in your Wallet, accept it there.";
+        const redeemed = "Redeemed. The psi is in your balance, or held at psi if you said no.";
         button("Redeem for 20.0000 psi").click();
         await settled();
         expect(text("#said")).toEqual([redeemed]);

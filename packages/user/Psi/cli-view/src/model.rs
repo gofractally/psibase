@@ -1195,12 +1195,14 @@ impl Model {
             Ok(()) => Ok(match ask {
                 Ask::Bid { .. } | Ask::BidBtc { .. } => "Paid in.",
                 Ask::Claim { .. } => "The bonds are yours, as tokens held at psi.",
-                // (Sent to the person's own balance by psi: the wallet lets it
-                // land or has it wait, and does not tell psi which. True of both.)
+                // (Into the person's own balance where their wallet lets it or
+                // they said yes there; otherwise held at psi. True of both.)
                 Ask::Redeem { .. } | Ask::RedeemBonds { .. } => {
-                    "Redeemed: the psi is sent to your balance. If it waits in your Wallet, accept it there."
+                    "Redeemed. The psi is in your balance, or held at psi if you said no."
                 }
-                Ask::ClaimDay { .. } => "The day's psi is yours, held at psi.",
+                Ask::ClaimDay { .. } => {
+                    "The day's psi is yours: in your balance, or held at psi if you said no."
+                }
                 Ask::PayLine { .. } => "The line was paid what it was due.",
                 Ask::TakeOut { .. } => "Moved to your balance.",
                 Ask::Leave => "",

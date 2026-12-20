@@ -111,6 +111,21 @@ impl T<'_> {
             .get()
             .unwrap();
     }
+    /// The account's own transfer out of what it holds at psi into its
+    /// balance: what its wallet adds to the transaction where its person
+    /// says yes. The token service's refusal, where it refuses.
+    fn take_home(&self, token: u32, account: AccountNumber, amount: u64) -> String {
+        err(self.tok(account).transfer(
+            token,
+            Address::held(PSI, account, HELD),
+            Address::own(account),
+            amount.into(),
+            memo(),
+            vec![],
+            TransferFlags::NONE,
+            Terms::NONE,
+        ))
+    }
     /// The service's UI events since they were last taken: who is sent each, and what it says.
     fn said(&self) -> Vec<Said> {
         self.chain
@@ -733,21 +748,22 @@ fn bonds_never_taken_as_tokens_are_redeemed_from_the_pool(
     Ok(())
 }
 
-/// A REDEEMED BOND'S PSI IS SENT TO THE REDEEMER'S OWN BALANCE (the owner,
-/// 2026-12-20: "when you redeem bonds it should go direct to user:user not
-/// psi:user then psi:user to user:user"), by psi, in the one action. What
-/// happens to it on arriving is the token service's rule for a deposit by
-/// another account, as the receiver set it for psi in its wallet
-/// (`setState`): it lands (1 ACCEPT), it waits under psi until the
-/// receiver takes it (0 ASK, the setting an account starts with), or the
-/// redemption is refused whole (2 REJECT).
+/// A REDEEMED BOND'S PSI IS PAID INTO THE REDEEMER'S OWN BALANCE WHERE ITS
+/// WALLET LETS PSI'S PAYMENT LAND, AND IS OTHERWISE HELD AT PSI (the owner,
+/// 2026-12-20: "It should redeem directly to your balance ... psi ->
+/// user:user or psi -> psi:user"). Psi asks the token service which it
+/// will be (`canReceive`): accept (1) lands; ask (0, the setting an
+/// account starts with) and reject (2) are held at psi, from where the
+/// redeemer's own transfer takes the psi home, a rejecting wallet's too
+/// (its setting binds what OTHERS send it). So nothing psi pays waits, and
+/// no redemption is refused for how a wallet is set.
 ///
-/// THE FAULTS THIS CATCHES: the psi still paid into what the redeemer
-/// holds at psi; a redemption that waits counted as not redeemed, or its
-/// bonds kept; a refused one that took the bonds or counted anything;
-/// psi that was declined lost to the reserves' count.
+/// THE FAULTS THIS CATCHES: the psi sent to a balance that does not let it
+/// land (it waits under psi, or the redemption is refused); the psi of a
+/// wallet that takes it still held at psi; a redemption held at psi
+/// counted as not redeemed, or its bonds kept.
 #[psibase::test_case(packages("Tokens", "Psi"))]
-fn a_redeemed_bonds_psi_goes_to_the_redeemers_own_balance_as_its_wallet_takes_psi(
+fn a_redeemed_bonds_psi_goes_to_the_redeemers_balance_where_it_lands_and_is_held_at_psi_otherwise(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
     let t = started(&chain)?;
@@ -767,15 +783,21 @@ fn a_redeemed_bonds_psi_goes_to_the_redeemers_own_balance_as_its_wallet_takes_ps
         .expect("the bond's token")
         .token;
     t.at(t.cal.time_of(1));
+    // What the token service says of psi's payment into `to`'s balance (0 fail, 1 land, 2 wait),
+    // and what psi's query says of it to whoever is about to be paid (`lands`): the two agree.
     let lands = |to: AccountNumber| {
-        t.tok(to)
+        let says = t
+            .tok(to)
             .canReceive(t.token, Address::own(PSI), Address::own(to))
             .get()
-            .unwrap()
+            .unwrap();
+        let query = t.query(&format!(r#"query {{ lands(account: "{to}") }}"#));
+        assert_eq!(query["lands"], json!(says == 1), "{to}: {says}");
+        says
     };
-    // A TRANSFER THAT WAITS is kept at `{psi, receiver, waiting, its number}`, and the token
-    // service numbers a transfer by its block's time and its place in the block: those of the
-    // block that began at `time`, first to sixteenth, that are there for `to`.
+    // A TRANSFER THAT WAITS would be kept at `{psi, receiver, waiting, its number}`, and the
+    // token service numbers a transfer by its block's time and its place in the block: those of
+    // the block that began at `time`, first to sixteenth, that are there for `to`.
     let waiting = |to: AccountNumber, time: u64| -> Vec<(u64, u64)> {
         (0..16)
             .map(|place| time << 32 | place)
@@ -796,82 +818,69 @@ fn a_redeemed_bonds_psi_goes_to_the_redeemers_own_balance_as_its_wallet_takes_ps
             .collect()
     };
 
-    // BOB'S WALLET ASKS FIRST (the setting an account starts with): his 750 psi wait under psi,
-    // the reserves' 400 and the 350 newly issued as the two transfers they are. The bonds are
-    // redeemed all the same: counted, and gone from the pool.
+    // BOB'S WALLET ASKS FIRST (the setting an account starts with): his 750 psi are HELD AT PSI,
+    // the reserves' 400 and the 350 newly issued together. Nothing waits under psi, and nothing
+    // is in his balance yet. The bonds are redeemed: counted, and gone from the pool.
     t.tok(bob).setState(t.token, 0).get()?;
     assert_eq!(lands(bob), 2);
     let own_bob = t.balance(t.token, bob);
     let time = t.now();
     t.psi(bob).redeem(0, 1).get()?;
-    let waits = waiting(bob, time);
-    assert_eq!(
-        waits.iter().map(|(_, amount)| *amount).collect::<Vec<_>>(),
-        vec![400 * UNIT, 350 * UNIT]
-    );
+    assert_eq!(waiting(bob, time), Vec::<(u64, u64)>::new());
     assert_eq!(
         (
             t.balance(t.token, bob) - own_bob,
             t.held(t.token, bob),
             t.bid(bob, 0, 1)
         ),
-        (0, 0, None)
+        (0, 750 * UNIT, None)
     );
     let totals = t.totals();
     assert_eq!(
         (totals.redeemed, totals.minted_redeem, totals.reserves),
         (750 * UNIT, 350 * UNIT, 0)
     );
-    // He takes the first in his wallet (his own transfer out of it): it is in his balance. The
-    // second he declines (his own transfer of it back to its sender): it is in psi's own balance
-    // again, beside the reserves, and `count` adds it to them.
-    let out_of = |tag: u64, to: Address, amount: u64| {
-        t.tok(bob)
-            .transfer(
-                t.token,
-                Address::tagged(PSI, bob, tokens::Kind::WAITING, tokens::Tag(tag)),
-                to,
-                amount.into(),
-                memo(),
-                vec![],
-                TransferFlags::NONE,
-                Terms::NONE,
-            )
-            .get()
-    };
-    out_of(waits[0].0, Address::own(bob), waits[0].1)?;
-    out_of(waits[1].0, Address::own(PSI), waits[1].1)?;
-    assert_eq!(waiting(bob, time), Vec::<(u64, u64)>::new());
+    // HIS OWN TRANSFER TAKES IT HOME (what his wallet adds to the same transaction where he says
+    // yes): it lands, whatever his wallet asks of what others send.
+    assert_eq!(t.take_home(t.token, bob, 750 * UNIT), "");
     assert_eq!(
-        (
-            t.balance(t.token, bob) - own_bob,
-            t.balance(t.token, PSI),
-            t.totals().reserves
-        ),
-        (400 * UNIT, 350 * UNIT, 0)
+        (t.balance(t.token, bob) - own_bob, t.held(t.token, bob)),
+        (750 * UNIT, 0)
     );
-    t.psi(bob).count().get()?;
-    assert_eq!(t.totals().reserves, 350 * UNIT);
 
-    // ALICE'S WALLET REJECTS PSI: the redemption is refused in the token service's words, and
-    // nothing of it happened: her bonds are hers still, and nothing more is counted as redeemed.
+    // ALICE'S WALLET REJECTS PSI: the redemption is NOT refused. Her bonds are retired and
+    // counted, and the psi is held at psi; nothing reached her balance.
     t.tok(alice).setState(t.token, 2).get()?;
     assert_eq!(lands(alice), 0);
-    let refused = err0(t.psi(alice).redeemBonds(1, 250 * UNIT));
-    assert!(
-        refused.contains("the receiver rejects this token"),
-        "{refused}"
-    );
-    assert_eq!(
-        (t.held(bond, alice), t.totals().redeemed),
-        (250 * UNIT, 750 * UNIT)
-    );
-    // Set to let psi in, it lands at once: in her balance, and nothing waits or is held at psi.
-    t.tok(alice).setState(t.token, 1).get()?;
-    assert_eq!(lands(alice), 1);
     let own_alice = t.balance(t.token, alice);
     let time = t.now();
-    t.psi(alice).redeemBonds(1, 250 * UNIT).get()?;
+    t.psi(alice).redeemBonds(1, 100 * UNIT).get()?;
+    assert_eq!(waiting(alice, time), Vec::<(u64, u64)>::new());
+    assert_eq!(
+        (
+            t.held(bond, alice),
+            t.held(t.token, alice),
+            t.balance(t.token, alice) - own_alice,
+            t.totals().redeemed
+        ),
+        (150 * UNIT, 100 * UNIT, 0, 850 * UNIT)
+    );
+    // A wallet that rejects psi still takes its own home: rejecting binds what others send.
+    assert_eq!(t.take_home(t.token, alice, 100 * UNIT), "");
+    assert_eq!(
+        (
+            t.balance(t.token, alice) - own_alice,
+            t.held(t.token, alice)
+        ),
+        (100 * UNIT, 0)
+    );
+
+    // SET TO LET PSI IN, it lands at once: in her balance in the one action, and nothing waits
+    // or is held at psi.
+    t.tok(alice).setState(t.token, 1).get()?;
+    assert_eq!(lands(alice), 1);
+    let time = t.now();
+    t.psi(alice).redeemBonds(1, 150 * UNIT).get()?;
     assert_eq!(waiting(alice, time), Vec::<(u64, u64)>::new());
     assert_eq!(
         (
@@ -949,6 +958,7 @@ fn a_days_psi_is_divided_as_the_btc_was_paid(chain: psibase::Chain) -> Result<()
 
     // The next day: three quarters of the day's psi are alice's, newly issued (the reserves are empty).
     t.at((today as u64 + 1) * DAY as u64);
+    let (own_alice, own_bob) = (t.balance(t.token, alice), t.balance(t.token, bob));
     t.said();
     t.psi(alice).claimDay(today).get()?;
     assert_eq!(
@@ -978,12 +988,31 @@ fn a_days_psi_is_divided_as_the_btc_was_paid(chain: psibase::Chain) -> Result<()
             ),
         ]
     );
-    assert_eq!(t.held(t.token, alice), 525 * UNIT);
+    // INTO HER OWN BALANCE, in the one action (her wallet lets psi sent by another land):
+    // nothing of it is held at psi.
+    assert_eq!(
+        (
+            t.held(t.token, alice),
+            t.balance(t.token, alice) - own_alice
+        ),
+        (0, 525 * UNIT)
+    );
     assert_eq!(err0(t.psi(alice).claimDay(today)), NOTHING_THERE);
+    // Bob's wallet asks first: his psi is held at psi, and his own transfer takes it home.
+    t.tok(bob).setState(t.token, 0).get()?;
     t.psi(bob).claimDay(today).get()?;
     assert_eq!(
-        (t.held(t.token, bob), t.totals().paid_btc),
-        (175 * UNIT, BTC_RATE)
+        (
+            t.held(t.token, bob),
+            t.balance(t.token, bob) - own_bob,
+            t.totals().paid_btc
+        ),
+        (175 * UNIT, 0, BTC_RATE)
+    );
+    assert_eq!(t.take_home(t.token, bob, 175 * UNIT), "");
+    assert_eq!(
+        (t.held(t.token, bob), t.balance(t.token, bob) - own_bob),
+        (0, 175 * UNIT)
     );
     // A payment now is for the new day.
     t.deposit(t.btc, bob, 5);
@@ -998,6 +1027,70 @@ fn a_days_psi_is_divided_as_the_btc_was_paid(chain: psibase::Chain) -> Result<()
             btc: 5,
             psi: BTC_RATE
         })
+    );
+    Ok(())
+}
+
+/// WHO PAYS BTC NEED NEVER HAVE ACCEPTED PSI: its day's psi is then held at
+/// psi (an account that has not accepted a token is paid nothing into its
+/// balance, and psi sends it nothing that would wait), and is its own to
+/// take home once it accepts psi.
+///
+/// THE FAULTS THIS CATCHES: the day's psi sent to a balance that is not
+/// there (it waits under psi); a claim refused because the account never
+/// accepted psi.
+#[psibase::test_case(packages("Tokens", "Psi"))]
+fn the_days_psi_of_an_account_that_never_accepted_psi_is_held_at_psi(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let t = started(&chain)?;
+    let (bob, carol) = (account!("bob"), account!("carol"));
+    // Carol accepts btc alone, and bob sends her some.
+    t.tok(carol).accept(t.btc).get()?;
+    t.tok(carol).setState(t.btc, 1).get()?;
+    t.tok(bob)
+        .transfer(
+            t.btc,
+            Address::own(bob),
+            Address::own(carol),
+            2_000.into(),
+            memo(),
+            vec![],
+            TransferFlags::NONE,
+            Terms::NONE,
+        )
+        .get()?;
+    t.deposit(t.btc, carol, 2_000);
+    let today = t.cal.day_at(t.now() as u32);
+    t.psi(carol).bidBtc(2_000).get()?;
+    t.at((today as u64 + 1) * DAY as u64);
+    // Sent to her balance it would wait: so it is not sent there, and psi's query says so.
+    assert_eq!(
+        t.tok(carol)
+            .canReceive(t.token, Address::own(PSI), Address::own(carol))
+            .get()?,
+        2
+    );
+    assert_eq!(
+        t.query(r#"query { lands(account: "carol") }"#)["lands"],
+        json!(false)
+    );
+    t.psi(carol).claimDay(today).get()?;
+    assert_eq!(
+        (t.held(t.token, carol), t.totals().paid_btc),
+        (BTC_RATE, BTC_RATE)
+    );
+    // Hers to take home once she has accepted psi, and not before.
+    let refused = t.take_home(t.token, carol, BTC_RATE);
+    assert!(
+        refused.contains("the account has not accepted this token"),
+        "{refused}"
+    );
+    t.tok(carol).accept(t.token).get()?;
+    assert_eq!(t.take_home(t.token, carol, BTC_RATE), "");
+    assert_eq!(
+        (t.held(t.token, carol), t.balance(t.token, carol)),
+        (0, BTC_RATE)
     );
     Ok(())
 }
@@ -1373,9 +1466,10 @@ fn what_a_pool_did_not_sell_is_for_sale_in_the_next(
             .psi,
         BTC_RATE
     );
-    let before = t.held(t.token, alice);
+    // (Into her own balance: her wallet lets psi sent by another land.)
+    let before = t.balance(t.token, alice);
     t.psi(alice).claimDay(day).get()?;
-    assert_eq!(t.held(t.token, alice) - before, days * BTC_RATE / 4 * 3);
+    assert_eq!(t.balance(t.token, alice) - before, days * BTC_RATE / 4 * 3);
     Ok(())
 }
 
