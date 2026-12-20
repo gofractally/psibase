@@ -382,6 +382,25 @@ impl Server {
         self.lock.file.as_ref().map_or(lock::IDLE, |file| file.idle)
     }
 
+    /// WHEN THE IDLE LOCK IS DUE: the idle time after the last successful
+    /// operation, while the vault is unlocked. None: it is locked (or has
+    /// no password yet), and nothing is due.
+    fn lock_due(&self) -> Option<Instant> {
+        match self.lock.open {
+            true => self.lock.used.checked_add(Duration::from_secs(self.idle())),
+            false => None,
+        }
+    }
+
+    /// The idle time is over at `now`: the vault locks. (Before every
+    /// request is looked at, and when the process's wait ended at the
+    /// moment the lock was due: [`next_client`].)
+    fn lock_if_idle(&mut self, now: Instant) {
+        if self.lock_due().is_some_and(|due| now >= due) {
+            self.lock_now();
+        }
+    }
+
     /// Locks: the module forgets every unlocked key, every root and the
     /// master; the sealed boxes stay. What was taken in while locked has
     /// been said (at the unlock) and is not said again.
@@ -693,10 +712,7 @@ impl Server {
         if !OPS.contains(&ask.op.as_str()) {
             bail!("the vault process has no such operation");
         }
-        if self.lock.open && now.saturating_duration_since(self.lock.used).as_secs() >= self.idle()
-        {
-            self.lock_now();
-        }
+        self.lock_if_idle(now);
         // LOCKED, THE GATE: what is not in the table of a locked vault's operations is refused here, with the one sentence.
         if !WHILE_LOCKED.contains(&ask.op.as_str()) {
             self.must_be_open()?;
@@ -1025,8 +1041,47 @@ pub(crate) fn discard_aside(home: &Home, name: &str, aside: &str) -> Result<()> 
     std::fs::remove_file(&path).with_context(|| format!("deleting {}", path.display()))
 }
 
-/// `clpsi vault serve`: the vault process. Runs until it is told to stop
-/// or nobody has asked it anything for the idle time.
+/// What ended the vault process's wait ([`woken`]).
+enum Woke<C> {
+    /// Somebody connected (or the accept failed: the answer says).
+    Client(C),
+    /// The moment the idle lock was due came.
+    LockDue,
+}
+
+/// THE VAULT PROCESS WAITS FOR A CLIENT OR FOR THE MOMENT ITS IDLE LOCK IS
+/// DUE, whichever comes first, AND FOR NOTHING ELSE. With nothing due (a
+/// locked vault) only a client ends the wait. No clock is looked at in
+/// between: a vault nobody talks to does not wake until its lock is due,
+/// and a locked one not at all.
+async fn woken<C>(client: impl std::future::Future<Output = C>, due: Option<Instant>) -> Woke<C> {
+    let Some(due) = due else {
+        return Woke::Client(client.await);
+    };
+    tokio::select! {
+        client = client => Woke::Client(client),
+        _ = tokio::time::sleep_until(due.into()) => Woke::LockDue,
+    }
+}
+
+/// ONE TURN OF THE VAULT PROCESS: the next client. None: the idle time
+/// was over first, and the vault is locked now.
+async fn next_client<C>(
+    server: &mut Server,
+    client: impl std::future::Future<Output = C>,
+) -> Option<C> {
+    match woken(client, server.lock_due()).await {
+        Woke::Client(client) => Some(client),
+        Woke::LockDue => {
+            server.lock_if_idle(Instant::now());
+            None
+        }
+    }
+}
+
+/// `clpsi vault serve`: the vault process. Runs until it is told to stop.
+/// A vault nobody has asked anything for the idle time locks, and the
+/// process goes on waiting.
 pub async fn serve(home: Home) -> Result<()> {
     // This process holds keys in its memory: it writes no core file.
     crate::handoff::no_core_file()?;
@@ -1051,22 +1106,10 @@ pub async fn serve(home: Home) -> Result<()> {
     let me = unsafe { libc_getuid() };
     let mut server = Server::new(home, module, lock::COST, Instant::now());
     loop {
-        // (Nobody asking: the lock is looked at once a second, so that the idle time locks a vault nobody talks to.)
-        let accepted = tokio::time::timeout(Duration::from_secs(1), listener.accept()).await;
-        let stream = match accepted {
-            Err(_) => {
-                if server.lock.open
-                    && Instant::now()
-                        .saturating_duration_since(server.lock.used)
-                        .as_secs()
-                        >= server.idle()
-                {
-                    server.lock_now();
-                }
-                continue;
-            }
-            Ok(Err(_)) => continue,
-            Ok(Ok((stream, _))) => stream,
+        // (Nobody asking: the wait ends at the moment the idle time is over, so that it locks a vault nobody talks to.)
+        let stream = match next_client(&mut server, listener.accept()).await {
+            None | Some(Err(_)) => continue,
+            Some(Ok((stream, _))) => stream,
         };
         // The socket's file is the user's alone; the peer's user is checked too.
         match stream.peer_cred() {
@@ -3338,6 +3381,79 @@ mod tests {
             crate::lock::LOCKED
         );
         assert!(!module_holds(&mut server, "alice"));
+        tidy(&dir);
+    }
+
+    /// THE VAULT PROCESS WAKES FOR A CLIENT AND AT THE MOMENT ITS IDLE LOCK IS DUE, AND FOR NOTHING ELSE.
+    /// (Real time: the first wait is longer than the second after which the lock was looked at before.)
+    ///
+    /// FAULTS CAUGHT: the lock looked at once a second again; a wait that the moment the lock is due does
+    /// not end; a wait's end that locks nothing; a locked vault that still has a moment due.
+    #[tokio::test]
+    async fn the_vault_process_wakes_for_a_client_or_when_its_idle_lock_is_due_and_for_nothing_else(
+    ) {
+        use super::{next_client, Ask};
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("clpsi-vault-wake-{}", std::process::id()));
+        let (mut server, decap, _, _) = with_alice(&dir);
+        let nobody = std::future::pending::<u8>;
+        let idle = Duration::from_secs(crate::lock::IDLE);
+        let limit = Duration::from_secs(10);
+
+        // Unlocked a moment ago: the lock is due the idle time after the last answered request.
+        let due = server.lock_due().expect("an unlocked vault's lock is due");
+        assert!(due > Instant::now() + idle - Duration::from_secs(60));
+        // NOBODY ASKS AND NOTHING IS DUE SOON: the wait does not end.
+        let waited = Duration::from_millis(1500);
+        let woke = tokio::time::timeout(waited, next_client(&mut server, nobody())).await;
+        assert!(
+            woke.is_err(),
+            "nobody asked and the lock was not due: the process woke"
+        );
+        assert!(server.lock.open);
+        // A CLIENT ENDS IT, and is handed out.
+        let client = std::future::ready(7u8);
+        let woke = tokio::time::timeout(limit, next_client(&mut server, client)).await;
+        assert_eq!(woke.ok(), Some(Some(7)));
+        assert!(server.lock.open);
+
+        // AN ANSWERED REQUEST MOVES THE MOMENT OUT; a refused one does not.
+        let later = Instant::now() + Duration::from_secs(100);
+        server.handle_at(decap.clone(), later).unwrap();
+        assert_eq!(server.lock_due(), Some(later + idle));
+        let refused = Ask {
+            bytes: vec![1, 2, 3],
+            ..decap.clone()
+        };
+        assert!(server
+            .handle_at(refused, later + Duration::from_secs(50))
+            .is_err());
+        assert_eq!(server.lock_due(), Some(later + idle));
+
+        // THE MOMENT COMES (an idle time of one second, from a request answered now): the wait ends then
+        // and not before, with nobody there, and the vault is locked.
+        server.lock.file.as_mut().unwrap().idle = 1;
+        let now = Instant::now();
+        server.handle_at(decap.clone(), now).unwrap();
+        let due = now + Duration::from_secs(1);
+        assert_eq!(server.lock_due(), Some(due));
+        let woke = tokio::time::timeout(limit, next_client(&mut server, nobody())).await;
+        assert_eq!(
+            woke.ok(),
+            Some(None),
+            "the lock was due and the wait did not end"
+        );
+        assert!(
+            Instant::now() >= due,
+            "the wait ended before the lock was due"
+        );
+        assert!(
+            !server.lock.open,
+            "the idle time was over and the vault is not locked"
+        );
+        assert!(!module_holds(&mut server, "alice"));
+        // LOCKED: nothing is due, so only a client ends the wait from here on.
+        assert_eq!(server.lock_due(), None);
         tidy(&dir);
     }
 
