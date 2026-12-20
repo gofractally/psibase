@@ -15,6 +15,9 @@
 //     is looked up, and nothing leaves the machine.
 // ONLY TLS IS PASSED ON, by either: what a connection sends first must be a TLS handshake record, or it is closed
 // and the node hears nothing of it. No request is read, served or forwarded.
+// THIS IS INSIDE THE RULE "NO PLAIN HTTP ON ANY TCP PORT" (ruled 2026-12-20): the rule is about plain HTTP, and the
+// relays are loopback only, pass a connection on byte for byte only when it opens with a TLS handshake, and read,
+// serve and forward nothing as a request. A listener here that answered or forwarded a request would break it.
 //
 // REFUSED means: a connection is reset when it first says something (a tunnel is never said to be up), and EVERY
 // CONNECTION THAT IS OPEN IS CUT the moment the file names its host (the file is watched; nothing is asked on a
