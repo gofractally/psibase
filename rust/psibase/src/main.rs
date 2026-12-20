@@ -955,7 +955,7 @@ async fn push(mut args: PushArgs) -> Result<(), anyhow::Error> {
                     client.get(
                         packages::SERVICE
                             .url(&args.node_args.api)?
-                            .join(&format!("/schema?service={}", action.service))?,
+                            .join(&psibase::schema_path(service))?,
                     ),
                 )
                 .await

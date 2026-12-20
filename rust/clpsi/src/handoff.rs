@@ -610,7 +610,8 @@ pub fn check(record: &Record, chain: &str, now_seconds: u64, account: &str) -> R
     if !chain.is_empty() && !record.chain.eq_ignore_ascii_case(chain) {
         bail!("The response is for another network than the one this terminal is connected to. Nothing was signed in.");
     }
-    if psibase::AccountNumber::from_exact(&record.account).is_err() || record.account.is_empty() {
+    // (A NAME: the text of a number, `#...`, is the name of no account.)
+    if record.account.parse::<psibase::AccountName>().is_err() {
         bail!("The response names no account.");
     }
     Ok(())
@@ -1279,6 +1280,30 @@ mod tests {
         assert!(
             other.contains("is for the account alice") && other.contains("started for bob"),
             "{other}"
+        );
+    }
+
+    // The account a record names is named by its NAME. The text of a
+    // hashed account's number (`#...`) reads as an account to whoever
+    // reads numbers; here it names none, also where the sign-in was
+    // started for that same text. The hashed name is a name like any other.
+    #[test]
+    fn a_record_names_its_account_by_name_and_not_by_a_numbers_text() {
+        let (_, _, record) = vector();
+        let hashed = psibase::AccountNumber::from_exact("tkbznonku").unwrap();
+        assert_eq!(hashed.to_string(), "#lahl5g6q6hxia");
+        let naming = |text: &str| {
+            check(
+                &changed(&record, |r| r.account = text.into()),
+                "c0ffee",
+                1,
+                text,
+            )
+        };
+        assert!(naming("tkbznonku").is_ok());
+        assert_eq!(
+            naming("#lahl5g6q6hxia").unwrap_err().to_string(),
+            "The response names no account."
         );
     }
 
