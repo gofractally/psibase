@@ -678,3 +678,18 @@ describe("the Roles section of the account's panel: none, could not ask, and not
         expect(told).toBe(0);
     });
 });
+
+// AN ACCOUNT'S NAME IS WHAT THE TREE'S SHARED RULE SAYS (gofractally/psibase#2845): it may begin with a digit (a
+// bought name). One name that reads back from its number, one that is hashed (#2608), one of the longest.
+describe("the stack kept across a reload, by the tree's shared rule for an account's name (#2845)", () => {
+    const step = (account: unknown) => ({ account, name: "x", level: "approve" });
+    it("a person acting as a shared account whose name begins with a digit lost the role at every reload of the dock: the kept stack is read, first rung or deeper", () => {
+        for (const account of ["4you", "2fast4u-9", "4bcdefghijklmnopqrstuvwx"]) {
+            expect(keptPath(JSON.stringify([step(account)])), account).toEqual([step(account)]);
+            expect(keptPath(JSON.stringify([step("larimerllc"), step(account)])), account).toEqual([step("larimerllc"), step(account)]);
+        }
+    });
+    it("what is no account's name was kept as a rung: a hyphen at its end, two together; more than 24 characters, none, or what is not text is no stack", () => {
+        for (const account of ["larimer-", "larimer--llc", "a".repeat(25), "", 7]) expect(keptPath(JSON.stringify([step("larimerllc"), step(account)])), String(account)).toEqual([]);
+    });
+});
