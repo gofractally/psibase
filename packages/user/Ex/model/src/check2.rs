@@ -413,15 +413,13 @@ pub fn check_step(
         if !after.s2.is_open(bit::BAND) || speed == 0 {
             continue;
         }
-        let [rb, rq] = clock::ref_reserves(x0, y0, m2.slow);
-        let (price, reference) = (w(y1).mul(w(rb)).mul(w(PPM)), w(x1).mul(w(rq)));
-        let beyond = if leg.buy {
-            price > reference.mul(w(PPM + speed))
-        } else {
-            price < reference.mul(w(PPM - speed.min(PPM)))
-        };
+        // The limit as the leg read it: from the product the pool was priced from when
+        // the leg was made (a slice of the exit queue in the action's clock step sets it
+        // again before any leg) and the average that clock step left.
+        let [sb, sq] = clock::stops(leg.k, m2.slow, speed as u32);
+        let beyond = if leg.buy { y1 > sq } else { x1 > sb };
         if beyond {
-            return fail(format!("I14: a pool leg of market {} ended at ({x1}, {y1}), beyond the band of {speed} ppm around the reference reserves ({rb}, {rq})", leg.market));
+            return fail(format!("I14: a pool leg of market {} ended at ({x1}, {y1}) from ({x0}, {y0}), beyond the limit of {speed} ppm: the base reserve stops at {sb}, the quote reserve at {sq}", leg.market));
         }
     }
     Ok(())

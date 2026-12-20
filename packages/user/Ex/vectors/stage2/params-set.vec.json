@@ -42,7 +42,7 @@
             "name": "paramsChanged",
             "fields": [
               1,
-              { "speedPpm": 25000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 }
+              { "speedPpm": 50000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 }
             ]
           },
           {
@@ -60,14 +60,14 @@
       "time": 1001,
       "sender": "bob",
       "action": "setParams",
-      "args": { "market": 1, "params": { "speedPpm": 25000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 } },
+      "args": { "market": 1, "params": { "speedPpm": 50000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 } },
       "expect": { "refused": "not owner" }
     },
     {
       "time": 1002,
       "sender": "ex",
       "action": "setParams",
-      "args": { "market": 9, "params": { "speedPpm": 25000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 } },
+      "args": { "market": 9, "params": { "speedPpm": 50000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 } },
       "expect": { "refused": "no market" }
     },
     {
@@ -98,7 +98,7 @@
       "time": 1004,
       "sender": "ex",
       "action": "setParams",
-      "args": { "market": 0, "params": { "speedPpm": 25000, "slowWindow": 300, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 300, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 } },
+      "args": { "market": 0, "params": { "speedPpm": 50000, "slowWindow": 300, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 300, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 } },
       "expect": {
         "refused": null,
         "result": null,
@@ -108,7 +108,7 @@
             "name": "paramsChanged",
             "fields": [
               0,
-              { "speedPpm": 25000, "slowWindow": 300, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 300, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 }
+              { "speedPpm": 50000, "slowWindow": 300, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 300, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 }
             ]
           }
         ]
@@ -136,7 +136,7 @@
             "name": "paramsChanged",
             "fields": [
               2,
-              { "speedPpm": 25000, "slowWindow": 300, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 300, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 }
+              { "speedPpm": 50000, "slowWindow": 300, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 300, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 }
             ]
           },
           {
@@ -193,7 +193,7 @@
       "time": 1606,
       "sender": "ex",
       "action": "setParams",
-      "args": { "market": 1, "params": { "speedPpm": 25000, "slowWindow": 60, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 } },
+      "args": { "market": 1, "params": { "speedPpm": 50000, "slowWindow": 60, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 } },
       "expect": {
         "refused": null,
         "result": null,
@@ -203,7 +203,7 @@
             "name": "paramsChanged",
             "fields": [
               1,
-              { "speedPpm": 25000, "slowWindow": 60, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 }
+              { "speedPpm": 50000, "slowWindow": 60, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 }
             ]
           },
           {
@@ -305,7 +305,7 @@
         "query": "public { config { defaults { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm } } }",
         "answer": {
           "public": {
-            "config": { "defaults": { "speedPpm": 25000, "slowWindow": 300, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 300, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 } }
+            "config": { "defaults": { "speedPpm": 50000, "slowWindow": 300, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 300, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 } }
           }
         }
       },
@@ -313,17 +313,15 @@
         "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm } } }",
         "answer": {
           "public": {
-            "market": { "params": { "speedPpm": 25000, "slowWindow": 60, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 } }
+            "market": { "params": { "speedPpm": 50000, "slowWindow": 60, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 } }
           }
         }
       },
       {
-        "query": "public { market(id: 1) { clock { time slow variance sample sum deviation referenceReserves { base quote } } } }",
+        "query": "public { market(id: 1) { clock { time slow variance sample sum deviation sellLimit buyLimit } } }",
         "answer": {
           "public": {
-            "market": {
-              "clock": { "time": 2206, "slow": "1874150215395232", "variance": "137308977707825", "sample": "28597263761", "sum": "3031309958666", "deviation": "40591966", "referenceReserves": { "base": "995000076", "quote": "100502504832" } }
-            }
+            "market": { "clock": { "time": 2206, "slow": "1874150215395232", "variance": "137308977707825", "sample": "28597263761", "sum": "3031309958666", "deviation": "40591966", "sellLimit": "1020187273", "buyLimit": "103046601479" } }
           }
         }
       },
@@ -355,17 +353,15 @@
         "query": "public { market(id: 2) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm } } }",
         "answer": {
           "public": {
-            "market": { "params": { "speedPpm": 25000, "slowWindow": 300, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 300, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 } }
+            "market": { "params": { "speedPpm": 50000, "slowWindow": 300, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 300, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 } }
           }
         }
       },
       {
-        "query": "public { market(id: 2) { clock { time slow variance sample sum deviation referenceReserves { base quote } } } }",
+        "query": "public { market(id: 2) { clock { time slow variance sample sum deviation sellLimit buyLimit } } }",
         "answer": {
           "public": {
-            "market": {
-              "clock": { "time": 1005, "slow": "1870079266324480", "variance": "0", "sample": "28535145055", "sum": "2996190230775", "deviation": "15490000", "referenceReserves": { "base": "999999999", "quote": "99999999995" } }
-            }
+            "market": { "clock": { "time": 1005, "slow": "1870079266324480", "variance": "0", "sample": "28535145055", "sum": "2996190230775", "deviation": "15490000", "sellLimit": "1025313763", "buyLimit": "102531376354" } }
           }
         }
       },

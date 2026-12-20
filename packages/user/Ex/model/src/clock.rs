@@ -250,70 +250,72 @@ impl Deviation {
     }
 }
 
-/// C2: THE REFERENCE RESERVES `[base, quote]` of a pool `(x, y)` whose
-/// average is `slow`: the reserves a pool of the same product would hold at
-/// the reference price (`r4.rs` `ref_reserve`). An amount is a u64, so that
-/// is `exp2_int`'s `max` (the paper model's amounts ended at 2^40).
-pub fn ref_reserves(x: u64, y: u64, slow: i64) -> [u64; 2] {
-    let lk = log2_q32(x as u128 * y as u128) as i128;
+/// 9b, THE LIMIT, in the tested form (the tested model's `r4_schedule`,
+/// r4.rs:334-336 and :346-349): `[base, quote]`, the pool's reserve of the
+/// token HANDED IN at which the pool stops: its base reserve for a sell, its
+/// quote reserve for a buy. Each is the reserve a pool of the kept product `k`
+/// holds where its price stands `speed` millionths, as a natural logarithm,
+/// past the slow average: a buy can lift the price to e^(speed / 10^6) times
+/// the average, a sell can lower it to e^(-speed / 10^6) times. Both powers
+/// round down. An amount is a u64, so that is `exp2_int`'s `max` (the tested
+/// model's amounts end at 2^40).
+pub fn stops(k: u128, slow: i64, speed: u32) -> [u64; 2] {
+    let lk = log2_q32(k) as i128;
     let s = (slow >> 16) as i128;
+    let dd = speed as i128 * LQ_PER_PPM as i128;
     let max = u64::MAX as u128;
     [
-        exp2_int((lk - s) >> 1, max) as u64,
-        exp2_int((lk + s) >> 1, max) as u64,
+        exp2_int((lk - s + dd) >> 1, max) as u64,
+        exp2_int((lk + s + dd) >> 1, max) as u64,
     ]
 }
 
-/// 9b: what bounds a pool leg beside rule 9's own bounds. `rr`: the
-/// reference reserves, read from the pool as it stands before the leg
-/// (none: the bit BAND is closed, or `speed_ppm` is 0).
+/// 9b: what bounds a pool leg beside rule 9's own bounds: `stop`, the two
+/// reserves of [`stops`] (none: the bit BAND is closed, or `speed_ppm` is 0).
+/// A pool leg never takes the reserve of the token handed in past its stop;
+/// with the reserve at or past it the pool trades nothing that way.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Band {
-    pub rr: Option<[u64; 2]>,
-    pub speed: u32,
+    pub stop: Option<[u64; 2]>,
 }
 
 impl Band {
-    pub const NONE: Band = Band { rr: None, speed: 0 };
+    pub const NONE: Band = Band { stop: None };
 
     /// Whether it can cut a leg at all.
     pub fn bounds(&self) -> bool {
-        self.rr.is_some()
+        self.stop.is_some()
     }
 
-    /// After a BUY leg of `dx` base for `dy` quote:
-    /// `(Y + dy) * RR[base] * PPM <= (X - dx) * RR[quote] * (PPM + speed)`.
-    pub fn buy(&self, x: u64, y: u64, dx: u64, dy: u128) -> bool {
-        let Some([rb, rq]) = self.rr else { return true };
-        w(y as u128 + dy).mul(w(rb)).mul(w(PPM))
-            <= w(x - dx).mul(w(rq)).mul(w(PPM + self.speed as u64))
+    /// After a BUY leg that pays `dy` quote into a pool holding `y`: the
+    /// quote reserve is at most its stop.
+    pub fn buy(&self, y: u64, dy: u128) -> bool {
+        self.stop.is_none_or(|s| y as u128 + dy <= s[1] as u128)
     }
 
-    /// After a SELL leg of `dx` base for `dy` quote:
-    /// `(Y - dy) * RR[base] * PPM >= (X + dx) * RR[quote] * (PPM - speed)`.
+    /// After a SELL leg of `dx` base for `dy` quote into a pool `(x, y)`: the
+    /// base reserve is at most its stop.
     pub fn sell(&self, x: u64, y: u64, dx: u64, dy: u64) -> bool {
-        if dy > y {
-            return false;
-        }
-        let Some([rb, rq]) = self.rr else { return true };
-        w(y - dy).mul(w(rb)).mul(w(PPM))
-            >= w(x as u128 + dx as u128)
-                .mul(w(rq))
-                .mul(w(PPM.saturating_sub(self.speed as u64)))
+        dy <= y
+            && self
+                .stop
+                .is_none_or(|s| x as u128 + dx as u128 <= s[0] as u128)
     }
 
-    /// Whether a grid price `m * 2^x` lies beyond the band on the side a
-    /// buy (an ask level) or a sell (a bid level) trades toward. Used only
-    /// by a planted fault: level legs are NOT bounded by 9b.
-    pub fn beyond(&self, buy: bool, scaled: crate::wide::W) -> bool {
-        let Some([rb, rq]) = self.rr else {
+    /// Whether a grid price `m * 2^x` (times 2^64) lies beyond the price the
+    /// pool of product `k` has at its stop, on the side a buy (an ask level)
+    /// or a sell (a bid level) trades toward. Used only by a planted fault:
+    /// level legs are NOT bounded by 9b.
+    pub fn beyond(&self, buy: bool, scaled: crate::wide::W, k: u128) -> bool {
+        let Some([sb, sq]) = self.stop else {
             return false;
         };
-        let price = scaled.mul(w(rb)).mul(w(PPM));
         if buy {
-            price > w(rq).shl(64).mul(w(PPM + self.speed as u64))
+            // The price at the quote stop is stop^2 / k.
+            scaled.mul(w(k)) > w(sq).mul(w(sq)).shl(64)
         } else {
-            price < w(rq).shl(64).mul(w(PPM.saturating_sub(self.speed as u64)))
+            // The price at the base stop is k / stop^2.
+            scaled.mul(w(sb)).mul(w(sb)) < w(k).shl(64)
         }
     }
 }

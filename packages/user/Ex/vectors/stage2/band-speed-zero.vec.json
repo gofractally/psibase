@@ -2,7 +2,7 @@
   "v": 1,
   "name": "band-speed-zero",
   "rules": ["9b", "P"],
-  "note": "`speed_ppm` 0 is the band switched off for that market: with BAND open a take moves the pool 10% in one leg (`stopped` 0). (`config.params` sets the defaults a new market copies.)",
+  "note": "`speed_ppm` 0 is the limit switched off for that market: with the protections open a take moves the pool's price 10% in one leg (`stopped` 0), and `sellLimit` and `buyLimit` answer 0. (`config.params` sets the defaults a new market copies.)",
   "config": { "max_levels": 32, "min_take": "10000", "open": 2, "params": { "speedPpm": 0 } },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -158,12 +158,10 @@
         }
       },
       {
-        "query": "public { market(id: 1) { clock { time slow variance sample sum deviation referenceReserves { base quote } } } }",
+        "query": "public { market(id: 1) { clock { time slow variance sample sum deviation sellLimit buyLimit } } }",
         "answer": {
           "public": {
-            "market": {
-              "clock": { "time": 1001, "slow": "1870079266324480", "variance": "0", "sample": "28535145055", "sum": "2882049650555", "deviation": "15490000", "referenceReserves": { "base": "999999999", "quote": "99999999995" } }
-            }
+            "market": { "clock": { "time": 1001, "slow": "1870079266324480", "variance": "0", "sample": "28535145055", "sum": "2882049650555", "deviation": "15490000", "sellLimit": "0", "buyLimit": "0" } }
           }
         }
       },

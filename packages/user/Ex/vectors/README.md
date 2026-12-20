@@ -334,7 +334,7 @@ sub-stage is built, then what is not built.
   only that the step was refused.
 - **Rows**: a margin row is `ex.<account>.17.<market>` on terms 37 (0x25), the queue's
   `ex.ex.21.<market>` on 33 (0x21). A deposit `ex` did not make is a `tokens.transfer` step.
-- **Final queries** gain `config { open built }`, `market.clock { time slow referenceReserves }`,
+- **Final queries** gain `config { open built }`, `market.clock { time slow variance sample sum deviation sellLimit buyLimit }`,
   `market.queue`, `me.position`, `me.margin`, `me.exit` with derivation 7's `waiting` and
   `claimable`, and `params` when they are not the defaults. Not in the files:
   `clock.reference`, `bandLow`, `bandHigh`, `queue.perDay`, `audit2`.

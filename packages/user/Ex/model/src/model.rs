@@ -1333,12 +1333,20 @@ impl Run {
                     bounds.push(Bound::Price(Price::from_rank(key.2)));
                 }
                 if buy {
-                    let mut dx =
-                        buy_pool_leg(x, y, k, l.left, &bounds, f, |dx, dy| band.buy(x, y, dx, dy));
+                    let mut dx = buy_pool_leg(x, y, k, l.left, &bounds, f, |_, dy| band.buy(y, dy));
                     l.band_cut = band.bounds()
                         && dx < buy_pool_leg(x, y, k, l.left, &bounds, f, |_, _| true);
                     if dx > 0 {
                         let dy = narrow(buy_cost(x, y, k, dx, f))?;
+                        // 9b: a leg the limit cut ends with the quote reserve exactly at the
+                        // limit (the tested model's leg is whole in the token handed in).
+                        // PLANTED (LimitLegByBase): it pays for its base atoms alone.
+                        let dy = match band.stop {
+                            Some([_, stop]) if l.band_cut && !f.has(Fault::LimitLegByBase) => {
+                                stop - y
+                            }
+                            _ => dy,
+                        };
                         if f.has(Fault::MinPoolIgnored) && dx == x - 1 && l.left > dx {
                             // PLANTED: the pool's last atom goes with the leg, for nothing more.
                             dx = x;
@@ -1409,7 +1417,7 @@ impl Run {
             // The level leg; a round that makes no leg ends the loop.
             let Some((key, g)) = level else { break };
             let p = Price::from_rank(key.2);
-            if f.has(Fault::BandOnLevelLegs) && band.beyond(buy, p.scaled()) {
+            if f.has(Fault::BandOnLevelLegs) && band.beyond(buy, p.scaled(), k) {
                 // PLANTED: 9b bounds the pool leg only; a level beyond the band still fills.
                 break;
             }
@@ -2103,7 +2111,7 @@ impl Run {
                             >= w(a as u128 + dx as u128).mul(w(ry + s))
                 };
                 let dx = buy_pool_leg(m.x, m.y, m.k, u64::MAX, &bounds, f, |dx, dy| {
-                    more(dx, dy) && band.buy(m.x, m.y, dx, dy)
+                    more(dx, dy) && band.buy(m.y, dy)
                 });
                 stop = dx + 1 >= m.x || !more(dx + 1, buy_cost(m.x, m.y, m.k, dx + 1, f));
                 if dx > 0 {

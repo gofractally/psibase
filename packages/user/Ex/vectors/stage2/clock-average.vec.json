@@ -2,7 +2,7 @@
   "v": 1,
   "name": "clock-average",
   "rules": ["C1", "C2", "19", "3"],
-  "note": "C1 and C2. `createMarket` starts the average at the pool's price (event 8: `slow` = lq << 16). Bob's take a second later runs the clock step first: the average is fed the price the LAST action of an earlier block left, which is still the starting price, so `slow` stays and only `time` moves; the take then moves the pool. Carol's take ten seconds later feeds the average the price bob left, before her own trade. A second action in the same block runs no clock step (no event 8). Then `poke` after 1 s, after 600 s (the window) and after a year: the average ends exactly at the pool's price. The reference reserves are in the final answers.",
+  "note": "C1 and C2. `createMarket` starts the average at the pool's price (event 8: `slow` = lq << 16). Bob's take a second later runs the clock step first: the average is fed the price the LAST action of an earlier block left, which is still the starting price, so `slow` stays and only `time` moves; the take then moves the pool. Carol's take ten seconds later feeds the average the price bob left, before her own trade. A second action in the same block runs no clock step (no event 8). Then `poke` after 1 s, after 600 s (the window) and after a year: the average ends exactly at the pool's price. The two reserves at which the pool stops (`sellLimit`, `buyLimit`) are in the final answers.",
   "config": { "max_levels": 32, "min_take": "10000", "open": 2 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -42,7 +42,7 @@
             "name": "paramsChanged",
             "fields": [
               1,
-              { "speedPpm": 25000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 }
+              { "speedPpm": 50000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 }
             ]
           },
           {
@@ -245,12 +245,10 @@
         }
       },
       {
-        "query": "public { market(id: 1) { clock { time slow variance sample sum deviation referenceReserves { base quote } } } }",
+        "query": "public { market(id: 1) { clock { time slow variance sample sum deviation sellLimit buyLimit } } }",
         "answer": {
           "public": {
-            "market": {
-              "clock": { "time": 31537612, "slow": "1876602715832320", "variance": "0", "sample": "28634684995", "sum": "3207084719440", "deviation": "15490000", "referenceReserves": { "base": "991999999", "quote": "100806451600" } }
-            }
+            "market": { "clock": { "time": 31537612, "slow": "1876602715832320", "variance": "0", "sample": "28634684995", "sum": "3207084719440", "deviation": "15490000", "sellLimit": "1017111253", "buyLimit": "103358242283" } }
           }
         }
       },

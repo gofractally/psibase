@@ -40,7 +40,7 @@
             "name": "paramsChanged",
             "fields": [
               1,
-              { "speedPpm": 25000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 }
+              { "speedPpm": 50000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 }
             ]
           },
           {
@@ -76,7 +76,7 @@
             "name": "paramsChanged",
             "fields": [
               2,
-              { "speedPpm": 25000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 }
+              { "speedPpm": 50000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 }
             ]
           },
           {
@@ -467,12 +467,10 @@
         }
       },
       {
-        "query": "public { market(id: 1) { clock { time slow variance sample sum deviation referenceReserves { base quote } } } }",
+        "query": "public { market(id: 1) { clock { time slow variance sample sum deviation sellLimit buyLimit } } }",
         "answer": {
           "public": {
-            "market": {
-              "clock": { "time": 1060, "slow": "0", "variance": "0", "sample": "0", "sum": "0", "deviation": "15490000", "referenceReserves": { "base": "5099334561401", "quote": "5099334561401" } }
-            }
+            "market": { "clock": { "time": 1060, "slow": "0", "variance": "0", "sample": "0", "sum": "0", "deviation": "15490000", "sellLimit": "0", "buyLimit": "0" } }
           }
         }
       },
@@ -503,12 +501,10 @@
         }
       },
       {
-        "query": "public { market(id: 2) { clock { time slow variance sample sum deviation referenceReserves { base quote } } } }",
+        "query": "public { market(id: 2) { clock { time slow variance sample sum deviation sellLimit buyLimit } } }",
         "answer": {
           "public": {
-            "market": {
-              "clock": { "time": 1060, "slow": "0", "variance": "0", "sample": "0", "sum": "0", "deviation": "15490000", "referenceReserves": { "base": "5099334561401", "quote": "5099334561401" } }
-            }
+            "market": { "clock": { "time": 1060, "slow": "0", "variance": "0", "sample": "0", "sum": "0", "deviation": "15490000", "sellLimit": "0", "buyLimit": "0" } }
           }
         }
       },

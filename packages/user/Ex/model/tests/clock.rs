@@ -5,7 +5,7 @@
 
 mod common;
 use ex_model::clock::{
-    decay, ema, exp2_int, exp2_q32, log2_q32, pow_q64, ref_reserves, slow_after, slow_at,
+    decay, ema, exp2_int, exp2_q32, log2_q32, pow_q64, slow_after, slow_at, stops,
 };
 
 struct Digest(u64);
@@ -233,24 +233,29 @@ fn the_average_of_the_usual_pool_and_its_steps() {
     );
 }
 
-/// The reference reserves (C2): the pool's product at the average's price.
-/// Typed: at its own average the usual pool's are (999,999,999,
-/// 99,999,999,995), not (X, Y): the logarithm and the power round down.
-/// At an average 5% under a pool at 105 they are sqrt(K / 100), sqrt(K * 100).
+/// 9b's limit in the tested form, on the tested model's own figures (its vectors
+/// `tested-limit-buy` and `tested-limit-sell`, step 0; CONTRACT-NOTES.md, 19 Dec 23:57, B):
+/// the first pool of the tested streams, 1,000,000,000 base and 150,000,000,000 quote, at
+/// its own average and the tested 50,000. A sell's pool leg stops with 1,025,313,763 base
+/// in the pool, a buy's with 153,797,064,531 quote. Twice as far (BandTwice's reading), and
+/// at 0 the reserves at the average's own price (the logarithm and the power round down).
 #[test]
-fn the_reference_reserves_are_the_product_at_the_average() {
+fn the_limit_is_the_tested_reserve() {
+    let (x, y) = (1_000_000_000u64, 150_000_000_000u64);
+    let k = x as u128 * y as u128;
+    assert_eq!(
+        stops(k, slow_at(x, y), 50_000),
+        [1_025_313_763, 153_797_064_531]
+    );
+    assert_eq!(
+        stops(k, slow_at(x, y), 100_000),
+        [1_051_268_313, 157_690_247_062]
+    );
+    assert_eq!(stops(k, slow_at(x, y), 0), [999_999_999, 149_999_999_994]);
+    // The usual pool of this model's vectors, 1,000,000,000 base and 100,000,000,000 quote.
     let (x, y) = (1_000_000_000u64, 100_000_000_000u64);
     assert_eq!(
-        ref_reserves(x, y, slow_at(x, y)),
-        [999_999_999, 99_999_999_995]
+        stops(x as u128 * y as u128, slow_at(x, y), 50_000),
+        [1_025_313_763, 102_531_376_354]
     );
-    let [rb, rq] = ref_reserves(x, 105_000_000_000, slow_at(x, y));
-    let k = x as f64 * 105_000_000_000.0;
-    assert!(
-        (rb as f64 - (k / 100.0).sqrt()).abs() < 4.0
-            && (rq as f64 - (k * 100.0).sqrt()).abs() < 400.0,
-        "({rb}, {rq})"
-    );
-    // Never more than the product they stand for.
-    assert!(rb as u128 * rq as u128 <= x as u128 * 105_000_000_000);
 }

@@ -173,13 +173,16 @@ impl State {
         Some((waiting, claimable))
     }
 
-    /// C2: the reference reserves `[base, quote]` of a market's pool
-    /// `(x, y)` as the band reads them: the pool's own while the bit BAND
-    /// is closed.
-    pub fn reference_reserves(&self, market: u32, x: u64, y: u64) -> [u64; 2] {
+    /// 9b: the limits `[base, quote]` of a market whose pool is priced from
+    /// the kept product `k`: its base reserve where a sell's pool leg stops,
+    /// its quote reserve where a buy's does. `[0, 0]`: no limit (the bit BAND
+    /// is closed, or `speed_ppm` is 0).
+    pub fn limits(&self, market: u32, k: u128) -> [u64; 2] {
         match self.markets.get(&market) {
-            Some(m2) if self.is_open(bit::BAND) => clock::ref_reserves(x, y, m2.slow),
-            _ => [x, y],
+            Some(m2) if self.is_open(bit::BAND) && m2.params.speed_ppm > 0 => {
+                clock::stops(k, m2.slow, m2.params.speed_ppm)
+            }
+            _ => [0, 0],
         }
     }
 }
@@ -318,6 +321,8 @@ pub struct TakeMore {
 pub struct PoolLeg {
     pub market: u32,
     pub buy: bool,
+    /// The kept product the pool was priced from when the leg was made.
+    pub k: u128,
     pub before: (u64, u64),
     pub after: (u64, u64),
 }
@@ -499,20 +504,20 @@ impl Run {
         if !self.is_open(bit::BAND) || m2.params.speed_ppm == 0 {
             return Band::NONE;
         }
-        // The reference reserves, from the pool as it stands before the leg.
-        let rr = if f.has(Fault::RefFromPool) {
-            [x, y]
+        // PLANTED (RefFromPool): measured from the pool's own price, not the average.
+        let slow = if f.has(Fault::RefFromPool) {
+            clock::slow_at(x, y)
         } else {
-            clock::ref_reserves(x, y, m2.slow)
+            m2.slow
+        };
+        // PLANTED (BandTwice): twice as far as the market's parameters say.
+        let speed = if f.has(Fault::BandTwice) {
+            m2.params.speed_ppm.saturating_mul(2)
+        } else {
+            m2.params.speed_ppm
         };
         Band {
-            rr: Some(rr),
-            // PLANTED (BandTwice): twice as wide as the market's parameters say.
-            speed: if f.has(Fault::BandTwice) {
-                m2.params.speed_ppm.saturating_mul(2)
-            } else {
-                m2.params.speed_ppm
-            },
+            stop: Some(clock::stops(self.m.markets[&mk].k, slow, speed)),
         }
     }
 
@@ -522,6 +527,7 @@ impl Run {
         self.x2.pool_legs.push(PoolLeg {
             market: mk,
             buy,
+            k: m.k,
             before: (x, y),
             after: (m.x, m.y),
         });

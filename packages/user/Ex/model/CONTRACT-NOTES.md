@@ -8064,6 +8064,150 @@ deviation 27,582,938,241, the price 86 times over; the step check says so where 
 made) and `DeviationNotStepped` (the clock step leaves the three figures). Both are caught by
 the clock family's vectors and held by two hand tests with these figures.
 
-PINNED, NOTHING NEW. STILL TO BUILD OF PART 1: the limit in the tested form (the reserve at
-e^(speed / 10^6), `speedPpm` 50,000), the surcharge by bands with its pot and event 9, the
-hand-over that knows the fee, the grid. The judge's list of 23 steps is what they close.
+PINNED, NOTHING NEW. STILL TO BUILD OF PART 1 after this piece: (b) the limit in the tested
+form (BUILT: the section after this one), (c) the surcharge by bands with its pot, event 9 and
+the hand-over that knows the fee, (d) the grid. The judge's list of 23 steps is what they
+close.
+
+THE PLAN FOR (c) AND (d), FOR WHOEVER CONTINUES (written 17:01 with (b)'s commit; nothing of
+it is built). The shapes are final (A to G above): build INTO them; a shape that must change is
+told to the coordinator BEFORE the commit. No new rule: a hole is answered by the tested code.
+
+(c) THE SURCHARGE BY BANDS, ITS POT, EVENT 9, THE HAND-OVER THAT KNOWS THE FEE.
+- Where the tested model does it (`/Users/dlarimer/agents/app/exchange-model/packages/user/
+  Exchange/margin-model/src`, read only):
+  `model/r4.rs:329-349` `r4_schedule`: for the token handed in, `e0 = log2_q32(k) - (slow >>
+  16)` (base handed in) or `+` (quote handed in); band `j` begins where that token's reserve
+  is `exp2_int((e0 + j * sig / 4) >> 1, 2^40)`, `sig` = one deviation (`Deviation::one` here:
+  four bands a deviation); its rate is `rate(f, 1, j + 1)`; the list ends at the first band
+  whose rate is the cap; `stop` is (b)'s limit.
+  `dirfee.rs:199-216` `surcharge` and `rate`: nothing through the fourth band; from the fifth
+  `unit * (2^((outer - 4) / 4) - 1)` in Q32, rounded down, `unit` = the market's fee;
+  `rate = min(f + surcharge, surchargeCapPpm, 500,000)`: fee and surcharge TOGETHER under the
+  cap.
+  `model.rs:985-1047` `route_dir` with `split`: band by band; a whole band of room `cap`
+  (atoms handed in up to the band's end) costs `ceil(cap * rate / (10^6 - rate))` on top; the
+  last, partial band nets `floor(rem * (10^6 - rate) / 10^6)`; each leg ends at the nearest of
+  the band's end, the hand-over to the next level and the limit, with the reserve of the token
+  handed in EXACTLY there (as (b) ends a leg at the limit); of each band's fee
+  `floor(fee * f / rate)` is the fee pot's and the rest the surcharge's (`:1025-1027`); a
+  level fills at the market's fee, never with a surcharge; stopped with no level left: the
+  loop ends.
+  `model.rs:965-974` `v_lim_fee`: the hand-over to a level counts the band's rate:
+  `isqrt(muldiv(muldiv(k, p or 1/p), 10^6 - f, 10^6 - rate)) + 1`, at most the plain one.
+- Where it goes here: `src/model.rs`, the take loop (`while l.left > 0 && l.used < max`), its
+  two pool legs (the buy leg is the one that reads `band.buy`, the sell leg `band.sell`): the
+  band's end as one more bound beside the limit; `leg_fee` with the band's rate; the fee's
+  part to `fx`/`fy` and the rest to `Market2.surcharge` (`src/stage2.rs`); `TakeMore.surcharge`;
+  event 9 `SurchargeChanged` right after event 1 whenever the pot moved. `src/clock.rs` takes
+  the schedule beside `stops`. The pot COUNTS IN A SHARE'S WORTH with the fee pots (G):
+  `Market::totals()` (`src/model.rs`) is the one measure of rule 4's conversion and 4b's
+  figure; the exit queue's slice and its claim (`src/stage2.rs`), `exitPool`, and the step
+  check's pool-row equation (`src/check2.rs`; the atoms lie in the pool's token row). The
+  entry's conversion leg and a limit order's pool leg are pool legs like a take's: the same
+  schedule (the tested rule is per pool leg; the tested model has no one-sided entry).
+- Which pinned steps it closes: ALL 23 (the judge's `PINNED`). After (b) the pool, the
+  average, the base and the quote agree in 22 of them; 12 differ in the fee (the first line of
+  each of the five `tested-surcharge-*` streams; `tested-limit-buy` 0, 4, 10; `-sell` 0, 4, 8;
+  `-order-beyond` 1) and 11 only in the pots those fees left. The one that differs in amounts
+  is `tested-surcharge-ask-reached-early` step 1: the hand-over (there 2,628,644 base through
+  the pool and 171,356 from the order; here all 2,800,000 through the pool). The judge's
+  `finding_far_from_the_average_the_tested_model_adds_a_surcharge` and the fees in
+  `the_limit_cuts_a_take_at_the_same_atom_in_both` (3,800,866 here, 91,954,509 there) become
+  agreements; the reader must then compare the surcharge pot too.
+- What to plant (each red in a vector of its family and in the judge): the surcharge booked
+  to the fee pot; a band charged the rate of the band before it; the cap applied to the
+  surcharge alone; the bands measured from the pool's price instead of the average; the
+  hand-over by price alone; the pot left out of a share's worth; event 9 not sent.
+- To redo with it: rule 4c's bound in `proportion-enter-band-edge` (its note and `most` say
+  the fee of the trade in between adds no more than `feePpm`: with a surcharge it is
+  `surchargeCapPpm`, and the pot is in the row), and `tests/hand2.rs`
+  `the_figure_rises_by_the_band_and_the_fee_in_a_block`.
+
+(d) THE GRID.
+- Where the tested model does it: `model/r4.rs:211-233` `grid_bits` and `grid_ok`, called by
+  its `post`; `params.rs` `Params::r4()`: `grid_n` 10, `grid_d0_ppm` 10,000, `grid_kmin` 4; the
+  distance is measured from the slow average's price (`ref_price_q48`). Take the place of the
+  check among `post`'s refusals from that function's own order.
+- Where it goes here: `src/model.rs`, `placeLimit`'s price checks (where `bad price` and
+  `would cross` are refused), under bit 2. The refusal's words (the coordinator's, 20 Dec):
+  "not on the grid at this distance from the average". The three numbers are not among the
+  eight declared parameters: as constants they change no shape; as parameters they are a
+  shape change (appended after the part 2 builder's), to be asked before the commit.
+- Which pinned steps it closes: none of the 23. It turns the judge's
+  `finding_far_from_the_average_an_order_must_be_on_a_coarser_grid_there` into an agreement
+  (an ask at 631/4, 5.2% over the average: refused there, rests here; at 632/4 taken by both).
+- What to plant: the distance measured from the pool's price; one bit too many far out; the
+  grid asked of a price near the average too. A vector: an ask off the grid refused, the next
+  price on it accepted, the same price accepted near the average.
+
+## 20 Dec, 17:01: PART 1, SECOND PIECE: the limit in the tested form
+
+WHAT IT IS, IN A TRADER'S WORDS. The pool will not be traded further from its slow average
+than a set distance in one go. At the default the price stops 5.127% over the average for a
+buyer and 4.877% under it for a seller; as the average follows the pool, the stop moves on. A
+take the stop cuts is filled as far as it goes and says so (`stopped` 3); at the stop a take
+that way is `nothing done`; the other way always trades. Orders in the book are not bounded.
+
+WHAT THIS PIECE BUILDS
+- `src/clock.rs` `stops(k, slow, speed)`: the tested `r4_schedule`'s `stop` for both tokens:
+  with `lk = log2_q32(k)` of the market's KEPT product, `s = slow >> 16` and
+  `d = speed * 6,196`: the base reserve stops at `exp2_int((lk - s + d) >> 1)`, the quote
+  reserve at `exp2_int((lk + s + d) >> 1)`. It REPLACES rule 9b's straight band (a price
+  within `speed` ppm of the reference reserves' price) and the reference reserves themselves.
+- `speedPpm` defaults to the tested 50,000 (it was 25,000).
+- A pool leg ends with the reserve of the token handed in at or under its stop. A leg the stop
+  cuts ends with that reserve EXACTLY at the stop, as the tested model's does: a cut buy gets
+  the base that `ceil(k / stop)` leaves and pays `stop - Y`, not the cost of those base atoms.
+- I14 (the step check) is now in reserves, read with the product the leg itself began with
+  (an exit queue's slice in the same action's clock step sets the product before the legs).
+- The clock's query answers `sellLimit` and `buyLimit` (0 when the limit is off) in place of
+  `referenceReserves { base quote }` (agreed with the coordinator before the commit; nothing
+  but `vectors/README.md` read the old name: the plugin, its mock, the terminal view and the
+  stress suite do not).
+
+FIGURES (the usual pool of the vectors, 1,000,000,000 base and 100,000,000,000 quote, at its
+average): the stops are 1,025,313,763 base and 102,531,376,354 quote. The largest buy under the
+stop is 24,688,797 base for 2,531,376,337 quote (one base atom more would cost 2,531,376,442);
+a buy the stop cuts gets the same 24,688,797 and pays 2,531,376,354. A sell stops after
+25,313,763 base, for 2,468,879,665 quote. (Vector `band-edge`; `tests/hand2.rs`
+`a_pool_leg_ends_at_the_band_to_the_atom` works them out again.)
+
+COMPARED WITH THE TESTED MODEL
+- `tests/clock.rs` `the_limit_is_the_tested_reserve`: on the tested model's first pool
+  (1,000,000,000 and 150,000,000,000) `stops` gives its two figures, 1,025,313,763 and
+  153,797,064,531.
+- The judge, `the_limit_is_the_tested_models_on_its_own_pool_and_average`: `stops` fed the
+  tested model's own kept product and slow average after each of the 33 steps of the eight
+  streams that read the protections gives the two reserves at which its schedules stop. With
+  50,001 for the speed (the slip) it fails at the first step (1,025,314,276 against
+  1,025,313,763).
+- The judge, `the_limit_cuts_a_take_at_the_same_atom_in_both`: a buy of 30,000,000 is cut to
+  24,688,797 base for 3,797,064,531 quote in both, a sell of 40,000,000 to 25,313,763 base for
+  3,703,319,497 quote in both. The fees differ (3,800,866 here, 91,954,509 there: the
+  surcharge, piece (c)).
+- The pinned list: still 23 steps, and now of one kind. In all 18 steps of the three
+  `tested-limit-*` streams the pool, the average, the base, the quote and the part through the
+  pool are the same in both (before this piece the pools stood apart from the first cut on).
+  What is left is the surcharge: 12 steps differ in the fee, 11 only in the pots it left, one
+  of the 12 (`tested-surcharge-ask-reached-early`) also in the hand-over. All of it is (c).
+
+PINNED, EACH WITH ITS REASON
+1. A take is asked in BASE atoms here; the tested model's in the atoms handed in. So a buy
+   the stop does not cut pays the cost of its base atoms and may leave the quote reserve some
+   atoms under the stop (17 in `band-edge`); one more base atom costs more than that room:
+   `nothing done`. Stage 1's shape, not changed by this part.
+2. The conversion leg of a one-sided `enterPool` is bounded by the stop and pays for its
+   atoms (it is not topped up to the stop). The tested model has no one-sided entry.
+3. `speedPpm` 0 switches the limit off for the market, as rule 9b and table P had it. In the
+   tested model there is no switch (0 would be a stop at the average itself).
+4. Rule 4c's bound for a caller stays `(10^6 + speedPpm) / (10^6 - speedPpm)`: the two stops
+   are a ratio of e^(2 * speedPpm / 10^6) apart, which is under it for every speed (1.10517
+   under 1.10526 at 50,000). Vector `proportion-enter-band-edge`, with new figures.
+5. `tests/fuzz2.rs`, the fourth kind of stream: `exit queue busy` must be reached at least
+   once (it was five times; the streams moved with the limit and reach it twice).
+
+PLANTED: `LimitLegByBase` (a cut buy pays for its base atoms alone: 7 vectors fail, 5 of the
+band's family; the hand test finds the quote reserve at 102,531,376,337; the judge finds
+3,797,064,505 quote for 3,797,064,531). `BandTwice` and `RefFromPool` as before, now on the
+stops.

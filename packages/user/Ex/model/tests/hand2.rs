@@ -224,51 +224,51 @@ fn six_hundred_slices_of_a_second() {
     assert_eq!(gap(Faults::one(Fault::SliceIgnoresGapCap)), 5_000_000);
 }
 
-/// 9b at the atom, the arithmetic done here on the pool's own figures. The
-/// usual pool (10^9, 10^11) at its average has the reference reserves
-/// (999,999,999, 99,999,999,995) (tests/clock.rs). A buy leaves
-/// Y' = ceil(10^20 / X'); the largest buy inside 2.5% (the default band) is 12,270,403 base.
+/// 9b at the atom, the arithmetic done here on the pool's own figures. The usual pool
+/// (10^9, 10^11) at its average stops at the reserves (1,025,313,763, 102,531,376,354)
+/// (tests/clock.rs, where the same function gives the tested model's own figures). A buy
+/// leaves Y' = ceil(10^20 / X'): the largest one whose Y' is at or under the limit is
+/// 24,688,797 base. A buy the limit cuts gets that much base and pays what takes Y to the
+/// limit itself.
 #[test]
 fn a_pool_leg_ends_at_the_band_to_the_atom() {
-    const RB: u128 = 999_999_999;
-    const RQ: u128 = 99_999_999_995;
+    const SB: u128 = 1_025_313_763;
+    const SQ: u128 = 102_531_376_354;
     let k = 100_000_000_000_000_000_000u128;
-    let buy_inside = |x: u128, y: u128| y * RB * 1_000_000 <= x * RQ * 1_025_000;
-    let sell_inside = |x: u128, y: u128| y * RB * 1_000_000 >= x * RQ * 975_000;
     let after = |x: u128| (x, k.div_ceil(x));
-    let (x, y) = after(1_000_000_000 - 12_270_403);
-    assert_eq!((x, y), (987_729_597, 101_242_283_621));
-    assert!(buy_inside(x, y) && !buy_inside(after(x - 1).0, after(x - 1).1));
-    let (sx, sy) = after(1_000_000_000 + 12_739_366);
-    assert_eq!((sx, sy), (1_012_739_366, 98_742_088_397));
-    assert!(sell_inside(sx, sy) && !sell_inside(after(sx + 1).0, after(sx + 1).1));
+    let (x, y) = after(1_000_000_000 - 24_688_797);
+    assert_eq!((x, y), (975_311_203, 102_531_376_337));
+    assert!(y <= SQ);
+    assert_eq!(after(x - 1).1, 102_531_376_442);
+    let (sx, sy) = after(1_000_000_000 + 25_313_763);
+    assert_eq!((sx, sy), (SB, 97_531_120_335));
 
     let v = run("band-edge");
-    // Exactly to the band: the whole amount, nothing stopped.
-    assert_eq!(
-        [num(&result(&v, 4)["base"]), num(&result(&v, 4)["stopped"])],
-        [12_270_403, 0]
-    );
-    assert_eq!(
-        [num(&result(&v, 8)["base"]), num(&result(&v, 8)["stopped"])],
-        [12_739_366, 0]
-    );
-    // One atom more: the atom stays with the taker and the result says why.
-    assert_eq!(
-        [num(&result(&v, 5)["base"]), num(&result(&v, 5)["stopped"])],
-        [12_270_403, 3]
-    );
-    assert_eq!(
-        [num(&result(&v, 9)["base"]), num(&result(&v, 9)["stopped"])],
-        [12_739_366, 3]
-    );
-    // At the band the pool trades nothing more that way, and trades back.
+    let got = |n: usize| ["base", "quote", "stopped"].map(|k| num(&result(&v, n)[k]));
+    // Exactly to the limit: the whole amount at its cost, nothing stopped.
+    assert_eq!(got(4), [24_688_797, y - 100_000_000_000, 0]);
+    assert_eq!(got(8), [25_313_763, 100_000_000_000 - sy, 0]);
+    // One atom more: the atom stays with the taker, the result says why, and the buyer
+    // pays what takes the quote reserve to the limit: 2,531,376,354, 17 more than the cost.
+    assert_eq!(got(5), [24_688_797, SQ - 100_000_000_000, 3]);
+    assert_eq!(got(9), [25_313_763, 100_000_000_000 - sy, 3]);
+    // At the limit the pool trades nothing more that way, and trades back.
     assert_eq!(refused(&v, 6), "nothing done");
+    assert_eq!(refused(&v, 7), "nothing done");
     assert_eq!(refused(&v, 10), "nothing done");
     assert_eq!(num(&result(&v, 11)["base"]), 1000);
+    let pool = |m: &Model, mk: u32| (m.markets[&mk].x as u128, m.markets[&mk].y as u128);
     let m = state("band-edge", 12);
-    assert_eq!((m.markets[&1].x as u128, m.markets[&1].y as u128), (x, y));
-    assert_eq!((m.markets[&3].x as u128, m.markets[&3].y as u128), (sx, sy));
+    assert_eq!(pool(&m, 1), (x, y));
+    assert_eq!(pool(&m, 3), (sx, sy));
+    assert_eq!(pool(&m, 4), (sx, sy));
+    assert_eq!(pool(&at("band-edge", 6, Faults::NONE), 2), (x, SQ));
+    // PLANTED (LimitLegByBase): the cut leg pays the cost of its base atoms alone and the
+    // quote reserve ends under the limit.
+    assert_eq!(
+        pool(&at("band-edge", 6, Faults::one(Fault::LimitLegByBase)), 2),
+        (x, y)
+    );
     // Measured from the pool's own price instead of the average the same
     // take would go on: after it the pool IS the reference.
     let m = at("band-edge", 5, Faults::one(Fault::RefFromPool));
@@ -944,20 +944,27 @@ fn an_entry_in_proportion_nets_against_the_exit_queue() {
     );
 }
 
-/// Rule 4c under stage 2 (run 5, the coordinator's point 6), AT THE BOUND OF THE BAND. Vector
-/// `proportion-enter-band-edge`, one block: alice's sale leaves the pool at the band's lower
-/// edge; the read says 97,498,773 quote for 1,000,000 base; bob's buy takes the pool to the
-/// upper edge (he pays 2,500,195,224 quote and the fee of 2,502,698 on top, into the quote
-/// pot: reserve and pot then hold 101,244,786,319). The figure is then 102,501,211:
-/// 97,498,773 * 1,025,000 / 975,000 = 102,498,710 by the band, and the fee's
-/// 102,498,710 * 2,502,698 / 101,244,786,319 = 2,533 on top: 102,501,243 to the band's own
-/// rounding. The bound stated to a caller, the band's ratio and the whole fee:
-/// floor(97,498,773 * 1,025,000 * 1,001,000 / (975,000 * 1,000,000)) + 1 = 102,601,209.
+/// Rule 4c under stage 2 (run 5, the coordinator's point 6), AT THE BOUND OF THE LIMIT. Vector
+/// `proportion-enter-band-edge`, one block: alice's sale leaves the pool at its lower limit
+/// (1,025,313,763 base, 97,531,120,335 quote, her fee of 25,340 in the base pot); the read
+/// says ceil(1,000,000 * 97,531,120,335 / 1,025,339,103) = 95,120,844 quote for 1,000,000
+/// base; bob's buy takes the pool to the upper limit (he pays 5,000,256,019 quote, which
+/// takes the reserve to 102,531,376,354 exactly, and the fee of 5,005,262 on top, into the
+/// quote pot: reserve and pot then hold 102,536,381,616, and 975,336,543 base). The figure is
+/// then ceil(1,000,000 * 102,536,381,616 / 975,336,543) = 105,129,232. The bound stated to a
+/// caller, the limit's two ends and the whole fee:
+/// floor(95,120,844 * 1,050,000 * 1,001,000 / (950,000 * 1,000,000)) + 1 = 105,238,698.
+/// What she pays is the cost of the whole shares her base buys:
+/// floor(1,000,000 * 1,000,000,000 / 975,336,543) = 1,025,287 shares, and
+/// ceil(1,025,287 * 102,536,381,616 / 1,000,000,000) = 105,129,220 quote.
 #[test]
 fn the_figure_rises_by_the_band_and_the_fee_in_a_block() {
     let name = "proportion-enter-band-edge";
     let v = run(name);
-    assert_eq!(num(result(&v, 2)), 97_498_773);
+    let ceil = |a: u128, b: u128, c: u128| (a * b).div_ceil(c) as u64;
+    let read = ceil(1_000_000, 97_531_120_335, 1_025_313_763 + 25_340);
+    assert_eq!(read, 95_120_844);
+    assert_eq!(num(result(&v, 2)), u128::from(read));
     assert_eq!(num(&result(&v, 1)["stopped"]), 3);
     assert_eq!(
         [
@@ -966,25 +973,40 @@ fn the_figure_rises_by_the_band_and_the_fee_in_a_block() {
             &result(&v, 4)["stopped"]
         ]
         .map(num),
-        [2_500_195_224, 2_502_698, 3]
+        [102_531_376_354 - 97_531_120_335, 5_005_262, 3]
     );
     assert_eq!(refused(&v, 5), "too much");
-    assert_eq!(v["steps"][6]["args"]["atMost"], "102601209");
-    assert_eq!(num(&result(&v, 6)["paidIn"]["quote"]), 102_501_134);
-    // The figure, to the atom, and under the band's ratio with the fee of what bob paid.
+    let most = (read as u128 * 1_050_000 * 1_001_000 / (950_000 * 1_000_000)) as u64 + 1;
+    assert_eq!(most, 105_238_698);
+    assert_eq!(v["steps"][6]["args"]["atMost"], most.to_string());
+    let figure = ceil(
+        1_000_000,
+        102_531_376_354 + 5_005_262,
+        1_025_313_763 + 25_340 - 50_002_560,
+    );
+    assert_eq!(figure, 105_129_232);
+    let shares = 1_000_000u128 * 1_000_000_000 / 975_336_543;
+    assert_eq!(num(&result(&v, 6)["shares"]), shares);
+    assert_eq!(
+        num(&result(&v, 6)["paidIn"]["quote"]),
+        (shares * 102_536_381_616).div_ceil(1_000_000_000)
+    );
+    assert_eq!(num(&result(&v, 6)["paidIn"]["quote"]), 105_129_220);
+    // The figure, to the atom, and under the limit's ratio with the fee of what bob paid.
     let m = at(name, 5, Faults::NONE);
     assert_eq!(
-        enter_in(&m, 1001, (1, 1_000_000, 102_501_210)).map(|_| ()),
+        enter_in(&m, 1001, (1, 1_000_000, figure - 1)).map(|_| ()),
         Err("too much".to_string())
     );
-    assert!(enter_in(&m, 1001, (1, 1_000_000, 102_501_211)).is_ok());
-    // PLANTED (BandTwice: the band at 5%): bob's buy ends further and the bound is not
-    // kept: the entry with `atMost` at the bound is `too much`.
+    assert!(enter_in(&m, 1001, (1, 1_000_000, figure)).is_ok());
+    assert!(figure < most);
+    // PLANTED (BandTwice: the limit twice as far): bob's buy ends further and the bound is
+    // not kept: the entry with `atMost` at the bound is `too much`.
     let wide = at(name, 5, Faults::one(Fault::BandTwice));
     let mut plain = wide.clone();
     plain.faults = Faults::NONE;
     assert_eq!(
-        enter_in(&plain, 1001, (1, 1_000_000, 102_601_209)).map(|_| ()),
+        enter_in(&plain, 1001, (1, 1_000_000, most)).map(|_| ()),
         Err("too much".to_string())
     );
 }
