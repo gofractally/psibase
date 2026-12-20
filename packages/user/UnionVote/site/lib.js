@@ -1,6 +1,6 @@
-// What Union Vote's pages share: drawing, reading (the query service, as text), sending (the plugin).
+// What Union Vote's pages share: drawing, and sending (the plugin).
 //
-// READS are the union's public record: asked of this page's own host, which answers anybody the same.
+// READS are not here: a page reads only the live queries of the app's client plugin (`/live.js`).
 // SENDS go through Union Vote's plugin, which the network's supervisor calls as the person who is signed in.
 import { getSupervisor } from "/common/common-lib.js";
 
@@ -20,22 +20,6 @@ export const h = (tag, attrs = {}, ...children) => {
     }
     for (const c of children.flat(Infinity)) if (c != null && c !== false) e.append(c);
     return e;
-};
-
-/**
- * Asks the query service; the answer's data. A refusal is thrown in the service's words.
- *
- * READING AGAIN BECAUSE OF AN EVENT NEEDS NOTHING HERE: the network's library raises this page's read floor to
- * the event's block before the page's handler runs, and its `fetch` says the floor to the node, which answers as
- * of that block or after. That holds only for the page's own `fetch`, called after the library has loaded (the
- * import above): a request made another way would be answered as of the block before, and is not made here.
- */
-export const ask = async (query) => {
-    const reply = await fetch("/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: query });
-    if (!reply.ok) throw new Error(`The network did not answer (${reply.status}).`);
-    const said = await reply.json();
-    if (said.errors?.length) throw new Error(said.errors.map((e) => e.message).join("; "));
-    return said.data;
 };
 
 /** A function of Union Vote's plugin. */
@@ -76,15 +60,17 @@ export const face = (name) => h("span", { class: "uv-face", vars: { "--h": hue(n
 /**
  * The head of every page: the service named small, the union large, and who is voting. `mine`: the reader's own
  * row among the union's members, as the client plugin says which it is (none: not a member, or nobody); `me` is
- * the name signed in with, and is only shown.
+ * the name signed in with, and is only shown. `live`: false where what the page shows is not kept current by the
+ * plugin (it is as of the plugin's last read): said by a quiet mark, and by nothing else.
  */
-export const top = (union, me, mine) => {
+export const top = (union, me, mine, live) => {
     return h(
         "header",
         { class: "uv-top" },
         h("span", { class: "uv-logo", "aria-hidden": "true", text: "U" }),
         h("div", {}, h("small", { text: "Union Vote" }), h("h1", { text: union ? union.account : "Your unions", data: union ? { union: union.account } : {} })),
         mine && h("span", { class: "uv-as", data: { votes: mine.votes } }, "Voting as ", h("b", { text: me }), ` · ${count(mine.votes, "vote")}`),
+        live === false && h("span", { class: "uv-notlive", data: { live: "no" }, text: "not live" }),
     );
 };
 
@@ -101,15 +87,6 @@ export const details = (name, rows) => {
     return box;
 };
 
-export const MOTION = "id account proposer title opened closes yes no total needed passed cannotPass executed closed state ended secondsLeft votes { member yes votes when } notVoted { account votes } actions { sender service method rawData }";
-export const UNION = "account totalVotes needed period governed changes changed members { account votes }";
-
 /** One word for where a motion stands, and whether it is the good end. */
 export const standing = (m) =>
     m.executed ? ["Carried out", "ok"] : m.state === "withdrawn" ? ["Withdrawn", "off"] : m.closed ? [m.passed ? "Passed, not sent in time" : "Did not pass", "off"] : m.passed ? ["Passed", "ok"] : ["Voting open", ""];
-
-/**
- * Whether a page that shows something of the unions `shows` reads again when `account`'s members or votes
- * changed: only for a union it shows, and never under somebody's typing.
- */
-export const redrawsOn = (shows, account, typing) => typeof account === "string" && shows.includes(account) && !typing;

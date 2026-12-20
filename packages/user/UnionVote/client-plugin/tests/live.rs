@@ -509,7 +509,12 @@ impl Prepared {
     }
 
     fn request(&self) -> Vec<u8> {
-        let values = psio::graphql::variables_from_json("{}").unwrap();
+        self.request_with("{}")
+    }
+
+    /// The request with the query's variables given, as JSON.
+    fn request_with(&self, variables: &str) -> Vec<u8> {
+        let values = psio::graphql::variables_from_json(variables).unwrap();
         self.query.request(&self.schema, &values, None).unwrap()
     }
 
@@ -1452,4 +1457,55 @@ fn a_union_that_no_longer_acts_by_motion_leaves_the_readers_list() {
             "{reader}"
         );
     }
+}
+
+// THE PAGES' OWN QUERIES (../queries/*.graphql, which the build prepares for the site), ANSWERED BY THE PLUGIN:
+// the answers' bytes are kept as files (../site-tests/fixtures), and the pages' reading of them is tested from
+// those files (../site-tests/read.test.mjs, with the run time and the prepared queries the site is given).
+// FAULT: the plugin answers a page's query otherwise than the kept bytes say (a field of the schema or of an
+// answer changed and the files were not written again: the pages' test would be reading what no plugin says).
+// `PSIO_WRITE_FIXTURES=1` writes the files.
+#[test]
+fn the_pages_queries_are_answered_as_the_kept_bytes_say() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+    let text =
+        |name: &str| std::fs::read_to_string(format!("{dir}/queries/{name}.graphql")).unwrap();
+    let kept = |name: &str, bytes: &[u8]| {
+        let file = format!("{dir}/site-tests/fixtures/{name}.bin");
+        if std::env::var_os("PSIO_WRITE_FIXTURES").is_some() {
+            std::fs::write(&file, bytes).unwrap();
+        }
+        assert_eq!(
+            std::fs::read(&file)
+                .unwrap_or_else(|e| panic!("{file}: {e} (PSIO_WRITE_FIXTURES=1 writes it)")),
+            bytes,
+            "{name}: the plugin's answer changed: write the files again and run the pages' test"
+        );
+    };
+    // The reader's name is hashed, and the network words accounts by their names.
+    let mut world = World::start(HASHED);
+    world.names = true;
+    for (name, variables) in [
+        ("home", "{}"),
+        ("union", r#"{"account":"tradeunion"}"#),
+        ("motion", r#"{"id":"2"}"#),
+        ("members", r#"{"account":"tradeunion"}"#),
+        ("asked", r#"{"account":"tradeunion"}"#),
+    ] {
+        let query = Prepared::new(&text(name));
+        let open = world.send("live", psio::to_pssz(&(query.request_with(variables),)));
+        let item = world.item(open);
+        assert_eq!(query.failure(&item.answer), None, "{name}");
+        kept(name, &item.answer);
+    }
+    // With nobody signed in: the start page's answer is a failure.
+    let mut world = World::start("");
+    let query = Prepared::new(&text("home"));
+    let open = world.open(&query);
+    let item = world.item(open);
+    assert_eq!(
+        query.failure(&item.answer).as_deref(),
+        Some("not-signed-in")
+    );
+    kept("home-nobody", &item.answer);
 }

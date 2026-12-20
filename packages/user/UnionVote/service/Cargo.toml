@@ -14,11 +14,15 @@ server = "r-union-vote"
 # ../plugin/dist/plugin.wasm) and `cargo build -r --target wasm32-unknown-unknown -p union-vote-client-plugin
 # -p union-vote-cli-view` (copied to ../client-plugin/dist/client/client-plugin.wasm and .../cli/cli.wasm).
 # There is no CMake rule for it yet.
+# The pages' live queries (`/queries.js`: ../queries, prepared) and PSIO's run time that reads their answers
+# (`/pql-runtime.js`, `/pql-errors.js`): ../site-queries/dist, written by the build (UnionVoteQueries in the
+# root CMakeLists.txt, `psibase_plain_page_queries`).
 site-store = "files"
 data = [
     { src = "../site", dst = "/" },
     { src = "../plugin/dist", dst = "/" },
     { src = "../client-plugin/dist", dst = "/" },
+    { src = "../site-queries/dist", dst = "/" },
 ]
 # The store's listing rides in the site (../site: `profile.json` and `appstore/`), and the package lists
 # itself with the store's `listIfReady` (`list`, which answers false with no error while the site is not
