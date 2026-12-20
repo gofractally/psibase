@@ -23,9 +23,8 @@
 //!   The variable is then held to its form: counts, each more than the
 //!   one before, separated by commas. Anything else (empty, a word, a
 //!   zero, a count out of order) FAILS the test and says why; nothing is
-//!   skipped. At a measured size the node may refuse the issuer's whole
-//!   history as too much work for one query: that refusal is a
-//!   measurement and is printed (`REFUSED`), at these sizes only.
+//!   skipped. (No query of history is refused for how much is stored: a
+//!   page is read from the log's indexes and costs its rows.)
 
 #![allow(non_snake_case)]
 
@@ -274,6 +273,19 @@ fn measure_history_queries_and_stored_bytes(chain: psibase::Chain) -> Result<(),
             DbId::WriteOnly,
             5,
         ),
+        // THE HISTORY LOG (`crate::history`): the waiting transfer's
+        // entry (its memo is in it) and one index entry of each kind.
+        (
+            "log entry of a transfer with a 30-byte memo",
+            DbId::Service,
+            100,
+        ),
+        ("log index entry: an account's", DbId::Service, 101),
+        (
+            "log index entry: an account's, of one token",
+            DbId::Service,
+            102,
+        ),
     ] {
         let rows = table_rows(&chain, db, table, 0);
         let (key, value) = *rows.last().unwrap();
@@ -342,9 +354,8 @@ fn measure_history_queries_and_stored_bytes(chain: psibase::Chain) -> Result<(),
                 chain.finish_block();
             }
         }
-        // (The history index reads a block late.)
-        chain.finish_block();
-        chain.finish_block();
+        // (The history is the service's own rows: there the moment the
+        // block is.)
         chain.finish_block();
         let seeding = started.elapsed();
         stored += adding;
@@ -353,6 +364,9 @@ fn measure_history_queries_and_stored_bytes(chain: psibase::Chain) -> Result<(),
             for (i, (name, _)) in DATABASES.iter().enumerate() {
                 let bytes = after[i].0 as i64 - before[i].0 as i64;
                 let rows = after[i].1 as i64 - before[i].1 as i64;
+                // (In `service`: the log row and four index entries of each
+                // transfer, 211 bytes in 5 rows, and whatever else the
+                // chain's own services wrote for the transactions.)
                 println!(
                     "MEASURE plain_transfers added={adding} db={name} bytes={bytes} rows={rows} bytes_per_transfer={:.1} rows_per_transfer={:.2}",
                     bytes as f64 / adding as f64,
@@ -367,7 +381,8 @@ fn measure_history_queries_and_stored_bytes(chain: psibase::Chain) -> Result<(),
 
         const RUNS: usize = 7;
         let latest = format!(
-            "query {{ history(user: \"bob\", last: 20) {{ edges {{ node {{ a b c d amount memo }} }} }} }}"
+            "query {{ history(user: \"bob\", last: 20) {{ edges {{ node {{ {} }} }} }} }}",
+            crate::tests::MOVES
         );
         let (micros, answer) = timed(RUNS, || ask(bob, &latest));
         assert_eq!(
@@ -377,7 +392,8 @@ fn measure_history_queries_and_stored_bytes(chain: psibase::Chain) -> Result<(),
         println!("MEASURE query what=\"latest 20 of an account\" stored={stored} median_micros={micros} runs={RUNS}");
 
         let latest_one = format!(
-            "query {{ history(user: \"bob\", tokenId: {token}, last: 20) {{ edges {{ node {{ a b c d amount memo }} }} }} }}"
+            "query {{ history(user: \"bob\", tokenId: {token}, last: 20) {{ edges {{ node {{ {} }} }} }} }}",
+            crate::tests::MOVES
         );
         let (micros, answer) = timed(RUNS, || ask(bob, &latest_one));
         assert_eq!(
@@ -386,45 +402,45 @@ fn measure_history_queries_and_stored_bytes(chain: psibase::Chain) -> Result<(),
         );
         println!("MEASURE query what=\"latest 20 of an account in one token\" stored={stored} median_micros={micros} runs={RUNS}");
 
+        // THE ISSUER'S LIST OF ITS TOKEN is kept from the moment the
+        // issuer turns it on: turned on here, AFTER the stored bytes of
+        // the plain transfers were read (a listed transfer is one more
+        // index entry, 23 bytes), for twenty more transfers, and off
+        // again.
+        a.setHistory(token, true).get()?;
+        let before = usage(&chain);
+        transactions += 1;
+        push_together(
+            &chain,
+            (0..20)
+                .map(|i| transfer_of(bob, if i == 0 { transactions } else { 1 }, ""))
+                .collect(),
+        );
+        chain.finish_block();
+        stored += 20;
+        let after = usage(&chain);
+        println!(
+            "MEASURE listed_transfers added=20 db=service bytes_per_transfer={:.1} rows_per_transfer={:.2}",
+            (after[0].0 as i64 - before[0].0 as i64) as f64 / 20.0,
+            (after[0].1 as i64 - before[0].1 as i64) as f64 / 20.0
+        );
         let of_token = format!(
-            "query {{ tokenHistory(user: \"alice\", tokenId: {token}, last: 20) {{ edges {{ node {{ a b c d amount memo }} }} }} }}"
+            "query {{ tokenHistory(user: \"alice\", tokenId: {token}, last: 20) {{ edges {{ node {{ {} }} }} }} }}",
+            crate::tests::MOVES
         );
-        // (Asked without `ask`: this one the node may refuse, and the
-        // refusal is the measurement.)
-        let login = &sessions
-            .iter()
-            .find(|(account, _)| *account == alice)
-            .unwrap()
-            .1;
-        let started = Instant::now();
-        let reply: Result<serde_json::Value, _> =
-            chain.graphql_auth(Wrapper::SERVICE, &of_token, login);
-        let micros = started.elapsed().as_micros();
-        match reply {
-            Ok(reply) if reply.get("errors").is_none() => {
-                assert_eq!(
-                    reply["data"]["tokenHistory"]["edges"].as_array().unwrap().len(),
-                    20
-                );
-                let (micros, _) = timed(RUNS, || ask(alice, &of_token));
-                println!("MEASURE query what=\"latest 20 of one token (its issuer)\" stored={stored} median_micros={micros} runs={RUNS}");
-            }
-            // (Only a measured size may be too much for one query: at
-            // an ordinary run's the issuer's history must answer.)
-            Ok(reply) if measuring => println!("MEASURE query what=\"latest 20 of one token (its issuer)\" stored={stored} REFUSED after_micros={micros} errors={}", reply["errors"]),
-            Err(error) if measuring => println!("MEASURE query what=\"latest 20 of one token (its issuer)\" stored={stored} REFUSED after_micros={micros} error=\"{error}\""),
-            Ok(reply) => panic!("the issuer's history of {stored} transfers was refused: {}", reply["errors"]),
-            Err(error) => panic!("the issuer's history of {stored} transfers was refused: {error}"),
-        }
-
-        let memo = format!(
-            "query {{ m0: history(user: \"dave\", tokenId: {token}, trustee: \"alice\", beneficiary: \"dave\", kind: 1, tag: \"{tag}\", first: 1) {{ edges {{ node {{ toKind toTag memo }} }} }} }}"
-        );
-        let (micros, answer) = timed(RUNS, || ask(dave, &memo));
+        let (micros, answer) = timed(RUNS, || ask(alice, &of_token));
+        // (Whatever the size: a page costs its rows, and nothing is
+        // refused for how much is stored.)
         assert_eq!(
-            answer["m0"]["edges"][0]["node"]["memo"],
-            "the memo of a waiting transfer"
+            answer["tokenHistory"]["edges"].as_array().unwrap().len(),
+            20
         );
+        println!("MEASURE query what=\"latest 20 of one token (its issuer)\" stored={stored} median_micros={micros} runs={RUNS}");
+        a.setHistory(token, false).get()?;
+
+        let memo = format!("query {{ transfer(user: \"dave\", seq: \"{tag}\") {{ memo }} }}");
+        let (micros, answer) = timed(RUNS, || ask(dave, &memo));
+        assert_eq!(answer["transfer"]["memo"], "the memo of a waiting transfer");
         println!("MEASURE query what=\"a waiting transfer's memo\" stored={stored} median_micros={micros} runs={RUNS}");
 
         // What of that time is not the query: the door and one public

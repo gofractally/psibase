@@ -65,6 +65,9 @@ const openStore = async (p, who, path = "/") => {
 /** Home loaded again where it is: the store is in a new frame, at the path it had. */
 const loadAgain = async (p) => {
     const path = new URL(p.store.url()).pathname;
+    // (Home's address follows the frame's a moment after the frame went there, and the reload is of Home's address:
+    // a list that is shown at once, from what the plugin holds, leaves no wait of its own before this.)
+    await until("Home's address for the store's page", async () => new URL(p.page.url()).pathname === `/@appstore${path}`);
     await p.page.reload();
     return storeIn(p, path);
 };

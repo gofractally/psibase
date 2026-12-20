@@ -1,17 +1,18 @@
 //! The ledger the rules run against, as this service's tables and its
-//! calls to `accounts`, `transact` and (one) a token's issuer.
+//! calls to `accounts`, the chain's sequence and (one) a token's issuer.
 
 use crate::tables::tables::*;
 use core::ops::Bound;
 use psibase::services::accounts::Wrapper as Accounts;
-use psibase::services::transact::Wrapper as Transact;
 use psibase::{AccountNumber, ServiceWrapper, Table};
 use tokens_core::events::{self, Audience, Event, Kind};
 use tokens_core::ledger::{
     take_rows, Addr, Ask, Config, Ledger, LedgerRead, Reply, Row, RowKey, Rows, Slice, Token,
     Totals,
 };
+use tokens_core::log::{Entry, Seq, LOG_RETENTION_SECONDS};
 use tokens_core::name::TokenName;
+use tokens_core::stats::DayTotals;
 use tokens_core::stats::Stats;
 use tokens_core::{Account, Amount, Handle, Holder, Tid};
 
@@ -34,26 +35,6 @@ macro_rules! table {
             $table::with_service($self.service)
         }
     };
-}
-
-/// THE TIME OF THE BLOCK BEING BUILT, in seconds: from the chain's status
-/// row, read where it lies and one member of it looked at. No call to
-/// another service and nothing of the row unpacked (unpacking a block's
-/// header brought 22 KB of code into this service for eight bytes); and
-/// no path that can fail: a row that is not there reads as 0.
-fn block_seconds() -> u32 {
-    use psibase::BlockHeaderPsszAccessors;
-    use psibase::{status_key, StatusRow, StatusRowPsszAccessors};
-    let native = psibase::KvHandle::new(psibase::DbId::Native, &[], psibase::KvMode::Read);
-    let Some(row) = psibase::kv_get_bytes(&native, &psio::to_key(&status_key())) else {
-        return 0;
-    };
-    let time = psio::PsszView::<StatusRow>::trusted(&row).current().time();
-    let mut seconds = [0u8; 4];
-    for (to, from) in seconds.iter_mut().zip(time.bytes()) {
-        *to = *from;
-    }
-    u32::from_le_bytes(seconds)
 }
 
 /// A name as the rows and the actions hold it.
@@ -81,6 +62,33 @@ impl Chain {
     /// with this service: its own actions and its own query service.
     pub fn at(&self, token: Tid, addr: &Addr) -> Option<Row> {
         tokens_core::ledger::at(self, token, addr)
+    }
+    /// A token's totals at the close of its last `last` closed days,
+    /// oldest first: the rows of `DayTable`, read from the end.
+    pub fn days(&self, token: Tid, last: usize) -> Vec<(u16, DayTotals)> {
+        let table = table!(self, DayTable);
+        let mut days: Vec<(u16, DayTotals)> = table
+            .get_index_pk()
+            .range((token, 0u16)..=(token, u16::MAX))
+            .rev()
+            .take(last)
+            .map(|row| {
+                (
+                    row.day,
+                    DayTotals {
+                        transfers: row.transfers,
+                        volume: row.volume,
+                        moves: row.moves,
+                        moved: row.moved,
+                        holders: row.holders,
+                        issued: row.issued,
+                        retired: row.retired,
+                    },
+                )
+            })
+            .collect();
+        days.reverse();
+        days
     }
 }
 
@@ -336,14 +344,64 @@ impl Ledger for Chain {
             account: acct(account),
         });
     }
-    fn now(&self) -> u32 {
-        // (Asked only by `cancel` and `sweep`.)
-        block_seconds()
+    fn sequence(&mut self) -> Seq {
+        // ONE NUMBER OF THE CHAIN'S SEQUENCE: (the block's seconds << 32)
+        // | its place in the block. No row is read for it, and none for
+        // the time: the number's high half is the block's time.
+        psibase::get_sequence()
     }
-    fn day(&self) -> u16 {
-        // (Asked once by each movement that counts toward a token's
-        // totals, or issues or retires.)
-        tokens_core::stats::day_of(block_seconds())
+    fn log(&mut self, seq: Seq, entry: &Entry, for_issuer: bool) {
+        crate::history::record(seq, entry, for_issuer)
+    }
+    fn clean_log(&mut self, now: u32, n: u32) -> u32 {
+        crate::history::clean(now, n)
+    }
+    fn pair_head(&self, a: Account, b: Account) -> Option<Seq> {
+        crate::history::pair_head(a, b)
+    }
+    fn set_pair_head(&mut self, a: Account, b: Account, head: Option<Seq>) {
+        crate::history::set_pair_head(a, b, head)
+    }
+    fn close_day(&mut self, token: Tid, day: u16, totals: &DayTotals, now: u32) {
+        let table = table!(self, DayTable);
+        table
+            .put(&DayRow {
+                token,
+                day,
+                transfers: totals.transfers,
+                volume: totals.volume,
+                moves: totals.moves,
+                moved: totals.moved,
+                holders: totals.holders,
+                issued: totals.issued,
+                retired: totals.retired,
+            })
+            .unwrap();
+        // Up to two of the token's days that are older than the log's
+        // window go with each day that closes: one bounded range.
+        let kept_from = tokens_core::stats::day_of(now.saturating_sub(LOG_RETENTION_SECONDS));
+        let old: Vec<u16> = table
+            .get_index_pk()
+            .range((token, 0u16)..(token, kept_from))
+            .take(tokens_core::stats::PRUNE_DAYS_PER_CLOSE as usize)
+            .map(|row| row.day)
+            .collect();
+        for day in old {
+            table.erase(&(token, day));
+        }
+    }
+    fn remove_days(&mut self, token: Tid) {
+        // (A token has at most about 548 day rows: one call removes up
+        // to 1,024.)
+        let table = table!(self, DayTable);
+        let old: Vec<u16> = table
+            .get_index_pk()
+            .range((token, 0u16)..=(token, u16::MAX))
+            .map(|row| row.day)
+            .collect();
+        for day in old {
+            table.erase(&(token, day));
+        }
     }
     fn ask(&mut self, issuer: Account, token: Tid, question: &Ask) -> tokens_core::Result<Reply> {
         // THE CALL TO A TOKEN'S ISSUER. A refusal does not return: the
@@ -429,44 +487,10 @@ impl Ledger for Chain {
         // needs it checks it.
         psio::pjson::lazy::validate(data).is_ok()
     }
-    fn pending_tag(&mut self, about: &[u8]) -> u64 {
-        // THE SOURCE IS TEMPORARY: a later step gives every transfer a
-        // sequence number from the chain, and a waiting transfer's tag is
-        // then that number. Until then: the first 8 bytes of a hash of
-        // the transaction's id and the transfer's particulars (two
-        // waiting transfers of one sender to one receiver in one token
-        // have the same tag with odds of 1 in 2^64).
-        // The id of the transaction is the hash of its packed form. There
-        // is no cheaper way to learn it than asking for the transaction,
-        // which is why this is paid only by a transfer that waits and
-        // never by one that lands.
-        let transaction = psio::to_pssz(&Transact::call().getTransaction());
-        let id = psibase::sha256(&transaction);
-        let mut material = Vec::with_capacity(32 + about.len());
-        material.extend_from_slice(&id);
-        material.extend_from_slice(about);
-        let hash = psibase::sha256(&material);
-        let mut first = [0u8; 8];
-        for (to, from) in first.iter_mut().zip(hash.iter()) {
-            *to = *from;
-        }
-        // 0 means "no tag": a zero result is not used.
-        u64::from_le_bytes(first).max(1)
-    }
     fn emit(&mut self, audience: Audience, event: Event) {
-        // Kept, so that history can be paged through later: a history
-        // event of this service, which the node's indexer thread stores
-        // and indexes beside the chain's thread (gofractally/psibase#2311).
-        // It is streamed to nobody; it is read through this service's
-        // queries.
-        if event.kind() == Kind::History {
-            crate::stored::record(&event);
-        }
         // Streamed to the connections that may read it, as a UI event:
-        // the node keeps nothing of it. (A history event's data is its
-        // name and its packed arguments, which is what the index reads;
-        // this is the view's own compact form, so it must not go out as
-        // one.)
+        // the node keeps nothing of it. (What is kept of a movement is
+        // its entry in the history log: `crate::history`.)
         let packed = events::pack(&audience, &event);
         unsafe {
             psibase::native_raw::emitEvent(Kind::Ui as u32, packed.as_ptr(), packed.len() as u32)
