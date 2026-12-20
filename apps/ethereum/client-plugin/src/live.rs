@@ -26,8 +26,10 @@
 //! - `Batch` (to everybody): the batch as it is now, first among the
 //!   batches or in place of what was held of it. What the batch pays and
 //!   the signers' published signatures are too much to say, and the
-//!   latter is the signing app's: a view that selects `batch(nonce)` has
-//!   it read, and read again at this word.
+//!   latter is the signing app's, which tells the bridge nothing: a
+//!   batch's detail (`batch(nonce)`) is READ EACH TIME A VIEW OPENS a
+//!   query that selects it, and read again at this word. Between the two
+//!   it is as of when it was read.
 //! - `Credited` (to the account alone): the deposit, first among its
 //!   deposits.
 //! - `Request` (to the account alone): its withdrawal as it is now, whole.
@@ -106,6 +108,9 @@ thread_local! {
     /// does not make it again.
     static READING: RefCell<BTreeSet<Need>> = const { RefCell::new(BTreeSet::new()) };
     static READ: Signal = Signal::new();
+    /// How many live queries were opened: a batch's detail that was read
+    /// before a query was opened is read again for it.
+    static OPENS: Cell<u64> = const { Cell::new(0) };
     /// The relay's word: its plugin's live query, kept open. (Not part
     /// of what is kept for an account: it is the same for everybody.)
     static RELAY_WATCH: RefCell<Option<Relay>> = const { RefCell::new(None) };
@@ -122,6 +127,7 @@ pub fn reset() {
     EVENT_BLOCK.with(|b| b.set(0));
     LISTENING.with(|l| l.set(false));
     READING.with(|r| r.borrow_mut().clear());
+    OPENS.with(|n| n.set(0));
     RELAY_WATCH.with(|r| *r.borrow_mut() = None);
 }
 
@@ -152,6 +158,8 @@ pub enum Value {
 struct Read {
     count: u64,
     block: u32,
+    /// How many live queries had been opened when it was made.
+    opened: u64,
     value: std::result::Result<Value, String>,
 }
 
@@ -893,6 +901,9 @@ pub struct Root {
     relay: Cell<bool>,
     /// This run's answer shows what the chain has not said yet.
     pending: Cell<bool>,
+    /// The query was opened as this one (counted from 1): a batch's
+    /// detail that was read before is read again for it. 0: not said.
+    opened: u64,
 }
 
 impl Root {
@@ -1123,10 +1134,23 @@ impl Root {
     /// once two signatures are gathered. Null for no batch. Anybody's to
     /// see. `published` is the SIGNING APP'S, AS OF WHEN THE BATCH WAS
     /// READ: the bridge is not told when a signature is published. Read
-    /// when a view selects it, and again when the bridge says the batch
-    /// changed (a signature gathered, its execution proven).
+    /// each time a view opens a query that selects it, and again when the
+    /// bridge says the batch changed (a signature gathered, its execution
+    /// proven); between the two, nothing says a signature was published.
     fn batch(&self, nonce: u64) -> std::result::Result<Option<api::BatchDetail>, String> {
-        Ok(match self.get(Need::Batch(nonce))? {
+        // (Read for each query that is opened: what was read before this
+        // one was opened is let go of, and noted as needed.)
+        let need = Need::Batch(nonce);
+        KEPT.with(|kept| {
+            let mut k = kept.borrow_mut();
+            if k.reads
+                .get(&need)
+                .is_some_and(|read| read.opened < self.opened)
+            {
+                k.reads.remove(&need);
+            }
+        });
+        Ok(match self.get(need)? {
             Some(Value::Batch(detail)) => detail.map(|d| api::BatchDetail {
                 nonce: d.nonce,
                 payments: d
@@ -1230,13 +1254,14 @@ fn settle_kept() {
 /// One answer of a live query: the query run over the reads it selects,
 /// each made when it was first selected and again when something was said
 /// to have changed it. `own`: it was opened by this app's own view.
-pub async fn evaluate(query: &[u8], own: bool) -> Result<Live> {
+pub async fn evaluate(query: &[u8], own: bool, opened: u64) -> Result<Live> {
     for _ in 0..MAX_ROUNDS {
         // (Each round: who is signed in may have changed while a read was on its way.)
         settle_kept();
         let (answer, needs, relay, pending) = {
             let root = Root {
                 own,
+                opened,
                 ..Root::default()
             };
             let answer =
@@ -1276,9 +1301,10 @@ pub async fn evaluate(query: &[u8], own: bool) -> Result<Live> {
             let _reading = Reading(need.clone());
             // (The counts as they were before the read was asked: a change
             // said while it is on its way makes it be read again.)
-            let (count, folds) = (
+            let (count, folds, opens) = (
                 KEPT.with(|kept| kept.borrow().count(&need)),
                 FOLDS.with(Cell::get),
+                OPENS.with(Cell::get),
             );
             let asked_for = host::user();
             let read = crate::read(&need, &asked_for).await;
@@ -1327,6 +1353,7 @@ pub async fn evaluate(query: &[u8], own: bool) -> Result<Live> {
                             Read {
                                 count,
                                 block,
+                                opened: opens,
                                 value,
                             },
                         );
@@ -1390,10 +1417,15 @@ pub async fn serve(query: Vec<u8>) -> Result<Live> {
     });
     tell();
     start();
+    // (This query's number: see `batch`.)
+    let opened = OPENS.with(|n| {
+        n.set(n.get() + 1);
+        n.get()
+    });
     let changed = CHANGED.with(Signal::clone);
     let last: RefCell<Option<Live>> = RefCell::new(None);
     pcp::live::serve(&changed, || async {
-        let mut item = evaluate(&query, own).await?;
+        let mut item = evaluate(&query, own, opened).await?;
         let mut last = last.borrow_mut();
         if let Some(was) = last.as_ref() {
             if (was.pending, was.followed, &was.answer)

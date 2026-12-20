@@ -53,14 +53,16 @@ fn the_schema_text_says_what_the_plugin_says_of_its_schema() {
     let mut loaded = psio::graphql::GqlSchema::from_bytes(&bytes).unwrap();
     loaded.describe(&file).unwrap();
     assert_eq!(psio::graphql::to_sdl(&loaded), file);
-    // Every field of the root is described.
-    let root = &loaded.objects[loaded.query as usize];
-    for field in root.slots.iter().flatten() {
-        assert!(
-            field.description.as_deref().is_some_and(|d| !d.is_empty()),
-            "{} has no description",
-            field.name
-        );
+    // Every field is described: the root's, and each type's.
+    for object in &loaded.objects {
+        for field in object.slots.iter().flatten() {
+            assert!(
+                field.description.as_deref().is_some_and(|d| !d.is_empty()),
+                "{}.{} has no description",
+                object.name,
+                field.name
+            );
+        }
     }
     println!("{file}");
 }

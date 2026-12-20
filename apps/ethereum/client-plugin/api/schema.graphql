@@ -54,8 +54,9 @@ type Query {
   once two signatures are gathered. Null for no batch. Anybody's to
   see. `published` is the SIGNING APP'S, AS OF WHEN THE BATCH WAS
   READ: the bridge is not told when a signature is published. Read
-  when a view selects it, and again when the bridge says the batch
-  changed (a signature gathered, its execution proven).
+  each time a view opens a query that selects it, and again when the
+  bridge says the batch changed (a signature gathered, its execution
+  proven); between the two, nothing says a signature was published.
   """
   batch(nonce: UInt64!): BatchDetail
   """
@@ -218,6 +219,7 @@ type Batch {
 
 "What a batch pays and how it is signed."
 type BatchDetail {
+  "The batch's number: the vault's nonce it is signed for."
   nonce: UInt64!
   "Its payments, in the order the vault makes them."
   payments: [Payment!]!
@@ -259,15 +261,17 @@ type Relay {
   digits).
   """
   network: String!
-  "The slot of the finalized beacon block, and that block's root."
+  "The slot of the finalized beacon block."
   slot: UInt64!
+  "That block's root (64 hex digits)."
   root: String!
   "That slot's time (seconds since 1970)."
   time: UInt64!
   "The sync-committee period the relay is in."
   period: UInt64!
-  "How many execution headers the relay holds, and the most it holds."
+  "How many execution headers the relay holds."
   kept: Int!
+  "The most execution headers it holds."
   capacity: Int!
   """
   From this time on (seconds since 1970) the relay is stale, until
@@ -276,8 +280,9 @@ type Relay {
   staleAt: UInt64!
   "From this time on no finality update is taken."
   expiresAt: UInt64!
-  "The relay is stopped, and why (empty while it runs)."
+  "The relay is stopped: no proof counts until it runs again."
   paused: Boolean!
+  "Why it is stopped (empty while it runs)."
   reason: String!
   """
   The execution headers the relay took last, the newest taken first:

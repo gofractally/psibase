@@ -1231,6 +1231,29 @@ fn a_batchs_detail_is_read_when_shown_and_again_when_the_service_says_the_batch_
         (&json!([true, true, false]), Some("00ff10")),
         "{said}"
     );
+    // ANOTHER VIEW OPENS the same batch: that a provider published its
+    // signature nobody says, so the detail is read for each query that
+    // is opened, once, and the view that was open is told what it says.
+    let second = open(13, batch.request(r#"{"nonce": 0}"#));
+    let asked = serve_with(&|query| {
+        if query.contains("batch(nonce: 0)") {
+            Ok(detail_says(0, "[true,true,true]", "00ff10"))
+        } else {
+            node(query)
+        }
+    });
+    assert_eq!(asked.len(), 1, "read for the query opened, once: {asked:?}");
+    for request in [second, b] {
+        let said = batch.read(&last(request).expect("as read now").answer);
+        assert_eq!(
+            said["data"]["batch"]["published"],
+            json!([true, true, true]),
+            "{said}"
+        );
+    }
+    // (Opening something else reads no batch again.)
+    open(14, Prepared::new(PUBLIC).request("{}"));
+    assert!(queries().is_empty(), "another query opened reads no batch");
     // Now the call is said, from what is held: bytes, and nothing read.
     call(51, "batch_call", psio::to_pssz(&(0u64,)));
     let said: EthCall = psio::from_pssz(&answered(51).expect("answered").unwrap()).unwrap();

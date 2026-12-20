@@ -312,6 +312,7 @@ pub struct Payment {
     GraphqlObject,
 )]
 pub struct BatchDetail {
+    /// The batch's number: the vault's nonce it is signed for.
     pub nonce: u64,
     /// Its payments, in the order the vault makes them.
     pub payments: Vec<Payment>,
@@ -366,23 +367,26 @@ pub struct Relay {
     /// Which Ethereum network: its genesis validators root (64 hex
     /// digits).
     pub network: String,
-    /// The slot of the finalized beacon block, and that block's root.
+    /// The slot of the finalized beacon block.
     pub slot: u64,
+    /// That block's root (64 hex digits).
     pub root: String,
     /// That slot's time (seconds since 1970).
     pub time: u64,
     /// The sync-committee period the relay is in.
     pub period: u64,
-    /// How many execution headers the relay holds, and the most it holds.
+    /// How many execution headers the relay holds.
     pub kept: u32,
+    /// The most execution headers it holds.
     pub capacity: u32,
     /// From this time on (seconds since 1970) the relay is stale, until
     /// finality moves on: no proof counts.
     pub stale_at: u64,
     /// From this time on no finality update is taken.
     pub expires_at: u64,
-    /// The relay is stopped, and why (empty while it runs).
+    /// The relay is stopped: no proof counts until it runs again.
     pub paused: bool,
+    /// Why it is stopped (empty while it runs).
     pub reason: String,
     /// The execution headers the relay took last, the newest taken first:
     /// a deposit's or a batch's proof names one of the blocks the relay
