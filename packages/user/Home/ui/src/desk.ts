@@ -66,7 +66,7 @@ export const address = (app: string, path = "/") => `/@${app}${isRoute(path) ? p
 export const originOf = (app: string, where: { protocol: string; host: string }) =>
     `${where.protocol}//${app}.${where.host.slice(where.host.indexOf(".") + 1)}`;
 
-/** The most favourites that are kept. */
+/** The most stars that were kept (the stars of before: starred.ts). */
 export const MAX_FAVS = 24;
 
 export interface Desk {
@@ -75,8 +75,9 @@ export interface Desk {
     /** Where each was: its last route. */
     routes: Record<string, string>;
     /**
-     * The account's favourite apps, in the order it starred them, ONCE IT HAS EDITED THE LIST. Absent: it never has,
-     * and every app the network has is shown (`favouritesOf`). Kept on this device only, as the rest of the desk is.
+     * THE STARS OF BEFORE, where this device kept them before the account had settings (the network's panel listed
+     * "favourite" apps until 2026-12-20; it lists the open apps now, net-panel.ts). NOTHING READS THEM AND NOTHING
+     * CHANGES THEM any more: they are carried as they were kept, so that keeping the desk does not take them away.
      */
     favs?: string[];
     /** The welcome this account is in the middle of, if any (`Welcome`, below). */
@@ -290,27 +291,6 @@ export const leftTheList = (desk: Desk, loaded: Iterable<string>, mayShow: (app:
 };
 
 /**
- * THE FAVOURITES THE NETWORK'S PANEL SHOWS, of the apps this network has (`installed`, in the dock's order): the
- * account's own list where it has edited one, less what is no longer installed; EVERY installed app until then, so
- * that a new account finds each app once without looking for it.
- */
-export const favouritesOf = (desk: Pick<Desk, "favs">, installed: readonly string[]): string[] =>
-    desk.favs === undefined ? [...installed] : desk.favs.filter((app) => installed.includes(app));
-
-/** Whether `app` is one of them. */
-export const isFavourite = (desk: Pick<Desk, "favs">, app: string): boolean => desk.favs === undefined || desk.favs.includes(app);
-
-/**
- * The star beside `app` was pressed: it leaves the list or joins its end. The first edit writes the list down as it
- * was shown (every installed app), so that taking one star away leaves the others.
- */
-export const toggleFavourite = (desk: Desk, app: string, installed: readonly string[]) => {
-    if (!isApp(app) || !installed.includes(app)) return;
-    const list = desk.favs ?? [...installed];
-    desk.favs = (list.includes(app) ? list.filter((a) => a !== app) : [...list, app]).slice(0, MAX_FAVS);
-};
-
-/**
  * FUEL AS ONE NUMBER: how full the account's fuel is, in whole percent of its capacity, rounded DOWN (a tank that is
  * not full never reads 100) and held to 0..100. Both amounts are whole numbers of the billing token's smallest unit,
  * in decimal digits, as the resource service's plugin says them (`fuel()`: `balance`, `capacity`). Undefined: the
@@ -433,8 +413,10 @@ export const partedNote = (who: string, device: string): { said: string; hint: s
 
 /**
  * WHAT THE DOCK KEEPS AS THE ACCOUNT'S SETTINGS (common-lib `settings.ts`: a sealed file of the user's own, with a
- * copy on the device): how things look, and the favourite apps. `favourites` absent: the account never edited the
- * list (`favouritesOf`).
+ * copy on the device): how things look, the home screen as the person arranged it, and what each app may do.
+ * `favourites`: THE STARS OF BEFORE (the apps the person starred, in the order they starred them; absent: they never
+ * edited that list). Read for one thing, the order of a home screen that was never arranged (starred.ts `seeded`),
+ * and written by nothing.
  */
 export interface HomeSettings {
     appearance: "dark" | "auto" | "light";

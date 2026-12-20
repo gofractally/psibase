@@ -99,6 +99,7 @@ describe("which apps are open, and in what order", () => {
         d.show(MAIL);
         d.show(FORUM);
         d.open.seen(FORUM);
+        expect(d.open.list()).toEqual([FORUM, MAIL]);
         d.open.seen(FORUM);
         expect(d.open.list()).toEqual([FORUM, MAIL]);
     });

@@ -71,7 +71,7 @@ img.mark.icon { background: none; object-fit: cover; padding: 0; }
 #top .l, #top .r, #here { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .btn { display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 9px; border-radius: 8px; border: 0; background: none; color: var(--text); white-space: nowrap; min-width: 0; }
 .btn:hover, .btn[aria-expanded="true"] { background: var(--hi); }
-.btn:focus-visible, .item:focus-visible, .star:focus-visible, .cell:focus-visible, .link:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+.btn:focus-visible, .item:focus-visible, .cell:focus-visible, .link:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
 .btn b, #here b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .caret { color: var(--dim); font-size: 14px; }
 .slash { color: var(--dim); }
@@ -164,12 +164,6 @@ body[data-width="narrow"] .item.cant .again { font-size: 15px; }
 body[data-width="narrow"] .choice { padding: 6px 10px 10px; }
 body[data-width="narrow"] .seg button { min-height: 44px; }
 body[data-width="narrow"] .choice small { font-size: 15px; }
-/* One row of an app with its star (the list of every app). */
-.starred { display: flex; align-items: center; }
-.starred .item { flex: 1; }
-.star { flex: none; width: 32px; height: 32px; border: 0; border-radius: 8px; background: none; color: var(--dim); font-size: 16px; line-height: 1; }
-.star[aria-pressed="true"] { color: var(--warn); }
-.star:hover { background: var(--hi); }
 /* THE OPEN APPS (net-panel.ts): an app's row and, at its end, its close. The close is always drawn: a phone has no hover. */
 .open-row { display: flex; align-items: center; }
 .open-row .item { flex: 1; }
@@ -190,7 +184,6 @@ body[data-width="narrow"] .panel .avatar { border-radius: 50%; }
 body[data-width="narrow"] .panel .big { width: 38px; height: 38px; font-size: 17px; }
 body[data-width="narrow"] .head { font-size: 13px; min-height: 44px; padding-left: 10px; }
 body[data-width="narrow"] .link { font-size: 15px; text-transform: none; letter-spacing: 0; color: var(--acc); min-height: 44px; min-width: 44px; padding: 0 10px; }
-body[data-width="narrow"] .star { width: 44px; height: 44px; font-size: 20px; }
 body[data-width="narrow"] .said { padding: 4px 10px 10px; font-size: 15px; }
 /* (Three across: a cell is wide enough for its close to stand in its corner, 44 x 44, clear of most of the icon.) */
 body[data-width="narrow"] .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px 4px; padding: 4px; }

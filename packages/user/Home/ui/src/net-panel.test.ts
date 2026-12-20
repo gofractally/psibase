@@ -30,11 +30,14 @@ for (const narrow of [false, true]) {
         it("each open app is drawn once, in the order given", () => {
             expect(opens(drawn({ narrow, open: [WALLET, MAIL, FORUM], front: WALLET.app })).map((node) => node.attrs["data-open"])).toEqual([WALLET.app, MAIL.app, FORUM.app]);
         });
-        it("an app is its mark and then its name, as the dock says them", () => {
-            const [row] = opens(drawn({ narrow, open: [MAIL] }));
-            expect(row.tag).toBe("button");
-            expect(row.kids[0]).toEqual({ tag: "mark", attrs: { of: MAIL.app, letter: "L" }, kids: [] });
-            expect(row.kids.slice(1).map(text)).toEqual(["Letters"]);
+        it("an app is its own mark and then its name, as the dock says them", () => {
+            const rows = opens(drawn({ narrow, open: [MAIL, FORUM] }));
+            expect(rows.map((row) => row.tag)).toEqual(["button", "button"]);
+            expect(rows.map((row) => row.kids[0])).toEqual([
+                { tag: "mark", attrs: { of: MAIL.app, letter: "L" }, kids: [] },
+                { tag: "mark", attrs: { of: FORUM.app, letter: "M" }, kids: [] },
+            ]);
+            expect(rows.map((row) => row.kids.slice(1).map(text))).toEqual([["Letters"], ["Meeting Hall"]]);
         });
         it("EVERY OPEN APP HAS ITS CLOSE, a button of its own after the app's, named for the app", () => {
             const nodes = drawn({ narrow, open: [MAIL, FORUM] });

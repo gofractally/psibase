@@ -38,11 +38,11 @@ describe("a home screen that was never arranged", () => {
         expect(seeded(APPS, { favourites: [] })).toEqual(APPS);
     });
     it("what it was handed is not changed", () => {
-        const given = [...APPS];
-        const stars = [FILES.app];
+        const given = [MAIL, FORUM, WALLET, VIDEOS, FILES];
+        const stars = [FILES.app, WALLET.app];
         seeded(given, { favourites: stars });
-        expect(given).toEqual(APPS);
-        expect(stars).toEqual([FILES.app]);
+        expect(names(given)).toEqual([MAIL.app, FORUM.app, WALLET.app, VIDEOS.app, FILES.app]);
+        expect(stars).toEqual([FILES.app, WALLET.app]);
     });
 });
 
