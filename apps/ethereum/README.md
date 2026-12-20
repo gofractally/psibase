@@ -24,12 +24,18 @@ apps/ethereum/
     api/                its interface, and the schema a view's queries are prepared against
                         (schema.bin; schema.graphql is the same with every field described)
     src/queries.rs      what it asks the query service, and how it applies the service's events
-    tests/              the plugin behind a played host (live.rs, prove.rs), and its schema
+    tests/              the plugin behind a played host (live.rs, prove.rs), and its schema;
+                        page_queries.rs: what it answers the page's queries, kept as the page's fixtures
   cli/                the terminal view: a second view of the plugin  -> cli/cli.wasm.br
     tests/screen.rs     the view's queries opened on the plugin itself, its screen read as text
-  site/               the page: two sentences, until it is rebuilt on the plugin's live queries
+  site/               the page: a third view of the plugin (React), three screens  -> site/
+    src/queries/        its four queries, prepared when it is built (tools/page-queries.mjs -> src/generated/)
+    src/fixtures/       the plugin's own bytes for each state the page draws: what its tests read
+    src/lib/            the plugin's calls, an amount, an address, the state words: one place each
+    src/screens/        Bridge, Relay, About
   offchain/contracts/ EthVault.sol, its build record and runtime hash; NOT deployed here
   offchain/fixtures/  makes the test evidence: the vault run in an EVM (its own workspace; native, NOT deployed)
+  tools/              page-queries.mjs (prepares the page's queries), app-folder.mjs (lays out ethereum.app/)
   tests/walk.sh       the first-time walk on a real chain, from the command line
   build.sh            ./build.sh makes ethereum.app/; ./build.sh test
 ```
@@ -37,11 +43,14 @@ apps/ethereum/
 The service, the query service, the rules, the client plugin and the
 terminal view are one Cargo workspace. The plugin is built for
 `wasm32-wasip1` (it links the service's crate, for the actions and the
-events), the terminal view for `wasm32-unknown-unknown`.
+events), the terminal view for `wasm32-unknown-unknown`. The page is a
+workspace of the repository's yarn (`@psibase/ethereum-ui`); building it
+needs Node 22 and the repository's build directory (`PSIBASE_BUILD`, for
+the tool that prepares its queries).
 
 ```sh
 ./build.sh                        # everything, then ethereum.app/
-./build.sh test                   # the rules (2), the test evidence (16), the plugin (23), the terminal view (7), 5 tests on a simulated chain
+./build.sh test                   # the rules (2), the test evidence (16), the plugin (24), the page (56), the terminal view (7), 5 tests on a simulated chain
 ./build.sh fixtures               # writes the Ethereum test evidence again (see below)
 ../../tools/check-app ethereum    # the four checks; deploys signing and eth-relay first
 ```
@@ -144,21 +153,54 @@ terminal view reads the steps from a file the user names.
   Deposit, Withdraw, Activity, Explorer, Relay), all drawn from four live
   queries of the plugin (`cli/src/queries.rs`). It has no fetch, cache or
   event handler, and no key that reads again.
-- **The page** (`site/`) is two sentences. It is being rebuilt on the
-  plugin's live queries; until then the terminal view shows the bridge.
+- **The page** (`site/`, at `eth.<network>`, drawn in Home's frame; opened
+  as a tab of its own it hands the tab to Home at the same place): three
+  screens, all drawn from four live queries of the plugin
+  (`site/src/queries/`, prepared when the page is built against
+  `client-plugin/api/schema.bin`) and read through the generated types.
+  - **Bridge** (`/`): what the bridge holds for the account, as an amount
+    of the token `eth`; Move in (an amount, then the call to the vault for
+    the person's own Ethereum wallet: network, address, ETH, data) and
+    Move out (an address and an amount; the fee and what will be taken
+    before the press); "Under way", each withdrawal and deposit with its
+    state in a few words (credited; waiting for a batch; in batch N,
+    signed k of 3; paid; cancelled), what the chain has not said yet
+    marked so, Cancel where the plugin says `canCancel`; a withdrawal in
+    a batch opens the batch in place (its payments, who signed, and the
+    call that executes it once two have); and the bridge's totals. To
+    nobody signed in: the totals, and words to sign in. A bridge not set
+    up, or stopped, is said, with nothing to press.
+  - **Relay** (`/relay`): the relay's final slot and its time, the headers
+    it holds of how many, when it goes stale, whether it is stopped and
+    why, and the blocks as they become final. The mark is "live" only
+    when the answer is followed and the relay is current.
+  - **About** (`/about`): the bridge's terms as it says them, and how a
+    move in and a move out go. Every "i" on the other two leads here.
 
-| Service action | Plugin intent | Terminal screen, key |
-|---|---|---|
-| (Ethereum) `vault.deposit(account)` | `deposit_call(amount)`: shown, not sent | Deposit (2) `d` |
-| `deposit(block, fact)` with its evidence | `prove(steps)` | Relay (6) `p`, a file's path |
-| `withdraw(address, amount)` | `withdraw(address, amount)` | Withdraw (3) `w` |
-| `cancel(request)` | `cancel(request)` | Activity (4) `c` |
-| `makeBatch()` | `make_batch()` | Relay (6) `m` |
-| `gather(batch, signer)` | `gather(batch, signer)` | a batch on Explorer (5), `g` |
-| (Ethereum) `vault.execute(...)` | `batch_call(nonce)`: shown, not sent | a batch, `x` |
-| (Ethereum) `vault.claimFor(recipient)` | `claim_call(recipient)`: shown, not sent | Relay (6) `c` |
-| `complete(batch, block, fact)`, `relay(fact, child)` with their evidence | `prove(steps)` | Relay (6) `p` |
-| `requestKeys`, `init` | the service account's own, once: not a user's | |
+  It has no fetch, timer, cache or event handler. It calls four of the
+  plugin's functions (`withdraw`, `cancel`, `deposit_call`, `batch_call`)
+  and no other plugin. Nothing in it reads again by itself: where a query
+  ended or is not followed there is "Read again", which opens it again.
+  What it works out for itself is one sum (the amount and the fee), the
+  units of an amount typed (the plugin's rule and words,
+  `site/src/lib/amount.ts`, tested on the plugin's own cases), and an
+  address's checksum form. Its tests (`./build.sh test`) draw every state
+  from the plugin's own bytes (`site/src/fixtures/`, which
+  `client-plugin/tests/page_queries.rs` writes and holds to what the
+  plugin answers) behind a played plugin.
+
+| Service action | Plugin intent | Terminal screen, key | Page |
+|---|---|---|---|
+| (Ethereum) `vault.deposit(account)` | `deposit_call(amount)`: shown, not sent | Deposit (2) `d` | Bridge, Move in |
+| `deposit(block, fact)` with its evidence | `prove(steps)` | Relay (6) `p`, a file's path | |
+| `withdraw(address, amount)` | `withdraw(address, amount)` | Withdraw (3) `w` | Bridge, Move out |
+| `cancel(request)` | `cancel(request)` | Activity (4) `c` | Bridge, a row's Cancel |
+| `makeBatch()` | `make_batch()` | Relay (6) `m` | |
+| `gather(batch, signer)` | `gather(batch, signer)` | a batch on Explorer (5), `g` | |
+| (Ethereum) `vault.execute(...)` | `batch_call(nonce)`: shown, not sent | a batch, `x` | Bridge, a row's batch |
+| (Ethereum) `vault.claimFor(recipient)` | `claim_call(recipient)`: shown, not sent | Relay (6) `c` | |
+| `complete(batch, block, fact)`, `relay(fact, child)` with their evidence | `prove(steps)` | Relay (6) `p` | |
+| `requestKeys`, `init` | the service account's own, once: not a user's | | |
 
 ## What it depends on
 
@@ -341,15 +383,23 @@ accepts by `runtime.keccak`: it is a change of the bridge, not of a test.
   batch's `published` is as of when its detail was read (when a view
   opened it, or the bridge last said the batch). In the terminal view,
   leaving a batch and opening it again reads it again.
-- **The page is not rebuilt.** It says so, in two sentences. The old
-  page's script and its browser test (`tests/page.mjs`) are deleted.
-- **Not run: a client.** The plugin and the terminal view are tested
-  behind a played host (the node, the wallet's and the relay's plugins
-  are the tests'). Neither was run in `clpsi` or a browser against a
-  node, and the service's events were not read off a real node's stream:
-  the chain tests read them from the simulated chain, and
-  `tests/walk.sh` reads the deployed query service with the plugin's
-  queries, but listens to nothing.
+- **The page does less than the terminal view.** It has no Ethereum
+  wallet: it sends nothing to Ethereum, and shows the call (to move in,
+  to execute a batch) for a wallet of the person's own. It has no
+  `prove`, `make_batch`, `gather` or `claim_call`: publishing a proof,
+  making a batch, gathering a signature and claiming a failed payment are
+  the terminal view's. It lists what the plugin holds (an account's
+  newest 50 of each) with no search and no paging, and a deposit carries
+  no time, so "Under way" is the withdrawals, then the deposits, each
+  newest first.
+- **Not run: a client.** The plugin, the terminal view and the page are
+  tested behind a played host (the node, the wallet's and the relay's
+  plugins are the tests'; for the page, the plugin's answers are its own
+  bytes, played). None was run in `clpsi` or a browser against a node,
+  and the service's events were not read off a real node's stream: the
+  chain tests read them from the simulated chain, and `tests/walk.sh`
+  reads the deployed query service with the plugin's queries, but
+  listens to nothing.
 - **The vault and an Ethereum node are outside programs.** The walk has no
   Ethereum node: it uses the test chain's blocks and proofs (above) and a
   TEST beacon chain.
