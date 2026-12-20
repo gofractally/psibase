@@ -1,6 +1,11 @@
 // DUMMY HOOKS for the pages' walk (pages-walk.mjs): what `/common/common-lib.js` gives a page, answered by the walk
 // instead of the network. Not shipped: the package's site has no such file; the network's own library is served there.
+//
+// What a page READS is not here: the pages read only `/live.js`, which the walk plays with stub-live.js. Here is who
+// is signed in, the names coder, and the supervisor's `functionCall` (a send, `describe`, `seats`, `ask-said`).
 const said = async (path, body) => (await fetch(path, { method: "POST", body: JSON.stringify(body) })).json();
+/** For the walk's waiting: `busy` counts what was asked of the walk and is not yet handed to the page (here and in stub-live.js). */
+const walk = (window.__walk ??= { busy: 0, checks: 0 });
 const who = new URLSearchParams(location.search).get("as") ?? (await said("/__walk/who", {})).user;
 export const account = { ready: Promise.resolve(who), current: who };
 export const ownsTab = () => window.parent === window;
@@ -10,36 +15,13 @@ export const dockOrigin = () => `${location.protocol}//home.${location.host.spli
 export { accountName, accountNumber } from "/common/account-codec.ts";
 export const getSupervisor = () => ({
     functionCall: async ({ service, plugin, intf, method, params }) => {
-        const reply = await said("/__walk/plugin", { service, plugin, intf, method, params, user: who });
-        if (reply.error) throw new Error(reply.error);
-        return reply.value;
-    },
-});
-// THE READ FLOOR, as the network's library keeps it (common-lib `read-floor.ts`): an event raises it to the
-// event's block BEFORE the page's handlers run, and the library's `fetch` says it to the node on a POST of
-// /graphql or /pql (`Psibase-At-Least-Block`). `window.__plain` is the browser's own fetch, which says nothing:
-// what a page would be using had it taken `fetch` before the library loaded.
-let floor = 0;
-const plain = window.fetch.bind(window);
-window.__plain = plain;
-window.fetch = (input, init = {}) => {
-    const url = new URL(typeof input === "string" ? input : input.url, location.href);
-    if (floor && (init.method ?? "GET") === "POST" && /^\/(graphql|pql)$/.test(url.pathname)) init = { ...init, headers: { ...init.headers, "Psibase-At-Least-Block": String(floor) } };
-    return plain(input, init);
-};
-// The app's client plugin, as a page hears it: the walk says an event by `window.__tell(name, args, block)`.
-const heard = new Map();
-window.__tell = (name, args, block) => {
-    if (Number.isSafeInteger(block) && block > floor) floor = block;
-    (heard.get(name) ?? []).forEach((fn) => fn(args, { block }));
-};
-// Its calls (`call(method, args)`, arguments by name) are answered by the walk as the plugin would answer the one
-// who is signed in. The host holds the page's read floor for them too, so the floor goes with each.
-export const clientPlugin = () => ({
-    on: (name, fn) => void heard.set(name, [...(heard.get(name) ?? []), fn]),
-    call: async (method, args = {}) => {
-        const reply = await said("/__walk/client", { method, args, user: who, floor });
-        if (reply.error) throw new Error(reply.error);
-        return reply.value;
+        walk.busy++;
+        try {
+            const reply = await said("/__walk/plugin", { service, plugin, intf, method, params, user: who });
+            if (reply.error) throw new Error(reply.error);
+            return reply.value;
+        } finally {
+            walk.busy--;
+        }
     },
 });

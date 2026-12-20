@@ -26,6 +26,8 @@ a { color: var(--ac); text-decoration: none; font-weight: 600; }
 .uv-top small { display: block; font-size: 11px; letter-spacing: .14em; text-transform: uppercase; opacity: .85; }
 .uv-top h1 { margin: 0; font: 700 26px/1.1 var(--serif); overflow-wrap: anywhere; }
 .uv-as { margin-left: auto; font-size: 13px; text-align: right; }
+.uv-notlive { margin-left: auto; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; opacity: .7; }
+.uv-as + .uv-notlive { margin-left: 0; }
 .uv-body { max-width: 700px; margin: 0 auto; padding: 16px 20px 56px; }
 .uv-back { display: inline-flex; align-items: center; min-height: 44px; font-size: 15px; }
 .uv-kick { margin: 2px 0 14px; padding-bottom: 10px; border-bottom: 3px double var(--ac); font: italic 15px/1.35 var(--serif); }

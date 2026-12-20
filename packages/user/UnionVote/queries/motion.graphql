@@ -1,0 +1,10 @@
+# A motion's page: the motion, with what the reader did in it.
+query Motion($id: String!) {
+  motion(id: $id) {
+    id union unionNumber proposer title opened closes ended state
+    yes no total needed passed cannotPass executed closed secondsLeft voted youMoved
+    votes { member number yes votes when }
+    notVoted { account number votes you }
+    actions { sender service method rawData }
+  }
+}

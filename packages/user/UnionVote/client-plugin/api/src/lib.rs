@@ -20,6 +20,8 @@
 //! (Voting is done on Union Vote's page in the browser, through the
 //! service's `/plugin.wasm`.)
 
+pub mod live;
+
 use psibase_client_plugin::interface;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
@@ -93,6 +95,18 @@ interface! {
         fn unions() -> Vec<Union>;
         /// One union by its account name.
         fn union(account: String) -> Union;
+        /// A LIVE QUERY: `query` is prepared against the schema this
+        /// plugin publishes ([`live::SCHEMA`]), and it is answered again
+        /// whenever what it selects changes in what the plugin holds. See
+        /// [`live`] for the fields, and for what is kept current and what
+        /// is as of the last read. It asks the user nothing, and nothing
+        /// is read because time passed.
+        fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
+        /// THE PERSON DID SOMETHING OR WENT SOMEWHERE: everything the
+        /// plugin holds is read once more, now, and the open live queries
+        /// are answered again where it differs. With nothing held nothing
+        /// is read. It fails with why a read failed; what was held stays.
+        fn check();
     }
 }
 

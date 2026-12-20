@@ -6,13 +6,17 @@
 // goes with it), and on Continue hands back `said`: a record the plugin packed and reads again in `wrap`.
 // It sends nothing itself. Back and Cancel are Home's.
 //
-// WHICH MEMBER THE PARENT IS (gofractally/psibase#2718). Home says the parent by its NAME. The union's record, read
-// here, says each member by the text of its NUMBER, which for a name that does not fit the number is `#…` and never
-// the name. So the parent's row is found by the text of the number of its name (`numberText`: the network's own
-// coder says both), and never by the name: a member whose name is hashed was told it "is not a member" of its own
-// union, above the button that opened its motion.
+// THE UNION IS READ AS A LIVE QUERY OF THE APP'S CLIENT PLUGIN (`/live.js`, ../queries/asked.graphql), once: the
+// form is drawn from its first answer and is the person's from then on.
+//
+// WHICH MEMBER THE PARENT IS (gofractally/psibase#2718). Home says the parent by its NAME; whoever is signed in at
+// the plugin need not be the parent. The plugin says each member with the text of its NUMBER (`number`), which for
+// a name that does not fit the number is `#…` and never the name. So the parent's row is found by the text of the
+// number of its name (`numberText`: the network's own coder says both), and never by the name: a member whose name
+// is hashed was told it "is not a member" of its own union, above the button that opened its motion.
 import { accountName, accountNumber, dockOrigin } from "/common/common-lib.js";
-import { UNION, ask, count, h, plugin, reasonOf, span } from "/lib.js";
+import { count, h, plugin, reasonOf, span } from "/lib.js";
+import { watch } from "/live.js";
 
 const DOCK = 1;
 const page = document.getElementById("page");
@@ -35,10 +39,21 @@ const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).jo
 /** The text of the number of the account `name` names; empty: it is no account's name. */
 const numberText = (name) => accountName(accountNumber(name));
 
+/** The union `account` as the plugin answers it first; null: there is none. A read that failed is thrown in its words. */
+const unionOf = (account) =>
+    new Promise((resolve, reject) => {
+        const stop = watch("asked", { account }, (item) => {
+            // (Stopped once this answer has been handed over: `stop` is not there yet while the first one is.)
+            queueMicrotask(() => stop());
+            if (item.error) reject(new Error(item.error));
+            else resolve(item.data.union);
+        });
+    });
+
 const drawWhole = async ({ account, parent, actions }) => {
-    const [{ union }, lines] = await Promise.all([ask(`query { union(account: "${account}") { ${UNION} } }`), Promise.all(actions.map((action) => host("render-action", { action })))]);
+    const [union, lines] = await Promise.all([unionOf(account), Promise.all(actions.map((action) => host("render-action", { action })))]);
     const written = numberText(parent);
-    const seat = union?.members.find((m) => m.account === written);
+    const seat = union?.members.find((m) => m.number === written);
     const says = actions.map((a, i) => lines[i]?.headline ?? `${a.service}: ${a.method}`);
     const title = h("input", { class: "uv-box", id: "title", name: "title", maxlength: "120", required: true, autocomplete: "off", value: says[0].slice(0, 120) });
     const yes = h("input", { type: "checkbox", id: "vote-yes", checked: true });

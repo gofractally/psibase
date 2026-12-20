@@ -1,0 +1,5 @@
+# The start page: the reader's unions, and the motions that wait for its vote.
+query Home {
+  unions { account number yours totalVotes needed members { account } }
+  awaiting { id title proposer state passed executed closed yes total needed closes ended secondsLeft }
+}

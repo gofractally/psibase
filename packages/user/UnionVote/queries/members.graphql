@@ -1,0 +1,4 @@
+# The members of a motion's union, for the motion's page: each with its votes, and which one the reader is.
+query Members($account: String!) {
+  union(account: $account) { account number yours members { account number votes you } }
+}

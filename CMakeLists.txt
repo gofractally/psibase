@@ -1383,14 +1383,21 @@ add_dependencies(MultiAuth AuthMultiNew_js)
 
 # Union Vote (packages/user/UnionVote): built and in the package index, so that a chain can install it and
 # the App Store can list it (its postinstall and postboot: `appstore.listIfReady`). Its site's modules are
-# built by packages/system/MultiAuth/ui/roles-ui.cmake (UnionVoteUi).
+# built by packages/system/MultiAuth/ui/roles-ui.cmake (UnionVoteUi). Its pages' live queries
+# (packages/user/UnionVote/queries), prepared against the schema its client plugin publishes, and PSIO's run
+# time that reads their answers, are written beside the site by UnionVoteQueries (site-queries/dist).
+psibase_plain_page_queries(UnionVoteQueries
+    SCHEMA ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/UnionVote/client-plugin/api/schema.bin
+    QUERIES ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/UnionVote/queries
+    OUT ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/UnionVote/site-queries/dist
+)
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/UnionVote.psi
     PATH packages/user/UnionVote
     TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS UnionVoteUi
+    DEPENDS UnionVoteUi UnionVoteQueries
 )
-add_dependencies(UnionVote_ext UnionVoteUi)
+add_dependencies(UnionVote_ext UnionVoteUi UnionVoteQueries)
 
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/TestDefiner.psi
