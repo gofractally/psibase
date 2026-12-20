@@ -201,7 +201,7 @@ await step(p, "the list says no number of tokens, has a line only for what is no
 
 const TC = () => made.get("tc");
 let unique = "";
-await step(p, "a token is given a name of the person's own on its screen: the list shows it at once with the unique name under it; at most 24 characters; Escape leaves it", async () => {
+await step(p, "a token is given a name of the person's own on its screen: the list shows it at once with the unique name under it; at most 24 characters; a hidden character is refused; Escape leaves it", async () => {
     loads = 0;
     await row(TC()).click();
     await page.waitForURL(`${APP}/token/${TC()}`, { timeout: T });
@@ -218,6 +218,14 @@ await step(p, "a token is given a name of the person's own on its screen: the li
     check((await h.field.inputValue()).length === 24, `the field holds ${(await h.field.inputValue()).length} characters`);
     check((await h.field.getAttribute("aria-label")) === `Your name for ${unique}`, `the field is called "${await h.field.getAttribute("aria-label")}"`);
     await main().getByText("Kept on this device only.").waitFor({ timeout: T });
+    // A name with a character that is not shown (a right-to-left override, as a paste brings one): refused in the
+    // plugin's words, the form stays, and nothing is kept.
+    await h.field.fill("Rainy\u202Eday");
+    await h.field.press("Enter");
+    const refusal = main().locator('[data-testid="own-name-refused"]');
+    await refusal.waitFor({ timeout: T });
+    check((await refusal.innerText()).includes("no character that is not shown"), `the refusal says "${(await refusal.innerText()).trim()}"`);
+    check((await h.own.count()) === 0, "a refused name was kept");
     // Escape: nothing is kept.
     await h.field.press("Escape");
     await h.form.waitFor({ state: "detached", timeout: T });
@@ -318,7 +326,7 @@ await step(p, "Arrange: a row is moved by its arrows and dragged by its grip, th
     return `now ${order.join(" ")}`;
 });
 
-await step(p, "By issuer: a group for each issuer; a press folds one away and the fold is kept after a load; what is typed in the box opens it; a group is moved by its arrows", async () => {
+await step(p, "By issuer: a group for each issuer; a press folds one away and the fold is kept after a load; what is typed in the box opens it and offers no fold; a group is moved by its arrows", async () => {
     const mine = order.filter((id) => !psi.includes(id));
     await byIssuer().click();
     await page.locator(`main [data-testid="by-issuer"][aria-pressed="true"]`).waitFor({ timeout: T });
@@ -342,8 +350,13 @@ await step(p, "By issuer: a group for each issuer; a press folds one away and th
     // A search finds what is in a folded group, and leaves the fold as it was.
     await find().fill("rainy");
     await listed('typing "rainy" with its group folded', [TC()]);
+    // What a search found offers NO fold: its head names the issuer and cannot be pressed (a fold pressed here would
+    // be kept unseen, and found when the box is emptied).
+    check((await head(own.issuer).locator('[data-testid="issuer-head"] [data-name]').innerText()).trim() === `@${own.issuer}`, "what a search found is not headed by its issuer");
+    check((await page.locator(`${LIST} [data-testid="issuer-fold"]`).count()) === 0, "a group can be folded while a search is answered");
     await find().fill("");
     await listed("the box emptied", order.filter((id) => psi.includes(id)));
+    check((await groups()).find((g) => g.issuer === own.issuer)?.open === false, "the fold did not outlast the search");
     await head(own.issuer).locator('[data-testid="issuer-fold"]').click();
     await listed(`${A}'s group opened`, [...(await groups()).flatMap((g) => g.tokens)]);
     let said = `groups ${drawn.map((g) => `@${g.issuer}`).join(", ")}`;

@@ -27,6 +27,7 @@ use crate::names;
 use crate::plugin::Tokens;
 use psibase_client_plugin::{self as pcp, table, Error, Page, Result, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A person's own name for one token.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -73,8 +74,10 @@ impl OwnList {
 
 pub const NAME_TOO_LONG: &str = "A name of your own is at most 24 characters.";
 pub const NAME_NOT_TEXT: &str = "A name of your own is one line of text.";
+pub const NAME_HIDDEN: &str =
+    "A name of your own has no character that is not shown: type it again.";
 pub const TOO_MANY_NAMES: &str =
-    "You have named 500 tokens on this device: take a name away first.";
+    "You have named 500 of the tokens in your list on this device: take a name away first.";
 pub const NOT_LISTED: &str = "That token is not in your list.";
 pub const NOT_AN_ISSUER: &str = "None of your tokens is issued by that account.";
 pub const CHANGED_ELSEWHERE: &str =
@@ -83,13 +86,55 @@ pub const CHANGED_ELSEWHERE: &str =
 // ---------------------------------------------------------------------
 // What needs no host
 
+/// A character that is written as nothing, or that turns the text around
+/// it: a zero-width space, the marks of a direction (an override, an
+/// embedding, an isolate), a soft hyphen, a filler, a tag. A name that
+/// held one could look empty, or read backwards.
+fn hidden(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
+}
+
+/// A character that is written only WITH another: the two joiners (an
+/// emoji of several, a script that needs one) and the variation
+/// selectors (an emoji's form). They pass inside a name; a name made of
+/// nothing else is not one.
+fn joins(c: char) -> bool {
+    matches!(c, '\u{200C}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}')
+}
+
 /// A name of a person's own as it is kept: the spaces around it dropped.
-/// Empty: no name. Refused: more than [`NAME_MAX`] characters, or a
-/// character that is not written (a line break, a tab, any control).
+/// Empty: no name. Refused: more than [`NAME_MAX`] characters; a
+/// character that is not written (a line break, a tab, any control); a
+/// character that is not SHOWN or that turns the text around it
+/// ([`hidden`]); a name with nothing in it that is shown.
 pub fn checked_name(name: &str) -> std::result::Result<String, &'static str> {
     let name = name.trim();
     if name.chars().any(char::is_control) {
         return Err(NAME_NOT_TEXT);
+    }
+    if name.chars().any(hidden) || (!name.is_empty() && name.chars().all(joins)) {
+        return Err(NAME_HIDDEN);
     }
     if name.chars().count() > NAME_MAX {
         return Err(NAME_TOO_LONG);
@@ -99,38 +144,62 @@ pub fn checked_name(name: &str) -> std::result::Result<String, &'static str> {
 
 /// `items` in a person's order: those that have a place in `order`, as
 /// `order` has them; then the rest, in the order they came in. (So a
-/// token or an issuer that is new to the list appears at its end.)
-fn in_order<T: Copy + PartialEq>(mut items: Vec<T>, order: &[T]) -> Vec<T> {
+/// token or an issuer that is new to the list appears at its end.) The
+/// places are looked up in ONE map made of `order` once.
+fn in_order<T: Copy + Ord>(mut items: Vec<T>, order: &[T]) -> Vec<T> {
+    let mut place: BTreeMap<T, usize> = BTreeMap::new();
+    for (at, placed) in order.iter().enumerate() {
+        place.entry(*placed).or_insert(at);
+    }
     // (Stable: what has no place keeps the order it came in.)
-    items.sort_by_key(|item| {
-        order
-            .iter()
-            .position(|placed| placed == item)
-            .unwrap_or(usize::MAX)
-    });
+    items.sort_by_key(|item| place.get(item).copied().unwrap_or(usize::MAX));
     items
 }
 
 /// `order` with `item` put just before `beside`, or just after it.
-/// `listed`: what is listed now, in the person's order. What `order` held
-/// that is not listed now keeps its place after them (it comes back where
-/// it was among those when it is listed again). None: one of the two is
-/// not listed, or they are the same.
-fn placed<T: Copy + PartialEq>(
+/// `listed`: what is listed now, in the person's order.
+///
+/// THE MOVE IS MADE IN THE WHOLE ORDER: the places kept (of what is
+/// listed now and of what is not), then what is listed and has no place
+/// yet. So what is NOT listed now stays between the neighbours it had: a
+/// token that left the list comes back where it was among them, unless
+/// the person moved one of those meanwhile.
+///
+/// Past [`MOST_PLACES`] the places of what is not listed now are given
+/// up, the last first; what is listed keeps its place. None: one of the
+/// two is not listed, or they are the same.
+fn placed<T: Copy + Ord>(
     listed: &[T],
     order: &[T],
     item: T,
     beside: T,
     after: bool,
 ) -> Option<Vec<T>> {
-    if item == beside || !listed.contains(&item) {
+    if item == beside || !listed.contains(&item) || !listed.contains(&beside) {
         return None;
     }
-    let mut next: Vec<T> = listed.iter().copied().filter(|x| *x != item).collect();
+    let mut seen: BTreeSet<T> = BTreeSet::from([item]);
+    let mut next: Vec<T> = order
+        .iter()
+        .chain(listed)
+        .copied()
+        .filter(|x| seen.insert(*x))
+        .collect();
     let at = next.iter().position(|x| *x == beside)?;
     next.insert(if after { at + 1 } else { at }, item);
-    next.extend(order.iter().copied().filter(|x| !listed.contains(x)));
-    next.truncate(MOST_PLACES);
+    let mut over = next.len().saturating_sub(MOST_PLACES);
+    if over > 0 {
+        let here: BTreeSet<T> = listed.iter().copied().collect();
+        let mut at = next.len();
+        while over > 0 && at > 0 {
+            at -= 1;
+            if !here.contains(&next[at]) {
+                next.remove(at);
+                over -= 1;
+            }
+        }
+        next.truncate(MOST_PLACES);
+    }
     Some(next)
 }
 
@@ -185,9 +254,22 @@ pub fn issuer_moved(
 }
 
 /// The number of a token's issuer, as a row holds the account (a
-/// spelling, or the `#` text of its number); 0: none.
-fn issuer_of(token: &api::TokenInfo) -> u64 {
-    names::number_of(&token.issuer).unwrap_or(0)
+/// spelling, or the `#` text of its number).
+///
+/// A ROW WHOSE ISSUER DOES NOT READ AS AN ACCOUNT IS NOT LISTED UNDER A
+/// GUESS: it fails, saying which token. (The wallet writes that text from
+/// a number itself, `state::token_info` and `names::called`: one that
+/// does not read back is a fault of the plugin's, and a group of "no
+/// issuer" that can be neither folded nor moved would hide it.)
+fn issuer_of(token: &api::TokenInfo) -> std::result::Result<u64, String> {
+    names::number_of(&token.issuer)
+        .filter(|number| *number != 0)
+        .ok_or_else(|| issuer_not_read(token.id, &token.issuer))
+}
+
+/// What is said of a token whose issuer does not read as an account.
+pub fn issuer_not_read(token: u32, issuer: &str) -> String {
+    format!("The issuer of token #{token} cannot be read as an account (\"{issuer}\"): your list is not shown under a guess.")
 }
 
 /// A token as the list shows it: the wallet's row of it, under the
@@ -208,13 +290,18 @@ fn listed(row: api::TokenFigures, own: &OwnList) -> api::ListedToken {
 
 /// THE LIST: the wallet's rows of the user's tokens (`rows`, in any
 /// order; `more`: the user has more than these) as the person arranged
-/// them.
-pub fn arrange(rows: Vec<api::TokenFigures>, more: bool, own: &OwnList) -> api::TokenList {
+/// them. It fails where a row's issuer does not read as an account
+/// ([`issuer_of`]).
+pub fn arrange(
+    rows: Vec<api::TokenFigures>,
+    more: bool,
+    own: &OwnList,
+) -> std::result::Result<api::TokenList, String> {
     let searchable = rows.len() > SEARCH_FROM;
     let of: Vec<(u32, u64)> = rows
         .iter()
-        .map(|row| (row.token.id, issuer_of(&row.token)))
-        .collect();
+        .map(|row| Ok((row.token.id, issuer_of(&row.token)?)))
+        .collect::<std::result::Result<_, String>>()?;
     let ids = in_order(of.iter().map(|(id, _)| *id).collect(), &own.order);
     let mut rows: Vec<Option<api::TokenFigures>> = rows.into_iter().map(Some).collect();
     // (Each row once, in the person's order.)
@@ -245,7 +332,7 @@ pub fn arrange(rows: Vec<api::TokenFigures>, more: bool, own: &OwnList) -> api::
             })
             .collect();
         for token in tokens {
-            let issuer = issuer_of(&token.token);
+            let issuer = issuer_of(&token.token)?;
             if let Some((_, group)) = groups.iter_mut().find(|(of, _)| *of == issuer) {
                 if group.tokens.is_empty() {
                     group.issuer = token.token.issuer.clone();
@@ -255,13 +342,14 @@ pub fn arrange(rows: Vec<api::TokenFigures>, more: bool, own: &OwnList) -> api::
         }
         groups.into_iter().map(|(_, group)| group).collect()
     };
-    api::TokenList {
+    Ok(api::TokenList {
         groups,
         by_issuer: own.by_issuer,
         searchable,
         more,
         no_match: String::new(),
-    }
+        searched: false,
+    })
 }
 
 /// Whether a token of the list is what a person searched for. `typed`:
@@ -278,18 +366,20 @@ fn matches(token: &api::ListedToken, typed: &str) -> bool {
         || has(&token.token_name)
         || has(&token.token.label)
         || names::number_of(typed)
-            .is_some_and(|account| account != 0 && account == issuer_of(&token.token))
+            .is_some_and(|account| account != 0 && issuer_of(&token.token) == Ok(account))
 }
 
 /// The list with only what `search` finds. Nothing typed, or a list too
 /// short to be searched: the list as it is. A group none of whose tokens
-/// is found is left out; none is folded; where nothing is found the list
-/// says so ([`NO_MATCH`]).
+/// is found is left out; none is folded, and the list says that it is
+/// what a search found (`searched`: a view offers no fold then); where
+/// nothing is found the list says so ([`NO_MATCH`]).
 pub fn searched(mut list: api::TokenList, search: &str) -> api::TokenList {
     let typed = search.trim().to_lowercase();
     if typed.is_empty() || !list.searchable {
         return list;
     }
+    list.searched = true;
     for group in &mut list.groups {
         group.tokens.retain(|token| matches(token, &typed));
         group.folded = false;
@@ -304,10 +394,12 @@ pub fn searched(mut list: api::TokenList, search: &str) -> api::TokenList {
 // ---------------------------------------------------------------------
 // The kept row
 
-/// What the signed-in person made of their list on this device; nothing
-/// (an empty row) for nobody, and for a person who changed nothing.
-pub async fn kept() -> Result<OwnList> {
-    let user = names::me();
+/// What the person whose account's number is `user` made of their list
+/// on this device; nothing (an empty row) for nobody, and for a person
+/// who changed nothing. (A live query asks it for the account signed in
+/// when it is answered, and keeps what it read under that number:
+/// `live::Need::OwnList`.)
+pub async fn kept_of(user: u64) -> Result<OwnList> {
     if user == 0 {
         return Ok(OwnList::default());
     }
@@ -362,10 +454,9 @@ async fn listed_now() -> Result<Vec<(u32, u64)>> {
     let rows = Tokens
         .figures(None, Page::first(pcp::page::MAX_PAGE))
         .await?;
-    Ok(rows
-        .nodes()
-        .map(|row| (row.token.id, issuer_of(&row.token)))
-        .collect())
+    rows.nodes()
+        .map(|row| Ok((row.token.id, issuer_of(&row.token).map_err(Error::new)?)))
+        .collect()
 }
 
 /// The issuer a view named, among the issuers of the listed tokens: by
@@ -379,29 +470,59 @@ fn issuer_named(issuer: &str, tokens: &[(u32, u64)]) -> Result<u64> {
 // ---------------------------------------------------------------------
 // The intents (`api::Api`: who may call each is `callers`)
 
+/// `names` with `name` as the person's own name for `token` (empty: the
+/// name is taken away). A token is named by its NUMBER alone and nothing
+/// is read to name it: a name for a token the person does not hold, or
+/// for a number no token has, is kept like any other.
+///
+/// NAMES ARE NOT TAKEN AWAY WHEN A TOKEN LEAVES THE LIST (it comes back
+/// under its name). So that the names of tokens long gone never stand in
+/// the way: a new name past [`MOST_NAMES`] takes the place of the OLDEST
+/// name of a token that is not in `listed` (the person's list now; None:
+/// not read, since it is read only at the bound). Refused
+/// ([`TOO_MANY_NAMES`]) only where every kept name is of a listed token:
+/// each of those is in the list, to be found and taken away.
+pub fn named(
+    names: &mut Vec<OwnName>,
+    token: u32,
+    name: &str,
+    listed: Option<&[u32]>,
+) -> std::result::Result<(), &'static str> {
+    let had = names.iter().position(|own| own.token == token);
+    match (had, name.is_empty()) {
+        (Some(at), true) => {
+            names.remove(at);
+        }
+        (Some(at), false) => names[at].name = name.to_string(),
+        (None, true) => {}
+        (None, false) => {
+            if names.len() >= MOST_NAMES {
+                let gone = listed
+                    .and_then(|listed| names.iter().position(|own| !listed.contains(&own.token)))
+                    .ok_or(TOO_MANY_NAMES)?;
+                names.remove(gone);
+            }
+            names.push(OwnName {
+                token,
+                name: name.to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
 pub async fn name_token(token: u32, name: String) -> Result<()> {
     let name = checked_name(&name).map_err(Error::new)?;
-    change(|row| {
-        let had = row.names.iter().position(|own| own.token == token);
-        match (had, name.is_empty()) {
-            (Some(at), true) => {
-                row.names.remove(at);
-            }
-            (Some(at), false) => row.names[at].name = name.clone(),
-            (None, true) => {}
-            (None, false) => {
-                if row.names.len() >= MOST_NAMES {
-                    return Err(Error::new(TOO_MANY_NAMES));
-                }
-                row.names.push(OwnName {
-                    token,
-                    name: name.clone(),
-                });
-            }
-        }
-        Ok(())
-    })
-    .await
+    // (The list is read only where a name may have to give way: at the
+    // bound. A row that reached it between this read and the write is
+    // refused, and the person's next try reads the list.)
+    let at_most = kept_of(names::me()).await?.names.len() >= MOST_NAMES;
+    let listed: Option<Vec<u32>> = if at_most && !name.is_empty() {
+        Some(listed_now().await?.into_iter().map(|(id, _)| id).collect())
+    } else {
+        None
+    };
+    change(|row| named(&mut row.names, token, &name, listed.as_deref()).map_err(Error::new)).await
 }
 
 pub async fn move_token(token: u32, beside: u32, after: bool) -> Result<()> {

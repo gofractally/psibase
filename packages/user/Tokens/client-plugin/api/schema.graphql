@@ -1460,6 +1460,13 @@ type TokenList {
   Empty otherwise.
   """
   noMatch: String!
+  """
+  This is only what a search found: every group is open whatever
+  the person folded, and a view offers no fold while it is so (a
+  fold pressed here would be kept and seen only when the search is
+  cleared).
+  """
+  searched: Boolean!
 }
 
 """

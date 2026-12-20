@@ -417,6 +417,25 @@ describe("the person's list of tokens, as the plugin answers it", () => {
         expect(folded).not.toContain('href="/token/1"');
     });
 
+    // FAULT: a fold pressed on what a search found. The searched answer
+    // shows every group open whatever was folded, so the press would send
+    // "fold this group": kept by the plugin, changing nothing on the
+    // screen, and found folded when the box is emptied.
+    it("offers no fold on what a search found: the plugin says the answer is one", () => {
+        const found = drawnList({ ...grouped(false, true), searched: true });
+        expect(found).not.toContain('data-testid="issuer-fold"');
+        expect(found).not.toContain("aria-expanded");
+        expect(found.match(/data-testid="issuer-head"/g)).toHaveLength(2);
+        // (The heads still say whose the tokens are, and every token found is drawn.)
+        expect(found).toContain('<b class="font-medium" data-name="true">@psi</b>');
+        expect(found).toContain('<b class="font-medium" data-name="true">@#lahl5g6q6hxia</b>');
+        expect(found.match(/data-testid="token-row"/g)).toHaveLength(2);
+        // The same list not searched: each head is the button that folds it.
+        const whole = drawnList(grouped(false, true));
+        expect(whole.match(/data-testid="issuer-fold"/g)).toHaveLength(2);
+        expect(whole).not.toContain('data-testid="issuer-head"');
+    });
+
     it("has the box to find a token in only where the plugin says the list is long enough", () => {
         expect(drawnList(grouped(false))).not.toContain("Find a token");
         const long = drawnList(grouped(false, true));

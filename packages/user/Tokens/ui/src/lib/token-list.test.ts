@@ -9,6 +9,7 @@ const list = (groups: [string, boolean, number[]][]): TokenList => ({
     searchable: false,
     more: false,
     no_match: "",
+    searched: false,
 });
 
 describe("a row while it is dragged", () => {

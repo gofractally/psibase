@@ -2128,7 +2128,7 @@ fn figures() -> Vec<Value> {
 /// unique name stays beside it.
 fn listed() -> Vec<Value> {
     let of = |name: &str, f: api::TokenFigures, own: &OwnList| {
-        let list = own_list::arrange(vec![f.clone()], false, own);
+        let list = own_list::arrange(vec![f.clone()], false, own).expect("a list");
         let token = &list.groups[0].tokens[0];
         let mut says = texts(&[&token.own_name, &token.token_name]);
         for figure in &token.figures {

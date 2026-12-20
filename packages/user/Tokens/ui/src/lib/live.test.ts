@@ -252,7 +252,7 @@ describe("the person's own list of their tokens, of an answer", () => {
     it("is the tokens as the plugin lists them: one list, by their numbers, no line of zeros", () => {
         expect(hex(tokenListQuery.request({ search: "" }))).toBe(hex(fixture("tokenList.request")));
         const list = listOf("tokenList.answer");
-        expect([list.by_issuer, list.searchable, list.more, list.no_match]).toEqual([false, false, false, ""]);
+        expect([list.by_issuer, list.searchable, list.more, list.no_match, list.searched]).toEqual([false, false, false, "", false]);
         expect(list.groups.map((group) => [group.issuer, group.folded])).toEqual([["", false]]);
         expect(tokensOf(list).map((row) => [row.token.id, row.token_name, row.own_name, row.route])).toEqual([
             [1, "psi", "", "/token/1"],

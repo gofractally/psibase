@@ -940,6 +940,24 @@ await step("3b.1", "A sends 25.5 to B with a memo; A is taken to the token, wher
     return await snap(a, "token-awaiting");
 });
 
+// THE ONE POSITIVE READ OF "Held by you" ON A ROW OF THE LIST. Steps below hold that a row has NO such line
+// (`noFigure`: the list has a line only for what is not zero, gofractally/psibase#2848), and a check that a line is
+// absent passes just as well when the line's test id is renamed. This step fails then. ("Held for you" is read on a
+// row by 3b.2 and five steps after it; "Yours" by every balance on the list.)
+await step("3b.1a", "A's home screen: the token's row has a line \"Held by you\" of 25.5000, what A sent and B has not accepted, beside A's own balance, and no line of what is nothing", a, async (page) => {
+    await nav(page, "Wallet");
+    await rowFigure(page, token, "held-by-you").getByText("25.5000", { exact: true }).waitFor({ timeout: T });
+    await rowFigure(page, token, "amount").getByText(amount(bal.a), { exact: true }).waitFor({ timeout: T });
+    // Under its label, in the row's own words.
+    const said = (await tokenRow(page, token).innerText()).replace(/\s+/g, " ").trim();
+    if (!said.includes("Held by you 25.5000")) throw new Error(`the row says "${said}"`);
+    await noFigure(page, token, "held-for-you");
+    // (Back on the token's screen, where 3b.4 watches the payment leave.)
+    await openToken(page, token);
+    await heldBy(main(page), B, { what: "waiting" }).first().waitFor({ timeout: T });
+    return said;
+});
+
 await liveStep("3b.2", "B, with the wallet open and no reload, is told on the home screen: a banner with who, how much and the memo, and the token on the list with what waits", b, async (page, { reloaded } = {}) => {
     await banner(page).getByText(`${A} sent you 25.5000 ${tn(token)}`).waitFor({ timeout: T });
     await banner(page).getByText("lunch on friday").waitFor({ timeout: T });

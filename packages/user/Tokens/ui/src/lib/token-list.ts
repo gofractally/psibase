@@ -43,6 +43,8 @@ export const zTokenList = z.object({
     searchable: z.boolean(),
     more: z.boolean(),
     no_match: z.string(),
+    /** Only what a search found: every group open, and no fold offered. */
+    searched: z.boolean(),
 });
 export type TokenList = z.infer<typeof zTokenList>;
 

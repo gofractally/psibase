@@ -467,31 +467,50 @@ export const YourTokens = ({
                             <div key={group.issuer} data-testid="token-group" data-issuer={group.issuer}>
                                 {grouped && (
                                     <div className="mt-1.5 flex items-center gap-1 pl-1.5 pr-2">
-                                        <button
-                                            type="button"
-                                            aria-expanded={!group.folded}
-                                            disabled={busy}
-                                            data-testid="issuer-fold"
-                                            onClick={() =>
-                                                act(arrange.fold(group.issuer, !group.folded))
-                                            }
-                                            className="hover:bg-muted/60 flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left"
-                                        >
-                                            <IssuerMark issuer={group.issuer} />
-                                            <span className="truncate text-[13.5px]">
-                                                <Said
-                                                    text={account(group.issuer)}
-                                                    names={[group.issuer]}
+                                        {shown.searched ? (
+                                            // WHAT A SEARCH FOUND IS SHOWN WHATEVER WAS FOLDED
+                                            // (the plugin says so: `searched`), so its head
+                                            // offers no fold: one pressed here would be kept
+                                            // and seen only when the box is emptied.
+                                            <div
+                                                data-testid="issuer-head"
+                                                className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5"
+                                            >
+                                                <IssuerMark issuer={group.issuer} />
+                                                <span className="truncate text-[13.5px]">
+                                                    <Said
+                                                        text={account(group.issuer)}
+                                                        names={[group.issuer]}
+                                                    />
+                                                </span>
+                                            </div>
+                                        ) : (
+                                            <button
+                                                type="button"
+                                                aria-expanded={!group.folded}
+                                                disabled={busy}
+                                                data-testid="issuer-fold"
+                                                onClick={() =>
+                                                    act(arrange.fold(group.issuer, !group.folded))
+                                                }
+                                                className="hover:bg-muted/60 flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left"
+                                            >
+                                                <IssuerMark issuer={group.issuer} />
+                                                <span className="truncate text-[13.5px]">
+                                                    <Said
+                                                        text={account(group.issuer)}
+                                                        names={[group.issuer]}
+                                                    />
+                                                </span>
+                                                <ChevronDown
+                                                    aria-hidden
+                                                    className={cn(
+                                                        "text-muted-foreground ml-auto size-3.5 shrink-0 transition-transform motion-reduce:transition-none",
+                                                        group.folded && "-rotate-90",
+                                                    )}
                                                 />
-                                            </span>
-                                            <ChevronDown
-                                                aria-hidden
-                                                className={cn(
-                                                    "text-muted-foreground ml-auto size-3.5 shrink-0 transition-transform motion-reduce:transition-none",
-                                                    group.folded && "-rotate-90",
-                                                )}
-                                            />
-                                        </button>
+                                            </button>
+                                        )}
                                         {arranging && (
                                             <Moves
                                                 what={account(group.issuer)}

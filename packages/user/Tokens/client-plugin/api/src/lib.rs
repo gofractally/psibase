@@ -2491,10 +2491,13 @@ pub mod own_list {
     pub const NAME_MAX: usize = 24;
     /// A list of more tokens than this can be searched.
     pub const SEARCH_FROM: usize = 8;
-    /// The most names of their own a person keeps on one device.
+    /// The most names of their own a person keeps on one device. A name
+    /// past it takes the place of the oldest name of a token that is not
+    /// in the person's list now.
     pub const MOST_NAMES: usize = 500;
     /// The most tokens, and the most issuers, whose place in the person's
-    /// order is kept: what is past it is listed after the rest.
+    /// order is kept. Past it the places of what is not listed now are
+    /// given up, the last first; what is listed always keeps its place.
     pub const MOST_PLACES: usize = 1000;
     /// What a search that matched nothing says.
     pub const NO_MATCH: &str = "No token of yours matches.";
@@ -2597,6 +2600,11 @@ pub struct TokenList {
     /// What was searched for matched no token: [`own_list::NO_MATCH`].
     /// Empty otherwise.
     pub no_match: String,
+    /// This is only what a search found: every group is open whatever
+    /// the person folded, and a view offers no fold while it is so (a
+    /// fold pressed here would be kept and seen only when the search is
+    /// cleared).
+    pub searched: bool,
 }
 
 /// The head of the wallet's first screen.

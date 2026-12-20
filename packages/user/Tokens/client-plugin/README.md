@@ -111,15 +111,39 @@ no name and no rule of its own.
   own name, or unique name AS IT IS SHOWN, holds what was typed, and to the
   tokens of the issuer whose name is exactly what was typed, compared BY THE
   ACCOUNT'S NUMBER (so a hashed issuer the host gave no spelling for is found
-  by its name). While a search is answered no group is folded; where nothing
-  is found `no_match` says so.
-- `ownNames(tokens)`: the person's own name for each token asked about, in
-  the order asked; empty where they gave none.
+  by its name). While a search is answered no group is folded and the answer
+  says that it is what a search found (`searched`): A VIEW OFFERS NO FOLD ON
+  IT, since a fold pressed there would be kept unseen and found when the
+  search is cleared. Where nothing is found `no_match` says so. A token
+  whose issuer does not read as an account fails the list, naming the
+  token: it is never put in a group under a guess.
+- `ownNames(tokens)`: the person's own name for each token asked about (at
+  most 100), in the order asked; empty where they gave none.
 - `name_token(token, name)`, `move_token(token, beside, after)`,
   `move_issuer(issuer, down)`, `group_by_issuer(on)`,
-  `fold_issuer(issuer, folded)`: what the person does to their list. A name
-  is one line of at most 24 characters (an empty one takes it away); a token
+  `fold_issuer(issuer, folded)`: what the person does to their list. A token
   is moved among the tokens listed, an issuer among the issuers of those.
+
+A NAME is one line of at most 24 characters, with no character that is not
+shown and none that turns the text around it (a zero-width space, a mark of
+direction: refused; a joiner inside an emoji or a script that needs one
+passes). It is given only to a token there is (a token the wallet holds
+needs no read; for another number the node is asked for the token once),
+and an empty name takes one away from any number, with no read.
+
+NAMES ARE NOT TAKEN AWAY WHEN A TOKEN LEAVES THE LIST: a token that comes
+back is under its name again. A person may keep 500. The 501st takes the
+place of the OLDEST name of a token that is not in their list now, so the
+names of tokens long gone never stand in the way and nobody has to find
+them; only where all 500 are of tokens in the list is the person told to
+take one away, and each of those is in the list to be found.
+
+THE ORDER keeps a place for at most 1000 tokens and 1000 issuers. A token
+that leaves the list keeps its place between the two it stood between, and
+comes back there. Past 1000 the places of tokens that are not listed now are
+given up, the last first; a listed token's never. Each answer looks the
+places up in one map made of the kept order once (100 rows at most, 1000
+places at most).
 
 All of it is the wallet's own view's (`OwnView`) and a signed-in person's;
 another app's plugin is told nothing of it and changes nothing of it. NONE
@@ -128,8 +152,27 @@ account (`OwnList`, keyed by the account's NUMBER) in the plugin's kept
 tables, which the host stores on this device; never in the page's own
 storage. A change is told to the open queries at once (`announce_own_list`):
 they read the kept row again and nothing else, and a block or an event of
-the chain never reads the kept row. `tests/own_list.rs` holds it, with a
-hashed issuer the host spells, one it does not, and a readable one.
+the chain never reads the kept row. The row is written only if it is still
+what was read (two pages changing it at one moment: the later change is made
+again on top of the earlier, four times at most, then the person is told).
+
+ONE INSTANCE, ONE ACCOUNT. An instance of the plugin has one user for its
+whole life: a browser's host is one shared worker for each network and
+user (`Supervisor/ui/src/host/frame.ts:404`, `acting.ts:147`), a broker is
+for one user (`rust/psibase_broker/src/broker.rs:608`), and the sign-in is
+an instance's first message (`rust/psibase_client_plugin/src/rt.rs:694`);
+gofractally/psibase#2849 found the same for Chat. The list does not lean on
+it: what a query read of the kept row is held under the NUMBER of the
+account it was read for (`live::Need::OwnList`), so a row read for one
+account is never what another's query is answered from. Two instances for
+ONE account exist only where a browser has no shared worker (each tab then
+hosts its own, `frame.ts:362`) and beside a terminal session, whose kept
+tables are a file of its own (`rust/clpsi/src/driver.rs:3793`), apart from
+the browser's: a change made in one is shown by the other when it next
+reads the row (a list opened, or its own next change), not at once.
+
+`tests/own_list.rs` holds all of the above, with a hashed issuer the host
+spells, one it does not, and a readable one.
 
 ## Who may call what
 
@@ -484,9 +527,7 @@ SAYS is answered here, so that no view computes a word. Pure functions in
 - The person's own list (`tokenList`): the terminal view does not draw it
   yet; it lists the tokens with their three figures (`figures`), in the
   order of their numbers, under their unique names, and `home()` still
-  counts them for it. A second instance of the plugin on the same device
-  (a browser with no shared worker, where each tab has its own) is not
-  told of a change made in the first: it shows it when it is next started.
+  counts them for it.
 
 ## Every action of the service, and where it is
 

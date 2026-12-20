@@ -12,6 +12,7 @@ mod live_host;
 
 use live_host::*;
 use psibase::AccountNumber;
+use psibase_client_plugin::envelope::OK;
 use serde_json::{json, Value};
 use tokens_client_plugin::api::{self, own_list::*};
 use tokens_client_plugin::own_list::{self, OwnList, OwnName};
@@ -534,12 +535,19 @@ fn a_long_list_is_searched_by_own_name_by_the_name_shown_and_by_the_issuer_typed
     let (all, list) = found("");
     assert_eq!(all.len(), 10);
     assert_eq!(list.list()["searchable"], json!(true));
+    assert_eq!(list.list()["searched"], json!(false));
 
     // The person's own name, in whatever case; the group it is in was
-    // folded, and is shown open with what was found.
+    // folded, and is shown open with what was found. THE ANSWER SAYS THAT
+    // IT IS WHAT A SEARCH FOUND: a view offers no fold on it (a press on
+    // an open head would fold a group the person never saw fold, to be
+    // found folded when the box is emptied).
     let (ids, list) = found("  roof f");
     assert_eq!(ids, vec![12]);
     assert_eq!(list.heads(), vec![("bob".to_string(), false)]);
+    assert_eq!(list.list()["searched"], json!(true));
+    // (What is kept is untouched by a search: bob's group is still folded.)
+    assert!(found("").1.heads().contains(&("bob".to_string(), true)));
     // The unique name as shown.
     assert_eq!(found("b26122015").0, vec![3, 5]);
     assert_eq!(found("GOLD").0, vec![7]);
@@ -559,6 +567,7 @@ fn a_long_list_is_searched_by_own_name_by_the_name_shown_and_by_the_issuer_typed
     assert!(ids.is_empty());
     assert_eq!(list.list()["noMatch"], NO_MATCH);
     assert_eq!(list.list()["groups"], json!([]));
+    assert_eq!(list.list()["searched"], json!(true));
 }
 
 /// A SHORT LIST IS NOT SEARCHED: it has no search box, and what a page
@@ -570,6 +579,11 @@ fn a_list_of_eight_tokens_or_fewer_is_not_narrowed() {
     let list = Open::new(7, "gold");
     assert_eq!(list.list()["searchable"], json!(false));
     assert_eq!(list.ids(), vec![vec![1, 5, 7]]);
+    assert_eq!(
+        list.list()["searched"],
+        json!(false),
+        "and it does not say it did"
+    );
     assert_eq!(SEARCH_FROM, 8);
 }
 
@@ -586,6 +600,15 @@ fn a_name_too_long_or_not_text_and_a_move_of_what_is_not_listed_are_refused() {
     assert_eq!(
         name_token(1, "two\nlines").unwrap_err(),
         own_list::NAME_NOT_TEXT
+    );
+    // (A right-to-left override; a zero-width space alone.)
+    assert_eq!(
+        name_token(1, "Sav\u{202E}ings").unwrap_err(),
+        own_list::NAME_HIDDEN
+    );
+    assert_eq!(
+        name_token(1, "\u{200B}").unwrap_err(),
+        own_list::NAME_HIDDEN
     );
     assert_eq!(move_token(1, 99, false).unwrap_err(), own_list::NOT_LISTED);
     assert_eq!(move_token(99, 1, false).unwrap_err(), own_list::NOT_LISTED);
@@ -680,27 +703,108 @@ fn ids(list: &api::TokenList) -> Vec<Vec<u32>> {
 }
 
 /// A TOKEN THAT IS NEW TO THE LIST APPEARS AT ITS END, and one that left
-/// and comes back is where it was. The fault this catches: an order that
-/// forgets a token while it is not listed (a bond redeemed and bought
-/// again would jump to the end).
+/// the list KEEPS ITS NEIGHBOURS while it is away: it comes back between
+/// the two it stood between, whatever the person moved elsewhere
+/// meanwhile. The faults this catches: an order that forgets a token
+/// while it is not listed (a bond redeemed and bought again would jump to
+/// the end); a move that rewrites the order as "what is listed, then the
+/// rest", after which the token that was away comes back LAST, behind a
+/// token that never had a place.
 #[test]
-fn a_new_token_is_listed_at_the_end_and_one_that_comes_back_where_it_was() {
+fn a_new_token_is_listed_at_the_end_and_one_that_is_away_keeps_its_neighbours() {
     let own = OwnList {
         order: vec![9, 4, 2],
         ..OwnList::default()
     };
     let rows = |tokens: &[u32]| tokens.iter().map(|id| figures(*id, "bob", 1, 0)).collect();
+    let arranged = |tokens: &[u32], own: &OwnList| {
+        ids(&own_list::arrange(rows(tokens), false, own).expect("a list"))
+    };
     // 6 and 3 were never placed: after the placed ones, by their numbers.
-    let list = own_list::arrange(rows(&[2, 3, 4, 6, 9]), false, &own);
-    assert_eq!(ids(&list), vec![vec![9, 4, 2, 3, 6]]);
-    // 4 is not listed now; 3 is moved to the front: 4 keeps a place.
+    assert_eq!(arranged(&[2, 3, 4, 6, 9], &own), vec![vec![9, 4, 2, 3, 6]]);
+    // 4 is not listed now; 3 is moved to the front. 4 stays between 9 and
+    // 2, and 6, which never had a place, is not put before it.
     let order = own_list::moved(&[2, 3, 6, 9], &own.order, 3, 9, false).unwrap();
-    assert_eq!(order, vec![3, 9, 2, 6, 4]);
+    assert_eq!(order, vec![3, 9, 4, 2, 6]);
     let own = OwnList { order, ..own };
-    let list = own_list::arrange(rows(&[2, 3, 4, 6, 9]), false, &own);
-    assert_eq!(ids(&list), vec![vec![3, 9, 2, 6, 4]]);
+    assert_eq!(arranged(&[2, 3, 6, 9], &own), vec![vec![3, 9, 2, 6]]);
+    assert_eq!(arranged(&[2, 3, 4, 6, 9], &own), vec![vec![3, 9, 4, 2, 6]]);
+    // One of its two neighbours is moved while it is away: it stays by
+    // the other.
+    let order = own_list::moved(&[2, 3, 6, 9], &own.order, 9, 6, true).unwrap();
+    assert_eq!(order, vec![3, 4, 2, 6, 9]);
+    // What is moved lands RIGHT beside the token named, on the screen and
+    // in what is kept, though a token that is away stood between them.
+    let order = own_list::moved(&[2, 3, 6, 9], &order, 2, 3, true).unwrap();
+    assert_eq!(order, vec![3, 2, 4, 6, 9]);
+    // A move by a token that is not listed moves nothing.
+    assert_eq!(own_list::moved(&[2, 3, 6, 9], &order, 2, 4, true), None);
+    assert_eq!(own_list::moved(&[2, 3, 6, 9], &order, 4, 2, true), None);
     // Nothing listed: no group at all.
-    assert!(own_list::arrange(Vec::new(), false, &own).groups.is_empty());
+    assert!(own_list::arrange(Vec::new(), false, &own)
+        .expect("a list")
+        .groups
+        .is_empty());
+}
+
+/// THE MOST PLACES KEPT (1000). Past it the places of what is NOT listed
+/// now are given up, the last first; what is listed keeps its place. The
+/// faults this catches: an order that grows with every token a person
+/// ever held; a cut that takes the place of a token that is on the
+/// screen (it would jump to the end at the next answer).
+#[test]
+fn past_a_thousand_places_those_of_tokens_that_are_away_are_given_up_last_first() {
+    assert_eq!(MOST_PLACES, 1000);
+    // A thousand places, all of tokens that are away; then three listed
+    // tokens, none with a place yet.
+    let away: Vec<u32> = (10_000..11_000).collect();
+    let listed = [1, 2, 3];
+    let order = own_list::moved(&listed, &away, 3, 1, false).unwrap();
+    assert_eq!(order.len(), MOST_PLACES);
+    // The three listed are kept, in the order the move left them in...
+    let kept: Vec<u32> = order
+        .iter()
+        .copied()
+        .filter(|x| listed.contains(x))
+        .collect();
+    assert_eq!(kept, vec![3, 1, 2]);
+    // ...and it is the LAST three of those away that gave way.
+    let left: Vec<u32> = order
+        .iter()
+        .copied()
+        .filter(|x| !listed.contains(x))
+        .collect();
+    assert_eq!(left, (10_000..10_997).collect::<Vec<u32>>());
+    // Under the bound nothing is given up.
+    let few: Vec<u32> = (10_000..10_997).collect();
+    assert_eq!(
+        own_list::moved(&listed, &few, 3, 1, false).unwrap().len(),
+        1000
+    );
+}
+
+/// A TOKEN WHOSE ISSUER DOES NOT READ AS AN ACCOUNT IS NOT LISTED UNDER A
+/// GUESS. The fault this catches: such a row falling silently into a
+/// group of "no issuer" (number 0) that can be neither folded nor moved,
+/// together with every other row of the kind.
+#[test]
+fn a_token_whose_issuer_cannot_be_read_fails_the_list_and_is_not_grouped_under_a_guess() {
+    for by_issuer in [false, true] {
+        let own = OwnList {
+            by_issuer,
+            ..OwnList::default()
+        };
+        for unread in ["", "Not An Account", "#"] {
+            let said = own_list::arrange(
+                vec![figures(1, "bob", 1, 0), figures(7, unread, 1, 0)],
+                false,
+                &own,
+            )
+            .expect_err("no list under a guess");
+            assert_eq!(said, own_list::issuer_not_read(7, unread));
+            assert!(said.contains("token #7"), "{said}");
+        }
+    }
 }
 
 /// The same for the groups: an issuer that is new comes after those the
@@ -725,7 +829,8 @@ fn a_new_issuers_group_comes_after_those_the_person_placed() {
         ],
         true,
         &own,
-    );
+    )
+    .expect("a list");
     assert_eq!(ids(&list), vec![vec![3], vec![2, 4], vec![1], vec![5]]);
     assert_eq!(
         list.groups
@@ -771,5 +876,379 @@ fn a_name_is_kept_trimmed_and_held_to_twenty_four_characters_of_one_line() {
     assert_eq!(
         own_list::checked_name("a\u{0}b"),
         Err(own_list::NAME_NOT_TEXT)
+    );
+}
+
+/// A NAME HAS NO CHARACTER THAT IS NOT SHOWN, and none that turns the
+/// text around it. The faults this catches: a name that looks empty (a
+/// zero-width space alone) and stands in the list as a blank line; a name
+/// that reads backwards (a right-to-left override before it).
+#[test]
+fn a_name_with_a_hidden_character_or_a_mark_of_direction_is_refused() {
+    for mark in [
+        '\u{200B}',
+        '\u{202E}',
+        '\u{2066}',
+        '\u{2067}',
+        '\u{2068}',
+        '\u{2069}',
+        '\u{200E}',
+        '\u{200F}',
+        '\u{202A}',
+        '\u{202D}',
+        '\u{2060}',
+        '\u{FEFF}',
+        '\u{00AD}',
+        '\u{061C}',
+        '\u{3164}',
+        '\u{E0041}',
+    ] {
+        for name in [
+            format!("{mark}"),
+            format!("Sav{mark}ings"),
+            format!("{mark}Savings"),
+            format!("Savings{mark}"),
+        ] {
+            assert_eq!(
+                own_list::checked_name(&name),
+                Err(own_list::NAME_HIDDEN),
+                "U+{:04X} in {name:?}",
+                mark as u32
+            );
+        }
+    }
+    // A joiner or a variation selector is written WITH another character:
+    // alone it is nothing shown.
+    for alone in [
+        "\u{200D}",
+        "\u{200C}\u{200D}",
+        "\u{FE0F}",
+        "\u{200D}\u{FE0F}",
+    ] {
+        assert_eq!(
+            own_list::checked_name(alone),
+            Err(own_list::NAME_HIDDEN),
+            "{alone:?}"
+        );
+    }
+    // What is written passes: letters of any script, an emoji, an emoji
+    // made of several, an emoji with its form chosen.
+    for name in [
+        "Épargne",
+        "貯金",
+        "חיסכון",
+        "🏠 House",
+        "👨\u{200D}👩\u{200D}👧 Family",
+        "❤\u{FE0F} gifts",
+        "می\u{200C}خواهم",
+    ] {
+        assert_eq!(own_list::checked_name(name), Ok(name.to_string()));
+    }
+}
+
+/// THE MOST NAMES KEPT (500), and what a name past it does. Names are
+/// not taken away when a token leaves the list, so at the bound the
+/// OLDEST name of a token that is not listed now gives way. The faults
+/// this catches: a person told to take a name away with no list to find
+/// it in (the names of tokens long gone); a name of a token that is ON
+/// the list given up; a name without end.
+#[test]
+fn past_five_hundred_names_the_oldest_name_of_a_token_not_listed_gives_way() {
+    assert_eq!(MOST_NAMES, 500);
+    let name = |token: u32| OwnName {
+        token,
+        name: format!("n{token}"),
+    };
+    // 500 names: tokens 1..=500, of which 1, 2 and 4 are listed now.
+    let full: Vec<OwnName> = (1..=500).map(name).collect();
+    let listed = [1u32, 2, 4, 900];
+
+    let mut names = full.clone();
+    own_list::named(&mut names, 900, "New", Some(&listed)).expect("named");
+    assert_eq!(names.len(), 500);
+    assert!(
+        !names.iter().any(|own| own.token == 3),
+        "the oldest name of a token that is not listed gave way"
+    );
+    assert!(names.iter().any(|own| own.token == 1) && names.iter().any(|own| own.token == 2));
+    assert_eq!(
+        names.last().unwrap(),
+        &OwnName {
+            token: 900,
+            name: "New".into()
+        }
+    );
+
+    // Renaming, and taking a name away, need no room.
+    let mut names = full.clone();
+    own_list::named(&mut names, 7, "Again", None).expect("renamed");
+    assert_eq!(names.len(), 500);
+    own_list::named(&mut names, 7, "", None).expect("taken away");
+    assert_eq!(names.len(), 499);
+
+    // Every kept name is of a listed token (or the list was not read):
+    // refused, in words, and nothing changes.
+    let every: Vec<u32> = (1..=500).collect();
+    for listed in [Some(&every[..]), None] {
+        let mut names = full.clone();
+        assert_eq!(
+            own_list::named(&mut names, 900, "New", listed),
+            Err(own_list::TOO_MANY_NAMES)
+        );
+        assert_eq!(names, full);
+    }
+}
+
+/// The same through the plugin, with the row the host keeps: the 501st
+/// name is taken, the oldest name of a token that is not in the list is
+/// gone, and the names of the listed tokens stay.
+#[test]
+fn the_plugin_names_a_token_past_the_bound_by_giving_up_a_name_of_a_token_long_gone() {
+    let user = account("alice");
+    // Names of 500 tokens: #1 and #5 (both in the list of `three`), and
+    // 498 that are not.
+    let mut names = vec![
+        OwnName {
+            token: 5,
+            name: "Roof fund".into(),
+        },
+        OwnName {
+            token: 1000,
+            name: "long gone".into(),
+        },
+        OwnName {
+            token: 1,
+            name: "Everyday".into(),
+        },
+    ];
+    names.extend((1001..1498).map(|token| OwnName {
+        token,
+        name: format!("n{token}"),
+    }));
+    assert_eq!(names.len(), MOST_NAMES);
+    kept_before(
+        "OwnList",
+        psio::to_key(&user),
+        psio::to_pssz(&OwnList {
+            user,
+            names,
+            ..OwnList::default()
+        }),
+    );
+    let subscription = start();
+    three(subscription, "alice");
+    let mut list = Open::new(7, "");
+    assert_eq!(list.token(5)["ownName"], "Roof fund");
+
+    name_token(7, "Gold").expect("named past the bound");
+    assert!(list.again());
+    assert_eq!(list.token(7)["ownName"], "Gold");
+    assert_eq!(list.token(5)["ownName"], "Roof fund");
+    assert_eq!(list.token(1)["ownName"], "Everyday");
+    let row = psio::from_pssz::<OwnList>(&kept_rows("OwnList")[0].1).unwrap();
+    assert_eq!(row.names.len(), MOST_NAMES);
+    assert!(
+        !row.names.iter().any(|own| own.token == 1000),
+        "the oldest of those gone"
+    );
+    assert!(row.names.iter().any(|own| own.token == 1001));
+}
+
+/// A NAME IS GIVEN ONLY TO A TOKEN THERE IS, AND TAKEN AWAY FROM ANY
+/// NUMBER. A token the wallet holds is named with no read; for a number
+/// it does not know the node is asked for the token, once, and where
+/// there is none the name is refused and nothing is kept. A name is
+/// taken away with no read at all, so that the name of a token that is
+/// gone can go. The faults this catches: names kept for numbers no token
+/// has (each takes one of the 500); a name that cannot be taken away
+/// once its token is gone; a read of the node for every name typed.
+#[test]
+fn a_name_is_given_only_to_a_token_there_is_and_taken_away_from_any_number() {
+    let user = account("alice");
+    // From an earlier day: a name for a token that is gone since.
+    kept_before(
+        "OwnList",
+        psio::to_key(&user),
+        psio::to_pssz(&OwnList {
+            user,
+            names: vec![OwnName {
+                token: 4242,
+                name: "long gone".into(),
+            }],
+            ..OwnList::default()
+        }),
+    );
+    let subscription = start();
+    three(subscription, "alice");
+    let mut list = Open::new(7, "");
+    let before = list.list().clone();
+
+    // A token of the list: named at once (`call` takes the answer in the
+    // same turn), with nothing asked of the node.
+    name_token(5, "Roof fund").expect("named");
+    assert!(
+        queries().is_empty(),
+        "no read to name a token the wallet holds"
+    );
+    assert!(list.again());
+
+    // A number the wallet does not know: the node is asked for the token.
+    request(
+        901,
+        "name_token",
+        psio::to_pssz(&(424_242u32, "Ghost".to_string())),
+    );
+    assert!(answer_of(901).is_none(), "it waits for the node's word");
+    let asked = queries();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(asked[0].1.contains("424242"), "{asked:?}");
+    reply(asked[0].0, OK, token_answer(r#""token":null"#));
+    let said = answer_of(901)
+        .expect("answered")
+        .expect_err("there is no such token");
+    assert!(said.contains("424242"), "{said}");
+    let row = || psio::from_pssz::<OwnList>(&kept_rows("OwnList")[0].1).unwrap();
+    assert!(!row().names.iter().any(|own| own.token == 424_242));
+    assert!(!list.again(), "and the list is not said again");
+
+    // The name of the token that is gone is taken away: no read, and the
+    // list (which never showed it) does not change.
+    name_token(4242, "").expect("taken away");
+    assert!(queries().is_empty());
+    assert_eq!(
+        row().names,
+        vec![OwnName {
+            token: 5,
+            name: "Roof fund".into()
+        }]
+    );
+    assert!(!list.again());
+    assert!(!before.to_string().contains("long gone"));
+}
+
+/// `ownNames` IS OF AT MOST 100 TOKENS. The fault this catches: a query
+/// that names a thousand tokens answered whole.
+#[test]
+fn own_names_answers_a_hundred_tokens_and_refuses_one_more() {
+    let subscription = start();
+    three(subscription, "alice");
+    name_token(7, "The seventh").expect("named");
+    let names = Prepared::new(NAMES);
+    let hundred: Vec<u32> = (1..=100).collect();
+    let asked = open(8, names.request(&json!({ "tokens": hundred }).to_string()));
+    let said = names.read(&item(asked).answer);
+    assert_eq!(said["errors"], Value::Null, "{said}");
+    let answered = said["data"]["ownNames"].as_array().unwrap();
+    assert_eq!(answered.len(), 100);
+    assert_eq!(answered[6], "The seventh");
+    assert_eq!(answered[99], "");
+
+    let more: Vec<u32> = (1..=101).collect();
+    let asked = open(9, names.request(&json!({ "tokens": more }).to_string()));
+    let said = names.read(&item(asked).answer);
+    assert_eq!(said["data"]["ownNames"], Value::Null, "{said}");
+    assert!(
+        said["errors"].to_string().contains("at most 100 tokens"),
+        "{said}"
+    );
+}
+
+/// NOBODY SIGNED IN. No intent keeps anything, and each is refused; the
+/// names are not answered. The fault this catches: a list kept under the
+/// number 0, which every visitor of the device would share.
+#[test]
+fn with_nobody_signed_in_no_intent_keeps_anything() {
+    start_signed_out();
+    for (method, body) in [
+        ("name_token", psio::to_pssz(&(5u32, "mine".to_string()))),
+        ("move_token", psio::to_pssz(&(7u32, 1u32, false))),
+        ("group_by_issuer", psio::to_pssz(&(true,))),
+        ("fold_issuer", psio::to_pssz(&("psi".to_string(), true))),
+        ("move_issuer", psio::to_pssz(&("psi".to_string(), true))),
+    ] {
+        let said = call(method, body).expect_err("nobody is signed in");
+        assert!(
+            said.contains("not-signed-in") || said.to_lowercase().contains("sign"),
+            "{method}: {said}"
+        );
+    }
+    assert!(
+        kept_rows("OwnList").is_empty(),
+        "nothing is kept for nobody"
+    );
+    let names = Prepared::new(NAMES);
+    let asked = open(8, names.request(r#"{"tokens":[5]}"#));
+    let said = names.read(&item(asked).answer);
+    assert_eq!(said["data"]["ownNames"], Value::Null, "{said}");
+    assert!(
+        said["errors"].to_string().contains("not-signed-in"),
+        "{said}"
+    );
+}
+
+/// TWO PAGES OF ONE WALLET CHANGE THE LIST AT THE SAME MOMENT. The row
+/// is written only if it is still what was read; where another page
+/// wrote first, it is read again and the change is made on top of THEIR
+/// row: neither change is lost. After four such losses the person is
+/// told, and nothing of theirs is kept. The faults this catches: a write
+/// that overwrites the other page's change (the last one wins); a try
+/// without end.
+#[test]
+fn a_change_made_while_another_page_wrote_first_is_made_again_on_top_of_theirs() {
+    let user = account("alice");
+    let key = psio::to_key(&user);
+    let subscription = start();
+    three(subscription, "alice");
+    let mut list = Open::new(7, "");
+
+    // The other page grouped the list by issuer, a moment before this
+    // page's name reaches the host.
+    let theirs = OwnList {
+        user,
+        by_issuer: true,
+        ..OwnList::default()
+    };
+    written_first("OwnList", key.clone(), psio::to_pssz(&theirs));
+    name_token(5, "Roof fund").expect("made again on top of theirs");
+    assert_eq!(
+        refused_writes(),
+        1,
+        "the first write was refused, the second taken"
+    );
+    assert_eq!(
+        psio::from_pssz::<OwnList>(&kept_rows("OwnList")[0].1).unwrap(),
+        OwnList {
+            names: vec![OwnName {
+                token: 5,
+                name: "Roof fund".into()
+            }],
+            ..theirs.clone()
+        },
+        "both changes are kept"
+    );
+    assert!(list.again());
+    assert_eq!(list.list()["byIssuer"], true);
+    assert_eq!(list.token(5)["ownName"], "Roof fund");
+
+    // Four writes in a row lost to another page: said in words, and the
+    // row is the other page's last, with nothing of this change in it.
+    let rows: Vec<OwnList> = (0..4)
+        .map(|n| OwnList {
+            user,
+            order: vec![n],
+            ..OwnList::default()
+        })
+        .collect();
+    for row in &rows {
+        written_first("OwnList", key.clone(), psio::to_pssz(row));
+    }
+    assert_eq!(
+        name_token(1, "Everyday").unwrap_err(),
+        own_list::CHANGED_ELSEWHERE
+    );
+    assert_eq!(refused_writes(), 5);
+    assert_eq!(
+        psio::from_pssz::<OwnList>(&kept_rows("OwnList")[0].1).unwrap(),
+        rows[3]
     );
 }

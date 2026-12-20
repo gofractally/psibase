@@ -308,8 +308,12 @@ pub enum Need {
     /// One request another app made of the wallet, by its id.
     Request(String),
     /// What the person made of their list of tokens on this device: the
-    /// row the host keeps (`own_list::OwnList`).
-    OwnList,
+    /// row the host keeps (`own_list::OwnList`), by the NUMBER of the
+    /// account it is asked for (the one signed in when a query is
+    /// answered). The number is part of what was read: a row read for one
+    /// account is never what another's query is answered from, though no
+    /// host signs a second account into a live instance.
+    OwnList(u64),
 }
 
 impl Need {
@@ -323,7 +327,7 @@ impl Need {
             Need::History { .. } | Need::AddressHistory { .. } => moves(),
             // (The device's, and changed only by this plugin's own
             // intents: no event of the chain makes it be read again.)
-            Need::OwnList => OWN_LIST.with(Cell::get),
+            Need::OwnList(_) => OWN_LIST.with(Cell::get),
             _ => data(),
         }
     }
@@ -511,7 +515,7 @@ async fn read(need: &Need, floor: u32) -> Result<Outcome> {
             kept(connection(wallet.acceptances(Page::first(*first)).await?))
         }
         Need::Request(id) => kept(wallet.request(id.clone()).await?),
-        Need::OwnList => kept(own_list::kept().await?),
+        Need::OwnList(user) => kept(own_list::kept_of(*user).await?),
         Need::AddressHistory {
             token,
             address: a,
@@ -967,14 +971,14 @@ impl Root<'_> {
         self.own()?;
         // (Both reads are noted before either is looked at.)
         let rows = self.get::<Connection<api::TokenFigures>>(Need::Figures(pcp::page::MAX_PAGE));
-        let own = self.get::<own_list::OwnList>(Need::OwnList);
+        let own = self.get::<own_list::OwnList>(Need::OwnList(crate::names::me()));
         let (Some(rows), Some(own)) = (rows?, own?) else {
             return Ok(None);
         };
         let more = rows.page_info.has_next_page;
         let rows = rows.edges.into_iter().map(|edge| edge.node).collect();
         Ok(Some(own_list::searched(
-            own_list::arrange(rows, more, &own),
+            own_list::arrange(rows, more, &own)?,
             &search,
         )))
     }
@@ -993,7 +997,7 @@ impl Root<'_> {
             return Err(format!("at most {MAX_TOKENS} tokens are read in one query"));
         }
         Ok(self
-            .get::<own_list::OwnList>(Need::OwnList)?
+            .get::<own_list::OwnList>(Need::OwnList(crate::names::me()))?
             .map(|own| tokens.into_iter().map(|token| own.name_of(token)).collect()))
     }
 }
