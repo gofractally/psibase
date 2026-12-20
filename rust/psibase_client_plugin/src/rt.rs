@@ -663,6 +663,7 @@ pub mod testing {
         LOG.with(|l| l.borrow_mut().clear());
         NOW.with(|n| n.set(1_000));
         crate::table::reset_transient();
+        crate::badge::forget();
     }
 
     pub fn set_now(ms: u64) {

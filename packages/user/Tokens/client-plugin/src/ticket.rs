@@ -1206,10 +1206,15 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
             let rows = !draft.from.trustee.is_empty() || !draft.to.trustee.is_empty();
             let most = if rows {
                 // From rows: both ends are given; only the amount is asked.
+                // (WHOSE AN ADDRESS IS, IS SAID BY NUMBER: a row's address
+                // holds its accounts as the text of their numbers, which
+                // for a hashed account is `#...` and never `ctx.user`, the
+                // name signed in with: `api::same_account`,
+                // gofractally/psibase#2718.)
                 let place = |address: &api::Address, b: &Build| {
                     if address.is_own() {
                         "your balance".to_string()
-                    } else if address.trustee == ctx.user {
+                    } else if api::same_account(&address.trustee, &ctx.user) {
                         match address.tag_name(&ctx.user) {
                             Some(name) => format!("your account \"{name}\""),
                             None => format!("your account with the tag {}", address.tag),
@@ -1222,7 +1227,9 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
                 form.note = format!("From {from} to {to}.");
                 if draft.from == draft.to {
                     form.problem = "From an account to itself is no movement.".to_string();
-                } else if draft.from.beneficiary != ctx.user || draft.to.beneficiary != ctx.user {
+                } else if !api::same_account(&draft.from.beneficiary, &ctx.user)
+                    || !api::same_account(&draft.to.beneficiary, &ctx.user)
+                {
                     form.problem =
                         "Both accounts must be yours: to pay somebody, send.".to_string();
                 }
