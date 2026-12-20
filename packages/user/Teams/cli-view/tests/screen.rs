@@ -226,9 +226,14 @@ impl Played {
     }
 
     /// Opens the view at 80x20.
-    fn open(mut self) -> Played {
+    fn open(self) -> Played {
+        self.open_as("alice")
+    }
+
+    /// The same, with `user` signed in.
+    fn open_as(mut self, user: &str) -> Played {
         client::reset();
-        client::login(view, "alice", PLUGIN, "c0ffee");
+        client::login(view, user, PLUGIN, "c0ffee");
         client::request(view, HOST, 0, "resize", psio::to_pssz(&(80u16, 20u16)));
         self.serve();
         self
@@ -332,23 +337,33 @@ fn down_opens_the_next_conversation_with_its_pictures_reactions_and_threads_said
 
 #[test]
 fn the_view_says_how_far_the_person_has_seen_the_conversation_it_shows() {
-    let mut played = fractally().open();
-    // The newest line it drew of the conversation that is open; nothing of a conversation that is not.
-    assert_eq!(played.seen, ["t1 general m0"]);
-    played.key("Down");
-    assert_eq!(played.seen[1..], ["t1 dev m2"]);
-    played.key("Down");
-    assert_eq!(played.seen[2..], ["t1 @bob m3"]);
-    // A conversation with nothing in it: nothing was seen.
-    played.key("n");
-    played.keys("Garden club");
-    played.key("Enter");
-    assert!(
-        played.screen.starts_with("Garden club"),
-        "{}",
-        played.screen
-    );
-    assert_eq!(played.seen.len(), 3);
+    // (Signed in under a name that fits an account number, and under one that does not. A view keeps what
+    // it shows for as long as its thread lives: each is a new one, on a thread of its own.)
+    for user in ["alice-4821", "alexandra-whitfield-4821"] {
+        let play = move || {
+            let mut played = fractally().open_as(user);
+            // The newest line it drew of the conversation that is open; nothing of a conversation that is not.
+            assert_eq!(played.seen, ["t1 general m0"]);
+            played.key("Down");
+            assert_eq!(played.seen[1..], ["t1 dev m2"]);
+            played.key("Down");
+            assert_eq!(played.seen[2..], ["t1 @bob m3"]);
+            // A conversation with nothing in it: nothing was seen.
+            played.key("n");
+            played.keys("Garden club");
+            played.key("Enter");
+            assert!(
+                played.screen.starts_with("Garden club"),
+                "{}",
+                played.screen
+            );
+            assert_eq!(played.seen.len(), 3);
+        };
+        assert!(
+            std::thread::spawn(play).join().is_ok(),
+            "signed in as {user}"
+        );
+    }
 }
 
 #[test]

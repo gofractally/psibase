@@ -183,84 +183,88 @@ test("a team is answered without its names, which are asked for only after the p
 });
 
 // ---- how far the person has read: the plugin's, and nowhere else ----
-const fractally = { id: "t1", name: "Fractally", people: [{ account: "alice-4821", name: "alice-4821" }, { account: "bobby-7302", name: "bobby-7302" }], channels: [{ id: "general", name: "general", about: "" }, { id: "dev", name: "dev", about: "" }], direct: ["bobby-7302"], unread_from: [] };
-const line = (id, author) => ({ id, author, at_ms: 1_800_000_000_000, text: id, edited: false, mentions: [], pictures: [], reactions: [], parent: "", also: false, saved: false, thread_count: 0, thread_last_ms: 0, thread_people: [], history_days: null });
-const teamsPlugin = (more) => (method, args) => {
-    const said = more && more(method, args);
-    if (said !== undefined) return said;
-    if (method === "session") return { account: "alice-4821", name: "alice-4821" };
-    if (method === "team") return fractally;
-    if (method === "unread") return [{ conversation: "dev", count: 3 }, { conversation: "@bobby-7302", count: 1 }];
-    if (method === "lines") return args.conversation === "dev" ? [line("m1", "bobby-7302"), line("m2", "alice-4821"), line("m3", "bobby-7302")] : [];
-    if (method === "names") return false;
-    return [];
-};
+// (Each is played twice: signed in under a name that fits an account number with a teammate whose name does, and
+// under one that does not with a teammate whose name does not.)
+for (const [me, mate] of [["alice-4821", "bobby-7302"], ["alexandra-whitfield-4821", "bartholomew-quince-7302"]]) {
+    const fractally = { id: "t1", name: "Fractally", people: [{ account: me, name: me }, { account: mate, name: mate }], channels: [{ id: "general", name: "general", about: "" }, { id: "dev", name: "dev", about: "" }], direct: [mate], unread_from: [] };
+    const line = (id, author) => ({ id, author, at_ms: 1_800_000_000_000, text: id, edited: false, mentions: [], pictures: [], reactions: [], parent: "", also: false, saved: false, thread_count: 0, thread_last_ms: 0, thread_people: [], history_days: null });
+    const teamsPlugin = (more) => (method, args) => {
+        const said = more && more(method, args);
+        if (said !== undefined) return said;
+        if (method === "session") return { account: me, name: me };
+        if (method === "team") return fractally;
+        if (method === "unread") return [{ conversation: "dev", count: 3 }, { conversation: `@${mate}`, count: 1 }];
+        if (method === "lines") return args.conversation === "dev" ? [line("m1", mate), line("m2", me), line("m3", mate)] : [];
+        if (method === "names") return false;
+        return [];
+    };
 
-test("how many messages wait in each conversation is the plugin's count: asked once for the team, and nothing of it is kept on the device", async () => {
-    const { asked, data } = await run({ top: false, hello: { account: "alice-4821", supervisor: true }, answer: teamsPlugin() });
-    await data.session();
-    const team = await data.team("t1");
-    assert.deepEqual(team.channels.map((c) => [c.id, c.unread]), [["general", 0], ["dev", 3]]);
-    assert.deepEqual(team.direct.map((d) => [d.id, d.unread]), [["@bobby-7302", 1]]);
-    assert.deepEqual(asked.said.filter(([method]) => method === "unread" || method === "lines"), [["unread", { team: "t1" }]]);
-    await data.lines("t1", "dev");
-    // (What was typed and not sent is the one thing the page keeps: `teams-draft/...`.)
-    assert.deepEqual(asked.kept.filter((name) => !name.startsWith("teams-draft/")), []);
-});
+    test(`signed in as ${me}: how many messages wait in each conversation is the plugin's count: asked once for the team, and nothing of it is kept on the device`, async () => {
+        const { asked, data } = await run({ top: false, hello: { account: me, supervisor: true }, answer: teamsPlugin() });
+        await data.session();
+        const team = await data.team("t1");
+        assert.deepEqual(team.channels.map((c) => [c.id, c.unread]), [["general", 0], ["dev", 3]]);
+        assert.deepEqual(team.direct.map((d) => [d.id, d.unread]), [[`@${mate}`, 1]]);
+        assert.deepEqual(asked.said.filter(([method]) => method === "unread" || method === "lines"), [["unread", { team: "t1" }]]);
+        await data.lines("t1", "dev");
+        // (What was typed and not sent is the one thing the page keeps: `teams-draft/...`.)
+        assert.deepEqual(asked.kept.filter((name) => !name.startsWith("teams-draft/")), []);
+    });
 
-test("the count of a team is not held up by a count that fails: its conversations are listed with none", async () => {
-    const { data } = await run({ top: false, hello: { account: "alice-4821", supervisor: true }, answer: teamsPlugin((method) => (method === "unread" ? Promise.reject(new Error("host: not now")) : undefined)) });
-    await data.session();
-    assert.deepEqual((await data.team("t1")).channels.map((c) => [c.id, c.unread]), [["general", 0], ["dev", 0]]);
-});
+    test(`signed in as ${me}: the count of a team is not held up by a count that fails: its conversations are listed with none`, async () => {
+        const { data } = await run({ top: false, hello: { account: me, supervisor: true }, answer: teamsPlugin((method) => (method === "unread" ? Promise.reject(new Error("host: not now")) : undefined)) });
+        await data.session();
+        assert.deepEqual((await data.team("t1")).channels.map((c) => [c.id, c.unread]), [["general", 0], ["dev", 0]]);
+    });
 
-test("a conversation on screen is said to be seen as far as its newest line, before its lines are answered; a page that is not shown says nothing", async () => {
-    let read = null;
-    const answer = teamsPlugin((method) => (method === "mark_read" ? new Promise((resolve, reject) => (read = { resolve, reject })) : undefined));
-    const { asked, data } = await run({ top: false, hello: { account: "alice-4821", supervisor: true }, answer });
-    await data.session();
-    const turn = () => new Promise((resolve) => setImmediate(resolve));
-    // SHOWN: the newest line the page is given, whoever wrote it. The lines are not answered before the plugin
-    // has taken it (the lists that follow count from it).
-    let answered = null;
-    void data.lines("t1", "dev").then((lines) => (answered = Array.from(lines, (l) => l.id)));
-    await turn();
-    assert.deepEqual(asked.said.filter(([method]) => method === "mark_read"), [["mark_read", { team: "t1", conversation: "dev", line: "m3" }]]);
-    assert.equal(answered, null);
-    read.resolve(true);
-    await turn();
-    assert.deepEqual(answered, ["m1", "m2", "m3"]);
-    // The plugin could not take it: the lines are answered all the same.
-    answered = null;
-    void data.lines("t1", "dev").then((lines) => (answered = Array.from(lines, (l) => l.id)));
-    await turn();
-    read.reject(new Error("host: not now"));
-    await turn();
-    assert.deepEqual(answered, ["m1", "m2", "m3"]);
-    // A conversation with nothing in it: nothing was seen.
-    assert.equal((await data.lines("t1", "general")).length, 0);
-    // NOT SHOWN (behind another app, or the tab is not in front): the lines are read, and nobody has seen them.
-    asked.shown = false;
-    assert.equal((await data.lines("t1", "dev")).length, 3);
-    assert.equal(asked.said.filter(([method]) => method === "mark_read").length, 2);
-});
+    test(`signed in as ${me}: a conversation on screen is said to be seen as far as its newest line, before its lines are answered; a page that is not shown says nothing`, async () => {
+        let read = null;
+        const answer = teamsPlugin((method) => (method === "mark_read" ? new Promise((resolve, reject) => (read = { resolve, reject })) : undefined));
+        const { asked, data } = await run({ top: false, hello: { account: me, supervisor: true }, answer });
+        await data.session();
+        const turn = () => new Promise((resolve) => setImmediate(resolve));
+        // SHOWN: the newest line the page is given, whoever wrote it. The lines are not answered before the plugin
+        // has taken it (the lists that follow count from it).
+        let answered = null;
+        void data.lines("t1", "dev").then((lines) => (answered = Array.from(lines, (l) => l.id)));
+        await turn();
+        assert.deepEqual(asked.said.filter(([method]) => method === "mark_read"), [["mark_read", { team: "t1", conversation: "dev", line: "m3" }]]);
+        assert.equal(answered, null);
+        read.resolve(true);
+        await turn();
+        assert.deepEqual(answered, ["m1", "m2", "m3"]);
+        // The plugin could not take it: the lines are answered all the same.
+        answered = null;
+        void data.lines("t1", "dev").then((lines) => (answered = Array.from(lines, (l) => l.id)));
+        await turn();
+        read.reject(new Error("host: not now"));
+        await turn();
+        assert.deepEqual(answered, ["m1", "m2", "m3"]);
+        // A conversation with nothing in it: nothing was seen.
+        assert.equal((await data.lines("t1", "general")).length, 0);
+        // NOT SHOWN (behind another app, or the tab is not in front): the lines are read, and nobody has seen them.
+        asked.shown = false;
+        assert.equal((await data.lines("t1", "dev")).length, 3);
+        assert.equal(asked.said.filter(([method]) => method === "mark_read").length, 2);
+    });
 
-test("shown to the person again, the page is told to read what is on screen again", async () => {
-    const { asked, data } = await run({ top: false, hello: { account: "alice-4821", supervisor: true }, answer: teamsPlugin() });
-    const told = [];
-    data.on("changed", (detail) => told.push(detail.team));
-    await data.session();
-    assert.equal(asked.visibility.length, 1);
-    const [shownAgain] = asked.visibility;
-    // (No team is on screen yet: there is nothing to read again.)
-    shownAgain(true);
-    assert.deepEqual(told, []);
-    await data.team("t1");
-    shownAgain(false);
-    assert.deepEqual(told, []);
-    shownAgain(true);
-    assert.deepEqual(told, ["t1"]);
-});
+    test(`signed in as ${me}: shown to the person again, the page is told to read what is on screen again`, async () => {
+        const { asked, data } = await run({ top: false, hello: { account: me, supervisor: true }, answer: teamsPlugin() });
+        const told = [];
+        data.on("changed", (detail) => told.push(detail.team));
+        await data.session();
+        assert.equal(asked.visibility.length, 1);
+        const [shownAgain] = asked.visibility;
+        // (No team is on screen yet: there is nothing to read again.)
+        shownAgain(true);
+        assert.deepEqual(told, []);
+        await data.team("t1");
+        shownAgain(false);
+        assert.deepEqual(told, []);
+        shownAgain(true);
+        assert.deepEqual(told, ["t1"]);
+    });
+}
 
 // ---- a conversation's own place in the page ----
 test("the page opens at the team and the conversation its address names, and never at a conversation of another team", () => {
@@ -270,6 +274,7 @@ test("the page opens at the team and the conversation its address names, and nev
         ["?open=dev", { team: "aa", open: "dev" }],
         ["?team=bb&open=plans", { team: "bb", open: "plans" }],
         ["?team=bb&open=@bobby-7302", { team: "bb", open: "@bobby-7302" }],
+        ["?team=bb&open=@bartholomew-quince-7302", { team: "bb", open: "@bartholomew-quince-7302" }],
         ["?team=bb", { team: "bb", open: "" }],
         // A team the person is not in: their first team, and not the conversation that was asked for in the other.
         ["?team=cc&open=plans", { team: "aa", open: "" }],
@@ -279,9 +284,9 @@ test("the page opens at the team and the conversation its address names, and nev
 });
 
 test("a team opens in the conversation asked for where it has it, else in general, else in its first channel", () => {
-    const team = { channels: [{ id: "dev", name: "dev" }, { id: "general", name: "general" }], direct: [{ id: "@bobby-7302" }] };
+    const team = { channels: [{ id: "dev", name: "dev" }, { id: "general", name: "general" }], direct: [{ id: "@bobby-7302" }, { id: "@bartholomew-quince-7302" }] };
     assert.equal(ways.opens(team, "dev"), "dev");
-    assert.equal(ways.opens(team, "@bobby-7302"), "@bobby-7302");
+    for (const mate of ["@bobby-7302", "@bartholomew-quince-7302"]) assert.equal(ways.opens(team, mate), mate);
     for (const asked of ["", undefined, "plans", "@carol-5503"]) assert.equal(ways.opens(team, asked), "general", String(asked));
     assert.equal(ways.opens({ channels: [{ id: "dev", name: "dev" }], direct: [] }, ""), "dev");
     assert.equal(ways.opens({ channels: [], direct: [] }, "dev"), "");
