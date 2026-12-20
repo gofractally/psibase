@@ -44,6 +44,7 @@
 //
 //   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> CLPSI=<the clpsi built from this tree>
 //   [WALK_BROWSER=webkit] [VIEW=1280x800] [SHOTS=<dir>] [WALK_LATER=1 [WALK_LATER_WAIT=<seconds, 900>]]
+//   [WALK_NAME=<a free account name: the new account's, drawn where it is not given>]
 //   [PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core>] [CHROME=<Chromium's executable>]
 //       node live.mjs <https-port>
 import { execFile, execFileSync, spawn } from "node:child_process";
@@ -69,7 +70,10 @@ if (shots) fs.mkdirSync(shots, { recursive: true });
 const pw = createRequire(process.env.PLAYWRIGHT_CORE ? path.join(process.env.PLAYWRIGHT_CORE, "/") : path.join(process.cwd(), "/"))("playwright-core");
 const words = (t) => (t ?? "").replace(/\s+/g, " ").trim();
 const letters = (n) => Array.from({ length: n }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
-const NAME = `t${letters(5)}${Math.floor(Math.random() * 90) + 10}`;
+// (WALK_NAME: a walk as an account of a chosen kind. A name that does not fit an account number is HASHED, and its
+// number's text is never the name (gofractally/psibase#2718). Of the names drawn here about 6 in 100 are hashed: the
+// walk is to pass as either, and step 7 is where a plugin that takes an event's account by its text fails as one.)
+const NAME = process.env.WALK_NAME || `t${letters(5)}${Math.floor(Math.random() * 90) + 10}`;
 const HOME = `https://home.${root}`;
 const say = (...a) => console.log(...a);
 const exe = process.env.CHROME ?? path.join(process.env.HOME, "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
