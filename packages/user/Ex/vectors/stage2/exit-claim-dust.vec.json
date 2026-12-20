@@ -42,50 +42,12 @@
             "name": "paramsChanged",
             "fields": [
               1,
-              {
-                "creationMarginPpm": 1250000,
-                "maintenanceMarginPpm": 1055000,
-                "speedPpm": 25000,
-                "slowWindow": 600,
-                "utilTargetPpm": 105573,
-                "debtLimitPpm": 500000,
-                "ratePeriod": 3600,
-                "rateGainPpm": 125000,
-                "rateMaxUpPpm": 50000,
-                "rateMaxDownPpm": 50000,
-                "rateFloorPpm": 5000,
-                "rateCeilingPpm": 5000000,
-                "rateInitialPpm": 50000,
-                "rateStepsMax": 512,
-                "accrueMax": 3600,
-                "equityCutPpm": 250000,
-                "minDebtPpm": 100,
-                "minLendPpm": 1000,
-                "positionCapPpm": 0,
-                "protectWeakest": false,
-                "minPosition": 10000,
-                "penaltyPpm": 1000,
-                "coverRewardPpm": 500000,
-                "coversPerAction": 2,
-                "coverMax": 8,
-                "coverLevelsMax": 8,
-                "edgeWalkMax": 32,
-                "earnStep": 4,
-                "noticeSecs": 86400,
-                "exitRatePpm": 50000,
-                "exitDay": 86400,
-                "exitGapCap": 600,
-                "exitGenerationsMax": 8,
-                "surchargeCapPpm": 0,
-                "nochaseWindow": 0,
-                "supportFactorPpm": 1000000,
-                "supportSharePpm": 500000
-              }
+              { "speedPpm": 25000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8 }
             ]
           },
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1000, 1]
+            "fields": [1, "1870079266324480", 1000]
           },
           {
             "name": "poolChanged",
@@ -110,7 +72,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1001, 1]
+            "fields": [1, "1870079266324480", 1001]
           },
           {
             "name": "poolChanged",
@@ -135,7 +97,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324370", 1002, 1]
+            "fields": [1, "1870079266324370", 1002]
           },
           {
             "name": "poolChanged",
@@ -160,7 +122,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324371", 1003, 1]
+            "fields": [1, "1870079266324371", 1003]
           },
           {
             "name": "poolChanged",
@@ -176,7 +138,7 @@
       "args": { "market": 1, "mode": 0, "side": 0, "amount": "1000000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
       "expect": {
         "refused": null,
-        "result": { "base": "1000000", "quote": "100980393", "fee": "101082", "levels": 0, "borrowed": "0", "repaid": "0", "covers": 0, "stopped": 0 },
+        "result": { "base": "1000000", "quote": "100980393", "fee": "101082", "levels": 0, "stopped": 0 },
         "transfers": [
           { "token": 2, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "101081475", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "1000000", "q": "100980393", "f": "101082", "t": "21474836480" } },
           { "token": 1, "from": "ex.ex.18.1", "to": "ex.alice.16.0", "amount": "1000000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "1000000", "q": "100980393", "t": "21474836480" } }
@@ -184,7 +146,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324261", 1004, 1]
+            "fields": [1, "1870079266324261", 1004]
           },
           {
             "name": "poolChanged",
@@ -222,7 +184,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870092472365766", 1005, 1]
+            "fields": [1, "1870092472365766", 1005]
           },
           {
             "name": "queueChanged",
@@ -297,7 +259,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870158173155005", 1010, 1]
+            "fields": [1, "1870158173155005", 1010]
           },
           {
             "name": "queueChanged",
@@ -382,7 +344,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870171247680429", 1011, 1]
+            "fields": [1, "1870171247680429", 1011]
           },
           {
             "name": "queueChanged",
@@ -412,7 +374,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870917117995621", 1071, 1]
+            "fields": [1, "1870917117995621", 1071]
           },
           {
             "name": "queueChanged",
@@ -476,15 +438,15 @@
       {
         "query": "public { config { open built } }",
         "answer": {
-          "public": { "config": { "open": 32, "built": 63 } }
+          "public": { "config": { "open": 32, "built": 34 } }
         }
       },
       {
-        "query": "public { market(id: 1) { clock { time slow coverTurn referenceReserves { base quote } } } }",
+        "query": "public { market(id: 1) { clock { time slow referenceReserves { base quote } } } }",
         "answer": {
           "public": {
             "market": {
-              "clock": { "time": 1071, "slow": "1870917117995621", "coverTurn": 1, "referenceReserves": { "base": "101996429", "quote": "10400616158" } }
+              "clock": { "time": 1071, "slow": "1870917117995621", "referenceReserves": { "base": "101996429", "quote": "10400616158" } }
             }
           }
         }

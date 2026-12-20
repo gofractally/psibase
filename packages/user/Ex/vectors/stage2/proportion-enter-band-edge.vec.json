@@ -2,8 +2,8 @@
   "v": 1,
   "name": "proportion-enter-band-edge",
   "rules": ["4c", "4b", "9b", "C2"],
-  "note": "Rule 4c under stage 2, AT THE BOUND OF THE BAND (the coordinator's point 6; the one case with a bound from the market's parameters): between a read and the entry in ONE BLOCK, with nobody outside their line, other people's trade THROUGH THE POOL moves the pool's price by no more than `(1,000,000 + speedPpm) / (1,000,000 - speedPpm)` (from one edge of the band to the other: 1,025,000 / 975,000), and the fee of that trade in the pot adds no more than `feePpm` of what was paid into the pool over the pool's row (under `feePpm` while less than the whole row is paid in between). Nobody owes anything here: no cover, no interest. ONE BLOCK: (1) alice sells base until the band stops her (the pool at the band's lower edge); (2), (3) erin reads for 1,000,000 base and for 100,000,000 quote; (4) bob buys base until the band stops him (the pool at the upper edge); (5) alice enters from BASE with `atMost` = the read's answer: `too much`; (6) with `atMost` = the read's answer times 1,025,000 / 975,000 times 1,001,000 / 1,000,000, rounded down, and one atom: accepted; what she pays is the read's answer times 1,025,000 / 975,000 and the fee of bob's one crossing (a fortieth of `feePpm`), to the atom of the band's own rounding; (7) from QUOTE with `atMost` = the read's answer: the figure of base FELL: accepted. (What has NO bound of this kind is written at rule 4c in actions-2.md: a cover step's legs are not bounded by the band, and the fees of trade through levels are bounded by the book alone.)",
-  "config": { "max_levels": 32, "min_take": "10000", "open": 47 },
+  "note": "Rule 4c under stage 2, AT THE BOUND OF THE BAND (the coordinator's point 6; the one case with a bound from the market's parameters): between a read and the entry in ONE BLOCK, other people's trade THROUGH THE POOL moves the pool's price by no more than `(1,000,000 + speedPpm) / (1,000,000 - speedPpm)` (from one edge of the band to the other: 1,025,000 / 975,000), and the fee of that trade in the pot adds no more than `feePpm` of what was paid into the pool over the pool's row (under `feePpm` while less than the whole row is paid in between). ONE BLOCK: (1) alice sells base until the band stops her (the pool at the band's lower edge); (2), (3) erin reads for 1,000,000 base and for 100,000,000 quote; (4) bob buys base until the band stops him (the pool at the upper edge); (5) alice enters from BASE with `atMost` = the read's answer: `too much`; (6) with `atMost` = the read's answer times 1,025,000 / 975,000 times 1,001,000 / 1,000,000, rounded down, and one atom: accepted; what she pays is the read's answer times 1,025,000 / 975,000 and the fee of bob's one crossing (a fortieth of `feePpm`), to the atom of the band's own rounding; (7) from QUOTE with `atMost` = the read's answer: the figure of base FELL: accepted. (The fees of trade through levels are bounded by the book alone.)",
+  "config": { "max_levels": 32, "min_take": "10000", "open": 2 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -42,50 +42,12 @@
             "name": "paramsChanged",
             "fields": [
               1,
-              {
-                "creationMarginPpm": 1250000,
-                "maintenanceMarginPpm": 1055000,
-                "speedPpm": 25000,
-                "slowWindow": 600,
-                "utilTargetPpm": 105573,
-                "debtLimitPpm": 500000,
-                "ratePeriod": 3600,
-                "rateGainPpm": 125000,
-                "rateMaxUpPpm": 50000,
-                "rateMaxDownPpm": 50000,
-                "rateFloorPpm": 5000,
-                "rateCeilingPpm": 5000000,
-                "rateInitialPpm": 50000,
-                "rateStepsMax": 512,
-                "accrueMax": 3600,
-                "equityCutPpm": 250000,
-                "minDebtPpm": 100,
-                "minLendPpm": 1000,
-                "positionCapPpm": 0,
-                "protectWeakest": false,
-                "minPosition": 10000,
-                "penaltyPpm": 1000,
-                "coverRewardPpm": 500000,
-                "coversPerAction": 2,
-                "coverMax": 8,
-                "coverLevelsMax": 8,
-                "edgeWalkMax": 32,
-                "earnStep": 4,
-                "noticeSecs": 86400,
-                "exitRatePpm": 50000,
-                "exitDay": 86400,
-                "exitGapCap": 600,
-                "exitGenerationsMax": 8,
-                "surchargeCapPpm": 0,
-                "nochaseWindow": 0,
-                "supportFactorPpm": 1000000,
-                "supportSharePpm": 500000
-              }
+              { "speedPpm": 25000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8 }
             ]
           },
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1000, 1]
+            "fields": [1, "1870079266324480", 1000]
           },
           {
             "name": "poolChanged",
@@ -101,7 +63,7 @@
       "args": { "market": 1, "mode": 0, "side": 1, "amount": "500000000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
       "expect": {
         "refused": null,
-        "result": { "base": "12739366", "quote": "1257911603", "fee": "12753", "levels": 0, "borrowed": "0", "repaid": "0", "covers": 0, "stopped": 3 },
+        "result": { "base": "12739366", "quote": "1257911603", "fee": "12753", "levels": 0, "stopped": 3 },
         "transfers": [
           { "token": 1, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "12752119", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 1, "o": "0", "b": "12739366", "q": "1257911603", "f": "12753", "t": "8589934592" } },
           { "token": 2, "from": "ex.ex.18.1", "to": "ex.alice.16.0", "amount": "1257911603", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 1, "o": "0", "b": "12739366", "q": "1257911603", "t": "8589934592" } }
@@ -109,7 +71,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1001, 1]
+            "fields": [1, "1870079266324480", 1001]
           },
           {
             "name": "poolChanged",
@@ -164,7 +126,7 @@
       "args": { "market": 1, "mode": 0, "side": 0, "amount": "500000000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
       "expect": {
         "refused": null,
-        "result": { "base": "25009769", "quote": "2500195224", "fee": "2502698", "levels": 0, "borrowed": "0", "repaid": "0", "covers": 0, "stopped": 3 },
+        "result": { "base": "25009769", "quote": "2500195224", "fee": "2502698", "levels": 0, "stopped": 3 },
         "transfers": [
           { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "2502697922", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "25009769", "q": "2500195224", "f": "2502698", "t": "8589934593" } },
           { "token": 1, "from": "ex.ex.18.1", "to": "ex.bob.16.0", "amount": "25009769", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "25009769", "q": "2500195224", "t": "8589934593" } }
@@ -278,28 +240,15 @@
       {
         "query": "public { config { open built } }",
         "answer": {
-          "public": { "config": { "open": 47, "built": 63 } }
+          "public": { "config": { "open": 2, "built": 34 } }
         }
       },
       {
-        "query": "public { market(id: 1) { clock { time slow coverTurn referenceReserves { base quote } } } }",
+        "query": "public { market(id: 1) { clock { time slow referenceReserves { base quote } } } }",
         "answer": {
           "public": {
             "market": {
-              "clock": { "time": 1001, "slow": "1870079266324480", "coverTurn": 1, "referenceReserves": { "base": "1002000114", "quote": "100200011462" } }
-            }
-          }
-        }
-      },
-      {
-        "query": "public { market(id: 1) { debt { token debt shares ratePpm stepped noticeUntil acc lendIn owed lost earning { m x } weakest { collateral shares } } } }",
-        "answer": {
-          "public": {
-            "market": {
-              "debt": [
-                { "token": 1, "debt": "0", "shares": "0", "ratePpm": 50000, "stepped": 1000, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": null, "due": "0" },
-                { "token": 2, "debt": "0", "shares": "0", "ratePpm": 50000, "stepped": 1000, "noticeUntil": 0, "acc": "0", "lendIn": "0", "owed": "0", "lost": "0", "earning": null, "weakest": null, "due": "0" }
-              ]
+              "clock": { "time": 1001, "slow": "1870079266324480", "referenceReserves": { "base": "1002000114", "quote": "100200011462" } }
             }
           }
         }

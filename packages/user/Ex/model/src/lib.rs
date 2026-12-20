@@ -13,11 +13,10 @@ pub mod math;
 pub mod model;
 pub mod wide;
 
-// Stage 2 (actions-2.md): the sub-stages 2a, 2b, 2f.
+// Stage 2 (actions-2.md): the sub-stages 2b (the clock and the band) and 2f
+// (the gradual pool exit).
 pub mod check2;
 pub mod clock;
-pub mod debt;
-pub mod lend;
 pub mod params;
 pub mod stage2;
 

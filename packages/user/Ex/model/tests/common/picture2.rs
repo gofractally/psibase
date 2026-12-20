@@ -1,13 +1,12 @@
 //! live-2.md: a plugin's picture of what stage 2 adds, built from ONE read
-//! and then kept by events 7, 8, 10, 12, 14, 16 and 17 alone (a market made
-//! after the read starts, by event 0, with nothing owed, the rate its
-//! parameters start at and `stepped` its clock's time); and derivation 7
-//! (a person's exit from events 12 and 14). It reads the model's state only
-//! in `read`; `agrees` compares it with a fresh read.
+//! and then kept by events 8, 12, 14, 16 and 17 alone (a market made after
+//! the read starts by event 0); and derivation 7 (a person's exit from
+//! events 12 and 14). It reads the model's state only in `read`; `agrees`
+//! compares it with a fresh read.
 
 #![allow(dead_code)]
 use ex_model::params::MarginParams;
-use ex_model::stage2::{Event2, Exit, Position};
+use ex_model::stage2::{Event2, Exit};
 use ex_model::{Model, Outcome};
 use std::collections::BTreeMap;
 
@@ -56,57 +55,25 @@ pub fn earned160(stake: u128, acc: [u64; 4], acc0: [u64; 4]) -> Option<u64> {
     (p[3] >> 32 == 0 && p[4] == 0 && p[5] == 0).then_some(p[2] >> 32 | p[3] << 32)
 }
 
-/// What event 7 carries of one token of a market.
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
-pub struct DebtPic {
-    pub debt: u64,
-    pub shares: u128,
-    pub rate_ppm: u32,
-    pub stepped: u32,
-    pub notice_until: u32,
-    pub acc: u128,
-    pub lend_in: u64,
-    pub owed: u64,
-    pub earn: (u16, i8),
-    /// `held[c]` and `ds[t]` of the weakest position; both 0: none.
-    pub weak: (u64, u128),
-    /// `LOST[t]`: the read's, and what each event 15 said went to it since (run 5).
-    pub lost: u64,
-    /// `DUE[t]` (19 Dec): what the POOL row owes accounts on their position rows.
-    pub due: u64,
-}
-
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Picture2 {
     pub open: u32,
     pub built: u32,
-    pub borrow_since: u32,
     pub defaults: MarginParams,
     pub params: BTreeMap<u32, MarginParams>,
-    /// `(slow, time, K1's turn)`.
-    pub clock: BTreeMap<u32, (i64, u32, u8)>,
+    /// `(slow, time)`.
+    pub clock: BTreeMap<u32, (i64, u32)>,
     /// By (market, generation).
     pub gens: BTreeMap<(u32, u32), Gen>,
     /// By market: `(newest generation, retired, paidAt)`.
     pub queue: BTreeMap<u32, (u32, u64, u32)>,
-    pub positions: BTreeMap<(String, u32), Position>,
     pub exits: BTreeMap<(String, u32), Exit>,
-    /// By (market, token): what event 7 carries.
-    pub debts: BTreeMap<(u32, u32), DebtPic>,
     /// Events applied, by number.
     pub applied: BTreeMap<u8, u32>,
     /// Exits whose `waiting` and `claimable` were derived and compared: in
     /// an open generation, in a closed one.
     pub derived: [u32; 2],
-    /// The trades of cover steps (event 13's 3), by `seq`.
-    pub cover_tape: BTreeMap<u64, (u32, u8, u64, u64)>,
-    /// Event 9, by (market, side, price, generation): `SL`, `SN`, `E`, `gacc`, `snapA`.
-    pub lend: BTreeMap<(u32, u8, (u16, i8), u32), LendPic>,
-    /// Event 11, by order: the account, `sl`, `gacc0`, `ifix`, `itaken`, `noticeEnds`.
-    pub lend_orders: BTreeMap<u64, (String, u128, u128, u64, u64, u32)>,
 }
-
-pub type LendPic = (u128, u128, u128, u128);
 
 /// floor(a * b / den) with a product of up to 256 bits, for den <= 2^127:
 /// the plugin's own arithmetic, bit by bit of `b` (value = value * 2 +
@@ -140,79 +107,18 @@ impl Picture2 {
         let mut p = Picture2 {
             open: s.open,
             built: s.built,
-            borrow_since: s.borrow_since,
             defaults: s.defaults,
             params: BTreeMap::new(),
             clock: BTreeMap::new(),
             gens: BTreeMap::new(),
             queue: BTreeMap::new(),
-            positions: s.positions.clone(),
             exits: s.exits.clone(),
-            debts: BTreeMap::new(),
             applied: BTreeMap::new(),
             derived: [0, 0],
-            cover_tape: BTreeMap::new(),
-            lend: s
-                .lend
-                .iter()
-                .map(|((key, g), lg)| {
-                    let price = ex_model::Price::from_rank(key.2);
-                    (
-                        (key.0, key.1, (price.m, price.x), *g),
-                        (lg.sl, lg.sn, lg.gacc, lg.snap_a),
-                    )
-                })
-                .collect(),
-            lend_orders: s
-                .lend_orders
-                .iter()
-                .map(|(id, lo)| {
-                    (
-                        *id,
-                        (
-                            lo.owner.clone(),
-                            lo.sl,
-                            lo.gacc0,
-                            lo.ifix,
-                            lo.itaken,
-                            lo.notice_ends,
-                        ),
-                    )
-                })
-                .collect(),
         };
         for (id, m2) in &s.markets {
             p.params.insert(*id, m2.params);
-            p.clock.insert(*id, (m2.slow, m2.time, m2.cover_turn));
-            let mk = &m.markets[id];
-            for (t, token) in [mk.base, mk.quote].into_iter().enumerate() {
-                let d = &m2.debt[t];
-                let earn = if d.earn_edge == 0 {
-                    (0, 0)
-                } else {
-                    (
-                        ex_model::Price::from_rank(d.earn_edge).m,
-                        ex_model::Price::from_rank(d.earn_edge).x,
-                    )
-                };
-                p.debts.insert(
-                    (*id, token),
-                    DebtPic {
-                        debt: d.sd,
-                        shares: d.ds,
-                        rate_ppm: d.rate,
-                        stepped: d.stepped,
-                        notice_until: d.notice_until,
-                        acc: d.a,
-                        lend_in: d.lin,
-                        owed: d.owed,
-                        earn,
-                        weak: s.weak_figures(*id, t),
-                        lost: d.lost,
-                        due: d.due,
-                    },
-                );
-            }
+            p.clock.insert(*id, (m2.slow, m2.time));
             // A market nobody ever asked to leave has no queue to picture.
             if (m2.queue.qg, m2.queue.retired, m2.queue.paid_at) != (0, 0, 0) {
                 p.queue
@@ -243,49 +149,8 @@ impl Picture2 {
                 Event2::ParamsChanged { market, params } => {
                     self.params.insert(market, params);
                 }
-                Event2::ClockChanged {
-                    market,
-                    slow,
-                    time,
-                    turn,
-                } => {
-                    self.clock.insert(market, (slow, time, turn));
-                }
-                Event2::DebtChanged {
-                    market,
-                    token,
-                    debt,
-                    shares,
-                    rate_ppm,
-                    stepped,
-                    notice_until,
-                    acc,
-                    lend_in,
-                    owed,
-                    earn,
-                    weak,
-                    time: _,
-                    due,
-                } => {
-                    // Event 7 says nothing of LOST: the picture keeps what event 15 said.
-                    let lost = self.debts.get(&(market, token)).map_or(0, |d| d.lost);
-                    self.debts.insert(
-                        (market, token),
-                        DebtPic {
-                            debt,
-                            shares,
-                            rate_ppm,
-                            stepped,
-                            notice_until,
-                            acc,
-                            lend_in,
-                            owed,
-                            earn,
-                            weak,
-                            lost,
-                            due,
-                        },
-                    );
+                Event2::ClockChanged { market, slow, time } => {
+                    self.clock.insert(market, (slow, time));
                 }
                 Event2::QueueChanged {
                     market,
@@ -312,26 +177,6 @@ impl Picture2 {
                                 open,
                             },
                         );
-                    }
-                }
-                Event2::PositionChanged {
-                    account,
-                    market,
-                    held,
-                    shares,
-                    lend_orders,
-                    due,
-                } => {
-                    let p = Position {
-                        held,
-                        ds: shares,
-                        lend_orders,
-                        due,
-                    };
-                    if p == Position::default() {
-                        self.positions.remove(&(account, market));
-                    } else {
-                        self.positions.insert((account, market), p);
                     }
                 }
                 Event2::ExitChanged {
@@ -362,95 +207,7 @@ impl Picture2 {
                         );
                     }
                 }
-                // 18 (E of 22:30): a notice to the sender alone: his action moved nothing,
-                // covers come first. No pictured field follows it (live-2.md).
-                Event2::CoversFirst { .. } => {}
-                // 19: a notice too (H of 22:30); it changes no pictured figure.
-                Event2::CoverShort { .. } => {}
-                Event2::OpenChanged {
-                    open,
-                    built,
-                    borrow_since,
-                } => (self.open, self.built, self.borrow_since) = (open, built, borrow_since),
-                // 15 carries what of the loss went to `LOST` (run 5, the
-                // coordinator's (xv): no longer the total): the one figure of
-                // a `DebtPool` event 7 leaves out is the read's, and each
-                // event 15 ADDS to it. Not absolute: an event 15 applied
-                // twice would count twice (live-2.md, the run 5 line).
-                Event2::LossBooked {
-                    market,
-                    token,
-                    to_lost,
-                    ..
-                } => {
-                    self.debts.entry((market, token)).or_default().lost += to_lost;
-                }
-                Event2::LendChanged {
-                    market,
-                    side,
-                    price,
-                    generation,
-                    sl,
-                    sn,
-                    gacc,
-                    snap_a,
-                } => {
-                    self.lend
-                        .insert((market, side, price, generation), (sl, sn, gacc, snap_a));
-                }
-                Event2::LendOrderChanged {
-                    account,
-                    order,
-                    sl,
-                    gacc0,
-                    ifix,
-                    itaken,
-                    notice_ends,
-                } => {
-                    self.lend_orders
-                        .insert(order, (account, sl, gacc0, ifix, itaken, notice_ends));
-                }
-                // 13 is a history, not a state: counted; a cover's trade is
-                // on the tape by its `seq` (a repeat is dropped).
-                Event2::Covered { .. } => {}
-                Event2::CoverTraded(ex_model::Event::Traded {
-                    market,
-                    side,
-                    base,
-                    quote,
-                    seq,
-                    ..
-                }) => {
-                    self.cover_tape
-                        .entry(seq)
-                        .or_insert((market, side, base, quote));
-                }
-                Event2::CoverTraded(_) => unreachable!("a cover's event 3 is a trade"),
-            }
-        }
-        // A market made by this action (event 0): nothing is owed, the rate
-        // is what its parameters start at (event 16) and `stepped` its
-        // clock's time (event 8). No event 7 is sent for it.
-        for e in &out.events {
-            if let ex_model::Event::MarketCreated {
-                market,
-                base,
-                quote,
-                ..
-            } = e
-            {
-                let (rate_ppm, stepped) =
-                    (self.params[market].rate_initial_ppm, self.clock[market].1);
-                for token in [*base, *quote] {
-                    self.debts.insert(
-                        (*market, token),
-                        DebtPic {
-                            rate_ppm,
-                            stepped,
-                            ..DebtPic::default()
-                        },
-                    );
-                }
+                Event2::OpenChanged { open, built } => (self.open, self.built) = (open, built),
             }
         }
     }
@@ -475,13 +232,11 @@ impl Picture2 {
     /// The first thing in which the picture and a fresh read differ.
     pub fn agrees(&mut self, m: &Model) -> Result<(), String> {
         let fresh = Picture2::read(m);
-        if (self.open, self.built, self.borrow_since)
-            != (fresh.open, fresh.built, fresh.borrow_since)
-        {
+        if (self.open, self.built) != (fresh.open, fresh.built) {
             return Err(format!(
                 "config: pictured {:?}, read {:?}",
-                (self.open, self.built, self.borrow_since),
-                (fresh.open, fresh.built, fresh.borrow_since)
+                (self.open, self.built),
+                (fresh.open, fresh.built)
             ));
         }
         if self.defaults != fresh.defaults || self.params != fresh.params {
@@ -505,68 +260,12 @@ impl Picture2 {
                 self.queue, fresh.queue
             ));
         }
-        if self.debts != fresh.debts {
-            let at = self
-                .debts
-                .iter()
-                .find(|(k, d)| fresh.debts.get(*k) != Some(*d))
-                .map(|(k, d)| format!("{k:?}: pictured {d:?}, read {:?}", fresh.debts.get(k)));
-            return Err(format!(
-                "debt (event 7): {}",
-                at.unwrap_or_else(|| "a market the picture does not hold".into())
-            ));
-        }
-        if self.positions != fresh.positions {
-            return Err(format!(
-                "position: pictured {:?}, read {:?}",
-                self.positions, fresh.positions
-            ));
-        }
         if self.exits != fresh.exits {
             return Err(format!(
                 "exit: pictured {:?}, read {:?}",
                 self.exits, fresh.exits
             ));
         }
-        // Events 9 and 11: what the service keeps is pictured; what it has
-        // dropped (a generation or an order that went) was said with `SL` / `sl` 0.
-        for (k, read) in &fresh.lend {
-            if self.lend.get(k) != Some(read) {
-                return Err(format!(
-                    "lend generation {k:?} (event 9): pictured {:?}, read {read:?}",
-                    self.lend.get(k)
-                ));
-            }
-        }
-        if let Some((k, pic)) = self
-            .lend
-            .iter()
-            .find(|(k, pic)| !fresh.lend.contains_key(*k) && (pic.0, pic.1) != (0, 0))
-        {
-            return Err(format!(
-                "lend generation {k:?} (event 9): pictured {pic:?}, and the service keeps none"
-            ));
-        }
-        self.lend.retain(|k, _| fresh.lend.contains_key(k));
-        for (k, read) in &fresh.lend_orders {
-            if self.lend_orders.get(k) != Some(read) {
-                return Err(format!(
-                    "lend order {k} (event 11): pictured {:?}, read {read:?}",
-                    self.lend_orders.get(k)
-                ));
-            }
-        }
-        if let Some((k, pic)) = self
-            .lend_orders
-            .iter()
-            .find(|(k, pic)| !fresh.lend_orders.contains_key(*k) && pic.1 != 0)
-        {
-            return Err(format!(
-                "lend order {k} (event 11): pictured {pic:?}, and the service keeps none"
-            ));
-        }
-        self.lend_orders
-            .retain(|k, _| fresh.lend_orders.contains_key(k));
         for (account, market) in self.exits.keys() {
             let (ours, theirs) = (
                 self.exit(account, *market),

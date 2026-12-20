@@ -3,7 +3,7 @@
 //! model, and comparing a vector with what the model gives.
 
 use crate::check::{check_invariants, check_state};
-use crate::fault::{Fault, Faults};
+use crate::fault::Faults;
 use crate::ledger::{flags, terms, Address, Ledger, Token};
 use crate::math::{Pair, Price, Ratio, ASK, BID, BUY};
 use crate::model::*;
@@ -499,7 +499,7 @@ fn event(e: &Event) -> Value {
     json!({ "name": name, "fields": fields })
 }
 
-/// `stage2`: the vector states `config.open` (vectors-2.md): events 7 to 17
+/// `stage2`: the vector states `config.open` (vectors-2.md): events 8 to 17
 /// are merged into the fixed order and a take's result has its new fields.
 fn expect(r: &Result<Outcome, String>, stage2: bool) -> Value {
     match r {
@@ -527,21 +527,6 @@ fn side_name(side: u8) -> &'static str {
         "BUY"
     } else {
         "SELL"
-    }
-}
-
-/// An order's kind as the query answers it: stage 1's schema, `enum OrderKind {
-/// STANDARD POST_ONLY LEND }` (wire 0, 1, 2). A kind that is none of the three is
-/// no order the model made: it is not given a name.
-fn kind_name(kind: u8, f: Faults) -> &'static str {
-    match kind {
-        0 => "STANDARD",
-        1 => "POST_ONLY",
-        // PLANTED (LendKindPostOnly): a lend order is answered `POST_ONLY`, as every
-        // kind but 0 was until 19 Dec.
-        2 if f.has(Fault::LendKindPostOnly) => "POST_ONLY",
-        2 => "LEND",
-        _ => panic!("an order of kind {kind}: there is no such kind"),
     }
 }
 
@@ -611,7 +596,7 @@ pub fn finals(m: &Model) -> Value {
                 let (remaining, _) = m.order_figures(*id).unwrap();
                 let claimable = m.order_pays(*id);
                 let open = m.levels[&(o.market, o.side, o.price.rank())].gens[&o.g].open;
-                json!({ "node": { "id": s(id), "market": o.market, "side": side_name(o.side), "kind": kind_name(o.kind, m.faults), "price": price(o.price), "generation": o.g,
+                json!({ "node": { "id": s(id), "market": o.market, "side": side_name(o.side), "kind": if o.kind == 0 { "STANDARD" } else { "POST_ONLY" }, "price": price(o.price), "generation": o.g,
                     "shares": s(o.s), "acc0": s(o.acc0), "remaining": s(remaining), "claimable": s(claimable.unwrap_or(u64::MAX)), "open": open } })
             })
             .collect();
@@ -669,7 +654,6 @@ fn write_as(v: &Value, faults: Faults, checked: bool) -> Result<Value, Trouble> 
     let mut clock = 0u32;
     let stage2 = crate::vector2::is_stage2(v);
     let (mut block, mut block_time) = (0u32, None);
-    let mut tied = crate::check2::tied(&m);
     let steps = field(v, "steps")
         .map_err(fmt)?
         .as_array()
@@ -700,12 +684,6 @@ fn write_as(v: &Value, faults: Faults, checked: bool) -> Result<Value, Trouble> 
                 if checked {
                     check_invariants(&m, sender, &act, &next, &outcome)
                         .map_err(|t| Trouble::Invariant(i, t))?;
-                    // I16 (run 5): while the parameters keep the tie.
-                    tied = tied && crate::check2::tied(&next);
-                    if tied {
-                        crate::check2::held_as_written(&next, &outcome)
-                            .map_err(|t| Trouble::Invariant(i, t))?;
-                    }
                 }
                 m = next;
                 Ok(outcome)

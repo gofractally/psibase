@@ -50,7 +50,7 @@ use ex_model::math::{back, can_buy, cmp_price_ratio, ASK, BID, BUY, PRICES};
 use ex_model::model::{
     Action, Answer, EnterResult, Event, Gen, Level, Market, Order, OrderInput, Outcome,
 };
-use ex_model::stage2::{Debt, Market2, Queue};
+use ex_model::stage2::{Market2, Queue};
 use ex_model::wide::w;
 use ex_model::{Address, Ledger, Model, Pair, Price, Ratio, Token};
 use std::collections::BTreeMap;
@@ -219,22 +219,16 @@ fn planted(rng: &mut Rng) -> Model {
     m.max_levels = [1, 2, 32][rng.below(3) as usize];
     (m.markets, m.levels, m.orders) = (markets, levels, orders);
     // Stage 2: a market has its figures from its creation (actions-2.md rule 3):
-    // the defaults, the clock at the pool's own price, nothing owed, no queue.
+    // the defaults, the clock at the pool's own price, no queue.
     let params = m.s2.defaults;
     for (id, market) in &m.markets {
-        let debt = || Debt {
-            rate: params.rate_initial_ppm,
-            stepped: TIME,
-            ..Debt::default()
-        };
         m.s2.markets.insert(
             *id,
             Market2 {
                 params,
                 time: TIME,
                 slow: slow_at(market.x, market.y),
-                cover_turn: 1,
-                debt: [debt(), debt()],
+                exit_due: [0, 0],
                 queue: Queue::default(),
             },
         );

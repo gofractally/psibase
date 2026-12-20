@@ -277,6 +277,24 @@ The same driver exports any run as vectors for a chain driver to replay
 
 ## Stage 2 (package A2, run 1, 2026-12-18): what `vectors-2.md` adds, as these files hold it
 
+**20 Dec: the old stage 2 margin left the model, and its files left with it.** What `stage2/`
+holds now: the families of 2b (the clock and the band), 2f (the exit queue) and of rules 19 to
+21: `open-bits`, `params`, `clock`, `band`, `exit-queue`, `exit-net`, `exit-claim`, `timeless-2`,
+`events-2`, `bounds`, `proportion-enter`: 40 files. Gone with their rules, and readable at commit
+46ddd102b8: `m-*`, `wall`, `borrow`, `creation`, `repay`, `interest`, `rate`, `line`, `payback`,
+`cover-*`, `hold`, `loss`, `least`, `ahead`, `turn`, `lend-*`, `role`, `threshold`, `notice`,
+`due`, `tie-*`, `shares-2`, `rounding-2`, `open-bits-missing-part` and the `proportion` files
+that needed a position. So in the lines below, whatever speaks of those families, of events 7,
+9, 10, 11, 13, 15, 18 and 19, of `borrowed`, `repaid` and `covers` in a take's result, of
+`me.position`, `me.margin`, of margin rows, of `config.built` and of `config.byHand` describes
+files that are no longer here. As the files stand: `MarginParams` has six fields (`speedPpm`,
+`slowWindow`, `exitRatePpm`, `exitDay`, `exitGapCap`, `exitGenerationsMax`); `clockChanged` is
+`[market, slow, time]`; `openChanged` is `[open, built]`; a take's result gains `stopped` alone;
+everything of margin answers stage 1's `margin not open`. Borrowing, forced closing, interest
+and lending come back in the tested shape (exchange-rules-r4.md), part by part, with their own
+files. The owner's rule for leaving a pool stays as it is: gradual, 5% of the shares a day, pro
+rata, cancellable, new money nets first.
+
 The contract is `mocks/trade/build2/vectors-2.md` with its dated lines `A2 2026-12-18`. This run
 wrote the families of sub-stages 2a (the margin account, no debt), 2b (the clock and the band),
 2f (the exit queue) and of rules 20 and 21: `open-bits`, `params`, `m-open`, `m-move`, `m-credit`,

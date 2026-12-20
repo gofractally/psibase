@@ -144,17 +144,10 @@ fn main() -> ExitCode {
                 missing.len()
             );
             // Stage 2: every rule and refusal of the sub-stages built, with the
-            // first vector that reaches it; then what cannot be reached yet.
+            // first vector that reaches it.
             for (what, by) in ex_model::vector2::coverage(&all) {
                 println!("stage 2 {what}: {}", by.as_deref().unwrap_or("NOT COVERED"));
             }
-            for (text, why) in ex_model::vector2::UNREACHABLE2 {
-                println!("stage 2 `{text}`: NO VECTOR CAN REACH IT in this build: {why}");
-            }
-            println!(
-                "stage 2, not looked for yet (rule 17 of 2e, and 2g: not built): {}",
-                ex_model::vector2::LATER2.join(", ")
-            );
             bad = missing.len();
         }
         _ => {

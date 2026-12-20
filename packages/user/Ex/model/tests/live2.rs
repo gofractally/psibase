@@ -1,6 +1,6 @@
 //! live-2.md over the stage 2 vector files: a picture built from one read
-//! (at the start, and again in the middle) and then ONLY events 8, 10, 12,
-//! 14, 15 (for `lost`), 16 and 17 equals a fresh read after every step, and a person's exit
+//! (at the start, and again in the middle) and then ONLY events 8, 12, 14,
+//! 16 and 17 equals a fresh read after every step, and a person's exit
 //! (derivation 7) worked out from events 12 and 14 is the service's.
 
 mod common;
@@ -60,7 +60,7 @@ fn a_picture_kept_by_stage_2_events_equals_a_fresh_read_in_every_vector() {
     println!("events applied by number: {applied:?}; exits derived: {} in an open generation, {} in a closed one", derived[0], derived[1]);
     // Not a walk over vectors that send nothing: every event this build has
     // was applied, and exits were derived in both kinds of generation.
-    for number in [8u8, 10, 12, 14, 16, 17] {
+    for number in [8u8, 12, 14, 16, 17] {
         assert!(
             applied.get(&number).copied().unwrap_or(0) > 0,
             "no event {number} in any stage 2 vector"
@@ -78,24 +78,7 @@ fn the_picture_finds_a_fault_in_the_stage_2_events() {
             "events-2-every-event",
             "queue generations",
         ),
-        (
-            Fault::PositionEventMissing,
-            "events-2-every-event",
-            "position",
-        ),
         (Fault::ClockEventOnlyOnMove, "events-2-every-event", "clock"),
-        // K1's turn is pictured from event 8 (run 5, the decision on K1's order).
-        (Fault::TurnNotSaid, "turn-long-short", "clock"),
-        // (`lost` is pictured from event 15 alone; event 7 does not carry it. Since 19 Dec no
-        // vector reaches LOST: a trade's pool leg leaves the reserve its floor above what is
-        // lent, so the reserve takes a whole loss. The plant LostUntold is held by
-        // tests/hand2.rs on a state set by hand; no vector pictures a `lost` over 0.)
-        // 2e: a level's lend figures are pictured from event 9, an order's from event 11.
-        (
-            Fault::LendEventsMissing,
-            "lend-earn-settle",
-            "(event 9): pictured None",
-        ),
     ] {
         let trouble = play(&common::file(name), Faults::one(fault)).expect_err(name);
         assert!(trouble.contains(expected), "{fault:?}: {trouble}");

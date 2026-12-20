@@ -176,44 +176,33 @@ pub fn ref_reserves(x: u64, y: u64, slow: i64) -> [u64; 2] {
 
 /// 9b: what bounds a pool leg beside rule 9's own bounds. `rr`: the
 /// reference reserves, read from the pool as it stands before the leg
-/// (none: the bit BAND is closed, or `speed_ppm` is 0). `sd`: what the pool
-/// has lent of base and of quote; a leg never pays out below it (I8).
+/// (none: the bit BAND is closed, or `speed_ppm` is 0).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Band {
     pub rr: Option<[u64; 2]>,
     pub speed: u32,
-    pub sd: [u64; 2],
 }
 
 impl Band {
-    pub const NONE: Band = Band {
-        rr: None,
-        speed: 0,
-        sd: [0, 0],
-    };
+    pub const NONE: Band = Band { rr: None, speed: 0 };
 
     /// Whether it can cut a leg at all.
     pub fn bounds(&self) -> bool {
-        self.rr.is_some() || self.sd != [0, 0]
+        self.rr.is_some()
     }
 
     /// After a BUY leg of `dx` base for `dy` quote:
-    /// `(Y + dy) * RR[base] * PPM <= (X - dx) * RR[quote] * (PPM + speed)`,
-    /// and `X - dx >= SD[base]`.
+    /// `(Y + dy) * RR[base] * PPM <= (X - dx) * RR[quote] * (PPM + speed)`.
     pub fn buy(&self, x: u64, y: u64, dx: u64, dy: u128) -> bool {
-        if x - dx < self.sd[0] {
-            return false;
-        }
         let Some([rb, rq]) = self.rr else { return true };
         w(y as u128 + dy).mul(w(rb)).mul(w(PPM))
             <= w(x - dx).mul(w(rq)).mul(w(PPM + self.speed as u64))
     }
 
     /// After a SELL leg of `dx` base for `dy` quote:
-    /// `(Y - dy) * RR[base] * PPM >= (X + dx) * RR[quote] * (PPM - speed)`,
-    /// and `Y - dy >= SD[quote]`.
+    /// `(Y - dy) * RR[base] * PPM >= (X + dx) * RR[quote] * (PPM - speed)`.
     pub fn sell(&self, x: u64, y: u64, dx: u64, dy: u64) -> bool {
-        if dy > y || y - dy < self.sd[1] {
+        if dy > y {
             return false;
         }
         let Some([rb, rq]) = self.rr else { return true };

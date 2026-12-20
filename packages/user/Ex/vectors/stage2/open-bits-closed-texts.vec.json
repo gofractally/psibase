@@ -1,8 +1,8 @@
 {
   "v": 1,
   "name": "open-bits-closed-texts",
-  "rules": ["20", "5", "9", "12", "22", "23"],
-  "note": "Every closed part's refusal text a build of 2a, 2b and 2f can give. With nothing open: the margin account's actions and a take or an order in margin mode answer `margin not open`; `claimExit` and `cancelExit` answer `not open`; `exitPool` is stage 1's rule 5 (paid at once); a take is not bounded by any band (it moves the pool 10% in one leg, `stopped` 0). `poke` needs no part. With MARGIN open and BORROW not: a margin trade the account cannot pay is `borrowing not open`, and an order in margin mode is `margin cannot rest`.",
+  "rules": ["20", "5", "9", "12"],
+  "note": "Every closed part's refusal text this build can give. With nothing open: `claimExit` and `cancelExit` answer `not open`; `exitPool` is stage 1's rule 5 (paid at once); a take is not bounded by any band (it moves the pool 10% in one leg, `stopped` 0). `poke` needs no part. Everything of margin answers stage 1's `margin not open` (rule 12, and the `mode` of rules 6 and 9), before and after the parts this build has are opened.",
   "config": { "max_levels": 32, "min_take": "10000", "open": 0 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -42,50 +42,12 @@
             "name": "paramsChanged",
             "fields": [
               1,
-              {
-                "creationMarginPpm": 1250000,
-                "maintenanceMarginPpm": 1055000,
-                "speedPpm": 25000,
-                "slowWindow": 600,
-                "utilTargetPpm": 105573,
-                "debtLimitPpm": 500000,
-                "ratePeriod": 3600,
-                "rateGainPpm": 125000,
-                "rateMaxUpPpm": 50000,
-                "rateMaxDownPpm": 50000,
-                "rateFloorPpm": 5000,
-                "rateCeilingPpm": 5000000,
-                "rateInitialPpm": 50000,
-                "rateStepsMax": 512,
-                "accrueMax": 3600,
-                "equityCutPpm": 250000,
-                "minDebtPpm": 100,
-                "minLendPpm": 1000,
-                "positionCapPpm": 0,
-                "protectWeakest": false,
-                "minPosition": 10000,
-                "penaltyPpm": 1000,
-                "coverRewardPpm": 500000,
-                "coversPerAction": 2,
-                "coverMax": 8,
-                "coverLevelsMax": 8,
-                "edgeWalkMax": 32,
-                "earnStep": 4,
-                "noticeSecs": 86400,
-                "exitRatePpm": 50000,
-                "exitDay": 86400,
-                "exitGapCap": 600,
-                "exitGenerationsMax": 8,
-                "surchargeCapPpm": 0,
-                "nochaseWindow": 0,
-                "supportFactorPpm": 1000000,
-                "supportSharePpm": 500000
-              }
+              { "speedPpm": 25000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8 }
             ]
           },
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1000, 1]
+            "fields": [1, "1870079266324480", 1000]
           },
           {
             "name": "poolChanged",
@@ -94,20 +56,18 @@
         ]
       }
     },
-    { "time": 1001, "sender": "bob", "action": "openMargin", "args": { "market": 1, "token": 1 }, "expect": { "refused": "margin not open" } },
-    { "time": 1002, "sender": "bob", "action": "credit", "args": { "market": 1 }, "expect": { "refused": "margin not open" } },
-    { "time": 1003, "sender": "bob", "action": "toMargin", "args": { "market": 1, "token": 1, "amount": "5" }, "expect": { "refused": "margin not open" } },
-    { "time": 1004, "sender": "bob", "action": "toSpot", "args": { "market": 1, "token": 1, "amount": "5" }, "expect": { "refused": "margin not open" } },
-    { "time": 1005, "sender": "bob", "action": "withdrawMargin", "args": { "market": 1, "token": 1, "amount": "5" }, "expect": { "refused": "margin not open" } },
+    { "time": 1001, "sender": "bob", "action": "toMargin", "args": { "market": 1, "token": 1, "amount": "1" }, "expect": { "refused": "margin not open" } },
+    { "time": 1002, "sender": "bob", "action": "toSpot", "args": { "market": 1, "token": 1, "amount": "1" }, "expect": { "refused": "margin not open" } },
+    { "time": 1003, "sender": "bob", "action": "withdrawMargin", "args": { "market": 1, "token": 1, "amount": "1" }, "expect": { "refused": "margin not open" } },
     {
-      "time": 1006,
+      "time": 1004,
       "sender": "bob",
       "action": "take",
       "args": { "market": 1, "mode": 1, "side": 0, "amount": "1000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
       "expect": { "refused": "margin not open" }
     },
     {
-      "time": 1007,
+      "time": 1005,
       "sender": "bob",
       "action": "placeLimit",
       "args": {
@@ -115,18 +75,10 @@
       },
       "expect": { "refused": "margin not open" }
     },
+    { "time": 1006, "sender": "alice", "action": "claimExit", "args": { "market": 1 }, "expect": { "refused": "not open" } },
+    { "time": 1007, "sender": "alice", "action": "cancelExit", "args": { "market": 1 }, "expect": { "refused": "not open" } },
     {
       "time": 1008,
-      "sender": "bob",
-      "action": "payBack",
-      "args": { "market": 1, "amount": "0", "worstPrice": { "quote": "1", "base": "18446744073709551615" } },
-      "expect": { "refused": "margin not open" }
-    },
-    { "time": 1009, "sender": "bob", "action": "cover", "args": { "market": 1, "max": 1 }, "expect": { "refused": "not open" } },
-    { "time": 1010, "sender": "alice", "action": "claimExit", "args": { "market": 1 }, "expect": { "refused": "not open" } },
-    { "time": 1011, "sender": "alice", "action": "cancelExit", "args": { "market": 1 }, "expect": { "refused": "not open" } },
-    {
-      "time": 1012,
       "sender": "alice",
       "action": "exitPool",
       "args": { "market": 1, "shares": "1000000", "atLeast": { "base": "0", "quote": "0" } },
@@ -141,35 +93,35 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1012, 1]
+            "fields": [1, "1870079266324480", 1008]
           },
           {
             "name": "poolChanged",
-            "fields": [1, "999000000", "99900000000", "999000000", "0", "0", 1012]
+            "fields": [1, "999000000", "99900000000", "999000000", "0", "0", 1008]
           }
         ]
       }
     },
     {
-      "time": 1013,
+      "time": 1009,
       "sender": "bob",
       "action": "take",
       "args": { "market": 1, "mode": 0, "side": 0, "amount": "46000000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
       "expect": {
         "refused": null,
-        "result": { "base": "46000000", "quote": "4822035677", "fee": "4826863", "levels": 0, "borrowed": "0", "repaid": "0", "covers": 0, "stopped": 0 },
+        "result": { "base": "46000000", "quote": "4822035677", "fee": "4826863", "levels": 0, "stopped": 0 },
         "transfers": [
-          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "4826862540", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "46000000", "q": "4822035677", "f": "4826863", "t": "60129542144" } },
-          { "token": 1, "from": "ex.ex.18.1", "to": "ex.bob.16.0", "amount": "46000000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "46000000", "q": "4822035677", "t": "60129542144" } }
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "4826862540", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "46000000", "q": "4822035677", "f": "4826863", "t": "42949672960" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.bob.16.0", "amount": "46000000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "46000000", "q": "4822035677", "t": "42949672960" } }
         ],
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1013, 1]
+            "fields": [1, "1870079266324480", 1009]
           },
           {
             "name": "poolChanged",
-            "fields": [1, "953000000", "104722035677", "999000000", "0", "4826863", 1013]
+            "fields": [1, "953000000", "104722035677", "999000000", "0", "4826863", 1009]
           },
           {
             "name": "traded",
@@ -182,15 +134,15 @@
               "46000000",
               0,
               { "m": 3687186175, "x": -25 },
-              1013,
-              "60129542144"
+              1009,
+              "42949672960"
             ]
           }
         ]
       }
     },
     {
-      "time": 1014,
+      "time": 1010,
       "sender": "carol",
       "action": "poke",
       "args": { "market": 1 },
@@ -201,16 +153,16 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870143075260389", 1014, 1]
+            "fields": [1, "1870143075260389", 1010]
           }
         ]
       }
     },
     {
-      "time": 1015,
+      "time": 1011,
       "sender": "ex",
       "action": "setOpen",
-      "args": { "bits": 1 },
+      "args": { "bits": 34 },
       "expect": {
         "refused": null,
         "result": null,
@@ -218,26 +170,27 @@
         "events": [
           {
             "name": "openChanged",
-            "fields": [1, 63, 0]
+            "fields": [34, 34]
           }
         ]
       }
     },
+    { "time": 1012, "sender": "bob", "action": "toMargin", "args": { "market": 1, "token": 1, "amount": "1" }, "expect": { "refused": "margin not open" } },
     {
-      "time": 1016,
+      "time": 1013,
       "sender": "bob",
       "action": "take",
       "args": { "market": 1, "mode": 1, "side": 0, "amount": "1000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
-      "expect": { "refused": "borrowing not open" }
+      "expect": { "refused": "margin not open" }
     },
     {
-      "time": 1017,
+      "time": 1014,
       "sender": "bob",
       "action": "placeLimit",
       "args": {
         "order": { "market": 1, "mode": 1, "side": 0, "amount": "1000", "limit": { "quote": "790", "base": "8" }, "kind": 0 }
       },
-      "expect": { "refused": "margin cannot rest" }
+      "expect": { "refused": "margin not open" }
     }
   ],
   "final": {
@@ -282,15 +235,15 @@
       {
         "query": "public { config { open built } }",
         "answer": {
-          "public": { "config": { "open": 1, "built": 63 } }
+          "public": { "config": { "open": 34, "built": 34 } }
         }
       },
       {
-        "query": "public { market(id: 1) { clock { time slow coverTurn referenceReserves { base quote } } } }",
+        "query": "public { market(id: 1) { clock { time slow referenceReserves { base quote } } } }",
         "answer": {
           "public": {
             "market": {
-              "clock": { "time": 1014, "slow": "1870143075260389", "coverTurn": 1, "referenceReserves": { "base": "953000000", "quote": "104722035677" } }
+              "clock": { "time": 1010, "slow": "1870143075260389", "referenceReserves": { "base": "998921515", "quote": "99907849088" } }
             }
           }
         }

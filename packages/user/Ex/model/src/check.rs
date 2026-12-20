@@ -18,8 +18,8 @@ fn fail<T>(text: String) -> Result<T, String> {
 pub fn check_state(m: &Model) -> Result<(), String> {
     let l = &m.ledger;
     for (id, mk) in &m.markets {
-        // I1, and what stage 2 makes of it (I1': less what is lent, plus what
-        // is owed to lenders and leavers, less what was lost).
+        // I1, and what stage 2 makes of it (I1': plus what slices put aside
+        // for leavers).
         let more = crate::check2::pool_more(m, *id);
         if l.balance(&Address::pool(*id), mk.base) as i128 != mk.x as i128 + mk.fx as i128 + more[0]
             || l.balance(&Address::pool(*id), mk.quote) as i128
@@ -200,11 +200,6 @@ pub fn check_step(
             out,
         )?;
     }
-    // Rule 4 under stage 2 (run 5, the coordinator's decision of 19 Dec: one rule for both
-    // entries): `enterPool` begins with its clock step and K1, whatever its amounts.
-    if let Action::EnterPool { market, .. } = action {
-        entered_after_covers(before, sender, action, *market, after, out)?;
-    }
     // Rule 7b's bound on what it reads, and its answer (run 5, 19 Dec).
     if let Action::CancelAll { market } = action {
         cancelled_all(before, sender, *market, after, out)?;
@@ -241,10 +236,7 @@ pub fn check_step(
         | Action::CancelAll { market }
         | Action::Take { market, .. } => Some(*market),
         Action::PlaceLimit(o) => Some(o.market),
-        Action::Cancel { order }
-        | Action::Claim { order }
-        | Action::Two(crate::stage2::Action2::GiveNotice { order })
-        | Action::Two(crate::stage2::Action2::EndNotice { order }) => {
+        Action::Cancel { order } | Action::Claim { order } => {
             before.orders.get(order).map(|o| o.market)
         }
         Action::CreateMarket { .. } => Some(before.next_market),
@@ -260,10 +252,6 @@ pub fn check_step(
         let Some(b) = before.markets.get(id) else {
             continue;
         };
-        if out.more.losses.iter().any(|(mk, ..)| mk == id) {
-            // K6 (stage 2): a debt nobody's collateral paid is the pool's loss, its pot first.
-            continue;
-        }
         let (t0, t1) = (w(b.t), w(a.t));
         // The pool's size is its kept product: a trade does not change it,
         // an entry and an exit set it again from the reserves.
@@ -288,16 +276,15 @@ pub fn check_step(
     crate::check2::check_step(before, sender, action, after, out, named)
 }
 
-/// THE FIRST HALF OF AN ENTRY under stage 2 (rule 4 and rule 4c): the
-/// action's clock step and then K1, made by `rules` from the state before
-/// the action, at the action's time. An ACCEPTED entry whose first half
-/// those rules refuse fails the check LOUDLY, by its own words. No play
-/// reaches that branch: the engine's own first half IS these rules, so an
-/// entry the engine accepted had a first half they accept. A build that
-/// skips or bends its clock step or covers reaches it on a state made by
-/// hand where the rules refuse them (tests/hand2.rs: a cover's reward that
-/// does not fit the sender's row, `overflow`), so it is not a quiet way to
-/// "accepted".
+/// THE FIRST HALF OF AN ENTRY IN PROPORTION under stage 2 (rule 4c): the
+/// action's clock step, made by `rules` from the state before the action, at
+/// the action's time. An ACCEPTED entry whose first half those rules refuse
+/// fails the check LOUDLY, by its own words. No play reaches that branch: the
+/// engine's own first half IS these rules, so an entry the engine accepted
+/// had a first half they accept. A build that bends its clock step reaches it
+/// on a state made by hand where the rules refuse it (tests/hand2.rs: the
+/// queue's count of retired shares at the end of a u64, `overflow`), so it
+/// is not a quiet way to "accepted".
 /// PLANTED IN THIS CHECK (CheckEntryRefusedQuiet): it is: `None`, and the
 /// caller passes the step.
 fn first_half(
@@ -313,7 +300,7 @@ fn first_half(
         Ok(done) => Ok(Some(done)),
         Err(_) if before.faults.has(Fault::CheckEntryRefusedQuiet) => Ok(None),
         Err(text) => fail(format!(
-            "{rule}: accepted where its clock step and covers are refused `{text}` (no play reaches this; a state made by hand does)"
+            "{rule}: accepted where its clock step is refused `{text}` (no play reaches this; a state made by hand does)"
         )),
     }
 }
@@ -332,50 +319,6 @@ fn entry_time(market: u32, after: &Model, out: &Outcome) -> u32 {
         .map(|m2| m2.time)
         .or(said)
         .unwrap_or(0)
-}
-
-/// Rule 4 under stage 2, of one ACCEPTED `enterPool` (run 5, the
-/// coordinator's decision of 19 Dec, ONE RULE FOR BOTH ENTRIES): the action
-/// is its clock step, then K1 by the turns, then the entry, WHATEVER ITS
-/// AMOUNTS. Held apart from the engine's own order: the first half is made
-/// here from the state before the action, by the rules the action ran under
-/// less the one planted fault that bends this order (EnterPoolNoCovers), and
-/// the action's transfers and cover steps must BEGIN with that half's. (A
-/// cover made ahead of a conversion's legs, K1b, and the conversion itself
-/// come after; what they are is held by the vectors' figures.) With no part
-/// of stage 2 open the first half is nothing and this passes.
-fn entered_after_covers(
-    before: &Model,
-    sender: &str,
-    action: &Action,
-    market: u32,
-    after: &Model,
-    out: &Outcome,
-) -> Result<(), String> {
-    if !before.markets.contains_key(&market) {
-        return fail(format!("4: accepted for market {market}, which is none"));
-    }
-    let mut rules = before.clone();
-    rules.faults = rules.faults.without(Fault::EnterPoolNoCovers);
-    let time = entry_time(market, after, out);
-    let Some((_, firsts)) = first_half("4", before, &rules, time, sender, action, market)? else {
-        return Ok(());
-    };
-    let sent = firsts.transfers.len();
-    if out.transfers.len() < sent || out.transfers[..sent] != firsts.transfers[..] {
-        return fail(format!(
-            "4: an entry's transfers do not begin with those of its clock step and covers ({} of them, in {} cover steps)",
-            sent,
-            firsts.more.covers.len()
-        ));
-    }
-    let steps = firsts.more.covers.len();
-    if out.more.covers.len() < steps || out.more.covers[..steps] != firsts.more.covers[..] {
-        return fail(format!(
-            "4: an entry's cover steps do not begin with the {steps} its clock step and K1 make"
-        ));
-    }
-    Ok(())
 }
 
 /// Rule 7b (run 5, the coordinator's decision of 19 Dec): `cancelAll` EXAMINES the first
@@ -439,24 +382,21 @@ fn cancelled_all(
 /// at_most)`.
 ///
 /// STAGE 2 (run 5, the coordinator's point 3): the entry is held to rule 4
-/// FROM THE STATE ITS OWN CLOCK STEP AND COVERS LEAVE, not from the state
-/// before the action. That state is made here by the rules with no fault
-/// planted (`Run::replay_entry`: the clock step, then K1), and the action's
-/// transfers must begin with that half's. With no part of stage 2 open, or
-/// in the instant of an earlier clock step with nobody outside its line, it
-/// is the state before the action.
+/// FROM THE STATE ITS OWN CLOCK STEP LEAVES, not from the state before the
+/// action: the clock step's slice of the exit queue moves the pool. That
+/// state is made here by the rules with no fault planted
+/// (`Run::replay_entry`: the clock step), and the action's transfers must
+/// begin with that half's (it sends none). With no part of stage 2 open, or
+/// in the instant of an earlier clock step, it is the state before the
+/// action.
 ///
 /// The other token's amount is worked out here, from the pool's two rows
-/// with the fee pot as that state has them (I1 ties them to the token
-/// service's rows of the pool: under stage 2 less what is lent) and by this
-/// function's own arithmetic (a u64 times a u64 is exact in a u128):
-/// `ceil(amount * O / G)`. Then: it is not over `at_most`; nothing of THE
-/// ENTRY is a trade (a cover step's trade is the cover's: its transfers are
-/// of the first half, its events stage 2's, and the block's count of trades
-/// and the last price are compared with the state the first half leaves);
-/// and the state, the transfers and the events are those of rule 4's
-/// `enterPool` with the two amounts, each on its own side, made from that
-/// state with no cover of its own, and 4n after it.
+/// with the fee pot as that state has them and by this function's own
+/// arithmetic (a u64 times a u64 is exact in a u128): `ceil(amount * O /
+/// G)`. Then: it is not over `at_most`; nothing of the entry is a trade; and
+/// the state, the transfers and the events are those of rule 4's `enterPool`
+/// with the two amounts, each on its own side, made from that state, and 4n
+/// after it.
 fn entered_in_proportion(
     before: &Model,
     sender: &str,
@@ -491,8 +431,8 @@ fn entered_in_proportion(
     let time = entry_time(market, after, out);
     let mut plain = before.clone();
     plain.faults = Faults::NONE;
-    // THE FIRST HALF: the clock step and the covers. (Refused by the plain
-    // rules: the check fails by its own words; `first_half`.)
+    // THE FIRST HALF: the clock step. (Refused by the plain rules: the check
+    // fails by its own words; `first_half`.)
     let Some((first, firsts)) = first_half("4c", before, &plain, time, sender, &action, market)?
     else {
         return Ok(());
@@ -525,10 +465,7 @@ fn entered_in_proportion(
     // The action's transfers begin with the first half's.
     let sent = firsts.transfers.len();
     if out.transfers.len() < sent || out.transfers[..sent] != firsts.transfers[..] {
-        return fail(
-            "4c: the action's transfers do not begin with those of its clock step and covers"
-                .into(),
-        );
+        return fail("4c: the action's transfers do not begin with those of its clock step".into());
     }
     // No trade OF THE ENTRY: no leg in the result, nothing on the action's
     // own tape, none of the entry's transfers names one, the block's count
@@ -585,7 +522,7 @@ fn entered_in_proportion(
     }
     if by_rule_4.more != out.more {
         return fail(format!(
-            "4c: what stage 2 says of the action (its covers, its events 7 and up) is not what its clock step, its covers and enterPool({base}, {quote}) make"
+            "4c: what stage 2 says of the action (its slices, its events 8 and up) is not what its clock step and enterPool({base}, {quote}) make"
         ));
     }
     let Answer::Enter(e) = &by_rule_4.result else {
