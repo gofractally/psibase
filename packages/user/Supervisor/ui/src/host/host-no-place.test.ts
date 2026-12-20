@@ -5,8 +5,10 @@
 // which asks nothing until the node keeps it. What does ask, and when, as
 // this host sees it:
 //   - a page CONNECTS (`attach`): at once, it has nothing to show yet;
-//   - a plugin subscribes to anything but what the node's close ended (what
-//     it subscribes to again at once, as plugins do, is held): at once;
+//   - a plugin subscribes to anything but what the node was asked since it
+//     said so (what it subscribes to again at once, as plugins do, is held;
+//     and so is what the host's own timer subscribes to again for an app
+//     whose query the service refused): at once;
 //   - a page CALLS its plugin, or OPENS A LIVE QUERY on it, or its window
 //     COMES TO THE FRONT: not within the floor since the node last said so,
 //     for that only asks again what the close ended;
@@ -178,6 +180,27 @@ describe("the host at a node that has no place for its event socket", () => {
         expect(h.asked(2)).toEqual([2]);
         expect(wallet.states().slice(before)).toEqual(["live"]);
         expect(h.stamps.asked).toBe(1);
+    });
+
+    it("A QUERY ITS SERVICE REFUSES, at a node that has no place: the plugin's next subscription waits on the host's own timer (as for any app whose subscriptions keep failing), and WHEN THAT TIMER RUNS NO CONNECTION IS MADE: the node was asked that; it goes with the next connection that asks", async () => {
+        const h = made();
+        const wallet = h.page("tokens");
+        h.host.attach(wallet.channel);
+        await turns();
+        await h.subscribe("tokens");
+        h.connections[0].onopen({});
+        // The service's answer is a refusal: the host lets go of the subscription (so the node's close ends none).
+        h.say(0, { type: "result", sub: 1, block: 7, status: 400, body: new TextEncoder().encode("no such field") });
+        // The plugin subscribes again at once, as plugins do: held by the host for 2 s, on a timer.
+        await h.subscribe("tokens");
+        expect(h.timers.map((t) => t.ms)).toEqual([2000]);
+        h.connections[0].onclose(FULL);
+        h.timers[0].run();
+        expect(h.connections.length).toBe(1);
+        h.clock.now += NO_PLACE_FLOOR_MS;
+        h.host.call(wallet.channel, 1, "balance", "{}");
+        h.connections[1].onopen({});
+        expect(h.asked(1)).toEqual([2]);
     });
 
     it("INSIDE THE FLOOR a page that connects is served at once: one connection, on which what the plugins hold is asked again", async () => {

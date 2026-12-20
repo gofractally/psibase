@@ -639,18 +639,84 @@ describe("the event socket at a node that has no place (it answers, then closes 
         expect(s.asked(s.made[2])).toEqual([3, 4]);
     });
 
-    it("what an EARLIER close for having no place ended, and the last one did not (the plugin had let go of it), is not held: it has nothing to show, and is asked at once", () => {
+    it("WHAT THE NODE WAS ASKED and the plugin LET GO OF BEFORE THE CLOSE for having no place (its service refused it, say) is held when it is subscribed to again, by whoever and whenever: no connection; it goes with the next one that asks", () => {
+        const s = setup();
+        s.socket.subscribe(1, "tokens", "{ q }");
+        s.made[0].onopen!({});
+        s.socket.unsubscribe(1);
+        s.made[0].onclose!(FULL);
+        expect(s.ended).toEqual([]);
+        s.socket.subscribe(2, "tokens", "{ q }");
+        expect(s.made.length).toBe(1);
+        s.clock.now += NO_PLACE_FLOOR_MS;
+        s.socket.moment();
+        s.made[1].onopen!({});
+        expect(s.asked(s.made[1])).toEqual([2]);
+    });
+
+    it("what the node was asked on an EARLIER connection it closed for having no place is held too, though the last such close ended nothing (the plugin had let go of it); another query of that service is asked at once", () => {
         const s = setup();
         s.turnedAway();
         // The plugin does not ask again. The next attempt asks nothing, and the node has no place still.
         s.clock.now += NO_PLACE_FLOOR_MS;
         s.socket.moment();
         s.made[1].onopen!({});
-        expect(s.asked(s.made[1])).toEqual([]);
         s.made[1].onclose!(FULL);
+        s.socket.subscribe(2, "tokens", "{ q }");
         expect(s.made.length).toBe(2);
+        s.socket.subscribe(3, "tokens", "{ other }");
+        expect(s.made.length).toBe(3);
+    });
+
+    it("what the node was asked on an ATTEMPT SINCE (a new query's connection) and the plugin let go of before that attempt's close is held", () => {
+        const s = setup();
+        s.turnedAway();
+        s.socket.subscribe(2, "symbol", "{ q }");
+        expect(s.made.length).toBe(2);
+        s.made[1].onopen!({});
+        s.socket.unsubscribe(2);
+        s.made[1].onclose!(FULL);
+        s.socket.subscribe(3, "symbol", "{ q }");
+        expect(s.made.length).toBe(2);
+    });
+
+    it("what a close for having no place ended BEFORE IT WAS SENT (the node closed a connection that had not opened) is held", () => {
+        const s = setup();
+        s.socket.subscribe(1, "tokens", "{ q }");
+        s.made[0].onclose!(FULL);
+        s.socket.subscribe(2, "tokens", "{ q }");
+        expect(s.made.length).toBe(1);
+    });
+
+    it("THE RECORD IS OF THE TIME THE NODE HAS NO PLACE. What it was asked before a connection DROPPED is not held", () => {
+        const s = setup();
+        s.socket.subscribe(1, "tokens", "{ q }");
+        s.made[0].onopen!({});
+        s.socket.unsubscribe(1);
+        s.made[0].onclose!({ code: 1006 });
+        // The drop's retry asks nothing (nothing is subscribed to), and the node has no place for it.
+        s.timers[0].run();
+        s.made[1].onopen!({});
+        s.made[1].onclose!(FULL);
         s.socket.subscribe(2, "tokens", "{ q }");
         expect(s.made.length).toBe(3);
+    });
+
+    it("nor is what it was asked on a connection IT KEPT and the plugin let go of there: asked before the node said that connection is subscribed, or after; when it turns that connection away later, each is asked at once", () => {
+        const [before, after] = [setup(), setup()];
+        before.socket.subscribe(1, "tokens", "{ q }");
+        before.live(before.made[0]);
+        before.socket.unsubscribe(1);
+        before.made[0].onclose!(FULL);
+        before.socket.subscribe(2, "tokens", "{ q }");
+        expect(before.made.length).toBe(2);
+        after.socket.start();
+        after.live(after.made[0]);
+        after.socket.subscribe(1, "tokens", "{ q }");
+        after.socket.unsubscribe(1);
+        after.made[0].onclose!(FULL);
+        after.socket.subscribe(2, "tokens", "{ q }");
+        expect(after.made.length).toBe(2);
     });
 
     it("a connection the node closes as too slow (1008) is lost, not turned away: `stale`, and its retry is scheduled", () => {
