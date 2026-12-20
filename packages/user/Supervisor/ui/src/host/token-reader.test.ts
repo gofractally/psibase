@@ -248,8 +248,13 @@ describe("the direct reader fails closed", () => {
         await fails({ local: (await at(null)).local, clientKey: KEY }, /no readable exp/);
         await fails({ local: (await at(LATER + 0.5)).local, clientKey: KEY }, /no readable exp/);
         await fails({ local: (await at("+1e12")).local, clientKey: KEY }, /no readable exp/);
-        const { local } = await at(String(LATER));
-        expect((await readIdentity("tokens", "alice", CHAIN, stores({ local, clientKey: KEY }).env)).ok).toBe(true);
+    });
+    it("an exp written as TEXT is no exp, digits or not: the ONE form is a JSON number, as the node writes it", async () => {
+        const at = (exp: unknown) => made({ token: text.encode(jwt("alice", exp)) });
+        for (const exp of [String(LATER), ` ${LATER}`, `${LATER}.0`, ""]) await fails({ local: (await at(exp)).local, clientKey: KEY }, /no readable exp/);
+        // (The same seconds as a number are the answer.)
+        const { local } = await at(LATER);
+        expect(await readIdentity("tokens", "alice", CHAIN, stores({ local, clientKey: KEY }).env)).toEqual({ ok: true, identity: { user: "alice", token: jwt("alice", LATER) } });
     });
     it("given no clock (as in a browser) the reader goes by the browser's own: the same stored token is the answer before its exp and no answer after it", async () => {
         const { local } = await made();

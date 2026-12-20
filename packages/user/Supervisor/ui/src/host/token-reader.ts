@@ -126,8 +126,13 @@ export const TAG_BYTES = 16;
 /** A token's form: three base64url parts. Its middle part is JSON whose `sub` is the account (RTransact's login token). */
 const TOKEN_FORM = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 const EXPIRY_MARGIN_SECS = 30;
-const expOf = (exp: unknown): number | undefined =>
-    typeof exp === "number" && Number.isSafeInteger(exp) ? exp : typeof exp === "string" && /^-?\d+$/.test(exp) ? Number(exp) : undefined;
+/**
+ * A token's `exp` in its ONE form: a JSON number, whole seconds. The node writes the token with psio's `to_ijson`
+ * (libraries/psibase/common/include/psibase/jwt.hpp `encodeJWT`; RTransact's LoginTokenData.exp is a 64-bit integer),
+ * which writes an integer JavaScript holds exactly as a bare number, and seconds since the epoch always are one. Text
+ * of digits is not an `exp`: no second form is read.
+ */
+const expOf = (exp: unknown): number | undefined => (typeof exp === "number" && Number.isSafeInteger(exp) ? exp : undefined);
 /** An account's name as the chain writes one (`account_number_from_str`, rust/psibase_names/src/account_number.rs: 1 to 24 of a-z, 0-9 and single hyphens inside). */
 export const ACCOUNT_FORM = accountNamePattern;
 
