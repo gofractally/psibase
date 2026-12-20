@@ -115,6 +115,7 @@ const FAULTS = [
     { name: "a later time does not bring what was held back", file: KEEPER, find: "            for (const of of [...following.values()]) of.follower?.again();\n", put: "" },
     { name: "an open list says its ages of before for ever: a later time with which nothing comes has nothing drawn", file: KEEPER, find: AGES_DRAWN, put: "            if (turned && !opening) emit();\n" },
     { name: "a row's age is looked at against its own time: a later time with which nothing comes has nothing drawn", file: KEEPER, find: "notices ?? []).map((notice) => agoOf(notice.at, time ?? notice.at)).join", put: "notices ?? []).map((notice) => agoOf(notice.at, notice.at)).join" },
+    { name: "an open list has a node on the network asked for its head at each later time", file: KEEPER, find: AGES_DRAWN, put: `            if (open) void fetch("/common/tapos/head", { cache: "no-store" }).catch(() => undefined);\n${AGES_DRAWN}` },
     { name: "each later time has every app asked again", file: KEEPER, find: "            const drawn = draws;\n", put: "            const drawn = draws;\n            if (wanted) for (const [app, of] of following) (of.follower?.stop(), start(app, of, wanted.as));\n" },
     { name: "a notice stamped later than the chain's time is listed at once", file: KEEPER, find: "notAfter: () => time ?? Number.NaN", put: "notAfter: () => Number.POSITIVE_INFINITY" },
 
