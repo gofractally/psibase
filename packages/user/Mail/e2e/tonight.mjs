@@ -499,8 +499,9 @@ await step("B adds Mail from the App Store's list on Home's home screen and open
     // (B first: an account takes letters once it has made a transaction of its own, which publishes its keys; the App Store's add is B's.)
     const got = await openMail(B);
     mailB = got.frame;
-    const empty = words(await mailB.locator(".list .empty").first().innerText({ timeout: T }));
-    check(/No letters yet\./.test(empty), `the empty inbox says "${empty}"`);
+    // (Waited for, as a person waits: while the letters are being opened the same place says "Opening your letters…".)
+    let empty = "";
+    await until("the empty inbox", async () => /No letters yet\./.test((empty = words(await mailB.locator(".list .empty").first().innerText({ timeout: T })))), T).catch(() => check(false, `the empty inbox says "${empty}"`));
     await shot(B, "b-empty");
     return `the store's row: "${got.row.slice(0, 120)}"; "${empty}"`;
 });
