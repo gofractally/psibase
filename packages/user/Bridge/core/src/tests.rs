@@ -1343,6 +1343,7 @@ fn why_the_bridge_does_not_burn_minting_and_burning_uses_a_tokens_issuance_up_fo
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     let mut trips = 0;
     let stopped = loop {

@@ -1,5 +1,3 @@
-import type { Tag } from "./addresses";
-
 type QueryKeyGenerator<Prefix extends string = string> = (
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     ...args: any[]
@@ -7,16 +5,11 @@ type QueryKeyGenerator<Prefix extends string = string> = (
 
 type OptionalUser = string | undefined | null;
 
+// THE READS THAT ARE STILL CALLS: what a token's issuer asks to see on the
+// Issue page (its holders, what it recorded for an account, the token's
+// whole history), each read when the issuer presses for it. Everything
+// else the wallet shows is a live query (lib/live.ts) and has no key.
 const QueryKey = {
-    /** Every history list of a user, whatever the token. */
-    historyOf: (user: OptionalUser) => ["history", user] as const,
-    history: (user: OptionalUser, tokenId: number) =>
-        ["history", user, tokenId] as const,
-    /** The tokens a user issues: those it created. */
-    issuedTokens: (user: OptionalUser) => ["issuedTokens", user] as const,
-    /** Where a user stands with a token: accepted, and the issuer's record. */
-    acceptance: (user: OptionalUser, tokenId: number) =>
-        ["acceptance", user, tokenId] as const,
     /** What a token's issuer recorded for an account. */
     holder: (tokenId: number, account: string) =>
         ["holder", tokenId, account] as const,
@@ -26,69 +19,6 @@ const QueryKey = {
     /** The whole history of a token, for an issuer that sees all. */
     tokenHistory: (user: OptionalUser, tokenId: number) =>
         ["tokenHistory", user, tokenId] as const,
-    token: (tokenId: number | undefined) => ["token", tokenId] as const,
-    /** A token as a person named it: its number or its issuer's name of it, as typed. */
-    tokenNamed: (name: string) => ["tokenNamed", name] as const,
-    /** The user's fuel as the billing service says it: credit and escrow. */
-    fuel: (user: OptionalUser) => ["fuel", user] as const,
-    /** What a custodian would take from the user and holds for them. */
-    custody: (
-        user: OptionalUser,
-        tokenId: number | undefined,
-        custodian: string,
-        kind: number,
-    ) => ["custody", user, tokenId, custodian, kind] as const,
-    /** What is at one address of a token, and whether it is frozen. */
-    addressState: (
-        tokenId: number,
-        address: {
-            trustee: string;
-            beneficiary: string;
-            kind: number;
-            tag: Tag;
-        },
-    ) =>
-        [
-            "addressState",
-            tokenId,
-            address.trustee,
-            address.beneficiary,
-            address.kind,
-            address.tag,
-        ] as const,
-    /** The user's rows of one token, from both of its lists. */
-    addresses: (user: OptionalUser, tokenId: number) =>
-        ["addresses", user, tokenId] as const,
-    /** Every address history of a user's of one token. */
-    addressHistoryOf: (user: OptionalUser, tokenId: number) =>
-        ["addressHistory", user, tokenId] as const,
-    /** The history of one address of a token. */
-    addressHistory: (
-        user: OptionalUser,
-        tokenId: number,
-        address: {
-            trustee: string;
-            beneficiary: string;
-            kind: number;
-            tag: Tag;
-        },
-    ) =>
-        [
-            "addressHistory",
-            user,
-            tokenId,
-            address.trustee,
-            address.beneficiary,
-            address.kind,
-            address.tag,
-        ] as const,
-    /** One token's balances in three groups, as the client plugin answers them. */
-    groups: (user: OptionalUser, tokenId: number) =>
-        ["groups", user, tokenId] as const,
-    /** The user's tokens with their three figures, as the client plugin answers them. */
-    figures: (user: OptionalUser) => ["figures", user] as const,
-    /** What the user lets apps take without being asked each time. */
-    standing: (user: OptionalUser) => ["standing", user] as const,
 } as const satisfies Record<string, QueryKeyGenerator>;
 
 export default QueryKey;

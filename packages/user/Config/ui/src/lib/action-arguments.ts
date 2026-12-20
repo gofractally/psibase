@@ -76,6 +76,8 @@ const handlers: psio.PsszCustomHandlers = {
     Amount: { toText: (value) => numberOf(value).toString(), fromText: refuse },
     Volume: { toText: (value) => numberOf(value).toString(), fromText: refuse },
     Tag: { toText: (value) => numberOf(value).toString(), fromText: refuse },
+    // A transfer's number (every one is above 2^53).
+    Seq: { toText: (value) => numberOf(value).toString(), fromText: refuse },
 };
 
 /** How many of a byte string's bytes are shown. */

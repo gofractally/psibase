@@ -134,7 +134,7 @@ pub mod service {
         let me = get_service();
         let theirs = Address::own(victim);
         match kind {
-            0 => tokens.baseTransfer(
+            0 => drop(tokens.baseTransfer(
                 other,
                 theirs,
                 Address::own(me),
@@ -143,15 +143,15 @@ pub mod service {
                 Vec::new(),
                 TransferFlags::NONE,
                 Terms::NONE,
-            ),
-            1 => tokens.issuerEvent(
+            )),
+            1 => drop(tokens.issuerEvent(
                 other,
                 theirs,
                 Address::own(me),
                 Quantity::new(1),
                 "".into(),
                 Vec::new(),
-            ),
+            )),
             2 => tokens.freeze(other, theirs, true),
             3 => tokens.setProxies(other, tokens::Proxies::TRANSFER),
             4 => tokens.cancel(other, 0),
@@ -166,7 +166,7 @@ pub mod service {
                 tokens.baseGetEscrow(other, theirs);
             }
             // The ordinary transfer, as a stranger to the address.
-            9 => tokens.transfer(
+            9 => drop(tokens.transfer(
                 other,
                 theirs,
                 Address::own(me),
@@ -175,7 +175,7 @@ pub mod service {
                 Vec::new(),
                 TransferFlags::NONE,
                 Terms::NONE,
-            ),
+            )),
             _ => abort_message("ti-hostile: no such attack"),
         }
     }
@@ -209,7 +209,7 @@ pub mod service {
         let tokens = Tokens::call();
         let me = get_service();
         match mode.mode {
-            1 => tokens.baseTransfer(
+            1 => drop(tokens.baseTransfer(
                 token_id,
                 from,
                 Address::own(me),
@@ -218,8 +218,8 @@ pub mod service {
                 Vec::new(),
                 TransferFlags::NONE,
                 Terms::NONE,
-            ),
-            7 => tokens.baseTransfer(
+            )),
+            7 => drop(tokens.baseTransfer(
                 token_id,
                 from,
                 Address::own(me),
@@ -228,7 +228,7 @@ pub mod service {
                 Vec::new(),
                 TransferFlags::NONE,
                 Terms::NONE,
-            ),
+            )),
             2 => tokens.freeze(token_id, from, true),
             // (Left to itself this goes on until the node's stack budget
             // ends the transaction. It stops itself earlier only because
@@ -236,7 +236,7 @@ pub mod service {
             // deep: a packed trace nests about four levels for each call,
             // and the packing stops at 64.)
             3 if mode.asked >= 4 => abort_message("ti-hostile: deep enough"),
-            3 | 9 => tokens.transfer(
+            3 | 9 => drop(tokens.transfer(
                 token_id,
                 Address::own(me),
                 to,
@@ -245,8 +245,8 @@ pub mod service {
                 Vec::new(),
                 TransferFlags::NONE,
                 Terms::NONE,
-            ),
-            8 if mode.asked <= 2 => tokens.transfer(
+            )),
+            8 if mode.asked <= 2 => drop(tokens.transfer(
                 token_id,
                 Address::own(me),
                 to,
@@ -255,7 +255,7 @@ pub mod service {
                 Vec::new(),
                 TransferFlags::NONE,
                 Terms::NONE,
-            ),
+            )),
             4 => tokens.setProxies(token_id, Proxies::NONE),
             5 => return true,
             6 => abort_message("ti-hostile: refused"),

@@ -496,11 +496,11 @@ pub fn activity_title(
             let payer = if api::same_account(&fh, &fo) { fh } else { "" };
             if api::same_account(&to_, &me) {
                 if api::same_account(&payer, &me) {
-                    "Bought fuel".to_string()
+                    "Fuel refill".to_string()
                 } else if !payer.is_empty() {
-                    format!("{} gave you fuel", n(payer))
+                    format!("Fuel refill from {}", n(payer))
                 } else {
-                    "Fuel was added for you".to_string()
+                    "Fuel refill".to_string()
                 }
             } else if api::same_account(&payer, &me) {
                 format!("Bought fuel for {}", n(to_))
@@ -667,23 +667,6 @@ pub fn effect_words(effect: &str) -> (&'static str, &'static str) {
         "outgoing" => ("\u{2212}", "out"),
         _ => ("", "none"),
     }
-}
-
-/// Whether a movement touches an account (either of its two places is it).
-pub fn touches(
-    activity: &api::Activity,
-    address: &api::Address,
-    kinds: (u8, u8),
-    tags: (u64, u64),
-) -> bool {
-    let is = |holder: &str, owner: &str, kind: u8, tag: u64| {
-        api::same_account(holder, &address.trustee)
-            && api::same_account(owner, &address.beneficiary)
-            && kind == address.kind
-            && tag == address.tag
-    };
-    is(&activity.from_holder, &activity.from_owner, kinds.0, tags.0)
-        || is(&activity.to_holder, &activity.to_owner, kinds.1, tags.1)
 }
 
 /// An activity as its row.
