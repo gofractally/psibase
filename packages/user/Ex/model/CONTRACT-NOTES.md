@@ -6245,3 +6245,162 @@ its covers, go in with no trade and the part that is over stays yours (`returned
 `atLeast` at the shares of the exact amounts can be `too few shares` again and again for the
 same reason, and the remedy is the same: `poke` or `cover` first, then read and enter in the
 same transaction.
+
+**19 Dec, ON HOLD: each ruling of 19 Dec against r4 and the earlier models (by reading only;
+NOT COMMITTED; nothing built).** The owner, at the coordinator's terminal: "wait a second, it
+seems like you are reinventing the lending algorithm changing the rules from the design we
+tested in python". On that word nothing of ruling (13) is built (neither the withdrawn nor the
+replaced one), b (`payBack`'s bound and F2) is not started, no source is changed. The tree is
+834bb12895 but for this section. Where a thing below was not read again, it says so.
+
+WHAT "THE DESIGN WE TESTED" IS, AS FAR AS I CAN FIND.
+- P: `/Users/dlarimer/agents/c++/exchange-check/model.py` (c-a6, Python, 11 Dec, 748 lines; its
+  `REPORT.md` beside it). It models REVISION 3 of the design note
+  (`c++/notes/exchange-margin-lending-design.md`), the one before r4: every resting order
+  lends, ratio levels, displacement paid by whoever causes it, redemption on 24 hours' notice;
+  no averages, no speed limit, no lender's notice.
+- R: psibase-ea's Rust host model, `/Users/dlarimer/agents/app/exchange-model/packages/user/
+  Exchange/margin-model/` (`src/model.rs`, `src/model/r4.rs`; report
+  `/Users/dlarimer/agents/app/notes/exchange-r4-model-report.md`, 12 Dec). r4 was "built and
+  tested" in it; it is what this contract calls "the paper model". It was cross-checked against
+  P at revision 3 (`app/notes/exchange-model-crosscheck.md`).
+- I FOUND NO PYTHON MODEL OF r4. If the owner means one, I do not know where it is.
+  (`c++/notes/tools/depth_chart.py` and `rate_chart.py` were not read; by name they draw
+  charts.)
+- READ: of P, `model.py` 84 to 662 and the top of its report; of R, `r4.rs` 104-182, 404-500,
+  583-603 and `model.rs` 583-612, 726-790; r4 whole. NOT READ: P's `a_time` (its catch-up), R's
+  borrow, lock, notice, redemption and gap cover, and the r4 report past its first table.
+
+WHERE THIS MODEL ALREADY DIFFERED FROM r4, P AND R BEFORE THE RULINGS (1) TO (13).
+1. THE POOL'S FLOOR. Not in r4, P or R. P's relay sells down to its last atom (`plan_buy`:
+   `min(need, v - vt, v - 1)`), R's too (`buy_exact`: `vlim = 1` with no order). Here the pool
+   keeps stage 1's least reserve (`debt::floor_of`: `MINX(bp)` of base, `MIN_Y` of quote;
+   1,000,000 base in the plays). EVERY PLAY OF (12) AND (13) TURNS ON IT: in b4 the pool holds
+   1,010,411 base with 11,411 lent (a pool thinned to 1% above its least size); by P's and R's
+   own figure that is `z = R - SD = 999,000 > 0`, and a cover of the whole debt is 1.1% of the
+   relay's reserve.
+2. THE POOL LENDS ITS OWN TOKENS, AND EACH PART HAS ITS OWN ROW. r4 section 2: "Debt is not
+   matched to particular orders. The relay is the lender of last resort." P has ONE balance for
+   the whole exchange (`tokens(S) = free + collateral + orders + R + E - SD`) and counts debt
+   as funded by the lendable orders FIRST (`charge`: `min(SD, lend(S, d))` is "order-funded"),
+   the relay for the rest; nothing in it can ask whose tokens went out. Here a borrow is paid
+   from the POOL row alone (I1'; `pool is lent out`); a lend order's tokens stay in its own row
+   and are only counted. From that, before these rulings: 9b's second bound on a pool leg
+   (`R[t] >= SD[t]`, "the reading before 19 Dec" in `LegReadsWholeReserve`), and on 19 Dec the
+   owed figure with `claimDue`. None of the three is in r4, P or R. Where the contract first
+   says that the pool lends its own tokens I did not look up again.
+3. ONE `z` FOR TOKENS AND PRICE THERE, SEPARATE TOKENS TESTS HERE. P (`maint_fail`) and R
+   (`bound_ratio`, `r4_failing_levels`) have ONE figure, `z = relay + B - SD` (R: the relay AT
+   THE AVERAGE, `ref_reserve`): `z <= 0` fails, then `ratio * z^2 >= K * (1 + fee [+ penalty +
+   margin])`. A lend order counted in `B` backs the debt as tokens AND as price in the same
+   sum; that is r4 section 3 ("maintenance against all committed depth") and section 10 as R
+   built them. This model's M3 is that form (the contract cites `model.rs:587-599`). The tokens
+   tests at the pool AS IT STANDS (9b's second bound, C4b's tokens test, the slice's test, the
+   checker's line) are this contract's own, from points 1 and 2.
+4. `reaches` AND W's 32 LEVELS. `reaches` is R's `line_reaches` ("whether a level of collateral
+   ratio `ratio` can pay an order at price `pt`, fee, penalty and margin on top"), there per
+   RATIO LEVEL and over EVERY lend level of the book (no bound on the walk in
+   `r4_failing_levels`), the level's own members' orders left out. Here it is per POSITION, by
+   its own collateral and debt, over the first `edge_walk_max` = 32 lend levels. The 32 is this
+   contract's: r4 section 10 asks "a bounded walk over levels; the worst walk measured" and
+   names no figure. P counts by the WORST level's ratio only (`band_levels`), all levels, every
+   order.
+5. HOW A COVER BUYS. P (`plan_buy`, `buy_exact`) and R (`buy_exact`) buy an EXACT amount of the
+   owed token, "relay and orders together, best price first": the relay to the best order's
+   price, then that order, and on, from EVERY resting order; where the market cannot supply it
+   the state is thrown away (P: `Insolvent`; R: "the market cannot supply the cover"). r4
+   section 5: "one batch at one price for everything covered in the step, bought from the
+   market including limit orders; no backlog ... Collateral goes to the committed orders at
+   their own prices first." Here a cover is a SALE of one position's collateral in steps (K1's
+   turns; the pressed `cover` with a reward to whoever presses, r4: the penalty "to relay
+   equity"); before 19 Dec it took any level whatever its price, and a level it could pay
+   nothing at ended it as out of collateral (`LevelEndsCover`, "the whole reading before 19
+   Dec"). R's `buy_exact` asks no speed limit; whether a cover's pool leg here is held to the
+   band I did not read again.
+6. NO RATIO LEVELS, NO LEVEL CAPACITY, NO CATCH-UP IN VIRTUAL TIME. r4 sections 1, 3 and 4; R
+   has all three (`ratio_of`, `level_cap`, `r4_gap_cover`). The contract's text names none
+   (searched "ratio level", "level cap", "virtual time": no line). A position here is one
+   account's collateral and debt (the owner, 18 Dec: no leverage presets). Interest that does
+   not fit a clock step is forgone or carried (C4b, `accrue_max`); r4 section 4 and the note's
+   0a.1 charge to the moment the worst reaches its line, cover it, and go on. How C4b compares
+   with R's `r4_gap_cover` in figures: NOT READ.
+7. THE EXIT QUEUE'S SETTINGS. r4: 5% of the shares per 24 hours, the slice after a gap bounded.
+   Here `exitRatePpm` and `exitDay` are parameters, and the second play of (3), the play of
+   (12), and b4 and b5 of (13) all set every share in ten minutes (1,000,000 ppm, 600 s). The
+   coordinator's page says of (3): "At your 5% a day the covers kept up at every one of 7,000
+   hourly steps."
+8. A LOSS RULE EXISTED (K6: the pot, then the reserve, then LOST). r4 section 10, P and R: a
+   cover that cannot be paid is a failed run. Taken back by the owner's answer of 18 Dec and
+   ruling (9).
+9. A NOTICED ORDER'S COUNT THINS over its notice (the contract's; measured against "r4's own
+   notice" in `adv_notice_lump`). r4's sixth addition counts it whole until it leaves.
+10. R's THREE CORRECTIONS, of which r4's sixth addition says they "are not yet accepted or
+    refused by him", are in this contract: covers before the action that causes them (K1b),
+    the margin tied to the speed limit (rule 21's tie); "a cover carries the average" I did not
+    look up.
+11. NOT BUILT of r4: section 6's no chase and surcharge (rule 29), support (rule 30),
+    close-early (rule 31), server-side stops.
+
+EACH RULING, ONE LINE. (1) to (13) are the numbers of `OWNER-2.md`; A, B, D are the rulings on
+the far-level play, C the slice's; F1 and F2 the two findings of the streams ruled 20:30.
+- (1) = A. A price at which a cover can buy nothing is no level: ADDS, to this model's
+  cover-as-a-sale (point 5). P and R buy an exact amount and charge afterwards, so the case
+  does not exist in them. No rule of r4 changes.
+- D. A level whose figures would pass their type is no level for a cover: ADDS, for this
+  model's bounded types. P's integers have no bound; R goes on to the order when the relay's
+  figure would pass its type (`relay_dead`). No rule of r4 changes.
+- (2) = B. A cover takes a resting order only when the pool's price has reached it; where the
+  pool can sell no more the sale ends. The first half ONLY APPLIES P's and R's order (the relay
+  to the order's price, then the order). The second half CHANGES r4 section 5 ("bought from the
+  market including limit orders; no backlog"): P's relay never stops, and R goes on to the
+  order when its relay cannot move. With the floor (point 1) this is what makes (13)'s empty
+  cover.
+- (3) = C. A leaver's slice is cut so that every debt can still be covered: CHANGES r4's third
+  addition, where a slice is never cut for the borrowers' sake; the thinning makes covers due
+  ("a cover caused by the pool thinning happens when its own slice makes it due"; R measured
+  292 covers of about 10,000 in 3 days). It ADDS the leaver's wait.
+- (4), with C. A cover a slice makes due follows in the same clock step: ONLY APPLIES that
+  same line of r4.
+- (5), with C. The debt limit is read against the reserve above the floor: CHANGES the base of
+  r4 section 3's debt limit ("a fraction of what relay equity holds of it") by the floor.
+- (6). A trade at the pool stops where `R[t] - floor[t] = SD[t]`: ADDS a bound on takers that
+  r4, P and R do not have (r4 bounds a trade at the pool by the speed limit only). It is 9b's
+  second bound of point 2 moved up by the floor.
+- (7). A leaver's claim works out only what is still unclaimed: applies stage 1's convention;
+  no rule of r4.
+- (8). `payBack`'s own sale is not stopped by (6): an exception to (6). P's repayment pays from
+  the borrower's free balance and r4's text has no rule for one made by selling collateral
+  (this contract's rule 15). NOT BUILT (b, on hold).
+- (9). The booked loss becomes an alarm only: ONLY APPLIES r4 section 10 and S2 (point 8).
+- (10) = F1, shape (i). Interest is not charged past what the pool can sell: ADDS a second cap
+  beside r4 section 4's ("never charged past what the worst level can pay"). P's cap has the
+  same shape WITH the orders counted (`cap_growth`: `Z = R + B`, nothing charged when
+  `Z <= SD`) and no floor; as built (C4b's tokens test `R + B >= SD + j + floor`) it follows P
+  but for the floor. F1's shape (ii) and the attempt (c): not started.
+- (11) = F2. A cover buys back exactly what is owed and the rounding stays in the reserve:
+  brings this model's cover to what P and R have by construction (an exact purchase); the
+  rounding goes to relay equity in both (`S.E`, `residual`), here to `R[t]`. It REPLACES this
+  contract's own "the excess is paid back or stays owed". NOT BUILT (b, on hold).
+- (12). The floor leaves the average's reading: TAKES BACK reading (alpha) of C, which had
+  changed r4 section 5's trigger; after it M3 is R's test again (`z > 0` and the price, at the
+  average). The floor stays in the tests at the pool as it stands. Built: 834bb12895.
+- (13), WITHDRAWN (21:16). The cover goes on to the lender's order at the lender's price:
+  would have APPLIED r4 section 5 and R's `buy_exact`. It failed here because a counted order
+  can leave with the tokens unasked (L2, K2 and M3 ask the price; played: b4, v2, v3). In R one
+  `z` asks both (point 3); how R's lock and notice keep an order there I did not read.
+- (13), REPLACED (21:23). A lend order is never counted as tokens; `R[t] - floor[t] >= SD[t]`
+  at every state: CHANGES r4 section 2 ("the relay is the lender of last resort"), section 3
+  ("maintenance against all committed depth"), section 10 ("the committed orders and the
+  relay at the average can buy all collateral at prices that repay all debt") and P's and R's
+  one `z = relay + B - SD`. Under it a lend order backs no debt; it only holds the price. NOT
+  BUILT: the edits were begun and taken out again, never compiled
+  (`model/target/g6/ruling13-replaced-wip-NOT-BUILT.patch`). PREDICTED FROM I1', NOT PLAYED:
+  under it the POOL row always holds every payment it owes, so `pool is lent out`, the owed
+  figure and `claimDue` could be reached by no action.
+
+WHAT I READ OUT OF THIS (mine, not a ruling). The empty cover of (13) needs three things that
+r4, P and R do not have, together: the floor (point 1), a cover that ends where the pool stops
+(ruling B's second half), and tests that ask tokens and price apart (point 3), in a market set
+to pay every share in ten minutes (point 7). In P's and R's terms the same state is
+`z = 999,000 > 0`: the cover buys the whole 11,411 from the relay, which has no floor, and the
+lender's order far above is never needed. By reading, not by a run of either model.
