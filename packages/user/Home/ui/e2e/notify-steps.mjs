@@ -28,6 +28,60 @@
 // asked() (Home's own questions that are up).
 import { icon, pressOn, seen } from "./launcher-steps.mjs";
 
+/**
+ * THE BROWSER AND THE SYSTEM, PLAYED (it runs in the page, before the page's own code, at every load). `permission`:
+ * the browser's word when the walk begins ("default": never asked); `none`: a browser with no such notifications.
+ * What the walk reads and does is `window.__played`. A runner adds it to its browser as a script that runs before the
+ * page's own: here, so that every runner of these things plays the browser the same way.
+ */
+export const played = ({ permission, none }) => {
+    const play = (window.__played = { hidden: false, prompts: 0, raised: [], forward: 0, reply: null });
+    Object.defineProperty(Document.prototype, "visibilityState", { configurable: true, get: () => (play.hidden ? "hidden" : "visible") });
+    Object.defineProperty(Document.prototype, "hidden", { configurable: true, get: () => play.hidden });
+    play.sight = (hidden) => {
+        play.hidden = hidden;
+        document.dispatchEvent(new Event("visibilitychange"));
+    };
+    const focus = window.focus.bind(window);
+    window.focus = () => {
+        play.forward++;
+        focus();
+    };
+    if (none) {
+        delete window.Notification;
+        return;
+    }
+    // (A browser keeps its word for a site across loads: here, beside what the page itself keeps.)
+    const KEPT = "walk.played.permission";
+    class Played {
+        static get permission() {
+            return localStorage.getItem(KEPT) ?? permission;
+        }
+        static requestPermission() {
+            play.prompts++;
+            return new Promise((done) => {
+                play.reply = (word) => {
+                    play.reply = null;
+                    if (word !== "default") localStorage.setItem(KEPT, word);
+                    done(Played.permission);
+                };
+            });
+        }
+        constructor(title, options = {}) {
+            this.title = title;
+            this.body = options.body;
+            this.tag = options.tag;
+            this.onclick = null;
+            this.closed = false;
+            play.raised.push(this);
+        }
+        close() {
+            this.closed = true;
+        }
+    }
+    window.Notification = Played;
+};
+
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const BELL = "#alerts";
 const PANEL = "#panel-alerts";
