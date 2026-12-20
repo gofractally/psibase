@@ -1371,9 +1371,11 @@ impl ApiHandler for Teams {
     async fn heard(&self, from: String, bytes: Vec<u8>) -> Result<bool> {
         use psibase_client_plugin::message::Messages;
         me()?;
-        // WHO SENT IT, BY THEIR ACCOUNT'S NUMBER: whoever carries a note names its sender by the number, and
-        // the text of a number alone is not the name the members' files say where the name is a hashed one.
-        // The person's own note (another page of theirs) is not news; text that is no account's is nobody.
+        // WHO SENT IT, BY THEIR ACCOUNT'S NUMBER (`psibase_client_plugin::names`: compare numbers). The
+        // sender's text is whatever the carrier hands the page, and an account whose name is a hashed one has
+        // two texts: its name, as the members' files say it, and that of its number alone. The note is its
+        // sender's under either. The person's own note (another page of theirs) is not news; text that is no
+        // account's is nobody.
         let Some(sender) = fold::number(&from) else {
             return Ok(false);
         };

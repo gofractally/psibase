@@ -617,9 +617,10 @@ fn a_teammates_note_is_taken_under_the_text_of_their_number_alone_and_the_person
             team,
             ..
         } = garden(cast);
-        // Whoever carries a note names its sender by their account's number. The text of a number alone is
-        // the name where the number gives it back, and `#` and thirteen characters where it does not: for
-        // such an account that is another text than the name the members' files say.
+        // The sender's text is whatever the carrier hands the page. The text of an account's number alone is
+        // its name where the number gives the name back, and `#` and thirteen characters where it does not:
+        // for such an account that is another text than the name the members' files say, and a note is its
+        // sender's under either.
         let text_of = |account: &str| AccountNumber::new(number(account)).text();
         let line = bobby.write(minute(1), &team, &to(cast.me), says("Are you there?"));
         assert!(me.heard(&text_of(cast.bobby)));
