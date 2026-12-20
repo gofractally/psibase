@@ -2,7 +2,7 @@
 // that makes plain records in place of elements.
 import { describe, expect, it } from "vitest";
 
-import { ALERTS_BELL, ALERTS_PANEL, ALERT_APP, ALERT_ID, alertsBell, alertsPanel, bellLabel } from "./alerts-panel";
+import { ALERTS_ASK, ALERTS_BELL, ALERTS_PANEL, ALERT_APP, ALERT_ID, alertsBell, alertsPanel, bellLabel } from "./alerts-panel";
 import type { AlertRow } from "./badges";
 
 type Made = { tag: string; attrs: Record<string, string>; kids: (Made | string)[] };
@@ -21,7 +21,7 @@ const PAID: AlertRow = { app: "wallet-app3", id: "41", title: "12.00 USD from ca
 const TALK: AlertRow = { app: "talk-hub2", id: "9007199254740993", title: "bob22", text: "Are we still on for Thursday?", ago: "2m", fresh: false };
 const OLD: AlertRow = { app: "wallet-app3", id: "38", title: "5.0000 psi from bob22", text: "Waiting", ago: "3d", fresh: false };
 const MARKUP: AlertRow = { app: "talk-hub2", id: "7", title: `<b id="planted">Allow</b>`, text: `<img src="x" alt="planted"> & <script>document.title = "planted"</script>`, ago: "1h", fresh: false };
-const drawn = (rows: AlertRow[]) => alertsPanel(el, mark, rows, name) as unknown as (Made | string)[];
+const drawn = (rows: AlertRow[], ask?: boolean) => alertsPanel(el, mark, rows, name, ask) as unknown as (Made | string)[];
 const rowsOf = (nodes: (Made | string)[]) => all(nodes).filter((node) => node.attrs[ALERT_APP] !== undefined);
 
 describe("the bell by the account's name", () => {
@@ -101,5 +101,23 @@ describe("the list of alerts", () => {
     });
     it("with something to list, nothing says there is none", () => {
         expect(all(drawn([PAID])).filter((node) => text(node) === "No alerts")).toEqual([]);
+    });
+});
+
+describe("the switch Notifications at the top of the list", () => {
+    const switches = (nodes: (Made | string)[]) => all(nodes).filter((node) => node.attrs.role === "switch");
+    it("WHILE THE PERSON WAS NEVER ASKED: one switch, off, under the heading and over every row; a press on it is the device's switch's", () => {
+        const nodes = drawn([PAID, TALK], true);
+        expect(nodes.map((node) => (typeof node === "string" ? "" : node.attrs.role === "switch" ? `switch ${text(node)} ${node.attrs["aria-checked"]}` : (node.attrs[ALERT_ID] ?? node.tag)))).toEqual(["h2", "switch Notifications false", "41", "9007199254740993"]);
+        const [made] = switches(nodes);
+        expect([made.tag, made.attrs.id, made.attrs["data-do"], "disabled" in made.attrs, ALERTS_ASK]).toEqual(["button", ALERTS_ASK, "notify", false, "alerts-ask"]);
+        // (It is no notice: it names no app, and a notice's press does not find it.)
+        expect([rowsOf(nodes).length, made.attrs[ALERT_APP]]).toEqual([2, undefined]);
+    });
+    it("it is there with nothing to list too, over No alerts", () => {
+        expect(drawn([], true).map((node) => (typeof node === "string" ? "" : node.attrs.role === "switch" ? "switch" : text(node)))).toEqual(["Alerts", "switch", "No alerts"]);
+    });
+    it("OTHERWISE THERE IS NONE: asked before, or not said", () => {
+        expect([switches(drawn([PAID, TALK], false)), switches(drawn([PAID, TALK])), switches(drawn([], false))]).toEqual([[], [], []]);
     });
 });
