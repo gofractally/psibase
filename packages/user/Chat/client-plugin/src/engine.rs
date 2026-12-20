@@ -118,9 +118,11 @@ pub struct Core {
     /// Transactions this instance made that were applied.
     pub transactions: u32,
     /// The accounts that knocked since this plugin started ("X wants to
-    /// write to you"): kept in memory only, so that an account with no
-    /// chat key, which has no store here yet, is told too.
-    pub knocks: BTreeSet<Account>,
+    /// write to you"), each with the account it knocked AT (that one
+    /// first): kept in memory only, so that an account with no chat key,
+    /// which has no store here yet, is told too. An account is told its
+    /// own ([`knocks_of_me`]).
+    pub knocks: BTreeSet<(Account, Account)>,
     /// The knocks made and not yet said to be sent: what each signed.
     knocking: BTreeMap<Account, wire::KnockSigned>,
     /// THE CHAIN-SIGNAL FALLBACK of the introducer: introductions that
@@ -261,6 +263,40 @@ pub fn account(name: &str) -> Result<Account> {
 pub fn identity() -> Result<Rc<Identity>> {
     with(|core| core.identity.clone())
         .ok_or_else(|| Error::new("locked: the chat seed has not been opened on this device yet"))
+}
+
+impl Core {
+    /// A seed is open here and it is ANOTHER account's than the one signed
+    /// in (the two by their numbers). What is held is the account's whose
+    /// seed was opened, whoever signs in afterwards.
+    pub fn anothers(&self) -> bool {
+        self.owned.is_some_and(|owner| owner != self.me)
+    }
+}
+
+/// THE CHECK OF EVERY METHOD THAT ANSWERS OR CHANGES AN ACCOUNT'S CHAT DATA:
+/// what is held here is the signed-in account's to ask for. Where the seed
+/// that is open is another account's ([`Core::anothers`]) it fails with
+/// `locked`, as the queries do: that account is told nothing of what is
+/// held and changes nothing of it. Where no seed is open it passes, and the
+/// method says what it always said on a device whose seed is not open.
+pub fn mine() -> Result<()> {
+    if with(|core| core.anothers()) {
+        return Err(Error::new(api::live::LOCKED));
+    }
+    Ok(())
+}
+
+/// The accounts that knocked at the signed-in account since this plugin
+/// started.
+pub fn knocks_of_me() -> Vec<String> {
+    with(|core| {
+        core.knocks
+            .iter()
+            .filter(|(at, _)| *at == core.me)
+            .map(|(_, from)| name(*from))
+            .collect()
+    })
 }
 
 pub(crate) fn emit() -> events::api::Proxy<Notify> {
@@ -2577,7 +2613,17 @@ async fn chain_pin(account: Account, version: u32) -> Result<Option<PinnedKey>> 
 /// - a `welcome`: verified as the answer to this account's own knock, the
 ///   chain's row is pinned and what was held for that account is released;
 /// - an `intro`: with the direct carrier.
-pub async fn peer_in(me: Account, from: Account, instance: &str, bytes: &[u8]) -> Result<()> {
+///
+/// `own`: the seed that is open here is not another account's
+/// ([`mine`]). Where it is, this account is as on a device with no seed
+/// open: a knock at it is noted, and nothing else is taken or answered.
+pub async fn peer_in(
+    own: bool,
+    me: Account,
+    from: Account,
+    instance: &str,
+    bytes: &[u8],
+) -> Result<()> {
     let (message, id) = match schema::open(Carrier::Peer, bytes) {
         Ok(opened) => opened,
         Err(refused) => {
@@ -2588,6 +2634,9 @@ pub async fn peer_in(me: Account, from: Account, instance: &str, bytes: &[u8]) -
             return Ok(());
         }
     };
+    if !own && !matches!(message, ChatWire::Knock(_)) {
+        return Ok(());
+    }
     match message {
         ChatWire::Knock(knock) => {
             let Some(sender) = chain_pin(from, knock.knock.from_version).await? else {
@@ -2600,7 +2649,7 @@ pub async fn peer_in(me: Account, from: Account, instance: &str, bytes: &[u8]) -
                 ));
                 return Ok(());
             }
-            if with(|core| core.knocks.insert(from)) {
+            if with(|core| core.knocks.insert((me, from))) {
                 emit().knock(name(from));
                 crate::live::say();
             }
@@ -2608,7 +2657,7 @@ pub async fn peer_in(me: Account, from: Account, instance: &str, bytes: &[u8]) -
             let ready = with(|core| {
                 core.identity
                     .clone()
-                    .filter(|_| core.me == me && core.my_version() > 0)
+                    .filter(|_| own && core.me == me && core.my_version() > 0)
                     .map(|identity| (identity, core.my_version()))
             });
             if let (Some((identity, version)), Some(id)) = (ready, id) {

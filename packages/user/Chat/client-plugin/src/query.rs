@@ -201,23 +201,18 @@ impl Root {
     /// Who is signed in, and how the account's chat identity stands on
     /// this device and on the chain. Answered also before the seed is open.
     fn status(&self) -> Status {
-        let (mine, held) = with(|core| {
+        let (mine, mut status) = with(|core| {
             (
-                core.owned.map(|owner| owner == core.me),
+                core.owned == Some(core.me),
                 crate::status_of(core, &self.user),
             )
         });
-        let mut status = match mine {
-            Some(true) => return held,
-            // (A seed is open and it is another account's: of this one nothing is known but who it is.)
-            Some(false) => Status {
-                user: held.user,
-                introducer: held.introducer,
-                ..Status::default()
-            },
-            // (No seed is open: what is said is what a locked device knows.)
-            None => held,
-        };
+        // (The seed that is open is the account's: all of it is in memory.)
+        if mine {
+            return status;
+        }
+        // (No seed is open, or another account's is, of which `status_of` says nothing: the device's
+        // id is the one this device keeps for the account that is signed in.)
         match &self.device {
             Some(device) => status.device = device.clone(),
             None => self.wants_device.set(true),
@@ -340,6 +335,6 @@ impl Root {
     /// write to the person, who has no chat key yet. Answered also before
     /// the seed is open.
     fn knocks(&self) -> Vec<String> {
-        with(|core| core.knocks.iter().map(|from| engine::name(*from)).collect())
+        engine::knocks_of_me()
     }
 }

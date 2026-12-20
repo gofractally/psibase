@@ -456,6 +456,15 @@ pub struct CallPeer {
     pub verified: bool,
 }
 
+// WHOSE. What the plugin holds is the account's whose seed was opened on
+// this device, whoever signs in afterwards. While the seed that is open is
+// another account's than the one signed in (the two by their numbers),
+// every method that answers or changes what is held fails with `locked`
+// ([`live::LOCKED`]), as the queries do. `status` then says who is signed
+// in and how introductions travel, and no more; `card` is the card of a
+// device whose seed is not open; `knocks` are the account's own; `peer_in`
+// notes a knock at the account and takes nothing else. Where no seed is
+// open, each method says what it always said.
 interface! {
     pub trait Api = "chat" {
         fn login(user: String, service: String, chain: String);
@@ -613,8 +622,9 @@ interface! {
         /// sealed and signed; acted on only from the user's own account
         /// or one the user knows, after its signature verified).
         fn peer_in(from: String, instance: String, bytes: Vec<u8>);
-        /// The accounts that knocked: "X wants to write to you" and nothing
-        /// else (a knock has no content). Kept until this plugin stops.
+        /// The accounts that knocked at the account that is signed in: "X
+        /// wants to write to you" and nothing else (a knock has no
+        /// content). Kept until this plugin stops.
         fn knocks() -> Vec<String>;
         /// The knocks to send now: one for each account a message is held
         /// for (it has no chat key) that was not knocked at yet. The page
