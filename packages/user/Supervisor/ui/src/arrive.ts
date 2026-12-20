@@ -32,6 +32,7 @@
 // the sign-in, not the session, not the account's name. An app's own page
 // that framed this and asked would at most have a visitor who has just made
 // an account for that very app entered a moment sooner.
+import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { siblingUrl } from "@psibase/common-lib";
 
 import { DOCK_APP, ofThisNetwork, serviceFromOrigin } from "./host/origin";
@@ -40,8 +41,8 @@ import { markSigned } from "./signed-mark";
 import { lifeOf } from "./token-life";
 import { vaultRequest } from "./vault-client";
 
-const APP = /^[a-z][a-z0-9-]{0,17}$/;
-const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+const APP = appNamePattern;
+const ACCOUNT = accountNamePattern;
 
 const fromB64Url = (value: string): Uint8Array => {
     const b64 = value.replace(/-/g, "+").replace(/_/g, "/");

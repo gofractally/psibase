@@ -83,7 +83,7 @@ pub mod service {
     }
 
     /// THE TERMS PAGE of each token this service issues, at
-    /// `/token/<symbol or number>/terms` on this service's host: the one
+    /// `/token/<name or number>/terms` on this service's host: the one
     /// every issuer serves (`tokens-terms`; gofractally/psibase#2404,
     /// decision 33). This service's own text is its site's file
     /// `/token/terms.txt`. Every other request goes to the site.

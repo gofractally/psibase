@@ -47,8 +47,11 @@
 
 #include <catch2/catch_all.hpp>
 
+#include <unistd.h>
 #include <algorithm>
+#include <cerrno>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -60,6 +63,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <type_traits>
 #include <vector>
 
@@ -1295,10 +1299,25 @@ TEST_CASE("consensus record: the file the Rust node wrote", "[vectors][record]")
 
    // And through the store, on a copy (the store maps its file for writing,
    // and this one belongs to the source tree)
-   auto dir = std::filesystem::temp_directory_path() /
-              ("psibase-record-vector-" + std::to_string(::getpid()));
-   std::filesystem::create_directories(dir);
-   auto copy = dir / "consensus-record";
+   // (in a folder of this case's own: made new, removed however the case ends)
+   struct Folder
+   {
+      Folder()
+      {
+         auto pattern =
+             (std::filesystem::temp_directory_path() / "psibase-record-vector-XXXXXX").string();
+         if (!::mkdtemp(pattern.data()))
+            throw std::system_error(errno, std::generic_category(), "mkdtemp " + pattern);
+         path = pattern;
+      }
+      ~Folder()
+      {
+         std::error_code ec;
+         std::filesystem::remove_all(path, ec);
+      }
+      std::filesystem::path path;
+   } dir;
+   auto copy = dir.path / "consensus-record";
    {
       std::ofstream out(copy, std::ios::binary | std::ios::trunc);
       out.write(file.data(), static_cast<std::streamsize>(file.size()));
@@ -1309,8 +1328,6 @@ TEST_CASE("consensus record: the file the Rust node wrote", "[vectors][record]")
       CHECK(store.records() == image.records);
    }
    CHECK(slurp(copy.string()) == file);
-   std::filesystem::remove(copy);
-   std::filesystem::remove(dir);
 }
 
 // doc/consensus/leaving.md: the message a leader that stops cleanly sends

@@ -54,6 +54,8 @@
 // localStorage. With the node as the source rule 1's "no request to the
 // node" becomes "one kind of request, the read": the reader still mints no
 // device, writes no row and sets no cookie itself.
+import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
+import { accountNumber, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { type RecordSource, type Row, localRows } from "./hostdb-rows";
 
 // ---------------------------------------------------------------------
@@ -126,8 +128,8 @@ const TOKEN_FORM = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 const EXPIRY_MARGIN_SECS = 30;
 const expOf = (exp: unknown): number | undefined =>
     typeof exp === "number" && Number.isSafeInteger(exp) ? exp : typeof exp === "string" && /^-?\d+$/.test(exp) ? Number(exp) : undefined;
-/** An account's name as the chain writes one (`account_number_from_str`, rust/psibase_names/src/account_number.rs: 1 to 10 of a-z, 0-9 and single hyphens inside). */
-export const ACCOUNT_FORM = /^(?=.{1,10}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
+/** An account's name as the chain writes one (`account_number_from_str`, rust/psibase_names/src/account_number.rs: 1 to 24 of a-z, 0-9 and single hyphens inside). */
+export const ACCOUNT_FORM = accountNamePattern;
 
 // ---------------------------------------------------------------------
 
@@ -375,6 +377,19 @@ export const readRows = async (env: ReaderEnv, plain: (source: RecordSource) => 
     return got.neverWritten ? { ok: false, why: got.why, neverWritten: true } : no(got.why);
 };
 
+/**
+ * Is a token's subject the account `user`? The node writes the subject as the text of the account's NUMBER
+ * (RTransact's LoginTokenData.sub is an AccountNumber). For a name whose number holds no spelling that text is
+ * "#" and 13 characters, not the name the person is entered as, so the two are compared as numbers, by the coder
+ * the host packs transactions with. A subaccount of the user, a text that is no account and a subject that is not
+ * text are each another account's.
+ */
+const namesAccount = (subject: unknown, user: string): boolean => {
+    if (typeof subject !== "string") return false;
+    const number = accountNumber(user);
+    return number !== 0n && accountNumberFromString(subject) === number;
+};
+
 /** The token in a `query_tokens` record's plaintext, if it is a token whose subject is `user`; or why not. */
 export const tokenOf = (bytes: Uint8Array, user: string, utf8: Store["utf8"], now: number): { token: string } | { why: string } => {
     const token = utf8(bytes);
@@ -386,7 +401,7 @@ export const tokenOf = (bytes: Uint8Array, user: string, utf8: Store["utf8"], no
     } catch {
         return { why: "the token cannot be read" };
     }
-    if (claims?.sub !== user) return { why: "the token is another account's" };
+    if (!namesAccount(claims?.sub, user)) return { why: "the token is another account's" };
     const exp = expOf(claims?.exp);
     if (exp === undefined) return { why: "the token has no readable exp" };
     if (exp - EXPIRY_MARGIN_SECS <= now / 1000) return { why: "the token has expired" };

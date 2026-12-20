@@ -243,7 +243,8 @@ fn each_root_action_is_settled_in_order(chain: Chain) -> Result<(), psibase::Err
     // No tokens are ever paid for freed storage: it is hers, reserved.
     let held = super::disk::disk_of(&chain, ALICE);
     assert_eq!(held.reserved, 9156 + 5000);
-    assert_eq!(held.paid, 2 * 4156);
+    // (and the log entry of the one transfer she had sent before)
+    assert_eq!(held.paid as i64, 2 * 4156 + super::helpers::TRANSFER_LOG);
 
     // And a net increase, in both orders: both draw on the reservation.
     let add_first = run(&chain, vec![put(7, 20, 7000), remove(3, 20)]);
@@ -277,7 +278,12 @@ fn a_net_decrease_returns_to_the_reservation(chain: Chain) -> Result<(), psibase
         (freed.billed.net_cost + freed.billed.cpu_cost) as i64
     );
     let held = super::disk::disk_of(&chain, ALICE);
-    assert_eq!((held.reserved, held.paid), (48_000, 1156 + 2156));
+    // (Her paid bytes: the two rows that stand, and the log entry of the
+    // one transfer she had sent before, which she bought like any byte.)
+    assert_eq!(
+        (held.reserved, held.paid as i64),
+        (48_000, 1156 + 2156 + super::helpers::TRANSFER_LOG)
+    );
     // What giving the 48000 bytes back would pay: nine tenths of what
     // they cost her, whatever the price is now.
     let give_back = super::disk::quote_give_back(&chain, ALICE, 48_000);
@@ -375,9 +381,10 @@ fn the_systems_own_writes_are_not_the_users(chain: Chain) -> Result<(), psibase:
     let system = |told: &Told| {
         told.settled.system.objectiveAdded as i64 - told.settled.system.objectiveRemoved as i64
     };
+    // (And the log entry of the transfer that took her escrow.)
     assert_eq!(
         system(&first) - before.net_of_one(&chain),
-        row,
+        row + super::helpers::TRANSFER_LOG,
         "{:?}",
         first.settled.system
     );
@@ -468,10 +475,31 @@ fn a_failed_transaction_charges_nothing(chain: Chain) -> Result<(), psibase::Err
     let told = run(&chain, vec![put(1, 20, 50_000)]);
     assert_eq!(told.billed.disk_added, 50_156);
 
-    // One she cannot pay for is refused at settlement, whole.
+    // One she cannot pay for is refused at settlement, whole. THE REFUSAL
+    // IS OF THE PRICE, NOT OF THE TIME: one row, whose bytes the service
+    // itself quotes at more than her fuel. (A transaction's time limit is
+    // the CPU the payer's fuel affords, at most a block's, on the clock.
+    // This was 30 rows of 8 MB, a hundred times what she cannot pay for:
+    // writing them took a quarter of the limit on a quiet machine and all
+    // of it on a busy one, and the node then said "transaction timed out"
+    // before the service could refuse.)
     let credit = credit_of(&chain, ALICE, None);
-    let big: Vec<Action> = (10u8..40).map(|id| put(id, 20, 8_000_000)).collect();
-    let refused = push(&chain, big);
+    const TOO_DEAR: u32 = 2_000_000;
+    let reply: serde_json::Value = chain.graphql(
+        Wrapper::SERVICE,
+        &format!("query {{ diskCost(bytes: {}) }}", TOO_DEAR + 156),
+    )?;
+    let quoted: u64 = reply["data"]["diskCost"]
+        .as_str()
+        .unwrap()
+        .replace('.', "")
+        .parse()
+        .unwrap();
+    assert!(
+        quoted > credit && quoted < 2 * credit,
+        "the row is priced just past her fuel: quoted {quoted}, fuel {credit}"
+    );
+    let refused = push(&chain, vec![put(10, 20, TOO_DEAR)]);
     assert!(
         refused.error_text().unwrap().contains("insufficient"),
         "{:?}",
@@ -556,5 +584,47 @@ fn without_a_payer_storage_is_on_the_curve_alone(chain: Chain) -> Result<(), psi
     assert!(capacity - remaining_capacity(&chain) >= 5156);
     assert!(super::chain::check_disk_invariant("no payer", &chain));
     let _ = token;
+    Ok(())
+}
+
+/// THE ONE ROW A SIMPLE ACTION IS PRICED BY IS THE TOKEN SERVICE'S ADDRESS
+/// ROW AS THE NODE STORES IT. The fuel a new account is given, and so
+/// what an invitation costs (`std_buffer_cost`; the node admin page's
+/// "enough for about N new people" before a chain exists), is made of the
+/// billed size of that row. The two lengths are constants of this service
+/// (`TOKEN_ADDRESS_ROW_KEY`, `TOKEN_ADDRESS_ROW_VALUE`): here they are
+/// held to every address row the token service has written on a chain
+/// (balances of several accounts, and the issuer's), and the billed size
+/// to what the node counts for them.
+///
+/// (The faults: the token service's address or its key changed length,
+/// as when an address's tag became one word, and this service still
+/// pricing the old row; the disk part made of other numbers than the
+/// row's.)
+#[psibase::test_case(packages("VirtualServer", "StagedTx"))]
+fn a_simple_action_is_priced_by_the_token_services_address_row_as_it_is_stored(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use crate::tables::{SIMPLE_ACTION_DISK, TOKEN_ADDRESS_ROW_KEY, TOKEN_ADDRESS_ROW_VALUE};
+    use psibase::services::tokens;
+    initial_setup(&chain)?;
+    // The token service's table of addresses, its primary index.
+    let mut prefix = psio::to_key(&(tokens::Wrapper::SERVICE, tokens::ADDRESS_TABLE));
+    prefix.push(0);
+    let rows = super::helpers::rows_under(&chain, &prefix);
+    assert!(rows.len() >= 4, "the balances of the set-up: {rows:?}");
+    for (key, value) in &rows {
+        assert_eq!(
+            (key.len() as u64, *value as u64),
+            (TOKEN_ADDRESS_ROW_KEY, TOKEN_ADDRESS_ROW_VALUE),
+            "an address row of the token service: key {key:?}"
+        );
+    }
+    let (key, value) = &rows[0];
+    assert_eq!(
+        SIMPLE_ACTION_DISK,
+        storage_cost(key.len() as u64, *value as u64)
+    );
+    assert_eq!(SIMPLE_ACTION_DISK, 117);
     Ok(())
 }

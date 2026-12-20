@@ -19,5 +19,9 @@ btcbridge = { path = "../service" }
 psibase.workspace = true
 psibase_client_plugin.workspace = true
 psio.workspace = true
+# `pql_query!`: the query of the wallet's plugin (what the bridge holds for
+# the account) is prepared when the plugin is built, against the schema
+# the wallet publishes (wallet-schema.bin, which ./build.sh puts here).
+psio-pql-macros.workspace = true
 serde.workspace = true
 serde_json.workspace = true

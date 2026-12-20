@@ -21,6 +21,7 @@ pub mod actions;
 pub mod decimal;
 pub mod events;
 pub mod ledger;
+pub mod log;
 #[cfg(any(test, feature = "model"))]
 pub mod model;
 pub mod name;
@@ -51,14 +52,19 @@ pub type Handle = [u8; 36];
 
 /// Whether 36 bytes are a content id's ([`Handle`]): the rule of
 /// `psibase::files_format::Cid::from_bytes`, which the service's tests hold
-/// this to. What the bytes name is not looked up: an icon whose file is
-/// not in the store is shown as no icon.
+/// this to. This is the form alone; whether the store has the file, and
+/// how large it is, is asked of the store (`Ledger::file_size`).
 pub const fn is_content_id(handle: &Handle) -> bool {
     handle[0] == 1
         && (handle[1] == 0x55 || handle[1] == 0x70)
         && handle[2] == 0x12
         && handle[3] == 0x20
 }
+
+/// THE LARGEST FILE A TOKEN'S ICON MAY BE, in stored bytes (32 KiB): a
+/// page that lists tokens loads every icon it shows. Held where the icon
+/// is set (`SetIcon`), by what the content store says the file's size is.
+pub const MAX_ICON_BYTES: u64 = 32 * 1024;
 
 /// The longest memo, in bytes of UTF-8 (which may be fewer characters).
 pub const MAX_MEMO: usize = 80;
@@ -102,6 +108,17 @@ pub mod terms {
     /// beneficiary may deposit. A stranger never withdraws. On an
     /// account's own balance this is "accept".
     pub const ANYONE_DEPOSITS: u8 = 0x04;
+    /// THE TRUSTEE LINKS THIS ROW'S TRANSFERS BY COUNTERPARTY: every
+    /// transfer in or out of the row is put on the chain of the pair
+    /// (the row's trustee, each OTHER account of the transfer), so that
+    /// the trustee's transfers with one account are read newest first
+    /// without going through its others (`crate::log::Link`; the query
+    /// service's `transfersIn` with a counterparty). Fixed when the row
+    /// opens, as its other terms are. Never on an own balance. The
+    /// transfer's payer pays for the link: 8 bytes more in the log
+    /// record for each pair, one get and one put of the pair's head row,
+    /// and that row itself the first time.
+    pub const LINKS: u8 = 0x08;
     /// An account's own balance only: a deposit by anybody else is
     /// refused, even one that would only have waited. "Reject".
     pub const REFUSES: u8 = 0x10;
@@ -113,8 +130,12 @@ pub mod terms {
     pub const ALL_OR_NOTHING: u8 = 0x40;
 
     /// What a trustee may offer.
-    pub const OFFERABLE: u8 =
-        TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS | ANYONE_DEPOSITS | KEEP_ZERO | ALL_OR_NOTHING;
+    pub const OFFERABLE: u8 = TRUSTEE_WITHDRAWS
+        | BENEFICIARY_WITHDRAWS
+        | ANYONE_DEPOSITS
+        | LINKS
+        | KEEP_ZERO
+        | ALL_OR_NOTHING;
     /// An escrow opened by its trustee with no offer: either party
     /// takes from it.
     pub const DEFAULT: u8 = TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS;
@@ -228,9 +249,17 @@ pub mod token_flag {
     /// never taken off (holders accepted the token under what they were
     /// shown). Clear, the issuer is answered only as a party.
     pub const ISSUER_SEES_ALL: u8 = 1 << 4;
+    /// THE ISSUER KEEPS A LIST OF EVERY TRANSFER OF THE TOKEN (the query
+    /// `tokenHistory`). Only on a token created to let its issuer see
+    /// all. The issuer turns it on and off (`SetHistory`); entries are
+    /// listed from the moment it is on, never the ones before.
+    pub const KEEPS_HISTORY: u8 = 1 << 3;
     /// Every setting there is; any other bit is refused ("no such
-    /// setting"). (Bit 3, value 8, is unused.)
-    pub const ALL: u8 = UNRECALLABLE | UNFREEZABLE | UNCANCELLABLE | ISSUER_SEES_ALL;
+    /// setting").
+    pub const ALL: u8 =
+        UNRECALLABLE | UNFREEZABLE | UNCANCELLABLE | KEEPS_HISTORY | ISSUER_SEES_ALL;
+    /// What makes a token's entries listed for its issuer: both bits.
+    pub const LISTED_FOR_ISSUER: u8 = ISSUER_SEES_ALL | KEEPS_HISTORY;
     /// The settings `SetTokenConf` turns on: each a right the issuer
     /// gives up. No action turns one off.
     pub const ONE_WAY: u8 = UNRECALLABLE | UNFREEZABLE | UNCANCELLABLE;
@@ -316,8 +345,8 @@ impl Holder {
 /// Declares `Error` and the message of each. The messages are stored end
 /// to end as one text with one byte of length each, and not as a table
 /// of strings (which is an address and a length for each message more):
-/// they are in the service's data, which is limited (`footprint` in the
-/// service's tests).
+/// they are in the service's data, which is copied into memory at every
+/// start.
 macro_rules! errors {
     ($($variant:ident => $message:literal,)*) => {
         /// Why an action was refused. The chain aborts the transaction with the
@@ -378,6 +407,8 @@ errors! {
     BadData => "data is not valid pjson",
     NotContentId => "not a content id",
     NoIcon => "token has no icon",
+    IconNotStored => "the icon's file is not in the file store: store it first",
+    IconTooLarge => "an icon's file is at most 32,768 bytes",
     Unauthorized => "not authorized",
     TooManyTokens => "no token numbers left",
     BadAddress => "not an address",
@@ -391,8 +422,11 @@ errors! {
     BadSettings => "no such escrow terms",
     BadState => "no such state",
     BadName => "not a token name",
-    NameTaken => "the issuer has a token of this name",
+    NameTaken => "the issuer has used this name before",
     Named => "the token is named already",
+    EmptyNeedsKeepZero => "an escrow opened empty needs the term that keeps it at zero (32)",
+    HistoryBySetHistory => "this setting is turned on and off with setHistory",
+    HistoryNeedsSeesAll => "only a token created to let its issuer see all keeps a history for its issuer",
 }
 
 impl Error {
@@ -430,6 +464,8 @@ pub type Result<T> = core::result::Result<T, Error>;
 
 #[cfg(test)]
 mod cancel;
+#[cfg(test)]
+mod log_tests;
 #[cfg(test)]
 mod proxies;
 #[cfg(test)]

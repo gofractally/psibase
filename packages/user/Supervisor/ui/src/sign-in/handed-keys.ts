@@ -86,7 +86,7 @@ export const RECOVER = "recover";
 export const carryOf = (what: typeof SHOW_KEYS | typeof RECOVER, account: string) => ({ what, account });
 /** What a press carried back asks of the Recover step: nothing, unless it is one of its two presses for a real name. */
 export const carriedPress = (carried: { what: string; account: string } | undefined): { press: "keys" | "recover"; account: string } | undefined =>
-    carried && /^[a-z][a-z0-9-]{0,17}$/.test(carried.account) && (carried.what === SHOW_KEYS || carried.what === RECOVER)
+    carried && /^[a-z][a-z0-9-]{0,23}$/.test(carried.account) && (carried.what === SHOW_KEYS || carried.what === RECOVER)
         ? { press: carried.what === SHOW_KEYS ? "keys" : "recover", account: carried.account }
         : undefined;
 

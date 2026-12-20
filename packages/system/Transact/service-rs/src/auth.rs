@@ -19,6 +19,9 @@ struct Vertex {
     queued: bool,
     refs: u16,
     action: Option<ServiceMethod>,
+    // The root whose action this is (a vertex asked about with no action
+    // has none)
+    root: Option<usize>,
 }
 
 impl Vertex {
@@ -44,22 +47,37 @@ impl Vertex {
 #[derive(Default)]
 struct AuthState {
     vertices: Vec<Vertex>,
-    // The vertex of an account (a root made for an action is not here)
-    by_account: BTreeMap<u64, usize>,
+    // Who stands behind an account is asked FOR ONE ACTION all the way
+    // down: the accounts an auth service names as its delegates are asked
+    // about the action their root was asked about
+    // (gofractally/psibase#2666). So a vertex is an account for one
+    // root's action, or an account asked about with no action. (A root
+    // made for an action is not here.)
+    by_account: BTreeMap<(u64, Option<usize>), usize>,
     stack: Vec<usize>,
+    // The accounts that stand as they are, whatever the action
+    direct: Vec<AccountNumber>,
 }
 
 impl AuthState {
     fn vertex_of(&mut self, account: AccountNumber) -> usize {
-        if let Some(at) = self.by_account.get(&account.value) {
+        self.vertex_for(account, None)
+    }
+
+    // The vertex of an account for the action of the root `root`
+    fn vertex_for(&mut self, account: AccountNumber, root: Option<usize>) -> usize {
+        if let Some(at) = self.by_account.get(&(account.value, root)) {
             return *at;
         }
         self.vertices.push(Vertex {
             account,
+            action: root.and_then(|root| self.vertices[root].action.clone()),
+            root,
+            authorized: root.is_some() && self.direct.contains(&account),
             ..Default::default()
         });
         self.by_account
-            .insert(account.value, self.vertices.len() - 1);
+            .insert((account.value, root), self.vertices.len() - 1);
         self.vertices.len() - 1
     }
 
@@ -85,11 +103,15 @@ impl AuthState {
             ..Default::default()
         });
         let at = self.vertices.len() - 1;
+        self.vertices[at].root = Some(at);
         self.stack.push(at);
         at
     }
 
     fn set_account_authorized(&mut self, account: AccountNumber) {
+        if !self.direct.contains(&account) {
+            self.direct.push(account);
+        }
         let at = self.vertex_of(account);
         if !self.vertices[at].authorized {
             // The queue isn't set up for removing arbitrary items
@@ -134,8 +156,9 @@ impl AuthState {
     fn get_delegates(&mut self, at: usize) {
         let delegates = AuthWrapper::call_to(self.vertices[at].auth_service)
             .getDlgsSys(self.vertices[at].account, self.vertices[at].action.clone());
+        let root = self.vertices[at].root;
         for delegate in delegates {
-            let child = self.vertex_of(delegate);
+            let child = self.vertex_for(delegate, root);
             if !self.vertices[child].queued && !self.vertices[child].authorized {
                 self.stack.push(child);
                 self.vertices[child].queued = true;

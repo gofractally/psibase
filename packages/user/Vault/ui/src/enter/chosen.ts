@@ -9,14 +9,15 @@
 // it as a cookie. It is not secret; it names the app and the account, is
 // good for two minutes by the time inside it as well as by the node's, and
 // is gone once taken.
+import { accountNamePattern, appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { put, take } from "../transit";
 import { fromB64Url, toB64Url } from "./transport";
 
 const GOOD_FOR_MS = 120_000;
-const NAME = /^[a-z][a-z0-9-]{0,17}$/;
+const NAME = accountNamePattern;
 
 export const noteChosen = async (app: string, account: string): Promise<void> => {
-    if (!NAME.test(app) || !NAME.test(account)) throw new Error("not an app and an account");
+    if (!appNamePattern.test(app) || !NAME.test(account)) throw new Error("not an app and an account");
     await put("chosen", toB64Url(new TextEncoder().encode(JSON.stringify({ v: 1, app, account, at: Date.now() }))));
 };
 

@@ -335,11 +335,12 @@ Each with the alternative that was not taken.
       its own first page afterwards.
     - *A welcome page is never in the dock's address.* The address during a
       step is the app's alone (`/@profiles/`), and the dock, having an
-      itinerary that stands at that app, shows the step there. The node
-      answers an address of the dock's that ends like a file
-      (`/@profiles/welcome.html`) with "not found" (only a path without an
-      ending falls back to the dock's page), which broke the way back from
-      the sign-in round and every reload (seen on the experiment chain).
+      itinerary that stands at that app, shows the step there. (When this
+      was decided the node answered an address of the dock's that ends
+      like a file, `/@profiles/welcome.html`, with "not found", which broke
+      the way back from the sign-in round and every reload. It no longer
+      does, for any app's place: "An address that loads", below. The rule
+      stays for the itinerary's sake: the step is the itinerary's to show.)
     - *Where the inviter comes from:* THE INVITE'S RECORD ON THE CHAIN.
       The dock's address names the inviter AND THE INVITE,
       `home.<network>/?welcome=<inviter>&invite=<id>` (the id as the
@@ -1192,6 +1193,93 @@ Each with the alternative that was not taken.
     installed app is its documented behaviour; a headless browser
     installs nothing.
 
+46. **Every app is used in Home, never at its own address** (the owner,
+    2026-12-17: "all apps need to be done within home, not own address").
+    The node answers a whole-page visit to an app's host by sending the
+    tab to `home.<network>/@<app>/<path>`, so the dock hands the tab, or
+    a new tab, to NO app's own address:
+    - a link that asks for a tab of its own and names an app's place
+      opens a tab AT THE DOCK'S ADDRESS for that place (its own app), or
+      shows that app in the dock (another app): `desk.ts` `linkWay`,
+      `tabAddress`; `ownTab` is the one place a tab is opened;
+    - an app that asks for the tab (`leave`) gets it only if its host
+      keeps its own address; for any other the page it names is a place
+      in its frame (`appMayLeave`, `leaveInDock`).
+    NOT CHANGED, and to be decided with the node's half: the line for an
+    address that names AN ACCOUNT THAT IS NOT AN APP (an issuer's terms,
+    a person's own site) still has its one link, "Open it", to that
+    account's own address in a tab of its own (`strayWords`). If the node
+    sends such a visit to Home as well, that link leads back to the same
+    line.
+    THE HOSTS THAT KEEP THEIR OWN ADDRESS are one list, the node's, said
+    once: `desk.ts` `keepsOwnAddress` (the dock, the sign-in page's host,
+    the vault, the front page, an invitation's page, and a node's own
+    `x-` services).
+    THE NETWORK'S OWN PAGES are framed without being in anybody's list
+    (the owner, 2026-12-13: an app is trusted as the producers are where
+    the producers speak for its account): an account the store does NOT
+    list is framed where the chain says its account is owned, one owner
+    above another, by an account of the producers' own (`roles-hooks.ts`
+    `standingOf`, `arrive.ts` `isNetworksOwn`). The accounts service's
+    page, "Account settings" in the account's menu, is shown that way, at
+    `/@accounts/<account>/<tab>`. An app the store lists is the person's
+    to add, whoever speaks for it (decision 45). ONE EXCEPTION: an app
+    that a row of the dock's own account menu offers a page of (the one
+    list, `roles-hooks.ts` `makeAccountWays`; `menuOffers`) is framed by
+    the same rule WHETHER THE STORE LISTS IT OR NOT: the dock's own row
+    ("＋ New shared account") opens its page at the press, with no "Add
+    app" and no transaction. The owner's rule has no test of the store's
+    list; "add it first" is the dock's narrowing for links, and a row of
+    the dock's is not one. The rule is BY APP, not by the press and not
+    by the one page the row names: a frame is an app's, and its page
+    moves on inside it; and the address of that page must come up again
+    on a reload, where nobody pressed ("An address that loads", below).
+    For such an app `show` asks the chain where its account stands BEFORE
+    the store's page (`arrive.ts` `asksStandingFirst`): the producers
+    speak for it, and it is framed at the place asked for; they do not,
+    or there is no such account, and it has its page in the store as any
+    listed app has; the chain could not be asked, and the dock's line
+    says only that, with "Try again", and nothing is framed
+    (`unframedGets`). The row frames nothing by itself, and no other
+    listed app is framed this way. A site of the network's
+    own whose page does not come up in the dock's frame (its policy does
+    not let the dock frame it) is not one of the dock's pages: the frame
+    is taken away and the address has what it had before, the plain line
+    or, for a listed app, its page in the store, under the line that it
+    is not one of the person's apps (it never left their list: `Carried`,
+    "silent"). NOT SHOWN ON A CHAIN YET.
+
+## An address that loads (gofractally/psibase#2740)
+
+The dock writes an app's place into its own address as the app has it:
+`home.<network>/@auth-multi/new.html`. That address is loaded by itself on
+a reload, from a bookmark, and by whoever it is sent to. Whoever answers
+it answers with the dock's page, WHATEVER THE PLACE ENDS IN:
+
+- **The node.** The dock's site is a single page (`site-settings/_spa`),
+  and it lists `/@` as its routes (`site-settings/_routes`;
+  `packages/user/Ipfs/SITES.md`, "Settings"): a path that names no file of
+  the site and begins with `/@` is the dock's page. Before, only a path
+  whose last name has no ending was, and `/@auth-multi/new.html` was the
+  node's plain "Not found".
+- **The dock's worker** (`ui/src/sw-core.ts`), where a browser has it: the
+  same lines of the same file, taken in when the worker is built (the
+  folder is a source of the page's build: `ui/package.json`).
+
+Nothing of how an address is written or read changed (`desk.ts`: `address`,
+`parse`), so no address anybody holds changed.
+
+Held by `ui/src/address-loads.test.ts`: each address the dock writes, for
+places with and without an ending, against the worker's own rule and
+against the node's as `ui/src/test/node-site.ts` mirrors it. On a node:
+`ui/e2e/address-reload.mjs` (reload, a new tab, Back and Forward, a place
+with no ending, a missing file, another single-page site).
+
+Not answered alike, as before: a place no site can have as a path (with
+the app's name more than 16 names, a name of over 255 bytes, an encoded
+control character) is the node's "Not found" loaded by itself, and the
+dock's page from the worker.
+
 ## Ways to use the network (`/ways.html`)
 
 One page that says the three ways in and what each costs: **Web**,
@@ -1588,14 +1676,14 @@ it, each with what it needs.
 | In Firefox, Favor shows its own "Connect your psibase account" in the dock | Favor's page uses the older supervisor, which answers no page in the dock where the browser does not list a frame's ancestors ("The dock's session serves every app", part 3) | Favor's page moving to `clientPlugin()` |
 | In Firefox, the Wallet's own page stays empty in the dock. (The wallet's approval page and everything that asks the wallet still work.) | The wallet's page still uses the older supervisor in a frame of its own, which has no session where the browser keeps a frame's storage apart | The wallet's builder moving its page to `clientPlugin()` only |
 | In Firefox, the dock shows "Welcome" and Sign in although they are signed in to the network, and they press Sign in once | The dock cannot see the network's sign-in where frames' storage is kept apart | Nothing planned: one press |
-| An app shows a coloured letter until it was opened once in this browser; some apps always do | The dock shows the icon an app's page carries in itself and asks no host for one. Wallet, Exchange, Files, Contacts and Favor carry none | Each app's builder adding an icon to its page (`<link rel="icon" href="data:image/svg+xml,…">`) |
+| An app shows a coloured letter until it was opened once in this browser; some apps always do | The dock shows the icon an app's page carries in itself and asks no host for one. Wallet, Files, Contacts and Favor carry none | Each app's builder adding an icon to its page (`<link rel="icon" href="data:image/svg+xml,…">`) |
 | A text screen in the Terminal that needs the wallet's approval is told so and not shown the approval there | The Terminal's screens are held to a narrower rule than an app's page (decision 15) | The owner's decision whether a text screen may have the wider rule |
 | A window of another network opens as a separate browser window, after the dock's own question each time | That page must be signed in on its own network, which a frame cannot be; the dock asks so that nothing opens unasked | Nothing planned. Remembering a yes per app and host is possible |
 | In Firefox, that window could send the dock's tab to another address | Measured: Firefox lets a window navigate the top of the page that opened it, also when a frame opened it | Accepted (DOCK-APPS.md section 7); nothing planned |
 | The answer after a payment reads "paid" with no transaction id | The browser's key store hands back the block, not the id | The key store's side returning the id (Supervisor) |
 | Safari: nothing here is verified | The demo's `.localhost` names rule Safari out; no run on Safari itself | A run by hand on a network under a name Safari accepts |
 | An app cannot be closed or unloaded | Left out on purpose (decision 3) | A decision; small |
-| Files keeps one line of its own controls at the top of its page (search, upload); Exchange's sections are a line of tabs at the top on a wide screen and a 49 pt tab bar at the bottom on a phone | Their header strips are gone in the dock (12-10: Files, Contacts, Exchange; `data-dock-hide`, Exchange `html[data-dock]`); what a strip held that the person needs moved into the page | Nothing, unless the owner wants them elsewhere |
+| Files keeps one line of its own controls at the top of its page (search, upload) | Their header strips are gone in the dock (12-10: Files, Contacts; `data-dock-hide`); what a strip held that the person needs moved into the page | Nothing, unless the owner wants them elsewhere |
 | An account with MORE THAN ONE PASSKEY has settings that do not open under the second passkey | Each passkey makes its own vault secret; the bridge between them (a wrapper kept with the passkey list) is not built (Vault README) | The bridge; a decision |
 | The account's panel shows the account's name, not the name and picture of its profile | The dock does not read Profiles | A decision: one more read through a channel as Profile's view (decision 17) |
 | "Fill now" for a new account answers "nothing was added" | A new account's fuel is full, or it has no balance to buy fuel with: the plugin's own answer, said in words. A fill that moves tokens was not exercised on the demo chain | An account with a balance and fuel used up |
@@ -1860,6 +1948,8 @@ pre-adds it while it runs. Any chain with the App Store will do.
 cd packages/user/Home/ui && yarn vitest run
 cd packages/user/Supervisor/ui && yarn vitest run
 cd packages/user/CommonApi/common/packages/common-lib && yarn test
+# an address that loads (#2740): `src/address-loads.test.ts`, `src/sw-core.test.ts`; on a node with no test flag,
+# kept by packages/system/MultiAuth/ui/e2e/chain.mjs (its head says how it is started): `[ENGINE=webkit] node e2e/address-reload.mjs`
 # decision 40 (shown or not): Home `src/desk.test.ts`, common-lib `test/dock.test.mjs`; in a browser, against a
 # chain with sign-up open: `node e2e/front.mjs <port>` (PSIBASE_HOST, PSIBASE_SCHEME as for dock-apps.mjs)
 # decisions 32, 38, 39, 41, 42, 43 ("Improve your experience", its sheet, the shown how-to, why the browser has

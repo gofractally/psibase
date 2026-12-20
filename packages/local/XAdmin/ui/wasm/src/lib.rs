@@ -88,7 +88,7 @@ impl Boot for XAdminPlugin {
         // "Try again" (ui/src/lib/boot-run.ts).
         let far_ahead = chrono::Utc::now() + chrono::Duration::hours(24);
         let expiration = TimePointSec::from_chrono_floor(far_ahead).unwrap();
-        let prod = AccountNumber::from_exact(&producer).map_err(|e| e.to_string())?;
+        let prod = AccountName::from_str(&producer).map_err(|e| e.to_string())?;
 
         // THE PRODUCER'S ACCOUNT IS HELD BY THE NODE: with a key given
         // (the vault's `node.account.producer`), the account is left on
@@ -107,7 +107,7 @@ impl Boot for XAdminPlugin {
         // the miner's pot. After every package's own last step, so the
         // token exists and the producer's account holds the treasury.
         let last_actions = match opening {
-            Some(opening) => opening_actions(prod, opening)?,
+            Some(opening) => opening_actions(prod.number(), opening)?,
             None => Vec::new(),
         };
         // From here the packages are read in the order they are in now.
@@ -115,7 +115,7 @@ impl Boot for XAdminPlugin {
         let (boot_transactions, groups) = create_boot_transactions_with(
             &initial_key,
             producer_account,
-            prod.into(),
+            prod,
             true,
             expiration,
             &mut packages[..],
@@ -397,12 +397,12 @@ impl Transactions for XAdminPlugin {
         at: Head,
     ) -> Result<Vec<u8>, String> {
         let producer = account(&producer)?;
-        let new_account = account(&new_account)?;
+        let new_account = AccountName::from_str(&new_account).map_err(|e| e.to_string())?;
         let actions = vec![
             new_account_key_action(producer, new_account, &public_key(account_key)?),
             payment(
                 producer,
-                services::virtual_server::fuel_address(new_account, None),
+                services::virtual_server::fuel_address(new_account.number(), None),
                 token,
                 fuel,
                 "fuel for the sign-up account",

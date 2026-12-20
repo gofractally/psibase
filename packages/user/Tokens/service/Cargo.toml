@@ -32,24 +32,6 @@ data = [
 ]
 postinstall = [
     { sender = "tokens", service = "tokens", method = "init", data = {} },
-    # One address's activity is read from an index (the query service's
-    # `history` with a trustee, a kind or a tag): the stored `transferred`
-    # event's from-side (columns 1, 2, 5, 7: trustee, beneficiary, kind,
-    # tag) or its to-side (3, 4, 6, 8), with the token (column 0). This is
-    # also how the two events of one waiting transfer are found together:
-    # they are the activity of its temporary escrow's address. Declared
-    # here, at install, and not in `init`: it costs the action service no
-    # code. (`db = 0` is the history events.)
-    { sender = "tokens", service = "events", method = "addGroupIndex", data = { db = 0, service = "tokens", event = "transferred", name = "any_address", members = [[1, 2, 5, 7], [3, 4, 6, 8]], second = 0 } },
-    # What ONE TRUSTEE did under one kind and one tag, whoever the
-    # beneficiary (the query service's `eventsOf` with a token, a kind and
-    # a tag: an escrow service reading the transfers of one ticket): the
-    # trustee, kind and tag of the from-side (1, 5, 7) or of the to-side
-    # (3, 6, 8), with the token. Without it that question filtered ALL of
-    # the trustee's transfers. It costs two more keys in the events
-    # service's own (query-side) storage for each stored transfer; nothing
-    # in objective state, and nothing in the action service.
-    { sender = "tokens", service = "events", method = "addGroupIndex", data = { db = 0, service = "tokens", event = "transferred", name = "trustee_tag", members = [[1, 5, 7], [3, 6, 8]], second = 0 } },
 ]
 
 [dependencies]
@@ -65,7 +47,7 @@ psibase-user-workspace-hack.workspace = true
 
 [dev-dependencies]
 tokens-pkg = { path = "..", version = "0.29.0" }
-# The query service, for its own actions (`heldBy`, `eventsOf`) in a test.
+# The query service, for its own actions (`heldBy`, `transfersOf`, `transfersIn`) in a test.
 r-tokens = { path = "../query-service", version = "0.29.0" }
 # The example and test issuer services the chain tests install.
 test-issuers-pkg = { path = "../test-issuers", version = "0.29.0" }

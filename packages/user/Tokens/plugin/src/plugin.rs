@@ -37,10 +37,7 @@ impl TrustConfig for TokensPlugin {
     fn capabilities() -> Capabilities {
         Capabilities {
             low: &[],
-            medium: &[
-                "Creating a new token that you are the issuer of",
-                "Removing the icons of tokens you issue",
-            ],
+            medium: &["Creating a new token that you are the issuer of"],
             high: &[
                 "Seeing your token balances, pending transfers, tokens held for you, settings and history",
                 "Sending, accepting, declining, cancelling, withdrawing and burning your tokens",
@@ -340,7 +337,7 @@ impl home::Guest for TokensPlugin {
         let consistent = view.apply_block(block, &events);
         supply_missing(&mut view)?;
         places.extend(logic::precisions(&view));
-        let notices = logic::notices(view.me, &places, &events)
+        let notices = logic::notices(view.me, &places, &events, &logic::account_name)
             .into_iter()
             .map(|notice| home::Notice {
                 title: notice.title,
@@ -370,22 +367,25 @@ impl home::Guest for TokensPlugin {
     }
 }
 
-/// A page of history, as `me` reads it: the answer to `query`, with the
-/// sending memo of every waiting transfer that ended on the page.
-fn activity_page(me: &str, query: String) -> Result<types::ActivityPage, Error> {
-    let raw = logic::history_from_json(&server::post_graphql_get_json(&query)?)?;
+/// A page of history, as `me` reads it: the answer to `query`, of which
+/// `keep` leaves out what the view does not show (the service takes no
+/// filter: a page may show fewer rows than it has), with the sending
+/// memo of every waiting transfer that ended on the page.
+fn activity_page(
+    me: &str,
+    query: String,
+    keep: impl FnOnce(logic::RawHistory) -> logic::RawHistory,
+) -> Result<types::ActivityPage, Error> {
+    let raw = keep(logic::history_from_json(&server::post_graphql_get_json(
+        &query,
+    )?)?);
     let precisions: BTreeMap<u32, u8> = fetch_tokens(&raw.token_ids())?
         .into_iter()
         .map(|(id, info)| (id, info.precision))
         .collect();
-    let mut page = raw.page(me, &precisions)?;
-    // A waiting transfer that ended on this page and was sent before
-    // it: what its sender said is in the sending event, one query for
-    // all of them.
-    let unpaired = page.unpaired();
-    if !unpaired.is_empty() {
-        page.supply_sent_memos(&sent_memos(me, &unpaired));
-    }
+    // (What the sender of a waiting transfer that ended on this page
+    // said comes with the entry that ended it: `waited`.)
+    let page = raw.page(me, &precisions)?;
     Ok(types::ActivityPage {
         items: page
             .items
@@ -497,7 +497,7 @@ fn deposit_into(
     // it arrives: a custodian cannot have changed them in between. (For
     // somebody else's escrow the row is not this user's to read: that
     // deposit states nothing, and gets whatever the row has.)
-    if beneficiary == user && user.to_string() != custodian {
+    if beneficiary == user && user != to.trustee {
         let query = logic::custody_query(&user.to_string(), token_id, custodian, kind)?;
         if let Some(terms) =
             logic::custody_from_json(&server::post_graphql_get_json(&query)?)?.terms
@@ -1048,12 +1048,6 @@ impl Issuer for TokensPlugin {
         Tokens::add_to_tx().setTokenConf(token_id, TokenSettings(setting));
         Ok(())
     }
-
-    #[psibase_plugin::authorized(Medium)]
-    fn remove_icon(token_id: u32) -> Result<(), Error> {
-        Tokens::add_to_tx().removeIcon(token_id);
-        Ok(())
-    }
 }
 
 impl Queries for TokensPlugin {
@@ -1067,9 +1061,14 @@ impl Queries for TokensPlugin {
     #[psibase_plugin::authorized(None, whitelist = [HOME_PAGE_APP])]
     fn find_token(name: String) -> Result<Option<types::TokenInfo>, Error> {
         let found = match logic::token_name(&name)? {
-            logic::TokenName::Number(id) => {
+            logic::TokenName::Number { id, issuer } => {
                 let json = server::post_graphql_get_json(&logic::token_query(id))?;
-                logic::token_from_json(&json)?
+                let found = logic::token_from_json(&json)?;
+                if let Some((id, info)) = &found {
+                    let details = logic::token_details(*id, info);
+                    logic::number_is_of(issuer.as_deref(), *id, &details.issuer, &details.label)?;
+                }
+                found
             }
             logic::TokenName::Named { issuer, name } => {
                 let json =
@@ -1146,6 +1145,7 @@ impl Queries for TokensPlugin {
         activity_page(
             &me,
             logic::token_history_query(&me, token_id, first, &after)?,
+            |raw| raw,
         )
     }
 
@@ -1154,7 +1154,10 @@ impl Queries for TokensPlugin {
         let me = current_user()?;
         activity_page(
             &me,
-            logic::history_query(&me, token_id, first, &after, false)?,
+            logic::history_query(&me, token_id, first, &after)?,
+            // (What the billing service did with the user's own fuel is
+            // left out of the page read.)
+            |raw| raw.without_fuel_use(&me),
         )
     }
 
@@ -1171,7 +1174,10 @@ impl Queries for TokensPlugin {
         let addr = logic::address(&at.trustee, &at.beneficiary, at.kind, at.tag)?;
         activity_page(
             &me,
-            logic::address_history_query(&me, token_id, &addr, first, &after)?,
+            logic::address_history_query(&me, token_id, first, &after)?,
+            // (The user's history of the token, of which the movements
+            // of this one address are kept.)
+            |raw| raw.of_address(&addr),
         )
     }
 

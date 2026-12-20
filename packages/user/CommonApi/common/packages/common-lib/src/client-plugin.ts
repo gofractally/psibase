@@ -21,6 +21,15 @@
 //   - Arguments and results are JSON, typed by the plugin's schema. The
 //     supervisor converts to and from the plugin's packed form; a page
 //     never packs anything.
+//   - BYTES: where a method takes bytes the page gives a `Uint8Array`. It
+//     travels as bytes, beside the JSON, and is never text or numbers on
+//     the way. A call that gives a `Uint8Array` is answered in kind: every
+//     byte value of its result is a `Uint8Array` too. At most 8 MiB
+//     together in one call, and in one result, and at most 64 values; a
+//     call with more rejects with "bad-arguments" and nothing is sent. A
+//     `Uint8Array` where the method takes no bytes is "bad-arguments".
+//     (A call that gives no `Uint8Array` is as it was: bytes written as
+//     hex text are read, and its result's bytes are hex text.)
 //
 // CALLS
 //   `call(method, args)` sends one request and resolves with its result.
@@ -164,8 +173,9 @@
 //   They are generated from the plugin's own schema
 //   (`clpsi describe <service> --typescript`), not written by hand.
 //   Without them every method takes and gives `unknown`-typed JSON.
-//   In JSON: bytes are hex text, 64-bit integers that do not fit a JS
-//   number are text, an absent optional is `null`.
+//   Bytes are a `Uint8Array` (see RULES; hex text in a call that gives
+//   none); 64-bit integers that do not fit a JS number are text, an
+//   absent optional is `null`.
 //
 // LIVE QUERIES
 //   `live(prepared, onItem, onEnd?)` opens a live query on this page's own
@@ -191,17 +201,24 @@
 
 import { raiseReadFloor } from "./read-floor";
 import {
+    type Beside,
     type ClientHostAnswer,
     CLIENT_HOST_PAGE,
     CLIENT_HOST_PROTOCOL,
     CLIENT_PLUGIN_REQUEST,
     type ClientPluginErrorCode,
     type ClientPluginState,
+    isBeside,
     isBytes,
     isClientHostReady,
     isClientPluginMessage,
+    goExpected,
     isLiveItem,
     LIVE_QUERY_MAX_BYTES,
+    packBeside,
+    type SignedLogRow,
+    transferOfBeside,
+    unpackBeside,
 } from "./messaging/client-plugin";
 import { dock, dockOrigin } from "./dock";
 import { lacksPreferences, learnPreferences } from "./preferences";
@@ -384,6 +401,25 @@ export interface ClientPlugin<
     seal(name: string, bytes: Uint8Array, account: string): Promise<Uint8Array>;
     /** What `seal` sealed, opened. Rejects as `seal` does; "refused" where the bytes were not sealed for this app, account and name, or were changed. */
     unseal(name: string, sealed: Uint8Array, account: string): Promise<Uint8Array>;
+    /**
+     * THE LOG OF WHAT THIS BROWSER SENT TO BE PUT IN A BLOCK, for `account`: every transaction the supervisor pushed
+     * as that account on this device, written down before it left, with what the node answered. ONLY FOR AN APP THE
+     * PERSON GAVE LEAVE: any other rejects with code "no-leave". WHICH APP is the supervisor's word, from this
+     * page's origin. THE PERSON IS ASKED BY HOME, in Home's own words, the FIRST time a page of the app in Home
+     * reads; the call then waits for their answer, however long they take (`onAsking` is called when it starts to
+     * wait). After a "no" nothing asks again of its own accord: Home's settings have the switch, and a call made
+     * with `ask: true`, WHICH A PAGE MAKES ONLY FROM THE PERSON'S PRESS on a button that says so, has Home ask once
+     * more (not more often than once a minute). A page at its own address is never asked for.
+     * Rows come newest first, at most `limit` (and 200), those sent before `before` (ms); `more` says there are
+     * rows after the last one. TO READ ON, ask from the last row's `at` + 1 and leave out the rows you have (a row
+     * is itself by `at` and `name`): two rows can be of one millisecond, and `before` bounds the time, not the row.
+     * `{ at, name }`: that one row with its bytes (hex), or no row. Rejects "another-account" (this
+     * page's host does not run as `account`), "refused", "unavailable" (a supervisor that has no such call).
+     */
+    signedLog(
+        account: string,
+        query?: { before?: number; limit?: number; ask?: boolean; onAsking?: () => void } | { at: number; name: string },
+    ): Promise<{ rows: SignedLogRow[]; more: boolean }>;
 }
 
 export type ClientPluginSession =
@@ -396,10 +432,15 @@ export type ClientPluginSession =
       }
     | { unavailable: true };
 
-/** One answer of a live query: what it selects, packed (`answer`: bytes), as of `block`; `pending`: it includes what the user did and the chain has not yet said. */
+/**
+ * One answer of a live query: what it selects, packed (`answer`: bytes), as of `block`; `pending`: it includes what the user did and
+ * the chain has not yet said; `followed`: true, the node pushes the plugin its events, so changes by others arrive by themselves;
+ * false, the answer is as of the last action or navigation.
+ */
 export interface LiveItem {
     block: number;
     pending: boolean;
+    followed: boolean;
     answer: Uint8Array;
 }
 
@@ -444,7 +485,6 @@ const connect = (): ClientPlugin => {
     let proceeding = false;
     /** When a call of this page's was last answered: for a little while after, a `go` back to the asking app is expected. */
     let answeredAt = 0;
-    const GO_AFTER_ANSWER_MS = 10_000;
     const handlers = new Map<string, Set<(args: any, of: ClientPluginEventOf) => void>>();
     const stateHandlers = new Set<(state: ClientPluginState) => void>();
     const sessionHandlers = new Set<(state: ClientPluginState) => void>();
@@ -532,8 +572,17 @@ const connect = (): ClientPlugin => {
             const call = waiting.get(payload.id);
             if (!call) return;
             waiting.delete(payload.id);
-            if (payload.ok) call.resolve(JSON.parse(payload.json));
-            else
+            if (payload.ok) {
+                // (The result's byte values came beside its JSON, as bytes: each is put at its place as it came.)
+                try {
+                    // (An answer with none beside it is its JSON alone.)
+                    if (payload.beside === undefined) call.resolve(JSON.parse(payload.json));
+                    else if (!isBeside(payload.beside)) throw new Error("what came with the answer is not its byte values (or is more than 8 MiB)");
+                    else call.resolve(unpackBeside(payload.json, payload.beside));
+                } catch (e) {
+                    call.reject(new ClientPluginError("host", (e as Error).message, "unavailable"));
+                }
+            } else
                 call.reject(
                     new ClientPluginError(
                         payload.source,
@@ -552,18 +601,20 @@ const connect = (): ClientPlugin => {
                 post({ action: "live-stop", id });
                 return endLive(id, "what came for the live query is not an answer of one (or is more than 8 MiB)");
             }
-            const { block, pending, answer } = payload;
-            safely(() => query.onItem({ block, pending, answer }));
+            const { block, pending, followed, answer } = payload;
+            safely(() => query.onItem({ block, pending, followed, answer }));
         } else if (payload.kind === "live-end") {
             endLive(payload.id, typeof payload.message === "string" ? payload.message : undefined);
         } else if (payload.kind === "go") {
             // THE SUPERVISOR SAYS WHERE THIS PAGE GOES NEXT (to another app's approval page after the person
             // pressed, or back to the app that asked after they decided). It came from the supervisor's frame at
             // the supervisor's origin (`onMessage`, above: nothing else is heard). Followed only by a page at
-            // the top of its own host, only while one is expected (this page asked to proceed, or a call of its
-            // own was just answered), and only to an app's host of this network.
+            // the top of its own host, only while one is expected (this page asked to proceed, a call of its own
+            // is still open, or one was just answered: `goExpected`), and only to an app's host of this network.
+            // (`waiting` is this document's own table of calls sent and not answered: another page's calls are
+            // in that page's.)
             if (window.top !== window) return;
-            const expected = proceeding || Date.now() - answeredAt < GO_AFTER_ANSWER_MS;
+            const expected = goExpected({ proceeding, openCalls: waiting.size, answeredAt, now: Date.now() });
             proceeding = false;
             if (!expected || typeof payload.to !== "string") return;
             let to: URL;
@@ -595,11 +646,14 @@ const connect = (): ClientPlugin => {
             payload.kind === "accounts" ||
             payload.kind === "sign-out" ||
             payload.kind === "seal" ||
+            payload.kind === "signed" ||
             payload.kind === "user-preferences" ||
             payload.kind === "switch-intent"
         ) {
             const a = asked.get(payload.id);
             if (a?.of !== payload.kind) return;
+            // (Not an answer: the request waits on the person, and whoever asked is told so.)
+            if (payload.kind === "signed" && "asking" in payload) return void a.answer(payload as never);
             asked.delete(payload.id);
             a.answer(payload);
         } else if (payload.kind === "session-changed") {
@@ -733,7 +787,7 @@ const connect = (): ClientPlugin => {
         const hello = await dock.ready;
         // (`carries`: what else this dock carries to its frame for a page, said in its hello: `seal`. An older dock says none.)
         const origin = dockOrigin();
-        return hello?.supervisor && origin ? { frame: window.parent, origin, answers: ["session", "accounts", "network-name", ...(hello.carries ?? []).filter((a) => a === "seal" || a === "live")] } : undefined;
+        return hello?.supervisor && origin ? { frame: window.parent, origin, answers: ["session", "accounts", "network-name", ...(hello.carries ?? []).filter((a) => a === "seal" || a === "live" || a === "signed")] } : undefined;
     };
     /** The host-only frame; for a page inside another (and only then: a page of its own waits for nothing), the dock's first. */
     const ownFrame = (): Promise<Target | undefined> => (window.parent === window ? hostOnlyFrame() : dockTarget().then((found) => found ?? hostOnlyFrame()));
@@ -761,7 +815,7 @@ const connect = (): ClientPlugin => {
         request:
             | { action: "open" }
             | { action: "close" }
-            | { action: "call"; id: number; method: string; args: string; as?: string }
+            | { action: "call"; id: number; method: string; args: string; as?: string; beside?: Beside }
             | { action: "live"; id: number; query: Uint8Array }
             | { action: "live-stop"; id: number }
             | { action: "session"; id: number }
@@ -770,12 +824,15 @@ const connect = (): ClientPlugin => {
             | { action: "sign-out"; id: number }
             | { action: "switch-intent"; id: number; account: string; n: string }
             | { action: "seal" | "unseal"; id: number; name: string; data: string; as: string }
+            | { action: "signed"; id: number; as: string; before?: number; limit?: number; at?: number; name?: string; ask?: true }
             | { action: "user-preferences"; id: number }
             | { action: "proceed"; hop: string },
     ) =>
         target!.frame.postMessage(
             { type: CLIENT_PLUGIN_REQUEST, channel, ...request },
             target!.origin,
+            // (A call's byte values are handed over, not copied: they are this library's own copies.)
+            request.action === "call" ? transferOfBeside(request.beside) : [],
         );
 
     window.addEventListener("pagehide", () => {
@@ -785,6 +842,13 @@ const connect = (): ClientPlugin => {
     const call = (method: string, args?: object, as?: string): Promise<unknown> =>
         new Promise((resolve, reject) => {
             const id = ++lastId;
+            // THE ARGUMENTS AS THEY ARE NOW: their JSON, and every `Uint8Array` among them BESIDE it, as bytes.
+            let packed: ReturnType<typeof packBeside>;
+            try {
+                packed = packBeside(args ?? {});
+            } catch (e) {
+                return reject(new ClientPluginError("host", (e as Error).message, "bad-arguments"));
+            }
             opened.then(
                 () => {
                     waiting.set(id, { resolve, reject });
@@ -792,7 +856,9 @@ const connect = (): ClientPlugin => {
                         action: "call",
                         id,
                         method,
-                        args: JSON.stringify(args ?? {}),
+                        args: packed.json,
+                        // (Only a call that gives byte values says so: one that gives none is the message it was.)
+                        ...(packed.beside.bytes.length ? { beside: packed.beside } : {}),
                         ...(as === undefined ? {} : { as }),
                     });
                 },
@@ -836,7 +902,7 @@ const connect = (): ClientPlugin => {
      * One request to the frame itself, if it said it answers such; the
      * answer's payload, or undefined: it does not, or cannot be reached.
      */
-    const ask = <P>(action: Exclude<ClientHostAnswer, "seal" | "intro-ticket" | "key-rows" | "live">, more: { account: string; n: string } | undefined = undefined): Promise<P | undefined> =>
+    const ask = <P>(action: Exclude<ClientHostAnswer, "seal" | "intro-ticket" | "key-rows" | "live" | "signed">, more: { account: string; n: string } | undefined = undefined): Promise<P | undefined> =>
         opened.then(
             () =>
                 new Promise<P | undefined>((resolve) => {
@@ -903,6 +969,41 @@ const connect = (): ClientPlugin => {
             },
         );
 
+    /** How long the supervisor is waited for when it reads the log. Once it says the person is being asked, it is waited for without end: it answers when they do. */
+    const SIGNED_WAIT_MS = 20_000;
+    const signedLog = (account: string, query: { before?: number; limit?: number; ask?: boolean; onAsking?: () => void } | { at: number; name: string } = {}): Promise<{ rows: SignedLogRow[]; more: boolean }> =>
+        opened.then(
+            () =>
+                new Promise<{ rows: SignedLogRow[]; more: boolean }>((resolve, reject) => {
+                    if (!target!.answers.includes("signed")) return reject(new ClientPluginError("host", "this supervisor has no call that reads the log of what was sent", "unavailable"));
+                    const id = ++lastId;
+                    const timer = setTimeout(() => {
+                        asked.delete(id);
+                        reject(new ClientPluginError("host", "the supervisor did not answer", "unavailable"));
+                    }, SIGNED_WAIT_MS);
+                    asked.set(id, {
+                        of: "signed",
+                        answer: (payload: { ok?: unknown; rows?: unknown; more?: unknown; code?: ClientPluginErrorCode; message?: unknown; asking?: unknown } | undefined) => {
+                            clearTimeout(timer);
+                            if (payload?.asking === true) {
+                                try {
+                                    if (!("at" in query)) query.onAsking?.();
+                                } catch {
+                                    /* the page's own function: its fault is not the call's */
+                                }
+                                return;
+                            }
+                            if (payload?.ok === true && Array.isArray(payload.rows)) resolve({ rows: payload.rows as SignedLogRow[], more: payload.more === true });
+                            else reject(new ClientPluginError("host", typeof payload?.message === "string" ? payload.message : "not read", payload?.code ?? "unavailable"));
+                        },
+                    });
+                    post("at" in query ? { action: "signed", id, as: account, at: query.at, name: query.name } : { action: "signed", id, as: account, ...(query.before === undefined ? {} : { before: query.before }), ...(query.limit === undefined ? {} : { limit: query.limit }), ...(query.ask === true ? { ask: true as const } : {}) });
+                }),
+            (e) => {
+                throw new ClientPluginError("host", `the supervisor could not be reached: ${e?.message ?? e}`, "unavailable");
+            },
+        );
+
     const listen = <T>(set: Set<T>, handler: T) => {
         set.add(handler);
         return () => void set.delete(handler);
@@ -960,6 +1061,7 @@ const connect = (): ClientPlugin => {
         },
         seal: (name, bytes, account) => sealing("seal", name, bytes, account),
         unseal: (name, sealed, account) => sealing("unseal", name, sealed, account),
+        signedLog,
         networkName: async () => {
             const answer = await ask<
                 | { ok: true; name: string; block: number }

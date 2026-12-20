@@ -20,9 +20,16 @@ apps/signing/
 
 ```sh
 ./build.sh                       # the two services, then signing.app/
-./build.sh test                  # core's test and 4 tests on a simulated chain
+./build.sh test                  # core's test, the daemon's 5, and 5 tests on a simulated chain
 ../../tools/check-app signing    # the four checks, on a fresh chain
 ```
+
+The psibase crates come from this repository, not from crates.io:
+`./build.sh` writes `.cargo/config.toml` (`tools/configure.mjs`), which
+points each at the checkout. Run it once before any `cargo` command of your
+own. Without that file cargo takes `psibase 0.29.0` from crates.io, which is
+older than the tree (it knows nothing of long account names) and must not
+be used.
 
 ## What does not fit the shape yet
 
@@ -100,7 +107,19 @@ A remote endpoint's JSON claim about finality is not a cryptographic finality
 proof. The daemon rejects stale chain timestamps, mismatched deployment/key
 identities, and mutation of previously observed finalized requests. Its journal
 is flushed before signature publication, and an OS lock prevents concurrent use
-of the same journal. Provider queues use separate pending indexes and bounded
+of the same journal. What keeps a provider from signing another provider's
+rows is the KEY, not the name a row carries: every key is derived from the
+provider's own secret, and a key row or a request whose public key is not
+the derived one is refused with nothing signed, journalled or published
+(`offchain/daemon`'s tests, run by `./build.sh test`; each fails if its
+check is taken out). The name on a row is only how the daemon tells an
+answer to its own question: the query service finds rows by the provider's
+number and writes each one's provider in the spelling the question used, so
+a provider whose name has no short form (its number is written `#...`) is
+served like any other, and a row spelled otherwise stops the pass. What the
+daemon cannot tell is a request its node
+invented under the provider's own key: it believes its node about what was
+asked. Provider queues use separate pending indexes and bounded
 read pages. Provider resource pricing/admission and hardware key backends remain
 production integration work; do not expose an unfunded daemon to arbitrary
 request volume.

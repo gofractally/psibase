@@ -1,19 +1,30 @@
 //! MEASUREMENTS, not tests of a rule: how long the history queries take
 //! with a given number of stored transfers, and what a transfer, an
 //! address row and a token's rows take in the node's databases. They are
-//! printed as lines that begin `MEASURE`; nothing is asserted but that the
-//! queries answer what was stored, so that a measured query is one that
-//! works.
+//! printed as lines that begin `MEASURE`; what is asserted is that the
+//! rows are there and the queries answer what was stored, so that a
+//! measured query is one that works.
 //!
-//! They run only where the crate is built with the stored-transfer counts
-//! in the environment, since the larger ones take minutes:
+//! IT ALWAYS RUNS, AND NEVER PASSES WITHOUT HAVING DONE ITS WORK:
 //!
-//! ```text
-//! TOKENS_MEASURE=100,10000 cargo-psibase test --manifest-path \
-//!     packages/user/Tokens/service/Cargo.toml ... measure_
-//! ```
+//! - AN ORDINARY RUN of the service's tests (`rs-test-Tokens`; the crate
+//!   built without `TOKENS_MEASURE`) plays it at ONE SMALL SIZE,
+//!   [`ORDINARY`] stored transfers: every row is read and every query
+//!   must answer, the issuer's own history among them. Its `MEASURE`
+//!   lines are of that size and are nobody's measurement.
+//! - A MEASURING RUN is the crate built with the stored-transfer counts
+//!   in the environment (the larger ones take minutes):
 //!
-//! Without it each prints `MEASURE skipped` and passes.
+//!   ```text
+//!   TOKENS_MEASURE=100,10000 cargo-psibase test --manifest-path \
+//!       packages/user/Tokens/service/Cargo.toml ... measure_
+//!   ```
+//!
+//!   The variable is then held to its form: counts, each more than the
+//!   one before, separated by commas. Anything else (empty, a word, a
+//!   zero, a count out of order) FAILS the test and says why; nothing is
+//!   skipped. (No query of history is refused for how much is stored: a
+//!   page is read from the log's indexes and costs its rows.)
 
 #![allow(non_snake_case)]
 
@@ -24,13 +35,69 @@ use psibase::*;
 use std::time::Instant;
 use tokens_core::{token_flag, State};
 
-/// The stored-transfer counts to measure at, from the build's environment.
-fn sizes() -> Vec<usize> {
-    option_env!("TOKENS_MEASURE")
-        .unwrap_or("")
-        .split(',')
-        .filter_map(|n| n.trim().parse().ok())
-        .collect()
+/// The stored transfers of an ordinary run: enough for a page of twenty
+/// to be full with some left over, and seeded in under a second.
+const ORDINARY: usize = 40;
+
+/// What `TOKENS_MEASURE` asks for: the stored-transfer counts to measure
+/// at. `Err`: why it is not that, in words.
+fn asked_sizes(asked: &str) -> Result<Vec<usize>, String> {
+    let mut sizes: Vec<usize> = Vec::new();
+    for entry in asked.split(',') {
+        let entry = entry.trim();
+        let size: usize = entry.parse().map_err(|_| {
+            format!("TOKENS_MEASURE={asked:?}: {entry:?} is not a count of stored transfers")
+        })?;
+        if size <= sizes.last().copied().unwrap_or(0) {
+            return Err(format!(
+                "TOKENS_MEASURE={asked:?}: each count is more than the one before it, and the first more than 0; {size} is not"
+            ));
+        }
+        sizes.push(size);
+    }
+    Ok(sizes)
+}
+
+/// The stored-transfer counts this run plays, and whether it is a
+/// measuring run: the counts asked for in the build's environment, or the
+/// one small size of an ordinary run. A variable that is not counts fails
+/// the test.
+fn sizes() -> (Vec<usize>, bool) {
+    match option_env!("TOKENS_MEASURE") {
+        None => (vec![ORDINARY], false),
+        Some(asked) => (
+            asked_sizes(asked).unwrap_or_else(|why| panic!("{why}")),
+            true,
+        ),
+    }
+}
+
+/// WHAT THE VARIABLE MAY SAY. (The faults: an entry that is no number
+/// dropped and the rest measured, as it was; a variable with nothing
+/// usable in it passing as "skipped".)
+#[test]
+fn the_sizes_asked_for_are_counts_in_rising_order_or_the_run_fails() {
+    assert_eq!(asked_sizes("100"), Ok(vec![100]));
+    assert_eq!(asked_sizes("100,10000"), Ok(vec![100, 10_000]));
+    assert_eq!(asked_sizes(" 100 , 10000 "), Ok(vec![100, 10_000]));
+    for bad in [
+        "", " ", "yes", "100,", ",100", "100,many", "1e4", "-5", "100;200",
+    ] {
+        let why = asked_sizes(bad).expect_err(bad);
+        assert!(
+            why.contains("is not a count of stored transfers") && why.contains(&format!("{bad:?}")),
+            "{bad:?}: {why}"
+        );
+    }
+    for bad in ["0", "100,100", "10000,100", "100,0"] {
+        let why = asked_sizes(bad).expect_err(bad);
+        assert!(
+            why.contains("more than the one before it"),
+            "{bad:?}: {why}"
+        );
+    }
+    // An ordinary run's one size fills a page of twenty with some over.
+    assert!(ORDINARY > 20);
 }
 
 /// The databases a transfer can write to, by name.
@@ -93,11 +160,11 @@ fn table_rows(chain: &Chain, db: DbId, table: u16, index: u8) -> Vec<(usize, usi
 
 #[psibase::test_case(packages("Tokens"))]
 fn measure_history_queries_and_stored_bytes(chain: psibase::Chain) -> Result<(), psibase::Error> {
-    let sizes = sizes();
-    if sizes.is_empty() {
-        println!("MEASURE skipped (build with TOKENS_MEASURE=100,10000)");
-        return Ok(());
-    }
+    let (sizes, measuring) = sizes();
+    println!(
+        "MEASURE run kind={} sizes={sizes:?}",
+        if measuring { "measuring" } else { "ordinary" }
+    );
     let alice = account!("alice");
     let bob = account!("bob");
     let dave = account!("dave");
@@ -149,7 +216,7 @@ fn measure_history_queries_and_stored_bytes(chain: psibase::Chain) -> Result<(),
         .get()?;
     a.setIcon(
         token,
-        psibase::files_format::Cid::of_chunk(b"an icon, say").to_bytes(),
+        crate::tests::store_file(&chain, alice, b"an icon, say").to_bytes(),
     )
     .get()?;
     chain.finish_block();
@@ -205,6 +272,19 @@ fn measure_history_queries_and_stored_bytes(chain: psibase::Chain) -> Result<(),
             "by-trustee display index entry (ByTrusteeTable)",
             DbId::WriteOnly,
             5,
+        ),
+        // THE HISTORY LOG (`crate::history`): the waiting transfer's
+        // entry (its memo is in it) and one index entry of each kind.
+        (
+            "log entry of a transfer with a 30-byte memo",
+            DbId::Service,
+            100,
+        ),
+        ("log index entry: an account's", DbId::Service, 101),
+        (
+            "log index entry: an account's, of one token",
+            DbId::Service,
+            102,
         ),
     ] {
         let rows = table_rows(&chain, db, table, 0);
@@ -274,9 +354,8 @@ fn measure_history_queries_and_stored_bytes(chain: psibase::Chain) -> Result<(),
                 chain.finish_block();
             }
         }
-        // (The history index reads a block late.)
-        chain.finish_block();
-        chain.finish_block();
+        // (The history is the service's own rows: there the moment the
+        // block is.)
         chain.finish_block();
         let seeding = started.elapsed();
         stored += adding;
@@ -285,6 +364,9 @@ fn measure_history_queries_and_stored_bytes(chain: psibase::Chain) -> Result<(),
             for (i, (name, _)) in DATABASES.iter().enumerate() {
                 let bytes = after[i].0 as i64 - before[i].0 as i64;
                 let rows = after[i].1 as i64 - before[i].1 as i64;
+                // (In `service`: the log row and four index entries of each
+                // transfer, 211 bytes in 5 rows, and whatever else the
+                // chain's own services wrote for the transactions.)
                 println!(
                     "MEASURE plain_transfers added={adding} db={name} bytes={bytes} rows={rows} bytes_per_transfer={:.1} rows_per_transfer={:.2}",
                     bytes as f64 / adding as f64,
@@ -299,7 +381,8 @@ fn measure_history_queries_and_stored_bytes(chain: psibase::Chain) -> Result<(),
 
         const RUNS: usize = 7;
         let latest = format!(
-            "query {{ history(user: \"bob\", last: 20) {{ edges {{ node {{ a b c d amount memo }} }} }} }}"
+            "query {{ history(user: \"bob\", last: 20) {{ edges {{ node {{ {} }} }} }} }}",
+            crate::tests::MOVES
         );
         let (micros, answer) = timed(RUNS, || ask(bob, &latest));
         assert_eq!(
@@ -309,7 +392,8 @@ fn measure_history_queries_and_stored_bytes(chain: psibase::Chain) -> Result<(),
         println!("MEASURE query what=\"latest 20 of an account\" stored={stored} median_micros={micros} runs={RUNS}");
 
         let latest_one = format!(
-            "query {{ history(user: \"bob\", tokenId: {token}, last: 20) {{ edges {{ node {{ a b c d amount memo }} }} }} }}"
+            "query {{ history(user: \"bob\", tokenId: {token}, last: 20) {{ edges {{ node {{ {} }} }} }} }}",
+            crate::tests::MOVES
         );
         let (micros, answer) = timed(RUNS, || ask(bob, &latest_one));
         assert_eq!(
@@ -318,41 +402,45 @@ fn measure_history_queries_and_stored_bytes(chain: psibase::Chain) -> Result<(),
         );
         println!("MEASURE query what=\"latest 20 of an account in one token\" stored={stored} median_micros={micros} runs={RUNS}");
 
+        // THE ISSUER'S LIST OF ITS TOKEN is kept from the moment the
+        // issuer turns it on: turned on here, AFTER the stored bytes of
+        // the plain transfers were read (a listed transfer is one more
+        // index entry, 23 bytes), for twenty more transfers, and off
+        // again.
+        a.setHistory(token, true).get()?;
+        let before = usage(&chain);
+        transactions += 1;
+        push_together(
+            &chain,
+            (0..20)
+                .map(|i| transfer_of(bob, if i == 0 { transactions } else { 1 }, ""))
+                .collect(),
+        );
+        chain.finish_block();
+        stored += 20;
+        let after = usage(&chain);
+        println!(
+            "MEASURE listed_transfers added=20 db=service bytes_per_transfer={:.1} rows_per_transfer={:.2}",
+            (after[0].0 as i64 - before[0].0 as i64) as f64 / 20.0,
+            (after[0].1 as i64 - before[0].1 as i64) as f64 / 20.0
+        );
         let of_token = format!(
-            "query {{ tokenHistory(user: \"alice\", tokenId: {token}, last: 20) {{ edges {{ node {{ a b c d amount memo }} }} }} }}"
+            "query {{ tokenHistory(user: \"alice\", tokenId: {token}, last: 20) {{ edges {{ node {{ {} }} }} }} }}",
+            crate::tests::MOVES
         );
-        // (Asked without `ask`: this one the node may refuse, and the
-        // refusal is the measurement.)
-        let login = &sessions
-            .iter()
-            .find(|(account, _)| *account == alice)
-            .unwrap()
-            .1;
-        let started = Instant::now();
-        let reply: Result<serde_json::Value, _> =
-            chain.graphql_auth(Wrapper::SERVICE, &of_token, login);
-        let micros = started.elapsed().as_micros();
-        match reply {
-            Ok(reply) if reply.get("errors").is_none() => {
-                assert_eq!(
-                    reply["data"]["tokenHistory"]["edges"].as_array().unwrap().len(),
-                    20
-                );
-                let (micros, _) = timed(RUNS, || ask(alice, &of_token));
-                println!("MEASURE query what=\"latest 20 of one token (its issuer)\" stored={stored} median_micros={micros} runs={RUNS}");
-            }
-            Ok(reply) => println!("MEASURE query what=\"latest 20 of one token (its issuer)\" stored={stored} REFUSED after_micros={micros} errors={}", reply["errors"]),
-            Err(error) => println!("MEASURE query what=\"latest 20 of one token (its issuer)\" stored={stored} REFUSED after_micros={micros} error=\"{error}\""),
-        }
-
-        let memo = format!(
-            "query {{ m0: history(user: \"dave\", tokenId: {token}, trustee: \"alice\", beneficiary: \"dave\", kind: 1, tag: \"{tag}\", first: 1) {{ edges {{ node {{ toKind toTag memo }} }} }} }}"
-        );
-        let (micros, answer) = timed(RUNS, || ask(dave, &memo));
+        let (micros, answer) = timed(RUNS, || ask(alice, &of_token));
+        // (Whatever the size: a page costs its rows, and nothing is
+        // refused for how much is stored.)
         assert_eq!(
-            answer["m0"]["edges"][0]["node"]["memo"],
-            "the memo of a waiting transfer"
+            answer["tokenHistory"]["edges"].as_array().unwrap().len(),
+            20
         );
+        println!("MEASURE query what=\"latest 20 of one token (its issuer)\" stored={stored} median_micros={micros} runs={RUNS}");
+        a.setHistory(token, false).get()?;
+
+        let memo = format!("query {{ transfer(user: \"dave\", seq: \"{tag}\") {{ memo }} }}");
+        let (micros, answer) = timed(RUNS, || ask(dave, &memo));
+        assert_eq!(answer["transfer"]["memo"], "the memo of a waiting transfer");
         println!("MEASURE query what=\"a waiting transfer's memo\" stored={stored} median_micros={micros} runs={RUNS}");
 
         // What of that time is not the query: the door and one public

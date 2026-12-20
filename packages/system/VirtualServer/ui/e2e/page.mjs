@@ -19,9 +19,16 @@
 //   give back: what the page quoted is what was paid (the estimate's rule:
 //     nothing moved the curve in between, so the same to the last digit
 //     shown, and never more than the quote)
-//   the tiles follow the chain while the page is open; how long the page
-//   takes to show its figures; pictures of the page and of each panel at
-//   desktop and phone width
+//   EVERYTHING SHOWN IS A LIVE QUERY'S ANSWER (gofractally/psibase#2583):
+//     the page opens live queries and reads nothing with a call, over the
+//     whole run; a refill made elsewhere (the treasury) and a storage write
+//     from another tab (the terminal) show on the open page with nothing
+//     pressed and no load; the network's figures say their block and are
+//     read again on a press; the plugin's file refused by the node shows
+//     the reason and "Try again", and one press recovers
+//   how long the page takes to show its figures; pictures of the page and
+//   of each panel at desktop and phone width (VIEW=<width>x<height>: the
+//   whole walk in a window of that size)
 //
 //   PSIBASE_HOST=<the network's name> NODE_EXTRA_CA_CERTS=<its CA>/ca.pem \
 //   BUILD=<build dir> CHAIN=<chain dir> SHOTS=<dir> \
@@ -52,7 +59,47 @@ const KEEP = process.env.HISTORY !== "0";
 const TREE = process.env.TREE ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../..");
 
 const p = await person("resources", true);
-const { page } = p;
+// (THE VISITOR'S PAGE: a sign-up goes on in the window the vault opens, which is the visitor's page from then on
+// (signup-steps.mjs `carryOn` puts it in `p.page` and closes the first): `page` is taken again after it.)
+let { page } = p;
+// (VIEW=<width>x<height>: the page's window, e.g. 1280x800 or 390x844; otherwise the window `person` makes.)
+const sized = /^(\d+)x(\d+)$/.exec(process.env.VIEW ?? "");
+
+// WHAT THE PAGE ASKS OF ITS CLIENT PLUGIN, as the supervisor's host frame is sent it: a call of a method, or a live
+// query opened (packages/user/Tokens/ui/e2e/wallet.mjs records the same). The page shows only answers of live
+// queries (gofractally/psibase#2583): over the whole run it makes NO READ BY A CALL.
+p.asked = [];
+await p.context.exposeBinding("__e2eNote", ({ page: from, frame }, note) => {
+    if (!note?.asked) return;
+    const by = new URL(frame.parentFrame()?.url() || from.url());
+    p.asked.push({ asked: note.asked, method: note.method, by: by.pathname, byHost: by.host });
+});
+await p.context.addInitScript(() => {
+    if (window.top === window || window.location.pathname !== "/host.html" || !window.location.hostname.startsWith("supervisor.")) return;
+    window.addEventListener("message", (e) => {
+        const asked = e.data?.type === "CLIENT_PLUGIN_REQUEST" ? e.data.action : undefined;
+        if (typeof asked === "string") window.__e2eNote?.({ asked, method: typeof e.data.method === "string" ? e.data.method : "" });
+    });
+    // For the step that says so (`hostInFrame`): the host in the frame itself, as in a browser with no SharedWorker,
+    // so that what the host asks of the node is this page's own request, which the walk can answer in its place.
+    try {
+        if (window.localStorage.getItem("__e2e-host-frame") === "in-frame") window.history.replaceState(null, "", "/host.html?host=frame");
+    } catch {
+        // No storage here: the frame is left as it is.
+    }
+});
+/** The page's intents: the only calls it makes. Everything else it has of the plugin is a live query's answer. */
+const INTENTS = new Set(["read_again", "reserve", "give_back", "keep_history", "fill", "set_auto_fill"]);
+const askedOfPage = () => {
+    const mine = p.asked.filter((x) => x.byHost === `vserver.${root}`);
+    return { live: mine.filter((x) => x.asked === "live").length, reads: mine.filter((x) => x.asked === "call" && !INTENTS.has(x.method)).map((x) => x.method), calls: mine.filter((x) => x.asked === "call").length };
+};
+/** How many times the Resources page was loaded (a step that says "with nothing pressed" holds this at what it was). */
+let loads = 0;
+const countLoads = (of) =>
+    of.on("framenavigated", (frame) => {
+        if (frame === of.mainFrame() && frame.url().startsWith(`${S}://vserver.${root}`)) loads++;
+    });
 
 const at = (id) => page.locator(`[data-testid="${id}"]`);
 const said = async (id) => ((await at(id).first().innerText({ timeout: T })) ?? "").replace(/\s+/g, " ").trim();
@@ -74,11 +121,6 @@ const waitFor = async (what, test, ms = T) => {
         await page.waitForTimeout(300);
     }
 };
-/** The page reads what the chain has now. */
-const again = async () => {
-    await at("again").click();
-    await page.waitForTimeout(1500);
-};
 // (The fuel is said in the page's "Get resources" section, "13.7500psi"; it was in the header.)
 const fuel = async () => num(await said("fuel-balance"));
 
@@ -89,6 +131,9 @@ await step(p, `a visitor is sent to sign in (this network's pages are for its ac
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
     await page.click("#start-new:not([hidden]) #start-providers button >> nth=0");
     await carryOn(p, NAME, { host: `vserver.${root}` });
+    page = p.page;
+    countLoads(page);
+    if (sized) await page.setViewportSize({ width: Number(sized[1]), height: Number(sized[2]) });
     await waitFor("the account in the header", async () => (await said("whoami")).startsWith(NAME));
     // The page holds no credential: nothing of one is in what a page can read.
     const kept = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.cookie]));
@@ -122,14 +167,23 @@ await step(p, "the tiles show the network's own figures, the charts the days the
     return Object.values(tiles).join(" | ");
 });
 
+await step(p, "what the page shows is asked as live queries: it opened them, and read nothing with a call", async () => {
+    const { live, reads } = askedOfPage();
+    check(live > 0, "the page opened no live query");
+    check(reads.length === 0, `the page read with a call: ${[...new Set(reads)].join(", ")}`);
+    return `${live} live queries opened so far; 0 reads by a call`;
+});
+
 if (process.env.BUILD && process.env.CHAIN) {
-    await step(p, "the account is given fuel from the chain's treasury", async () => {
+    await step(p, "the account is given fuel from the chain's treasury, and the open page shows it with nothing pressed", async () => {
         const before = await fuel();
+        // A REFILL MADE ELSEWHERE (the treasury moves tokens into the account's fuel): the open page shows it by
+        // itself. Nothing is pressed and the page is not loaded again.
+        const loaded = loads;
         execFileSync("bash", [path.join(TREE, "tools/apps-demo/fuel.sh"), process.env.BUILD, process.env.CHAIN, NAME], { stdio: "pipe" });
-        await page.waitForTimeout(2500);
-        await page.reload();
-        const after = await waitFor("more fuel", async () => ((await fuel()) > before ? await fuel() : 0));
-        return `${before} → ${after} ${tokenLabel}`;
+        const after = await waitFor("more fuel on the open page, with nothing pressed", async () => ((await fuel()) > before ? await fuel() : 0));
+        check(loads === loaded, "the page was loaded again");
+        return `${before} → ${after} ${tokenLabel}, on the open page`;
     });
 }
 
@@ -176,7 +230,9 @@ await step(p, `reserve ${RESERVE} MB: the three parts of the price add up to the
 
 // ---- the terminal page: the same account's figures, and a file stored and unpinned
 
-const screen = () => page.evaluate(() => window.__cli?.text() ?? "");
+// (THE TERMINAL IS ANOTHER TAB of the same browser: the Resources page stays open in the first.)
+let term = page;
+const screen = () => term.evaluate(() => window.__cli?.text() ?? "");
 const until = async (what, why, ms = T) => {
     const ok = (text) => (typeof what === "string" ? text.includes(what) : what instanceof RegExp ? what.test(text) : what(text));
     const end = Date.now() + ms;
@@ -185,10 +241,10 @@ const until = async (what, why, ms = T) => {
         text = await screen().catch(() => "");
         if (ok(text)) return text;
         if (Date.now() > end) throw new Error(`the terminal does not show ${why ?? what}:\n${text}`);
-        await page.waitForTimeout(150);
+        await term.waitForTimeout(150);
     }
 };
-const key = (k) => page.keyboard.press(k);
+const key = (k) => term.keyboard.press(k);
 const pressUntil = async (k, what, why) => {
     for (let i = 0; ; ++i) {
         await key(k);
@@ -203,12 +259,15 @@ const home = async () => {
     if (!(await screen()).split("\n")[0].includes("clpsi  www")) await key("F1");
     await until((t) => t.split("\n")[0].includes("clpsi  www") && /Your apps|Apps on this network/.test(t), "the landing page");
 };
+/** What the landing page calls each app (it lists them by their titles). */
+const TITLES = { vserver: "Resources", ipfs: "Files" };
 const open = async (app, shows) => {
     await home();
     const text = await screen();
-    const line = text.split("\n").find((l) => new RegExp(`^.? ?\\d+ {2}.*\\b${app}\\b`).test(l.trim()) || new RegExp(`\\d {2}\\S.* ${app}( |$)`).test(l));
+    const named = (l) => new RegExp(`^.? ?\\d+ {2}(${app}|${TITLES[app] ?? app})\\b`).test(l.trim());
+    const line = text.split("\n").find((l) => named(l) || new RegExp(`^.? ?\\d+ {2}.*\\b${app}\\b`).test(l.trim()) || new RegExp(`\\d {2}\\S.* ${app}( |$)`).test(l));
     const n = line?.match(/(\d+) {2}/)?.[1];
-    if (!n) throw new Error(`the landing page lists no ${app}:\n${text}`);
+    if (!n) throw new Error(`the landing page lists no ${app}: ${text.replace(/\s*\n\s*/g, " | ").slice(0, 900)}`);
     await key(n);
     await until((t) => t.split("\n")[0].includes(`clpsi  ${app}`), `${app} in front`);
     return until(shows, `${app}'s screen`);
@@ -216,8 +275,10 @@ const open = async (app, shows) => {
 
 await step(p, "the terminal's Disk screen shows the same account's figures as the page", async () => {
     const onPage = { reserved: (await said("position-reserved")).match(/[\d,.]+ MB/)[0], value: await said("position-value"), spot: (await said("tile-spot")).match(/[\d,.]+/)[0] };
-    await page.goto(`${CLI}/`);
-    await page.waitForFunction(() => window.__cli?.ready === true, null, { timeout: T });
+    // (In a tab of its own: the Resources page stays open, and is looked at again below without being loaded.)
+    term = await p.context.newPage();
+    await term.goto(`${CLI}/`);
+    await term.waitForFunction(() => window.__cli?.ready === true, null, { timeout: T });
     // The terminal is another app: entered from its own "Sign in" row, where the network asks one thing,
     // "Continue as <account>" (one press; no name and no passkey).
     if (!(await screen()).includes(`signed in as ${NAME}`)) {
@@ -225,11 +286,11 @@ await step(p, "the terminal's Disk screen shows the same account's figures as th
         await key("Enter");
         const end = Date.now() + T;
         for (;;) {
-            if (new URL(page.url()).host === `cli.${root}` && (await screen().catch(() => "")).includes(`signed in as ${NAME}`)) break;
+            if (new URL(term.url()).host === `cli.${root}` && (await screen().catch(() => "")).includes(`signed in as ${NAME}`)) break;
             if (Date.now() > end) throw new Error("the terminal was not entered as the account");
-            const go = page.locator("button.si-btn", { hasText: `Continue as ${NAME}` });
+            const go = term.locator("button.si-btn", { hasText: `Continue as ${NAME}` });
             if (await go.isVisible().catch(() => false)) await go.click();
-            await page.waitForTimeout(200);
+            await term.waitForTimeout(200);
         }
     }
     await open("vserver", (t) => t.includes("Your resources") && t.includes("d   Disk"));
@@ -238,7 +299,7 @@ await step(p, "the terminal's Disk screen shows the same account's figures as th
     check(text.includes(`Giving all of the reservation back pays ${onPage.value} now.`), `the terminal's value is not the page's ${onPage.value}:\n${text}`);
     check(/Curve\s+[\d,.]+ \S+/.test(text) && /Network surge\s+[\d,.]+ \S+/.test(text) && /Your surge\s+[\d,.]+ \S+/.test(text), `the price is not in its three parts:\n${text}`);
     check(/\d+% of [\d,.]+ (MB|GB) is allocated/.test(text), `the allocation:\n${text}`);
-    await snap(p, "terminal-disk");
+    await term.screenshot({ path: path.join(shots, "terminal-disk.png"), fullPage: true }).catch(() => undefined);
     await key("Escape");
     return text.split("\n").filter((l) => /Reserved|Giving all|Curve|Network surge|Your surge|allocated/.test(l)).map((l) => l.trim().replace(/\s+/g, " ")).join(" | ");
 });
@@ -250,10 +311,10 @@ await step(p, "a file stored from the terminal draws on the reservation, and unp
     // chooser the headless browser did not raise leaves "Nothing was chosen": asked again, as a person would.)
     let chooser;
     for (let i = 0; !chooser; ++i) {
-        await page.waitForTimeout(1000);
+        await term.waitForTimeout(1000);
         await key("u");
         await until("ipfs asks for files of yours", "the terminal's own question", 30000);
-        [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 15000 }).catch(() => null), key("Enter")]);
+        [chooser] = await Promise.all([term.waitForEvent("filechooser", { timeout: 15000 }).catch(() => null), key("Enter")]);
         if (!chooser && i >= 3) throw new Error("the browser's file chooser did not open");
     }
     await chooser.setFiles([{ name: "hello.txt", mimeType: "text/plain", buffer: Buffer.from("hello from the resources test\n".repeat(20)) }]);
@@ -268,24 +329,24 @@ await step(p, "a file stored from the terminal draws on the reservation, and unp
     return "hello.txt stored, then unpinned";
 });
 
-await step(p, KEEP ? "the history shows the use from the reservation and the unpin (a free, or no change), neither with tokens" : "back at the page, the account's disk is as the terminal left it, and no history is kept", async () => {
-    await page.goto(`${PAGE}/`);
+await step(p, "the Resources page, open all the while in its own tab, shows what the terminal did (the use from the reservation and the unpin: a free, or no change; neither with tokens) with nothing pressed and no load", async () => {
+    // WHAT WAS DONE ELSEWHERE (a storage write from another page) IS ON THE OPEN PAGE: the service's billing
+    // events said it to the plugin, and the plugin answered the page's queries again. The page was not loaded
+    // again and nothing on it is pressed.
+    const loaded = loads;
+    await term.close();
+    term = page;
+    await page.bringToFront();
     await at("history").waitFor({ timeout: T });
-    if (!KEEP) {
-        await at("history-off").waitFor({ timeout: T });
-        check((await rows()).length === 0, "rows are listed for an account whose history is not kept, on a page just opened");
-        return `${await said("own-now")}`.slice(0, 160);
-    }
-    // (The page reads when it opens and when asked: it is asked until the node has both.)
     // The unpin's row: a free, where it removed more billed bytes than it wrote; or, where it removed exactly as
     // many (the first account of a chain: nothing of others' is in what it removes), a row that says nothing changed.
     const unpinned = (r) => r.kinds.includes("free") || r.kinds.includes("same");
     const list = await waitFor("a use and the unpin's row in the history", async () => {
         const all = await rows();
         if (all.some((r) => r.kinds.includes("useReserved")) && all.some(unpinned)) return all;
-        await again();
         return null;
     });
+    check(loads === loaded, "the page was loaded again");
     const use = list.find((r) => r.kinds.includes("useReserved"));
     const after = list.find(unpinned);
     check(use.cells[1].includes("Use") && use.cells[3] === "—" && /^Stored [\d,.]+ (B|MB)/.test(use.cells[7]) && use.cells[7].includes("from your reserved disk"), `the use: ${use.cells.join(" | ")}`);
@@ -296,7 +357,11 @@ await step(p, KEEP ? "the history shows the use from the reservation and the unp
         const said = /^Wrote ([\d,.]+ (?:B|MB)), removed ([\d,.]+ (?:B|MB)): no change to your disk$/.exec(after.cells[7]);
         check(said && said[1] === said[2], `the row of no change says: ${after.cells[7]}`);
     }
-    check(!list.some((r) => r.kinds.includes("useMarket")), "disk was bought from the market while a reservation covered it");
+    // (Of the rows SINCE the reservation was made, newest first: what the account stored before it reserved
+    // anything, the transaction that asked for its history to be kept, was bought from the market, rightly.)
+    const sinceReserved = list.findIndex((r) => r.kinds.includes("reserve"));
+    const bought = list.slice(0, sinceReserved < 0 ? list.length : sinceReserved).filter((r) => r.kinds.includes("useMarket"));
+    check(bought.length === 0, `disk was bought from the market while a reservation covered it: ${bought.map((r) => r.cells.join(" | ")).join(" ;; ")} (all: ${list.map((r) => `${r.kinds.join("+")}: ${r.cells[7]}`).join(" ;; ").slice(0, 900)})`);
     // Every row says when.
     check(list.every((r) => /\d{4}/.test(r.cells[0])), `a row has no time: ${list.map((r) => r.cells[0]).join(", ")}`);
     return `${use.cells.slice(1, 8).join(" | ")} ;; ${after.cells.slice(1, 8).join(" | ")}`;
@@ -326,11 +391,66 @@ await step(p, `give back ${GIVE_BACK} MB: what the page quoted is what is paid`,
     return `quoted ${quoted} ${tokenLabel} (the network keeps ${kept}); paid ${paid}; reserved ${heldBefore} → ${await said("held")}; fuel ${fuelBefore} → ${await fuel()}`;
 });
 
-await step(p, "the network's figures follow the chain while the page is open, with nothing pressed", async () => {
+// (The network's figures of EVERY block need the service's block event, which it does not emit yet:
+// gofractally/psibase#2451. Until then they are as of the block they were read at, the page says which, and a
+// person's press reads them again. The page asks nothing by itself: the step that waited for the block to rise
+// with nothing pressed is gone with the loop that asked for it.)
+await step(p, "the network's figures say the block they are as of, and \"read again\" (a press) brings a later block's", async () => {
     const block = async () => Number((await said("again")).match(/block (\d+)/)?.[1] ?? 0);
     const first = await block();
-    const later = await waitFor("a later block's figures", async () => ((await block()) > first ? await block() : 0), 40000);
+    await page.waitForTimeout(3000);
+    await at("again").click();
+    const later = await waitFor("a later block's figures after the press", async () => ((await block()) > first ? await block() : 0), 40000);
     return `block ${first} → ${later}`;
+});
+
+/** The supervisor's host frame of the page. */
+const hostFrame = () => page.frames().find((f) => f.parentFrame() === page.mainFrame() && f.url().startsWith(`${S}://supervisor.${root}/host.html`));
+const hostInFrame = async (on) => {
+    const frame = hostFrame();
+    if (!frame) throw new Error("the page has no host frame of the supervisor's");
+    await frame.evaluate((on) => (on ? window.localStorage.setItem("__e2e-host-frame", "in-frame") : window.localStorage.removeItem("__e2e-host-frame")), on);
+};
+await step(p, "the client plugin cannot be had (the node does not give its file): the page says why and offers Try again, not \"Reading\" for ever; once the node gives the file, one press shows the page", async () => {
+    let refuse = true;
+    const asked = [];
+    const answer = async (route) => {
+        asked.push(refuse ? 503 : 200);
+        return refuse ? route.fulfill({ status: 503, contentType: "text/plain", body: "not now" }) : route.continue();
+    };
+    const file = `${S}://vserver.${root}/client/client-plugin.wasm`;
+    await p.context.route(file, answer);
+    await hostInFrame(true);
+    try {
+        await page.reload();
+        const failed = at("page-failed");
+        await failed.waitFor({ timeout: T });
+        check(asked.length > 0, "the plugin's file was not asked for where the walk could answer");
+        const words = (await failed.innerText()).replace(/\s+/g, " ");
+        check(words.includes("This could not be read:") && /client plugin|503/.test(words), `the page does not say why: ${words}`);
+        check((await at("tiles").count()) === 0, "figures are shown beside the failure");
+        await snap(p, "page-failed");
+        const loaded = loads;
+        refuse = false;
+        await failed.getByRole("button", { name: "Try again" }).click();
+        await at("tiles").waitFor({ timeout: T });
+        await at("fuel-balance").waitFor({ timeout: T });
+        check((await failed.count()) === 0, "the failure is still shown");
+        check(loads === loaded, "the page was loaded again");
+        return `"${words.slice(0, 140)}"; then the page, after one press (the file was asked for ${asked.length} time(s))`;
+    } finally {
+        await p.context.unroute(file, answer).catch(() => undefined);
+        await hostInFrame(false).catch(() => undefined);
+        await page.reload();
+        await at("tiles").waitFor({ timeout: T }).catch(() => undefined);
+    }
+});
+
+await step(p, "over the whole run the page read nothing with a call: every figure it showed, its own and what was done elsewhere, was a live query's answer", async () => {
+    const { live, reads, calls } = askedOfPage();
+    check(live > 0, "the page opened no live query");
+    check(reads.length === 0, `the page read with a call ${reads.length} time(s): ${[...new Set(reads)].join(", ")}`);
+    return `${live} live queries, ${calls} calls (all of them commands), 0 reads by a call`;
 });
 
 const PANELS = ["tiles", "cpu-price", "net-price", "disk-allocated", "disk-spot", "disk-surge", "own-disk", "index-market", "reserve", "trade", "fund", "positions", "history", "proposals", "params", "changes"];

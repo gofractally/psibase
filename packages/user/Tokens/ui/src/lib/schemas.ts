@@ -19,12 +19,16 @@ export const zTag = z.union([z.number(), z.string(), z.bigint()]).transform((wri
 });
 
 /**
- * A TOKEN'S ICON, as the plugin writes it (the 36 bytes of the image's
- * content id, in hex; empty for none) and as the page holds it: the
+ * A TOKEN'S ICON, as the plugin gives it (the 36 bytes of the image's
+ * content id: as bytes in a live query's answer, in hex in a call's
+ * answer; empty for none) and as the page holds it: the
  * content id's text, which is the image's name in the Files app
  * (lib/host.ts, `iconAddress`); empty for none.
  */
-export const zIcon = z.string().default("").transform(iconOf);
+export const zIcon = z
+    .union([z.string(), z.array(z.number().int()), z.instanceof(Uint8Array)])
+    .default("")
+    .transform(iconOf);
 
 export const zTokenInfo = z.object({
     id: z.number().int(),
@@ -49,6 +53,12 @@ export const zTokenInfo = z.object({
     openToAll: z.boolean(),
     /** The issuer may read every balance and transfer of the token. */
     issuerSeesAll: z.boolean(),
+    /**
+     * The token keeps a record of every transfer of it for its issuer
+     * (only a token whose issuer sees all can): the issuer turns it on
+     * and off, and it lists the transfers made while it is on.
+     */
+    keepsHistory: z.boolean(),
     /** The issuer gave up cancelling the issuance. */
     uncancellable: z.boolean().default(false),
     /**
@@ -69,18 +79,10 @@ export const zTokenInfo = z.object({
     maxIssued: z.string(),
     /**
      * The token's icon: the text of its image's content id, which is the
-     * image's name in the Files app (`iconAddress`); empty for none.
+     * image's name in the Files app (`iconAddress`); empty for none. Read
+     * from what the plugin writes by `zIcon`, and by nothing else.
      */
-    icon: z.string().default(""),
-});
-
-/**
- * The first hundred tokens a user issues (those it created), and whether
- * there are more.
- */
-export const zIssuedTokens = z.object({
-    tokens: zTokenInfo.array(),
-    more: z.boolean(),
+    icon: zIcon,
 });
 
 /** What a token's issuer recorded for an account before it accepts the token. */
@@ -116,7 +118,7 @@ export const zHolderPage = z.object({
  */
 export const zTokenState = z.enum(["ask", "accept", "reject"]);
 
-const zBalance = z.object({
+export const zBalance = z.object({
     tokenId: z.number().int(),
     /** What the user can spend. */
     amount: z.string(),
@@ -135,7 +137,7 @@ const zBalance = z.object({
 });
 
 /** A transfer that waits: `creditor` sent it, `debitor` has not accepted it. */
-const zPendingTransfer = z.object({
+export const zPendingTransfer = z.object({
     tokenId: z.number().int(),
     creditor: z.string(),
     debitor: z.string(),
@@ -155,7 +157,7 @@ const zPendingTransfer = z.object({
 });
 
 /** Tokens `custodian` holds for `account`. */
-const zHeld = z.object({
+export const zHeld = z.object({
     custodian: z.string(),
     account: z.string(),
     tokenId: z.number().int(),
@@ -221,35 +223,6 @@ export const zAddressState = z.object({
     amount: z.string(),
     exists: z.boolean(),
     frozen: z.boolean(),
-});
-
-export const zWallet = z.object({
-    user: z.string(),
-    block: z.number().int(),
-    /** The block the view was read at. */
-    since: z.number().int(),
-    /** Movements naming the user that the view has taken since then. */
-    moves: z.number().int(),
-    tokens: zTokenInfo.array(),
-    balances: zBalance.array(),
-    /** Transfers that wait, either way. */
-    pending: zPendingTransfer.array(),
-    /** What others hold for the user, other than waiting transfers. */
-    heldForMe: zHeld.array(),
-    /**
-     * Whether the user has more of each list than is here: the wallet
-     * holds the first hundred rows of each, and counts nothing past them.
-     */
-    moreBalances: z.boolean(),
-    morePending: z.boolean(),
-    moreHeld: z.boolean(),
-});
-
-/** `state` is opaque: it goes back to the plugin as it came. */
-export const zLiveView = z.object({
-    state: z.custom<Uint8Array>((value) => value != null),
-    wallet: zWallet,
-    restart: z.boolean(),
 });
 
 /** An address's terms, each as a plain yes or no. */
@@ -332,7 +305,28 @@ export type TokenInfo = z.infer<typeof zTokenInfo>;
 export type HolderStanding = z.infer<typeof zHolderStanding>;
 export type Acceptance = z.infer<typeof zAcceptance>;
 export type HolderPage = z.infer<typeof zHolderPage>;
-export type Wallet = z.infer<typeof zWallet>;
+/**
+ * THE WALLET AS THE PAGE HOLDS IT: put together from the plugin's tables
+ * (hooks/use-live-wallet.ts, lib/groups.ts), each row checked where it is
+ * read. A type and no parser: nothing arrives in this shape.
+ */
+export type Wallet = {
+    user: string;
+    block: number;
+    tokens: TokenInfo[];
+    balances: Balance[];
+    /** Transfers that wait, either way. */
+    pending: PendingTransfer[];
+    /** What others hold for the user, other than waiting transfers. */
+    heldForMe: Held[];
+    /**
+     * Whether the user has more of each list than is here: the wallet
+     * holds the first hundred rows of each, and counts nothing past them.
+     */
+    moreBalances: boolean;
+    morePending: boolean;
+    moreHeld: boolean;
+};
 export type Balance = z.infer<typeof zBalance>;
 export type TokenState = z.infer<typeof zTokenState>;
 export type PendingTransfer = z.infer<typeof zPendingTransfer>;

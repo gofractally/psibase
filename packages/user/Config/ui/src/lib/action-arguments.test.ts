@@ -56,7 +56,7 @@ describe("the chain's leaf types among an action's arguments", () => {
     const ICON = "bafkreiaaaebagbafaydqqcikbmga2dqpcaireeyuculbogazdinryhi6d4";
     const named: PublishedSchema = { state: "published", text: `{"types":${NAMED},"actions":{"show":{"params":{"value":{"Type":{"type":"Named"}}}}}}` };
     it("a token's name is its text, and a content id is its text", () => {
-        expect(readArguments(named, "show", `340092b086d4c58b0aab0ac83d2e133000${HANDLE}`)).toEqual({
+        expect(readArguments(named, "show", `34000000004ca1ba48ab0ac83d2e133000${HANDLE}`)).toEqual({
             shown: true,
             arguments: [
                 { name: "issuer", value: "mybank" },
@@ -65,9 +65,17 @@ describe("the chain's leaf types among an action's arguments", () => {
             ],
         });
     });
+    // 1099522116011 decodes to "usd" and is not the code of "usd": it is shown as its number, never as that
+    // name's text (the same number and text as Supervisor/ui/src/host/pql.test.ts and the Rust and C++ tests).
+    it("a number that is no name's code is shown as #<its decimal digits>", () => {
+        const read = readArguments(named, "show", `340092b086d4c58b0aab09a00000010000${HANDLE}`);
+        expect(read.shown && read.arguments[1]).toEqual({ name: "name", value: "#1099522116011" });
+        const none = readArguments(named, "show", `340092b086d4c58b0a${"00".repeat(8)}${HANDLE}`);
+        expect(none.shown && none.arguments[1]).toEqual({ name: "name", value: "#0" });
+    });
     it("bytes that are no content id are shown in hex", () => {
         const other = `02${HANDLE.slice(2)}`;
-        const read = readArguments(named, "show", `340092b086d4c58b0aab0ac83d2e133000${other}`);
+        const read = readArguments(named, "show", `34000000004ca1ba48ab0ac83d2e133000${other}`);
         expect(read.shown && read.arguments[2]).toEqual({ name: "icon", value: other });
     });
 });
@@ -96,6 +104,21 @@ describe("the token ledger's numbers among an action's arguments", () => {
                 { name: "volume", value: "9007199254740993" },
                 { name: "tag", value: "7" },
             ],
+        });
+    });
+});
+
+// A transfer's number (`Seq`) is shown with every digit, also above 2^63. NUMBERED is the schema Rust derives
+// for `Numbered { seq: Seq }` (rust/psibase/tests/service_schema.rs,
+// `a_seq_is_its_digits_in_a_string_through_a_schema`, which holds this text and these bytes).
+describe("a transfer's number among an action's arguments", () => {
+    const NUMBERED =
+        '{"package":{"name":"","version":"","attributes":[]},"interfaces":[],"worlds":[],"uses":[],"types":[{"name":"Numbered","type":{"value":{"Object":{"members":[{"name":"seq","type":{"value":{"Type":{"type":"Seq"}}},"attributes":[]}],"attributes":[]}}},"attributes":[]},{"name":"Seq","type":{"value":{"Custom":{"type":{"value":{"Int":{"bits":64,"isSigned":false}}},"id":"Seq"}}},"attributes":[]}],"ir_version":1}';
+    const numbered: PublishedSchema = { state: "published", text: `{"types":${NUMBERED},"actions":{"show":{"params":{"value":{"Type":{"type":"Numbered"}}}}}}` };
+    it("a Seq above 2^63 is its decimal digits, none lost and no sign", () => {
+        expect(readArguments(numbered, "show", "0807000000000000f0")).toEqual({
+            shown: true,
+            arguments: [{ name: "seq", value: "17293822569102704647" }],
         });
     });
 });

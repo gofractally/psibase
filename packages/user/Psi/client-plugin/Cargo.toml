@@ -1,0 +1,27 @@
+[package]
+name = "psi-client-plugin"
+description = "psi's client plugin (/client/client-plugin.wasm): the picture of the auctions, the budget and the person's own payments, answered live, and the intents that pay in and take out"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
+psi-client-api = { path = "api", version = "0.29.0" }
+# The calendar, the arithmetic of a share, and the service's UI events.
+psi-core = { path = "../core", version = "0.29.0" }
+# The body of an event as a subscriber is sent it.
+event-wire = { path = "../../EventWire", version = "0.29.0" }
+# The wallet: the person's own transfers are asked of its plugin, and
+# what the person holds at psi is read from its live query.
+tokens-client-api = { path = "../../Tokens/client-plugin/api", version = "0.29.0" }
+psio-pql-macros = { path = "../../../../external/psio/rust/psio-pql-macros" }
+serde.workspace = true
+serde_json.workspace = true

@@ -36,6 +36,8 @@ import { balancesKeptByIssuer, cancellation } from "@/lib/issuer";
 import { type TokenInfo } from "@/lib/schemas";
 import {
     acceptedIn,
+    iconShownFor,
+    notIssuersToken,
     stateOf,
     tokenCalled,
     tokenName,
@@ -47,14 +49,22 @@ import { Label } from "@shared/shadcn/ui/label";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
 import { Switch } from "@shared/shadcn/ui/switch";
 
-const NoSuchToken = ({ failed }: { failed: boolean }) => (
+const NoSuchToken = ({
+    failed,
+    why,
+}: {
+    failed: boolean;
+    /** The plugin's own sentence, where it refused what the address names. */
+    why?: string | null;
+}) => (
     <div className="flex flex-1 flex-col">
         <Back />
         <div className="space-y-4 px-5 pt-6 text-center">
-            <p className="font-semibold">
-                {failed
-                    ? "This token could not be loaded"
-                    : "There is no such token"}
+            <p className="font-semibold" data-testid="no-such-token">
+                {why ??
+                    (failed
+                        ? "This token could not be loaded"
+                        : "There is no such token")}
             </p>
             <Button asChild variant="outline" className="rounded-xl">
                 <Link to="/">Back to your tokens</Link>
@@ -158,7 +168,12 @@ export const TokenPage = () => {
         return <Navigate to={`/token/${found.data.id}`} replace />;
     }
     if (found.isPending) return <Loading />;
-    return <NoSuchToken failed={found.isError} />;
+    return (
+        <NoSuchToken
+            failed={found.isError}
+            why={found.isError ? notIssuersToken(found.error) : null}
+        />
+    );
 };
 
 /**
@@ -323,7 +338,7 @@ const Details = ({
  * beside the token list, with its head laid out across.
  */
 export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
-    const { user, wallet, fuel, stamp } = useWallet();
+    const { user, wallet } = useWallet();
     const [open, setOpen] = useState(false);
     // The rows whose details are open, and how many rows are read.
     const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
@@ -339,13 +354,7 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
     const lookup = useToken(tokenId, held === undefined);
     const token = held ?? lookup.data ?? undefined;
     // The token's balances in their three groups, as the plugin says them.
-    const groups = useGroups(
-        user,
-        token === undefined ? undefined : tokenId,
-        fuel,
-        stamp,
-        rows,
-    );
+    const groups = useGroups(user, token === undefined ? undefined : tokenId, rows);
     // Whether the user has accepted the token: the plugin's answer says;
     // until it is here the live wallet does for the balances it holds,
     // and where it has no balance of the token the chain is asked (which
@@ -442,6 +451,7 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
                         <TokenIcon
                             tokenId={tokenId}
                             icon={token.icon}
+                            accepted={iconShownFor(wallet, user, tokenId)}
                             className="mx-auto mb-2 size-14 text-xl lg:mx-0 lg:mb-0 lg:shrink-0"
                         />
                         <div className="min-w-0">
@@ -554,7 +564,7 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
                     funds it: it then stands under what the user holds for
                     others. */}
                 {!cancelled && accepted && (
-                    <SetUpEscrow tokenId={tokenId} me={user} onDone={actions.again} />
+                    <SetUpEscrow tokenId={tokenId} me={user} />
                 )}
                 <RowActionDialog
                     user={user}

@@ -46,6 +46,52 @@ one action of this service (`host::transaction()`), and replies when it was
 applied or failed; `request_changed` says each step. Only the wallet's own
 views may give them.
 
+## Live queries: what the wallet's own page reads
+
+The wallet's page reads through LIVE QUERIES (gofractally/psibase#2583), not
+by calling the reads below one by one and again after each event. The plugin
+is of contract 2 and has one method for it, `live(query)`: `query` is the
+bytes of a query prepared against the schema the plugin publishes
+(`api/schema.bin`; the same as text, with each field's description, is
+`api/schema.graphql`), and it is answered at once and again whenever its
+answer changed, for as long as the view keeps it open. `src/live.rs` says how:
+each field of the schema's root is one of the plugin's own reads, made when a
+query first selects it and again only when what it says may have changed:
+
+- something of the chain or of the user's settings was said to have changed
+  (an event of the service, a decision made on this device, the user's own
+  command once it is APPLIED): every read of an open query is made again;
+- the wallet took a movement that names the user: the newest page of a
+  history is read again (and only then); a page after an entry, never;
+- a block went by, or only the liveness changed: nothing is read; an answer
+  that is the same as the last is not sent again.
+
+A field of the user's lists is null until the wallet's own first answer has
+come (`liveness.state` then says `starting`). A field that could not be read
+fails by itself, in the plugin's words, and is tried again; the query stays
+open. A history entry's cursor is its number (the transfer's sequence
+number), typed.
+
+A live query is opened by the wallet's own view or by another app's plugin
+(`live` is of the class `Live`); what each field answers, and whom, is the
+field's own rule, which is the rule of the call it is made of
+(`tests/live_apps.rs`). For another app's plugin: `heldBy(tokens)` (the rows
+whose trustee is the app that asks, by the broker's stamp; no grant, as
+`held_by_app`), `userBalances(tokens)` and `acceptances` (the person's own:
+its own page and the read grant, as `balance_of_user` and `acceptances`),
+`tokens(ids)` (public). Every other field is the wallet's own view's and
+fails for anybody else.
+The page's queries are `ui/src/queries/*.graphql`, prepared by its build
+(`psibase_page_queries` in `web-apps.cmake`); `tests/live.rs` holds the
+behaviour, `tests/schema.rs` the two schema files, and
+`tests/page_queries.rs` the request and answer bytes the page's own tests
+read (`ui/src/fixtures`; `PSIO_WRITE_FIXTURES=1` writes all of them again).
+
+Still read by a call, on the Issue page, when the issuer presses for it:
+`holders`, `holder`, `token_history`. The terminal view (`cli-view`) and the
+approval page (`ui/src/approve`) are as they were: calls and the plugin's
+events.
+
 ## Who may call what
 
 Every method answers one class of caller (`src/callers.rs`: the table
@@ -136,7 +182,8 @@ Commands: `send`,
 `set_token_state`, `accept_token`; the issuer's `create`, `create_with`,
 `create_named`, `set_issuer_name`, `create_proxied`, `allow_holder`,
 `deny_holder`, `forget_holder`, `mint`, `take`, `freeze`, `set_proxies`,
-`give_up_proxy`, `cancel_token`, `sweep`, `set_flag`, `set_icon`,
+`give_up_proxy`, `cancel_token`, `sweep`, `set_flag`, `set_history`,
+`set_icon`,
 `remove_icon`; on this device `watch`, `allow`, `revoke`. For other apps'
 plugins: `balances_of_user` and `request_permission` (each decided by the user
 IN THE WALLET'S OWN VIEW: the request is a row of the persistent table `Asked`,
@@ -236,12 +283,18 @@ has not yet let the wallet keep files for them, which ends the call
 `icons/<token>`, which is `apps/tokens/icons/<token>` among the user's
 files, in place of the image stored there before), and then this plugin
 sends its own one action, `setIcon(token, the 36 bytes of the stored file's
-content id)`. Two transactions: the Files app's, then this one. What the
-wallet checks of the image is its own rule (PNG, JPEG or WebP); the token
-service keeps the handle and knows neither size nor type. `remove_icon` is
-`removeIcon(token)` alone: the file stays in the user's files, theirs to
-delete, and if they delete the file of an icon that is set, the token shows
-no icon. A page asks for an icon through its own host, at
+content id)`. Two transactions: the Files app's, then this one. The Files
+app's plugin has no way to add its write to another plugin's transaction,
+so the wallet refuses first what it can know (the user is not the token's
+issuer; the token is cancelled; the image is no PNG, JPEG or WebP, is empty
+or over 32 KiB), and where `setIcon` is then not applied it puts the user's
+files back as they were: the image taken out again, or the image that was
+there before written back (an outcome that is not known leaves the image).
+The token service holds the size too, by what the store says of the file;
+it does not know the type. `remove_icon` is `removeIcon(token)`, and once
+that is applied the image is taken out of the user's files as well, where
+the file there is still that image. If the user deletes the file of an icon
+that is set, the token shows no icon. A page asks for an icon through its own host, at
 `/proxy/ipfs/ipfs/<content id text>` (anything outside a page reads it
 from the Files app's host, `https://ipfs.<network>/ipfs/<content id
 text>`); `TokenInfo.icon` is the handle's bytes, empty for none.
@@ -302,7 +355,7 @@ SAYS is answered here, so that no view computes a word. Pure functions in
 | `figures(fuel, page)` | the list of the user's tokens, each with the same three figures (yours, held for you, held by you) under their labels, and what waits to be claimed of a token not accepted |
 | `accounts(token, page)` | the user's accounts in groups (their own: each balance, then its sub-accounts; then keeper by keeper), each with `shown` (texts, actions) and its fixed route `/token/<id>/<trustee>/<type>[/<tag>]` |
 | `waiting_rows(page, from_now_on)` | the transfers that wait, with their words and actions |
-| `activity(token, address, fuel_use, page)` | movements as sentences, of every token or one, of everything or one account, with or without the user's own fuel use |
+| `activity(token, address, page)` | movements as sentences, of every token or one, of everything or one account; nothing else is left out (a movement of the user's fuel is a row as any other) |
 | `form(draft)` | what a command asks: fields (label, unit, value, placeholder, problem, choices, `fixed`), note, caution, problem, the button's words, `ready`; for a draft a link fixed, what is asked (`asks`) and the word of the button that does not do it (`decline`) |
 | `place(draft)` | does it: the form's refusal, or the existing command of that kind; a `Receipt` with `text` |
 | `amount_typed(text, token)` | an amount as typed: ".1" is "0.1", a comma only groups thousands; THE one refusal |
@@ -421,6 +474,7 @@ them; most are `transfer` between two addresses.
 | `setOrder` | `set_order` (place or withdraw one's standing order: a row's draft `order`); `set_up_escrow` (a trustee opens an escrow before it is funded) | a token's screen, on a row, by the key the screen says (the order); setting an escrow up: the page only | (not yet in `wallet_test.py`) |
 | `transfer` between any two addresses, as the rule allows | `transfer` (a row's draft `between`: withdraw, take back, deposit, add fuel) | a token's screen, on a row, by the key the screen says | (not yet in `wallet_test.py`) |
 | `setTokenConf` | `set_flag` (`unrecallable`, `unfreezable`, `uncancellable`: `setTokenConf(token, the setting's bit: 1, 2 or 4)`; none is ever turned off) | Issuer `f`; `:flag` | C4 |
+| `setHistory` | `set_history` (the record of every transfer of a token whose issuer sees all, on or off); `create_with` and `create_named` turn it on in the creating action (settings 24) | (the page's Issue screen: "Keep a record from now on") | C4 (written, not yet run) |
 | `setIcon`, `removeIcon` | `set_icon` (with the Files app's plugin), `remove_icon` | Issuer `i`, `x` | C4, C5 |
 | `createNamed`, `setName` | `create_named`, `set_issuer_name` | `:create <name> <places> <most>`; (the page's Issue screen) | (not checked for this file) |
 | `accept` | `accept_token`; `accept` of a first payment sends it first, in the same transaction | token details | (not yet in `wallet_test.py`) |

@@ -65,8 +65,22 @@ function(add suffix)
             OUTPUT libc++abi-replacements${suffix}.a
             DEPENDS c++abi-objects${suffix} $<TARGET_OBJECTS:c++abi-objects${suffix}>
             COMMAND cp ${WASI_SDK_PREFIX}/share/wasi-sysroot/lib/wasm32-wasip1/libc++abi.a libc++abi-replacements${suffix}.a
+            # The SDK's own abort message leaves the copy, as dlmalloc leaves
+            # the copy of libc: with both in the library the linker takes
+            # the first, which is the SDK's, and with it the printf family.
+            COMMAND ${WASI_SDK_PREFIX}/bin/llvm-ar d libc++abi-replacements${suffix}.a abort_message.cpp.o
             COMMAND ${WASI_SDK_PREFIX}/bin/llvm-ar rs libc++abi-replacements${suffix}.a $<TARGET_OBJECTS:c++abi-objects${suffix}>
         )
+
+        # libc++'s abort without the printf family (verbose_abort_message.cpp).
+        # A library of its own, and not a file of psibase-service-base,
+        # because it must stand BEFORE -lc++ on a service's link line:
+        # libc++ has a weak definition, and of two libraries that have one
+        # the linker takes the first. psibase-service-base does not always
+        # stand there: a service that also links a library which links
+        # psibase-service-base (events-common) gets it after -lc++.
+        add_library(psibase-service-verbose-abort${suffix} service/src/verbose_abort_message.cpp)
+        target_link_libraries(psibase-service-verbose-abort${suffix} PUBLIC wasm-base${suffix})
 
         add_library(psibase-service-wasi-polyfill${suffix})
         target_link_libraries(psibase-service-wasi-polyfill${suffix} PUBLIC wasm-base${suffix})
@@ -123,6 +137,7 @@ function(add suffix)
         target_link_libraries(psibase-service-simple-malloc${suffix} INTERFACE
             -L${ROOT_BINARY_DIR}/wasm/libraries/psibase
             psibase-service-base${suffix}
+            psibase-service-verbose-abort${suffix}
             -lc++
             c++abi-replacements${suffix}
             c-simple-malloc${suffix}
@@ -144,6 +159,7 @@ function(add suffix)
         target_link_libraries(psibase-service${suffix} INTERFACE
             -L${ROOT_BINARY_DIR}/wasm/libraries/psibase
             psibase-service-base${suffix}
+            psibase-service-verbose-abort${suffix}
             -lc++
             c++abi-replacements${suffix}
             -lc
@@ -283,6 +299,7 @@ function(add suffix)
             native/src/Secrets.cpp
             native/src/Socket.cpp
             native/src/SystemContext.cpp
+            native/src/TestVault.cpp
             native/src/TransactionContext.cpp
             native/src/UiEvents.cpp
             native/src/EventIndexer.cpp
@@ -316,8 +333,8 @@ if(IS_WASM)
     install(FILES sdk/psibase-config.cmake DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/psibase COMPONENT libpsibase)
     install(FILES ${CMAKE_CURRENT_BINARY_DIR}/libc++abi-replacements.a ${CMAKE_CURRENT_BINARY_DIR}/libc++abi-replacements-debug.a TYPE LIB COMPONENT libpsibase)
     install(FILES ${CMAKE_CURRENT_BINARY_DIR}/libc-simple-malloc.a ${CMAKE_CURRENT_BINARY_DIR}/libc-simple-malloc-debug.a TYPE LIB COMPONENT libpsibase)
-    install(TARGETS psibase psibase-service-base psibase-service-wasi-polyfill psitestlib
-        psibase-debug psibase-service-base-debug psibase-service-wasi-polyfill-debug psitestlib-debug
+    install(TARGETS psibase psibase-service-base psibase-service-verbose-abort psibase-service-wasi-polyfill psitestlib
+        psibase-debug psibase-service-base-debug psibase-service-verbose-abort-debug psibase-service-wasi-polyfill-debug psitestlib-debug
         ARCHIVE COMPONENT libpsibase)
     install(FILES sdk/toolchain.cmake DESTINATION ${CMAKE_INSTALL_DATADIR}/psibase/cmake COMPONENT libpsibase)
     install(FILES sdk/WASI.cmake DESTINATION ${CMAKE_INSTALL_DATADIR}/wasi-sysroot/share/cmake/Modules/Platform COMPONENT libpsibase)

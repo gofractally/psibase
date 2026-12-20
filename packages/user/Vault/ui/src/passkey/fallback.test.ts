@@ -1,5 +1,5 @@
 // @vitest-environment node
-// A PASSKEY THAT GIVES NO SECRET WORKS WITH A PASSWORD (fallback.ts), and the password IS the secret W
+// A PASSKEY THAT GIVES NO SECRET WORKS WITH A PASSWORD (fallback.ts), and the password IS this network's root
 // (account-keys.ts): 64 random bytes, written as a secret key is written. Nothing of the passkey is in it, so the
 // password typed under "Other options" with no passkey at all is the same account.
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,7 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { accountKeys, bytesToHex, rootFrom } from "./account-keys";
 import { type FallbackUi, NotThePassword, looksLikePassword, newPassword, secretWithoutPrf } from "./fallback";
 import { worksWithPassword } from "./hints";
-import { createPasskey, onPasskeyWithoutSecret, readPasskey, unlockWith, unlockWithSecretKey } from "./passkey";
+import { createPasskey, onPasskeyWithoutSecret, readPasskey, unlockWith } from "./passkey";
 import { inPlaceOfPasskey, secretKeyOf } from "./secret-key";
 
 const CHAIN = new Uint8Array(32).fill(7);
@@ -61,7 +61,7 @@ describe("the password of a passkey that gives no secret", () => {
         expect(bytesToHex(password)).toBe("c3".repeat(64));
     });
 
-    it("is shown as 128 hex characters under the account's name, and is W: the bytes shown are the bytes returned", async () => {
+    it("is shown as 128 hex characters under the account's name, and is the root: the bytes shown are the bytes returned", async () => {
         const { saved, ui } = manager();
         const secret = await secretWithoutPrf({ credentialId: Uint8Array.of(4, 4), made: { label: "alice1@07" } }, ui);
         expect(saved).toHaveLength(1);
@@ -78,11 +78,17 @@ describe("the password of a passkey that gives no secret", () => {
         const asked = device([9, 9]);
         const { saved, ui } = manager();
         onPasskeyWithoutSecret((evidence) => secretWithoutPrf(evidence, ui));
-        const atMaking = await unlockWith(await createPasskey("example", { name: "alice1@07", displayName: "alice1" }, () => undefined));
+        const made = await createPasskey("example", { name: "alice1@07", displayName: "alice1" }, () => undefined);
+        expect(made.secretIs).toBe("root");
+        const atMaking = await unlockWith(made);
         expect(saved).toHaveLength(1);
-        const atUse = await unlockWith(await readPasskey(Uint8Array.of(9, 9)));
+        const used = await readPasskey(Uint8Array.of(9, 9));
+        expect(used.secretIs).toBe("root");
+        const atUse = await unlockWith(used);
         expect(bytesToHex(atUse.root)).toBe(bytesToHex(atMaking.root));
-        expect(bytesToHex(atUse.root)).toBe(bytesToHex(rootFrom(CHAIN, secretKeyOf(saved[0].password)!)));
+        // THE PASSWORD IS THE ROOT, as it is: not this network's hash of it.
+        expect(bytesToHex(atUse.root)).toBe(saved[0].password);
+        expect(bytesToHex(atUse.root)).not.toBe(bytesToHex(rootFrom(CHAIN, secretKeyOf(saved[0].password)!)));
         expect(accountKeys(CHAIN, atUse.root, "alice1", 0n, 0n).owner).toEqual(accountKeys(CHAIN, atMaking.root, "alice1", 0n, 0n).owner);
         expect(accountKeys(CHAIN, atUse.root, "alice1", 0n, 0n).active).toEqual(accountKeys(CHAIN, atMaking.root, "alice1", 0n, 0n).active);
         expect(atUse.credentialId).toBe("CQk");
@@ -99,8 +105,9 @@ describe("the password of a passkey that gives no secret", () => {
         const byPasskey = await unlockWith(await readPasskey(Uint8Array.of(9, 9)));
         // As a person pastes it: capitals, spaces.
         const pasted = saved[0].password.toUpperCase().match(/.{4}/g)!.join(" ");
-        const byKey = await unlockWithSecretKey(inPlaceOfPasskey(secretKeyOf(pasted)!));
+        const byKey = await unlockWith(inPlaceOfPasskey(secretKeyOf(pasted)!));
         expect(bytesToHex(byKey.root)).toBe(bytesToHex(byPasskey.root));
+        expect(bytesToHex(byKey.root)).toBe(saved[0].password);
         expect(byKey.guest.publicKey).toBe(byPasskey.guest.publicKey);
         expect(accountKeys(CHAIN, byKey.root, "alice1", 0n, 0n).owner).toEqual(accountKeys(CHAIN, byPasskey.root, "alice1", 0n, 0n).owner);
         // (Another passkey, another id: with the same password, the same root.)

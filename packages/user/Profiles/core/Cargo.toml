@@ -1,0 +1,17 @@
+[package]
+name = "profiles-core"
+description = "Profiles: the service's UI events and the limits of a profile. Declarations only"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+doctest = false
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+serde.workspace = true
+psibase-user-workspace-hack.workspace = true

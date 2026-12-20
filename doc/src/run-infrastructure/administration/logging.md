@@ -238,7 +238,7 @@ Example:
 
 ### Indent
 
-Every line of a multi-line format can be indented with `{Indent:width:subformat}`.
+Every line of a multi-line format can be indented with `{Indent:width:subformat}`. The indented text starts on a new line, unless it is at the start of a line already, and ends with a line break.
 
 Example:
 - `{Indent:4:{TraceConsole}}`

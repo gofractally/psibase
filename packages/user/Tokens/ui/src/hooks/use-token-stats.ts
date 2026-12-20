@@ -1,19 +1,20 @@
-import { useQuery } from "@tanstack/react-query";
-
-import { callWallet } from "@/lib/plugin";
+import { tokenStatsQuery } from "@/generated/tokenStats.pql";
+import { written } from "@/lib/live";
 import { zTokenStats } from "@/lib/stats";
 
+import { useLiveQuery } from "./use-live-query";
+
 /**
- * A token's public totals, read when a page that shows them opens and
- * when the window is looked at again: they change with every transfer
- * and nothing tells a page of each change.
+ * A token's public totals, as the client plugin answers them: a live
+ * query, open while a page shows them. They change with every transfer of
+ * anybody's; the plugin reads them again when something of the USER's
+ * changed (nothing tells it of the others), and at no other time.
  */
 export const useTokenStats = (tokenId: number | undefined) =>
-    useQuery({
-        queryKey: ["tokenStats", tokenId],
-        enabled: tokenId !== undefined,
-        staleTime: 0,
-        retry: false,
-        queryFn: async () =>
-            zTokenStats.nullish().parse(await callWallet("token_stats", { id: tokenId })) ?? null,
-    });
+    useLiveQuery(
+        "tokenStats",
+        tokenStatsQuery,
+        tokenId !== undefined ? { id: tokenId } : undefined,
+        null,
+        (data) => (data.tokenStats ? zTokenStats.parse(written(data.tokenStats)) : null),
+    );

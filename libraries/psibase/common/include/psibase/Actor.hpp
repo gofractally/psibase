@@ -363,6 +363,8 @@ namespace psibase
       template <std::size_t I, auto MemberPtr, typename... Args>
       std::vector<char> pack(Args&&... args) const
       {
+         // (an event is known by its name's number, as an action is)
+         requireDistinctMethodNumbers<MethodClass<MemberPtr>>();
          return psio::to_pssz(LazyAction{
              sender, AccountNumber{"events"}, MethodNumber{"event"},
              psio::packed(std::tuple{event_log, methodNumber<I, MemberPtr>,
@@ -383,6 +385,10 @@ namespace psibase
       template <std::size_t I, auto MemberPtr, typename... Args>
       void call(Args&&... args) const
       {
+         // An event is known by its name's number alone (the record's
+         // first 8 bytes): two events of one kind with one number, or one
+         // with the number 0, do not compile.
+         requireDistinctMethodNumbers<MethodClass<MemberPtr>>();
          check(event_log == EventDb::historyEvent, "not a history event");
          std::vector<char> data(eventNameSize);
          const auto        name = methodNumber<I, MemberPtr>.value;
@@ -436,6 +442,10 @@ namespace psibase
       template <std::size_t I, auto MemberPtr, typename... Args>
       std::uint32_t call(Args&&... args) const
       {
+         // The key is the name's number: two merkle events of a service
+         // with one number would be under one key, and do not compile;
+         // nor does one with the number 0.
+         requireDistinctMethodNumbers<MethodClass<MemberPtr>>();
          const std::uint64_t name = methodNumber<I, MemberPtr>.value;
          std::vector<char>   key(sizeof(name));
          for (std::size_t i = 0; i < sizeof(name); ++i)

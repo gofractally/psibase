@@ -5,6 +5,8 @@
 //
 //   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> PSIBASE_HOST=<host> \
 //   node wallet.mjs <port> [nameA] [nameB]
+//   HASHED_USER=1 RESOLVER=1 node wallet.mjs <port>   (the signed-in user's own name is hashed)
+//   FIRST_FAIL=1 node wallet.mjs <port>               (the walk ends at its first FAIL, exit 1)
 //
 // (run where it lies in the tree: the way through a sign-up is
 // Supervisor/ui/e2e/signup-steps.mjs's.)
@@ -32,6 +34,7 @@ const pwHome =
     process.env.PLAYWRIGHT_CORE ??
     path.join(os.homedir(), "psibase-page-load/tools/page-load");
 import { requireCli } from "./chain-cli.mjs";
+import { hashedName, kindOf, numberText, readableName } from "./names.mjs";
 import { act, heldBy, heldFor, noRows, openRow, rowButton, rowFigureIs, rows } from "./groups.mjs";
 // (The way through a sign-up, as the Supervisor's browser scripts take it: every new account enters by an invite,
 // gofractally/psibase#2532. That file starts no browser and needs nothing beside it.)
@@ -53,15 +56,26 @@ if (!/^\d+$/.test(port ?? "")) {
     console.error("usage: the first argument is the port of the chain under test (there is no default)");
     process.exit(2);
 }
-const A = process.argv[3] ?? `tka${rand()}`;
-const B = process.argv[4] ?? `tkb${rand()}`;
+// THE CAST'S NAMES ARE OF A KNOWN KIND (names.mjs; gofractally/psibase#2608): the two people, the custodian and the
+// issuers made below have names whose numbers read back as the names. ONE account, the hashed keeper of the
+// group N near the end, has a hashed name on purpose. A name given on the command line is taken as it is and its
+// kind is said.
+// THE RUN WHOSE SIGNED-IN USER HAS A HASHED NAME: with HASHED_USER=1 the first person, A, whose wallet most steps
+// walk, is given a hashed name on purpose (B and the custodian stay readable). Nothing else changes: every step
+// that reads what is A's own (the balance, "Yours", what is held for A, A's sends and their history) is then the
+// test that the wallet knows its user by number. Run it as the group N is run, with the resolver held to:
+//   HASHED_USER=1 RESOLVER=1 node wallet.mjs <port>
+const A = process.argv[3] ?? (process.env.HASHED_USER === "1" ? hashedName("tka") : readableName("tka"));
+const B = process.argv[4] ?? readableName("tkb");
 const HISTORY_N = Number(process.env.HISTORY_N ?? "24");
 // The window the run is made in: a desk's, or with VIEW=phone a phone's.
 // The wallet is one page that fits either; step 3h.1 tries both whichever
 // this is.
 const DESK = { width: 1280, height: 1000 };
 const PHONE = { width: 390, height: 844 };
-const VIEW = process.env.VIEW === "phone" ? PHONE : DESK;
+// (VIEW=<width>x<height>: a window of that size, e.g. 1280x800.)
+const sized = /^(\d+)x(\d+)$/.exec(process.env.VIEW ?? "");
+const VIEW = sized ? { width: Number(sized[1]), height: Number(sized[2]) } : process.env.VIEW === "phone" ? PHONE : DESK;
 const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
 // The command line, for what no page does: the set-up (the network's
 // token, fuel for the two accounts) and the custodian's steps. Without it
@@ -115,6 +129,10 @@ const watchPage = (p, page) => {
         const body = r.postData() ?? "";
         if (/\b(mine|heldByMe)\s*\(/.test(body)) p.walletOverHttp.push(`${r.url()} ${body.slice(0, 80)}`);
     });
+    // Every icon the page asks for (an image of the Files app, through the wallet's own host).
+    page.on("request", (r) => {
+        if (new URL(r.url()).pathname.startsWith("/proxy/ipfs/ipfs/")) (p.iconsAsked ??= []).push(r.url());
+    });
     page.on("response", (r) => {
         if (r.status() >= 400)
             noteProblem(p.label, `http ${r.status()} ${r.request().method()} ${r.url().slice(0, 160)}`);
@@ -160,13 +178,20 @@ const person = async (label) => {
     // WebSocket it constructs, and each message of the supervisor's event
     // relay it is sent. `main` says whether it was the page itself or a
     // frame inside it (the supervisor).
-    const p = { context, label, log: [], sockets: [], handshakes: [], opened: [], relayed: [], walletOverHttp: [], saidNobody: [] };
+    const p = { context, label, log: [], sockets: [], handshakes: [], opened: [], relayed: [], walletOverHttp: [], saidNobody: [], asked: [] };
     // Told by a page that is being logged out (`logOut`): what the wallet's service answered the page itself at
     // the moment it drew "Log in".
     await context.exposeBinding("__e2eSaidNobody", (_, answer) => p.saidNobody.push(String(answer)));
     await context.exposeBinding("__e2eNote", ({ page, frame }, note) => {
         const from = { main: frame === page.mainFrame(), host: new URL(frame.url()).host, t: Date.now() };
         if (note.ws) p.opened.push({ ...from, url: note.ws });
+        // What a page ASKED of its app's client plugin, as the supervisor's host frame was sent it:
+        // a call of a method, or a live query opened (`asked`: the message's action).
+        // (`by`: the document the host frame is in, which is the page that asked, or the dock that carried it.)
+        else if (note.asked) {
+            const by = new URL(frame.parentFrame()?.url() || page.url());
+            p.asked.push({ ...from, asked: note.asked, method: note.method, by: by.pathname, byHost: by.host });
+        }
         else p.relayed.push({ ...from, ...note });
     });
     await context.addInitScript(() => {
@@ -181,6 +206,22 @@ const person = async (label) => {
             const { kind, block, status, bodies } = e.data.payload;
             window.__e2eNote?.({ kind, block, status, bodies: bodies?.length, origin: e.origin });
         });
+        // THE SUPERVISOR'S HOST FRAME (the one frame a page reaches its client plugin through):
+        if (window.top !== window && window.location.pathname === "/host.html" && window.location.hostname.startsWith("supervisor.")) {
+            // what the page asks of its plugin (a call's method; a live query opened or let go of),
+            window.addEventListener("message", (e) => {
+                const asked = e.data?.type === "CLIENT_PLUGIN_REQUEST" ? e.data.action : undefined;
+                if (typeof asked === "string") window.__e2eNote?.({ asked, method: typeof e.data.method === "string" ? e.data.method : "" });
+            });
+            // and, for a step that says so (`hostInFrame`), the host in the frame itself, as in a
+            // browser with no SharedWorker (Supervisor host/frame.ts): what THAT host asks of the node
+            // is this page's own request, which the walk can answer in the node's place.
+            try {
+                if (window.localStorage.getItem("__e2e-host-frame") === "in-frame") window.history.replaceState(null, "", "/host.html?host=frame");
+            } catch {
+                // No storage here: the frame is left as it is.
+            }
+        }
     });
     const page = await context.newPage();
     p.page = page;
@@ -215,8 +256,20 @@ const snap = async (p, name) => {
     return file;
 };
 
+// THE WALK THAT ENDS AT ITS FIRST FAIL: with FIRST_FAIL=1 the first step that fails is the last one walked. What
+// it printed stays (the FAIL line, the page's address, its text, the screenshot), the browser is closed and the
+// exit is 1. A run that is red is then over at once: without it every later step that needed the failed one
+// waits its 30 s out. A step of the name resolver's acceptance (group N) ends the walk only where it is part of
+// the verdict, with RESOLVER=1. Unset, the walk goes through every step and says all that failed, as before.
+const FIRST_FAIL = process.env.FIRST_FAIL === "1";
+const endAtFirstFail = async (id) => {
+    console.log(`\nFIRST_FAIL=1: the walk ends at its first FAIL, ${id}; ${results.filter((r) => r.ok).length} steps passed before it.`);
+    await browser.close().catch(() => {});
+    process.exit(1);
+};
+
 const results = [];
-const step = async (id, label, p, fn) => {
+const step = async (id, label, p, fn, resolver = false) => {
     try {
         const out = await fn(p?.page);
         results.push({ id, label, ok: true, out });
@@ -234,6 +287,8 @@ const step = async (id, label, p, fn) => {
             console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 600));
             for (const l of [...new Set(p.log)].slice(-Number(process.env.LOG_LINES ?? 8))) console.log("     " + l);
         }
+        // (`resolver`: a step of the name resolver's acceptance, which its caller says: `acceptance`.)
+        if (FIRST_FAIL && (!resolver || process.env.RESOLVER === "1")) await endAtFirstFail(id);
         return false;
     }
 };
@@ -413,7 +468,7 @@ const eventsSocket = (p) => [...p.sockets].reverse().find((s) => s.url.includes(
 const TOKEN_ALONE = Buffer.from("040000000400000001", "hex");
 const QUERY_ALONE = Buffer.from("1000000010000000110000001200000013000000000000", "hex");
 /** The account number of tokens (name.py: account_to_number). */
-const TOKENS = 0x0da407fa8a2d3400n;
+const TOKENS = 0x1fa66af400000000n;
 const isBinary = (f) => typeof f.data !== "string";
 /** The token of a message that is the token alone; `null` if it is not one. */
 const readToken = (f) => {
@@ -561,6 +616,36 @@ await step("4a", "the wallet's page is live through the host: the page itself op
     return `supervisor frames of the page: ${frames.join(", ") || "none yet"}`;
 });
 
+// WHAT THE WALLET SHOWS IS ASKED AS LIVE QUERIES (gofractally/psibase#2583): the page says what it shows,
+// the plugin answers and answers again. These are the plugin's reads a page of the wallet made with a CALL
+// before (and then made again after each of the plugin's events): none of them is called any more.
+const READ_BY_CALL = new Set([
+    "balances", "waiting", "held_for_me", "figures", "groups", "history", "address_history", "issued_tokens",
+    "acceptance_state", "token", "find_token", "token_stats", "custody", "address_at", "permissions", "readers",
+    "liveness", "summary", "request",
+]);
+/**
+ * The reads `p`'s pages made with a call, and how many live queries they opened. THE WALLET'S PAGE at its own
+ * address, which is the one document every place of the wallet is drawn in, AND the approval page
+ * (`/approve.html`, a document of its own that another app's request brings up, at the wallet's host or in the
+ * dock's panel, where the dock carries what it asks: `/@tokens/`): it reads the request, its token and the balance
+ * as live queries too (`request(id)`, `tokens`, `balancesOf`) and calls none of `request`, `token`, `balances`.
+ */
+const askedOf = (p) => {
+    const wallets = p.asked.filter((x) => x.byHost === `tokens.${root}`);
+    return {
+        calls: wallets.filter((x) => x.asked === "call" && READ_BY_CALL.has(x.method)).map((x) => `${x.method} (by ${x.by})`),
+        live: wallets.filter((x) => x.asked === "live").length,
+    };
+};
+await step("4L.1", "what the wallet shows is asked as live queries: the page opened them, and read none of its lists with a call", a, async (page) => {
+    await main(page).locator('[data-testid="your-tokens"]').first().waitFor({ timeout: T });
+    const { calls, live } = askedOf(a);
+    if (!live) throw new Error("the page opened no live query");
+    if (calls.length) throw new Error(`the page read with a call: ${[...new Set(calls)].join(", ")}`);
+    return `${live} live queries opened so far; 0 reads by a call`;
+});
+
 /**
  * A creates a token on the issuer's page and gives its number. Whoever
  * creates a token is its issuer at once, for good: there is no ownership
@@ -574,6 +659,8 @@ const tn = (id) => called.get(Number(id)) ?? `Token #${id}`;
 const createToken = async (page, precision, max) => {
     await nav(page, "Issue");
     await see(page, "Create a token");
+    // (The list of what the account issues, once it is there: the tokens already listed are not the new one.)
+    await main(page).locator('[data-testid="owned-token"]').first().or(main(page).getByText("You issue no tokens")).first().waitFor({ timeout: T });
     const known = new Set(await main(page).locator("[data-token]").evaluateAll((els) => els.map((e) => e.getAttribute("data-token"))));
     // What its issuer calls it: the token is then shown as "<issuer>.<name>".
     // (Small letters, as a name is stored; nothing is put in capitals.)
@@ -901,6 +988,11 @@ await step("3b.2", "B taps the banner, which opens the token: B has not accepted
     if ((await link.getAttribute("target")) !== "_blank") throw new Error("the issuer's site would replace the wallet");
     if (await panel.locator("iframe, embed, object").count()) throw new Error("the panel embeds the issuer's page");
     await panel.getByRole("button", { name: "Accept this token", exact: true }).waitFor({ timeout: T });
+    // THE TOKEN HAS AN ICON (A set it), AND B HAS NOT ACCEPTED THE TOKEN: nothing of the image is asked for. The
+    // token's screen and its row of the list draw the lettered disc, and B's page has asked for no icon at all
+    // since it opened (anybody can send anybody a token; its icon is a file its issuer chose).
+    if (await page.locator('img[data-testid="token-icon-image"]').count()) throw new Error("an icon's image is drawn for a token B has not accepted");
+    if ((b.iconsAsked ?? []).length) throw new Error(`B's page asked for the icon of a token B has not accepted: ${b.iconsAsked.join(", ")}`);
     return `${href}; ${await snap(b, "accept-token")}`;
 });
 await step("3b.3", "B takes the payment there, which accepts the token and claims it in one go; the balance shows 25.5000, no reload; the panel is gone; B is asked whether to always accept this token, or just this once", b, async (page) => {
@@ -926,6 +1018,14 @@ await step("3b.3", "B takes the payment there, which accepts the token and claim
     await offer(page).getByRole("button", { name: "Just this once" }).waitFor({ timeout: T });
     if (await cornerOffers(page)) throw new Error("the question is asked in a corner of the page");
     if (b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
+    // ACCEPTED: now the token's icon is asked for and drawn, in a box of fixed size, decoded off the page's own work.
+    const image = main(page).locator('img[data-testid="token-icon-image"]').first();
+    await image.waitFor({ timeout: T }).catch(() => {
+        throw new Error("the icon of a token B has accepted is not drawn");
+    });
+    const drawn = await image.evaluate((el) => ({ width: el.getAttribute("width"), height: el.getAttribute("height"), decoding: el.getAttribute("decoding") }));
+    if (drawn.width !== "36" || drawn.height !== "36" || drawn.decoding !== "async") throw new Error(`the icon's image is drawn as ${JSON.stringify(drawn)}`);
+    if (!(b.iconsAsked ?? []).length) throw new Error("the icon of the accepted token was not asked for");
     return await snap(b, "token-accepted");
 });
 
@@ -1014,11 +1114,15 @@ if (HISTORY_N > 0) {
         // 2 for the first transfer (sent, accepted), 1 for the second, and the
         // rest. On a network that bills, four before them: the welcome
         // payment a new account is sent (which waits) and B's claim of it
-        // (step 0d), its fuel, and the fuel this script added. (What the
-        // fuel paid for is not listed. NOT RUN since the welcome payment
-        // waits: on the run before, this count was already off.)
-        const expected = HISTORY_N + 3 + (PSI ? 4 : 0);
-        if (after !== expected) throw new Error(`${after} entries after Load more, expected ${expected}`);
+        // (step 0d), its fuel, and the fuel this script added. AND WHAT
+        // THE BILLING SERVICE DID WITH B'S FUEL: a movement of the fuel
+        // is listed as any other (nothing is left out of a page), so each
+        // time the service took B's fuel into its credit is one more
+        // entry, and on a network that bills there is at least one.
+        const fuelUse = await list.locator("li", { hasText: "took your fuel into your credit" }).count();
+        if (PSI && fuelUse < 1) throw new Error("no entry says that the billing service took B's fuel: is it left out?");
+        const expected = HISTORY_N + 3 + (PSI ? 4 : 0) + fuelUse;
+        if (after !== expected) throw new Error(`${after} entries after Load more, expected ${expected} (${fuelUse} of the fuel's own)`);
         if (await more.count()) throw new Error("Load more is still offered at the end");
         const texts = await list.locator('li [data-testid="memo"]').allInnerTexts();
         if (new Set(texts.filter((t) => /^n\d+$/.test(t))).size !== HISTORY_N) throw new Error("an entry is missing or shown twice");
@@ -1311,7 +1415,8 @@ const ORDER_PJSON = "c0006f72646572276974656d73b501020303006e6f74659074776f206f6
 // A trustee is a service. Here it is an account nobody signs for, which
 // the command-line client acts as: it is sent tokens by A and holds some
 // of them for B, in one escrow B may take from and in one B may not.
-const custodian = `tkc${rand()}`;
+const custodian = readableName("tkc");
+console.log(`names: ${kindOf(A)}; ${kindOf(B)}; ${kindOf(custodian)}`);
 const pushed = (actions, service, method) => cli.pushed(actions, service, method);
 const cliAccount = (name) => cli.account(name);
 {
@@ -1406,15 +1511,17 @@ const cliAccount = (name) => cli.account(name);
         // Where an action would stand, the words for who may move it.
         await held(page).locator('[data-testid="row-note"]').getByText(`only @${custodian} moves it`).waitFor({ timeout: T });
         if (await held(page).getByRole("button", { name: /Withdraw|Take back|Claim/ }).count()) throw new Error("there is a button for what B may not take");
-        // Memo and data are in no row: the transfer that opened the escrow
-        // carries them in its history event, which the service gives B, the
-        // bytes as they were sent, by the escrow's address.
-        const kept = await askService(`{ history(user: "${B}", tokenId: ${token}, trustee: "${custodian}", kind: ${LOCKED}, tag: "0") { edges { node { toKind data } } } }`, await b.context.cookies(`${APP}/`));
+        // Memo and data are in no row of an address: the transfer that
+        // opened the escrow carries them in its entry of the history log,
+        // which the service gives B, the bytes as they were sent, in B's
+        // history of the token (the service takes no filter: every
+        // entry of the page is looked at here).
+        const kept = await askService(`{ history(user: "${B}", tokenId: ${token}) { edges { node { transfer { to data } } } } }`, await b.context.cookies(`${APP}/`));
         // (A transfer's data in an answer written as text: the list of its bytes' numbers.)
         const carried = JSON.stringify(ORDER_PJSON.match(/../g).map((pair) => parseInt(pair, 16)));
         let stored = [];
         try {
-            stored = JSON.parse(kept.whole).data.history.edges.map((edge) => JSON.stringify(edge.node.data));
+            stored = JSON.parse(kept.whole).data.history.edges.map((edge) => JSON.stringify(edge.node.transfer?.data));
         } catch {}
         if (!stored.includes(carried)) throw new Error("the history of the escrow does not have the data its opening transfer carried: " + kept.whole.replace(/\s+/g, " ").slice(0, 400));
         await balanceIs(page, amount(bal.b));
@@ -1438,7 +1545,7 @@ const cliAccount = (name) => cli.account(name);
     // A token its issuer has not named is called `<issuer>.#<number>`,
     // everywhere; and a token is taken by its issuer's name of it
     // wherever its number is.
-    const issuer = `tki${rand()}`;
+    const issuer = readableName("tki");
     let sym = 0;
     let NAME = "";
     await step("3s.1", `an issuer, ${issuer}, makes a token, does not name it, and sends B 4.00`, b, async () => {
@@ -1876,6 +1983,87 @@ await step("3j.1", "the plugin's helpers: B's balances with what is needed to sh
     });
 }
 
+// N. AN ACCOUNT WHOSE NAME IS HASHED IS SHOWN BY ITS SPELLING (gofractally/psibase#2608).
+// THE ACCEPTANCE TEST OF THE NAME RESOLVER. The number of such an account reads back as `#` and thirteen letters,
+// and only the Accounts service knows its spelling: whatever a page shows of it has to be the spelling, wherever
+// the text came from (a row's account, a sentence the wallet's plugin wrote, the history). UNTIL A RESOLVER DOES
+// THAT FOR EVERY PLACE, STEPS OF THIS GROUP ARE RED: they are printed as every other step is, counted apart in the
+// last lines, and fail the run only with RESOLVER=1. They are not to be taken out to make a run pass.
+const keeper = hashedName("tkh");
+console.log(`names: ${kindOf(keeper)}: the hashed keeper of group N`);
+const acceptance = async (id, label, p, fn) => {
+    const ok = await step(id, label, p, fn, true);
+    results[results.length - 1].resolver = true;
+    return ok;
+};
+{
+    const asKeeper = (method, data) => cli.push([{ sender: keeper, service: "tokens", method, data }]);
+    const kept = (page) => heldFor(main(page), keeper, { what: "holding" });
+    const paid = await acceptance("N.1", `a keeper whose name is hashed, ${keeper}, accepts the token and is sent 3 by A, who types its spelling: the wallet takes the name, and A's history says who it went to by that spelling`, a, async (page) => {
+        cliAccount(keeper);
+        asKeeper("accept", { token_id: token });
+        asKeeper("setState", { token_id: token, state: 1 });
+        // (A's balance of the token is read on the token's own screen, before and after: the home screen may show another token's.)
+        await openToken(page, token);
+        const figure = async () => Number((await main(page).locator('[data-testid="token-balance"]').innerText()).replace(/,/g, ""));
+        const before = await figure();
+        await send(a, keeper, "3", "to a hashed name");
+        bal.a -= 30000;
+        await openToken(page, token);
+        await balanceIs(page, (before - 3).toLocaleString("en-US", { minimumFractionDigits: 4, maximumFractionDigits: 4 }));
+        await nav(page, "Activity");
+        // (The entry of this payment, found by its memo once the list is there.)
+        const entry = card(page, "History").locator("li").filter({ hasText: "to a hashed name" }).first();
+        await entry.waitFor({ timeout: T });
+        const text = (await entry.innerText()).replace(/\s+/g, " ");
+        if (text.includes(numberText(keeper))) throw new Error(`A's Activity names the account by its number: "${text}"`);
+        if (!text.includes(keeper)) throw new Error(`A's Activity does not name ${keeper}: "${text}"`);
+        await nav(page, "Wallet");
+    });
+    if (paid) {
+        // (The sentence is the wallet page's, worded from the entry's accounts and the user the plugin's answer names:
+        // lib/activity. With HASHED_USER=1 A's own name is hashed, and the entry is A's by the account's NUMBER.)
+        await acceptance("N.3", `A's history words that payment as A's own, "Sent to ${keeper}": the user's own sentence (with HASHED_USER=1 the user's name is hashed too), naming the hashed keeper by its spelling`, a, async (page) => {
+            await nav(page, "Activity");
+            const entry = card(page, "History").locator("li").filter({ hasText: "to a hashed name" }).first();
+            await entry.waitFor({ timeout: T });
+            const text = (await entry.innerText()).replace(/\s+/g, " ");
+            if (!text.includes(`Sent to ${keeper}`)) throw new Error(`A's own payment is not worded as A's ("Sent to ${keeper}"): "${text}"`);
+            if (numberText(A) !== A && text.includes(numberText(A))) throw new Error(`A's Activity names A by its number: "${text}"`);
+            await nav(page, "Wallet");
+        });
+        await acceptance("N.2", "the hashed keeper holds 2 for B that B may not take: B's row names the keeper by its spelling, and so does the sentence that says who moves it", b, async (page) => {
+            asKeeper("setOffer", { token_id: token, kind: LOCKED, terms: TRUSTEE_WITHDRAWS | ANYONE_DEPOSITS });
+            asKeeper("transfer", { token_id: token, from: own(keeper), to: escrow(keeper, B, LOCKED), amount: { value: 20000 }, memo: "kept", data: "", flags: 0, terms: 0 });
+            try {
+                await nav(page, "Wallet");
+                await rowFigure(page, token, "held-for-you").getByText("2.0000", { exact: true }).waitFor({ timeout: T });
+                await tokenRow(page, token).click();
+                const shown = (await main(page).innerText()).replace(/\s+/g, " ");
+                if (shown.includes(numberText(keeper))) throw new Error(`the token's screen names the keeper by its number, ${numberText(keeper)}: "${shown.slice(shown.indexOf("HELD FOR YOU"), shown.indexOf("HELD FOR YOU") + 220)}"`);
+                await kept(page).locator('[data-testid="row-party"]').getByText(keeper, { exact: true }).waitFor({ timeout: T });
+                await kept(page).locator('[data-testid="row-note"]').getByText(`only @${keeper} moves it`).waitFor({ timeout: T });
+                return await snap(b, "hashed-keeper");
+            } finally {
+                // Whatever was shown, the 2 go back to the keeper: the steps after this group count on B being held nothing.
+                try {
+                    asKeeper("transfer", { token_id: token, from: escrow(keeper, B, LOCKED), to: own(keeper), amount: { value: 20000 }, memo: "back", data: "", flags: 0, terms: 0 });
+                    await nav(page, "Wallet");
+                    await rowFigure(page, token, "held-for-you").getByText("0.0000", { exact: true }).waitFor({ timeout: T });
+                } catch (e) {
+                    console.log(`     (the keeper's 2 could not be taken back: ${e.message.split("\n")[0]})`);
+                }
+            }
+        });
+    } else {
+        results.push({ id: "N.3", label: "A's history words the payment as A's own: not walked, the keeper was not paid (N.1)", ok: false, out: "not walked", resolver: true });
+        console.log("FAIL N.3 not walked: the keeper was not paid (N.1)");
+        results.push({ id: "N.2", label: "the hashed keeper holds 2 for B: not walked, the keeper was not paid (N.1)", ok: false, out: "not walked", resolver: true });
+        console.log("FAIL N.2 not walked: the keeper was not paid (N.1)");
+        if (FIRST_FAIL && process.env.RESOLVER === "1") await endAtFirstFail("N.2");
+    }
+}
+
 await step("3g.1", "a visitor who is not signed in is given no private data", null, async () => {
     const context = await browser.newContext({ viewport: VIEW, colorScheme: "dark" });
     const page = await context.newPage();
@@ -1889,7 +2077,7 @@ await step("3g.1", "a visitor who is not signed in is given no private data", nu
         if (text.includes(secret)) throw new Error(`a signed-out page shows "${secret}"`);
     await page.screenshot({ path: `${shots}/${String(++shotNo).padStart(2, "0")}-V-signed-out.png`, fullPage: true });
     const w = await askService(`{ mine(user: "${B}") { edges { node { tokenId amount } } } }`);
-    const h = await askService(`{ history(user: "${B}") { edges { node { amount memo } } } }`);
+    const h = await askService(`{ history(user: "${B}") { edges { node { transfer { amount memo } } } } }`);
     for (const r of [w, h]) if (/"amount"|lunch/.test(r.body)) throw new Error("a private query was answered: " + r.body);
     // And it is refused for what it asks, not for how it is written: by
     // the node, which asks a visitor with no session to sign in before
@@ -2012,6 +2200,65 @@ await step("3g.3", "after B signed out, A's page still follows the chain with no
     return "A's page followed the transfer with no reload; B's tab opened no socket and shows nothing of B's";
 });
 
+await step("4L.2", "over the whole run, with everything each of the two was shown of what the other did (a payment that arrived, what waits, the newest entry of Activity) and of what they did themselves, neither page read a list, a history or a token with a call: every such answer came by a live query", null, async () => {
+    const told = [];
+    for (const p of [a, b]) {
+        const { calls, live } = askedOf(p);
+        if (!live) throw new Error(`${p.label}'s pages opened no live query`);
+        if (calls.length) throw new Error(`${p.label}'s pages read with a call ${calls.length} time(s): ${[...new Set(calls)].join(", ")}`);
+        told.push(`${p.label}: ${live} live queries, ${p.asked.filter((x) => x.asked === "call").length} calls (commands, forms, the issuer's lists), none of them a read of the wallet's`);
+    }
+    return told.join("; ");
+});
+
+/** The supervisor's host frame of a page. */
+const hostFrameOf = (page) => page.frames().find((f) => f.parentFrame() === page.mainFrame() && f.url().startsWith(`https://supervisor.${root}/host.html`));
+/** Says where the host of `p`'s pages lives from the next load on: in the frame (`true`), or where it does by itself. */
+const hostInFrame = async (p, on) => {
+    const frame = hostFrameOf(p.page);
+    if (!frame) throw new Error("the page has no host frame of the supervisor's");
+    await frame.evaluate((on) => (on ? window.localStorage.setItem("__e2e-host-frame", "in-frame") : window.localStorage.removeItem("__e2e-host-frame")), on);
+};
+await step("4L.3", "the wallet's client plugin cannot be had (the node does not give its file): the page says that the wallet could not be loaded, why, and offers Try again; it is not blank and not an endless skeleton. Once the node gives the file, Try again shows the wallet, live, with no reload", a, async (page) => {
+    let refuse = true;
+    const asked = [];
+    const answer = async (route) => {
+        asked.push(refuse ? 503 : 200);
+        return refuse ? route.fulfill({ status: 503, contentType: "text/plain", body: "not now" }) : route.continue();
+    };
+    const file = `https://tokens.${root}/client/client-plugin.wasm`;
+    await a.context.route(file, answer);
+    await hostInFrame(a, true);
+    try {
+        await page.reload();
+        a.loads = 0;
+        const failed = main(page).locator('[data-testid="wallet-failed"]');
+        await failed.waitFor({ timeout: 60000 });
+        if (!asked.length) throw new Error("the plugin's file was not asked for where the walk could answer");
+        const said = (await failed.innerText()).replace(/\s+/g, " ");
+        if (!said.includes("Your wallet could not be loaded.")) throw new Error(`the page says: ${said}`);
+        if (!/client plugin|503/.test(said)) throw new Error(`the page does not say why: ${said}`);
+        // (A page of the wallet is drawn only once there is a wallet: the place they are all drawn in.)
+        if (await main(page).locator('[data-testid="page"]').count()) throw new Error("a wallet is shown beside the failure");
+        const shot = await snap(a, "wallet-failed");
+        // The node gives the file again: the person presses, and the wallet is there.
+        refuse = false;
+        await failed.getByRole("button", { name: "Try again" }).click();
+        await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: 60000 });
+        await main(page).locator('[data-testid="page"]').waitFor({ timeout: T });
+        await failed.waitFor({ state: "detached", timeout: T });
+        if (a.loads) throw new Error(`the page was loaded again ${a.loads} time(s)`);
+        return `"${said.slice(0, 160)}"; then the wallet, live, after Try again (the file was asked for ${asked.length} time(s)); ${shot}`;
+    } finally {
+        await a.context.unroute(file, answer).catch(() => undefined);
+        await hostInFrame(a, false).catch(() => undefined);
+        // (Back to the host every other step has: the page is loaded again.)
+        await page.reload();
+        await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: 60000 }).catch(() => undefined);
+        a.loads = 0;
+    }
+});
+
 await step("4e", "over the whole run no page opened a WebSocket to x-events itself; the supervisor's frame opened each one", null, async () => {
     for (const p of [a, b]) {
         if (pageOpened(p).length) throw new Error(`${p.label}'s page opened ${pageOpened(p)[0].url}`);
@@ -2075,8 +2322,16 @@ for (const l of problems) counted.set(l, (counted.get(l) ?? 0) + 1);
 if (!counted.size) console.log("none");
 for (const [l, n] of counted) console.log(`${n > 1 ? n + "x " : ""}${l}`);
 
-const failed = results.filter((r) => !r.ok);
-console.log(`\n${results.length - failed.length} passed, ${failed.length} failed${failed.length ? ": " + failed.map((r) => r.id).join(", ") : ""}`);
+// The name resolver's acceptance steps (group N) are counted apart: red until the resolver exists, and part of the
+// run's verdict only with RESOLVER=1.
+const strict = process.env.RESOLVER === "1";
+const acceptanceSteps = results.filter((r) => r.resolver);
+const acceptanceRed = acceptanceSteps.filter((r) => !r.ok);
+const counted_ = strict ? results : results.filter((r) => !r.resolver);
+const failed = counted_.filter((r) => !r.ok);
+console.log(`\n${counted_.length - failed.length} passed, ${failed.length} failed${failed.length ? ": " + failed.map((r) => r.id).join(", ") : ""}`);
+if (!strict)
+    console.log(`name resolver's acceptance (group N, not in the count above): ${acceptanceSteps.length - acceptanceRed.length} of ${acceptanceSteps.length} hold${acceptanceRed.length ? "; RED: " + acceptanceRed.map((r) => r.id).join(", ") + " (expected until every place shows a hashed account by its spelling)" : ""}`);
 console.log(`accounts: ${A}, ${B}; token #${token}; screenshots in ${shots}`);
 await browser.close();
 process.exit(failed.length ? 1 : 0);

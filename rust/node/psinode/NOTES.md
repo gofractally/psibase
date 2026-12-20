@@ -1957,6 +1957,61 @@ Per connection (`blocknet.rs`, `ConnectionState`):
   the routing layer purges and asks for routes), the peers are re-based,
   `gc`.
 
+* **A block dated ahead of the node's clock waits at the door**
+  (gofractally/psibase#2591; `blocknet.rs`, `recv_packed_block`). A node
+  does not build on, confirm or vote for a block whose time is more than
+  30 s (`FUTURE_BLOCK_BOUND`, a constant of the node) ahead of its own
+  clock; it waits until that time comes. "Ahead" is `header.time` (whole
+  seconds) greater than the system clock in whole seconds plus 30; exactly
+  30 is not ahead. A block is never invalid for its date, and a block of
+  the past (a node that syncs an old chain) is not looked at.
+
+  The time is read from the header's bytes as they lie in the packed
+  block; nothing is decoded. A block that is ahead is not given to
+  `ForkDb::insert`: its bytes and the parts it came in are kept in the
+  queue of the connection it came on (`Node::held`). So it is not the
+  head, nothing is built on it, no CFT confirm and no BFT prepare or
+  commit is signed for it, and the irreversible mark does not move by it
+  (its `commitNum`, a proof that came with it). Its peer is not at fault
+  and stays connected.
+
+  The hold is the connection's. A block a peer sends after one that is
+  held waits behind it, ahead or not (it may build on it). A prepare, a
+  commit or a state checksum from that peer that names a block held on
+  that connection waits behind it too: handled at once it would be
+  dropped, as a message about a block the node does not have is
+  (`recv_prepare`, `recv_commit`: the node keeps no votes for blocks it
+  does not have), and a peer sends it once. View changes, CFT messages
+  and whatever names no held block are never held. A block of a peer
+  that has nothing held, and that is not ahead, is taken at once whatever
+  waits on other connections: a fork that is not ahead is followed
+  meanwhile, and one block dated in 2106 stops nobody but the connection
+  that sent it. The same block from two peers waits on each connection
+  (the bytes are kept once); the second copy is then a block the node
+  has. At most 256 entries and 32 MiB wait on a connection (`HELD_MAX`,
+  `HELD_BYTES_MAX`); past either that connection is refused ("a block
+  dated too far ahead of this node's clock is not held") and dropped, as
+  for any refusal. A connection that closes takes its queue with it.
+
+  `Node::next_deadline` includes the moment the earliest block that is
+  waited for is 30 s ahead; `Node::on_deadline`, and `Node::recv` before
+  it handles a message, take what waits no longer (`take_held`): on each
+  connection the first block once it is not ahead, then what waited
+  behind it up to the next block that is ahead, in the order of arrival
+  over all connections, each through the path of a block or message
+  received now. One that is refused then is refused as on arrival: its
+  connection is dropped, no other.
+
+  A snapshot from a peer moves the head and the irreversible mark
+  without its block coming through this door. It is not held: while the
+  block it lands on is dated ahead, `recv_snapshot_verify` refuses the
+  snapshot before it is applied, and `recv_block_header` refuses a header
+  of the fast-forward that is dated ahead ("the block is dated too far
+  ahead of this node's clock"); the connection is dropped and the
+  transfer is offered again when the peer connects again. Unchanged: the
+  blocks a node has in its database when it starts, a delta join, a
+  snapshot file an operator loads, replay and `psitest`.
+
 *SendFastForward*, *SendSnapshot*, *ReceiveFastForward* and
 *ReceiveSnapshot* are in `snapshot.rs` since T26: see "Snapshots" below.
 
@@ -3282,7 +3337,9 @@ what is different.
 ### The production loop and its timing
 
 A node is leader exactly when it has a block being built
-(`ProducerState::Leader`, `ForkDb::is_producing`).
+(`ProducerState::Leader`, `ForkDb::is_producing`), but for a leader that
+could not start a block, or that waits for the time after its head's
+(below): it has none, and the block timer brings it back to `start_leader`.
 
 * **`start_leader`** (`blocknet.hpp:739-804`): the block's time is the
   later of the head block's time (truncated to the second) plus one second
@@ -3291,6 +3348,17 @@ A node is leader exactly when it has a block being built
   commit_index)` makes the block context on the head's state, `start`s it
   and runs `callStartBlock` (the synthesized `transact::startBlock`
   transaction); then the transaction loop is scheduled.
+* **A producer never dates its own block ahead of its own clock**
+  (gofractally/psibase#2591). If the head's time plus one second is later
+  than the wall time floored to the second (the head was made by a
+  producer whose clock is ahead of this one's), `start_leader` starts no
+  block: it sets the block timer to the head's time plus one second, and
+  `on_block_timer`, finding no block open, calls `start_leader` then. The
+  block made then is dated the head's time plus one second, which is the
+  clock's second. This is a wait (`ProductionState::waits_for_head_time`),
+  not a failure to start: nothing is logged as one, and the status has no
+  `block_start_failure` for it. With a head whose time the clock has
+  passed, the times and the timers are what they were.
 * **The block timer** (`Node::on_block_timer`): `finish_block`
   (`writeRevision` with the node's prover and the claim the head names for
   this producer, `setHead`, the new `BlockHeaderState`, the block with its

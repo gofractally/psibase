@@ -29,7 +29,7 @@ import {
     openedByLink,
     parseCustody,
 } from "@/lib/request-link";
-import { balanceOf, tokenName, tokenOf } from "@/lib/wallet";
+import { balanceOf, iconShownFor, tokenName, tokenOf } from "@/lib/wallet";
 
 import { Avatar } from "@shared/components/avatar";
 import { useProfile } from "@shared/hooks/use-profile";
@@ -139,21 +139,16 @@ const Holding = ({ way, request }: { way: Way; request: CustodyRequest }) => {
         success: words.done,
         error: words.failed,
     };
-    // After either, what is held is read again: the page then says what
-    // the chain says, not what it expected.
+    // After either, what is held is the plugin's to say again (the live
+    // query is answered when the command was applied): the page then says
+    // what the chain says, not what it expected.
     const deposit = useCommand(commands.deposit, {
         toast,
-        onSuccess: (_, [, , , sent]) => {
-            setMoved(sent);
-            void custody.refetch();
-        },
+        onSuccess: (_, [, , , sent]) => setMoved(sent),
     });
     const withdraw = useCommand(commands.withdraw, {
         toast,
-        onSuccess: (_, [, , , , taken]) => {
-            setMoved(taken);
-            void custody.refetch();
-        },
+        onSuccess: (_, [, , , , taken]) => setMoved(taken),
     });
     const pending = deposit.isPending || withdraw.isPending;
 
@@ -231,7 +226,7 @@ const Holding = ({ way, request }: { way: Way; request: CustodyRequest }) => {
         problem =
             "That is your own account: what you hold for yourself is your balance.";
     else if (custody.isError)
-        problem = `What ${custodian} holds for you could not be read: ${custody.error.message}`;
+        problem = `What ${custodian} holds for you could not be read: ${custody.error?.message ?? ""}`;
     else if (!terms) problem = null;
     else if (way === "deposit") {
         if (!terms.takesDeposits)
@@ -348,6 +343,7 @@ const Holding = ({ way, request }: { way: Way; request: CustodyRequest }) => {
                         <TokenIcon
                             tokenId={tokenId}
                             icon={token?.icon}
+                            accepted={iconShownFor(wallet, user, tokenId)}
                             className="size-10 text-sm"
                         />
                     )}

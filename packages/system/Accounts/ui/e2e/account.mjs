@@ -1,22 +1,25 @@
-// account.mjs: THE ACCOUNTS PAGE, AS ONE NEW PERSON MEETS IT. The page of the accounts service (../src, served at
-// accounts.<network>/): an account in tabs, a view of the service's client plugin.
+// account.mjs: THE ACCOUNTS PAGE, AS ONE NEW PERSON MEETS IT. The page of the accounts service (../src), SHOWN IN HOME
+// (home.<network>/@accounts/<account>/<tab>, in Home's frame for it; never at its own address): an account in tabs,
+// a view of the service's client plugin.
 //
 //   1. the person signs up by the host's invitation and is in Home;
-//   2. Home lists no Accounts app. The page's address in Home (`/@accounts/`) leads to it by one press, in a tab of
-//      its own, where the person continues as the account they are; the passkey is asked for there once at the most (a
-//      browser that keeps each address's storage apart asks; one that does not, does not);
-//   3. the page draws the person's account: where they are, the name, its initial;
+//   2. Home's account menu has "Account settings". One press shows the page IN HOME, in Home's own frame for it, at
+//      Home's address `/@accounts/<account>/profile`, as the account the person is. No tab or window is opened, the
+//      tab never leaves Home, the page shows no sign-in of its own, and THE PASSKEY IS NOT ASKED FOR (in WebKit too:
+//      the page is in Home's frame and acts through Home's session; counted);
+//   3. the page draws the person's account, its name and its initial; WHERE THE PERSON IS is said once, by Home's
+//      bar (it names Accounts): inside Home the page draws no path of its own;
 //   4. Profile says why the person may act as the account;
 //   5. each tab the page offers shows content of its own, in a person's words (the walk says which tabs there are:
 //      a tab the page can say nothing of is not offered, ../SPEC.md);
 //   6. nothing is wider than the window, on any tab;
 //   7. narrow: every control is at least 44 by 44;
-//   8. Program, "Trusted apps": says that no app is trusted;
-//   9. Program: where the person cannot be asked for a file (a page in a browser, today), the page says in one plain
-//      sentence where the program is replaced, in the button's place, and draws no button for it. WITH A FILE (the
-//      file shown checked, the confirming press, the program replaced) IS NOT WALKED HERE, and the walk says so in a
-//      line of its own: it is done in the terminal (../SPEC.md, `program.replace`);
-//  10. Home's Appearance (Settings) is the page's: Dark, then Light, each after a reload of the page.
+//   8. Services, "Apps you always trust": says that no app is trusted;
+//   9. Services: the page says in one plain sentence where a service's program is replaced, and draws no button for
+//      it. WITH A FILE (the file shown checked, the confirming press, the program replaced) IS NOT WALKED HERE, and
+//      the walk says so in a line of its own: it is done in the terminal (../SPEC.md, `services.replace`);
+//  10. Home's Appearance (Settings) is the page's: Dark, then Light, each after a reload of Home at the page's place.
+// (No step 11: the page's own address typed in a tab ending in Home needs the node's server half, which follows this branch.)
 //
 // NOT WALKED, and said so in a line of its own: another app asking to replace the program (no app of the network
 // asks today), and "Remove" of a trusted app (there is none without such a request).
@@ -81,8 +84,14 @@ const red = (what) => {
     reds.push(what);
     console.log(`     RED  ${what}`);
 };
-/** Home's page, and the Accounts page's tab once it is open. */
+/** Home's page, and the Accounts page once it is shown: THE FRAME Home made for it (`tab`: the name it had when it was a tab). */
 let page, tab, context, browser, soft;
+/** Whether `p` is a tab's page (a frame of one is not). */
+const isPage = (p) => typeof p.mainFrame === "function";
+/** The tab a page or a frame is drawn in. */
+const topOf = (p) => (isPage(p) ? p : p.page());
+/** Every address the top of Home's tab was at, in order (2: it never leaves Home). */
+const tops = [];
 const asked = () => soft?.asked.map((a) => `${a.op}@${a.rpId.split(".")[0]}${a.ok ? "" : "(refused)"}`) ?? [];
 const finish = async () => {
     console.log(`${tag} ${passed} ok, ${failed} FAIL, ${reds.length} RED; prompts of the passkey: ${asked().length} (${asked().join(", ")})`);
@@ -138,7 +147,8 @@ const press = async (p, selector, what, at) => {
     const loc = typeof selector === "string" ? p.locator(selector).first() : selector;
     await loc.waitFor({ state: "visible", timeout: T });
     const label = words(await loc.innerText().catch(() => "")) || "(no words)";
-    const vp = p.viewportSize();
+    const top = topOf(p);
+    const vp = top.viewportSize();
     // (A menu slides in: the thing is looked at where it comes to rest, as a person waits for it.)
     let box = await loc.boundingBox();
     for (const end = Date.now() + 3000; Date.now() < end; ) {
@@ -157,12 +167,15 @@ const press = async (p, selector, what, at) => {
     // (A phone's finger: 44 by 44 at the least.)
     if (NARROW && (box.width < 43.5 || box.height < 43.5)) red(`SMALLER THAN 44x44 at ${VIEW}: ${what}: "${label}" is ${Math.round(box.width)}x${Math.round(box.height)}`);
     const x = at === "end" ? box.x + box.width - 12 : box.x + box.width / 2, y = box.y + box.height / 2;
-    const covered = !(await loc.evaluate((el, [x, y]) => {
-        const at = document.elementFromPoint(x, y);
+    // (In its own document, at its own place there; and, for a page in a frame, the frame itself is what the tab draws at that point.)
+    const covered = !(await loc.evaluate((el, end) => {
+        const r = el.getBoundingClientRect();
+        const at = el.ownerDocument.elementFromPoint(end ? r.right - 12 : r.left + r.width / 2, r.top + r.height / 2);
         return !!at && (el === at || el.contains(at) || at.contains(el));
-    }, [x, y]).catch(() => true));
-    if (covered) red(`SOMETHING ELSE IS DRAWN OVER IT: ${what}: "${label}"`);
-    await p.mouse.click(x, y);
+    }, at === "end").catch(() => true));
+    const frameCovered = !isPage(p) && !(await (await p.frameElement()).evaluate((frame, [x, y]) => document.elementFromPoint(x, y) === frame, [x, y]).catch(() => true));
+    if (covered || frameCovered) red(`SOMETHING ELSE IS DRAWN OVER IT: ${what}: "${label}"`);
+    await top.mouse.click(x, y);
     return label;
 };
 const hostOf = (p) => {
@@ -199,9 +212,16 @@ const drawn = () =>
             access: text(one("profile-access")),
             connecting: seen(one("connecting")),
             signedOut: seen(one("signed-out")),
-            hash: location.hash,
+            place: location.pathname,
         };
     });
+/** The frame Home made for the Accounts page; undefined: there is none. */
+const frameOfPage = () => page.frames().find((f) => f !== page.mainFrame() && f.parentFrame() === page.mainFrame() && hostOf(f) === `${APP}.${root}`);
+/** Home's own address, as the tab shows it. */
+const homeAt = () => {
+    const u = new URL(page.url());
+    return `${u.pathname}${u.search}${u.hash}`;
+};
 /** The page, drawn for the account (no "Connecting", somebody signed in, a tab's panel up). */
 const pageUp = () => until("the Accounts page, drawn for an account", async () => {
     const d = await drawn();
@@ -263,52 +283,57 @@ await step(`1. ${NAME} signs up by the host's invitation and is in Home`, async 
 const promptsAtSignUp = asked().length;
 
 // ------------------------------------------------------------------ 2: the way to the page
-await step(`2. Home lists no Accounts app; the page's address in Home leads to it by one press, in a tab of its own, as ${NAME}; the passkey is asked for there once at the most`, async () => {
-    const listed = await page.evaluate((app) => [...document.querySelectorAll("a[href], [data-app]")].filter((e) => e.dataset.app === app || new RegExp(`/@${app}(/|$)`).test(e.getAttribute("href") ?? "")).length, APP);
-    check(listed === 0, `Home has ${listed} control(s) that lead to the Accounts page: the walk goes by the first one a person sees, and this step is to be written for it`);
-    await page.goto(`${HOME}/@${APP}/`);
-    const line = await until("Home's line for the address", async () => {
-        const said = words(await page.locator("#stray").innerText().catch(() => ""));
-        return said && (await page.locator("#stray-open").isVisible().catch(() => false)) ? said : undefined;
-    });
-    check(line.includes(`${APP}.${host}`), `Home's line is "${line}"`);
-    check(!page.frames().some((f) => hostOf(f) === `${APP}.${root}`), "Home made a frame of the page beside its line");
-    await shot(page, "home-line");
+page.on("framenavigated", (f) => f === page.mainFrame() && tops.push(f.url()));
+await step(`2. Home's account menu, "Account settings": the page is shown in Home at /@${APP}/${NAME}/profile as ${NAME}; no tab opens, the tab stays in Home, the page has no sign-in of its own, the passkey is not asked for`, async () => {
+    const pagesBefore = context.pages().filter((p) => !p.isClosed()).length;
     opened = undefined;
-    await press(page, "#stray-open", "Home's line for the address");
-    tab = await until("the tab the press opens", async () => (opened && !opened.isClosed() ? opened : undefined));
-    // (The network asks which account the page is opened as: the one press there is the account's own name.)
-    const go = tab.locator("button.si-btn", { hasText: `Continue as ${NAME}` });
-    await until(`"Continue as ${NAME}", or the page itself`, async () => hostOf(tab) === `${APP}.${root}` || (await go.isVisible().catch(() => false)));
-    let continued = "";
-    if (hostOf(tab) !== `${APP}.${root}`) {
-        continued = `, "${await press(tab, go, "the network's question, which account")}"`;
-        await tab.waitForURL((u) => u.host === `${APP}.${root}`, { timeout: T });
-    }
+    tops.length = 0;
+    await press(page, "#me", "the bar's account button", "end");
+    await page.locator("#panel-me.open").waitFor({ state: "visible", timeout: T });
+    await shot(page, "account-menu");
+    const row = await press(page, '#panel-me [data-do="account-settings"]', "the account's menu");
+    check(row === "Account settings", `the menu's row says "${row}"`);
+    // (Home asks the App Store and the network about the page's account before it frames it: waited for, not timed.)
+    tab = await until("Home's frame of the Accounts page", async () => ((await homeState()).active === APP ? frameOfPage() : undefined));
     const d = await pageUp();
-    await shot(tab, "page");
-    check(tab.url() === `https://${APP}.${root}/` || tab.url().startsWith(`https://${APP}.${root}/#`), `the page is at ${tab.url()}`);
-    // (A tab of another address: a browser that keeps each address's storage apart has the vault ask for the passkey
-    // there once more. Never more than once, and never for anything but the vault.)
+    await shot(page, "page");
+    check(homeAt() === `/@${APP}/${NAME}/profile`, `Home is at ${homeAt()}`);
+    check(tab.url() === `https://${APP}.${root}/${NAME}/profile`, `the page in the frame is at ${tab.url()}`);
+    // (The account menu is closed: the page is in the stage, a full frame, not in the drop-down.)
+    check(!(await page.locator("#panel-me.open").isVisible().catch(() => false)), "the account's menu is still open over the page");
+    check(await (await tab.frameElement()).evaluate((frame) => !frame.closest(".panel")), "the page's frame is inside a panel of the bar");
+    // (Nothing opened, and the tab never left Home.)
+    check(!opened && context.pages().filter((p) => !p.isClosed()).length === pagesBefore, `a tab or window was opened: ${context.pages().map((p) => p.url()).join(", ")}`);
+    const left = tops.filter((u) => new URL(u).host !== `home.${root}`);
+    check(left.length === 0, `the tab left Home on the way: ${tops.join(" -> ")}`);
+    // (No sign-in of its own: no such control in the page, drawn or not.)
+    check((await tab.locator(by("sign-in")).count()) === 0 && !d.signedOut, "the page shows a sign-in of its own");
+    // (THE PASSKEY: not once. The page acts through Home's session; nothing is entered at another address.)
     const onTheWay = asked().slice(promptsAtSignUp);
-    check(onTheWay.length <= 1 && onTheWay.every((a) => a === "get@vault"), `the passkey was asked for on the way: ${onTheWay.join(", ")}`);
-    return `"${line}Open it"${continued}; the page is up at ${tab.url()} with the tabs ${d.tabs.map((t) => t.name).join(", ")}; the passkey was asked for ${onTheWay.length} time(s) on the way${onTheWay.length ? ` (${onTheWay.join(", ")})` : ""}`;
+    check(onTheWay.length === 0, `the passkey was asked for on the way, ${onTheWay.length} time(s): ${onTheWay.join(", ")}`);
+    return `"${row}"; Home at ${homeAt()}; the tabs ${d.tabs.map((t) => t.name).join(", ")}; passkey prompts on the way: 0 (${ENGINE})`;
 }, true);
 
 // ------------------------------------------------------------------ 3: the account
-await step(`3. the page draws ${NAME}'s account: where the person is, the name, its initial`, async () => {
+await step(`3. the page draws ${NAME}'s account, its name and its initial; Home's bar says where the person is, and the page draws no path of its own`, async () => {
     const d = await drawn();
     check(d.title === "Accounts", `the tab is titled "${d.title}"`);
-    check(d.path.length === 3 && d.path[1] === "Accounts" && d.path[2] === NAME && d.path[0].length > 0, `where the person is: "${d.path.join(" / ")}"`);
+    // (Where the person is: said by Home's bar, drawn in the window. The app's name there is the listing's, or the account's.)
+    const here = page.locator("#here");
+    const bar = words(await here.innerText().catch(() => ""));
+    check(bar.toLowerCase() === "accounts", `Home's bar says the person is at "${bar}"`);
+    check(inWindow(await here.boundingBox(), page.viewportSize()), "Home's bar does not draw where the person is in the window");
+    // (Said once: inside Home the page's own path is not drawn.)
+    check(d.path.length === 0, `the page draws a path of its own inside Home: "${d.path.join(" / ")}"`);
     check(d.name === `@${NAME}`, `the name drawn is "${d.name}", not @${NAME}`);
     check(d.initial === NAME[0].toUpperCase(), `the initial drawn is "${d.initial}"`);
-    return `"${d.path.join(" / ")}", ${d.name}, initial ${d.initial}`;
+    return `Home's bar: "${bar}"; no path in the page; ${d.name}, initial ${d.initial}`;
 });
 
 // ------------------------------------------------------------------ 4: why
 await step(`4. Profile says why ${NAME} may act as the account`, async () => {
     const d = await openTab("profile");
-    check(d.access === "You can act as this account because you are signed in as it.", `Profile says: "${d.access}"`);
+    check(d.access === "Signed in", `Profile says: "${d.access}"`);
     return `"${d.access}"`;
 });
 
@@ -316,21 +341,25 @@ await step(`4. Profile says why ${NAME} may act as the account`, async () => {
 let offered = [];
 await step("5. each tab the page offers shows content of its own, in a person's words", async () => {
     offered = (await drawn()).tabs;
-    check(offered.some((t) => t.id === "profile") && offered.some((t) => t.id === "program"), `the tabs are ${offered.map((t) => t.name).join(", ") || "none"}`);
+    check(offered.some((t) => t.id === "profile") && offered.some((t) => t.id === "services"), `the tabs are ${offered.map((t) => t.name).join(", ") || "none"}`);
     const out = [];
     const seen = new Set();
     for (const t of offered) {
         const d = await openTab(t.id);
-        await shot(tab, `tab-${t.id}`);
-        check(d.hash === (t.id === "profile" ? d.hash : `#${t.id}`), `the tab ${t.name} is at ${d.hash}`);
-        check(d.panel.length >= 40, `the tab ${t.name} shows "${d.panel}"`);
+        await shot(page, `tab-${t.id}`);
+        // (The place is in the address: the page's own path, and Home's address over it.)
+        check(d.place === `/${NAME}/${t.id}`, `the tab ${t.name} is at ${d.place} in the page`);
+        await until(`Home's address for the tab ${t.name}`, async () => homeAt() === `/@${APP}/${NAME}/${t.id}`, 10000);
+        // (Labels, not sentences: a tab shows something, and Profile the one label for the person's own account.)
+        check(d.panel.length > 0, `the tab ${t.name} shows nothing`);
+        if (t.id === "profile") check(d.access === "Signed in", `the tab ${t.name} says "${d.access}" of ${NAME}'s own account`);
         check(!seen.has(d.panel), `the tab ${t.name} shows what another tab shows`);
         seen.add(d.panel);
         const built = BUILT.exec(d.panel);
         check(!built, `the tab ${t.name} says "${built?.[0]}": "${d.panel.slice(Math.max(0, (built?.index ?? 0) - 60), (built?.index ?? 0) + 60)}"`);
         out.push(`${t.name}: ${d.panel.length} characters`);
     }
-    const absent = ["security", "authority"].filter((id) => !offered.some((t) => t.id === id));
+    const absent = ["security"].filter((id) => !offered.some((t) => t.id === id));
     return `${out.join("; ")}${absent.length ? `. NOT OFFERED by the page today: ${absent.join(", ")}` : ""}`;
 });
 
@@ -371,34 +400,45 @@ if (NARROW)
     });
 
 // ------------------------------------------------------------------ 8: trusted apps
-await step('8. Program, "Trusted apps": says that no app is trusted', async () => {
-    await openTab("program");
+await step('8. Services, "Apps you always trust": says that no app is trusted', async () => {
+    await openTab("services");
     const list = await until("the list of trusted apps", async () => {
         const said = await tab.evaluate(() => {
             const box = document.querySelector('[data-testid="trusted"]');
-            return box ? { head: box.querySelector("h2")?.textContent ?? "", empty: box.querySelector('[data-testid="trusted-empty"]')?.textContent ?? "", rows: box.querySelectorAll('[data-testid="trusted-row"]').length } : undefined;
+            return box
+                ? {
+                      head: box.querySelector("h2")?.textContent ?? "",
+                      empty: box.querySelector('[data-testid="trusted-empty"]')?.textContent ?? "",
+                      rows: box.querySelectorAll('[data-testid="trusted-row"]').length,
+                      notLive: document.querySelectorAll('[data-testid="not-live"]').length,
+                      failed: document.querySelector('[data-testid="live-error"]')?.textContent ?? "",
+                  }
+                : undefined;
         });
-        return said;
+        // (The list is what the plugin's live query says: until it has answered, the page says neither a row nor "none".)
+        return said && (said.empty || said.rows || said.failed) ? said : undefined;
     }, 15000);
-    check(list.head === "Trusted apps", `the list is headed "${list.head}"`);
+    check(list.failed === "", `the list could not be read: "${list.failed}"`);
+    check(list.notLive === 0, "the list is marked as not kept current");
+    check(list.head === "Apps you always trust", `the list is headed "${list.head}"`);
     check(list.rows === 0, `a new account has ${list.rows} trusted app(s)`);
     check(list.empty === "No app is trusted.", `the list says "${list.empty}"`);
     return `"${list.empty}"`;
 });
-notRun('Program, "Remove" of a trusted app, and another app asking to replace the program (Allow / Don\'t allow / Always trust): no app of this network asks for it today, so a new account has nothing to answer and nothing to remove');
+notRun('Services, "Remove" of a trusted app, and another app asking to replace the program (Allow / Don\'t allow / Always trust): no app of this network asks for it today, so a new account has nothing to answer and nothing to remove');
 
 // ------------------------------------------------------------------ 9: the program, and where it is replaced
-await step(`9. Program: where ${NAME} cannot be asked for a file, the page says in one plain sentence where the program is replaced, and draws no button for it`, async () => {
-    await openTab("program");
+await step(`9. Services: the page says ${NAME} in one plain sentence where the program is replaced, and draws no button for it`, async () => {
+    await openTab("services");
     let chooser = false;
     const heard = () => void (chooser = true);
-    tab.on("filechooser", heard);
+    page.on("filechooser", heard);
     const look = () =>
         tab.evaluate(() => {
             const text = (node) => (node?.textContent ?? "").replace(/\s+/g, " ").trim();
             const seen = (node) => !!node && node.getClientRects().length > 0;
-            const card = document.querySelector('[data-testid="program"]');
-            const said = card?.querySelector('[data-testid="program-elsewhere"]');
+            const card = document.querySelector('[data-testid="services"]');
+            const said = card?.querySelector('[data-testid="services-elsewhere"]');
             return {
                 card: text(card),
                 said: seen(said) ? text(said) : "",
@@ -406,27 +446,27 @@ await step(`9. Program: where ${NAME} cannot be asked for a file, the page says 
             };
         });
     // (The sentence, or a button: whichever the page draws in that place.)
-    const came = await until("the sentence, or a button, under Program", async () => {
+    const came = await until("the sentence, or a button, under Services", async () => {
         const d = await look();
         return d.said || d.buttons.length ? d : undefined;
     }, 20000);
-    tab.off("filechooser", heard);
-    await shot(tab, "program-elsewhere");
-    notRun("step 9 with a file: the person asked for a file, the file shown checked, the confirming press, the program replaced, the passkey's prompts for it: a page in a browser is given no file to choose today (../SPEC.md, program.replace); it is done in the terminal");
-    check(!came.buttons.length, `a button is drawn under Program where no file can be asked for: ${came.buttons.map((b) => `"${b}"`).join(", ")}`);
-    check(/^(Replacing the program|Adding a program) is done from the terminal for now\.$/.test(came.said), `in the button's place the page says "${came.said}"`);
+    page.off("filechooser", heard);
+    await shot(page, "services-elsewhere");
+    notRun("step 9 with a file: the person asked for a file, the file shown checked, the confirming press, the program replaced, the passkey's prompts for it: a page in a browser is given no file to choose today (../SPEC.md, services.replace); it is done in the terminal");
+    check(!came.buttons.length, `a button is drawn under Services where no file can be asked for: ${came.buttons.map((b) => `"${b}"`).join(", ")}`);
+    check(came.said === "Replacing the program is done from the terminal for now.", `the page says "${came.said}"`);
     const built = BUILT.exec(came.card);
-    check(!built, `THE PAGE SAYS HOW IT IS BUILT under Program: "${came.card}" ("${built?.[0]}")`);
+    check(!built, `THE PAGE SAYS HOW IT IS BUILT under Services: "${came.card}" ("${built?.[0]}")`);
     // (A person can read it where it is: scrolled to, it is in the window.)
-    const line = tab.locator(by("program-elsewhere"));
+    const line = tab.locator(by("services-elsewhere"));
     await line.scrollIntoViewIfNeeded();
-    check(inWindow(await line.boundingBox(), tab.viewportSize()), "the sentence is not in the window when scrolled to");
+    check(inWindow(await line.boundingBox(), page.viewportSize()), "the sentence is not in the window when scrolled to");
     check(!chooser, "a file chooser opened with nothing pressed");
     return `"${came.said}"; no button`;
 });
 
 // ------------------------------------------------------------------ 10: dark and light
-await step("10. Home's Appearance is the page's: Dark, then Light, each after a reload of the page", async () => {
+await step("10. Home's Appearance is the page's: Dark, then Light, each after a reload of Home at the page's place", async () => {
     const look = () =>
         tab.evaluate(() => {
             const lum = (rgb) => {
@@ -438,7 +478,6 @@ await step("10. Home's Appearance is the page's: Dark, then Light, each after a 
             return { ground: lum(body.backgroundColor), ink: lum(body.color), card: lum(card.backgroundColor), sheets: document.styleSheets.length, colours: `${body.backgroundColor} / ${body.color}` };
         });
     const set = async (which) => {
-        await page.bringToFront();
         if (!(await page.locator("#settings").isVisible().catch(() => false))) {
             if (!(await page.locator("#panel-me.open").isVisible().catch(() => false))) await press(page, "#me", "the bar's account button", "end");
             await page.locator("#panel-me.open").waitFor({ state: "visible", timeout: T });
@@ -448,10 +487,12 @@ await step("10. Home's Appearance is the page's: Dark, then Light, each after a 
         if (!(await page.locator(`#settings [data-do="look-${which}"]`).isVisible().catch(() => false))) await press(page, '#settings [data-settings-go="general"]', "Settings, the list of sections");
         await press(page, `#settings [data-do="look-${which}"]`, "Settings, General, Appearance");
         await until(`Home's appearance ${which}`, async () => (await homeState()).appearance === which);
-        await tab.bringToFront();
-        await tab.reload();
-        await pageUp();
-        await shot(tab, which);
+        // (Home, loaded again at the page's place: the address alone brings the page back, in its frame.)
+        await page.goto(`${HOME}/@${APP}/${NAME}/services`);
+        tab = await until("Home's frame of the Accounts page, after the reload", async () => ((await homeState()).active === APP ? frameOfPage() : undefined));
+        const d = await pageUp();
+        check(d.place === `/${NAME}/services` && d.tabs.find((t) => t.id === "services")?.selected, `after the reload the page is at ${d.place}`);
+        await shot(page, which);
         return look();
     };
     const dark = await set("dark");
@@ -461,5 +502,7 @@ await step("10. Home's Appearance is the page's: Dark, then Light, each after a 
     check(light.ground > 0.8 && light.ink < 0.3 && light.card > 0.85, `set to Light, the page is ${light.colours}`);
     return `Dark: ${dark.colours}; Light: ${light.colours}`;
 });
+
+// (No step 11 here: the page's own address typed in a tab ending in Home is walked with the node's server half, which follows this branch.)
 
 await finish();

@@ -6,7 +6,8 @@
 //
 // WHAT IT HOLDS, each on a line of its own ("ok" / "FAIL"), with a picture of each stage in SHOTS:
 //   a  as the person, one Save on the Profile page is ONE transaction of both actions
-//   b  as the person, an auth service that is in no list of theirs is NOT framed
+//   b  as the person, an auth service the store lists (union-vote) that is in no list of theirs, and that no row
+//      of the dock's own menu offers a page of, is NOT framed
 //   b1 as the person, AN ARRIVAL BY ADDRESS at their OWN auth service (in no list, and not in the store by design), on
 //      a fresh load: its page is framed and told the person; the dock does not say it is not one of the apps here
 //   c1 in the team: the same arrival, at the auth service of the rung below (the person's own), is framed too
@@ -31,6 +32,9 @@
 //      at that event's block), no app stays framed and nothing is sent
 //   i  a role the frame does not confirm at all is left with a BLOCKING notice; until OK no app is framed; on OK the
 //      app in front is loaded afresh as the person
+//   at each role entered (c1, e, j): THE ONLY HOSTS OF CLIENT PLUGINS ALIVE are the person's and those of the
+//      accounts on the path now: the host of a role that was left is gone (Chromium, which lists them; the count
+//      follows the depth of the path, not how many roles were entered before)
 //   d, f, g also: where a layer's own page asked, the dock's own approval sheet does not ask as well
 //   k  (ROLES_OWNED=1 only: a chain with owned accounts) an account the person owns, MADE FROM THE COMMAND LINE
 //      (auth-delg::newAccount; no page of Home makes one: an action of auth-delg is sent from its own page) and
@@ -53,7 +57,9 @@
 // FAULTS IT IS KNOWN TO CATCH, each planted in the packages INSTALLED ON THE CHAIN and the walk run against them
 // (2026-12-14; the line that failed is named):
 //   Home, `roleWordFor` answers every app as ordinary (the team's own service told the team)   -> c
-//   Home, `mayFrame` without the stack's auth services                                          -> e
+//   Home, `mayFrame` without the stack's auth services                                          -> e THEN, AND NO
+//   STEP NOW: see the note at e (a row of the dock's menu offers a page of auth-multi, so its page is framed
+//   without the stack). Held by the unit test named there.
 //   Home, a stack that could not be read taken for a refusal (`isRefusal` always true)           -> c2
 //   Home, the account's own auth service asked before it is known who is signed in, and "could not ask" kept as
 //   "it has none" (the tree at e5629a8892, as installed)                                        -> b1
@@ -220,10 +226,39 @@ const typeAndSave = async (value) => {
     await f.click("#save");
     return { f, from, before };
 };
+/**
+ * THE HOSTS OF CLIENT PLUGINS ALIVE IN THE BROWSER NOW: the shared workers named for (person) and (person > role), by
+ * the part of the name after the chain. Chromium tells (its list of targets); null: this engine does not.
+ */
+const hostList = browser.browserType().name() === "chromium" ? await browser.newBrowserCDPSession() : null;
+const hostsAlive = async () => {
+    if (!hostList) return null;
+    const { targetInfos } = await hostList.send("Target.getTargets");
+    return targetInfos.filter((t) => t.type === "shared_worker" && /^psibase-client-host:/.test(t.title)).map((t) => t.title.replace(/^psibase-client-host:[^:]*:/, "")).sort();
+};
+/**
+ * A ROLE ENTERED IS A CHANGE OF HOST, NOT ONE MORE: after `account` is entered, the only hosts alive are the person's
+ * own and those of the accounts ON THE PATH NOW (an account's own auth service is told the rung below it, so two deep
+ * the rung between has a host too). The host of a role that was LEFT (and every plugin instance it started) is gone,
+ * however many roles were entered before: the count follows the depth, not the history. It ends when its last page
+ * has followed, so it is asked until it has (20 s at most).
+ */
+const hostsAfterEntering = async (account) => {
+    if (!hostList) return console.log(`(the hosts alive after entering ${account} are not counted: this engine does not list them)`);
+    const may = [name, ...((await rolePath()) ?? []).slice(1).map((rung) => `${name}>${rung}`)];
+    let alive;
+    for (let i = 0; i < 40; i++) {
+        alive = await hostsAlive();
+        if (alive.every((host) => may.includes(host))) break;
+        await page.waitForTimeout(500);
+    }
+    say(alive.every((host) => may.includes(host)), `ENTERING ${account} LEFT NO HOST ALIVE BUT THOSE OF THE PATH: ${JSON.stringify(alive)} (may: ${JSON.stringify(may)})`);
+};
 const enter = async (account, depth) => {
     await menu();
     await page.locator(`[data-role-enter="${account}"]`).click({ timeout: 20000 });
     await page.waitForFunction((d) => window.__home.role?.path?.length === d, depth, { timeout: T });
+    await hostsAfterEntering(account);
 };
 const strip = () => page.evaluate(() => [...document.querySelectorAll("#ask-strip li")].map((li) => `${li.textContent}:${li.dataset.state}`).join(" > "));
 /** The ask page of `service` in the dock's window. */
@@ -270,10 +305,14 @@ try {
     say(mine.length === 1 && mine[0].slice(0, 2).join() === "profiles::setprofile,profiles::setprovider", `a. AS THE PERSON, ONE SAVE IS ONE TRANSACTION OF BOTH ACTIONS: ${JSON.stringify(mine)}; the page: ${await f.locator("#save-status").innerText()}`);
     await shot("a-person-saved");
 
-    // b. AS THE PERSON: auth-multi is not their auth service and they have not added it.
-    await loadAt("auth-multi", 12);
+    // b. AS THE PERSON: union-vote is not their auth service, they have not added it, and THE STORE LISTS IT (its
+    // package lists itself where it is installed: UnionVote/service/Cargo.toml, `appstore.listIfReady`), so it is
+    // theirs to add: its page in the store, and no frame of it.
+    // (NOT auth-multi: a row of the dock's own menu offers a page of it, and such an app is framed where the
+    // producers speak for its account, listed or not. Home ui/src/arrive.ts `isNetworksOwn`, `offered`.)
+    await loadAt("union-vote", 12);
     let at = await page.evaluate(() => ({ active: window.__home.active ?? null, frames: window.__home.frames }));
-    say(!at.frames.includes("auth-multi") && !frameOf(page, "auth-multi"), `b. AS THE PERSON, AN AUTH SERVICE IN NO LIST OF THEIRS IS NOT FRAMED: ${JSON.stringify(at)}`);
+    say(!at.frames.includes("union-vote") && !frameOf(page, "union-vote"), `b. AS THE PERSON, AN AUTH SERVICE THE STORE LISTS (union-vote), IN NO LIST OF THEIRS AND OFFERED BY NO ROW OF THE DOCK'S MENU, IS NOT FRAMED: ${JSON.stringify(at)}`);
 
     // b1. AS THE PERSON, AN ARRIVAL BY ADDRESS AT THEIR OWN AUTH SERVICE (whichever the accounts service says it is).
     const ownService = await page.evaluate(async (who) => (await (await fetch("/proxy/accounts/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: `{ getAccount(accountName: "${who}") { authService } }` })).json()).data?.getAccount?.authService ?? null, name);
@@ -350,6 +389,15 @@ try {
     await page.locator('[data-do="role-note-close"]').click({ timeout: 2000 }).catch(() => undefined);
 
     // e. TWO DEEP: the union in use (its service: union-vote); auth-multi is the service of the rung below.
+    // (WHAT e NO LONGER CATCHES: "`mayFrame` without the stack's auth services". A row of the dock's own menu offers
+    // a page of auth-multi, so a load at its address is framed where the producers speak for its account, whatever
+    // the stack says: Home ui/src/arrive.ts `isNetworksOwn`, `offered`. e still holds that the page is framed and
+    // TOLD THE PERSON. That fault is held by the unit test "the auth service of EVERY account on the stack in use is
+    // framed, listed in the store or not" (ui/src/arrive.test.ts), and by no step on a chain: f and g put a
+    // layer's page up through the relay, which does not ask `mayFrame` (main.ts `runRelay`, `mayHandWhole`);
+    // roles-x.mjs is one deep, where auth-multi is the account in use's own. What would catch it here: a load, two
+    // deep, at the service of a rung below that THE STORE LISTS and no row offers, which this stack does not have
+    // (union-vote is the service of the top rung).)
     await enter(union, 3);
     await shot("e-entered-union");
     const below = await loadAt("auth-multi");
