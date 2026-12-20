@@ -1,4 +1,5 @@
-// AN APP'S BADGE, READ (src/badge.ts): what a plugin says is held to the form and refused whole where it is not it;
+// AN APP'S BADGE, READ (src/badge.ts): what a plugin says is held to the form and refused whole where it is not it
+// (a notice of a time that has not come is not refused: it is held back, and the rest stands);
 // Home's part for one app's channel (listen, ask once, follow the event, say which notices are new, never another
 // account's); several apps' notices as one list; the address a press opens. And the stand-in for Home that an
 // app's own tests use (src/badge-stand-in.ts).
@@ -49,7 +50,7 @@ const wrongRows = (rows, valueOf) => rows.map(([what, want, show]) => [show ?? w
 // readBadge
 
 test("the text a page is handed is read: the form's members, each id held exactly", () => {
-    assert.deepEqual(read(JSON.parse(AS_A_PAGE_IS_HANDED_IT)), { ok: true, badge: TWO });
+    assert.deepEqual(read(JSON.parse(AS_A_PAGE_IS_HANDED_IT)), { ok: true, badge: TWO, held: 0 });
 });
 
 test("an id is a 64-bit number, as a number up to 2^53 - 1 or as digits in text: held as a BigInt, and nothing else is one", () => {
@@ -97,7 +98,7 @@ test("what is not a badge at all is refused: no object, no list of notices, a no
     for (const notices of [undefined, null, "none", {}, 3]) assert.equal(verdict({ count: 0, notices }), "notices", JSON.stringify(notices));
     for (const one of [null, "notice", 7, [said(1)]]) assert.equal(verdict({ count: 1, notices: [one] }), "notices", JSON.stringify(one));
     // No notices is a badge: a count alone.
-    assert.deepEqual(read({ count: 3, notices: [] }), { ok: true, badge: { count: 3, notices: [] } });
+    assert.deepEqual(read({ count: 3, notices: [] }), { ok: true, badge: { count: 3, notices: [] }, held: 0 });
 });
 
 test("nine notices: the whole value is refused, not cut to eight", () => {
@@ -200,16 +201,64 @@ test("`at` is a whole number of 32 bits", () => {
     assert.deepEqual(wrong, []);
 });
 
-test("an `at` later than the newest block the caller knows refuses the app's WHOLE value", () => {
-    const value = (at) => ({ count: 3, notices: [said(3), said(2, { at }), said(1)] });
-    assert.equal(verdict(value(NOW)), "taken", "the newest block's own time is not later");
-    assert.equal(verdict(value(NOW + 1)), "later");
-    assert.equal(verdict(value(NOW + 1), NOW + 1), "taken", "it is the caller who says the time");
-    // A caller that names no time is told nothing is in time: it fails closed.
-    assert.equal(verdict(value(NOW), NaN), "later");
-    assert.deepEqual(readBadge(value(NOW), {}), { ok: false, why: "later" });
-    // (No notices: nothing is later than anything.)
-    assert.equal(verdict({ count: 1, notices: [] }, NaN), "taken");
+/** Three notices as a plugin says them, the middle one (id 2) of the time `at`. */
+const middleAt = (at) => ({ count: 3, notices: [said(3), said(2, { at }), said(1)] });
+/** Two notices, both of times after NOW. */
+const BOTH_LATER = { count: 2, notices: [said(2, { at: NOW + 5 }), said(1, { at: NOW + 9 })] };
+/** The ids the reader gives, newest first; false where it refused. */
+const idsOf = (got) => got.ok && got.badge.notices.map((n) => n.id);
+
+test("a notice whose `at` is later than the newest block the caller knows is HELD BACK: left out of what is given, and the rest of the value stands", () => {
+    assert.deepEqual(idsOf(read(middleAt(NOW))), [3n, 2n, 1n], "the newest block's own time is not later");
+    assert.deepEqual(idsOf(read(middleAt(NOW + 1))), [3n, 1n], "one second later: held back, and the two beside it given");
+    // Every notice of the value held back: it is a badge still, with no notices to show.
+    assert.deepEqual(idsOf(read(BOTH_LATER)), []);
+});
+
+test("the count is the app's own: a held notice does not change it", () => {
+    const one = read(middleAt(NOW + 1));
+    assert.equal(one.ok && one.badge.count, 3);
+    const both = read(BOTH_LATER);
+    assert.equal(both.ok && both.badge.count, 2, "also where every notice is held back");
+});
+
+test("the reader says how many notices it held back", () => {
+    const held = (value) => {
+        const got = read(value);
+        return got.ok ? got.held : got.why;
+    };
+    assert.equal(held(middleAt(NOW)), 0);
+    assert.equal(held(middleAt(NOW + 1)), 1);
+    assert.equal(held({ count: 4, notices: [said(4, { at: NOW + 5 }), said(3), said(2, { at: NOW + 9 }), said(1, { at: NOW + 1 })] }), 3);
+});
+
+test("a held notice is held to the form like any other: one that is not the form refuses the whole value, and it counts among the eight and among the ids", () => {
+    const later = { at: NOW + 60 };
+    const upTo = (n) => Array.from({ length: n }, (_, i) => said(i + 1));
+    const rows = [
+        [{ count: 2, notices: [said(2, { ...later, path: "//x" }), said(1)] }, "path", "a held notice with a path outside the app"],
+        [{ count: 2, notices: [said(2, { ...later, title: "a".repeat(81) }), said(1)] }, "title", "a held notice with a title too long"],
+        [{ count: 2, notices: [said(5, later), said(5)] }, "same-id", "a held notice with the id of one that is given"],
+        [{ count: 2, notices: [said(5, later), said(5, later)] }, "same-id", "two held notices of one id"],
+        [{ count: 9, notices: [...upTo(8), said(9, later)] }, "too-many", "eight notices and a held one"],
+        [{ count: 8, notices: [...upTo(7), said(8, later)] }, "taken", "seven notices and a held one"],
+    ];
+    assert.deepEqual(wrongRows(rows, (value) => value), []);
+});
+
+test("a caller that names no time is given no notice: the value is refused whole, not held back", () => {
+    const why = (value, notAfter) => {
+        const got = readBadge(value, { notAfter });
+        return got.ok ? "taken" : got.why;
+    };
+    const noTime = [NaN, undefined, null, String(NOW)];
+    assert.deepEqual(
+        noTime.map((notAfter) => [String(notAfter), why(middleAt(NOW), notAfter)]).filter(([, got]) => got !== "not-after"),
+        [],
+    );
+    assert.deepEqual(readBadge(middleAt(NOW), {}), { ok: false, why: "not-after" });
+    // (No notices: there is nothing to place in time.)
+    assert.equal(why({ count: 1, notices: [] }, NaN), "taken");
 });
 
 test("two notices of one id: the whole value is refused, also where one says it as a number and one as text", () => {
@@ -226,7 +275,7 @@ test("the notices are given newest first by id, whatever order the app said them
 
 test("what is given is the form's members and nothing a plugin put beside them", () => {
     const got = read({ count: 1, more: true, html: "<b>", notices: [{ ...said(4), html: "<img src=x>", more: 1 }] });
-    assert.deepEqual(got, { ok: true, badge: { count: 1, notices: [given(4)] } });
+    assert.deepEqual(got, { ok: true, badge: { count: 1, notices: [given(4)] }, held: 0 });
 });
 
 // ---------------------------------------------------------------------
@@ -300,6 +349,42 @@ test("an app with no `badge` method has no badge, silently: nothing shown, nothi
     assert.deepEqual(f.seen(), { count: 1, listed: [4n], announced: [], mark: 4n });
 });
 
+/** What a page is told when a plugin refuses to answer: right after its account changed the library's own `answer` does (badge.rs). */
+const notYet = () => Object.assign(new Error("badge: the account this badge is of is not the one signed in"), { name: "ClientPluginError", source: "plugin" });
+
+test("any failure of the first ask is `no badge yet`, not the end: nothing is shown, and the next `badge_changed` is the first value (it sets the mark and announces nothing)", async () => {
+    const c = channelOf();
+    const f = follow(c);
+    await c.fail(notYet());
+    assert.deepEqual(f.pictures, [], "the failure is shown to nobody");
+    assert.equal(c.asks(), 1);
+    // The plugin has read the account's data, and says so.
+    c.emit(badgeOf(2, 7, 5));
+    assert.deepEqual(f.seen(), { count: 2, listed: [7n, 5n], announced: [], mark: 7n });
+    // From there on it is followed as after any first value.
+    c.emit(badgeOf(3, 9, 7, 5));
+    assert.deepEqual(f.seen(), { count: 3, listed: [9n, 7n, 5n], announced: [9n], mark: 9n });
+});
+
+test("an ask that fails in a session begun after another (the plugin was started again) is `no badge yet` too: the emptied picture stays, and the next `badge_changed` is taken", async () => {
+    const c = channelOf();
+    const f = follow(c);
+    await c.answer(badgeOf(2, 7, 5));
+    c.session(ALICE);
+    await c.fail(notYet());
+    assert.deepEqual(
+        f.pictures.map((p) => [p.count, p.refused]),
+        [
+            [2, undefined],
+            [0, undefined],
+        ],
+        "the picture emptied when the session ended, and nothing of the failure",
+    );
+    c.emit(badgeOf(3, 8, 7, 5));
+    assert.deepEqual(f.seen(), { count: 3, listed: [8n, 7n, 5n], announced: [8n], mark: 8n }, "what is above the account's mark is new");
+    assert.equal(c.asks(), 2);
+});
+
 test("a first answer with no mark sets the mark and announces nothing; after it only an id above the mark is announced, once", async () => {
     const c = channelOf();
     const f = follow(c);
@@ -337,20 +422,12 @@ test("a first answer with no notices sets the mark below every id: the first not
     assert.deepEqual(f.seen(), { count: 1, listed: [0n], announced: [0n], mark: 0n });
 });
 
-test("a value that is refused is no badge: nothing listed, nothing announced, the mark where it was; `again` reads it as of a newer block", async () => {
+test("a value that is refused is no badge: nothing listed, nothing announced, the mark where it was, and what was shown before is not kept in its place", async () => {
     const c = channelOf();
     const f = follow(c, { mark: 7n });
-    await c.answer({ count: 2, notices: [said(9, { at: NOW + 60 }), said(7)] });
-    assert.deepEqual(f.seen(), { count: 0, listed: [], announced: [], mark: 7n, refused: "later" });
-    // The caller learns of a block that is not yet late enough, then of one that is. The app is asked nothing.
-    f.notAfter = NOW + 59;
-    f.follower.again();
-    assert.deepEqual(f.seen(), { count: 0, listed: [], announced: [], mark: 7n, refused: "later" });
-    f.notAfter = NOW + 60;
-    f.follower.again();
+    await c.answer(badgeOf(2, 9, 7));
     assert.deepEqual(f.seen(), { count: 2, listed: [9n, 7n], announced: [9n], mark: 9n });
-    assert.equal(c.asks(), 1);
-    // A good value, then one that is not the form: what was shown is not kept in its place.
+    // A good value, then one that is not the form.
     c.emit({ count: 1, notices: [said(10, { path: "//x" })] });
     assert.deepEqual(f.seen(), { count: 0, listed: [], announced: [], mark: 9n, refused: "path" });
     // An event that carries no badge is refused as any other value that is not one.
@@ -358,6 +435,73 @@ test("a value that is refused is no badge: nothing listed, nothing announced, th
     assert.deepEqual(f.seen(), { count: 0, listed: [], announced: [], mark: 9n, refused: "not-a-badge" });
     [...c.events].forEach((handler) => handler({ count: 1, notices: [] }));
     assert.deepEqual(f.seen(), { count: 0, listed: [], announced: [], mark: 9n, refused: "not-a-badge" });
+});
+
+/**
+ * Home's part with the mark at 7, and an app that answers three notices: 9 and 8 and 7, the one of id `held` being
+ * of a time 60 seconds after the newest block Home knows. `at(seconds)`: Home learns of a block of that time.
+ */
+const withOneHeld = async (held) => {
+    const c = channelOf();
+    const f = follow(c, { mark: 7n });
+    await c.answer({ count: 3, notices: [9, 8, 7].map((id) => said(id, id === held ? { at: NOW + 60 } : {})) });
+    f.at = (seconds) => ((f.notAfter = seconds), f.follower.again(), f.seen());
+    return { c, f };
+};
+
+test("a held notice is not there for a person: it is not listed and the picture says nothing of it, and the count is the app's own", async () => {
+    const { f } = await withOneHeld(9);
+    assert.deepEqual(f.last().notices, [given(8), given(7)]);
+    assert.equal(f.last().count, 3);
+    assert.deepEqual(Object.keys(f.last()).sort(), ["announced", "count", "mark", "notices"]);
+});
+
+test("a held notice is not announced", async () => {
+    const { f } = await withOneHeld(9);
+    assert.deepEqual(f.seen().announced, [8n]);
+});
+
+test("a held notice does not move the mark", async () => {
+    const { f } = await withOneHeld(9);
+    assert.equal(f.seen().mark, 8n);
+});
+
+test("`again` gives a held notice when the caller's time has reached it, not a second before, and asks the app nothing", async () => {
+    const { c, f } = await withOneHeld(9);
+    assert.deepEqual(f.at(NOW + 59).listed, [8n, 7n]);
+    assert.deepEqual(f.at(NOW + 60).listed, [9n, 8n, 7n]);
+    assert.equal(c.asks(), 1);
+});
+
+test("a held notice that is given with its id above the mark is announced then, once, and the mark moves to it", async () => {
+    const { f } = await withOneHeld(9);
+    const steps = [f.at(NOW + 59), f.at(NOW + 60), f.at(NOW + 61), f.at(NOW + 62)];
+    assert.deepEqual(
+        steps.map((s) => [s.announced, s.mark]),
+        [
+            [[], 8n],
+            [[9n], 9n],
+            [[], 9n],
+            [[], 9n],
+        ],
+    );
+});
+
+test("a held notice that is given with its id not above the mark is shown and not announced", async () => {
+    // 9 was announced while 8 was held back: the mark is above 8 when its time comes.
+    const { f } = await withOneHeld(8);
+    assert.deepEqual(f.seen(), { count: 3, listed: [9n, 7n], announced: [9n], mark: 9n });
+    assert.deepEqual(f.at(NOW + 60), { count: 3, listed: [9n, 8n, 7n], announced: [], mark: 9n });
+});
+
+test("a first answer whose only notices are held sets the mark as one with no notices does: the notice is announced when its time comes", async () => {
+    const c = channelOf();
+    const f = follow(c);
+    await c.answer({ count: 1, notices: [said(4, { at: NOW + 3 })] });
+    assert.deepEqual(f.seen(), { count: 1, listed: [], announced: [], mark: -1n });
+    f.notAfter = NOW + 3;
+    f.follower.again();
+    assert.deepEqual(f.seen(), { count: 1, listed: [4n], announced: [4n], mark: 4n });
 });
 
 test("when the plugin is started again for the same account, what was read is void: emptied, asked once more, and the old question's answer is dropped", async () => {
@@ -421,7 +565,7 @@ test("after `stop` nothing is followed, shown or announced", async () => {
     assert.equal(f2.pictures.length, 1);
 });
 
-test("the follower starts no timer, whatever comes: a failed question, values, a refusal, a session's end", async () => {
+test("the follower starts no timer, whatever comes: a failed question, values, a held notice, a refusal, a session's end", async () => {
     const real = { setTimeout: globalThis.setTimeout, setInterval: globalThis.setInterval };
     const timers = [];
     globalThis.setTimeout = (...a) => (timers.push("setTimeout"), real.setTimeout(...a));
@@ -432,7 +576,9 @@ test("the follower starts no timer, whatever comes: a failed question, values, a
         await c.fail(new Error("the plugin is not there"));
         c.emit(badgeOf(1, 4));
         c.emit({ count: 1, notices: [said(5, { at: NOW + 1 })] });
+        f.notAfter = NOW + 1;
         f.follower.again();
+        c.emit({ count: 1, notices: [said(6, { path: "//x" })] });
         c.session(ALICE);
         await c.fail(new Error("the session ended"));
         c.session(BOBBY);
@@ -509,7 +655,7 @@ test("the stand-in: after the account changed nothing of the account before is s
     assert.equal(fake.asked, 2);
 });
 
-test("the stand-in: `settled` waits for an app that answers late, an app with no `badge` shows nothing, and a newer block is Home's to say", async () => {
+test("the stand-in: `settled` waits for an app that answers late, an app with no `badge` shows nothing, and after `stop` nothing is followed", async () => {
     // An answer that takes a while.
     let answer;
     const slow = { call: () => new Promise((resolve) => (answer = resolve)), on: () => () => undefined };
@@ -527,16 +673,38 @@ test("the stand-in: `settled` waits for an app that answers late, an app with no
     await none.settled();
     assert.deepEqual([none.count, none.notices, none.refused, none.pictures], [0, [], undefined, []]);
 
-    // A notice of a block Home has not heard of yet: refused, and taken when Home hears of it.
-    const fake = appFake({ count: 1, notices: [said(4, { at: NOW + 3 })] });
-    const early = homeStandIn(fake.channel, { account: ALICE, notAfter: NOW, mark: 0n });
-    await early.settled();
-    assert.deepEqual([early.count, early.refused], [0, "later"]);
-    early.newestBlock(NOW + 3);
-    assert.deepEqual([early.count, early.refused, early.announced.map((n) => n.id)], [1, undefined, [4n]]);
-    early.stop();
+    // `stop`.
+    const fake = appFake(badgeOf(1, 4));
+    const let_go = homeStandIn(fake.channel, { account: ALICE, notAfter: NOW });
+    await let_go.settled();
+    let_go.stop();
     fake.change(badgeOf(2, 5, 4));
-    assert.equal(early.count, 1, "after `stop` it follows nothing");
+    assert.equal(let_go.count, 1, "after `stop` it follows nothing");
+});
+
+test("the stand-in holds back a notice of a time Home has not heard of, as Home does: not listed, not announced, the count the app's own; `newestBlock` gives it at its time", async () => {
+    const fake = appFake({ count: 2, notices: [said(5, { at: NOW + 3 }), said(4)] });
+    const home = homeStandIn(fake.channel, { account: ALICE, notAfter: NOW, mark: 0n });
+    await home.settled();
+    const shown = () => ({ count: home.count, refused: home.refused, listed: home.notices.map((n) => n.id), announced: home.announced.map((n) => n.id), mark: home.mark });
+    const before = { count: 2, refused: undefined, listed: [4n], announced: [4n], mark: 4n };
+    assert.deepEqual(shown(), before);
+    home.newestBlock(NOW + 2);
+    assert.deepEqual(shown(), before, "a block that is not yet late enough");
+    home.newestBlock(NOW + 3);
+    assert.deepEqual(shown(), { count: 2, refused: undefined, listed: [5n, 4n], announced: [4n, 5n], mark: 5n });
+    assert.equal(fake.asked, 1, "the app was asked nothing more");
+});
+
+test("the stand-in: an app whose plugin cannot answer yet has no badge yet: `settled` resolves, nothing is shown, and its next `badge_changed` is the first value", async () => {
+    // (The fake holds no value: its `badge` fails, as a plugin's does right after its account changed.)
+    const fake = appFake(undefined);
+    const home = homeStandIn(fake.channel, { account: ALICE, notAfter: NOW });
+    await home.settled();
+    assert.deepEqual([home.count, home.refused, home.pictures], [0, undefined, []]);
+    fake.change(badgeOf(2, 7, 5));
+    assert.deepEqual([home.count, home.notices.map((n) => n.id), home.announced, home.mark], [2, [7n, 5n], [], 7n]);
+    assert.equal(fake.asked, 1);
 });
 
 // ---------------------------------------------------------------------

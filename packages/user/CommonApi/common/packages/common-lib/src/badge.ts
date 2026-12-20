@@ -8,7 +8,9 @@
 //
 // This file is the reading side:
 //   - `readBadge(value, { notAfter })`: what a plugin said, held to the form. IT TRUSTS NOTHING. A value that is not
-//     the form in every member is refused WHOLE, and the app then has no badge.
+//     the form in every member is refused WHOLE, and the app then has no badge. ONE THING IS NOT A REFUSAL: a notice
+//     whose `at` is later than `notAfter` is HELD BACK (left out of what is given, the rest of the value standing)
+//     until the chain's time has reached it.
 //   - `followBadge(channel, options, show)`: Home's part for ONE app's channel: listen, ask once, follow the event,
 //     and say which notices are new.
 //   - `mergeNotices(apps)`: several apps' notices as one list.
@@ -39,11 +41,15 @@ export type BadgeNotice = { id: bigint; title: string; text: string; path: strin
 /** An app's badge. `count`: how many things wait for the person (0: no badge). `notices`: newest first. */
 export type Badge = { count: number; notices: BadgeNotice[] };
 /**
- * Why a value was refused: the member that is not the form's. "later": a notice's `at` is after `notAfter`.
- * For a developer: a person is shown nothing of it.
+ * Why a value was refused: the member that is not the form's. "not-after": the CALLER named no time (its `notAfter`
+ * is no number), so no notice can be told to be in time. For a developer: a person is shown nothing of it.
  */
-export type BadgeRefusal = "not-a-badge" | "count" | "notices" | "too-many" | "id" | "same-id" | "title" | "text" | "path" | "at" | "later";
-export type BadgeRead = { ok: true; badge: Badge } | { ok: false; why: BadgeRefusal };
+export type BadgeRefusal = "not-a-badge" | "count" | "notices" | "too-many" | "id" | "same-id" | "title" | "text" | "path" | "at" | "not-after";
+/**
+ * What was read. `held`: how many of the app's notices were HELD BACK, their `at` being later than `notAfter` (they
+ * are not in `badge.notices`). For a caller's own log: a person is shown nothing of it.
+ */
+export type BadgeRead = { ok: true; badge: Badge; held: number } | { ok: false; why: BadgeRefusal };
 
 const U32_MAX = 0xffff_ffff;
 const U64_MAX = (1n << 64n) - 1n;
@@ -109,9 +115,15 @@ const newestFirst = (a: bigint, b: bigint) => (a < b ? 1 : a > b ? -1 : 0);
  *   - a title and a text are text of at most `BADGE_LINE_MAX` characters (over: refused, not cut);
  *   - a path is a place inside the app (`badgePathAllowed`);
  *   - an id is a 64-bit number, as a number or as digits in text, and no two notices have the same;
- *   - `at` is a whole number of 32 bits, and NOT LATER THAN `notAfter`. One notice that is later refuses the app's
- *     whole value: no app puts itself at the top of everybody's list by naming a time that has not come. (Whether a
- *     plugin's `at` is a block's time or its author's word is the plugin's business: both are read alike.)
+ *   - `at` is a whole number of 32 bits;
+ *   - `notAfter` is a number, where there is a notice to place in time (a caller that names no time is given none).
+ * ONE THING IS NOT A REFUSAL. A notice whose `at` is LATER THAN `notAfter` is HELD BACK: it is left out of what is
+ * given, `held` counts it, and the rest of the value stands. (For an item that is not on the chain `at` is its
+ * author's word: one letter stamped with a time that has not come must not take the person's whole badge away. And
+ * no app puts itself at the top of everybody's list by naming such a time: the notice is not listed until the chain's
+ * time has reached it. Whether a plugin's `at` is a block's time or its author's word is the plugin's business: both
+ * are read alike.) A held notice is held to the form like any other, and counts among the eight and among the ids.
+ * `count` is the app's own: a held notice does not change it.
  * What it gives is the form's members and nothing else a plugin put beside them, the notices newest first by id.
  */
 export const readBadge = (value: unknown, { notAfter }: { notAfter: number }): BadgeRead => {
@@ -121,7 +133,8 @@ export const readBadge = (value: unknown, { notAfter }: { notAfter: number }): B
     if (!isU32(count)) return refused("count");
     if (!Array.isArray(said)) return refused("notices");
     if (said.length > BADGE_NOTICES_MAX) return refused("too-many");
-    const notices: BadgeNotice[] = [];
+    if (said.length && (typeof notAfter !== "number" || Number.isNaN(notAfter))) return refused("not-after");
+    const all: BadgeNotice[] = [];
     for (const one of said as unknown[]) {
         if (!isRecord(one)) return refused("notices");
         const id = readId(one.id);
@@ -131,13 +144,12 @@ export const readBadge = (value: unknown, { notAfter }: { notAfter: number }): B
         if (!isLine(text)) return refused("text");
         if (typeof path !== "string" || !badgePathAllowed(path)) return refused("path");
         if (!isU32(at)) return refused("at");
-        // (Not `at > notAfter`: a `notAfter` that is no number refuses too.)
-        if (!(at <= notAfter)) return refused("later");
-        notices.push({ id, title, text, path, at });
+        all.push({ id, title, text, path, at });
     }
-    notices.sort((a, b) => newestFirst(a.id, b.id));
-    if (notices.some((notice, i) => i > 0 && notice.id === notices[i - 1].id)) return refused("same-id");
-    return { ok: true, badge: { count, notices } };
+    all.sort((a, b) => newestFirst(a.id, b.id));
+    if (all.some((notice, i) => i > 0 && notice.id === all[i - 1].id)) return refused("same-id");
+    const notices = all.filter((notice) => notice.at <= notAfter);
+    return { ok: true, badge: { count, notices }, held: all.length - notices.length };
 };
 
 /**
@@ -159,7 +171,7 @@ export type BadgeChannelOfAPage = Fits<ClientPlugin>;
 export type BadgePicture = {
     /** The count on the app's icon; 0: none. */
     count: number;
-    /** The app's notices, newest first. */
+    /** The app's notices, newest first: those whose time has come (`readBadge`). */
     notices: BadgeNotice[];
     /** Those of them that are NEW at this step (above the mark as it was), newest first: to be announced, once, now. */
     announced: BadgeNotice[];
@@ -175,7 +187,8 @@ export type BadgePicture = {
 export type BadgeFollower = {
     /**
      * What the app last said is read AGAIN, as of the `notAfter` of now: for the caller to call when it learns of a
-     * newer block. (A value refused as "later" is taken once its time has come. Nothing is asked of the app.)
+     * newer block. (A notice that was held back is given once its time has come: announced if its id is above the
+     * mark, shown without announcing if not. Nothing is asked of the app.)
      */
     again(): void;
     /** Nothing more is followed, shown or announced. */
@@ -187,15 +200,22 @@ export type BadgeFollower = {
  * `badge` ONCE, then follows the event: no timer, no second ask, no clock. `show` is handed the picture at every
  * step.
  *   - An app with no `badge` method has no badge, silently: nothing is shown, logged or asked again.
+ *   - ANY FAILURE OF THE ASK IS "NO BADGE YET", NOT THE END. (A plugin refuses to answer right after its account
+ *     changed, until it has read the new account's data, and says nothing meanwhile.) Nothing is shown, logged or
+ *     asked again; the follower keeps listening, and the next `badge_changed` for the account is its first value,
+ *     read exactly as a first answer is (with no mark from before, it sets the mark and announces nothing).
  *   - `notAfter()`: the time, in seconds, of the newest block the caller knows, asked for at each value (`readBadge`).
  *     A value that is refused is no badge: count 0, no notices, and `refused` says why.
+ *   - A notice the reader HELD BACK (its `at` is later than `notAfter()`) is not there for a person: not listed, not
+ *     announced, and the mark does not move for it. The count is the app's own and stands. The picture says nothing
+ *     of it. When `again` is called and the time has reached it, it is a notice like any other.
  *   - NEVER ANOTHER ACCOUNT'S: a value (an answer or an event) that arrives while the channel does not run as
  *     `account` is dropped, and when the channel's account changes the picture is emptied.
  *   - `mark`: "shown up to here", as an earlier follower left it for this account, app and chain; none on a device
  *     that never read this app's badge. The notices ABOVE it are the new ones: they are handed to `show` as
  *     `announced`, once, and the mark moves up to the newest of them. A FIRST value with no mark SETS the mark and
- *     ANNOUNCES NOTHING (what was there before the device first looked is not news). An id that is not above the
- *     mark is never announced.
+ *     ANNOUNCES NOTHING (what was there before the device first looked is not news); where it has no notices, or
+ *     none but held ones, the mark is set below every id. An id that is not above the mark is never announced.
  *   - When the channel's session is over and the account is the same (the plugin was started again), what was read
  *     is void: the picture is emptied and `badge` is asked once of the new session.
  */
@@ -233,7 +253,8 @@ export const followBadge = (channel: BadgeChannel, options: { account: string; m
             (value) => {
                 if (asked === asks && mine()) take(value);
             },
-            // (No `badge` method, or no answer: no badge. Silently.)
+            // (No `badge` method, or a plugin that cannot answer yet: no badge yet. Silently; the event is followed
+            // all the same, and what it says first is the first value.)
             () => undefined,
         );
     };

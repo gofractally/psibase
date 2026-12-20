@@ -5,8 +5,9 @@
 //
 //     // `channel`: the app's client-plugin channel, real or the app's fake. Two members are used:
 //     //     call("badge") -> Promise of the badge          on("badge_changed", ({ badge }) => ...) -> the stop
-//     // `notAfter`: the time, in seconds, of the newest block Home knows. A notice whose `at` is later refuses
-//     // the app's WHOLE value: make it no earlier than the newest `at` the test's data has.
+//     // `notAfter`: the time, in seconds, of the newest block Home knows. A notice whose `at` is later is HELD
+//     // BACK (not listed, not announced; the count stands) until `home.newestBlock(seconds)` reaches it: make it
+//     // no earlier than the newest `at` the test's data has, unless that is what the test is about.
 //     const home = homeStandIn(channel, { account: "alice-4821", notAfter: 1_800_000_500 });
 //     await home.settled();                      // the app answered `badge`
 //     expect(home.refused).toBeUndefined();      // (else: which member of the value is not the form's)
@@ -41,9 +42,12 @@ export type HomeStandIn = {
     readonly refused: BadgeRefusal | undefined;
     /** Every picture so far, in order. */
     readonly pictures: BadgePicture[];
-    /** Resolves when the app has answered what it was asked (or failed to). */
+    /**
+     * Resolves when the app has answered what it was asked, or failed to. (A failure is "no badge yet": nothing is
+     * shown, and the app's next `badge_changed` is taken as its first value.)
+     */
     settled(): Promise<void>;
-    /** Home learns of a newer block, of time `seconds`: what the app last said is read again. */
+    /** Home learns of a newer block, of time `seconds`: what the app last said is read again (a notice held back until then is given). */
     newestBlock(seconds: number): void;
     /** THE ACCOUNT CHANGED: the channel runs as `to` now (the account this stand-in was made for, or another). */
     accountChanged(to: string): void;
