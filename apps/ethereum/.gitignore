@@ -1,6 +1,5 @@
 # Everything a build makes.
 /target/
-/cli/target/
 /offchain/fixtures/target/
 /ethereum.app/
 /ethereum.app.new/

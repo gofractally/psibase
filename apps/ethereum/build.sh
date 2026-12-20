@@ -1,15 +1,15 @@
 #!/bin/sh
 # Builds the Ethereum bridge and puts together the folder to deploy.
 #
-#   ./build.sh          build the service, the query service and the client
-#                       plugin; the result is ethereum.app/
+#   ./build.sh          build the service, the query service, the client
+#                       plugin and the terminal view; the result is ethereum.app/
 #   ./build.sh test     run every test (no node needed)
 #   ./build.sh fixtures write the Ethereum test evidence again: this app's
 #                       core/fixtures/vault-fixture.json (offchain/fixtures
 #                       runs the checked-in vault in an EVM) and, from it,
 #                       the relay's core/fixtures/relay-fixture.json
 #
-# It needs, on PATH: cargo (with the target wasm32-wasip1), node 22, unzip,
+# It needs, on PATH: cargo (with the targets wasm32-wasip1 and wasm32-unknown-unknown), node 22, unzip,
 # and psibase's own tools `cargo-psibase` and `psitest`. Two settings, both
 # optional inside the psibase repository:
 #
@@ -66,6 +66,9 @@ test)
     # the node, the wallet's plugin and the relay's plugin, and hold the
     # published schema to what the plugin answers.
     cargo test -p ethereum-client-api -p ethereum-client-plugin
+    # The terminal view: its prepared queries are opened on the plugin
+    # itself, behind the same played host, and its screen is read as text.
+    cargo test -p ethereum-cli-view
     # The service and the query service on a simulated chain, with the
     # relay's and the signing app's packages beside them (service/src/tests.rs).
     cargo psibase test -p ethbridge
@@ -82,6 +85,10 @@ esac
 # and for the events the service says, and so the psibase crate, which
 # needs the WASI target.)
 cargo build --release --target wasm32-wasip1 -p ethereum-client-plugin
+# The terminal view: a second view of that plugin. Plain wasm, with no
+# crate of the chain's: its queries are prepared against the schema the
+# plugin publishes (client-plugin/api/schema.bin).
+cargo build --release --target wasm32-unknown-unknown -p ethereum-cli-view
 
 # The service and the query service, as the package the tests install.
 cargo psibase package -p ethbridge-pkg
