@@ -2,7 +2,7 @@
 // long ago a notice is by the chain's time, which notices were not seen, and what a device keeps.
 import { describe, expect, it } from "vitest";
 
-import { COUNT_MOST, MARKS_MOST, type Marks, agoOf, countOn, countText, marksOf, unseenOf, withMarks } from "./badge-core";
+import { COUNT_MOST, MARKS_MOST, type Marks, SWITCHES_MOST, agoOf, badgeTurned, countOn, countText, followedOf, followsBadge, marksOf, switchesOf, unseenOf, withMarks } from "./badge-core";
 
 describe("a count as an icon carries it", () => {
     it("none, and anything that is no whole number above none, is nothing drawn", () => {
@@ -131,5 +131,41 @@ describe("what a device keeps: the marks, for one account on one chain", () => {
         expect(Object.keys(JSON.parse(text)["chain-a"]["17"]).length).toBe(MARKS_MOST);
         const over = JSON.stringify({ "chain-a": { "17": Object.fromEntries([...many].map(([app, { seen }]) => [app, { seen: String(seen) }])) } });
         expect(marksOf(over, "chain-a", "17", isApp).size).toBe(MARKS_MOST);
+    });
+});
+
+describe("the switch of each app", () => {
+    const isApp = (name: string) => /^[a-z][a-z0-9-]*$/.test(name);
+    it("an app that is not named is followed: every app is on from the start", () => {
+        expect(followsBadge(undefined, "wallet1")).toBe(true);
+        expect(followsBadge({}, "wallet1")).toBe(true);
+        expect(followsBadge({ chat2: false }, "wallet1")).toBe(true);
+        // (A name every object has is an app's name like any other.)
+        expect(followsBadge({}, "constructor")).toBe(true);
+    });
+    it("an app that was switched off is not followed, and only that app", () => {
+        expect(followsBadge({ chat2: false }, "chat2")).toBe(false);
+        expect(followedOf(["wallet1", "chat2", "mail3"], { chat2: false })).toEqual(["wallet1", "mail3"]);
+        expect(followedOf(["mail3", "wallet1"], undefined)).toEqual(["mail3", "wallet1"]);
+    });
+    it("turned off, an app has its one entry; turned on again it has none; every other app's is as it was", () => {
+        const off = badgeTurned({ chat2: false }, "wallet1", false);
+        expect(off).toEqual({ chat2: false, wallet1: false });
+        expect(badgeTurned(off, "chat2", true)).toEqual({ wallet1: false });
+        expect(badgeTurned(undefined, "wallet1", true)).toEqual({});
+        expect(badgeTurned(undefined, "wallet1", false)).toEqual({ wallet1: false });
+        // (Turned off twice is off once; and what was handed in is not changed.)
+        expect(badgeTurned(off, "wallet1", false)).toEqual({ chat2: false, wallet1: false });
+        expect(off).toEqual({ chat2: false, wallet1: false });
+    });
+    it("taken from where they are kept: the apps switched off and nothing else", () => {
+        expect(switchesOf({ chat2: false, wallet1: true, mail3: "no", "Not An App": false, files4: false }, isApp)).toEqual({ chat2: false, files4: false });
+        for (const kept of [undefined, null, "chat2", 7, ["chat2"], true]) expect(switchesOf(kept, isApp)).toEqual({});
+    });
+    it("no more apps are taken than the most", () => {
+        const many = Object.fromEntries(Array.from({ length: SWITCHES_MOST + 40 }, (_, n) => [`app${n}`, false]));
+        const taken = Object.keys(switchesOf(many, isApp));
+        expect(taken.length).toBe(SWITCHES_MOST);
+        expect(taken[0]).toBe("app0");
     });
 });

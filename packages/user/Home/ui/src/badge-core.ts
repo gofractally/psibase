@@ -1,5 +1,5 @@
 // HOME · THE APPS' BADGES, the part that needs no page and no plugin: how a count is written on an icon, how long ago a
-// notice is said to be, and what a device keeps of what was shown and seen.
+// notice is said to be, what a device keeps of what was shown and seen, and the switch of each app.
 //
 // What an app says is read by the pages' library and by nothing here (common-lib badge.ts: `readBadge`, `followBadge`,
 // `mergeNotices`, `placeOf`). Who follows which app, and what a person is shown of it: badges.ts.
@@ -99,3 +99,35 @@ export const withMarks = (text: string | null, chain: string, account: string, m
     else delete all[chain];
     return JSON.stringify(all);
 };
+
+/**
+ * THE SWITCH OF EACH APP (Home's settings, "Notifications"): whether Home follows the app's badge. Off: Home asks the
+ * app nothing, and shows no count and no alert of it. The account's word, app by app. AN APP THAT IS NOT NAMED IS
+ * FOLLOWED (on from the start), so only what the person switched off is kept: `{ [app]: false }`.
+ */
+export type BadgeSwitches = Readonly<Record<string, boolean>>;
+/** The most apps the switches name. */
+export const SWITCHES_MOST = 512;
+
+/** Whether Home follows `app`'s badge. */
+export const followsBadge = (switches: BadgeSwitches | undefined, app: string): boolean => switches?.[app] !== false;
+
+/** The apps of `apps` whose badge Home follows, in their order. */
+export const followedOf = (apps: readonly string[], switches: BadgeSwitches | undefined): string[] => apps.filter((app) => followsBadge(switches, app));
+
+/** The switches once `app`'s is turned: on is no entry at all, off is its one entry. Every other app's is as it was. */
+export const badgeTurned = (switches: BadgeSwitches | undefined, app: string, on: boolean): Record<string, boolean> => {
+    const others = Object.fromEntries(Object.entries(switches ?? {}).filter(([name, value]) => name !== app && value === false));
+    return on ? others : { ...others, [app]: false };
+};
+
+/** The switches as they are taken from where they are kept: the apps switched off and nothing else; what is not in the form is left out (the app is then followed). */
+export const switchesOf = (kept: unknown, isApp: (name: string) => boolean): Record<string, boolean> =>
+    isRecord(kept)
+        ? Object.fromEntries(
+              Object.entries(kept)
+                  .filter(([app, value]) => isApp(app) && value === false)
+                  .slice(0, SWITCHES_MOST)
+                  .map(([app]) => [app, false]),
+          )
+        : {};
