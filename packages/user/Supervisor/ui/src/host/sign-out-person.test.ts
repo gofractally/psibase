@@ -5,6 +5,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { accountName, accountNumber } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
+import { leftDockAs } from "../../../../Vault/ui/src/enter/dock";
 import { chooserOther, chooserRow } from "../sign-in/chooser-row";
 import { endSessionAs, enteredAsIn, enteredIn, leftIn, notes, signOutOf, vaultLeft } from "./sign-out";
 
@@ -228,14 +229,40 @@ describe("the dock's sign-out, whatever the account's name begins with", () => {
         expect(done.ended).toEqual([["chat", "alice"], ["supervisor", "alice"]]);
     });
 
-    it("THE VAULT REFUSES THE NAME (it does not say it forgot that account): not done, and nothing is recorded or noted", async () => {
-        const { done, doors: d } = doors(JSON.stringify({ accounts: [{ name: "1alice" }], apps: { home: "1alice", chat: "1alice" } }), "1alice");
-        const refusing = { ...d, left: (app: string, account?: string) => vaultLeft(app, async () => ({ ok: false }), account) };
-        expect(await signOutOf(HOME, refusing, MINE)).toBe(false);
-        expect(done.written).toEqual([]);
-        expect(done.noted).toEqual([]);
-        expect(done.out).toEqual([]);
-        expect(done.ended).toEqual([]);
+    // AND THE VAULT TAKES THE NAME BY THE SAME RULE. The stand-in for the vault's frame here answers BY THE VAULT'S OWN
+    // WORD on whether a request is the person's sign-out as an account (packages/user/Vault/ui/src/enter/dock.ts
+    // `leftDockAs`): it forgets that account's key where the Vault says so, and refuses any other request that names
+    // an account. (The Vault's key store's side of `ks/left` is held by the Vault's own dock-grant.test.ts.) While the
+    // Vault wanted a leading letter, the sign-out of an account named otherwise was NOT DONE, with nothing recorded.
+    const vault = (forgot: string[]) => async (request: { op: "ks/left"; app: string; account?: string }) => {
+        if (request.account === undefined) return { ok: true, value: { dropped: 0 } };
+        if (!leftDockAs(request)) return { ok: false };
+        forgot.push(request.account);
+        return { ok: true, value: { dropped: 0, forgot: request.account } };
+    };
+    for (const [kind, name] of NAMES) {
+        it(`THE VAULT TAKES AN ACCOUNT WHOSE NAME ${kind}: DONE, the key forgotten, the account marked in the record and noted for the sign-in pages`, async () => {
+            const record = { current: name, accounts: [{ name, held: true }], apps: { home: name, chat: name } };
+            const forgot: string[] = [];
+            const { done, doors: d } = doors(JSON.stringify(record), name);
+            expect(await signOutOf(HOME, { ...d, left: (app: string, account?: string) => vaultLeft(app, vault(forgot), account) }, MINE)).toBe(true);
+            expect(forgot).toEqual([name]);
+            expect(done.written.map((r) => JSON.parse(r))).toEqual([{ ...record, accounts: [{ name, held: true, signedOut: true }], apps: { home: "", chat: "" } }]);
+            expect(done.out).toEqual([name]);
+            expect(done.ended).toEqual([["chat", name], ["supervisor", name]]);
+        });
+    }
+
+    it("A VAULT THAT DOES NOT SAY IT FORGOT THE ACCOUNT, whatever its name begins with: not done, and nothing is recorded, noted or ended", async () => {
+        for (const [, name] of NAMES) {
+            const { done, doors: d } = doors(JSON.stringify({ accounts: [{ name }], apps: { home: name, chat: name } }), name);
+            const refusing = { ...d, left: (app: string, account?: string) => vaultLeft(app, async () => ({ ok: false }), account) };
+            expect(await signOutOf(HOME, refusing, MINE), name).toBe(false);
+            expect(done.written, name).toEqual([]);
+            expect(done.noted, name).toEqual([]);
+            expect(done.out, name).toEqual([]);
+            expect(done.ended, name).toEqual([]);
+        }
     });
 });
 
