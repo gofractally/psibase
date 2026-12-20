@@ -105,6 +105,17 @@
     };
     const label = (c) => (c.direct ? c.name : `# ${c.name}`);
     const pane = (name) => root.setAttribute("data-pane", name);
+    // Whether the conversation's own pane is drawn now. A narrow screen draws one pane at a time (style.css): what
+    // the page reads behind its lists, or behind a thread, nobody has seen.
+    const narrow = window.matchMedia("(max-width: 700px)");
+    const drawn = () => !narrow.matches || root.getAttribute("data-pane") === "main";
+    // Brings a pane in front by the person's own press (Back, a thread closed), and reads again: where that
+    // draws the conversation that is open (on a narrow screen, back from its thread), what arrived behind the
+    // thread is seen from here.
+    const front = (name) => {
+        pane(name);
+        changed();
+    };
 
     // ---- a message's text: links and mentions marked, the rest as written ----
     const textOf = (line) => {
@@ -591,7 +602,7 @@
             ),
         );
     };
-    const back = (to) => h("button", { class: "plain back", "aria-label": "Back", onclick: () => pane(to) }, icon("back"));
+    const back = (to) => h("button", { class: "plain back", "aria-label": "Back", onclick: () => front(to) }, icon("back"));
     // A BOX THE PERSON TYPES IN IS MADE ONCE AND STAYS. The lists and the lines are drawn again whenever something
     // arrives (a teammate's message, who is here); the box a person is typing in is not: its words, its caret, its
     // focus, the pictures waiting in it and its list of names stay as they are. A pane that is drawn again for the
@@ -724,9 +735,9 @@
         const view = state.view;
         const thread = state.thread;
         const still = () => state.team && state.team.id === team && state.view === view;
-        // The lines first: reading a conversation is what clears its count in the lists.
+        // The lines first: a conversation that is drawn is seen, which is what clears its count in the lists.
         if (team && view) {
-            const answer = view.kind === "conversation" ? await data.lines(team, view.id) : await data[view.kind](team);
+            const answer = view.kind === "conversation" ? await data.lines(team, view.id, drawn()) : await data[view.kind](team);
             if (still()) view.kind === "conversation" ? (state.lines = answer) : (state.list = answer);
         }
         if (team) {
@@ -769,7 +780,7 @@
     };
     const closeThread = () => {
         state.thread = null;
-        pane("main");
+        front("main");
         draw();
     };
 
@@ -812,6 +823,9 @@
             root.removeAttribute("aria-busy");
             return root.replaceChildren(h("p", { class: "empty", id: "cannot-start" }, ...wordsOf(error)));
         }
+        // (The page has started: from here it reads again by itself.) A narrow window made wide draws the
+        // conversation beside the lists (a phone turned on its side, say): it is seen from then.
+        narrow.addEventListener("change", changed);
         if (!state.teams.length) return draw(), createTeam();
         pane("side");
         // What the address asks for: a conversation's own place, ?team=<id>&open=<conversation> (a notice of the

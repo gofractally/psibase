@@ -206,7 +206,7 @@ for (const [me, mate] of [["alice-4821", "bobby-7302"], ["alexandra-whitfield-48
         assert.deepEqual(team.channels.map((c) => [c.id, c.unread]), [["general", 0], ["dev", 3]]);
         assert.deepEqual(team.direct.map((d) => [d.id, d.unread]), [[`@${mate}`, 1]]);
         assert.deepEqual(asked.said.filter(([method]) => method === "unread" || method === "lines"), [["unread", { team: "t1" }]]);
-        await data.lines("t1", "dev");
+        await data.lines("t1", "dev", true);
         // (What was typed and not sent is the one thing the page keeps: `teams-draft/...`.)
         assert.deepEqual(asked.kept.filter((name) => !name.startsWith("teams-draft/")), []);
     });
@@ -217,7 +217,7 @@ for (const [me, mate] of [["alice-4821", "bobby-7302"], ["alexandra-whitfield-48
         assert.deepEqual((await data.team("t1")).channels.map((c) => [c.id, c.unread]), [["general", 0], ["dev", 0]]);
     });
 
-    test(`signed in as ${me}: a conversation on screen is said to be seen as far as its newest line, before its lines are answered; a page that is not shown says nothing`, async () => {
+    test(`signed in as ${me}: a conversation on screen is said to be seen as far as its newest line, before its lines are answered; one that is not drawn, or a page that is not shown, says nothing`, async () => {
         let read = null;
         const answer = teamsPlugin((method) => (method === "mark_read" ? new Promise((resolve, reject) => (read = { resolve, reject })) : undefined));
         const { asked, data } = await run({ top: false, hello: { account: me, supervisor: true }, answer });
@@ -226,7 +226,7 @@ for (const [me, mate] of [["alice-4821", "bobby-7302"], ["alexandra-whitfield-48
         // SHOWN: the newest line the page is given, whoever wrote it. The lines are not answered before the plugin
         // has taken it (the lists that follow count from it).
         let answered = null;
-        void data.lines("t1", "dev").then((lines) => (answered = Array.from(lines, (l) => l.id)));
+        void data.lines("t1", "dev", true).then((lines) => (answered = Array.from(lines, (l) => l.id)));
         await turn();
         assert.deepEqual(asked.said.filter(([method]) => method === "mark_read"), [["mark_read", { team: "t1", conversation: "dev", line: "m3" }]]);
         assert.equal(answered, null);
@@ -235,16 +235,20 @@ for (const [me, mate] of [["alice-4821", "bobby-7302"], ["alexandra-whitfield-48
         assert.deepEqual(answered, ["m1", "m2", "m3"]);
         // The plugin could not take it: the lines are answered all the same.
         answered = null;
-        void data.lines("t1", "dev").then((lines) => (answered = Array.from(lines, (l) => l.id)));
+        void data.lines("t1", "dev", true).then((lines) => (answered = Array.from(lines, (l) => l.id)));
         await turn();
         read.reject(new Error("host: not now"));
         await turn();
         assert.deepEqual(answered, ["m1", "m2", "m3"]);
         // A conversation with nothing in it: nothing was seen.
-        assert.equal((await data.lines("t1", "general")).length, 0);
+        assert.equal((await data.lines("t1", "general", true)).length, 0);
+        // NOT DRAWN (the page read them behind its lists, as a narrow screen does at its start): nobody has seen
+        // them, whatever the page says of anything else.
+        for (const drawn of [false, undefined]) assert.equal((await data.lines("t1", "dev", drawn)).length, 3);
+        assert.equal(asked.said.filter(([method]) => method === "mark_read").length, 2);
         // NOT SHOWN (behind another app, or the tab is not in front): the lines are read, and nobody has seen them.
         asked.shown = false;
-        assert.equal((await data.lines("t1", "dev")).length, 3);
+        assert.equal((await data.lines("t1", "dev", true)).length, 3);
         assert.equal(asked.said.filter(([method]) => method === "mark_read").length, 2);
     });
 

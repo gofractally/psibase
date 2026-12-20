@@ -200,12 +200,14 @@ window.TeamsData = {
             direct: t.direct.map((account) => ({ id: `@${account}`, account, name: name(account), here: hereOf(account), unread: unread.get(`@${account}`) || 0 })),
         };
     },
-    async lines(team, conversation) {
+    // `seen`: the page draws this conversation for the person now (on a narrow screen its lists, or a thread, can
+    // be in front of the one that is open).
+    async lines(team, conversation, seen) {
         const lines = await call("lines", { team, conversation });
-        // THE PERSON IS LOOKING AT THIS CONVERSATION (the page asks for the one that is open): the plugin is told
-        // how far they have seen it, before the lists are read again (their counts come from it). Only while the
-        // page is shown to them: behind another app, or in a tab that is not in front, nobody reads it.
-        if (lines.length && dock.visible()) await call("mark_read", { team, conversation, line: lines[lines.length - 1].id }).catch(() => undefined);
+        // THE PERSON IS LOOKING AT THIS CONVERSATION: the plugin is told how far they have seen it, before the
+        // lists are read again (their counts come from it). Only where the page says it is drawn, and only while
+        // the page is shown to them: behind another app, or in a tab that is not in front, nobody reads it.
+        if (lines.length && seen === true && dock.visible()) await call("mark_read", { team, conversation, line: lines[lines.length - 1].id }).catch(() => undefined);
         return linesOf(team, lines);
     },
     async thread(team, conversation, root) {
