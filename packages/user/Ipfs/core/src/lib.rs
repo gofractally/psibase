@@ -953,6 +953,38 @@ pub const APP_RESERVED: &[&str] = &[
 /// The app's terms of service, at the top of its folder.
 pub const APP_TERMS: &str = "terms-of-service.md";
 
+/// A NAME AS IT IS WRITTEN INTO AN ADDRESS: of a file or a folder, or the
+/// text of an account. Every byte that is not unreserved in a URL (`A-Z
+/// a-z 0-9 - . _ ~`) is `%XX`. A name may have any character but `/` and
+/// the control characters ([`name_fault`]), and the text of an account
+/// whose name is hashed begins with `#` (gofractally/psibase#2718):
+/// written as it is, `#` begins the address's fragment and a browser
+/// sends none of what follows, `?` begins its query, and `%` is read as
+/// the start of an escape. The page writes the same
+/// (`ui/src/lib/words.ts`, `inAddress`); one file holds both to it
+/// (`vectors/address-names.json`).
+pub fn in_address(name: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(name.len());
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 15) as usize] as char);
+        }
+    }
+    out
+}
+
+/// A path's names as an address has them: `/` and each name by
+/// [`in_address`], with `/` between; no names: `/`.
+pub fn path_in_address(names: &[&str]) -> String {
+    let names: Vec<String> = names.iter().map(|name| in_address(name)).collect();
+    format!("/{}", names.join("/"))
+}
+
 /// A path's names. `""` and `"/"` are the top folder: no names.
 pub fn split_path(path: &str) -> Result<Vec<&str>, &'static str> {
     let names: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
@@ -1092,6 +1124,25 @@ pub mod site_policy {
         format!("/{}", names.join("/"))
     }
 
+    /// WHERE A FOLDER'S ADDRESS WITHOUT ITS LAST `/` IS SENT ON TO (the
+    /// `Location` of the redirect): the folder's names, each written as
+    /// an address has it (`path_in_address`, of this file), a `/` after them,
+    /// and the query as it came. From the NAMES, as [`sent_path`] is
+    /// (`//assets/` would name a host); and ESCAPED, as `sent_path` is
+    /// not: the names are the decoded ones, and a folder `#box` sent on to
+    /// `/#box/` is the site's first page and a fragment.
+    pub fn folder_address(names: &[&str], query: Option<&str>) -> String {
+        let folder = if names.is_empty() {
+            "/".to_string()
+        } else {
+            format!("{}/", super::path_in_address(names))
+        };
+        match query {
+            Some(query) => format!("{folder}?{query}"),
+            None => folder,
+        }
+    }
+
     /// Kept by a browser and used again without asking.
     pub const KEEP_FOREVER: &str = "max-age=31536000, immutable";
     /// Kept, and asked about each time.
@@ -1165,6 +1216,33 @@ pub mod site_policy {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// THE FAULT THIS CATCHES: the redirect of a folder's address
+        /// without its last `/` wrote the DECODED names into `Location`,
+        /// so `/%23box` was sent on to `/#box/` (the site's first page,
+        /// and a fragment), `/a%20b` to an address with a space in it and
+        /// `/100%25` to `/100%/`, which is no escape.
+        #[test]
+        fn a_folder_is_sent_on_to_its_address_with_each_name_escaped() {
+            for (written, to) in [
+                ("/docs", "/docs/"),
+                ("//docs//deep", "/docs/deep/"),
+                ("/#box", "/%23box/"),
+                ("/to/#lahl5g6q6hxia", "/to/%23lahl5g6q6hxia/"),
+                ("/a b", "/a%20b/"),
+                ("/100%", "/100%25/"),
+                ("/what?/in", "/what%3F/in/"),
+            ] {
+                assert_eq!(folder_address(&crate_split(written), None), to, "{written}");
+            }
+            // The query is sent on as it came; the site itself is `/`.
+            assert_eq!(
+                folder_address(&crate_split("/#box"), Some("a=1&b=%23")),
+                "/%23box/?a=1&b=%23"
+            );
+            assert_eq!(folder_address(&[], None), "/");
+            assert_eq!(folder_address(&[], Some("a=1")), "/?a=1");
+        }
 
         #[test]
         fn a_files_path_is_of_its_names_and_a_csp_that_cannot_be_used_closes_the_site() {
@@ -2937,6 +3015,22 @@ mod tests {
         assert!(split_path("/a/../b").is_err());
         assert!(split_path(&"/x".repeat(17)).is_err());
         assert!(split_path(&format!("/{}", "n".repeat(256))).is_err());
+    }
+
+    /// `vectors/address-names.json`: the page's `inAddress` is held to
+    /// the same file (`ui/src/lib/words.test.ts`).
+    #[test]
+    fn a_name_is_written_into_an_address_with_all_but_the_unreserved_characters_escaped() {
+        let json: serde_json::Value =
+            serde_json::from_str(include_str!("../../vectors/address-names.json")).unwrap();
+        let names = json["names"].as_array().unwrap();
+        assert!(names.len() >= 10);
+        for pair in names {
+            let (name, written) = (pair[0].as_str().unwrap(), pair[1].as_str().unwrap());
+            assert_eq!(in_address(name), written, "{name}");
+        }
+        assert_eq!(path_in_address(&[]), "/");
+        assert_eq!(path_in_address(&["to", "#box", "a b"]), "/to/%23box/a%20b");
     }
 
     /// A name that begins with `#` (the text of an account's number where
