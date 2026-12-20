@@ -2,7 +2,7 @@
 # Builds the Ethereum bridge and puts together the folder to deploy.
 #
 #   ./build.sh          build the service, the query service, the client
-#                       plugin and the terminal view; the result is eth-bridge.app/
+#                       plugin and the terminal view; the result is ethereum.app/
 #   ./build.sh test     run every test (no node needed)
 #   ./build.sh fixtures write the Ethereum test evidence again: this app's
 #                       core/fixtures/vault-fixture.json (offchain/fixtures
@@ -86,12 +86,12 @@ cargo psibase package -p ethbridge-pkg
 package=target/wasm32-wasip1/release/packages/EthBridge.psi
 [ -f "$package" ] || { echo "build.sh: $package was not made" >&2; exit 1; }
 
-rm -rf eth-bridge.app.new
-mkdir -p eth-bridge.app.new
-node tools/app-folder.mjs "$package" eth-bridge.app.new
-rm -rf eth-bridge.app
-mv eth-bridge.app.new eth-bridge.app
+rm -rf ethereum.app.new
+mkdir -p ethereum.app.new
+node tools/app-folder.mjs "$package" ethereum.app.new
+rm -rf ethereum.app
+mv ethereum.app.new ethereum.app
 
 echo
-echo "Built for the account 'ethbridge':"
-(cd eth-bridge.app && find . -type f | sort | sed 's|^\./|  eth-bridge.app/|')
+echo "Built for the account 'eth':"
+(cd ethereum.app && find . -type f | sort | sed 's|^\./|  ethereum.app/|')

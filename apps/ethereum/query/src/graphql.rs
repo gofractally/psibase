@@ -620,7 +620,7 @@ impl Query {
             .map(Batch::new))
     }
 
-    /// What the bridge holds for `owner` (`ethbridge.<owner>.16`), in
+    /// What the bridge holds for `owner` (`eth.<owner>.16`), in
     /// units: what a withdrawal is taken from, and what the owner may take
     /// back. For that account only.
     async fn held_for(&self, owner: String) -> async_graphql::Result<String> {

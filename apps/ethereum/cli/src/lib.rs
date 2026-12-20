@@ -1,4 +1,4 @@
-//! The ETH bridge on a terminal: `ethbridge`'s `/cli.view.wasm`.
+//! The ETH bridge on a terminal: `eth`'s `/cli.view.wasm`.
 //!
 //! Six screens, by number or by pointing at their names: the Bridge, a
 //! Deposit, Withdraw, the user's Activity, the Explorer, and the Relay's

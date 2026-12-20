@@ -572,7 +572,7 @@ pub struct Audience {
 }
 
 // The events' argument records, in the service's order of declaration
-// (`EthBridge/service/src/lib.rs`): the number of each is the bit of the
+// (`apps/ethereum/service/src/lib.rs`): the number of each is the bit of the
 // body's type. An account is its number.
 #[derive(psio::PsszPack, psio::PsszUnpack, Debug, Clone, Default)]
 pub struct DepositCreditedArgs {

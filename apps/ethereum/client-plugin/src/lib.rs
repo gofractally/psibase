@@ -1,4 +1,4 @@
-//! The ETH bridge's client plugin: `ethbridge`'s `/client-plugin.wasm`.
+//! The ETH bridge's client plugin: `eth`'s `/client-plugin.wasm`.
 //!
 //! What it holds of the chain is one row, the bridge's state, tagged with
 //! the block it is as of. For a signed-in user it is LIVE: one
@@ -40,7 +40,7 @@ use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::cell::RefCell;
 
 /// The type of the escrow the bridge holds for an account at the token
-/// service (`ethbridge.<account>.16`), which a withdrawal is taken from.
+/// service (`eth.<account>.16`), which a withdrawal is taken from.
 pub const HELD_KIND: u8 = 16;
 
 /// The bridge's state as held, as a row: a table that is written says to

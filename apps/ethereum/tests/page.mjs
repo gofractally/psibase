@@ -131,18 +131,18 @@ const enter = async (url, name, host = new URL(url).host) => {
 };
 
 await step(`${A}: an account made in the browser with a passkey, entering the bridge's page`, async () => {
-    await enter(`https://ethbridge.${root}/`, A);
+    await enter(`https://eth.${root}/`, A);
 });
 
 await step("the page is a view: the bridge's state from its client plugin, through the HOST-ONLY frame, with no fetch of its own and none of the legacy supervisor", async () => {
     requests.length = 0;
-    await page.goto(`https://ethbridge.${root}/`);
+    await page.goto(`https://eth.${root}/`);
     await until("#notice", "Ethereum chain 1337");
     const frames = await page.evaluate(() => [...document.querySelectorAll("iframe")].map((f) => `${f.id} ${new URL(f.src).pathname}`));
     expect(frames.length === 1 && frames[0] === "iframe-client-host /host.html", `the frames are ${JSON.stringify(frames)}`);
     const legacy = requests.filter((u) => /\/assets\/(main|supervisor|legacy-start)-/.test(u) || (/\/plugin\.wasm/.test(u) && !/client-plugin/.test(u)));
     expect(legacy.length === 0, `the legacy supervisor or a legacy plugin was loaded: ${legacy.slice(0, 3).join(" ")}`);
-    const own = requests.filter((u) => new URL(u).host === `ethbridge.${root}`).map((u) => new URL(u).pathname);
+    const own = requests.filter((u) => new URL(u).host === `eth.${root}`).map((u) => new URL(u).pathname);
     const asked = own.filter((p) => !["/", "/app.js", "/style.css", "/common/common-lib.js", "/favicon.ico"].includes(p));
     expect(asked.length === 0, `the page itself asked its service for ${asked.join(" ")}`);
     return `${await text("#notice")}`;
@@ -224,7 +224,7 @@ await step("a withdrawal with nothing held: not asked for, and the page says the
     await page.click("#withdraw-form button");
     await until("#wallet-step", "Not asked for");
     const said = await text("#wallet-step");
-    expect(said.includes("deposit the rest with ethbridge in your wallet"), `it says ${said}`);
+    expect(said.includes("deposit the rest with eth in your wallet"), `it says ${said}`);
     const link = await page.evaluate(() => document.querySelector("#wallet-step a")?.href ?? "");
     expect(link.startsWith(`https://tokens.${root}`), `the link goes to ${link}`);
     return said.slice(0, 140);
@@ -243,7 +243,7 @@ await step("a proof: the page says plainly that a browser's host refuses it toda
     const said = await text("#proof-progress");
     expect(!/already credited/.test(said), `the transaction reached the chain: ${said}`);
     expect(/evidence|no method|no such/i.test(said), `the refusal does not say it is the host's: ${said}`);
-    const own = requests.filter((u) => new URL(u).host === `ethbridge.${root}`);
+    const own = requests.filter((u) => new URL(u).host === `eth.${root}`);
     expect(own.length === 0, `the page asked its service for ${own.join(" ")}`);
     return said.slice(0, 200);
 });
@@ -261,7 +261,7 @@ await step("LIVE with no reload and no timer: somebody else's cancelled withdraw
     let cancelled = 0;
     for (let id = next - 1; id >= Math.max(1, next - 10) && !cancelled; id--) {
         try {
-            push("alice", [{ sender: "alice", service: "ethbridge", method: "cancel", data: { request: id } }]);
+            push("alice", [{ sender: "alice", service: "eth", method: "cancel", data: { request: id } }]);
             cancelled = id;
         } catch {}
     }

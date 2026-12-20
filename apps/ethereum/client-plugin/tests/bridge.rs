@@ -11,7 +11,7 @@ use psibase_client_plugin::rt::testing as broker;
 use psibase_client_plugin::stamp::{Stamp, Stamped};
 use psibase_client_plugin::{Connection, Page};
 
-const VIEW: &str = "ethbridge/view";
+const VIEW: &str = "eth/view";
 
 fn state_json(reserve: u64, active: &str) -> String {
     format!(
@@ -83,7 +83,7 @@ fn stamped(body: &str, block: u32) -> Vec<u8> {
 fn start(block: u32) -> (u64, Vec<Envelope>) {
     broker::reset();
     ethbridge_client_plugin::forget_for_tests();
-    broker::login(plugin, "alice", "ethbridge", "c0ffee");
+    broker::login(plugin, "alice", "eth", "c0ffee");
     // One subscription: the state's query. Nothing else is asked.
     let out = sent();
     assert_eq!(out.len(), 1, "{out:?}");
@@ -112,7 +112,7 @@ fn start(block: u32) -> (u64, Vec<Envelope>) {
 fn start_guest(block: u32) -> Vec<Envelope> {
     broker::reset();
     ethbridge_client_plugin::forget_for_tests();
-    broker::login(plugin, "", "ethbridge", "c0ffee");
+    broker::login(plugin, "", "eth", "c0ffee");
     let read = a_read(sent());
     assert!(
         !query_of(&read).contains("accountNumber"),
@@ -337,7 +337,7 @@ fn when_the_subscription_ends_it_says_stale_and_subscribes_again_at_once() {
 fn nobody_signed_in_reads_once_and_a_summary_before_the_answer_waits_for_it() {
     broker::reset();
     ethbridge_client_plugin::forget_for_tests();
-    broker::login(plugin, "", "ethbridge", "c0ffee");
+    broker::login(plugin, "", "eth", "c0ffee");
     let read = a_read(sent());
     // Asked before the node answered: not answered "nothing yet", and the node is not asked twice.
     broker::request(plugin, VIEW, 7, "summary", psio::to_pssz(&()));
@@ -666,7 +666,7 @@ fn a_withdrawal_takes_what_the_bridge_holds_and_asks_the_wallet_only_for_what_is
     );
 
     // Not enough held (500 of 801000): ONE transaction across two apps: the wallet is asked for
-    // exactly what is missing, into ethbridge.alice.16, then withdraw.
+    // exactly what is missing, into eth.alice.16, then withdraw.
     broker::request(
         plugin,
         VIEW,
@@ -694,7 +694,7 @@ fn a_withdrawal_takes_what_the_bridge_holds_and_asks_the_wallet_only_for_what_is
             asked.to.beneficiary.as_str(),
             asked.to.kind
         ),
-        ("ethbridge", "alice", 16)
+        ("eth", "alice", 16)
     );
     assert!(asked.standing.is_none());
     // The wallet added its own action and says so.
@@ -1009,8 +1009,7 @@ fn a_proof_is_one_transaction_of_the_bridges_action_with_its_evidence() {
             submit.request,
             ERROR,
             psio::to_pssz(
-                &"refused: no verify service is known to be ethbridge's: evidence is refused"
-                    .to_string(),
+                &"refused: no verify service is known to be eth's: evidence is refused".to_string(),
             ),
         );
         let reply = sent()

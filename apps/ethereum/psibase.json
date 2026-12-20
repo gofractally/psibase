@@ -1,5 +1,5 @@
 {
-    "account": "ethbridge",
+    "account": "eth",
     "code": {
         "server/service.wasm": "",
         "server/query.wasm": "+1"

@@ -37,7 +37,7 @@ strip = true
 # ---------------------------------------------------------------------------
 # The package: what the TESTS install on their simulated chain, beside the
 # packages of the two apps the bridge depends on (EthRelay, Signing). The
-# app itself is deployed as a folder (eth-bridge.app/).
+# app itself is deployed as a folder (ethereum.app/).
 # ---------------------------------------------------------------------------
 [package]
 name = "ethbridge-pkg"

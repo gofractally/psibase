@@ -4,7 +4,7 @@
 /cli/target/
 /offchain/fixtures/target/
 /client-plugin/dist/
-/eth-bridge.app/
-/eth-bridge.app.new/
+/ethereum.app/
+/ethereum.app.new/
 # Written by tools/configure.mjs: it holds a path of this computer.
 /.cargo/config.toml

@@ -16,7 +16,7 @@ fn main() {
                 "/../../core/fixtures/vault-fixture.json"
             );
             std::fs::write(path, vault::json()).unwrap();
-            println!("wrote apps/eth-bridge/core/fixtures/vault-fixture.json");
+            println!("wrote apps/ethereum/core/fixtures/vault-fixture.json");
         }
         Some("runtime-keccak") => println!(
             "{}",

@@ -190,14 +190,14 @@ fn refused(reply: &Value) -> bool {
     reply["errors"].as_array().is_some_and(|e| !e.is_empty())
 }
 /// The same query asked from another app's page, through the node
-/// (`https://<app>/proxy/ethbridge/graphql`), with that app's session.
+/// (`https://<app>/proxy/eth/graphql`), with that app's session.
 fn ask_through(chain: &Chain, app: AccountNumber, token: &str, query: &str) -> Value {
     let body = HttpBody::graphql(query);
     chain
         .http(&HttpRequest {
             host: format!("{app}.psibase.io"),
             method: "POST".into(),
-            target: "/proxy/ethbridge/graphql".into(),
+            target: "/proxy/eth/graphql".into(),
             contentType: body.contentType,
             body: body.body,
             headers: vec![HttpHeader::new("Authorization", &format!("Bearer {token}"))],
@@ -319,12 +319,12 @@ fn an_accounts_rows_are_answered_to_that_account_and_nobody_else(
 
     // Not by another door: the same query service on another host, with
     // her session of THAT host; and another app's page asking through the
-    // node (`/proxy/ethbridge/...`, which the node marks X-Psibase-Via),
+    // node (`/proxy/eth/...`, which the node marks X-Psibase-Via),
     // with her session of that app.
     let alias = account!("ethalias");
     chain.new_account(alias)?;
     psibase::services::http_server::Wrapper::push_from(chain, alias)
-        .registerServer(AccountNumber::from_exact("ethbridge+1").unwrap())
+        .registerServer(AccountNumber::from_exact("eth+1").unwrap())
         .get()?;
     let at_alias = chain.login(alice, alias)?;
     for query in &of_alice {
@@ -435,7 +435,7 @@ fn an_accounts_rows_are_answered_to_that_account_and_nobody_else(
                 HttpRequest {
                     method: "GET".into(),
                     target: "/held".into(),
-                    host: "ethbridge.psibase.io".into(),
+                    host: "eth.psibase.io".into(),
                     ..Default::default()
                 },
                 None,

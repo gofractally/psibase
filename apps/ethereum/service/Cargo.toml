@@ -1,6 +1,6 @@
 [package]
 name = "ethbridge"
-description = "ethbridge: deposits proven from Ethereum, withdrawals batched and signed by three providers, two of whom must sign"
+description = "eth: deposits proven from Ethereum, withdrawals batched and signed by three providers, two of whom must sign"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

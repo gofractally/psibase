@@ -5,7 +5,7 @@
 //! without their requests) is answered to anybody. See `graphql.rs`.
 //! No transaction construction or account impersonation.
 pub mod graphql;
-#[psibase::service(name = "ethbridge+1")]
+#[psibase::service(name = "eth+1")]
 #[allow(non_snake_case)]
 pub mod service {
     use psibase::*;
@@ -55,12 +55,12 @@ pub mod service {
         let (path, _) = target.split_once('?').unwrap_or((&target, ""));
         // Who is asking, for what is one account's own: the session of
         // THIS app's host, and not a request another app's page made
-        // through the node (`/proxy/ethbridge/...`).
+        // through the node (`/proxy/eth/...`).
         let root = psibase::services::http_server::Wrapper::call().rootHost(request.host.clone());
         let own_user = (!request.headers.iter().any(|h| h.matches("X-Psibase-Via"))
             && request
                 .host
-                .eq_ignore_ascii_case(&format!("ethbridge.{}", root.to_string_lossy())))
+                .eq_ignore_ascii_case(&format!("eth.{}", root.to_string_lossy())))
         .then_some(user)
         .flatten();
         if request.method == "GET" {

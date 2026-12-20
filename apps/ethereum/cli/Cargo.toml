@@ -1,6 +1,6 @@
 [package]
 name = "ethbridge-cli-view"
-description = "The ETH bridge on a terminal (ethbridge's /cli.view.wasm): the bridge's state, depositing and withdrawing, activity, the explorer and the relay's tools"
+description = "The ETH bridge on a terminal (eth's /cli.view.wasm): the bridge's state, depositing and withdrawing, activity, the explorer and the relay's tools"
 version = "0.29.0"
 edition = "2021"
 publish = false

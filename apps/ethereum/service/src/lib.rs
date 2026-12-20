@@ -2,7 +2,7 @@
 //!
 //! The token is a `tokens` token the bridge controls. Where funds are:
 //!
-//! - `ethbridge.<account>.16`: what the bridge HOLDS FOR an account. The
+//! - `eth.<account>.16`: what the bridge HOLDS FOR an account. The
 //!   bridge offers this escrow (deposits land, it moves in part, and its
 //!   beneficiary may withdraw from it), so a user puts a withdrawal's
 //!   allowance into it with one `tokens.transfer`, and everything the
@@ -11,7 +11,7 @@
 //!   trustee's deposit into its own escrow lands whatever the account has
 //!   said about the token, so no payment waits to be accepted and none can
 //!   make a proof fail.
-//! - `ethbridge.ethbridge` (the bridge's own balance): exactly the
+//! - `eth.eth` (the bridge's own balance): exactly the
 //!   allowances LOCKED for withdrawals that were asked for (`Config::escrow`).
 //!   The bridge rejects the token for its own balance, so nobody else can
 //!   put anything there; what it mints leaves in the same action.
@@ -21,7 +21,7 @@ use psibase::services::tokens::{self, Address, Wrapper as Tokens};
 use psibase::*;
 
 /// The type of the escrow the bridge holds for an account
-/// (`ethbridge.<account>.16`): the first a trustee may give a meaning.
+/// (`eth.<account>.16`): the first a trustee may give a meaning.
 pub const HELD: tokens::Kind = tokens::Kind::FIRST_FREE;
 /// The terms of the bridge's offer for it: the account (its beneficiary)
 /// may withdraw what is not locked, the bridge (its trustee) takes a
@@ -267,7 +267,7 @@ fn receipt(block: &str, fact: &str) -> eth::ReceiptFact {
 }
 // Runtime hash generated reproducibly from the pinned Solidity compiler.
 pub const VAULT_CODE_HASH: &str = include_str!("../../offchain/contracts/runtime.keccak");
-#[psibase::service(name = "ethbridge", tables = "tables")]
+#[psibase::service(name = "eth", tables = "tables")]
 #[allow(non_snake_case)]
 pub mod service {
     use super::*;
@@ -689,7 +689,7 @@ pub mod service {
     fn getState() -> Config {
         config()
     }
-    /// What the bridge holds for `account` (`ethbridge.<account>.16`): what
+    /// What the bridge holds for `account` (`eth.<account>.16`): what
     /// a withdrawal is taken from. For the bridge's own query service,
     /// which tells it to that account only: an escrow is read by its
     /// trustee, its beneficiary and the token's owner, and nobody else.
@@ -697,7 +697,7 @@ pub mod service {
     fn heldFor(account: AccountNumber) -> u64 {
         assert_eq!(
             Some(get_sender()),
-            AccountNumber::from_exact("ethbridge+1").ok(),
+            AccountNumber::from_exact("eth+1").ok(),
             "For the bridge's query service"
         );
         Tokens::call()

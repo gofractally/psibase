@@ -3,6 +3,6 @@
     "summary": "Ethereum bridge: move ETH to this network and back.",
     "category": "money",
     "links": {
-        "source": "https://github.com/gofractally/psibase/tree/main/apps/eth-bridge"
+        "source": "https://github.com/gofractally/psibase/tree/main/apps/ethereum"
     }
 }

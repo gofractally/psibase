@@ -1,4 +1,4 @@
-//! The interface of the ETH bridge's client plugin (`ethbridge`'s
+//! The interface of the ETH bridge's client plugin (`eth`'s
 //! `/client-plugin.wasm`): everything a view shows and everything a user
 //! does with the bridge.
 //!
@@ -21,7 +21,7 @@
 use psibase_client_plugin::{interface, Connection, Page};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
-pub const SERVICE: &str = "ethbridge";
+pub const SERVICE: &str = "eth";
 
 /// How current what the plugin holds is.
 pub mod sync {
@@ -188,7 +188,7 @@ pub struct EthCall {
     pub command: String,
 }
 
-/// What the bridge holds for the signed-in account (`ethbridge.<account>.16`
+/// What the bridge holds for the signed-in account (`eth.<account>.16`
 /// at the token service): what a withdrawal is taken from. It is the
 /// account's own: deposits credited by the bridge arrive here, and the
 /// account takes it into its balance with the wallet.
@@ -212,7 +212,7 @@ pub struct Receipt {
 }
 
 interface! {
-    pub trait Api = "ethbridge" {
+    pub trait Api = "eth" {
         fn login(user: String, service: String, chain: String);
         /// What the app says of itself on the landing page.
         fn card() -> psibase_client_plugin::card::Card;
@@ -220,7 +220,7 @@ interface! {
         // WHO MAY CALL WHAT. "Anybody": any app's view or plugin; the
         // answer is the bridge's own and says nothing of the user. "Own
         // view": this app's own view (a page or terminal view of
-        // `ethbridge`, with no other app in the chain of calls), for a
+        // `eth`, with no other app in the chain of calls), for a
         // signed-in user; anybody else is refused, so no other app learns
         // what is the user's or acts for them.
 
@@ -305,7 +305,7 @@ interface! {
 pub mod events {
     use super::*;
     interface! {
-        pub trait Api = "ethbridge.events" {
+        pub trait Api = "eth.events" {
             /// What the plugin holds was read at `block`.
             fn synced(block: u32);
             /// A read failed: what is shown is from before.
