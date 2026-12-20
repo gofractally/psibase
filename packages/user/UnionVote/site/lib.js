@@ -73,9 +73,12 @@ export const span = (seconds) => {
 const hue = (s) => [...s].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 360, 7);
 export const face = (name) => h("span", { class: "uv-face", vars: { "--h": hue(name) }, "aria-hidden": "true" }, (name[0] ?? "?").toUpperCase());
 
-/** The head of every page: the service named small, the union large, and who is voting. */
-export const top = (union, me) => {
-    const mine = union?.members.find((m) => m.account === me);
+/**
+ * The head of every page: the service named small, the union large, and who is voting. `mine`: the reader's own
+ * row among the union's members, as the client plugin says which it is (none: not a member, or nobody); `me` is
+ * the name signed in with, and is only shown.
+ */
+export const top = (union, me, mine) => {
     return h(
         "header",
         { class: "uv-top" },
