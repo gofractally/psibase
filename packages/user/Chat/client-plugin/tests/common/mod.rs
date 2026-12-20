@@ -435,7 +435,18 @@ pub struct Host {
     pub ended: BTreeMap<u64, String>,
     /// The node does not answer a subscription (it has no room): see `drop_subscription`.
     hold_subscription: bool,
+    /// Every query the plugin asked the node, in order, answered or not.
+    pub node_queries: Vec<String>,
+    /// The node is slow: a query is not answered until `answer_queries` (or `fail_queries`).
+    pub hold_queries: bool,
+    held_queries: Vec<(u64, String)>,
+    /// The calls of the page begun with `ask` that are not answered yet, and the answers that came.
+    asked: BTreeSet<u64>,
+    answers: BTreeMap<u64, Result<Vec<u8>, String>>,
 }
+
+/// What the host says where the node did not answer a query.
+pub const NO_ANSWER: &str = "host: the node did not answer";
 
 /// A sleep this long is a timer.
 pub const TIMER_MS: u64 = 5_000;
@@ -472,6 +483,11 @@ impl Host {
             items: BTreeMap::new(),
             ended: BTreeMap::new(),
             hold_subscription: false,
+            node_queries: Vec::new(),
+            hold_queries: false,
+            held_queries: Vec::new(),
+            asked: BTreeSet::new(),
+            answers: BTreeMap::new(),
         };
         broker::login(plugin, user, "chat", CHAIN_ID);
         host.serve(None);
@@ -536,6 +552,15 @@ impl Host {
                         let why = psio::from_pssz::<String>(&envelope.body).unwrap_or_default();
                         self.ended.insert(stream, why);
                     }
+                    continue;
+                }
+                if let Some(call) = envelope.in_reply_to.filter(|of| self.asked.remove(of)) {
+                    let answer = if envelope.method == OK {
+                        Ok(envelope.body)
+                    } else {
+                        Err(psio::from_pssz::<String>(&envelope.body).unwrap())
+                    };
+                    self.answers.insert(call, answer);
                     continue;
                 }
                 if request.is_some() && envelope.in_reply_to == request {
@@ -628,6 +653,11 @@ impl Host {
                     "query" => {
                         let a: args::query = psio::from_pssz(&envelope.body).unwrap();
                         let query = String::from_utf8(a.request.body).unwrap();
+                        self.node_queries.push(query.clone());
+                        if self.hold_queries {
+                            self.held_queries.push((id, query));
+                            continue;
+                        }
                         psio::to_pssz(
                             &self
                                 .chain
@@ -754,6 +784,42 @@ impl Host {
         self.finish(request)
     }
 
+    /// A call of the app's own page begins and is served as far as it goes without its answer being
+    /// waited for: its number. Its answer, once it has come: `answer_of`.
+    pub fn ask(&mut self, method: &str, body: Vec<u8>) -> u64 {
+        let request = self.begin(method, body);
+        self.asked.insert(request);
+        self.serve(None);
+        self.serving = 0;
+        request
+    }
+
+    /// The answer of a call begun with `ask`, if it has come: its packed result, or its failure's words.
+    pub fn answer_of(&mut self, request: u64) -> Option<Result<Vec<u8>, String>> {
+        self.serve(None);
+        self.answers.remove(&request)
+    }
+
+    /// The node answers the queries it held, and from now on each as it is asked.
+    pub fn answer_queries(&mut self) {
+        self.hold_queries = false;
+        for (id, query) in std::mem::take(&mut self.held_queries) {
+            let answer = self.chain.lock().unwrap().answer(&self.user, &query);
+            broker::reply(plugin, id, OK, psio::to_pssz(&answer.into_bytes()));
+        }
+        self.serve(None);
+    }
+
+    /// The node answers none of the queries it held, and the host says so of each ([`NO_ANSWER`]);
+    /// from now on each is answered as it is asked.
+    pub fn fail_queries(&mut self) {
+        self.hold_queries = false;
+        for (id, _) in std::mem::take(&mut self.held_queries) {
+            broker::reply(plugin, id, ERROR, psio::to_pssz(&NO_ANSWER.to_string()));
+        }
+        self.serve(None);
+    }
+
     /// A LIVE QUERY of `from` (on a chain of requests `origin`'s view started) is opened: its number.
     pub fn open(&mut self, origin: &str, from: &str, query: Vec<u8>) -> u64 {
         self.next += 1;
@@ -781,7 +847,7 @@ impl Host {
         self.items.remove(&request).unwrap_or_default()
     }
 
-    /// The asker lets go of the live query.
+    /// The asker lets go of the live query (or of a call it began with `ask`).
     pub fn withdraw(&mut self, request: u64) {
         rt::deliver(
             Envelope {

@@ -11,7 +11,7 @@
 mod common;
 
 use chat_client_api::{ConvInfo, ConvLine, MessageLine, PeerOut, Status};
-use common::{account, name, seed, Peer, Prepared, World, VIEW};
+use common::{account, name, seed, Peer, Prepared, World, NO_ANSWER, VIEW};
 use psibase_client_plugin::host::Action;
 use psibase_client_plugin::live::Live;
 use psibase_client_plugin::store::Store;
@@ -81,7 +81,12 @@ impl Open {
     #[track_caller]
     fn item(&self, peer: &Peer) -> Live {
         let mut items = self.items(peer);
-        assert_eq!(items.len(), 1, "one answer: {items:?}");
+        assert_eq!(
+            items.len(),
+            1,
+            "one answer: {items:?}; the query ended: {:?}",
+            self.ended(peer)
+        );
         items.remove(0)
     }
     /// What that one item says.
@@ -1210,6 +1215,216 @@ fn the_lines_fail_as_locked_and_another_account_that_opens_its_seed_reads_its_ow
         assert_eq!(
             (&says["data"]["messages"]["nodes"], his.len()),
             (&messages_json(&his), 1)
+        );
+    });
+}
+
+// ------------------------------- not followed: read on the person's action
+
+/// What the plugin asked the node, in order: each query by the field it asks for.
+fn asked_the_node(peer: &Peer) -> Vec<&'static str> {
+    peer.on(|host| {
+        host.node_queries
+            .iter()
+            .map(|query| {
+                ["keysOf", "accountsOf", "inbox", "mail"]
+                    .into_iter()
+                    .find(|field| query.contains(&format!("{field}(")))
+                    .unwrap_or("another")
+            })
+            .collect()
+    })
+}
+
+/// The texts of the lines a thread's answer says, the oldest first.
+fn texts_of(says: &Value) -> Vec<String> {
+    says["data"]["messages"]["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .map(|line| line["text"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// `user` and Bobby have written to each other. THEN THE NODE ENDS THE SUBSCRIPTION of `user`'s
+/// device and has no room for the next (nothing of others comes to it by itself), and Bobby writes
+/// `meanwhile`. The device, Bobby's, the conversation, and the open query of its lines.
+fn not_followed(world: &World, user: &str, meanwhile: &str) -> (Peer, Peer, String, Open) {
+    let (me, mut others) = me_and(world, user, &[BOBBY]);
+    let bobby = others.remove(0);
+    let conv = me.open_dm(BOBBY);
+    bobby.open_dm(user);
+    me.send(&conv, "Hello");
+    world.settle(&[&bobby, &me]);
+    let lines = open(
+        &me,
+        &format!("{{ messages(conv: \"{conv}\") {{ nodes {{ text }} }} }}"),
+    );
+    me.on(|host| host.drop_subscription());
+    bobby.send(&conv, meanwhile);
+    world.settle(&[&bobby]);
+    lines.items(&me);
+    (me, bobby, conv, lines)
+}
+
+/// The node is slow from here on. The person comes back to the list (`refresh`) and opens the
+/// conversation (`opened`) before it has answered: the two calls.
+fn two_calls(me: &Peer, conv: &str) -> (u64, u64) {
+    let conv = conv.to_string();
+    me.on(move |host| {
+        host.hold_queries = true;
+        let list = host.ask("refresh", psio::to_pssz(&()));
+        (list, host.ask("opened", psio::to_pssz(&(conv,))))
+    })
+}
+
+/// How a call stands: ended well, ended with a failure's words, or not answered yet.
+type Stands = Option<Result<(), String>>;
+
+/// How the two calls stand.
+fn stand(me: &Peer, calls: (u64, u64)) -> (Stands, Stands) {
+    me.on(move |host| {
+        let list = host.answer_of(calls.0).map(|answer| answer.map(|_| ()));
+        let conversation = host.answer_of(calls.1).map(|answer| answer.map(|_| ()));
+        (list, conversation)
+    })
+}
+
+#[test]
+fn while_the_node_sends_no_events_opening_a_conversation_reads_what_came_meanwhile() {
+    both(|user| {
+        let world = World::new();
+        let (me, bobby, conv, lines) = not_followed(&world, user, "Are you there?");
+        // THE PERSON OPENS THE CONVERSATION: what came meanwhile is read, and the open query says it.
+        let before = asked_the_node(&me).len();
+        me.done("opened", (conv.clone(),));
+        assert_eq!(texts_of(&lines.last(&me).1), ["Hello", "Are you there?"]);
+        // Once: the read that is made when the events come back (the keys of the accounts that are
+        // known, and the inbox).
+        assert_eq!(asked_the_node(&me)[before..], ["keysOf", "inbox"]);
+
+        // THE NODE SENDS ITS EVENTS AGAIN (the plugin reads by itself what it may have missed).
+        // Opening a conversation is what it always was: the node is asked nothing for it.
+        me.on(|host| host.resume_subscription());
+        world.settle(&[&bobby, &me]);
+        let before = asked_the_node(&me).len();
+        me.done("opened", (conv.clone(),));
+        assert_eq!(asked_the_node(&me)[before..], [] as [&str; 0]);
+    });
+}
+
+#[test]
+fn while_the_node_sends_no_events_coming_back_to_the_list_reads_what_came_meanwhile() {
+    both(|user| {
+        let world = World::new();
+        let (me, bobby, conv, _lines) = not_followed(&world, user, "Are you there?");
+        // (And somebody the person has not accepted writes for the first time.)
+        let carol = world.member(CAROL);
+        let with_carol = carol.open_dm(user);
+        carol.send(&with_carol, "It is Carol");
+        world.settle(&[&carol]);
+        let lists = open(
+            &me,
+            "{ conversations(first: 5) { nodes { conv lastText } } requests(first: 5) { nodes { conv lastText } } }",
+        );
+        lists.items(&me);
+
+        // THE PERSON COMES BACK TO THE LIST: what came meanwhile is read, and the open query says it.
+        let before = asked_the_node(&me).len();
+        me.done("refresh", ());
+        assert_eq!(
+            lists.last(&me).1,
+            json!({"data": {
+                "conversations": {"nodes": [{"conv": conv, "lastText": "Are you there?"}]},
+                "requests": {"nodes": [{"conv": with_carol, "lastText": "It is Carol"}]},
+            }})
+        );
+        // Once; and then the key of Carol, whom the plugin did not know.
+        assert_eq!(asked_the_node(&me)[before..], ["keysOf", "inbox", "keysOf"]);
+
+        // THE NODE SENDS ITS EVENTS AGAIN: the intent does nothing, and the node is asked nothing.
+        me.on(|host| host.resume_subscription());
+        world.settle(&[&bobby, &carol, &me]);
+        let before = asked_the_node(&me).len();
+        me.done("refresh", ());
+        assert_eq!(asked_the_node(&me)[before..], [] as [&str; 0]);
+    });
+}
+
+#[test]
+fn with_no_seed_open_coming_back_to_the_list_fails_as_locked() {
+    both(|user| {
+        let world = World::new();
+        world.account(user);
+        let me = Peer::start(&world.chain, user, Store::default());
+        assert_eq!(
+            me.try_done("refresh", ()).err().as_deref(),
+            Some("locked: the chat seed has not been opened on this device yet")
+        );
+    });
+}
+
+#[test]
+fn at_most_one_such_read_is_on_its_way_and_a_call_that_comes_meanwhile_waits_for_it() {
+    both(|user| {
+        let world = World::new();
+        let (me, _bobby, conv, _lines) = not_followed(&world, user, "Are you there?");
+        let before = asked_the_node(&me).len();
+        let calls = two_calls(&me, &conv);
+        // ONE read is on its way (its first query), and neither call is answered before it ends.
+        assert_eq!(
+            (asked_the_node(&me)[before..].to_vec(), stand(&me, calls)),
+            (vec!["keysOf"], (None, None))
+        );
+        // The node answers: both calls end well.
+        me.on(|host| host.answer_queries());
+        assert_eq!(stand(&me, calls), (Some(Ok(())), Some(Ok(()))));
+        // Of the one read: nothing was read for the call that waited.
+        assert_eq!(asked_the_node(&me)[before..], ["keysOf", "inbox"]);
+    });
+}
+
+#[test]
+fn a_read_the_node_did_not_answer_fails_whoever_asked_and_nothing_tries_again_by_itself() {
+    both(|user| {
+        let world = World::new();
+        let (me, _bobby, conv, _lines) = not_followed(&world, user, "Are you there?");
+        let before = asked_the_node(&me).len();
+        let calls = two_calls(&me, &conv);
+        // The node does not answer the read's first query: both calls fail, with the reason.
+        me.on(|host| host.fail_queries());
+        let failed = Some(Err(NO_ANSWER.to_string()));
+        assert_eq!(stand(&me, calls), (failed.clone(), failed));
+        // Nothing tries again, however long: that one query is all the node was asked.
+        me.wait(3_600_000);
+        assert_eq!(asked_the_node(&me)[before..], ["keysOf"]);
+        // THE PERSON ACTS AGAIN: it is read, from the start, and the call ends well.
+        assert_eq!(
+            (
+                me.try_done("refresh", ()),
+                asked_the_node(&me)[before..].to_vec()
+            ),
+            (Ok(()), vec!["keysOf", "keysOf", "inbox"])
+        );
+    });
+}
+
+#[test]
+fn a_read_whose_call_was_withdrawn_leaves_the_call_that_waited_to_read() {
+    both(|user| {
+        let world = World::new();
+        let (me, _bobby, conv, _lines) = not_followed(&world, user, "Are you there?");
+        // (A read that ended well came before: how that one ended is not how the next ends.)
+        me.done("refresh", ());
+        let before = asked_the_node(&me).len();
+        let calls = two_calls(&me, &conv);
+        // The view lets go of the list's call while its read is on its way: the read goes with it.
+        me.on(move |host| host.withdraw(calls.0));
+        // THE CALL THAT WAITED READS, from the start, and ends well once the node answers.
+        me.on(|host| host.answer_queries());
+        assert_eq!(
+            (asked_the_node(&me)[before..].to_vec(), stand(&me, calls)),
+            (vec!["keysOf", "keysOf", "inbox"], (None, Some(Ok(()))))
         );
     });
 }

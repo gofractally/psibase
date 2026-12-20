@@ -432,12 +432,16 @@ let A, B, nameA, nameB;
 const frameOf = (app) => page.frames().find((f) => f.parentFrame() === page.mainFrame() && hostOf({ url: () => f.url() || "about:blank" }) === `${app}.${root}`);
 /** The app is in front and its page is drawn in its frame. */
 const inFront = (app) => until(`${app} in front, its page drawn`, async () => (await homeState()).active === app && (await page.evaluate((host) => [...document.querySelectorAll("#stage > iframe.on")].some((f) => new URL(f.src).host === host && !f.hasAttribute("data-waiting")), `${app}.${root}`)) && !!frameOf(app));
-/** The person opens an app from Home's own menu (the bar's network button, then the app's row). */
+/** The person brings an app to the front by themselves, from Home's own menu (the bar's network button): the app's row among the open apps; an app that is not open, by "Home" there and its icon on the home screen. */
 const byMenu = async (app) => {
     await press(page, "#net", "the bar's network button");
     await page.locator("#panel-net.open").waitFor({ state: "visible", timeout: T });
-    // (The menu holds an app twice at a narrow window, as a row that is not drawn and as a tile that is: the one drawn is pressed.)
-    await press(page, page.locator(`#panel-net [data-open="${app}"]:visible`).first(), "the network's menu", "#panel-net");
+    const row = page.locator(`#panel-net [data-open="${app}"]:visible`).first();
+    if (await row.isVisible().catch(() => false)) await press(page, row, "the network's menu, an open app", "#panel-net");
+    else {
+        await press(page, page.locator('#panel-net [data-do="desktop"]:visible').first(), "the network's menu, Home", "#panel-net");
+        await press(page, `#track .slot[data-key="${app}"] .launch`, "the home screen, the app's icon");
+    }
     await inFront(app);
 };
 /** The page of the app in front asks Home for an app: the message a link in it makes (common-lib `dock.open`), from its own frame. */
@@ -467,11 +471,9 @@ const row = () =>
         };
     });
 
-await step(`2a. two of ${NAME}'s apps; the person opens the first from Home's own menu: NO row under the bar`, async () => {
-    await press(page, "#net", "the bar's network button");
-    await page.locator("#panel-net.open").waitFor({ state: "visible", timeout: T });
-    const mine = await page.evaluate(() => [...new Set([...document.querySelectorAll("#panel-net button.item[data-open]")].map((b) => b.getAttribute("data-open")))]);
-    await press(page, "#net", "the bar's network button, to close its panel");
+await step(`2a. two of ${NAME}'s apps; the person opens the first by themselves, from the home screen: NO row under the bar`, async () => {
+    // (The account's apps are the home screen's icons; a folder's key holds a colon, and the store is not one of the two.)
+    const mine = await page.evaluate(() => [...document.querySelectorAll("#track .slot")].map((slot) => slot.dataset.key).filter((key) => !key.includes(":") && key !== "appstore"));
     A = process.env.TRIO_A ?? mine[0];
     B = process.env.TRIO_B ?? mine.find((app) => app !== A);
     check(A && B && A !== B && mine.includes(A) && mine.includes(B), `two apps of the account's are needed: it has ${JSON.stringify(mine)} (TRIO_A=${A}, TRIO_B=${B})`);

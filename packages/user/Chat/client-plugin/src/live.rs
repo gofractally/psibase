@@ -20,12 +20,18 @@
 //! - when the node begins or stops sending this plugin the service's
 //!   events ([`following`]).
 //!
+//! WHILE THE NODE SENDS NO EVENTS (`followed` is false in every item)
+//! nothing of others arrives by itself and nothing is read because time
+//! passed: what came meanwhile is read when the person acts or navigates
+//! (`opened`, `refresh`: `engine::refresh`), and what that brings is said
+//! here as an event's would be.
+//!
 //! Nothing here reads a clock or starts a timer.
 
 use crate::engine::{self, hex};
 use crate::{query, store};
 use chat_core::Id;
-use psibase_client_plugin::{self as pcp, host, live::Live, Result, Signal};
+use psibase_client_plugin::{self as pcp, host, live::Live, Error, Result, Signal};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -86,6 +92,11 @@ pub fn following(now: bool) {
     }
 }
 
+/// Whether the node sends this plugin the service's events now.
+pub fn followed() -> bool {
+    FOLLOWED.get()
+}
+
 /// Serves the live query the running task was asked: an answer now, and
 /// one more whenever it is another.
 pub async fn serve(query: Vec<u8>) -> Result<Live> {
@@ -103,6 +114,8 @@ async fn evaluate(query: &[u8], reader: &Rc<RefCell<query::Reader>>) -> Result<L
     let user = host::user();
     let limits = psio::graphql::Limits::default();
     let mut device = None;
+    // What this evaluation read for the query: each chunk once.
+    let mut given: BTreeSet<(Id, u32)> = BTreeSet::new();
     // BEFORE ANYTHING IS READ: what was read of a conversation stands unless THAT conversation changed.
     reader.borrow_mut().look();
     loop {
@@ -117,7 +130,12 @@ async fn evaluate(query: &[u8], reader: &Rc<RefCell<query::Reader>>) -> Result<L
                 answer,
             });
         }
-        if root.wants_device.get() {
+        // A PASS IS GIVEN WHAT IT LACKED AND WAS NOT GIVEN BEFORE: the device's row, once, and each chunk,
+        // once. A pass that lacks nothing but what an earlier one was given can be given nothing: the query
+        // would be run for ever to the same end, so the evaluation ENDS, failing with words a view can show
+        // (`STUCK`). Nothing counts the passes: as long as each is given something new the query is run again.
+        let mut progress = false;
+        if root.wants_device.get() && device.is_none() {
             // (`status`, where the seed is not open: the device's id is kept from the first unlock on, in
             // one row of this device's own table.)
             device = Some(
@@ -127,7 +145,12 @@ async fn evaluate(query: &[u8], reader: &Rc<RefCell<query::Reader>>) -> Result<L
                     .map(|row| hex(&row.id))
                     .unwrap_or_default(),
             );
+            progress = true;
         }
+        let chunks: Vec<(Id, u32)> = chunks
+            .into_iter()
+            .filter(|chunk| given.insert(*chunk))
+            .collect();
         if !chunks.is_empty() {
             let identity = engine::identity()?;
             for (conv, n) in chunks {
@@ -138,6 +161,10 @@ async fn evaluate(query: &[u8], reader: &Rc<RefCell<query::Reader>>) -> Result<L
                 let chunk = engine::read_chunk(&identity, &conv, n).await?;
                 reader.borrow_mut().keep(conv, count, n, chunk);
             }
+            progress = true;
+        }
+        if !progress {
+            return Err(Error::new(crate::api::live::STUCK));
         }
     }
 }
