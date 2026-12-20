@@ -231,14 +231,29 @@ await step("a view's own words for it: `o` on the landing page signs out, and En
     await throughSignIn();
 });
 
-await step("the window's size is the terminal's: narrower, and the view is told", async () => {
+await step("the window's size is the terminal's: narrower and shorter, then wide again; the whole screen each time, and a key is answered", async () => {
+    /** The landing page from its first row to its last: clpsi's title bar, the view, clpsi's status bar. */
+    const whole = (t) => /^ clpsi {2}www │ alice @ stand-in\.example/.test(t.split("\n")[0]) && t.includes("Your apps") && t.split("\n").at(-1).includes("Ctrl-C leaves");
+    const cols = () => page.evaluate(() => window.__cli.cols());
+    const wide = await cols();
     await page.setViewportSize({ width: 700, height: 420 });
-    await until((t) => t.split("\n")[0].length < 100 && t.includes("Your apps"), "the landing page at the new size");
+    await until((t) => t.split("\n")[0].length < 100 && whole(t), "the landing page at the narrower size, the title bar its first row and the status bar its last");
+    check((await cols()) < wide, `the terminal is as wide as it was: ${await cols()} of ${wide}`);
     await page.screenshot({ path: `${shots}/page-small.png` });
+    await page.setViewportSize({ width: 1100, height: 640 });
+    await until((t) => t.split("\n")[0].length > 100 && whole(t), "the landing page at the first size again, the title bar its first row and the status bar its last");
+    check((await cols()) === wide, `the terminal is not as wide as it was: ${await cols()} of ${wide}`);
+    // And the terminal still answers: a key shows.
+    await page.keyboard.press("1");
+    await until("tokens cannot be shown here", "an app opened after the window was wide again");
+    await page.keyboard.press("F1");
+    await until(whole, "the landing page again");
+    const threw = log.filter((line) => line.startsWith("[pageerror]"));
+    check(threw.length === 0, `the page threw ${threw.length} times; first: ${threw[0]}`);
+    await page.screenshot({ path: `${shots}/page-wide-again.png` });
 });
 
 await step("the user's files: the terminal's own question first, the browser's chooser on Enter, and bytes read by the number given", async () => {
-    await page.setViewportSize({ width: 1100, height: 640 });
     await page.evaluate(() => {
         window.__answers = {};
         addEventListener("message", (e) => e.data?.type === "STAND_IN_ANSWER" && (window.__answers[e.data.id] = e.data));
