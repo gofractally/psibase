@@ -1,0 +1,55 @@
+[package]
+name = "psi"
+description = "The issuer of the network's token: bond pools at each full moon, a daily pool for btc, and a budget, paid from reserves first and newly issued after"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+# The site: the page (a view of the client plugin, ../ui), the client plugin
+# (`/client/client-plugin.wasm`) and the terminal view (`/cli/cli.wasm`),
+# which the build puts in ../client-plugin/dist, and the store's listing
+# (../listing: `profile.json` and `appstore/`).
+data = [
+    { src = "../ui/dist", dst = "/" },
+    { src = "../client-plugin/dist", dst = "/" },
+    # The site's policy, which is a file of the folder: `_csp` (the default
+    # policy with `home.{{root}}` in `frame-ancestors`, so the dock may frame
+    # the page).
+    { src = "../site-settings", dst = "/" },
+    { src = "../listing", dst = "/" },
+]
+# The site is kept in Files: the folder `site` of this account's files in
+# `ipfs`. The query service answers the queries and the terms pages of psi's
+# tokens, and serves that folder for everything else (`serve_site`).
+site-store = "files"
+server = "r-psi"
+# THE STORE: the package lists itself (packages/user/AppStore/STORE.md, "A package that lists itself") with the
+# store's `listIfReady`, the words of ../listing/profile.json, in BOTH scripts: `psibase install` names the site
+# before the postinstall and lists there; a boot stores every site after every postinstall and lists in the postboot.
+postinstall = [
+    { sender = "psi", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "psi", line = "The network's token: bond auctions, the daily btc pool, its supply, its budget and its terms.", category = "money" } },
+]
+postboot = [
+    { sender = "psi", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "psi", line = "The network's token: bond auctions, the daily btc pool, its supply, its budget and its terms.", category = "money" } },
+]
+
+[dependencies]
+psi-core = { path = "../core", version = "0.29.0" }
+psio.workspace = true
+psibase.workspace = true
+psibase_service.workspace = true
+psibase_macros.workspace = true
+async-graphql.workspace = true
+serde.workspace = true
+psibase-user-workspace-hack.workspace = true
+
+[dev-dependencies]
+psi-pkg = { path = "..", version = "0.29.0" }
+# (The test chain takes the Tokens PACKAGE, and every other package Psi depends on, from the installed
+# packages, PSIBASE_DATADIR. `tokens-pkg` is not named here: that would pack Tokens from this tree, which
+# needs its page built. Psi itself is packed from this tree, so ../client-plugin/dist must be there: the
+# build's ClientPlugins step puts it there.)
+tokens = { path = "../../Tokens/service", version = "0.29.0" }
+serde_json.workspace = true

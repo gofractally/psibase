@@ -38,6 +38,9 @@ test)
     [ -n "${CARGO_PSIBASE_PSITEST:-}" ] || need psitest "Set PSIBASE_BUILD to a psibase build tree."
     # The code shared with the daemon: plain Rust tests, on this computer.
     cargo test -p signing-core
+    # The provider's daemon: what it signs and what it refuses, given a
+    # snapshot (no node, no network).
+    cargo test --manifest-path offchain/daemon/Cargo.toml
     # The service and the query service: on a simulated chain
     # (service/src/tests.rs).
     cargo psibase test -p signing
