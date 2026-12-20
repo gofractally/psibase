@@ -345,9 +345,11 @@ type Entry {
 How the history that is shown stands. `behind`: when the person's
 trades and payouts were last read, a line may have been missing: the
 node answered at an earlier block than their last action's, or the
-exchange's index had not said that action. They are read again
-when a later block is heard of, and when the person asks
-(`refresh`); no clock asks. `failed`: the last read
+exchange's index had not taken that action's record. An answer
+that was too early is asked for once more when a later block is
+heard of. A record that was not taken is not asked after: the
+history is read again by the person's next action, or when the
+person asks (`refresh`). No clock asks. `failed`: the last read
 of the history did not come, in the node's words; what is shown is
 what was held before it. Null: it came.
 """

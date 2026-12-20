@@ -3,8 +3,8 @@
 The contract is `mocks/trade/build/` (`actions.md`, `service.schema`, `live.md`,
 `tokens-contract.md`, `vectors/README.md`). This build follows change lists (1) to (10) for the
 service `ex` and for the queries that `ex+1` can answer from `ex`'s own tables, and the index
-service `ex+2` (trades, candles, pool points, a market's `last`, `prevClose`, `day`,
-`indexBlock`; its tape by list (16): see "The index service"), and list (17)(i): a trade named
+service `ex+2` (trades, candles, pool points, a market's `last`, `prevClose`, `day`; its
+tape by list (16): see "The index service"), and list (17)(i): a trade named
 in every transfer of it. Since H2 (2026-12-18) it stands on step 3's token service: see "On the
 real tokens of step 3".
 
@@ -258,19 +258,25 @@ and what `ex` does with it:
   (found 2026-12-19; held by the join, `tests/src/join/fold.rs`,
   `her_own_trade_is_in_her_history_as_of_its_own_block...`; the node's notes say the same,
   `rust/node/psinode-native/INDEX-THREADS.md`, "The block before, case by case"). These notes
-  said "read one block late" of both. `indexBlock` is the block of the last record the index
-  took: it is under the block of an answer whenever that block handed no record.
+  said "read one block late" of both.
+- GONE FROM THE QUERIES (2026-12-19): `tradesAfter` and `indexBlock`. Both served the plugin's
+  once-more ask after a load (live.md 2.4 as it was), which guarded against an index a block
+  behind its query: a state a query is never in. With that ask gone nothing called either
+  (not the plugin, the page or the terminal view), so both left `ex+1`, with `TradeTail`, the
+  ring's `after` and `oldest` (`ex_index::tape`), and their tests. `ex+2` STILL WRITES ITS
+  HEAD ROW (the block of the last record taken, 16 bytes rewritten a record): no query reads
+  it now. Taking it out changes `ex+2`'s tables and the figures below; not done here.
 - NO QUERY SCANS. The tape is ONE row a market, read by its key (the next section). Every
   other list is one seek and a run of rows in key order, and everything is bounded per market.
   Bytes are key plus packed value, measured (the lines `MEASURE` of `tests/src/indexed.rs`):
 
   | Query | Index (key) | Kept per market | Cost of a trade |
   |---|---|---|---|
-  | `trades`, `tradesAfter` | tape (market) | 1 row: a ring of the newest 194 trades | the row put back, 8,177 bytes (key 15 + value 8,162), one record of it changed |
+  | `trades` | tape (market) | 1 row: a ring of the newest 194 trades | the row put back, 8,177 bytes (key 15 + value 8,162), one record of it changed |
   | `candles`, `Market.day` | candles (market, interval, start) | newest 1,440 of each of 6 intervals | 6 rows of 84 bytes rewritten: 504 |
   | `poolPoints` | points (market, interval, start) | newest 1,440 of each of 6 intervals | 6 rows of 76 bytes rewritten: 456 |
   | `Market.last`, `prevClose`, `indexed` | markets (market) | 1 row | 111 bytes rewritten |
-  | `indexBlock` | head | 1 row for the service | 16 bytes rewritten |
+  | (none: `indexBlock` is gone) | head | 1 row for the service | 16 bytes rewritten |
 
   A trade: 15 rows written, 9,264 bytes; none of them is a new row but the ring at a market's
   first trade, and a candle and a point when an interval starts (160 bytes an interval, until
@@ -320,8 +326,7 @@ in 8kb circular buffer in a single row in the DB".
 - THE ROW IS MADE BY A MARKET'S FIRST TRADE, whole (`TapeRow::empty`, packed once by the
   coder). The other choice, with the market (its first record is the pool `createMarket`
   makes), would put 8 KB under every market made, traded or not, and `createMarket` has no fee
-  of its own in stage 1. A market that never trades holds no ring; `trades` of it is empty and
-  `tradesAfter` says `known: true` with no rows.
+  of its own in stage 1. A market that never trades holds no ring; `trades` of it is empty.
 - TABLE 0: the ring took the number of the table it replaces (`TradeTable`, one row a trade,
   key (market, seq)): the table macro allows no gap in the numbers. On a chain that ran the old
   index, the old rows would lie on under table 0 as dead rows (the ring's key, a market alone,
@@ -332,21 +337,12 @@ in 8kb circular buffer in a single row in the DB".
   `Trade.levels` in the queries, and the same two fields of the hand-over record (event 3
   keeps both). Nothing else is kept per trade anywhere: candles, points, `last`, `prevClose`,
   `day`, `handed` and `done` are as they were.
-- THE QUERIES READ ONE ROW EACH: the market's ring by its key, 8,162 bytes of value under 15 of
-  key: no seek and no run (and `indexBlock`, where asked, the head row as before).
+- THE QUERY READS ONE ROW: the market's ring by its key, 8,162 bytes of value under 15 of
+  key: no seek and no run.
   `trades(market, last, before)`: the ring's records under `before`, newest first, at most
   `last` and at most 100; a page older than the ring's oldest record is empty.
-  `tradesAfter(market, after)`: the records after `after`, oldest first. The ring holds 194,
-  under the 500 a call may give, so `more` is never true (it is answered as the schema asks).
-- `known`, THE READING TAKEN: `known` is false when the ring HAS DROPPED a trade and `after` is
-  older than its oldest record's seq; true otherwise, and for a market with no ring. So `known:
-  true` says exactly "`rows` are every trade after `after`". List (16) says "`known: false`
-  when `after` is older than the ring's oldest"; to the letter that is also false for `after:
-  0`, or any seq before the market's first trade, on a ring that has lost nothing, where the
-  answer IS everything. `after` need not be a trade's seq (the plugin asks from 0 and from its
-  own mark, a block's last seq). This is the rule `MockEx` already had, and it CHANGES what
-  the service said before the ring: `known` was then "`after` is a record of the tape", false
-  for 0 and for a block's last seq.
+  (`tradesAfter(market, after)`, with its `known` and `more`, is gone: see "GONE FROM THE
+  QUERIES" above.)
 - WHAT FOLLOWED outside the two services: `MockEx` (`mock-backends/src/ex.rs`, the stand-in of
   the plugin's and the terminal view's tests) keeps 194 (`TAPE_KEPT`, a copy by hand of
   `tape::TAPE`: no test of this package holds the two equal), a trade row without `poolBase`
@@ -383,15 +379,13 @@ in 8kb circular buffer in a single row in the DB".
     trade written one slot on; the wrap overwriting the newest; the count not raised.
   - `a_page_of_trades_goes_back_across_the_wrap`: the order reversed; `before` taken as "up to
     and with".
-  - `trades_after_knows_the_rings_oldest_and_not_what_has_left`: `known` for a seq that has
-    left; the ring's oldest not known; not known while nothing has left.
   - `the_tape_the_candles_and_the_points_are_what_was_traded` (a chain; every row against event
     3's own fields): a record's `quote` and `fee` swapped; the block's time left out; the ring
     put under another market's key; the ring started again by every trade; `trades` without
-    its `before`; `tradesAfter` with the rows of another seq.
+    its `before`.
   - `only_the_newest_trades_candles_and_points_are_kept` (a chain; the stored row's bytes after
-    1, N - 1, N and N + 1 trades, and the ring after 1,445): a page of more than 100; `known`
-    true whatever the seq; the gas limit under the worst record (a).
+    1, N - 1, N and N + 1 trades, and the ring after 1,445): a page of more than 100; the gas
+    limit under the worst record (a).
   - `a_markets_first_trade_makes_its_ring_when_its_points_are_full` (a chain): the gas limit
     under record (b).
 
@@ -476,8 +470,6 @@ in 8kb circular buffer in a single row in the DB".
   writes, and 8 bytes in `ex+2`'s market row, which every record already rewrites: no new row
   and no new write. Tests: the worst-record test asks it first (1,446 handed, 1,446 done), and
   with the gas limit planted too low it is that line that fails ("records were lost").
-- `tradesAfter.more` can never be true while the ring holds 194 and a call gives 500; it is
-  answered as the schema asks.
 - `prevClose`: the `px` of the last trade before the day of the newest one, or, when nothing
   has traded today, of the newest one. `day`: the D1 candle of today, null without one.
 - Lists 13 and 14: `last`, `prevClose` and a candle's open, high, low, close are the trade's

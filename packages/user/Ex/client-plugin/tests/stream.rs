@@ -103,11 +103,15 @@ fn action(rng: &mut Rng, chain: &MockEx, who: &str) -> Option<Vec<Action>> {
     })
 }
 
-/// A fresh read of everything the plugin holds, as of now, by the
-/// plugin's own queries (the index having caught up).
+/// A fresh read of everything the plugin holds, by the plugin's own
+/// queries, as of the block that was finished last: nothing has happened
+/// in the open one.
 fn fresh(host: &Host, chain_time: u32) -> Picture {
     let mut chain = host.chain.clone();
-    chain.index_late = false;
+    assert!(
+        chain.blocks.last().is_none_or(|b| b.events.is_empty()),
+        "a fresh read is made at a block's end"
+    );
     // (The turn of the day goes by the newest chain time the plugin heard.)
     if chain_time > 0 {
         chain.time = chain_time;
@@ -135,8 +139,9 @@ fn fresh(host: &Host, chain_time: u32) -> Picture {
     }
 }
 
-/// The world the stream starts in: two markets, a trade in the head block
-/// (so the index is behind the load), and alice's four views open.
+/// The world the stream starts in: two markets, a trade in the block that
+/// is open (so the views' first answer has its pool and not yet its
+/// price: that comes with the block's events), and alice's four views open.
 fn opened() -> (Host, Vec<Query>) {
     let mut host = Host::with_market();
     host.act(
@@ -438,38 +443,14 @@ fn the_picture_kept_by_events_equals_a_fresh_read_after_every_step_and_nothing_i
                 "step {step}: the exchange balance of token {token}"
             );
         }
-        if step == 0 {
-            assert!(
-                host.reads.is_empty(),
-                "the load's block went on: no later block was heard yet: {:?}",
-                host.reads
-            );
-        }
-        if step == 1 {
-            assert!(!held.base.as_ref().unwrap().behind && held.open[&1].caught_up);
-            // THE LOAD'S FIXED COST, now that a later block was heard: the
-            // trades and the list rows the index had not at the load. Once each.
-            let reads = host.reads_taken();
-            assert_eq!(reads.len(), 2, "{reads:?}");
-            assert_eq!(
-                reads.iter().filter(|r| r.contains("tradesAfter")).count(),
-                1
-            );
-            assert_eq!(
-                reads
-                    .iter()
-                    .filter(|r| r.contains("markets(first: 100)"))
-                    .count(),
-                1
-            );
-        }
     }
     eprintln!("NOTE stream: {done} actions done, {refused} refused, {trades} trades, {fills} filled-order observations, {days} days passed");
     assert!(
         done > 800 && trades > 150 && fills > 300 && days > 3,
         "the stream is too thin to say anything"
     );
-    // EVENTS ONLY: in 700 blocks the node was not read once more, and nothing was subscribed to again.
+    // EVENTS ONLY: in 700 blocks the node was not read once (the load costs the subscription and nothing
+    // after it), and nothing was subscribed to again.
     assert_eq!(host.reads_taken(), Vec::<String>::new());
     assert!(host.subscribed_taken().is_empty());
     // And the wallet was asked ONCE: its one query stood, and said every change.
@@ -597,25 +578,42 @@ fn a_subscription_the_node_refused_is_asked_again_only_by_a_navigation() {
     assert!(host.followed(&markets));
 }
 
-/// live.md 2.4, the list: the trades of the block in which the one
-/// handover read is made are in no row of that read (the index is a block
-/// behind) and are counted from the events, once.
+/// THE BLOCK THE VIEWS OPENED IN IS HEARD WHOLE. A subscription's answer is of the blocks that are finished,
+/// and the next block's events follow it from that block's first event. Here a trade is made, the views open,
+/// and another trade is made, all in one block: the answer holds neither trade in what the index says (the
+/// list's last price and day, the open market's tape), both come by the block's events, each is counted
+/// once, and nothing is read for it.
 #[test]
-fn the_trades_heard_while_the_list_waits_for_its_handover_are_counted_once() {
+fn the_trades_of_the_block_the_views_opened_in_are_each_in_the_picture_once_and_nothing_is_read() {
+    // (bob's take is in the open block, before the views.)
     let (mut host, _queries) = opened();
+    let before = ex_client_plugin::held();
+    assert_eq!(
+        (
+            before.base.as_ref().unwrap().markets[&1].day,
+            before.open[&1].tape.len()
+        ),
+        (None, 0),
+        "the answer is of the finished blocks: no trade yet"
+    );
+    // The rest of the same block: a trade after the views opened.
+    host.act("carol", take(1, 1, 2_000, 1, 1_000)).unwrap();
     for step in 0..4 {
-        host.act("bob", take(1, 0, 3_000 + step, 1_000, 1)).unwrap();
-        host.act("carol", take(2, 1, 2_000 + step, 1, 1_000))
-            .unwrap();
         host.block();
         let held = ex_client_plugin::held();
         if let Err(why) = agrees(&held, &fresh(&host, held.chain_time())) {
             panic!("step {step}: {why}");
         }
-        assert_eq!(held.base.as_ref().unwrap().behind, step == 0, "step {step}");
+        if step == 0 {
+            assert_eq!(held.open[&1].tape.len(), 2, "both trades of the block");
+        }
+        host.act("bob", take(1, 0, 3_000 + step, 1_000, 1)).unwrap();
+        host.act("carol", take(2, 1, 2_000 + step, 1, 1_000))
+            .unwrap();
     }
+    host.block();
     // What the day's volume must be is the model's own events, not another read.
-    let traded: u64 = host
+    let traded: Vec<u64> = host
         .chain
         .blocks
         .iter()
@@ -626,10 +624,22 @@ fn the_trades_heard_while_the_list_waits_for_its_handover_are_counted_once() {
             } => Some(*base),
             _ => None,
         })
-        .sum();
+        .collect();
     let held = ex_client_plugin::held();
-    assert_eq!(held.base.unwrap().markets[&1].day.unwrap().base, traded);
-    assert_eq!(host.reads_taken().len(), 2, "the handover, once");
+    assert_eq!(traded.len(), 6);
+    assert_eq!(
+        (
+            held.base.unwrap().markets[&1].day.unwrap().base,
+            held.open[&1].market.day.unwrap().base,
+            held.open[&1].tape.len()
+        ),
+        (traded.iter().sum(), traded.iter().sum(), traded.len())
+    );
+    assert_eq!(
+        host.reads_taken(),
+        Vec::<String>::new(),
+        "nothing is read again"
+    );
 }
 
 /// Contract lists 13, 14: `last` and a candle's open, high, low and close
@@ -800,5 +810,5 @@ fn a_late_event_of_an_old_generation_does_not_land_on_the_levels_new_one() {
         (mine.generation, mine.remaining, mine.open),
         (second.generation, 50_000, true)
     );
-    assert_eq!(host.reads_taken().len(), 2, "the handover only");
+    assert_eq!(host.reads_taken(), Vec::<String>::new(), "nothing is read");
 }

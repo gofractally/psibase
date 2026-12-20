@@ -329,12 +329,8 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
         "{}",
         open.text()
     );
-    // The list of markets was read once more for the load (the index was a block behind the head), and no more.
-    let reads = open.rig.reads_taken();
-    assert!(
-        reads.len() <= 1 && reads.iter().all(|r| r.contains("markets(first: 100)")),
-        "{reads:?}"
-    );
+    // The load was its subscription: the node was not read beside it.
+    assert_eq!(open.rig.reads_taken(), Vec::<String>::new());
     open.rig.subscribed_taken();
 
     // ---- a deposit by keys, through the wallet again
@@ -401,15 +397,11 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
         r#"{"market":1,"interval":60,"last":5}"#,
     );
     assert_eq!(open.rig.latest(&candles)["data"]["candles"], json!([]));
-    // (What a market shown for the first time is loaded with: the ONE subscription is opened anew with the
-    // market's part beside the others, so the list's part is answered again too and owes its handover read
-    // where the index is behind the head; then the market's trades since the index's block, and its candles.)
+    // (What a market shown for the first time is loaded with: the ONE subscription, opened anew with the
+    // market's part beside the others; and the candles the page asked for, read once.)
     let reads = open.rig.reads_taken();
     assert!(
-        reads.len() <= 3
-            && reads.iter().all(|r| r.contains("tradesAfter(")
-                || r.contains("candles(")
-                || r.contains("markets(first: 100)")),
+        reads.len() == 1 && reads[0].contains("candles("),
         "{reads:?}"
     );
     let subscribed = open.rig.subscribed_taken();

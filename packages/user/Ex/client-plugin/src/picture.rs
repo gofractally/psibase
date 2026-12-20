@@ -191,8 +191,6 @@ pub struct MarketP {
     pub fx: u64,
     pub fy: u64,
     pub last: Option<Px>,
-    /// The seq of the trade `last` is of; 0: as the load said it.
-    pub last_seq: u64,
     pub prev_close: Option<Px>,
     pub day: Option<Candle>,
     /// The values of the load: live only through an open book.
@@ -255,11 +253,7 @@ impl MarketP {
 
     /// Event 3 (a trade newer than the one `last` is of).
     pub fn trade(&mut self, t: &Trade) {
-        if t.seq <= self.last_seq {
-            return;
-        }
         self.roll(t.time);
-        self.last_seq = t.seq;
         // Lists 13, 14: every trade says the price it reached; the amounts say none.
         self.last = Some(t.px);
         let start = t.time - t.time % DAY;
@@ -298,11 +292,6 @@ fn trade_of(e: &Ev) -> Option<(u32, Trade)> {
     }
 }
 
-/// The block a trade was made in.
-pub fn block_of(seq: u64) -> u32 {
-    (seq >> 32) as u32
-}
-
 // ------------------------------------------------------------------ Base
 
 /// The configuration and the pages of the market list held.
@@ -313,21 +302,8 @@ pub struct Base {
     /// change; at the load, the start of the newest day held). The turn of
     /// the day goes by it, never by the device's clock. 0: none known.
     pub chain_time: u32,
-    /// The block the answer was read at.
-    pub loaded: u32,
     pub followed: bool,
     pub max_levels: u32,
-    /// The last block whose trades the list rows' `last`, `prevClose` and
-    /// `day` held at the load.
-    pub index_block: u32,
-    /// The index had not the load's block: ONE read brings the rows' last
-    /// trades when a later block is heard of (live.md 2, item 4).
-    pub behind: bool,
-    /// The handover read was asked for (it is asked for once).
-    pub handover_asked: bool,
-    /// Trades heard while the index was behind: folded in after the
-    /// handover read, which holds the ones before them.
-    pub waiting: Vec<(u32, Trade)>,
     pub markets: BTreeMap<u32, MarketP>,
     /// Markets beyond the pages held exist.
     pub more: bool,
@@ -360,41 +336,12 @@ impl Base {
             Ev::Traded { market, time, .. } => {
                 self.chain_time = self.chain_time.max(*time);
                 let (_, t) = trade_of(e).expect("event 3");
-                if self.behind {
-                    self.waiting.push((*market, t));
-                } else if let Some(m) = self.markets.get_mut(market) {
+                if let Some(m) = self.markets.get_mut(market) {
                     m.trade(&t);
                 }
             }
             Ev::ConfigChanged { max_levels } => self.max_levels = *max_levels,
             _ => {}
-        }
-    }
-}
-
-impl Base {
-    /// A later block was heard of while the index was behind the load:
-    /// the one handover read of the list is due.
-    pub fn handover_due(&self) -> bool {
-        self.behind && !self.handover_asked && self.block > self.loaded
-    }
-
-    /// The handover read's rows, the index now holding every block up to
-    /// `index_block`: their last trade and day replace the load's, and the
-    /// trades heard since that the index has not yet follow, by seq.
-    pub fn caught(&mut self, rows: Vec<MarketP>, index_block: u32) {
-        let through = ((index_block as u64) << 32) | 0xffff_ffff;
-        for row in rows {
-            if let Some(held) = self.markets.get_mut(&row.id) {
-                (held.last, held.prev_close, held.day, held.last_seq) =
-                    (row.last, row.prev_close, row.day, through);
-            }
-        }
-        self.behind = false;
-        for (market, t) in std::mem::take(&mut self.waiting) {
-            if let Some(m) = self.markets.get_mut(&market) {
-                m.trade(&t);
-            }
         }
     }
 }
@@ -524,8 +471,6 @@ pub struct Open {
     pub chain_time: u32,
     /// The time of the last pool change HEARD (event 1). 0: none since the load.
     pub pool_time: u32,
-    /// The block the answer was read at.
-    pub loaded: u32,
     pub followed: bool,
     pub market: MarketP,
     pub max_levels: u32,
@@ -533,13 +478,6 @@ pub struct Open {
     pub sides: [Side; 2],
     /// By seq; the newest [`TAPE_KEPT`].
     pub tape: BTreeMap<u64, Trade>,
-    /// The last block whose trades the load held. While it is behind the
-    /// load's block, the trades between are asked for once
-    /// (`tradesAfter`), and nothing derived from trades moves until then.
-    pub index_block: u32,
-    pub caught_up: bool,
-    /// Trades up to this seq are in `market.last`, `day` and every series.
-    pub folded: u64,
     /// By interval: loaded when a view asks (a navigation), then kept by
     /// events. Closed intervals never change.
     pub candles: BTreeMap<u32, BTreeMap<u32, Candle>>,
@@ -598,109 +536,48 @@ impl Open {
             Ev::Traded { market, .. } if *market == self.market.id => {
                 let (_, trade) = trade_of(e).expect("event 3");
                 self.chain_time = self.chain_time.max(trade.time);
-                self.tape.entry(trade.seq).or_insert(trade);
+                self.tape.insert(trade.seq, trade);
                 while self.tape.len() > TAPE_KEPT {
                     self.tape.pop_first();
                 }
-                if self.caught_up {
-                    self.fold();
-                }
+                self.fold(&trade);
             }
             Ev::ConfigChanged { max_levels } => self.max_levels = *max_levels,
             _ => {}
         }
     }
 
-    /// The trades not yet in what is derived from trades, oldest first.
-    fn fold(&mut self) {
-        let fresh: Vec<Trade> = self
-            .tape
-            .range(self.folded + 1..)
-            .map(|(_, t)| *t)
-            .collect();
-        for t in fresh {
-            self.market.trade(&t);
-            for (interval, series) in &mut self.candles {
-                let start = t.time - t.time % interval;
-                Candle::put(series, start, &t);
-                keep(series);
-            }
-            for (interval, series) in &mut self.points {
-                let start = t.time - t.time % interval;
-                // The fees of an interval with no pool change are in no point (live.md 5).
-                if let Some(point) = series.get_mut(&start) {
-                    match t.side {
-                        0 => point.fee_quote = point.fee_quote.saturating_add(t.fee),
-                        _ => point.fee_base = point.fee_base.saturating_add(t.fee),
-                    }
-                }
-            }
-            self.folded = t.seq;
-        }
-    }
-
-    /// The handover read's answer (`tradesAfter`): the trades the index had
-    /// not at the load. Merged by seq; then everything derived follows.
-    pub fn caught(&mut self, rows: Vec<Trade>) {
-        for t in rows {
-            self.tape.entry(t.seq).or_insert(t);
-        }
-        while self.tape.len() > TAPE_KEPT {
-            self.tape.pop_first();
-        }
-        self.caught_up = true;
-        self.fold();
-    }
-
-    /// A later block was heard of while the index was behind the load:
-    /// the one handover read is due.
-    pub fn handover_due(&self) -> bool {
-        !self.caught_up && self.block > self.loaded
-    }
-
-    /// A series a view asked for, as the node holds it at `index_block`
-    /// (candles: newest first or in any order). The trades held that are
-    /// newer are added on top.
-    pub fn candles_read(&mut self, interval: u32, index_block: u32, rows: Vec<Candle>) {
-        let mut series: BTreeMap<u32, Candle> = rows.into_iter().map(|c| (c.start, c)).collect();
-        for t in self
-            .tape
-            .values()
-            .filter(|t| block_of(t.seq) > index_block && t.seq <= self.folded)
-        {
+    /// A trade heard: into everything derived from trades. (An answer holds every trade of its own block and
+    /// of the blocks before it, and the events that follow it are of later blocks: each trade comes once.)
+    fn fold(&mut self, t: &Trade) {
+        self.market.trade(t);
+        for (interval, series) in &mut self.candles {
             let start = t.time - t.time % interval;
-            Candle::put(&mut series, start, t);
+            Candle::put(series, start, t);
+            keep(series);
         }
-        keep(&mut series);
-        self.candles.insert(interval, series);
-    }
-
-    pub fn points_read(&mut self, interval: u32, index_block: u32, rows: Vec<Point>) {
-        let mut series: BTreeMap<u32, Point> = rows.into_iter().map(|p| (p.start, p)).collect();
-        let now = self.pool_time;
-        // A pool change heard that the index has not yet: its point, at its own time.
-        if self.block > index_block && now > 0 {
-            let start = now - now % interval;
-            let m = &self.market;
-            let point = series.entry(start).or_insert(Point {
-                start,
-                ..Point::default()
-            });
-            (point.base, point.quote, point.shares) =
-                (m.x.saturating_add(m.fx), m.y.saturating_add(m.fy), m.t);
-        }
-        for t in self
-            .tape
-            .values()
-            .filter(|t| block_of(t.seq) > index_block && t.seq <= self.folded)
-        {
-            if let Some(point) = series.get_mut(&(t.time - t.time % interval)) {
+        for (interval, series) in &mut self.points {
+            let start = t.time - t.time % interval;
+            // The fees of an interval with no pool change are in no point (live.md 5).
+            if let Some(point) = series.get_mut(&start) {
                 match t.side {
                     0 => point.fee_quote = point.fee_quote.saturating_add(t.fee),
                     _ => point.fee_base = point.fee_base.saturating_add(t.fee),
                 }
             }
         }
+    }
+
+    /// A series a view asked for, as the node holds it (candles: newest first or in any order): it replaces
+    /// the one held, and the trades heard after follow by events.
+    pub fn candles_read(&mut self, interval: u32, rows: Vec<Candle>) {
+        let mut series: BTreeMap<u32, Candle> = rows.into_iter().map(|c| (c.start, c)).collect();
+        keep(&mut series);
+        self.candles.insert(interval, series);
+    }
+
+    pub fn points_read(&mut self, interval: u32, rows: Vec<Point>) {
+        let mut series: BTreeMap<u32, Point> = rows.into_iter().map(|p| (p.start, p)).collect();
         keep(&mut series);
         self.points.insert(interval, series);
     }

@@ -139,11 +139,6 @@ impl TapeRow {
         (1..=self.kept() as u64).map(|back| &self.ring[slot(self.written - back)])
     }
 
-    /// The oldest trade the ring holds; none before the first trade.
-    pub fn oldest(&self) -> Option<&TapeTrade> {
-        (self.written > 0).then(|| &self.ring[slot(self.written - self.kept() as u64)])
-    }
-
     /// `trades`: newest first, the trades before the seq `before` (all,
     /// without one), at most `last`. A page older than the ring's oldest
     /// is empty.
@@ -153,22 +148,5 @@ impl TapeRow {
             .take(last)
             .copied()
             .collect()
-    }
-
-    /// `tradesAfter`: the trades after the seq `after`, oldest first, and
-    /// whether none of them has left the ring (`known`). It is not known
-    /// when the ring has dropped a trade and `after` is older than its
-    /// oldest record: a trade between the two may be gone. While nothing
-    /// has left the ring every trade after any seq is here.
-    pub fn after(&self, after: u64) -> (bool, Vec<TapeTrade>) {
-        let mut rows: Vec<TapeTrade> = self
-            .newest_first()
-            .take_while(|r| r.seq > after)
-            .copied()
-            .collect();
-        rows.reverse();
-        let dropped = self.written > TAPE as u64;
-        let known = !dropped || self.oldest().is_some_and(|oldest| after >= oldest.seq);
-        (known, rows)
     }
 }

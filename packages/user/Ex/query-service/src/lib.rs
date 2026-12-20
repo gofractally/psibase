@@ -13,9 +13,8 @@
 //! world that reads the chain and writes to memory: there is one
 //! arithmetic, the action's.
 //!
-//! `indexBlock`, `trades`, `tradesAfter`, `candles`, `poolPoints` and a
-//! market's `last`, `prevClose`, `day` are read from the index service
-//! `ex+2`.
+//! `trades`, `candles`, `poolPoints` and a market's `last`, `prevClose`,
+//! `day` are read from the index service `ex+2`.
 //!
 //! `me.transfers` is the token service's own range read of the pair (the
 //! exchange, the person): `transfersIn(ex, token?, counterparty = user,
@@ -170,8 +169,8 @@ mod service {
 
     /// A market's tape: the ONE row `ex+2` keeps of it, a ring
     /// (`ex_index::tape`, actions.md list (16)); none before the market's
-    /// first trade. `trades` and `tradesAfter` each read that one row by
-    /// its key, 8,162 bytes under 15 of key, and nothing else of the tape.
+    /// first trade. `trades` reads that one row by its key, 8,162 bytes
+    /// under 15 of key, and nothing else of the tape.
     fn tape_of(market: u32) -> Option<ex_index::tables::TapeRow> {
         indexed::<_, ex_index::tables::TapeTable>()
             .get_index_pk()
@@ -394,12 +393,6 @@ mod service {
     struct Indexed {
         handed: u64,
         done: u64,
-    }
-    #[derive(SimpleObject)]
-    struct TradeTail {
-        known: bool,
-        rows: Vec<Trade>,
-        more: bool,
     }
     #[derive(SimpleObject)]
     struct Candle {
@@ -879,14 +872,6 @@ mod service {
             }
         }
 
-        /// The last block a trade or a pool change of which the index holds.
-        async fn index_block(&self) -> u32 {
-            indexed::<_, ex_index::tables::HeadTable>()
-                .get_index_pk()
-                .get(&())
-                .map_or(0, |h| h.block)
-        }
-
         /// A pool's points of one interval, newest first, at most 500.
         async fn pool_points(
             &self,
@@ -939,33 +924,6 @@ mod service {
                 .iter()
                 .map(|t| trade_of(market, t))
                 .collect()
-        }
-
-        /// Everything after a seq the asker holds, oldest first, at most
-        /// 500 (the ring holds fewer, so `more` is false). `known`: no
-        /// trade after that seq has left the ring; false when the ring has
-        /// dropped a trade and `after` is older than its oldest record
-        /// (the asker's tape then has a gap and it reads `trades` afresh).
-        /// ONE row read: the market's ring.
-        async fn trades_after(&self, market: u32, after: u64) -> TradeTail {
-            let Some(tape) = tape_of(market) else {
-                return TradeTail {
-                    known: true,
-                    rows: Vec::new(),
-                    more: false,
-                };
-            };
-            let (known, records) = tape.after(after);
-            let more = records.len() > 500;
-            TradeTail {
-                known,
-                rows: records
-                    .iter()
-                    .take(500)
-                    .map(|t| trade_of(market, t))
-                    .collect(),
-                more,
-            }
         }
 
         /// A market's candles of one interval, newest first, at most 500.

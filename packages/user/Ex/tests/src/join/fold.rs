@@ -2,7 +2,7 @@
 //!
 //! - The picture the plugin keeps by the chain's events alone equals a
 //!   fresh read after every step of a seeded stream, and the node was read
-//!   for the load and its one handover only.
+//!   for the load only: its subscription.
 //! - Every intent: the bytes the plugin built are accepted by the real
 //!   service and do what the INTENT means: the model is given the action the
 //!   test wrote from the intent's arguments (never what could be unpacked
@@ -57,17 +57,10 @@ fn the_picture_kept_by_the_chains_events_equals_a_fresh_read_and_the_node_is_rea
 ) -> Result<(), Error> {
     let mut w = World::with_markets(chain);
     w.rig.act(BOB, &take(1, 0, 4_000, 1_000, 1)).unwrap();
-    // A block with no trade and no pool change before the load: `indexBlock`
-    // is then behind the head (it is the block of the last record), as it
-    // nearly always is on a node, and the load owes its one handover.
+    // (A block with no trade and no pool change before the load, as there nearly always is on a node.)
     w.rig.roll();
     w.rig.sign_in(ALICE);
     let queries: Vec<Query> = QUERIES.iter().map(|text| w.rig.open(text, "{}")).collect();
-    let loaded = ex_client_plugin::held();
-    assert!(
-        loaded.base.as_ref().unwrap().behind && !loaded.open[&1].caught_up,
-        "the load is behind the head by the service's own word"
-    );
     // THE LOAD: the one subscription, opened anew as each of the three views brought its part; nothing else.
     let subscribed = w.rig.subscribed_taken();
     assert_eq!(
@@ -177,24 +170,6 @@ fn the_picture_kept_by_the_chains_events_equals_a_fresh_read_and_the_node_is_rea
         }
         if spots.last() != Some(&said) {
             spots.push(said);
-        }
-        if step == 0 {
-            // THE LOAD'S FIXED COST, once a later block was heard: the
-            // trades and the list rows the index had not at the load.
-            let reads = w.rig.reads_taken();
-            assert_eq!(reads.len(), 2, "{reads:?}");
-            assert_eq!(
-                reads.iter().filter(|r| r.contains("tradesAfter")).count(),
-                1
-            );
-            assert_eq!(
-                reads
-                    .iter()
-                    .filter(|r| r.contains("markets(first: 100)"))
-                    .count(),
-                1
-            );
-            assert!(!held.base.as_ref().unwrap().behind && held.open[&1].caught_up);
         }
     }
     eprintln!("NOTE join fold: {done} actions done, {refused} refused, {trades} trades, {fills} filled-order observations, {days} days passed");
@@ -702,7 +677,7 @@ fn the_pages_queries_are_answered_by_the_plugin_over_the_chain_as_over_the_mock(
     let state = rig.mock.clone();
 
     // OVER THE CHAIN: a new session on an empty device opens every query
-    // of the page; a block later (the load's handover) its answers are taken.
+    // of the page; a block later its answers are taken.
     rig.store = Store::default();
     rig.sign_in(ALICE);
     let opened: Vec<Query> = PAGE
@@ -799,7 +774,7 @@ fn her_own_trade_is_in_her_history_as_of_its_own_block_and_the_plugin_asks_as_of
     let mut w = World::with_markets(chain);
     let rig = &mut w.rig;
     let text = format!(
-        "query {{ me(user: \"{ALICE}\") {{ history {{ n kind time market baseToken quoteToken side base quote fee order }} }} public {{ indexBlock indexed(market: 1) {{ handed done }} }} }}"
+        "query {{ me(user: \"{ALICE}\") {{ history {{ n kind time market baseToken quoteToken side base quote fee order }} }} public {{ indexed(market: 1) {{ handed done }} }} }}"
     );
     let number = |v: &Value| -> u64 {
         v.as_u64()

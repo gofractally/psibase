@@ -56,23 +56,16 @@ fn ask_all(w: &mut World) -> usize {
     }));
     count(&read(
         rig,
-        "list handover",
-        None,
-        &wire::markets_query(None),
-        wire::markets,
-    ));
-    count(&read(
-        rig,
         "list page",
         None,
-        &wire::markets_query(Some(1)),
+        &wire::markets_query(1),
         wire::markets,
     ));
     count(&read(
         rig,
         "list page past the end",
         None,
-        &wire::markets_query(Some(2)),
+        &wire::markets_query(2),
         wire::markets,
     ));
     for market in [1u32, 2] {
@@ -101,9 +94,7 @@ fn ask_all(w: &mut World) -> usize {
                 ));
             }
         }
-        // The tape: the newest page, an older page, and the handover read
-        // from nothing, from a trade that is on the tape, and from the
-        // plugin's own mark (the last seq a block can have).
+        // The tape: the newest page and an older page.
         let newest = open.tape.keys().next_back().copied();
         count(&read(
             rig,
@@ -120,32 +111,9 @@ fn ask_all(w: &mut World) -> usize {
                 &wire::trades_query(market, seq),
                 wire::trades,
             ));
-            let first = open.tape.keys().next().copied().unwrap();
-            count(&read(
-                rig,
-                "tradesAfter a trade",
-                None,
-                &wire::trades_after_query(market, first),
-                wire::trades_after,
-            ));
         }
-        count(&read(
-            rig,
-            "tradesAfter 0",
-            None,
-            &wire::trades_after_query(market, 0),
-            wire::trades_after,
-        ));
-        let mark = ((open.index_block as u64) << 32) | 0xffff_ffff;
-        count(&read(
-            rig,
-            "tradesAfter a block's end",
-            None,
-            &wire::trades_after_query(market, mark),
-            wire::trades_after,
-        ));
         for interval in [60u32, 300, 900, 3600, 14_400, 86_400] {
-            let (_, candles) = read(
+            let candles = read(
                 rig,
                 "candles",
                 None,
@@ -161,7 +129,7 @@ fn ask_all(w: &mut World) -> usize {
                     wire::candles,
                 ));
             }
-            let (_, points) = read(
+            let points = read(
                 rig,
                 "poolPoints",
                 None,

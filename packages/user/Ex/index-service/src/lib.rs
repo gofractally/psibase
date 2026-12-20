@@ -4,9 +4,8 @@
 //! The node calls `index` for every record `ex` hands over
 //! (`ex::index::Record`), on an index thread, off the chain's thread. On
 //! that thread this service's tables are in the thread's own database,
-//! which `ex+1` reads for the queries (`trades`, `tradesAfter`,
-//! `candles`, `poolPoints`, a market's `last`, `prevClose`, `day`, and
-//! `indexBlock`).
+//! which `ex+1` reads for the queries (`trades`, `candles`,
+//! `poolPoints`, a market's `last`, `prevClose`, `day`).
 //!
 //! EVERYTHING IS BOUNDED PER MARKET. The tape is ONE row a market, a
 //! ring of its newest 194 trades ([`tape`]; actions.md list (16)): the

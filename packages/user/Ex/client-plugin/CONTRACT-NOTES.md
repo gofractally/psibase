@@ -18,7 +18,7 @@ real tokens of step 3 and the wallet's live queries (H2, 2026-12-18).
 | 4 | Extra queries | `depth(market)`, `poolCurve(market, points)`, `parsePrice(market, side, text)`: derived fields the views need, worked out from the picture. |
 | 5 | Extra intents | `refresh()`: the Refresh button of a view that is not live (the person's own action; it reads the parts that are not followed, once). `tick()`: see 3 below. |
 | 6 | `book(first)` | Clamped to 100 a side at load (paged from the index); events remove and add levels; when levels held run under `maxLevels` and the load said there were more, ONE deeper page is read. |
-| 7 | `markets` | The first page (100, by id) is the list's subscription; further pages are read when a view asks (`after`). The handover read (live.md 2.4) is of the first page only. A market created later arrives whole by event 0 where the pages held reach the end of the list. |
+| 7 | `markets` | The first page (100, by id) is the list's subscription; further pages are read when a view asks (`after`). A market created later arrives whole by event 0 where the pages held reach the end of the list. |
 | 8 | `balances(tokens: null)` | "The tokens of the open markets and any held": nobody lists "the tokens an app holds for a person", so the wallet is asked about the tokens of the markets held (base, quote, share token; the open ones first; at most 100, the wallet's limit a query) and any token a view named. ONE live query on the wallet for all of them (5). |
 | 9 | `PoolEntry.whole` | Derived (the amounts given were taken whole: nothing returned). |
 | 10 | Shared bucket | Not built (the task says so). Expirations and stops are in the device bucket only; `Order.expires` is null for an order whose record another device made. |
@@ -29,13 +29,33 @@ real tokens of step 3 and the wallet's live queries (H2, 2026-12-18).
 ## 2. How each part is kept live
 
 One read per opening of the subscription (the load), then only the service's events, folded
-in the contract's order (live.md 1). The node is read again only: once per
-part for the handover (live.md 2.4: `tradesAfter` for the open market,
-`markets` for the list rows' `last/prevClose/day`), both when the first block
-AFTER the load is heard; a page a view navigates to (older trades, candles,
-pool points, history, a deeper book page); and, for a part whose
-subscription ended, on the person's Refresh, their own applied action or a
-view opening a query (next point).
+in the contract's order (live.md 1). The node is read again only for: a
+page a view navigates to (older trades, candles, pool points, history, a
+deeper book page); and, for a part whose subscription ended, on the
+person's Refresh, their own applied action or a view opening a query (next
+point).
+
+- **NO READ FOLLOWS THE LOAD (2026-12-19; live.md 2.4 as it was is not
+  done).** A subscription's answer is read as of a block that is finished:
+  the exchange's rows and its index of one and the same block. The events
+  that follow are of the next block on, each block whole. So every trade
+  is either in the answer (the tape, a row's `last/prevClose/day`) or in an
+  event after it, never both and never neither, and the plugin folds each
+  trade it hears, once (`picture.rs`, `Open::fold`, `MarketP::trade`).
+  The plugin as it was asked once more per part when the first block after
+  the load was heard (`tradesAfter` for the open market, `markets` for the
+  list's rows), against an index a block behind its query: a state a node
+  is never in for a query. Those two reads, `tradesAfter`, `indexBlock`,
+  the thresholds of the two series reads and the dedup of a trade by its
+  seq are gone, from the plugin, the query service and the mock.
+  NOT GUARDED, as before: a series a view asks for (candles, pool points)
+  replaces the one held; where its answer and the events of the same
+  blocks cross on the way (the answer is of a later block than the last
+  event folded, or of an earlier one), a trade is in the series twice or
+  not at all until the series is read again. Tests: `tests/stream.rs`
+  (`the_picture_kept_by_events_equals_a_fresh_read_after_every_step_and_nothing_is_read_again`:
+  700 blocks, no read; `the_trades_of_the_block_the_views_opened_in_are_each_in_the_picture_once_and_nothing_is_read`),
+  and the join's fold over a tester chain.
 
 - **NO TIMER ASKS AGAIN (the owner's rule, 2026-12-18).** A subscription
   that ends, for whatever reason (`no-place`, `reset`, `lost`, `too-slow`,
@@ -105,9 +125,8 @@ view opening a query (next point).
   query, and the answer is split by those names (`wire::parts`).
   READINGS TAKEN, each recorded here because the list's sentence is short:
   - OPENED ANEW WHEN A PART COMES INTO USE that the standing subscription
-    does not name. The answer has every part and EACH IS REPLACED by it, so
-    each owes its handover read again where the index is behind (the list's
-    `markets`, an open market's `tradesAfter`). The parts ONE query wants
+    does not name. The answer has every part and EACH IS REPLACED by it
+    (nothing is read beside it). The parts ONE query wants
     come into use together: one opening. A page that opens its views one
     after another still opens the subscription once a view that brings a
     new part (three at the load of the list, a market and the person).
@@ -329,32 +348,33 @@ INDEX-THREADS.md`, "The block before, case by case"). So:
   build asked for the block after; the join showed that block is not
   needed.
 - With the newest lines the plugin asks how the index stands in the
-  market of her last action (`public { indexBlock indexed(market) {
-  handed done } }`, two row reads).
+  market of her last action (`public { indexed(market) { handed done }
+  }`, two row reads).
 - BEHIND (`historyState.behind`): the node answered as of an earlier
   block than was asked for (the client stopped asking: the stamp says so),
-  or the index has not said her action (`indexBlock` under the action's
-  block and `handed` not equal to `done`: on a node that is a record the
-  index LOST, since the index of a block is in that block's state). The
-  lines are shown as read, the views say they are not live, and they are
-  read again when a later block is heard of (as of the block that was
-  asked for and not given; or, the index behind, as of the block now
-  heard of) or when the person asks. A LOST RECORD'S LINE NEVER COMES:
-  `behind` then ends when the index takes a later record of any market
-  (`indexBlock` passes her action's block), with the line missing. Not
-  mended here: the service's check that shows a loss is per market
-  (`indexed`), not per line.
-- THE MOCK STILL SAYS THE OTHER THING for the tape and the candles
-  (`MockEx::index_late`: "the index is one block late"): a read stamped
-  with a block holds that block's rows and the index of the block before.
-  Nothing here changes it: the handover read it causes is one read that
-  brings nothing new on a node. For the history the plugin's tests hold a
-  read as of a block until the mock has finished that block
-  (`tests/common/mod.rs`, `late_reads`), which is what a node does.
-  live.md section 2 item 4 was corrected on 2026-12-19 (true of a
-  transaction, not of a query). OPEN: whether the once-more ask for the
-  tape (`picture.rs`, `handover_due`) and the mock's late index stay; not
-  settled in this change.
+  or the index has not taken her action's record (`handed` not equal to
+  `done`, the ONE condition: on a node that is a record the index LOST or
+  has not got to, since the index of a block is in that block's state).
+  The lines are shown as read and the views say they are not live.
+  AN ANSWER THAT WAS TOO EARLY is asked for once more, as of the block
+  that was asked for and not given, when a later block is heard of.
+  A RECORD THE INDEX HAS NOT TAKEN IS NOT ASKED AFTER: no later block
+  brings it by itself, and a read a block spent on it would be paid for
+  with nothing to bring. The lines stay "not live" until something that
+  reads them anyway does (her next action, an event of an order of hers,
+  the wallet's word that a balance moved, a view opening, her Refresh),
+  and `behind` ends with the first such read that finds `handed` equal to
+  `done`. A LOST RECORD'S LINE NEVER COMES, and while the market's counts
+  stay apart every read that follows an action of hers in that market says
+  `behind`. Not mended here: the service's check that shows a loss is per
+  market (`indexed`), not per line.
+- THE MOCK'S INDEX holds the blocks that are finished
+  (`MockEx::next_block`), and a read of the plugin's tests is of a
+  finished block: one asked as of a block is held until the mock has
+  finished it (`tests/common/mod.rs`, `late_reads`), and a subscription
+  answered while a block is open is sent that block whole
+  (`block_after`), which is what a node does (it answers as of the block
+  before and sends the next block from its first event).
 
 THE TWO VIEWS OF IT (the page, `ui/src/components/account.tsx`,
 `History`; the terminal, `cli-view/src/model.rs`, `Screen::History`):
@@ -495,7 +515,7 @@ HELD TO THE REAL SERVICES by the join (`tests/src/join`, on a tester
 chain; what it changed in the mock): the mock types a query's arguments as
 the real query service does (a u64 is a plain number; in quotes it is
 refused); an event's type carries the kind bits the node writes
-(`1 << 56`); `indexBlock` is the block of the last record indexed; another
+(`1 << 56`); another
 person's `me` is refused in the service's words; the tape is the index's
 ring (`TAPE_KEPT` = 194, held to `ex_index::tape::TAPE` by a test). Every
 query text of `wire.rs` and every event's bytes are equal on both along a

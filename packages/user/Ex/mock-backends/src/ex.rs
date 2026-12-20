@@ -325,8 +325,6 @@ pub struct MarketIndex {
     pub tape: VecDeque<TradeRow>,
     pub candles: BTreeMap<u32, BTreeMap<u32, CandleRow>>,
     pub points: BTreeMap<u32, BTreeMap<u32, PointRow>>,
-    /// Trades that left the ring.
-    pub dropped: u64,
     /// The price the newest trade reached (list 13).
     pub last: Option<Px>,
 }
@@ -336,7 +334,6 @@ impl MarketIndex {
         self.tape.push_back(t);
         while self.tape.len() > TAPE_KEPT {
             self.tape.pop_front();
-            self.dropped += 1;
         }
         self.last = Some(t.px);
         let p = t.px;
@@ -438,7 +435,8 @@ pub struct Block {
 
 /// The mock service. Blocks are opened by the test (`next_block`), actions
 /// run in the block that is open, and the index holds every block before
-/// the open one (`index_late`), as the real index does.
+/// the open one: every block that is finished, as a query on a node finds
+/// it.
 #[derive(Debug, Clone)]
 pub struct MockEx {
     pub model: Model,
@@ -451,11 +449,8 @@ pub struct MockEx {
     pub people: BTreeMap<String, PersonIndex>,
     /// The records of each market the index has taken (`indexed.done`).
     pub done: BTreeMap<u32, u64>,
-    /// What `indexBlock` answers: the block of the last record indexed.
-    pub index_block: u32,
-    /// The index is read one block late. Off: it holds the open block too
-    /// (what a read gives once the next block came).
-    pub index_late: bool,
+    /// The last block the index has looked at for records.
+    index_block: u32,
     /// THE INDEX STANDS STILL: it takes no record (its writer does not
     /// run), so what `ex` hands over waits. Off again: the next block
     /// takes everything that waited.
@@ -561,7 +556,6 @@ impl MockEx {
             people: BTreeMap::new(),
             done: BTreeMap::new(),
             index_block: 0,
-            index_late: true,
             index_stopped: false,
             aborted: None,
         }
@@ -647,18 +641,7 @@ impl MockEx {
                 }
             }
         }
-        // `indexBlock` is the block of the last RECORD the index holds (a
-        // trade, a pool change, or proceeds paid to their owner), as the
-        // real `ex+2` says it: it runs only when `ex` hands it a record, so
-        // it knows of no block without one. (Blocks after it that were
-        // looked at here held none.)
-        let recorded = self
-            .blocks
-            .iter()
-            .filter(|b| b.number > from && b.number <= block && !b.handed.is_empty())
-            .map(|b| b.number)
-            .max();
-        self.index_block = recorded.unwrap_or(from);
+        self.index_block = block.max(from);
     }
 
     /// The block a read is as of: the open block once something happened
@@ -829,45 +812,18 @@ impl MockEx {
 
     /// The events of `block` as `reader` is sent them, in order.
     pub fn events(&self, block: u32, reader: Option<&str>) -> Vec<Vec<u8>> {
-        self.events_after(block, 0, reader)
-    }
-
-    /// The same without the block's first `skip` events (what an answer
-    /// read in the middle of the block already held).
-    pub fn events_after(&self, block: u32, skip: usize, reader: Option<&str>) -> Vec<Vec<u8>> {
         self.blocks
             .iter()
             .filter(|b| b.number == block)
-            .flat_map(|b| b.events.iter().skip(skip).filter_map(|e| body(e, reader)))
+            .flat_map(|b| b.events.iter().filter_map(|e| body(e, reader)))
             .collect()
-    }
-
-    /// How many events the open block has so far.
-    pub fn events_so_far(&self) -> usize {
-        self.blocks.last().map_or(0, |b| b.events.len())
-    }
-
-    fn index_now(&self) -> (BTreeMap<u32, MarketIndex>, u32) {
-        let whole = self.indexed_now();
-        (whole.index, whole.index_block)
-    }
-
-    /// The index as a read finds it now: a block late, or with the open
-    /// block too (`index_late`).
-    fn indexed_now(&self) -> MockEx {
-        let mut whole = self.clone();
-        if !self.index_late {
-            whole.index_through(self.block);
-        }
-        whole
     }
 
     /// `me.history`: the person's own lines as the index holds them now,
     /// newest first, each with its number and its market's tokens: those
     /// with a number under `before`, at most `last`.
     fn history(&self, user: &str, last: usize, before: u64) -> Value {
-        let people = self.indexed_now().people;
-        let Some(person) = people.get(user) else {
+        let Some(person) = self.people.get(user) else {
             return json!([]);
         };
         let lines: Vec<Value> = person
@@ -983,15 +939,14 @@ impl MockEx {
 
     fn public(&self, field: &Field) -> Result<Value, String> {
         typed(field)?;
-        let (index, index_block) = self.index_now();
+        let index = &self.index;
         let market_of = |f: &Field| f.need("market").map(|m| m as u32);
         Ok(match field.name.as_str() {
             "config" => {
                 json!({ "gridBits": 10, "maxLevels": self.model.max_levels, "marginOpen": false })
             }
-            "indexBlock" => json!(index_block),
             // A market's records: handed by `ex` (the chain's own count, the open block's too), and taken
-            // by the index (a block late).
+            // by the index (the finished blocks').
             "indexed" => {
                 let market = market_of(field)?;
                 let handed = self
@@ -1000,12 +955,12 @@ impl MockEx {
                     .flat_map(|b| &b.handed)
                     .filter(|h| h.market == market)
                     .count();
-                json!({ "handed": handed, "done": self.indexed_now().done.get(&market).copied().unwrap_or(0) })
+                json!({ "handed": handed, "done": self.done.get(&market).copied().unwrap_or(0) })
             }
             "market" => self
-                .market(field.need("id")? as u32, &index)
+                .market(field.need("id")? as u32, index)
                 .unwrap_or(Value::Null),
-            "markets" => self.markets(field, &index)?,
+            "markets" => self.markets(field, index)?,
             "book" => self.book(field)?,
             "trades" => {
                 let size = page_size(field, "last", 100);
@@ -1020,19 +975,6 @@ impl MockEx {
                         .collect::<Vec<_>>()
                 });
                 json!(rows.unwrap_or_default())
-            }
-            "tradesAfter" => {
-                let after = field.need("after")?;
-                let kept = index.get(&market_of(field)?);
-                let newer: Vec<&TradeRow> = kept
-                    .map(|k| k.tape.iter().filter(|t| t.seq > after).collect())
-                    .unwrap_or_default();
-                // Known: the seq is a record of the ring, or nothing newer than it left the ring.
-                let oldest = kept
-                    .and_then(|k| k.tape.front())
-                    .map_or(u64::MAX, |t| t.seq);
-                let known = after >= oldest || kept.is_none_or(|k| k.dropped == 0);
-                json!({ "known": known, "rows": newer.iter().take(500).map(|t| trade(t)).collect::<Vec<_>>(), "more": newer.len() > 500 })
             }
             "candles" => {
                 let (interval, size) = (interval_arg(field)?, page_size(field, "last", 500));

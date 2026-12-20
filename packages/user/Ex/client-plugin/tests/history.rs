@@ -5,9 +5,11 @@
 //! of their orders' proceeds. An answer as of the block of an action has
 //! that action's line, so a read that follows the person's action is asked
 //! AS OF THE ACTION'S BLOCK and waits until the node has finished it; where
-//! the node answered earlier than was asked, or the index has not said
-//! that action, the history says it is behind and is read again when a
-//! later block is heard of, or when the person asks.
+//! the node answered earlier than was asked, or the index has not taken
+//! that action's record, the history says it is behind. An answer that was
+//! too early is asked for once more when a later block is heard of; a
+//! record that was not taken is not asked after (no later block brings
+//! it): her next action reads her lines again, or she asks.
 //!
 //! THEIR DEPOSITS AND WITHDRAWALS are read from their transfers with the
 //! exchange, newest first, kept on the device once final, and never read
@@ -853,12 +855,13 @@ fn of_the_transfers_only_a_deposit_and_a_withdrawal_are_lines_and_the_list_is_on
     assert_eq!(whats(&own), ["PAYOUT"]);
 }
 
-/// THE INDEX BEHIND. It has not taken the record of her action when her lines are read as of that action's
-/// block: the history says so (it does not claim to be current with the trade missing), and is read again
-/// when a later block is heard of. Nothing else asks: no clock.
+/// A RECORD THE INDEX HAS NOT TAKEN. Her lines are read as of her action's block, and the index has not taken
+/// that action's record (its writer did not run): the history says so (it does not claim to be current with
+/// the trade missing). NOTHING ASKS AGAIN BY ITSELF: a later block does not bring a record that was not
+/// taken, so no block that is heard of reads her lines again, and no clock does. What reads them is what
+/// always does: here, her next action.
 #[test]
-fn a_history_read_while_the_index_is_behind_says_so_and_is_read_again_when_a_later_block_is_heard()
-{
+fn a_history_whose_record_the_index_has_not_taken_says_so_and_no_later_block_reads_it_again() {
     let mut host = Host::with_market();
     let orders = host.open(ORDERS);
     host.latest(&orders);
@@ -866,30 +869,41 @@ fn a_history_read_while_the_index_is_behind_says_so_and_is_read_again_when_a_lat
     // The index stands still: it takes no record.
     host.chain.index_stopped = true;
     takes(&mut host, "BUY", 5_000);
-    let trades = traded(&host);
+    let first = traded(&host);
     host.block();
     assert_eq!(
         view.now(&mut host),
         (vec![], behind()),
-        "read as of her trade's block, and the index has not said it"
+        "read as of her trade's block, and the index has not taken its record"
     );
     host.reads_taken();
     let slept = host.slept.len();
 
-    // The index runs again. A later block is heard of: her lines are read again, and the trade is there.
+    // The index runs again, and blocks are heard of: nothing is read, and the history says what it said.
     host.chain.index_stopped = false;
     host.block();
     host.block();
     assert_eq!(
+        line_reads(&mut host),
+        Vec::<String>::new(),
+        "no block asks again"
+    );
+    assert_eq!(view.now(&mut host), (vec![], behind()));
+    assert_eq!(host.slept.len(), slept, "and no wake-up was asked for it");
+
+    // Her next action: her lines are read as of its block, the index has taken every record, both are there.
+    takes(&mut host, "SELL", 1_000);
+    let second = traded(&host);
+    host.block();
+    assert_eq!(
         view.now(&mut host),
-        (vec![fill(trades[0], None)], current())
+        (vec![fill(second[0], None), fill(first[0], None)], current())
     );
     assert_eq!(
         line_reads(&mut host).len(),
         1,
-        "read again once, because of the block"
+        "read once, as of her action"
     );
-    assert_eq!(host.slept.len(), slept, "and no wake-up was asked for it");
 }
 
 /// A trade she made on another device: this one hears of it from the wallet (her balance moved), and reads

@@ -461,9 +461,6 @@ pub fn held_rows(
 
 struct Sub {
     text: String,
-    /// The open block when it was answered, and how many of its events the answer already held.
-    answered_in: u32,
-    held: usize,
 }
 
 /// BOTH REAL HOSTS ANSWER A SLEEP AFTER A MINUTE AT THE MOST, whatever was asked (`Math.min(60_000, ms)` in
@@ -1020,14 +1017,7 @@ impl Host {
             }),
         );
         if self.follows {
-            self.subs.insert(
-                id,
-                Sub {
-                    text,
-                    answered_in: self.chain.block,
-                    held: self.chain.events_so_far(),
-                },
-            );
+            self.subs.insert(id, Sub { text });
         } else {
             broker::reply(
                 plugin,
@@ -1473,15 +1463,16 @@ impl Host {
 
     /// The open block is done: every subscription is sent its events, and
     /// the next block opens `seconds` later.
+    ///
+    /// A SUBSCRIPTION ANSWERED WHILE THE BLOCK WAS OPEN IS SENT THE WHOLE BLOCK, its events from before the
+    /// answer too. A node answers a subscription as of a block that is finished and sends the next block
+    /// whole; here the answer held the open block's rows so far and the index of the blocks before it, so the
+    /// block's trades are in the answer's index figures only by its events, each once.
     pub fn block_after(&mut self, seconds: u32) {
         let block = self.chain.block;
-        let ids: Vec<(u64, usize)> = self
-            .subs
-            .iter()
-            .map(|(id, s)| (*id, if s.answered_in == block { s.held } else { 0 }))
-            .collect();
-        for (id, held) in ids {
-            let events = self.chain.events_after(block, held, self.reader());
+        let ids: Vec<u64> = self.subs.keys().copied().collect();
+        for id in ids {
+            let events = self.chain.events(block, self.reader());
             broker::reply(
                 plugin,
                 id,
@@ -2001,8 +1992,7 @@ pub fn agrees(held: &Picture, fresh: &Picture) -> Result<(), String> {
                 (f.x, f.y, f.t, f.fx, f.fy)
             ));
         }
-        // (Until a block after the load is heard, what comes of trades waits for the handover: live.md 2.4.)
-        if !hb.behind && (h.last, h.prev_close, h.day) != (f.last, f.prev_close, f.day) {
+        if (h.last, h.prev_close, h.day) != (f.last, f.prev_close, f.day) {
             return Err(format!(
                 "the list: last, prevClose, day of market {id}: {:?} != {:?}",
                 (h.last, h.prev_close, h.day),
@@ -2018,7 +2008,7 @@ pub fn agrees(held: &Picture, fresh: &Picture) -> Result<(), String> {
     if (h.x, h.y, h.t, h.fx, h.fy) != (f.x, f.y, f.t, f.fx, f.fy) {
         return Err("the open market's pool".into());
     }
-    if ho.caught_up && (h.last, h.prev_close, h.day) != (f.last, f.prev_close, f.day) {
+    if (h.last, h.prev_close, h.day) != (f.last, f.prev_close, f.day) {
         return Err(format!(
             "the open market's last, prevClose, day: {:?} != {:?}",
             (h.last, h.prev_close, h.day),
@@ -2038,7 +2028,7 @@ pub fn agrees(held: &Picture, fresh: &Picture) -> Result<(), String> {
     }
     // The tape: the plugin holds the newest 500, the fresh read the newest 100.
     let newest: Vec<_> = ho.tape.values().rev().take(fo.tape.len()).rev().collect();
-    if ho.caught_up && newest != fo.tape.values().collect::<Vec<_>>() {
+    if newest != fo.tape.values().collect::<Vec<_>>() {
         return Err(format!(
             "the tape: {} held, {} fresh",
             ho.tape.len(),

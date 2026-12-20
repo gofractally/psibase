@@ -40,10 +40,13 @@
 //! not where the record was lost, which no line then ever shows). Where
 //! it has not, or where the node answered at an earlier block than was
 //! asked for, the lines are BEHIND ([`Lines::behind`]): they are shown as
-//! read, the view says they are not live, and they are read again when a
-//! later block is heard of, or when the person asks. No clock asks. They
-//! are held in memory only: the exchange keeps them, and a device that
-//! starts again reads them again.
+//! read and the view says they are not live. An answer of too early a
+//! block is asked for once more when a later block is heard of. A record
+//! the index has not taken is NOT asked after: no later block brings it by
+//! itself, so the lines stay as they are until something of the person's
+//! happens or the person asks. No clock asks. They are held in memory
+//! only: the exchange keeps them, and a device that starts again reads
+//! them again.
 //!
 //! ONE LIST, NEWEST FIRST ([`select`]): both kinds by their time. While
 //! transfers older than those walked are unread, none of the person's own
@@ -392,11 +395,9 @@ pub fn order_key(time: u32, own_line: bool, low: u64) -> u64 {
 }
 
 /// What the exchange said beside the lines, of the market of the person's
-/// last own action: the last block a record of which the index holds, and
-/// the market's records handed over and taken.
+/// last own action: the market's records handed over and taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stand {
-    pub index_block: u32,
     pub handed: u64,
     pub done: u64,
 }
@@ -476,18 +477,19 @@ impl Lines {
         self.due = Some(self.due.unwrap_or(0));
     }
 
-    /// A block was heard of. Lines that were behind are read again once a
-    /// later block than the one they were read at exists: as of the block
-    /// that was asked for and not given, or (the index had not said the
-    /// person's action) as of the block now heard of.
+    /// A block was heard of. Lines that were answered at an earlier block
+    /// than was asked for are read again once a later block than that
+    /// answer's exists: as of the block that was asked for and not given.
+    /// (Lines that are behind because the index had not taken a record are
+    /// not: a later block does not bring a record that was not taken.)
     pub fn heard(&mut self, block: u32) -> bool {
         let Some((read_at, asked)) = self.behind else {
             return false;
         };
-        if block <= read_at || self.due.is_some() {
+        if read_at >= asked || block <= read_at || self.due.is_some() {
             return false;
         }
-        self.due = Some(if read_at < asked { asked } else { block });
+        self.due = Some(asked);
         true
     }
 
@@ -534,14 +536,14 @@ impl Lines {
             // THE NODE ANSWERED AT AN EARLIER BLOCK THAN WAS ASKED FOR (it did not have that block yet, and the
             // client gave what it had): what was noted may lack its line.
             let mut behind = block < asked.at;
-            // HAS THE INDEX SAID THE PERSON'S LAST ACTION? It has when it holds a record of that block or a
-            // later one, or every record of the market handed over was taken. Without an action to ask of,
-            // nothing is claimed either way.
+            // HAS THE INDEX SAID THE PERSON'S LAST ACTION? It has when every record of the market handed over
+            // was taken (the answer is of that action's block or a later one, so the action's record is one
+            // of those handed over). Without an action to ask of, nothing is claimed either way.
             let asked_of = self
                 .acted
                 .filter(|(market, _)| asked.market == Some(*market));
-            if let (Some((_, acted)), Some(stand)) = (asked_of, stand) {
-                if stand.index_block >= acted || stand.handed == stand.done {
+            if let (Some(_), Some(stand)) = (asked_of, stand) {
+                if stand.handed == stand.done {
                     self.acted = None;
                 } else {
                     behind = true;

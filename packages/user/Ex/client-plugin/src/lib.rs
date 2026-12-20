@@ -486,7 +486,7 @@ fn take(part: &Part, update: &host::Update, service: u64) -> std::result::Result
     let w = world();
     let mut w = w.borrow_mut();
     let w = &mut *w;
-    // A block was heard of: lines of the history that were behind when they were read are due again.
+    // A block was heard of: lines of the history that were answered as of too early a block are due again.
     w.lines.heard(update.block);
     if let Some(answer) = &update.answer {
         match part {
@@ -642,58 +642,16 @@ async fn read(text: String, at_least: u32) -> Result<(Vec<u8>, u32)> {
 }
 
 /// What a part needs after it heard something, each caused by what it
-/// heard and by nothing else: the handover read, a deeper page of the book,
-/// the further pages of the person's orders.
+/// heard and by nothing else: a deeper page of the book, the further pages
+/// of the person's orders.
 async fn after(part: &Part) -> Result<()> {
     let w = world();
     match part {
         Part::Base => {
-            let due = w
-                .borrow()
-                .picture
-                .base
-                .as_ref()
-                .filter(|b| b.handover_due())
-                .map(|b| b.block);
-            if let Some(block) = due {
-                if let Some(base) = &mut w.borrow_mut().picture.base {
-                    base.handover_asked = true;
-                }
-                // The list's handover: the rows' last trades, as the index has them now.
-                let read = read(wire::markets_query(None), block)
-                    .await
-                    .and_then(|(body, _)| wire::markets(&body).map_err(Error::new));
-                let mut w = w.borrow_mut();
-                let Some(base) = &mut w.picture.base else {
-                    return Ok(());
-                };
-                match read {
-                    Ok((rows, _, index_block)) => base.caught(rows, index_block),
-                    Err(error) => {
-                        // Not read: asked for again when the next block is heard.
-                        base.handover_asked = false;
-                        return Err(error);
-                    }
-                }
-            }
             // A market that is new has tokens the wallet was not asked about.
             held_watch(false);
         }
         Part::Open(market) => {
-            let due = w
-                .borrow()
-                .picture
-                .open
-                .get(market)
-                .filter(|o| o.handover_due())
-                .map(|o| (o.folded, o.block));
-            if let Some((newest, block)) = due {
-                let (body, _) = read(wire::trades_after_query(*market, newest), block).await?;
-                let rows = wire::trades_after(&body).map_err(Error::new)?;
-                if let Some(open) = w.borrow_mut().picture.open.get_mut(market) {
-                    open.caught(rows);
-                }
-            }
             for side in [0u8, 1] {
                 let due = w.borrow().picture.open.get(market).and_then(|o| {
                     o.sides[side as usize].runs_dry(o.max_levels).then(|| {
@@ -834,8 +792,8 @@ async fn follow(named: Vec<Part>, sub: Sub) -> Result<()> {
                         pcp::log(&format!("ex: {part:?}: {}", error.message()));
                     }
                 }
-                // Newer history (the person's own event; a later block than lines that were behind were read
-                // at), if a view shows it; else when one next does. (On its own: the walk reads page after
+                // Newer history (the person's own event; a later block than lines that came too early were
+                // answered at), if a view shows it; else when one next does. (On its own: the walk reads page after
                 // page, and the one subscription's next events, of every part, are not kept waiting for it.)
                 walk_if_shown(names::me());
                 announce();
@@ -1065,7 +1023,6 @@ async fn read_again() -> Result<()> {
         if w.picture.base.as_ref().is_none_or(|b| !b.followed) {
             w.picture.base = Some(picture::Base {
                 followed: false,
-                behind: false,
                 ..fresh
             });
         }
@@ -1076,12 +1033,10 @@ async fn read_again() -> Result<()> {
         if let Some(fresh) = wire::open(&body, block).map_err(Error::new)? {
             let mut w = w.borrow_mut();
             if w.picture.open.get(&market).is_some_and(|o| !o.followed) {
-                // (Not followed: no later block will be heard of, so what the index lacks is not waited for.)
                 w.picture.open.insert(
                     market,
                     picture::Open {
                         followed: false,
-                        caught_up: true,
                         ..fresh
                     },
                 );
@@ -1593,7 +1548,7 @@ async fn walk_lines(user: u64) -> Result<()> {
 /// THE HISTORY IS READ FROM HERE, beside the views, when something says it
 /// has more (the person's own event; the wallet's word that a balance
 /// moved; the person's own applied action; a later block than lines that
-/// were behind were read at), and only if a view shows the history: else
+/// came too early were answered at), and only if a view shows the history: else
 /// what is due is read when a view next opens it (`Want::History`). These,
 /// the person's Refresh and a view's own asking are every place a read of
 /// the history begins: no clock begins one.
@@ -1683,8 +1638,8 @@ async fn hold(want: &Want, user: u64) -> Result<()> {
     match want {
         Want::Base | Want::Open(_) | Want::Mine => subscribed(&parts_of(want, user)).await?,
         Want::MarketsAfter(after) => {
-            let (body, _) = read(wire::markets_query(Some(*after)), 0).await?;
-            let (rows, more, _) = wire::markets(&body).map_err(Error::new)?;
+            let (body, _) = read(wire::markets_query(*after), 0).await?;
+            let (rows, more) = wire::markets(&body).map_err(Error::new)?;
             if let Some(base) = &mut w.borrow_mut().picture.base {
                 for row in rows {
                     base.markets.entry(row.id).or_insert(row);
@@ -1728,19 +1683,19 @@ async fn hold(want: &Want, user: u64) -> Result<()> {
         }
         Want::Candles(market, interval, None) => {
             let (body, _) = read(wire::candles_query(*market, *interval, None), 0).await?;
-            let (index, rows) = wire::candles(&body).map_err(Error::new)?;
+            let rows = wire::candles(&body).map_err(Error::new)?;
             let mut w = w.borrow_mut();
             if rows.len() < 500 {
                 w.reached.candles.insert((*market, *interval));
             }
             if let Some(open) = w.picture.open.get_mut(market) {
-                open.candles_read(*interval, index, rows);
+                open.candles_read(*interval, rows);
             }
         }
         Want::Candles(market, interval, Some(before)) => {
             let body =
                 closed_page(want, wire::candles_query(*market, *interval, Some(*before))).await?;
-            let (_, rows) = wire::candles(&body).map_err(Error::new)?;
+            let rows = wire::candles(&body).map_err(Error::new)?;
             let mut w = w.borrow_mut();
             if rows.len() < 500 {
                 w.reached.candles.insert((*market, *interval));
@@ -1758,19 +1713,19 @@ async fn hold(want: &Want, user: u64) -> Result<()> {
         }
         Want::Points(market, interval, None) => {
             let (body, _) = read(wire::points_query(*market, *interval, None), 0).await?;
-            let (index, rows) = wire::points(&body).map_err(Error::new)?;
+            let rows = wire::points(&body).map_err(Error::new)?;
             let mut w = w.borrow_mut();
             if rows.len() < 500 {
                 w.reached.points.insert((*market, *interval));
             }
             if let Some(open) = w.picture.open.get_mut(market) {
-                open.points_read(*interval, index, rows);
+                open.points_read(*interval, rows);
             }
         }
         Want::Points(market, interval, Some(before)) => {
             let body =
                 closed_page(want, wire::points_query(*market, *interval, Some(*before))).await?;
-            let (_, rows) = wire::points(&body).map_err(Error::new)?;
+            let rows = wire::points(&body).map_err(Error::new)?;
             let mut w = w.borrow_mut();
             if rows.len() < 500 {
                 w.reached.points.insert((*market, *interval));

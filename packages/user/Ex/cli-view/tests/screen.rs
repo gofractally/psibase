@@ -325,15 +325,8 @@ fn the_markets_and_one_market_with_its_book_its_tape_and_its_last_price_follow_t
         cells(&open.line("issuer.#1/issuer.#2"))[2..],
         [&shown[..], "—", "1", "issuer.#1"]
     );
-    // All of it by the plugin's events: but for the load's two handover reads, the node was not read.
-    let reads = open.host.reads_taken();
-    assert!(
-        reads.len() <= 2
-            && reads
-                .iter()
-                .all(|r| r.contains("tradesAfter") || r.contains("markets(first")),
-        "{reads:?}"
-    );
+    // All of it by the plugin's events: the node was not read.
+    assert_eq!(open.host.reads_taken(), Vec::<String>::new());
 }
 
 #[test]
@@ -1236,9 +1229,9 @@ fn the_history_begins_with_her_resting_orders_and_a_payout_is_a_line_that_names_
     assert!(at(model::PAID_OUT_ALL) < at(&format!("{} {number}", model::PAID_OUT)));
 }
 
-/// HER HISTORY MAY LACK HER LAST ACTION (the exchange's index had not said it when her lines were read): the
-/// screen is marked as a picture that is not live is, and does not say "none"; `r` reads it again; and it is
-/// read again by itself when a later block is heard of.
+/// HER HISTORY MAY LACK HER LAST ACTION (the exchange's index had not taken its record when her lines were
+/// read): the screen is marked as a picture that is not live is, and does not say "none"; `r` reads it again.
+/// Nothing reads it by itself: a block that is heard of afterwards changes neither the screen nor the mark.
 #[test]
 fn a_history_that_may_lack_her_last_action_says_not_live_and_r_reads_it_again() {
     let mut open = Open::new();
@@ -1277,10 +1270,23 @@ fn a_history_that_may_lack_her_last_action_says_not_live_and_r_reads_it_again() 
         "{reads:?}"
     );
     assert_eq!(lines(&open.model)[1], "Not live   r   Refresh");
-    // The index runs again and a later block is heard of: her line is there and the mark is gone, with no key.
+    // The index runs again and later blocks are heard of: nothing is read for it, and the screen says what
+    // it said.
     open.host.chain.index_stopped = false;
     open.block();
     open.block();
+    let reads = open.host.reads_taken();
+    assert!(
+        !reads.iter().any(|r| r.contains("history(")),
+        "no block reads her lines again: {reads:?}"
+    );
+    assert!(
+        lines(&open.model)[1] == "Not live   r   Refresh" && !open.text().contains(model::SOLD),
+        "{}",
+        open.text()
+    );
+    // `r`: her line is there and the mark is gone.
+    open.press("r");
     assert!(
         open.text().contains(model::SOLD) && !open.text().contains("Not live"),
         "{}",
@@ -1783,14 +1789,11 @@ fn a_view_that_is_not_live_says_so_and_reads_again_only_when_the_person_says() {
     let before = open.text();
     open.block();
     open.block();
-    assert!(
-        open.text() != before
-            && open
-                .host
-                .reads_taken()
-                .iter()
-                .all(|r| r.contains("tradesAfter") || r.contains("markets(first")),
-        "live again: by events"
+    assert!(open.text() != before, "live again");
+    assert_eq!(
+        open.host.reads_taken(),
+        Vec::<String>::new(),
+        "by events: nothing is read"
     );
 }
 
