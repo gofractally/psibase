@@ -5322,7 +5322,16 @@ pub(crate) mod tests {
     /// happens in it. Looked for up to four times: what the task's start
     /// left behind may wake it once more.)
     pub(crate) async fn at_rest(polls: &std::rc::Rc<std::cell::Cell<u64>>) -> bool {
-        for _ in 0..4 {
+        at_rest_within(polls, 4).await
+    }
+
+    /// The same, looked for `times` times at most: for a task that has
+    /// only so long before something is due to wake it.
+    pub(crate) async fn at_rest_within(
+        polls: &std::rc::Rc<std::cell::Cell<u64>>,
+        times: u32,
+    ) -> bool {
+        for _ in 0..times {
             let before = polls.get();
             tokio::time::sleep(Duration::from_millis(1500)).await;
             if polls.get() == before {
