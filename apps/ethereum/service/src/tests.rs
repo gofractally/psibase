@@ -507,6 +507,29 @@ fn backed_deposit_deterministic_signing_and_finalized_withdrawal(
         ],
     )
     .ok()?;
+    // The token `init` made is the bridge's, with the bridge's own account
+    // name as its name, so that it is called `eth` and nothing longer; and
+    // the bridge gave up taking funds back by its right as issuer.
+    let token = chain
+        .open::<_, ConfigTable>()
+        .get_index_pk()
+        .get(&())
+        .unwrap()
+        .token;
+    let named = Tokens::push_from(&chain, owner)
+        .getName(token)
+        .get()?
+        .expect("the token's name");
+    assert_eq!(
+        (named.issuer, named.name.text().as_deref()),
+        (account!("eth"), Some("eth"))
+    );
+    let row = Tokens::push_from(&chain, owner)
+        .getToken(token)
+        .get()?
+        .expect("the bridge's token");
+    assert_eq!((row.issuer, row.precision), (account!("eth"), 8));
+    assert!(row.flags.has(tokens::TokenSettings::UNRECALLABLE));
     at(&chain, 9014);
     push(
         &chain,

@@ -29,6 +29,10 @@ pub const HELD: tokens::Kind = tokens::Kind::FIRST_FREE;
 /// and its beneficiary deposit into it; nobody else does.
 pub const HELD_SETTINGS: tokens::Terms =
     tokens::Terms::TRUSTEE_WITHDRAWS.with(tokens::Terms::BENEFICIARY_WITHDRAWS);
+/// The token's name: with the bridge's account `eth` as its issuer the
+/// token is called `eth` (a name that is its issuer's account name is
+/// shown alone).
+pub const TOKEN_NAME: &str = "eth";
 
 /// What the bridge holds for `account`.
 pub fn held_for(account: AccountNumber) -> Address {
@@ -381,11 +385,17 @@ pub mod service {
             CustodyTable::read_write().put(&custody).unwrap();
         }
         let t = Tokens::call();
-        let token = t.create(8.try_into().unwrap(), u64::MAX.into());
-        // The bridge is the token's issuer, for good: it created it.
-        // Unrecallable; nobody but the bridge puts the token into the
-        // bridge's own balance; and the escrow it holds for each account.
-        t.setTokenConf(token, tokens::TokenSettings::UNRECALLABLE);
+        // The bridge is the token's issuer, for good: it creates it, with
+        // its name. Unrecallable; it routes nothing of the token to
+        // itself; nobody but the bridge puts the token into the bridge's
+        // own balance; and the escrow it holds for each account.
+        let token = t.createNamed(
+            8.try_into().unwrap(),
+            u64::MAX.into(),
+            tokens::TokenSettings::UNRECALLABLE,
+            tokens::Proxies::NONE,
+            psibase::services::token_types::TokenName::from_exact(TOKEN_NAME).unwrap(),
+        );
         t.setState(token, tokens::STATE_REJECT);
         t.setOffer(token, HELD, Some(HELD_SETTINGS));
         let c = Config {
