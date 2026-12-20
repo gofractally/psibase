@@ -12,6 +12,11 @@
 // an address, and the node was asked for it there and answered a picture. It also says what the node answers for
 // the three ways the account could be written into the path (said, not judged: the service is not this walk's).
 //
+// THE PICTURE JUST CHOSEN is shown from the device's own bytes until the network has it (an address the browser
+// makes for them, `blob:…`). The policy Profiles' package sets for its site named no such source for pictures, so
+// the browser kept that picture out and the console said so. The walk holds that the picture from the device was
+// drawn, and that the console said nothing of the site's policy (ui/e2e/preview-walk.mjs holds the same with no node).
+//
 // The chain is one that runs already (chain-lib.mjs: the hand-over), with Profiles installed. Nothing is waited for
 // by the clock, and every press is made where the thing is drawn (walk-lib.mjs).
 //
@@ -46,6 +51,19 @@ try {
         console.log(`the walk: ${ENGINE} ${VIEW.width}x${VIEW.height}; ${kindOf(name)} at https://home.${ROOT}`);
         const p = await person(tag, VIEW);
         people.push(p);
+        // WHAT THE PAGE DRAWS OF THE PERSON'S FACE is written down in the page as it happens: each picture when it
+        // is drawn or fails, from the device's bytes or from an address.
+        await p.context.addInitScript(() => {
+            const faces = (window.__faces = []);
+            const face = (loaded) => (e) => {
+                const img = e.target;
+                if (!(img instanceof HTMLImageElement) || !img.closest("#face")) return;
+                const src = img.getAttribute("src") ?? "";
+                faces.push({ from: src.startsWith("blob:") ? "the device" : src, drawn: loaded && img.naturalWidth > 0 });
+            };
+            document.addEventListener("load", face(true), true);
+            document.addEventListener("error", face(false), true);
+        });
         /** Every request for a picture this person's browser made, as it was sent, and what the node answered. */
         const asked = [];
         p.context.on("response", (response) => {
@@ -82,7 +100,14 @@ try {
             check(shown.complete && shown.natural > 0, `the picture is not drawn (it is ${shown.natural} wide): its address "${shown.src}"; the node was asked ${JSON.stringify(asked)}`);
             return `${cost}; the picture's address "${shown.src}", drawn ${shown.natural} wide; the node was asked ${answered.map((a) => `${a.path}${a.query} -> ${a.status} ${a.type}`).join(", ")}`;
         });
-        await step(p, `4. said, not judged: what the node answers ${name}'s page for the picture by three texts of the account`, async () => {
+        await step(p, `4. ${name}: the picture just chosen was drawn from the device first, and the browser kept nothing out by the site's policy`, async () => {
+            const faces = await frame.evaluate(() => window.__faces ?? []);
+            const device = faces.filter((f) => f.from === "the device");
+            const kept = p.all.filter((line) => /content security policy/i.test(line));
+            check(device.length > 0 && device.every((f) => f.drawn) && kept.length === 0, `the face's pictures, in order: ${JSON.stringify(faces)}; the console said of the policy: ${JSON.stringify(kept)}`);
+            return `the face's pictures, in order: ${JSON.stringify(faces)}; the console said nothing of the policy`;
+        });
+        await step(p, `5. said, not judged: what the node answers ${name}'s page for the picture by three texts of the account`, async () => {
             const answers = await frame.evaluate(
                 async ([name, text]) => {
                     const one = async (path) => {
@@ -105,7 +130,7 @@ try {
     const costsOf = [];
     for (const p of people) costsOf.push(await tally(p).catch((e) => `not counted: ${e?.message ?? e}`));
     await closeBrowser();
-    console.log(`${reds.length ? "FAIL" : "ok  "} [${ENGINE}] 5. every press was made where the thing is drawn, in the window, with nothing over it${reds.length ? ` — ${reds.length} red` : ""}`);
+    console.log(`${reds.length ? "FAIL" : "ok  "} [${ENGINE}] 6. every press was made where the thing is drawn, in the window, with nothing over it${reds.length ? ` — ${reds.length} red` : ""}`);
     for (const n of notes) console.log(`note ${n}`);
     for (const r of reds) console.log(`red  ${r}`);
     for (const cost of costsOf) console.log(`cost [${ENGINE}] ${cost}`);
