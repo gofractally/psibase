@@ -11,7 +11,7 @@
 psio_pql_macros::pql_query! {
     pub mod public,
     schema = "../client-plugin/api/schema.bin",
-    query = "query($now: UInt64!) { config { token btc precision btcPrecision } totals { reserves owed minted } open(at: $now) { closing closesAt pools { term paid bonds carried price yearly maturesAt } today { day btc psi carried price endsAt } } lines { id beneficiary rate due(at: $now) } maturing(at: $now) { matured coming closings { maturesAt bonds } } }",
+    query = "query($now: UInt64!) { config { token btc period precision btcPrecision } totals { reserves owed minted } open(at: $now) { closing closesAt pools { term paid bonds carried price priceTiny yearly yearlyAtLeast maturesAt } today { day btc psi carried price priceTiny endsAt } } lines { id beneficiary rate due(at: $now) } maturing(at: $now) { matured coming closings { maturesAt bonds } } }",
 }
 
 // The signed-in person's own.
@@ -26,14 +26,14 @@ psio_pql_macros::pql_query! {
 psio_pql_macros::pql_query! {
     pub mod quote,
     schema = "../client-plugin/api/schema.bin",
-    query = "query($now: UInt64!, $term: Int!, $amount: UInt64!) { quote(at: $now, term: $term, amount: $amount) { closing room fits price yearly bonds } }",
+    query = "query($now: UInt64!, $term: Int!, $amount: UInt64!) { quote(at: $now, term: $term, amount: $amount) { closing room fits price priceTiny yearly yearlyAtLeast bonds } }",
 }
 
 // The same of an amount of btc typed for the day's pool.
 psio_pql_macros::pql_query! {
     pub mod btc_quote,
     schema = "../client-plugin/api/schema.bin",
-    query = "query($now: UInt64!, $amount: UInt64!) { quoteBtc(at: $now, amount: $amount) { day price psi } }",
+    query = "query($now: UInt64!, $amount: UInt64!) { quoteBtc(at: $now, amount: $amount) { day price priceTiny psi } }",
 }
 
 // Where every psi is: the three parts of all that was issued or promised.

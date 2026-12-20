@@ -1582,18 +1582,45 @@ const addToDock = async (p, app) => {
     return true;
 };
 /**
- * Opens `app` from the bar, as a person does (the network's button, the bar's first, and the app's row in what
- * drops down: among the favourites, or under "All apps"), and waits for `up` in its frame. An app that is not among
- * the account's apps is added from the store's list first. The dock's own "Open <app> as <account>", where it still
- * shows, is pressed once.
+ * WHERE A PERSON PRESSES A THING of a page: its middle, once it is at rest, if it is IN VIEW (drawn, whole inside the window,
+ * and on top at its middle); else why it is not. Looked at for 3 s: a menu that was closed fades over what is under it.
+ */
+const inView = async (page, selector) => {
+    for (const end = Date.now() + 3000; ; await page.waitForTimeout(100)) {
+        const at = await page.evaluate(async (selector) => {
+            const node = document.querySelector(selector);
+            if (!node) return { why: "it is not in the page" };
+            let box = node.getBoundingClientRect();
+            for (let still = 0, n = 0; still < 2 && n < 120; n += 1) {
+                await new Promise((drawn) => (requestAnimationFrame(drawn), setTimeout(drawn, 100)));
+                const now = node.getBoundingClientRect();
+                still = now.left === box.left && now.top === box.top && now.width === box.width && now.height === box.height ? still + 1 : 0;
+                box = now;
+            }
+            if (!box.width || !box.height) return { why: "it is not drawn" };
+            if (box.left < 0 || box.top < 0 || box.right > innerWidth || box.bottom > innerHeight) return { why: `it is not whole inside the window (${Math.round(box.left)} to ${Math.round(box.right)} of ${innerWidth} across, ${Math.round(box.top)} to ${Math.round(box.bottom)} of ${innerHeight} down)` };
+            const x = box.left + box.width / 2, y = box.top + box.height / 2; // prettier-ignore
+            const top = document.elementFromPoint(x, y);
+            return top && node.contains(top) ? { x, y } : { why: `${top ? `${top.tagName.toLowerCase()}${top.id ? `#${top.id}` : ""}` : "nothing of the page"} is drawn over it` };
+        }, selector);
+        if (at.why === undefined || Date.now() > end) return at;
+    }
+};
+/**
+ * Opens `app` as a person does: by its icon on the dock's home screen, and waits for `up` in its frame. An app that is
+ * not among the account's apps is added from the store's list first (which then is left by its "‹ Home"). The icon is
+ * pressed where it is drawn and ONLY IN VIEW: one that is not (on another page of the home screen, in a folder) stops
+ * the walk with the reason; these people have few apps and arrange none. The dock's own "Open <app> as <account>",
+ * where it still shows, is pressed once.
  */
 const openInDock = async (p, app, up) => {
     const added = await addToDock(p, app);
-    await p.page.click("#net");
-    await p.page.waitForSelector("#panel-net.open", { timeout: T });
-    const row = p.page.locator(`#panel-net.open [data-open="${app}"]:visible`).first();
-    if (!(await row.isVisible().catch(() => false))) await p.page.locator('#panel-net.open [data-do="net-all"]:visible').first().click();
-    await row.click({ timeout: T });
+    // (`addToDock` leaves the dock's own page in front: the home screen, or the store's list over it.)
+    if (await p.page.locator("#store-screen:not([hidden]) #store-back").isVisible()) await p.page.click("#store-back");
+    await p.page.locator("#launcher-root:not([hidden]) #track").waitFor({ state: "visible", timeout: T });
+    const at = await inView(p.page, `#track .slot[data-key="${app}"] .launch`);
+    if (at.why !== undefined) throw new Error(`the icon of ${app} is not in view on ${p.name}'s home screen: ${at.why}`);
+    await p.page.mouse.click(at.x, at.y);
     let asked = added ? "added from the store's list first; nothing was asked" : "nothing was asked";
     await until(p, `${app} did not come up in its frame of the dock`, async () => {
         const f = dockFrame(p, app);
