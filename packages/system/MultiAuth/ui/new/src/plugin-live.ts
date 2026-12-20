@@ -31,7 +31,12 @@ export const createArgs = (maker: string, draft: Draft): CreateArgs => {
     return { name: draft.name, needed: draft.needed, control: draft.needed, invited: draft.people.filter((person) => person !== maker).map((person) => ({ person, level: "approve" })) };
 };
 
-export const plugin = clientPlugin<Methods>();
+/**
+ * The page's plugin, made when it is first asked and not when this file is loaded: the page's entry loads this file
+ * before it knows whether it stays (main.ts: at this app's own address the tab goes to Home and nothing is made).
+ * `clientPlugin` hands back the one connection each time.
+ */
+export const livePlugin = () => clientPlugin<Methods>();
 
 /** The answer's data, as the query's reader hands it over (the names are the schema's). */
 export type SharedData = {
@@ -127,7 +132,7 @@ const watch = <T>(pick: (data: SharedData) => T | undefined, onItem: (item: Live
     let user: string | undefined;
     const open = () => {
         stop?.();
-        stop = plugin.live(
+        stop = livePlugin().live(
             prepared.request({}),
             (item) => {
                 let answer;
@@ -155,9 +160,9 @@ const watch = <T>(pick: (data: SharedData) => T | undefined, onItem: (item: Live
         if (user) open();
     };
     const stops = [
-        plugin.onState(follow),
+        livePlugin().onState(follow),
         // The plugin was started again, or the account changed: what was read is void, and it is asked anew.
-        plugin.onSession((state) => {
+        livePlugin().onSession((state) => {
             user = undefined;
             follow(state);
         }),
