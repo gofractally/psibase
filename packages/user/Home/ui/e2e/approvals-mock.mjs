@@ -7,10 +7,13 @@
 //
 //   node e2e/approvals-mock.mjs <chromium|webkit> [the page: mock-dist/index.html] [a folder for pictures | none]
 //
-// Each state at 1280 wide (light) and at 390 wide (dark, touch), with short and with long words. WebKit here is
-// Playwright's WebKit: NOT Safari. PLAYWRIGHT_CORE: a folder that holds node_modules/playwright-core. The checks
-// are held against planted faults by approvals-faults.mjs (a check goes on after one that failed; WALK_STOP=1: a part
-// ends at its first red).
+// Each state at 1280 wide (light) and at 390 wide (dark, touch), with short and with long words. THE QUESTION ABOUT A
+// HOST, in each of the sentences the Hosts registry's answer can make of it (the person's own host; registered by
+// others; nobody registered it; a host with a port whose name is registered), also at 1280 dark and at 390 light: the
+// page follows the system's colour scheme, as Home does where a person chose none. WebKit here is Playwright's
+// WebKit: NOT Safari. PLAYWRIGHT_CORE: a folder that holds node_modules/playwright-core. The checks are held against
+// planted faults by approvals-faults.mjs (a check goes on after one that failed; WALK_STOP=1: a part ends at its
+// first red).
 import { createRequire } from "node:module";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
@@ -54,9 +57,21 @@ const drawn = (page, selector) =>
             edge: parseFloat(style.borderLeftWidth),
             own: style.backgroundColor,
             ground,
+            ink: style.color,
             size: parseFloat(style.fontSize),
         };
     }, selector);
+/** How much lighter the lighter of two colours is than the darker (1 to 21: the contrast of text on its ground). A colour that cannot be read as red, green and blue is no contrast at all. */
+const contrast = (one, other) => {
+    const light = (colour) => {
+        const parts = /^rgba?\((\d+(?:\.\d+)?),\s*(\d+(?:\.\d+)?),\s*(\d+(?:\.\d+)?)(?:,\s*(\d*\.?\d+))?\)$/.exec(colour ?? "");
+        if (!parts || (parts[4] !== undefined && Number(parts[4]) < 1)) return undefined;
+        const [r, g, b] = parts.slice(1, 4).map((part) => Number(part) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const [a, b] = [light(one), light(other)];
+    return a === undefined || b === undefined ? 0 : (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+};
 /** In sight: drawn, all of it inside the window, and nothing over it. */
 const inSight = (of) => !!of && of.shown && of.inside && of.onTop;
 /** Set apart: a rule down its left edge and a ground of its own, other than the one it stands on. */
@@ -93,16 +108,59 @@ const part = async (browser, name, { width, height, dark = false, touch = false,
     }
 };
 
-/** A host for an app's files: the dock's question, in its bar. */
-const host = async ({ page, check }) => {
+// THE QUESTION ABOUT A HOST, AS THE DUMMY-HOOKS PAGE'S SAMPLES MAKE IT (src/approvals-mock.ts `HOSTS`: what the Hosts
+// registry answers there, put through the rule Home's page asks by). For each state: the host the app asks about, with
+// short words and with long, who the sentence names, and the sentence a person reads.
+const LONG_HOST = "files.a-rather-long-name-of-a-host.anameofonelabelthatnobrowserbreaksbyitselfhoweverlongitis.andonemorelabel.example.org";
+const [ONE, MANY] = ["hosting-co1", "hosting-co1, files4all, store-it-99, big-disks-7 and 2 more"];
+const HOSTS = {
+    "#host-ask": { what: "the person's own host", host: ["files.example.org", LONG_HOST], named: [ONE, MANY], says: (app, host, named) => `Let ${app} keep and read your files at ${host}? It is outside Psibase. Registered as a host by ${named}.` },
+    "#host-ask-others": { what: "a host others registered", host: ["files.example.org", LONG_HOST], named: [ONE, MANY], says: (app, host, named) => `Let ${app} contact ${host}? It is outside Psibase. Registered as a host by ${named}.` },
+    "#host-ask-nobody": { what: "a server nobody registered", host: ["node.example.org:8332", `bitcoin.${LONG_HOST}:18332`], named: ["", ""], says: (app, host) => `Let ${app} contact ${host}? It is a server outside Psibase. Nobody here vouches for it.` },
+    "#host-ask-port": { what: "a host with a port whose name is registered", host: ["files.example.org:8443", `${LONG_HOST}:18443`], named: [ONE, MANY], says: (app, host, named) => `Let ${app} contact ${host}? It is outside Psibase. ${host.split(":")[0]} is registered as a host by ${named}.` },
+};
+
+/** A host an app wants to reach: the dock's question, in its bar. `state`: which of `HOSTS`; `long`: with the long words. */
+const host = (state, long) => async ({ page, check }) => {
+    const sample = HOSTS[state];
+    const [asked, named] = [sample.host[long ? 1 : 0], sample.named[long ? 1 : 0]];
     const [who, means, yes, no] = [await drawn(page, "#host-ask b"), await drawn(page, "#host-means"), await drawn(page, '#bar [data-do="host-yes"]'), await drawn(page, '#bar [data-do="host-no"]')];
     check(inSight(who) && who.text.startsWith("@"), "the question names the app by its account first, in sight", who);
+    // THE SENTENCE SAYS WHAT THE REGISTRY KNOWS OF THE HOST AND NO MORE: read as a person reads it, without the line under it.
+    const sentence = await page.evaluate(() => {
+        const ask = document.querySelector("#host-ask")?.cloneNode(true);
+        ask?.querySelector("#host-means")?.remove();
+        return (ask?.textContent ?? "").replace(/\s+/g, " ").trim();
+    });
+    check(!!who && sentence === sample.says(who.text, asked, named), `the sentence is the one for ${sample.what}, and says of the host only what the registry knows`, sentence);
+    const shown = await drawn(page, "#host-ask b:nth-of-type(2)");
+    check(inSight(shown) && shown.text === asked, "the host is set in bold as the app asked about it, whole, its port with it where it has one, in sight", shown);
     check(inSight(means) && means.size >= 12 && means.text.startsWith("The app can send that host anything it knows about you here."), "what allowing means is said in the question itself, in sight, in letters of 12 at the least", means);
     check(inSight(yes) && inSight(no), "both answers are in sight", { yes, no });
     check((await page.locator("#bar .press:not(.quiet)").count()) === 1 && (await page.locator("#bar .press.quiet").count()) === 1, "one of the two answers is the primary one");
     check((await page.locator("#bar .info").count()) === 0, "nothing of the question is behind a press");
-    // (A phone has no room for the question beside its answers.)
+    // THE QUESTION FITS THE BAR, AND THE BAR THE WINDOW: no word of it runs out of the bar's side, however long the host.
+    const fit = await page.evaluate(() => {
+        const bar = document.querySelector("#bar");
+        if (!bar) return null;
+        const box = bar.getBoundingClientRect();
+        // (Every run of words where it is drawn, line by line, and each answer: a name that does not break, or a line
+        // that does not wrap, is wider than the bar that holds it, whatever the box around it says.)
+        const drawn = [...bar.querySelectorAll("button")].map((answer) => ({ at: answer.getBoundingClientRect(), of: answer.textContent }));
+        for (const words = document.createTreeWalker(bar, NodeFilter.SHOW_TEXT); words.nextNode(); ) {
+            const run = document.createRange();
+            run.selectNodeContents(words.currentNode);
+            for (const at of run.getClientRects()) drawn.push({ at, of: words.currentNode.textContent.slice(0, 24) });
+        }
+        const out = [...new Set(drawn.filter(({ at }) => at.width > 0 && (at.left < box.left - 0.5 || at.right > box.right + 0.5)).map(({ of }) => of))];
+        return { out, inside: box.left >= -0.5 && box.right <= innerWidth + 0.5 && box.top >= -0.5 && box.bottom <= innerHeight + 0.5 };
+    });
+    check(!!fit && fit.inside && fit.out.length === 0, "the whole question is inside the bar and the bar inside the window: no word of it runs out of the bar's side", fit);
+    // IN THE COLOUR SCHEME THE SYSTEM ASKS FOR: the sentence, and the line under it, stand out from the bar's ground.
     const ask = await drawn(page, "#host-ask");
+    const [bold, soft] = [contrast(ask?.ink, ask?.ground), contrast(means?.ink, means?.ground)];
+    check(bold >= 7 && soft >= 4.5, "the sentence stands out from the bar's ground by seven to one at the least, and the line under it by four and a half to one", { sentence: [ask?.ink, ask?.ground, bold], under: [means?.ink, means?.ground, soft] });
+    // (A phone has no room for the question beside its answers.)
     if (page.viewportSize().width <= 700) check(!!ask && !!yes && !!no && yes.top >= ask.bottom - 0.5 && no.top >= ask.bottom - 0.5 && Math.abs(yes.top - no.top) < 1, "on a phone the question has the bar's width to itself, and its two answers stand under it, side by side", { ask: ask?.bottom, yes: yes?.top, no: no?.top });
 };
 /** A send in a role: the dock's own sheet. */
@@ -142,8 +200,22 @@ try {
     browser = await pw[engine].launch();
     const desk = { width: 1280, height: 900 };
     const phone = { width: 390, height: 844, dark: true, touch: true };
+    // THE QUESTION ABOUT A HOST: each sentence, at both widths in both colour schemes, with short words and with long.
+    for (const [name, state] of [
+        ["a host for files", "#host-ask"],
+        ["a host others registered", "#host-ask-others"],
+        ["a server nobody registered", "#host-ask-nobody"],
+        ["a host with a port", "#host-ask-port"],
+    ]) {
+        for (const long of [false, true]) {
+            const words = long ? ", long words" : "";
+            await part(browser, `1280, ${name}${words}`, { ...desk, state: `${state}${long ? "-long" : ""}` }, host(state, long));
+            await part(browser, `1280 dark, ${name}${words}`, { ...desk, dark: true, state: `${state}${long ? "-long" : ""}` }, host(state, long));
+            await part(browser, `390 dark, ${name}${words}`, { ...phone, state: `${state}${long ? "-long" : ""}` }, host(state, long));
+            await part(browser, `390 light, ${name}${words}`, { ...phone, dark: false, state: `${state}${long ? "-long" : ""}` }, host(state, long));
+        }
+    }
     for (const [name, state, steps] of [
-        ["a host for files", "#host-ask", host],
         ["a send in a role, the dock's sheet", "#role-approve", sheet],
         ["a send in a role, a layer's page", "#role-layer", layer],
         ["a send in a role, refused", "#role-refused", refused],
