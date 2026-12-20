@@ -19,10 +19,10 @@
 // approval page and nothing to wait for. THE FUEL'S "100%" IS THE TOP-UP
 // LEVEL ON THIS DEVICE (the account's own, or its initial amount): the
 // meter here, Home's bar and the terminal view all read it from `fuel()`.
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { type AutoFill, DEFAULTS, fillBelow, levelOf, openAutoFill, stepped, typedUnits } from "@/lib/auto-fill";
-import type { Fuel, Overview, ResourcesPlugin } from "@/lib/plugin";
+import type { AutoFillSetting, Fuel, Overview, ResourcesPlugin } from "@/lib/plugin";
 import { decimalsOf, unitsOf, why, written } from "@/lib/words";
 import { Button } from "@shared/shadcn/ui/button";
 import { Input } from "@shared/shadcn/ui/input";
@@ -47,8 +47,9 @@ export const Get = ({
     problem,
     reading,
     overview,
+    kept,
     onSignIn,
-    onChanged,
+    onRetry,
 }: {
     plugin: ResourcesPlugin;
     /** "": nobody is signed in. */
@@ -61,9 +62,11 @@ export const Get = ({
     /** The account's part is being read. */
     reading: boolean;
     overview: Overview | null;
+    /** The auto-fill setting on this device as the plugin's live query answers it; null: not answered yet. */
+    kept: AutoFillSetting | null;
     onSignIn: () => void;
-    /** A command was applied: the page reads again. */
-    onChanged: () => void;
+    /** The person's "Try again": the page's queries are opened anew. */
+    onRetry: () => void;
 }) => {
     const [busy, setBusy] = useState<"fill" | null>(null);
     const [filled, setFilled] = useState<string | null>(null);
@@ -72,12 +75,30 @@ export const Get = ({
     const [setProblem, setSetProblem] = useState<string | null>(null);
     /** The level being typed; null: the field shows the level that is kept. */
     const [typed, setTyped] = useState<string | null>(null);
+    // A FILL THAT ANSWERED NO ID (nothing was moved; or a client that does not say the id of an applied
+    // transaction): the fuel it was pressed at. Whether the fuel grew is not asked: if the plugin's next answer
+    // shows more fuel than that, the fill was made, and what the page said of it is put right.
+    const [unsaid, setUnsaid] = useState<bigint | null>(null);
+    const balanceNow = fuel ? fuel.balance : null;
+    useEffect(() => {
+        if (unsaid === null || balanceNow === null) return;
+        if (unitsOf(balanceNow) > unsaid) {
+            setFilled("Your fuel was filled from your balance.");
+            setUnsaid(null);
+        }
+    }, [unsaid, balanceNow]);
 
-    // THE SETTING ON THIS DEVICE, for this account: read once from where the plugin keeps it, then held here.
-    // (`opened`: opened anew after a change the plugin refused, so that what is shown is what is kept.)
+    // THE SETTING ON THIS DEVICE, for this account: taken once from what the plugin's live query answered, then
+    // held here. (`opened`: opened anew after a change the plugin refused, so that what is shown is what is kept.)
     const [opened, setOpened] = useState(0);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    const settings = useMemo(() => (user && billing ? openAutoFill(plugin, user) : null), [plugin, user, billing, opened]);
+    const keptNow = useRef(kept);
+    keptNow.current = kept;
+    const answered = kept !== null;
+    const settings = useMemo(
+        () => (user && billing && answered ? openAutoFill(plugin, user, () => keptNow.current ?? { on: true, threshold_percent: DEFAULTS.thresholdPercent, top_up: "", at: 0 }) : null),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [plugin, user, billing, answered, opened],
+    );
     const [setting, setSetting] = useState<AutoFill | null>(null);
     useEffect(() => {
         setSetting(null);
@@ -146,8 +167,8 @@ export const Get = ({
             "fuel pays for every transaction you send",
         );
     }
-    if (reading || (fuel && !setting)) return frame(<p className="text-muted-foreground py-2 text-sm">Reading your fuel…</p>);
-    if (!fuel || !setting) return frame(<Unread problem={problem ?? ""} />);
+    if (reading || (fuel && !setting && !problem)) return frame(<p className="text-muted-foreground py-2 text-sm">Reading your fuel…</p>);
+    if (!fuel || !setting) return frame(<Unread problem={problem ?? ""} onRetry={onRetry} />);
 
     const decimals = decimalsOf(fuel.balance_text);
     const amount = (units: bigint) => of(written(units, decimals));
@@ -166,28 +187,28 @@ export const Get = ({
     const fill = async () => {
         setBusy("fill");
         setFilled(null);
+        setUnsaid(null);
         setFillProblem(null);
         // (What the other command said was of the fuel as it then was.)
         setSet(null);
         setSetProblem(null);
         try {
-            // The fuel as it is now, read again: what an empty answer means depends on it.
-            const before = await plugin.call("fuel", {});
+            // The fuel as the plugin's live query last answered it: what an empty answer means depends on it.
+            const before = fuel;
             const id = await plugin.call("fill", {});
-            // (The answer is the transaction's id, and empty where nothing was moved. A client that does not say
-            // the id of an applied transaction answers empty too: whether the fuel grew is read, not assumed.)
-            const after = id ? null : await plugin.call("fuel", {});
+            // (The answer is the transaction's id, and empty where nothing was moved. Whether the fuel grew is
+            // not asked: if it did, the plugin's next answer shows it above, by itself.)
             const [had, room] = [unitsOf(before.balance), unitsOf(before.capacity)];
-            if (id || (after && unitsOf(after.balance) > had)) {
+            if (id) {
                 setFilled(`Your fuel was filled from your balance.${tx(id)}`);
             } else {
+                setUnsaid(had);
                 setFilled(
                     room > had
                         ? `Nothing was added. Your fuel is ${of(written(room - had, decimalsOf(before.capacity_text)))} short of full, and nothing was moved into it: that is the answer when your balance of ${tokenLabel || "the billing token"} has nothing to buy fuel with.`
                         : "Nothing was added: your fuel is already full.",
                 );
             }
-            onChanged();
         } catch (error) {
             setFillProblem(why(error));
         } finally {
@@ -201,13 +222,13 @@ export const Get = ({
         setSet(null);
         setSetProblem(null);
         setFilled(null);
+        setUnsaid(null);
         setFillProblem(null);
         try {
             settings.set(patch);
             await settings.flush();
             setSet(done);
-            // (The fuel's figures follow the setting: read again, for whoever shows them.)
-            onChanged();
+            // (The fuel's figures follow the setting: the plugin answers its queries again, by itself.)
         } catch (error) {
             // Not kept: what is shown goes back to what the device has.
             setSetProblem(why(error));

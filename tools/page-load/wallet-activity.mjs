@@ -210,26 +210,29 @@ const verify = {
         };
         let before = "";
         for (let pageNo = 0; pageNo < 200; pageNo++) {
-            // One entry is one movement: from the address `a` holds for `b` (kind `fromKind`) to the one `c` holds for `d` (`toKind`).
-            const h = await ask(page, `{ history(user: "${USER}", last: 100${before ? `, before: "${before}"` : ""}) { edges { cursor node { tokenId a b c d fromKind toKind amount } } pageInfo { hasPreviousPage } } }`);
+            // One entry that is a movement: `transfer`, from one address (`from`: trustee, beneficiary, kind, tag) to another (`to`).
+            const h = await ask(page, `{ history(user: "${USER}", last: 100${before ? `, before: "${before}"` : ""}) { edges { cursor node { transfer { tokenId from to amount } } } pageInfo { hasPreviousPage endCursor } } }`);
             if (h.errors) return { ...out, error: h.errors[0].message };
             const edges = h.data.history.edges;
-            for (const { node } of edges) {
+            for (const { node: entry } of edges) {
+                // (A change of a token the account issues, or a sweep, is an entry and no movement.)
+                const node = entry.transfer;
+                if (!node) continue;
                 out.history.entries++;
                 // Kinds: 0 a balance, 1 a transfer that waits, 2 unissued (a mint leaves it), 3 retired (a burn arrives there), 16 up a trustee's.
-                const left = node.a === USER || node.b === USER;
-                const came = node.c === USER || node.d === USER;
+                const left = node.from.trustee === USER || node.from.beneficiary === USER;
+                const came = node.to.trustee === USER || node.to.beneficiary === USER;
                 const dir = left && came ? "between the account's addresses" : left ? "left the account's" : came ? "came to the account's" : "other";
-                const k = `kind ${node.fromKind} to kind ${node.toKind}, ${dir}`;
+                const k = `kind ${node.from.kind} to kind ${node.to.kind}, ${dir}`;
                 out.history.byKind[k] = (out.history.byKind[k] || 0) + 1;
-                for (const who of [node.a, node.b, node.c, node.d]) if (who && who !== USER) out.history.counterparties.add(who);
+                for (const who of [node.from.trustee, node.from.beneficiary, node.to.trustee, node.to.beneficiary]) if (who && who !== USER) out.history.counterparties.add(who);
                 out.history.tokens.add(node.tokenId);
             }
             if (!h.data.history.pageInfo.hasPreviousPage || !edges.length) break;
-            // newest first is asked with `last`; the oldest edge of the page is where the next one ends
-            before = edges.map((e) => e.cursor).sort((a, b) => Number(a) - Number(b))[0];
+            // newest first is asked with `last`; the next page ends before the last entry the service read (a number: 64 bits, kept as text)
+            before = h.data.history.pageInfo.endCursor;
         }
-        const first = await ask(page, `query { history(user: "${USER}", last: 25) { edges { cursor node { block { blockTime } tokenId a b c d fromKind toKind fromTag toTag amount flags memo by } } pageInfo { hasPreviousPage } } headBlock }`);
+        const first = await ask(page, `query { history(user: "${USER}", last: 25) { edges { cursor node { seq transfer { time tokenId from to amount flags memo by waited { memo } } } } pageInfo { hasPreviousPage endCursor } } headBlock }`);
         out.history.firstPageBytes = first.bytes;
         out.history.counterparties = out.history.counterparties.size;
         out.history.tokens = out.history.tokens.size;

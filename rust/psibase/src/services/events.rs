@@ -142,7 +142,7 @@ fn group_members_in_an_install_script_are_lists_of_numbers() {
     schemas.insert(SERVICE, std::sync::Arc::new(Wrapper::schema()));
     let pack = |members: &str| {
         let text = format!(
-            r#"{{"sender":"tokens","service":"events","method":"addGroupIndex","data":{{"db":0,"service":"tokens","event":"transferred","name":"any_address","members":{members},"second":0}}}}"#
+            r#"{{"sender":"example","service":"events","method":"addGroupIndex","data":{{"db":0,"service":"example","event":"moved","name":"any_address","members":{members},"second":0}}}}"#
         );
         let action: crate::PrettyAction = psio::from_ijson(&text).unwrap();
         action.to_action(&schemas)

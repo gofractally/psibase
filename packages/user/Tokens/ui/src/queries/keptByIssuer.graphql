@@ -1,0 +1,5 @@
+query($token: Int!, $trustee: String!, $beneficiary: String!, $kind: Int!, $tag: UInt64!) {
+  user
+  token(id: $token) { id precision name label unrecallable issued retired maxIssued icon unfreezable issuer approvesHolders openToAll issuerSeesAll keepsHistory uncancellable proxies mayProxy cancelled }
+  addressAt(token: $token, trustee: $trustee, beneficiary: $beneficiary, kind: $kind, tag: $tag) { amount exists frozen }
+}

@@ -4,13 +4,13 @@
 //
 // The page reaches it the way every app reaches its settings, `openSettings` of common-lib, with THE DEVICE as the
 // store. Of the three places a setting may be kept (the provider's own store, the network's Files, the device
-// alone) this is the third: the "file" is the plugin's row (`auto_fill` reads it, `set_auto_fill` writes it); its
+// alone) this is the third: the "file" is the plugin's row (the live query `autoFill` says it, `set_auto_fill` writes it); its
 // seal seals nothing (`DEVICE_SEAL`: nothing leaves the device, so the vault is not asked); and the page's own copy
 // lasts only as long as the page (`pageCache`). So the device holds ONE copy, the plugin's, and no `localStorage`
 // beside it that could say otherwise.
 import { type Settings, type SettingsCache, type SettingsFile, type SettingsSeal, openSettings } from "@psibase/common-lib";
 
-import type { ResourcesPlugin } from "./plugin";
+import type { AutoFillSetting, ResourcesPlugin } from "./plugin";
 
 /** The seal of a store that is on the device: the bytes as they are. */
 const DEVICE_SEAL: SettingsSeal = { seal: async (plain) => plain, open: async (sealed) => sealed };
@@ -45,13 +45,17 @@ const clean = (values: Record<string, unknown>): Partial<AutoFill> => {
     return taken;
 };
 
-/** The device's store: the plugin's row, as the document `openSettings` keeps. No row: no file. */
-export const pluginStore = (plugin: ResourcesPlugin): SettingsFile => ({
+/**
+ * The device's store: the plugin's row, as the document `openSettings` keeps. No row: no file. `kept`: the row AS
+ * THE PLUGIN'S LIVE QUERY LAST ANSWERED IT (`autoFill`): reading the store asks the plugin nothing.
+ */
+export const pluginStore = (plugin: ResourcesPlugin, kept: () => AutoFillSetting): SettingsFile => ({
     read: async () => {
-        const kept = await plugin.call("auto_fill", {});
-        if (Number(kept.at) === 0) return null;
-        const values: AutoFill = { on: kept.on, thresholdPercent: kept.threshold_percent, topUp: kept.top_up };
-        return new TextEncoder().encode(JSON.stringify({ v: 1, at: Number(kept.at), values }));
+        const row = kept();
+        if (Number(row.at) === 0) return null;
+        const kept_ = row;
+        const values: AutoFill = { on: kept_.on, thresholdPercent: kept_.threshold_percent, topUp: kept_.top_up };
+        return new TextEncoder().encode(JSON.stringify({ v: 1, at: Number(kept_.at), values }));
     },
     write: async (bytes) => {
         const said = JSON.parse(new TextDecoder().decode(bytes)) as { at: number; values: Record<string, unknown> };
@@ -61,8 +65,8 @@ export const pluginStore = (plugin: ResourcesPlugin): SettingsFile => ({
 });
 
 /** The account's auto-fill setting on this device. A change is kept at once (`flush` says whether it was). */
-export const openAutoFill = (plugin: ResourcesPlugin, account: string): Settings<AutoFill> =>
-    openSettings<AutoFill>({ account, app: "vserver", name: "auto-fill", defaults: DEFAULTS, clean, cache: pageCache(), seal: DEVICE_SEAL, store: pluginStore(plugin), debounceMs: 0 });
+export const openAutoFill = (plugin: ResourcesPlugin, account: string, kept: () => AutoFillSetting): Settings<AutoFill> =>
+    openSettings<AutoFill>({ account, app: "vserver", name: "auto-fill", defaults: DEFAULTS, clean, cache: pageCache(), seal: DEVICE_SEAL, store: pluginStore(plugin, kept), debounceMs: 0 });
 
 /** What a fill brings the fuel to, in the smallest unit: the account's own level, or its initial amount (0: neither is known). */
 export const levelOf = (setting: AutoFill, initial: bigint): bigint => (setting.topUp ? BigInt(setting.topUp) : initial);

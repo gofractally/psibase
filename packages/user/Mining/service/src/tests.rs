@@ -1268,7 +1268,9 @@ fn what_is_earned_never_exceeds_what_the_service_holds(
         match step {
             Credit(header, wanted) => assert_eq!(m.credit(header), wanted, "{at}"),
             Claim(account, amount) => assert_eq!(m.claim(account), Ok(amount), "{at}"),
-            Fill(amount) => pay(issuer, MINING, amount)?,
+            Fill(amount) => {
+                pay(issuer, MINING, amount)?;
+            }
         }
         assert_eq!(
             (

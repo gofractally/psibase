@@ -201,6 +201,9 @@ impl Chain for OnChain {
                     e.closed,
                     e.memo,
                     e.data,
+                    // (The step's place in history, among the token
+                    // service's transfers: a number of the same sequence.)
+                    psibase::get_sequence() as i64,
                 );
             }
             Event::Changed { ticket, readers } => {
