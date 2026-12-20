@@ -110,7 +110,6 @@ fn ask<T: for<'a> Deserialize<'a>>(query: &str) -> Result<T, Error> {
 #[derive(Deserialize)]
 struct MemberRow {
     account: String,
-    votes: u32,
 }
 
 #[derive(Deserialize)]
@@ -126,7 +125,7 @@ fn union_of(account: AccountNumber) -> Result<Option<UnionRow>, Error> {
         union: Option<UnionRow>,
     }
     Ok(ask::<Data>(&format!(
-        r#"query {{ union(account: "{account}") {{ members {{ account votes }} governed }} }}"#
+        r#"query {{ union(account: "{account}") {{ members {{ account }} governed }} }}"#
     ))?
     .union)
 }

@@ -9,7 +9,8 @@
 // WHAT IS COUNTED, per person: every request a page makes of the passkey (`prompts`: `create@<host>`,
 // `get@<host>`), and every transaction their browser pushes (`pushes`). A step says how many of each it expects.
 //
-// A PRESS is made where the thing is drawn: shown, inside the window without scrolling, on top at its own centre.
+// A PRESS is made where the thing is drawn: shown, at rest, inside the window without scrolling, on top at its own
+// centre (./press.mjs).
 // One that is not is a RED (said, counted, and the walk fails at its end), and the walk goes on by scrolling to it,
 // so that one run says every such place. Nothing is pressed twice: a press that was not taken is a failure.
 import { execFileSync } from "node:child_process";
@@ -21,13 +22,17 @@ import path from "node:path";
 import { softPasskeys } from "../../../../user/Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "../../../../user/Supervisor/ui/e2e/first-contact.mjs";
 import { HOST, ONLY_THIS_MACHINE, PROXY, ROOT, RUN, handOff, keeper, originOf, pushAsProducer } from "./chain-lib.mjs";
+import { T, atRest, check, press, type, words } from "./press.mjs";
 
 export const ENGINE = process.env.ENGINE === "webkit" ? "webkit" : "chromium";
-export const T = 60000;
 export const HOME = originOf("home");
 export const WWW = originOf("www");
 export const SHOTS = path.join(RUN, "shots");
-export const words = (text) => (text ?? "").replace(/\s+/g, " ").trim();
+/**
+ * The press, what a RED is, and the walk's reds (./press.mjs: there, so that the rules of a press can be checked
+ * without a chain).
+ */
+export { T, check, inView, press, red, reds, type, words } from "./press.mjs";
 /**
  * A free name for one of the walk's people or accounts (./free-name.mjs: there, so that what is drawn can be checked
  * without a chain). Readable, unless the walk is asked otherwise: HASHED_USER=1, the second person's name is one
@@ -63,14 +68,6 @@ setTimeout(() => {
 
 // ------------------------------------------------------------------ the walk's own count
 export const counts = { ok: 0, fail: 0 };
-export const reds = [];
-export const check = (ok, what) => {
-    if (!ok) throw new Error(what);
-};
-export const red = (tag, what) => {
-    reds.push(`${tag} ${what}`);
-    console.log(`     RED  ${tag} ${what}`);
-};
 /** A finding that is said and does not fail the walk (it is in the report). */
 export const notes = [];
 export const note = (tag, what) => {
@@ -213,67 +210,7 @@ export const costs = async (p, from, { pushes, prompts = 0, refused = 0 }, what)
     return `${pushes} transaction${pushes === 1 ? "" : "s"}${refused ? ` (${refused} refused by the chain)` : pushes ? " (applied)" : ""}, ${prompts} passkey prompt${prompts === 1 ? "" : "s"}`;
 };
 
-// ------------------------------------------------------------------ looking, then pressing where it is drawn
-const inWindow = (box, vp) => !!box && box.y >= 0 && box.y + box.height <= vp.height + 0.5 && box.x >= 0 && box.x + box.width <= vp.width + 0.5;
-const atRest = async (page, loc) => {
-    let box = await loc.boundingBox();
-    for (const end = Date.now() + 3000; Date.now() < end; ) {
-        await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
-        const next = await loc.boundingBox();
-        const still = !!box && !!next && box.x === next.x && box.y === next.y && box.width === next.width && box.height === next.height;
-        box = next;
-        if (still) break;
-    }
-    return box;
-};
-/**
- * A press. `scope`: the window's page, or an app's frame under the dock (the box is then the window's all the same).
- * `page`: the window. What is pressed must be on top at its centre in its own document, and, in a frame, the frame
- * must be what the window shows there (nothing of the dock over it).
- */
-export const press = async (p, page, scope, selector, what) => {
-    const loc = typeof selector === "string" ? scope.locator(selector).first() : selector;
-    await loc.waitFor({ state: "visible", timeout: T });
-    check(await loc.isEnabled(), `${what} cannot be pressed: it is drawn disabled`);
-    const label = words(await loc.innerText().catch(() => "")) || (await loc.getAttribute("aria-label").catch(() => "")) || "(no words)";
-    let box = await atRest(page, loc);
-    if (!inWindow(box, page.viewportSize())) {
-        red(p.tag, `NOT IN THE WINDOW without scrolling: ${what}: "${label}" at y ${Math.round(box?.y ?? -1)} to ${Math.round((box?.y ?? 0) + (box?.height ?? 0))} of ${page.viewportSize().height}`);
-        await loc.scrollIntoViewIfNeeded().catch(() => {});
-        box = await atRest(page, loc);
-    }
-    check(box, `${what}: "${label}" is not drawn`);
-    const x = box.x + box.width / 2, y = box.y + box.height / 2; // prettier-ignore
-    // (What is on top at its centre, said by its tag, id and class where it is not the thing itself.)
-    const over = await loc
-        .evaluate((el) => {
-            const r = el.getBoundingClientRect();
-            const at = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
-            if (at && (el === at || el.contains(at) || at.contains(el))) return "";
-            const named = at?.closest("[id]") ?? at;
-            return at ? `${at.tagName.toLowerCase()}${at.id ? `#${at.id}` : ""}${typeof at.className === "string" && at.className ? `.${at.className.trim().split(/\s+/).join(".")}` : ""}${named && named !== at ? ` in #${named.id}` : ""}` : "nothing of the page";
-        })
-        .catch(() => "not known");
-    const framed = scope !== page;
-    const frameThere = !framed || (await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.tagName === "IFRAME", [x, y]));
-    if (over || !frameThere) red(p.tag, `SOMETHING ELSE IS DRAWN OVER IT: ${what}: "${label}" (on top: ${over || "not the app's frame"})`);
-    await page.mouse.click(x, y);
-    p.presses += 1;
-    return label;
-};
-/** Typed where the field is drawn: a press on it, then the keys. */
-export const type = async (p, page, scope, selector, text, what) => {
-    await press(p, page, scope, selector, what);
-    await page.keyboard.type(text, { delay: 10 });
-};
-/** A thing that is only looked at: drawn, with a size, inside the window. */
-export const inView = async (page, loc, what) => {
-    check(await loc.isVisible().catch(() => false), `${what} is not drawn`);
-    const box = await atRest(page, loc);
-    check(box && box.width > 0 && box.height > 0, `${what} has no size`);
-    check(inWindow(box, page.viewportSize()), `${what} is not in the window: at x ${Math.round(box.x)}, y ${Math.round(box.y)}, ${Math.round(box.width)}x${Math.round(box.height)}`);
-    return box;
-};
+// ------------------------------------------------------------------ looking (the press itself, and when a thing is at rest: ./press.mjs)
 /**
  * THE ONE PRIMARY ACTION OF A SCREEN: among the buttons drawn in `scope`'s `within`, exactly one is the primary one
  * (`button.primary`), and it is the one named. A screen with none, or with two, is a failure of the step.

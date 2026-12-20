@@ -19,3 +19,8 @@ body[data-width="narrow"] #mock-foot b { display: none; }
 #mock-app-body { display: grid; justify-items: center; gap: 14px; padding: 12vh 24px 24px; }
 #mock-app-body > .mark { width: 96px; height: 96px; border-radius: 24px; font-size: 40px; }
 #mock-app-body h1 { margin: 0; font-size: 26px; }
+/* The stand-in for an open app's page: the one in front is shown, the others are kept as they were left. */
+#mock-frames { display: grid; justify-items: center; padding: 0 24px 24px; }
+.mock-frame { display: none; justify-items: center; gap: 12px; }
+.mock-frame.on { display: grid; }
+.mock-page { margin: 0; color: var(--dim); }
