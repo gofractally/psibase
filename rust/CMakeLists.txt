@@ -543,9 +543,11 @@ add_client_plugin_tests(AppStore appstore-client-plugin)
 add_client_plugin_tests(Chat chat-client-plugin)
 add_client_plugin_tests(Favor favor-client-plugin)
 add_client_plugin_tests(Forum forum-client-plugin)
+add_client_plugin_tests(Hosts hosts-client-plugin)
 add_client_plugin_tests(Home home-client-plugin)
 add_client_plugin_tests(Invite invite-client-plugin)
 add_client_plugin_tests(Mail mail-client-plugin)
+add_client_plugin_tests(Mailbox mailbox-client-plugin)
 add_client_plugin_tests(Mining mining-client-plugin)
 add_client_plugin_tests(Nft nft-client-plugin)
 # psi's (packages/user/Psi): the plugin's live queries and intents with a played host and a played wallet, the
@@ -571,9 +573,9 @@ if(RUST_HOST_TRIPLE)
     )
     set_tests_properties(VirtualServer-cli-view-tests XAdmin-wasm-tests PROPERTIES TIMEOUT 1800)
 endif()
-# NOT YET: auth-sig-client-plugin (AuthSig), bridge-client-plugin (Bridge), hosts-client-plugin (Hosts) and
-# mailbox-client-plugin (Mailbox) each have ONE test that the long account names turned red (a name's
-# length the test took for too long). Their entries are added with the fix of those four tests.
+# NOT YET: auth-sig-client-plugin (AuthSig) and bridge-client-plugin (Bridge), held off when the long account
+# names turned ONE test of each red (a name's length the test took for too long); their entries are a change
+# of their own. (Hosts' and Mailbox's, off for the same reason, were mended and are on above.)
 
 # The terminal views' own tests (each view with a played client and plugin), in one invocation.
 # NOT bridge-cli-view: one red test, gofractally/psibase#2733 (tests/screen.rs:757, the address of the bridge's page).
