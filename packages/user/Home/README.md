@@ -1307,9 +1307,33 @@ Each with the alternative that was not taken.
       app, one of the account's settings (`HomeSettings.badges`: only
       those turned off are written): off, that app is asked nothing and
       has no count and no alert.
+    - A NODE AT ITS LIMIT, OR A CONNECTION THAT IS LOST (the owner: "if
+      the server runs out of websocket room; then the client needs to
+      revert to a refresh on action/navigation rather than live
+      updates"). The dock's own host was connected and says it is not any
+      more (`host-link.ts`, the judgment the fuel bar goes by): no block's
+      time and no app's event comes by itself. What is shown is then
+      brought up to date AT A MOMENT and at nothing else: the page's start
+      for whoever is signed in, another account or role in use, the list
+      of alerts opened, an app opened or brought forward. At a moment the
+      head's time is read by ONE ordinary request of the dock's own
+      origin, `/common/tapos/head`, with common-lib's own reader
+      (`tapos.ts`), and when it was read each followed app is asked
+      `badge` once more. Never on a clock; a request that fails is not
+      made again and nothing is known by it; a moment while a request or
+      an app's ask is under way starts no second one; the time only goes
+      forward. While the host is connected a moment requests nothing and
+      asks nobody: the plugin's road is the one (`chain-time.ts`,
+      `badges.ts`).
+    - NOT LIVE IS SAID BY THE ONE SIGN THE DOCK HAS FOR "NO NETWORK": the
+      fuel's line without its green (`dock.css` `.fuel.off`, its tip "No
+      network"). The list of alerts carries the same line under its title
+      while what it lists is as of a moment (`alerts-panel.ts`). No
+      sentence says it.
     Alternatives not taken: the supervisor telling pages the chain's time
     (it tells no page: only plugins); the device's clock; asking the apps
-    again on a timer.
+    again on a timer; reading the head by request while the plugin's road
+    works; a mark of its own for "not live" beside the fuel's line.
 
 ## An address that loads (gofractally/psibase#2740)
 
@@ -2055,12 +2079,18 @@ refused the browser nothing.
 - The apps' badges (decision 47) have not been walked on a node. The
   page's part is held by unit tests with a played Carrier and played
   plugins, the dock's plugin by its own tests with a played host, and the
-  made-up-data page by walks. On a node at its limit of subscribers the
-  host has no event socket and tells a plugin no block's time: none is
-  known there, and nothing is shown (the node's `/common/tapos/head`
-  says the head's time to an ordinary request; it is not read for
-  this). On a chain where no block comes, none is known until one does.
-  A browser that raises
+  made-up-data page by walks. A node at its limit has not been met by
+  the dock in a browser either: there the host's socket is closed a
+  moment after each start, so the dock's host says "live" and then "not
+  live" at each of its tries, and a start where no message came before
+  the close is not "lost" until the next try (the head is read then).
+  Whether an app's plugin answers `badge` with what the node says at
+  the ask, and not with what it last heard, is each app's half: it
+  decides whether a moment shows anything new of that app.
+  Where the fuel is not known, or the network does not bill, the bar
+  has no fuel line and so no sign of "no network"; the list's title
+  carries it all the same. On a chain where no block comes, no time is
+  known until one does. A browser that raises
   notifications only through its service worker (Chrome on Android)
   raises none. A notification stays up when its app says the notice no
   longer.
@@ -2092,13 +2122,16 @@ cd packages/user/CommonApi/common/packages/common-lib && yarn test
 # logo) and have a download published at @home/downloads (ui/downloads/publish.sh).
 # decision 47 (the apps' badges): `src/badge-core.test.ts`, `src/badges.test.ts`, `src/alerts-panel.test.ts`,
 # `src/notify-core.test.ts`, `src/notify-settings.test.ts`, `src/chain-time.test.ts`, `src/badge-door.test.ts`,
-# `src/badges-home.test.ts`, `src/badges-wiring.test.ts`; with a fault planted in each part: `node src/badges.faults.mjs`.
+# `src/hooks-live-badges.test.ts`, `src/hooks-dummy-badges.test.ts`, `src/badges-home.test.ts`,
+# `src/badges-wiring.test.ts`; with a fault planted in each part: `node src/badges.faults.mjs`.
 # The dock's plugin, from the tree's top (not from `packages`, whose cargo config builds for wasm):
 # `cargo test -r --manifest-path packages/user/Cargo.toml --target-dir <dir> -p home-client-plugin`, and with faults
 # planted: `node packages/user/Home/client-plugin/chain-time.faults.mjs [--target-dir=<dir>]`.
 # On the made-up-data page (`yarn mock`), headless, no node: `node e2e/badges-mock.mjs <chromium|webkit>`,
 # `node e2e/notify-mock.mjs <chromium|webkit>`; with faults planted: `node e2e/badges-faults.mjs chromium`,
 # `node e2e/notify-faults.mjs chromium` (PLAYWRIGHT_CORE: a folder that holds node_modules/playwright-core).
+# A node at its limit on that page: the strip's "Network" switch (off: the dock's host is not connected, and
+# nothing comes by itself), or the address `#not-live` (the page starts at such a node).
 # a browser against a chain booted by tools/tokens-demo/demo-chain.sh with the Home package installed;
 # from a directory that holds lib.mjs, chain-tool.mjs, home.mjs and node_modules/playwright-core:
 PSIBASE_HOST=<name>.lvh.me NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca-lvh/ca.pem PSIBASE=<build>/rust/release/psibase \
