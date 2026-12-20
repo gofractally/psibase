@@ -88,3 +88,9 @@ export const listTime = (time: number | string, now: number, locale?: string, zo
 /** A time on a letter's own page: the whole of it. */
 export const fullTime = (time: number | string, locale?: string, zone?: string): string =>
     new Intl.DateTimeFormat(locale, { timeZone: zone, dateStyle: "medium", timeStyle: "short" }).format(new Date(ms(time)));
+
+/**
+ * A LETTER'S OWN PLACE in the app: `/l/<id>`, the id's 32 hex digits. A notice of the app's icon leads there (the
+ * plugin's `badge`). The id an address asks for, or null: any other address is the app's front.
+ */
+export const letterAt = (pathname: string): string | null => /^\/l\/([0-9a-f]{32})\/?$/.exec(pathname)?.[1] ?? null;
