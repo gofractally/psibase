@@ -1365,6 +1365,14 @@ byte what it was).
   chain: `tests/src/join/walk.rs` (her creation, entry and exit are lines
   of the service's and of the mock's alike, and the terminal shows two
   "Enter pool" and one "Exit pool").
+- THE MOCK'S WALK (`ui/e2e/ex-mock.mjs`, Chromium and Playwright's
+  WebKit, wide and narrow, light and dark): after its entry and its exit
+  the History tab has an "Enter pool" and an "Exit pool" line, each with
+  "<amount> BTC + <amount> USD"; and a sale at the market under the
+  exchange's least is told "Minimum 0.0001 BTC" while it is typed, and a
+  press sends nothing. Each step is red on a planted build (the page
+  showing one token of a pool line; the form saying the other token's
+  least), built to another folder than the one shown to people.
 - NOT TESTED: an entry or an exit made on another device is read like a
   trade made there (by the wallet's word that a balance moved, or her
   orders' event): the same path as a FILL's, held for FILL by section 4's

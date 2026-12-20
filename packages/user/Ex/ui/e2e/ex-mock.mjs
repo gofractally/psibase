@@ -280,6 +280,14 @@ async function stage1(context, narrow, scheme, tag) {
     await w.targets("the market form");
     await w.press("#go");
     await w.toast("Bought 0.05 BTC");
+    // the market minimum: a sale under the exchange's least (0.0001 BTC) is told its figure while it is typed, and a press sends nothing
+    await w.press(".sides .s");
+    await w.type("#amount", "0.00005");
+    await w.until("the market minimum is said", async () => (await w.text("#msg")) === "Minimum 0.0001 BTC");
+    await w.press("#go");
+    await w.until("the press is answered", async () => !(await page.isDisabled("#go")));
+    ok((await w.text("#msg")) === "Minimum 0.0001 BTC" && ((await w.count("#toast")) === 0 || !(await w.text("#toast")).startsWith("Sold")), "a sale under the market minimum was sent");
+    await w.press(".sides .b");
     await w.press(".types button:nth-child(1)");
 
     // keys alone reach the form's controls
@@ -391,6 +399,14 @@ async function stage1(context, narrow, scheme, tag) {
     await w.press("#ok");
     await w.toast("Exited pool");
     await w.until("one share fewer", async () => Math.abs((await shares()) - (s0 + get - 1)) < 0.0002);
+    // the entry and the exit are lines of the history, each with what was pooled of both tokens
+    await w.atab("history");
+    await w.until("the pool's lines", async () => (await w.count('#hlines tr[data-what="EXIT"]')) > 0 && (await w.count('#hlines tr[data-what="ENTER"]')) > 0);
+    for (const [what, word] of [["ENTER", "Enter pool"], ["EXIT", "Exit pool"]]) {
+        const cells = await page.locator(`#hlines tr[data-what="${what}"]`).first().locator("td").allInnerTexts();
+        ok(cells[1] === word && /^[\d,.]+ BTC \+ [\d,.]+ USD$/.test(cells[3]), `the history's ${word} line says "${cells[1]}", "${cells[3]}"`);
+    }
+    await w.atab("pool");
     // BTC/USD's shares have a market: they can be sold now
     ok((await w.count('[data-pool="market"]')) === 0, "a market for these shares exists, yet making one is offered");
     await w.press('[data-pool="sell"]');
