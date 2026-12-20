@@ -39,6 +39,12 @@
 // and both before what waits for others; the [Review] of each is marked.
 // Which those are is the hooks' to say (`Waiting.yours`, `.sendable`).
 //
+// WHILE THE PAGE IS UP the form is moved from under the person by one thing
+// only: something that comes to be approved by them (it waits until they
+// answer). What comes to have its approvals while the page is up is marked
+// where the list is and moves nothing: most often the press that gave the
+// last approval sends it too, and its notice is gone again at once.
+//
 // NOTHING TYPED IS THE PERSON'S TO FIX: a name is made into what a name may
 // be as it is typed (`cleanName`, `cleanPerson`), by the facts of the rule
 // the hooks answer and by no number or letter of this file's own.
@@ -156,6 +162,8 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
     const list = el("div", { id: "shared" });
     /** The list is drawn before the form: something in it waited for the person's own press. */
     let listFirst = false;
+    /** The person's shared accounts were drawn: the page has opened, and what comes into them now comes while it is up. */
+    let listDrawn = false;
     // An invitation waits for the person's answer: it comes first, in the window as the page opens, not under the form.
     root.replaceChildren(invitations, card, list);
 
@@ -473,10 +481,15 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
     /** The person's shared accounts, as last handed over. Drawn apart from the card: an answer never touches what is being typed. */
     const drawShared = () => {
         if (!session.user || !groups.length) return list.replaceChildren();
-        // WHAT WAITS FOR THE PERSON'S OWN PRESS COMES BEFORE THE FORM, in the window as it arrives: what is theirs to
-        // approve, and what has its approvals and is theirs to send. The list then stays there while the page is up:
-        // a row is not taken from under the press that answered it.
-        if (!listFirst && groups.some((group) => group.waiting.some(mine))) {
+        // WHAT WAITS FOR THE PERSON'S OWN PRESS COMES BEFORE THE FORM, in the window. AS THE PAGE OPENS (the first
+        // time their accounts are drawn: an answer with none in it is not that yet): what is theirs to approve, and
+        // what has its approvals and is theirs to send. WHILE THE PAGE IS UP: what comes to be approved by them, as
+        // it arrives. What comes to have its approvals then does not move the form from under the person: it is
+        // marked where the list is. The list then stays where it is while the page is up: a row is not taken from
+        // under the press that answered it.
+        const moves = listDrawn ? (one: Waiting) => one.yours : mine;
+        listDrawn = true;
+        if (!listFirst && groups.some((group) => group.waiting.some(moves))) {
             listFirst = true;
             list.classList.add("first");
             root.insertBefore(list, card);

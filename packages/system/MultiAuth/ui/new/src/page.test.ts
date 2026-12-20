@@ -353,17 +353,33 @@ describe("the person's shared accounts", () => {
         const short = await open({ user: "bob", groups: [TREASURY] });
         expect(ownWords(short.q('[data-waiting="7"]')!)).toBe("Waiting for approval@bob · 1 of 2 approvedReview");
     });
-    it("come before the form when the last approval is given elsewhere: what was another's to approve is now the person's to send", async () => {
+    it("do not move the form from under the person when the last approval is given elsewhere while the page is up: the notice is marked where the list is", async () => {
         // (bob's own proposal, one approval short: it waits for somebody else, under the form.)
         const page = await open({ user: "bob", groups: [TREASURY] });
         expect(parts(page.root)).toEqual(["invites", "card", "shared"]);
         expect(page.q('[data-waiting="7"] button')!.className).not.toContain("accept");
+        // (Most often the press that approves it sends it too, and it is gone again at once: nothing jumps for that.)
         page.hooks.approves(7, "carol");
         expect(page.q('[data-waiting="7"] .what')!.textContent).toBe("Ready to send");
         expect(page.q('[data-waiting="7"]')!.dataset.sendable).toBe("true");
-        expect(parts(page.root)).toEqual(["invites", "shared", "card"]);
         expect(page.q('[data-waiting="7"] button')!.className).toContain("accept");
+        expect(parts(page.root)).toEqual(["invites", "card", "shared"]);
         expect(page.hooks.calls).toEqual([]);
+    });
+    it("come before the form when something arrives for the person's approval while the page is up", async () => {
+        const page = await open({ groups: [{ ...TREASURY, waiting: [] }] });
+        expect(parts(page.root)).toEqual(["invites", "card", "shared"]);
+        page.hooks.elsewhere((groups) => groups[0].waiting!.push({ id: 7, proposer: "bob", reason: "Pay the hosting bill", approvals: 1, needed: 2 }));
+        expect(page.q('[data-waiting="7"]')!.dataset.yours).toBe("true");
+        expect(parts(page.root)).toEqual(["invites", "shared", "card"]);
+    });
+    it("open with what is the person's to send before the form also where the first answer had no account in it yet", async () => {
+        // (As the plugin answers before it holds anything: nobody's accounts. That is not the page's opening.)
+        const page = await open({ user: "bob", groups: [] });
+        expect(page.root.querySelectorAll("[data-group]").length).toBe(0);
+        page.hooks.elsewhere((groups) => groups.push(structuredClone(APPROVED)));
+        expect(page.q('[data-waiting="7"]')!.dataset.sendable).toBe("true");
+        expect(parts(page.root)).toEqual(["invites", "shared", "card"]);
     });
     it("put, in an account, what is the person's to approve before what is theirs to send, and both before what waits for others", async () => {
         const BUSY: SampleGroup = {
