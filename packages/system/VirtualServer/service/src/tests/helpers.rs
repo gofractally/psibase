@@ -18,6 +18,16 @@ pub(super) const ISSUER: AccountNumber = account!("issuer");
 /// the token, so it has a balance record for it.
 pub(super) const FEES: AccountNumber = account!("fees");
 
+/// A transfer's outcome without its number (a transfer answers its
+/// number, `Seq`; these tests look only at whether it went through).
+pub(super) fn moved(
+    result: psibase::ChainResult<psibase::services::tokens::Seq>,
+) -> ChainEmptyResult {
+    ChainEmptyResult {
+        trace: result.trace,
+    }
+}
+
 pub(super) fn assert_error(result: ChainEmptyResult, message: &str) {
     let err = result.trace.error_text().unwrap();
     let contains_error = err.contains(message);
@@ -60,7 +70,7 @@ pub(super) fn send(
     to: AccountNumber,
     amount: u64,
 ) -> ChainEmptyResult {
-    Tokens::push_from(chain, from).transfer(
+    moved(Tokens::push_from(chain, from).transfer(
         token,
         Address::own(from),
         Address::own(to),
@@ -69,7 +79,7 @@ pub(super) fn send(
         vec![],
         psibase::services::tokens::TransferFlags::NONE,
         psibase::services::tokens::Terms::NONE,
-    )
+    ))
 }
 
 /// Buying fuel: `buyer` transfers `amount` into the fuel of `user`. The
@@ -81,7 +91,7 @@ pub(super) fn buy_fuel(
     user: AccountNumber,
     amount: u64,
 ) -> ChainEmptyResult {
-    Tokens::push_from(chain, buyer).transfer(
+    moved(Tokens::push_from(chain, buyer).transfer(
         token,
         Address::own(buyer),
         fuel_address(user, None),
@@ -90,7 +100,7 @@ pub(super) fn buy_fuel(
         vec![],
         psibase::services::tokens::TransferFlags::NONE,
         psibase::services::tokens::Terms::NONE,
-    )
+    ))
 }
 
 pub(super) fn accept(chain: &psibase::Chain, token: TID, account: AccountNumber) {
@@ -228,6 +238,19 @@ pub(super) fn system_writes(
             - records.net_of_one(chain),
     )
 }
+
+/// WHAT ONE TRANSFER BY THE BILLING SERVICE ITSELF STORES IN THE TOKEN
+/// SERVICE'S HISTORY LOG, in billed bytes, on the system's account: the
+/// entry of a transfer between two accounts with no memo and no data
+/// (taking an account's escrow, paying fees into a receiver's): the log
+/// row (a key of 19 bytes, a value of 76), and for each of the two
+/// accounts an index row of 27 bytes and one of 31: 316. Billing moves
+/// funds only when an escrow is drained or filled, never for an ordinary
+/// transaction: a test that expects this once fails if billing makes one
+/// transfer more.
+pub(super) const TRANSFER_LOG: i64 = (psibase::storage_cost(19, 76)
+    + 2 * psibase::storage_cost(27, 0)
+    + 2 * psibase::storage_cost(31, 0)) as i64;
 
 /// See [`system_writes`]: the system's net besides the transaction's record.
 #[derive(Debug, Clone, Copy)]

@@ -399,6 +399,7 @@ fn a_keeper_whose_name_is_hashed_is_called_by_its_spelling() {
     let (alice, keeper) = (number("alice").value, number(HASHED).value);
     let paid = Event::Transferred {
         token: 1,
+        seq: (1_800_000_000 << 32) | 1,
         from: Addr::own(keeper),
         from_terms: 0,
         to: Addr::own(alice),

@@ -73,7 +73,13 @@ export const appCalled = (app: string) =>
  * app. Empty: no icon (and what is not 36 bytes of hex is none: a token
  * is drawn with its lettered disc rather than not at all).
  */
-export const iconOf = (written: string): string => {
+export const iconOf = (written: string | readonly number[] | Uint8Array): string => {
+    // (A live query's answer has the bytes themselves: nothing is hex on
+    // the way. A call's answer writes them in hex.)
+    if (typeof written !== "string") {
+        const bytes = Uint8Array.from(written);
+        return bytes.length === 36 ? cidText(bytes) : "";
+    }
     if (!/^([0-9a-fA-F]{2}){36}$/.test(written)) return "";
     const bytes = Uint8Array.from(written.match(/../g)!, (pair) => parseInt(pair, 16));
     return cidText(bytes);
