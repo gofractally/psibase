@@ -1977,11 +1977,29 @@ down becomes the call to signup/signin".
     shown meanwhile, and gains what it would if the visitor pressed the
     bar's call with it in front. A page the dock has seen go elsewhere by
     itself (`slot.ts` `left`) has no say.
+  - *Or the app's own page says so.* An app whose own host answers nobody
+    too comes up for the dock's visitor and is told that nobody is signed
+    in. Where it is for somebody only, its page asks the dock by the
+    library's own call (common-lib `account.signIn()`, `signUp()`:
+    `{ dock: 1, type: "account", want: "sign-in" }`; `switchTo()`:
+    `want: "switch"`), pressed for or not: the words do not say which, and
+    the dock does not ask. Heard FROM THE SLOT'S OWN FRAME WINDOW AT THE
+    APP'S OWN ORIGIN, it is taken by the same function as the sign-in
+    page's asking (`main.ts` `signInAsked`; `arrive.ts` `pageAsksSignIn`,
+    `pageAskGets`): the same round, once for that place, only for a
+    visitor known to be one, and all of the above holds for it. NOTHING
+    ELSE THE MESSAGE CARRIES IS USED. From its asking on, the page is not
+    drawn and takes no press and no key (`slotIs`): the dock's words are
+    over its place, that it is taking them, or its line. So the app's own
+    "Sign in", pressed again at the same place within the ten minutes, gets
+    the dock's line, which points to the bar's call; that call starts the
+    round whenever it is pressed. An account's page that asks gets the
+    account's own panel in the bar, for the app in front, as before. While
+    it is not yet known who is signed in, an asking gets nothing.
   - *What is not the dock's.* An app whose own host answers this browser
     while the dock has nobody comes up for the dock's visitor and may say in
-    its own page to sign in: its page said hello and nothing asked for the
-    tab, so there is no round for the dock to start; its own call to sign in
-    asks the dock as before (`want: "sign-in"`). So it is for a browser that
+    its own page to sign in, in its own words: while its page asks the dock
+    for nothing, there is no round for the dock to start. So it is for a browser that
     was somebody here and signed out of the dock: it still carries the
     network's billing identity (`__Secure-VISITOR`), on which the node
     serves the document of a frame of the dock (`HttpServer.cpp`

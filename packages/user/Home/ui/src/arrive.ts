@@ -439,6 +439,26 @@ export const signInAsksTab = (origin: string, signInOrigin: string, appOrigin: s
 };
 
 /**
+ * AND AN APP'S OWN PAGE THAT DID COME UP MAY SAY IT ITSELF. An app whose own host answers nobody too is framed for a
+ * visitor and told at its hello that nobody is signed in. Where it is for somebody only, its page asks the dock for
+ * the round by the library's own call (common-lib `account.signIn()`, `signUp()`: `{ dock: 1, type: "account", want:
+ * "sign-in" }`; `switchTo()`: `want: "switch"`), with nobody's press. The words do not say whether anybody pressed, and
+ * the dock does not ask: `pageAsksSignIn` is that asking, by its one word. Heard, as everything a page says, FROM THE
+ * SLOT'S OWN FRAME WINDOW AT THE APP'S OWN ORIGIN (main.ts, where a frame's message is taken), and NOTHING ELSE THE
+ * MESSAGE CARRIES IS USED.
+ *
+ * WHAT IT GETS (`pageAskGets`), by who the dock KNOWS is there (`knownWho`):
+ *   - an account: "panel", its own panel in the bar, as before. Somebody signed in is never taken anywhere;
+ *   - a visitor known to be one: "round", THE SAME ROUND AS ABOVE, BY THE SAME RULE (main.ts `signInAsked`,
+ *     `sendVisitor`; `visitorRound`): the bar's own, once for a place. Back at the place as nobody, the page asks
+ *     again and the dock's line is over its place instead (`visitorWords`): a page cannot keep a tab from being left
+ *     by Back, pressed for or not;
+ *   - not known yet who is signed in: "nothing".
+ */
+export const pageAsksSignIn = (want: unknown): boolean => want === "sign-in" || want === "switch";
+export const pageAskGets = (who: string | null | undefined): "panel" | "round" | "nothing" => (who === undefined ? "nothing" : who ? "panel" : "round");
+
+/**
  * WHEN the dock takes them: ONCE FOR A PLACE.
  *
  *   - "round": the dock starts the round, and the place it does so from is kept in this tab, with the time;
