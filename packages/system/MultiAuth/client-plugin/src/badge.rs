@@ -7,7 +7,9 @@
 //!   says the rule of each). The account is the one in use
 //!   (`host::user`; under a role, the role's account). What has its
 //!   approvals and only waits to be sent is not counted: anybody of the
-//!   account who may send can, so it is nobody's own.
+//!   account who may send can, so it is nobody's own. Nor is a proposal
+//!   that can no longer be approved: one past its `expires` by the
+//!   chain's time as the plugin heard it.
 //! - A NOTICE for each. `title`: the shared account's name. `text`, of a
 //!   proposal: what it would send, as this plugin says an action it holds
 //!   by its service and method ([`crate::sends_words`]); of an invite:
@@ -23,9 +25,10 @@
 //!   invites are not in the order they were made in.
 //! - `at`: NOT KNOWN, AND SAID AS 0. Neither the service's answer nor its
 //!   events say when a proposal or an invite was made (a proposal's one
-//!   time is when it expires, which has not come), and an update of the
-//!   subscription names its block by number, not by time. The device's
-//!   clock is not read.
+//!   time is when it expires, which has not come). The time of the block
+//!   an event came in is known only of what an event told, not of what
+//!   the first answer held: a notice dated by it would be another once the
+//!   plugin is started again. The device's clock is not read.
 //!
 //! WHEN IT MOVES. The value is made from the plugin's picture alone, which
 //! the service's events keep (`picture`): the host signs the plugin in when
@@ -36,6 +39,15 @@
 //! first time when the subscription that the sign-in starts is answered.
 //! It tells the views only a value that differs from what the account was
 //! last told.
+//!
+//! A PROPOSAL PAST ITS TIME LEAVES BY THE CHAIN'S TIME ALONE. An update of
+//! the subscription says its block's time, and the host sends one for
+//! every block, with events or none. At the first time heard that is not
+//! before a counted proposal's `expires` the keeper is handed the value
+//! again (`picture::heard`): the service's "expired" comes only when
+//! somebody has it close such proposals, and is not waited for. Nothing
+//! more is subscribed to for it, and a time that takes nothing out makes
+//! no look.
 //!
 //! WHAT IS READ FOR IT. Nothing, while nothing is held of the account:
 //! where the subscription says nothing, no badge is said until a view asks.

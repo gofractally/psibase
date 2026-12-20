@@ -13,7 +13,10 @@
 //!   the chain says the person did, and the views are told only a value
 //!   that differs;
 //! - it is answered to the app's own view, and an account is never told or
-//!   answered another's.
+//!   answered another's;
+//! - a proposal that can no longer be approved waits for nobody: one whose
+//!   `expires` is at or before the chain's time as the subscription's
+//!   updates said it, with no clock read and nothing more followed.
 //!
 //! EVERY SCENE IS PLAYED TWICE ([`both`]): by an account whose number
 //! gives its name back, and by one whose name is hashed, which the node
@@ -484,5 +487,108 @@ fn an_account_the_host_cannot_name_is_said_as_the_text_of_its_number_and_opens_t
                 at: 0,
             }])]
         );
+    });
+}
+
+/// A chain time, in seconds, before every `expires` the played node gives by itself.
+const T: u32 = 1_700_000_000;
+const DAY: u32 = 86_400;
+
+/// Proposal `id` of the node can be approved until `expires` (0: it says no time).
+fn expiring(node: &mut Node, id: u64, expires: u32) {
+    for account in node.accounts.values_mut() {
+        for proposal in account.proposals.iter_mut().filter(|p| p.id == id) {
+            proposal.expires = expires;
+        }
+    }
+}
+
+/// The office, where erin's can be approved until [`T`] and bob's a day longer.
+fn office_until(user: &str) -> Node {
+    let mut node = office(user);
+    expiring(&mut node, 31, T);
+    expiring(&mut node, 32, T + DAY);
+    node
+}
+
+#[test]
+fn a_proposal_past_its_expires_by_the_chains_time_waits_for_nobody() {
+    both(|user| {
+        let mut host = Host::start_with(office_until(user), user, false);
+        // No update has said a time yet: nothing can be told to have expired, and both are counted.
+        assert_eq!(told(&mut host), [badge(vec![bobs(), erins()])]);
+        // The block a second before erin's can no longer be approved: nothing is another.
+        host.block_at(T - 1, vec![]);
+        assert_eq!(told(&mut host), []);
+        // The block AT that time, with no event in it: the service takes no approval of erin's from now
+        // on, so it waits for nobody. The views are told so.
+        host.block_at(T, vec![]);
+        assert_eq!(told(&mut host), [badge(vec![bobs()])]);
+        // A later block: they were told once, and asked, the app's own view is answered the same.
+        host.block_at(T + 50, vec![]);
+        assert_eq!(
+            (told(&mut host), asked(&mut host)),
+            (vec![], Ok(badge(vec![bobs()])))
+        );
+        // A block of another fork, whose time is earlier: nothing comes back.
+        host.block_at(T - 10, vec![]);
+        assert_eq!(told(&mut host), []);
+        // All of it from the one subscription the plugin had: nothing more was followed, nothing read.
+        assert_eq!(asked_of_the_host(&host), (0, 1, 0));
+    });
+}
+
+#[test]
+fn a_proposal_that_says_no_expires_is_taken_out_by_no_time() {
+    both(|user| {
+        let mut node = office_until(user);
+        expiring(&mut node, 31, 0);
+        let mut host = Host::start_with(node, user, false);
+        told(&mut host);
+        // Long after bob's: bob's waits for nobody. Erin's says no time, and no time takes it out.
+        host.block_at(T + 2 * DAY, vec![]);
+        assert_eq!(told(&mut host), [badge(vec![erins()])]);
+    });
+}
+
+#[test]
+fn the_time_is_heard_with_the_events_of_its_block() {
+    both(|user| {
+        let mut host = Host::start_with(office_until(user), user, false);
+        told(&mut host);
+        // carol proposes in the block whose time takes erin's out: the views are told one value, of both.
+        let (carols, events) =
+            host.node
+                .propose("larimerllc", "carol", "a desk", &[("tokens", "credit")]);
+        host.block_at(T, events);
+        assert_eq!(
+            told(&mut host),
+            [badge(vec![proposal(carols, "larimerllc", CREDIT), bobs()])]
+        );
+    });
+}
+
+#[test]
+fn what_the_first_answer_holds_is_counted_by_the_time_its_update_says() {
+    both(|user| {
+        let mut host = Host::start_with(office_until(user), user, true);
+        // The host knows the answer's block as the head, and says its time with it: erin's is past it.
+        // The first value the views are told is without it.
+        host.answer_subscription_at(T);
+        assert_eq!(told(&mut host), [badge(vec![bobs()])]);
+    });
+}
+
+#[test]
+fn the_time_heard_is_the_chains_and_stays_when_another_account_signs_in() {
+    both(|user| {
+        let mut host = Host::start_with(office_until(user), user, false);
+        host.block_at(T, vec![]);
+        told(&mut host);
+        // bob is signed in, in the same instance (no host does that today). What is read for bob says
+        // no time: erin's, which bob has not approved, is left out by the time heard before; bob's own
+        // carries bob's approval. Nothing waits for bob.
+        sign_in(&mut host, "bob");
+        assert_eq!(told(&mut host), [badge(vec![])]);
     });
 }

@@ -29,6 +29,14 @@
 //! without having said anything is not asked for again until a view opens
 //! a query or the host signs the plugin in.
 //!
+//! THE CHAIN'S TIME is kept as the subscription's updates say it (a
+//! block's own; the host says every block, with events or none): the
+//! latest one heard ([`heard`]). It serves one thing, what waits for the
+//! person ([`waits`]): a proposal that can no longer be approved waits for
+//! nobody. No list a view reads is made with it, nothing is read or
+//! followed for it, and while the events are not followed none is heard.
+//! The device's clock is never read.
+//!
 //! THE PERSON'S OWN APPROVAL shows at once as `pending` on the proposal;
 //! it is dropped when the service's event of it arrives, when the chain
 //! says the transaction was applied (the approval is then held as of that
@@ -120,6 +128,16 @@ pub struct Pending {
     making: Vec<(u64, String)>,
 }
 
+impl Proposal {
+    /// It can no longer be approved at `time` (the chain's, as heard):
+    /// the service takes an approval only before `expires`. Not known
+    /// where no time was heard, or where the proposal says no `expires`
+    /// (0: the service gives every proposal one).
+    fn past(&self, time: Option<u32>) -> bool {
+        self.expires != 0 && time.is_some_and(|time| self.expires <= time)
+    }
+}
+
 impl Account {
     fn approver(&self, account: u64) -> bool {
         self.members
@@ -201,6 +219,12 @@ struct State {
     log: Vec<(u32, Vec<u8>)>,
     pending: Pending,
     next: u64,
+    /// THE CHAIN'S TIME AS IT WAS HEARD: the latest a block's update of the
+    /// subscription said (`host::Update::time`: the block's own, seconds).
+    /// None: no update has said one yet. It is the chain's and nobody's
+    /// own, so it stays when another account signs in. Never the device's
+    /// clock: nothing here reads one.
+    time: Option<u32>,
 }
 
 thread_local! {
@@ -426,30 +450,67 @@ pub fn anothers(user: u64) -> bool {
 /// (accepted, declined, withdrawn).
 ///
 /// AS THE CHAIN SAID IT: what the person did here that the chain has not
-/// yet said (`Pending`) changes nothing of this. And no clock is read: a
-/// proposal past its `expires` waits until the chain says it expired.
+/// yet said (`Pending`) changes nothing of this.
+///
+/// A PROPOSAL THAT CAN NO LONGER BE APPROVED WAITS FOR NOBODY: one whose
+/// `expires` is at or before the chain's time as it was heard
+/// ([`heard`]) is left out, as the service refuses an approval from that
+/// time on. The service says "expired" only when somebody has it close
+/// such proposals, so the event is not waited for. Until a time is heard
+/// nothing can be told to have expired: the proposal is counted, and
+/// leaves at the first time heard that is not before its `expires`. No
+/// clock is read. (The lists a view reads, [`groups`], are not made by
+/// this rule: they say every open proposal with its `expires`.)
 pub fn waits(user: u64) -> Option<Waits> {
     with(|s| {
-        let held = s.held.as_ref().filter(|_| user != 0 && s.user == user)?;
-        let mut waits = Waits::default();
-        for (number, account) in &held.accounts {
-            if !account.approver(user) {
+        let (held, waiting) = waiting(s, user)?;
+        Some(Waits {
+            proposals: waiting
+                .into_iter()
+                .map(|(account, proposal)| (account, proposal.id, proposal.methods.clone()))
+                .collect(),
+            invites: held.invites.keys().copied().collect(),
+        })
+    })
+}
+
+/// What is held of `user`, and the proposals in it that wait for them,
+/// each with its account's number: the rule of [`waits`]. (Nothing is
+/// copied: a block's time asks this, [`heard`].)
+fn waiting(s: &State, user: u64) -> Option<(&Held, Vec<(u64, &Proposal)>)> {
+    let held = s.held.as_ref().filter(|_| user != 0 && s.user == user)?;
+    let mut waiting = Vec::new();
+    for (number, account) in &held.accounts {
+        if !account.approver(user) {
+            continue;
+        }
+        for proposal in &account.proposals {
+            if account.ready(proposal)
+                || proposal.approved.contains(&user)
+                || proposal.rejected.contains(&user)
+                || proposal.past(s.time)
+            {
                 continue;
             }
-            for proposal in &account.proposals {
-                if account.ready(proposal)
-                    || proposal.approved.contains(&user)
-                    || proposal.rejected.contains(&user)
-                {
-                    continue;
-                }
-                waits
-                    .proposals
-                    .push((*number, proposal.id, proposal.methods.clone()));
-            }
+            waiting.push((*number, proposal));
         }
-        waits.invites = held.invites.keys().copied().collect();
-        Some(waits)
+    }
+    Some((held, waiting))
+}
+
+/// THE CHAIN'S TIME WAS HEARD: `time`, a block's own, as an update of the
+/// subscription said it. The latest one heard is kept (a block of another
+/// fork that is earlier puts nothing back). Whether FEWER PROPOSALS WAIT
+/// for `user` by it: the badge is then looked at again.
+fn heard(time: u32, user: u64) -> bool {
+    with(|s| {
+        if s.time.is_some_and(|latest| latest >= time) {
+            return false;
+        }
+        let count = |s: &State| waiting(s, user).map_or(0, |(_, waiting)| waiting.len());
+        let before = count(s);
+        s.time = Some(time);
+        count(s) != before
     })
 }
 
@@ -1158,8 +1219,15 @@ async fn follow() -> Result<()> {
                         });
                     }
                 }
+                // (The block's time, where the update says it: after what the
+                // block brought was put in, so that what leaves by the time
+                // alone is told from what the events took.)
+                let fewer = update.time.is_some_and(|time| heard(time, me));
                 if changed {
                     announce();
+                } else if fewer {
+                    // (No list a view reads is another by it: the badge alone is looked at.)
+                    crate::badge::look();
                 }
             }
         }
