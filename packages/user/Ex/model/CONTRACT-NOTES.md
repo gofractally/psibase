@@ -8700,3 +8700,41 @@ WHAT OF THE TESTED MODEL DID NOT MAP ONTO THE SEVEN POINTS, said plainly:
 - THE 1.25 is not in the tested model; `openMarginPpm` 1,000,000 gives its own test back.
 - A MARGIN ORDER'S LOAN WHEN POSTED is this exchange's own; the tested model has no margin
   order.
+
+## 20 Dec, 17:57: PART 2, WHAT WAS LEFT: the crates that read the model, and the streams with margin open
+
+THE CRATES THAT USE THE MODEL BY PATH, built and run against ac7ca9196e, each in a target
+folder of this tree, nothing of them changed:
+- the client plugin and its mock (`ex-client-plugin`, `ex-mock-backends`): 123 tests, 0 failed;
+- the terminal view (`ex-cli-view`): 23 tests, 0 failed;
+- the stress driver (`stress`, a workspace of its own): 4 tests, 0 failed;
+- the service `ex` with its chain tests and the join, TYPE-CHECKED for wasm32-wasip1
+  (`cargo check -p ex --tests`; a placeholder stood in for the built page
+  `ui/dist/index.html` and was removed): no error.
+NOT RUN: the service's chain suite (`tests/run.sh` builds and runs in another tree with that
+tree's tester). None of the four reads a type of margin part 2 yet: nothing broke, nothing
+was mended on either side.
+
+THE RANDOM STREAMS WITH MARGIN OPEN (`tests/fuzz2.rs`, flavour 4). The stream opens bit 1
+(`setOpen 35`) and plays, beside spot takes, orders, the pool and pokes: funds into the
+margin rows sized to back a loan; margin takes of up to three and a half times the
+collateral (the opening test refuses near three), and of one who owes, the opposite trade
+for an eighth to ten eighths of the debt; margin orders; moves out of a sixteenth to a half
+of a row; blocks from the same second to a day apart. After every accepted action: every
+invariant of the step check and both pictures against a fresh read, as in the other
+flavours. Six seeds of 1,500 actions: 466 takes and 124 orders borrowed, 568 actions paid
+debt back, 531 margin orders came to rest, 4,579 accepted actions found interest charged,
+16 positions were open at once; `pool is lent out` was met 39 times (it had no test).
+A STREAM THAT COMES TO A DUE COVER ENDS THERE BY NAME (`a cover is due and part 3 is not
+built`): one of the six did, at its step 1,479; nothing after that state is claimed. Part 3
+makes it go on.
+PLANTED, the streams' own check: ten faults of part 2 are each reported by the invariant
+they break (`MgInterestNotBooked`, `MgCollateralPooled`: I1; `MgResidualDropped`: the
+debt's whole atoms; `MgRestCounted`, `MgFiledAbove`: custody; `MgStepNotLeft`: a step
+nobody is filed on; `MgOwesBoth`: the books' alarm; `MgEarnedNotCounted`: 4c;
+`MgDebtEventLate`, `MgPositionEventSkipsMoves`: the picture); with `MgCoverSilent` no
+stream ends at a due cover (what the assertion that one does asks for). Seven faults break nothing
+these seeds' invariants see and stay with their named checks in `tests/margin.rs`
+(`MgUnitsRoundDown`, `MgPaymentRoundsUp`, `MgBorrowsAll`, `MgClaimToSpot`,
+`MgCostStaysAtPayment`, `MgOutUntested`, `MgOrderLoanAtFill`). The flavours before 4 are
+the same actions as they were (the new kinds weigh nothing there).
