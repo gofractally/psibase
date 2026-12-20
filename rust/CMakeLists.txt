@@ -411,6 +411,16 @@ add_test(
 )
 set_tests_properties(Psi-ui-tests PROPERTIES TIMEOUT 600)
 
+# Nifty, the nft app's page (packages/user/Nft/ui): its unit tests, on the request and answer bytes the plugin's
+# own test recorded (Nft-client-tests, `the_pages_queries_and_what_the_plugin_answers_them`). They read the
+# page's prepared query (ui/src/generated), which the page's build writes: build `Nft_js` first.
+add_test(
+    NAME Nft-ui-tests
+    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Nft/ui
+)
+set_tests_properties(Nft-ui-tests PROPERTIES TIMEOUT 600)
+
 # The Supervisor's page (packages/user/Supervisor/ui): its whole unit-test suite, in the same form. The two
 # files that need built modules (live-wasm, live-node) skip themselves here; Supervisor-live-wasm-test below
 # runs the first with its modules given by name.
@@ -551,7 +561,7 @@ add_client_plugin_tests(Invite invite-client-plugin)
 add_client_plugin_tests(Mail mail-client-plugin)
 add_client_plugin_tests(Mailbox mailbox-client-plugin)
 add_client_plugin_tests(Mining mining-client-plugin)
-add_client_plugin_tests(Nft nft-client-plugin)
+add_client_plugin_tests(Nft nft-core nft-client-plugin nft-client-api nft-cli-view)
 # psi's (packages/user/Psi): the plugin's live queries and intents with a played host and a played wallet, the
 # declarations the service shares with it (core: the calendar, the shares, a bond's name, what rolls over), and
 # its terminal view as text, its prepared queries answered by the plugin itself behind the same played host.

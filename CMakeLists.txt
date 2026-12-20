@@ -722,7 +722,7 @@ set(IPFS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Ipfs/client-plu
 # each app's site, and what the web terminal (`cli`, below) runs, the same
 # file. Each goes beside its app's client plugin
 # (gofractally/psibase#2439).
-set(CLI_VIEW_APPS Tokens:tokens Profiles:profiles Psi:psi Bridge:bridge Forum:forum Invite:invite Favor:favor Hosts:hosts Mailbox:mailbox Chat:chat Teams:teams Mail:mail ../system/Accounts:accounts)
+set(CLI_VIEW_APPS Tokens:tokens Nft:nft Profiles:profiles Psi:psi Bridge:bridge Forum:forum Invite:invite Favor:favor Hosts:hosts Mailbox:mailbox Chat:chat Teams:teams Mail:mail ../system/Accounts:accounts)
 set(CLI_VIEW_BUILD cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLI_VIEW_COPIES "")
 set(CLI_VIEW_FILES "")
@@ -1135,7 +1135,7 @@ cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Nft.psi
     PATH packages/user/Nft
     TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ClientPlugins
+    DEPENDS ${Nft_js_DEP} ClientPlugins
 )
 
 # Merkle receipts (gofractally/psibase#2447): the `merkle` service a

@@ -6,12 +6,26 @@ edition.workspace = true
 publish.workspace = true
 
 [package.metadata.psibase]
-# The site (the plugin) is kept in Files: the folder `site` of this
-# account's files in `ipfs` (packages/user/Ipfs/SITES.md).
+# The site is kept in Files: the folder `site` of this account's files in
+# `ipfs` (packages/user/Ipfs/SITES.md).
 site-store = "files"
-# The site: the client plugin (`/client/client-plugin.wasm`, which the build puts in
+# The site: the page (Nifty, a view of the client plugin: ../ui) and the client
+# plugin (`/client/client-plugin.wasm`, which the build puts in
 # ../client-plugin/dist).
-data = [{ src = "../client-plugin/dist", dst = "/" }]
+data = [
+    { src = "../ui/dist", dst = "/" },
+    { src = "../client-plugin/dist", dst = "/" },
+    # The site's policy, which is a file of the folder: `_csp` (the default
+    # policy with `home.{{root}}` in `frame-ancestors`, so the dock may frame
+    # the page).
+    { src = "../site-settings", dst = "/" },
+    # The store's listing (../listing: `profile.json` and `appstore/`) rides in the site, IN A FOLDER OF ITS OWN
+    # (`/site/listing`), as the wallet's does (packages/user/Tokens/service/Cargo.toml). This package is one the
+    # AppStore package depends on (AppStore names VirtualServer, which names Nft), so it cannot name the store
+    # and list itself: the store's own scripts are where `nft` is listed, by that folder
+    # (packages/user/AppStore/STORE.md, "A package that lists itself").
+    { src = "../listing", dst = "/listing" },
+]
 server = "r-nft"
 plugins = ["nft-plugin"]
 postinstall = [{ sender = "nft", service = "nft", method = "init", data = {} }]

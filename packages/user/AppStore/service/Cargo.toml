@@ -60,12 +60,14 @@ postinstall = [
     { sender = "tokens", service = "appstore", method = "listIfReady", data = { folder = "/site/listing", name = "Wallet", line = "Your tokens: send, receive, and what is waiting for you.", category = "money" } },
     { sender = "ipfs", service = "appstore", method = "listIfReady", data = { folder = "/site/listing", name = "Files", line = "Keep files and folders on the network, and share them by a link.", category = "productivity" } },
     { sender = "vserver", service = "appstore", method = "listIfReady", data = { folder = "/site/listing", name = "Resources", line = "Your fuel, and what the network charges for it.", category = "network" } },
+    { sender = "nft", service = "appstore", method = "listIfReady", data = { folder = "/site/listing", name = "Nifty", line = "Your NFTs: make one, give it away, accept what you are offered.", category = "tools" } },
 ]
 postboot = [
     { sender = "appstore", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "App Store", line = "The apps of this network: find one, read about it, add it.", category = "tools" } },
     { sender = "tokens", service = "appstore", method = "listIfReady", data = { folder = "/site/listing", name = "Wallet", line = "Your tokens: send, receive, and what is waiting for you.", category = "money" } },
     { sender = "ipfs", service = "appstore", method = "listIfReady", data = { folder = "/site/listing", name = "Files", line = "Keep files and folders on the network, and share them by a link.", category = "productivity" } },
     { sender = "vserver", service = "appstore", method = "listIfReady", data = { folder = "/site/listing", name = "Resources", line = "Your fuel, and what the network charges for it.", category = "network" } },
+    { sender = "nft", service = "appstore", method = "listIfReady", data = { folder = "/site/listing", name = "Nifty", line = "Your NFTs: make one, give it away, accept what you are offered.", category = "tools" } },
 ]
 
 [dependencies]
