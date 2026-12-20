@@ -558,8 +558,12 @@ namespace SystemService
             /// Emitted at the start of each block
             void blockStart(psibase::BlockNum blockNum, psibase::BlockTime blockTime) {}
             /// A transaction was applied (gofractally/psibase#2311): to
-            /// the accounts its top-level actions were sent as (at most
-            /// the first 64 distinct ones) and nobody else. Whoever signs
+            /// the accounts its top-level actions were sent as and nobody
+            /// else. An event names at most 64 accounts: a transaction
+            /// with more distinct senders is announced with one event for
+            /// each 64 of them, in action order, each with the same id,
+            /// so every sender is in exactly one
+            /// (gofractally/psibase#2720). Whoever signs
             /// for an account matches the id against what it signed: one
             /// it does not know was signed somewhere else. A transaction
             /// that fails emits nothing; it is in no block.

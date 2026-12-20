@@ -1,6 +1,15 @@
 //! Who pays, with billing on (the resource service enabled as its own
-//! tests enable it): a member's proposal and approval are the member's;
-//! the send is the account's.
+//! tests enable it). EACH TRANSACTION IS BILLED TO WHOEVER SENT IT, by
+//! the ordinary rule: a member's proposal and approval are the member's;
+//! THE SEND IS THE ACCOUNT'S FIRST (its own unsigned transaction), and
+//! where the account has no fuel for it, a member's who may propose or
+//! approve (a transaction of the member's own).
+//!
+//! (What a transaction costs is not the same from run to run here: the
+//! tests say who paid and who did not, not how much. That an account
+//! whose transaction it is not pays nothing is the platform's rule,
+//! which this service cannot change; what this service decides is whose
+//! transaction the send may be.)
 
 use super::*;
 use psibase::services::token_types::{Precision, Quantity, TID};
@@ -201,5 +210,123 @@ fn each_pays_for_its_own_transaction_and_the_account_for_the_send(
     let before = (fuel(ALICE), fuel(BOB), fuel(BOARD));
     assert!(send(&chain, BOARD, failing).error.is_some());
     assert_eq!((fuel(ALICE), fuel(BOB), fuel(BOARD)), before);
+    Ok(())
+}
+
+/// The fuel of alice, bob, carol, the asker and the board.
+fn fuels(chain: &Chain) -> [u64; 5] {
+    [ALICE, BOB, CAROL, ASKER, BOARD].map(|who| fuel_of(chain, who))
+}
+
+/// What the resource service refuses a transaction with when the account
+/// that is billed for it has no fuel. (auth-multi's plugin tells "out of
+/// fuel" from every other refusal by these words: plugin/src/logic.rs.)
+fn out_of_fuel(account: AccountNumber) -> String {
+    format!("{account} has insufficient resource balance")
+}
+
+// FAULT: the account's own send is no longer taken (an account with fuel
+// never pays for what it does), or is billed to a person; or where the
+// account has no fuel its send goes through on somebody else's, or uses
+// up the proposal or its approvals; or a member's send is then refused
+// (an account with no fuel never acts), or is billed to the account or
+// to a member whose transaction does not carry it; or somebody who is no
+// member may pay for it; or what one of the two sent, the other sends
+// again.
+#[psibase::test_case(packages(
+    "MultiAuth",
+    "TestDefiner",
+    "AuthSig",
+    "AuthDelegate",
+    "Nft",
+    "VirtualServer",
+    "StagedTx",
+    "Tokens"
+))]
+fn the_account_pays_for_its_send_and_where_it_has_no_fuel_a_member_who_sends_it_pays(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    board_of_three(&chain);
+    let token = billing_on(&chain);
+    assert_eq!(fuel_of(&chain, BOARD), 0);
+    let ready = |nft: u32| -> Result<u64, psibase::Error> {
+        let id = propose(&chain, ALICE, BOARD, vec![mint(BOARD, nft)]);
+        assert!(Wrapper::push_from(&chain, BOB).approve(id).get()?);
+        Ok(id)
+    };
+
+    // THE ACCOUNT FIRST, AND IT HAS NO FUEL: its own send is refused for
+    // want of resources, in the resource service's words. Nobody paid,
+    // nothing ran, and the proposal is as ready as it was.
+    let id = ready(951)?;
+    let before = fuels(&chain);
+    refused(send(&chain, BOARD, id), &out_of_fuel(BOARD));
+    assert_eq!(fuels(&chain), before);
+    assert_eq!(stored(&chain, id).unwrap().approvals.len(), 2);
+    assert!(closed(&chain, BOARD, id).is_none());
+
+    // Somebody who is no member pays for nothing: refused, and neither
+    // the account nor a member paid for the try.
+    let before = fuels(&chain);
+    refused(send(&chain, ASKER, id), NOT_SENDER);
+    let after = fuels(&chain);
+    // (alice, bob, carol, the board: not the asker, whose own refused
+    // transaction is its own affair)
+    for i in [0, 1, 2, 4] {
+        assert_eq!(after[i], before[i]);
+    }
+    assert_eq!(stored(&chain, id).unwrap().approvals.len(), 2);
+
+    // A MEMBER PAYS INSTEAD: carol, who approved nothing, sends it in a
+    // transaction of her own. The board's action ran, as the board;
+    // carol paid and nobody else did: not the board, not alice or bob.
+    let before = fuels(&chain);
+    let trace = send(&chain, CAROL, id);
+    assert_eq!(called(&trace, nft::SERVICE, "mint"), vec![BOARD]);
+    ok(trace);
+    let after = fuels(&chain);
+    assert!(after[2] < before[2], "carol paid: {before:?} -> {after:?}");
+    for i in [0, 1, 3, 4] {
+        assert_eq!(after[i], before[i], "nobody else paid");
+    }
+    // (read after the fuel: the asker pays for its asking)
+    assert_eq!(issuer_of(&chain, 951), Some(BOARD));
+    assert_eq!(closed(&chain, BOARD, id).unwrap().by, CAROL);
+    assert_eq!(fuel_of(&chain, BOARD), 0);
+    // Once: what the member sent, the account does not send again (with
+    // fuel or without: it is let in no more), nor another member.
+    refused(send(&chain, BOARD, id), &no_authority(BOARD));
+    refused(send(&chain, BOB, id), "no such proposal");
+
+    // THE ACCOUNT HAS FUEL (bought for it: it waits in escrow until a
+    // transaction of the account's needs it): its own send is taken,
+    // the account is billed, and no person is.
+    let id = ready(952)?;
+    buy_fuel(&chain, token, ISSUER, BOARD, BOUGHT);
+    assert_eq!(fuel_of(&chain, BOARD), 0);
+    let before = fuels(&chain);
+    let trace = send(&chain, BOARD, id);
+    assert_eq!(called(&trace, nft::SERVICE, "mint"), vec![BOARD]);
+    ok(trace);
+    let after = fuels(&chain);
+    assert!(
+        after[4] > 0 && after[4] < BOUGHT,
+        "the board paid for its send: {} of {BOUGHT} left",
+        after[4]
+    );
+    assert_eq!(after[..4], before[..4], "no person paid for the send");
+    assert_eq!(issuer_of(&chain, 952), Some(BOARD));
+    // (The account's own send names nobody, as it always has; the member
+    // who paid above is named.)
+    let nobody = AccountNumber::new(0);
+    assert_eq!(closed(&chain, BOARD, id).unwrap().by, nobody);
+    // Once: what the account sent, no member sends again, and the
+    // account's fuel is not touched by the try.
+    let left = fuel_of(&chain, BOARD);
+    for who in [CAROL, BOB] {
+        refused(send(&chain, who, id), "no such proposal");
+    }
+    assert_eq!(fuel_of(&chain, BOARD), left);
+    assert_eq!(closed(&chain, BOARD, id).unwrap().by, nobody);
     Ok(())
 }

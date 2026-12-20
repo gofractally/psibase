@@ -650,6 +650,8 @@ try {
         const second = await context.newPage();
         await second.goto(`${HOME}/`);
         await second.waitForFunction(() => window.__home?.store.read === true, null, { timeout: T });
+        // (The store's list is the screen behind the App Store's icon on the home screen.)
+        await second.locator('#track .slot[data-key="appstore"] .launch').click({ timeout: T });
         await second.locator(`#store [data-add="${third}"]`).first().click({ timeout: T });
         const added = await until(async () => ((await dock(second)).store.apps.includes(third) ? true : undefined), 90000);
         hold(!!added, `in a second tab the account adds ${third}`, (await dock(second)).store);
@@ -670,6 +672,7 @@ try {
         await sleep(300);
         await page.locator('#panel-net [data-do="desktop"]:visible').first().click();
         await sleep(500);
+        await page.locator('#track .slot[data-key="appstore"] .launch').click({ timeout: T });
         await page.locator(`#store [data-store-app="${third}"] a.store-about`).first().click({ timeout: T });
         const listing = await until(async () => framesOf("appstore").find((f) => new URL(f.url()).pathname === `/app/${third}` || f.url().includes(`/app/${third}`)));
         d = await dock();

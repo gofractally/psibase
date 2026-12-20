@@ -756,6 +756,20 @@ impl State {
         self.meta.get(&part).is_some_and(|m| block >= m.events_from)
     }
 
+    /// Whether an event's `account` is the person the picture is for.
+    ///
+    /// SAID BY NUMBER. An event's account is a number; `user` is the NAME
+    /// the person signed in with. Where the name does not fit the number
+    /// (a hashed account) the number's text is `#` and 13 characters and
+    /// never that name, so an account's text is not compared with `user`
+    /// (`psibase_client_plugin::names`, gofractally/psibase#2718). The
+    /// number is that of the person the picture is for, by the names
+    /// coder: nothing is asked. For nobody there is no number, and no
+    /// event is theirs.
+    fn is_the_persons(&self, account: AccountNumber) -> bool {
+        pcp::names::AccountNumber::from_text(&self.user).is_some_and(|me| me.value == account.value)
+    }
+
     /// An event of `block` changed what is held of `part`: it is as of
     /// that block now. (An event that says what is already held changes
     /// nothing, and says no new block.)
@@ -900,7 +914,7 @@ impl State {
                 term,
                 paid,
             } => {
-                if account.to_string() != self.user {
+                if !self.is_the_persons(account) {
                     return false;
                 }
                 let said = self.chain_said(|change| match (change, paid) {
@@ -978,7 +992,7 @@ impl State {
                 changed
             }
             PsiUi::BtcBid { account, day, paid } => {
-                if account.to_string() != self.user {
+                if !self.is_the_persons(account) {
                     return false;
                 }
                 let said = self.chain_said(|change| match (change, paid) {

@@ -42,7 +42,15 @@ fn only_names_go_into_a_query() {
     assert!(links_query(&["bob".into(), longest.clone()])
         .unwrap()
         .contains(&format!("links(accounts: [\"bob\", \"{longest}\"])")));
-    for bad in ["Bob", "a\"b", "a b", "a.b", "a\\", &too_long] {
+    for bad in [
+        "Bob",
+        "a\"b",
+        "a b",
+        "a.b",
+        "a\\",
+        "waytoolongaccountname-xyz",
+        &too_long,
+    ] {
         assert!(
             slots_query(bad).is_err()
                 && sent_query(bad).is_err()

@@ -78,6 +78,13 @@ type Waiting {
   pending: Boolean!
   "What it would send, in order."
   sends: [Sends!]!
+  "It has the approvals it needs and waits to be sent."
+  ready: Boolean!
+  """
+  The signed-in person may send it: it is ready, and they may
+  propose or approve.
+  """
+  sendable: Boolean!
 }
 
 "One action a proposal would send."

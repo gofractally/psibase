@@ -63,7 +63,16 @@ fn only_names_go_into_a_query() {
     assert!(host_query(&longest)
         .unwrap()
         .contains(&format!("host(account: \"{longest}\")")));
-    for bad in ["", "Host", "a\"b", "a b", "a.b", "a\\", &too_long] {
+    for bad in [
+        "",
+        "Host",
+        "a\"b",
+        "a b",
+        "a.b",
+        "a\\",
+        "waytoolongaccountname-xyz",
+        &too_long,
+    ] {
         assert!(host_query(bad).is_err(), "{bad:?}");
     }
     assert!(claimants_query("psinet.example")

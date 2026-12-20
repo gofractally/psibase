@@ -5,7 +5,7 @@
 // keys were derived with. The active private keys are in the vault's key
 // store; owner keys are nowhere.
 import { takeUpArrivals } from "../arrived-list";
-import { DOCK_APP } from "../host/origin";
+import { DOCK_APP, SUPERVISOR_APP } from "../host/origin";
 import { markSigned } from "../signed-mark";
 import { p256 } from "@noble/curves/p256";
 import { secp256k1 } from "@noble/curves/secp256k1";
@@ -187,6 +187,12 @@ export const markSignedOut = (name: string, out: boolean) => {
 
 /** Whether this browser's record marks `name` as signed out of the dock: its passkey is the way back. False where it is not listed. */
 export const signedOutHere = (name: string): boolean => loadDevice().accounts.some((a) => a.name === name && a.signedOut === true);
+
+/** The accounts this browser's record marks as signed out of the dock. */
+export const signedOutAccounts = (): string[] =>
+    loadDevice()
+        .accounts.filter((a) => a.signedOut === true)
+        .map((a) => a.name);
 
 /** Notes which passkey opened `name` here. Nothing if the account is not on this browser. */
 export const noteCredential = (name: string, credentialId: string) => {
@@ -546,6 +552,20 @@ export const connectedAccounts = async (app: string): Promise<string[]> => {
 };
 export const logoutFor = (app: string) =>
     callPlugin(accountsAdmin("logoutFor", app));
+/**
+ * Who this page's key store has THIS HOST entered as (the supervisor's own: the account a page here brought to the
+ * browser last, `adoptFromVault("supervisor", ...)`); nobody: undefined. READ FROM THE KEY STORE'S OWN RECORD, without
+ * the plugins (host/session-reader.ts): a page that starts does not load them to hear that nobody is. Rejects where
+ * the record gives no answer, which is not "nobody".
+ */
+export const enteredHereAs = async (): Promise<string | undefined> => {
+    const [{ readSession }, { browserEnv }] = await Promise.all([import("../host/session-reader"), import("../host/token-reader")]);
+    const chain = await fetch("/common/chainid", { credentials: "same-origin" });
+    if (!chain.ok) throw new Error(`the chain id could not be read (${chain.status})`);
+    const read = await readSession(SUPERVISOR_APP, (await chain.json()) as string, browserEnv());
+    if (!read.ok) throw new Error(`who this host is entered as could not be read: ${read.why}`);
+    return read.session.user ?? undefined;
+};
 export const forgetAccount = (account: string) =>
     callPlugin(accountsAdmin("forgetAccount", account));
 
