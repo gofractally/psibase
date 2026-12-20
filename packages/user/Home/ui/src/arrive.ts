@@ -408,10 +408,10 @@ export const knownWho = (answered: boolean, who: string | null): string | null |
 export const welcomeShown = (who: string | null | undefined, appInFront: boolean): boolean => who === null && !appInFront;
 
 /**
- * A VISITOR, AND THE APP'S PAGE SAID NO HELLO (the node sent it to the sign-in page: the app answers only somebody;
- * or it did not come up), AND THE DOCK DOES NOT TAKE THEM TO SIGN IN (`visitorSilent` said "line": they were taken
- * from this place already and are back as nobody): the dock's words over its place. No press of their own: the call
- * is the bar's.
+ * A VISITOR, AND THE APP'S PAGE IS NOT SHOWN, AND THE DOCK DOES NOT TAKE THEM TO SIGN IN: the dock's words over its
+ * place. Either the page said no hello and nothing says why (it did not come up: silence alone starts no round), or
+ * the node sent its frame to the sign-in page and they were taken from this place already and are back as nobody
+ * (`visitorRound` said "line"). No press of their own: the call is the bar's.
  */
 export const visitorWords = (name: string): { said: string; hint: string } => ({
     said: `${name} did not open here for somebody who is not signed in.`,
@@ -419,10 +419,27 @@ export const visitorWords = (name: string): { said: string; hint: string } => ({
 });
 
 /**
- * A VISITOR'S APP SAID NO HELLO: THE DOCK TAKES THEM TO SIGN IN ITSELF, and they come back to this place. The owner,
- * 2026-12-19, of the line above: "This should just take me to the signin page, not an error and after signin then
- * redirect". The round is THE BAR'S OWN (main.ts `sendVisitor`: the same call, the same place to come back to, which
- * is the dock's own address and nothing a link chose). What is here is WHEN: ONCE FOR A PLACE.
+ * A VISITOR'S APP ANSWERS ONLY SOMEBODY: THE DOCK TAKES THEM TO SIGN IN ITSELF, and they come back to this place. The
+ * owner, 2026-12-19, of the line above: "This should just take me to the signin page, not an error and after signin
+ * then redirect". The round is THE BAR'S OWN (main.ts `sendVisitor`: the same call, the same place to come back to,
+ * which is the dock's own address and nothing a link or a message chose).
+ *
+ * WHAT SAYS SO is not silence. The node sends the frame of an app that answers only somebody to the network's sign-in
+ * page, and that page, finding itself framed by the dock, shows nothing and asks the dock for the tab (Supervisor
+ * `sign-in/in-dock.ts` `leave`: `{ dock: 1, type: "account", want: "go", href }`). `signInAsksTab`: that message,
+ * AT THE SIGN-IN PAGE'S OWN ORIGIN as the browser reports it, for a slot whose app is another origin's (the slot of
+ * "Account & keys" is that page's own, and has its own rule). That it came from THE SLOT'S OWN FRAME WINDOW is held
+ * where the message is taken (main.ts). NOTHING THE MESSAGE CARRIES IS USED: not its `href`, which names the app's
+ * own host to come back to; only that it was said.
+ */
+export const signInAsksTab = (origin: string, signInOrigin: string, appOrigin: string, said: unknown): boolean => {
+    if (origin !== signInOrigin || appOrigin === signInOrigin) return false;
+    const m = said as { dock?: unknown; type?: unknown; want?: unknown } | null;
+    return !!m && typeof m === "object" && m.dock === 1 && m.type === "account" && m.want === "go";
+};
+
+/**
+ * WHEN the dock takes them: ONCE FOR A PLACE.
  *
  *   - "round": the dock starts the round, and the place it does so from is kept in this tab, with the time;
  *   - "line": they were taken from this very place within ten minutes and are back as nobody (Back from the sign-in
@@ -441,7 +458,7 @@ export const SENT_MS = 10 * 60 * 1000;
 /** The most of a place (path and query) that is kept; a longer one is not, and nobody is sent from it. */
 export const MAX_SENT_PLACE = 2048;
 type SentKeeper = Pick<Storage, "getItem" | "setItem" | "removeItem">;
-export const visitorSilent = (keeper: SentKeeper | undefined, place: string, now: number): "round" | "line" => {
+export const visitorRound = (keeper: SentKeeper | undefined, place: string, now: number): "round" | "line" => {
     if (!keeper || place.length > MAX_SENT_PLACE) return "line";
     try {
         const raw = keeper.getItem(SENT_KEY);

@@ -12,21 +12,24 @@
 // The rule (Home `main.ts` `showVisitor`, `arrive.ts`): Home frames an app for a visitor as it does for anybody, in a
 // slot under the same word gate, and tells its page that NOBODY is signed in. Which apps a visitor sees is not Home's
 // to say: an app whose own host answers nobody (it made itself public, `http.setPublic`) comes up; any other is sent
-// to the sign-in page by the node, says no hello, and stays covered; the dock then takes the tab to the network's
-// sign-in page itself, once for a place (`sendVisitor`). The bar's account control is, with nobody signed in, THE CALL
-// TO SIGN UP OR SIGN IN, in the same place, and the only one.
+// to the sign-in page by the node and stays covered; that page, framed by the dock, asks the dock for the tab, and
+// the dock then takes the tab to the network's sign-in page itself, once for a place (`sendVisitor`, `signInAsked`).
+// Silence alone starts no round. The bar's account control is, with nobody signed in, THE CALL TO SIGN UP OR SIGN IN,
+// in the same place, and the only one.
 //
 //   the welcome            its way to the apps: the store's page, framed, greeted, told nobody; the store draws
 //                          its own cards; Home asks nothing through its own host (/proxy/) for a visitor
 //   a card                 the app's page of the store, in the store's slot, at the address that names it
 //   that address, loaded   the same, with no welcome first
 //   a page with no hello   not drawn, takes no press, told nothing; a hello with no word or a made-up one lifts
-//                          nothing; when the wait runs out the dock takes the tab to the sign-in page (below); back
-//                          from there, the dock's line, which points to the bar's call and has no press of its own
-//   an app that is not     the node sends its frame to the sign-in page: nothing of it is drawn, and THE DOCK TAKES
-//   public                 THE TAB TO THE NETWORK'S SIGN-IN PAGE ITSELF, with no press, by the bar's own round, with
-//                          the app's place to come back to (the owner, 2026-12-19). ONCE FOR A PLACE: back from
-//                          there as nobody, the dock's line and no second round; asked for again (a reload), again
+//                          nothing; the dock's line, which points to the bar's call and has no press of its own, AND
+//                          NO ROUND: not from silence, not from the sign-in page's words said by the app's own page
+//                          (another origin), not from those words said by a window that is not the slot's own frame
+//   an app that is not     the node sends its frame to the sign-in page, which asks the dock for the tab: nothing of
+//   public                 it is drawn, and THE DOCK TAKES THE TAB TO THE NETWORK'S SIGN-IN PAGE ITSELF, AT ONCE (not
+//                          when the wait for a hello runs out), with no press, by the bar's own round, with the app's
+//                          place to come back to (the owner, 2026-12-19). ONCE FOR A PLACE: back from there as
+//                          nobody, the dock's line (at once too) and no second round; asked for again (a reload), again
 //   signed in from there   later, as the account the walk made, in a browser that holds no session any more: left by
 //                          the sign-in page's "Not now" first (the line, no round after it), then signed in: the tab
 //                          is back at the app's place as the account, the page drawn and told the account, with as
@@ -80,19 +83,34 @@ const p = await person();
 const { page, context } = p;
 
 // WHAT THE TAB ITSELF HEARD, for the steps where the dock takes a visitor to sign in (main.ts `sendVisitor`): every
-// press any top document of this browser took (`press`: where), and every line the dock put over an app's place
-// (`note`, with the presses in it), told to the walk as it happens: the document is gone a moment later.
+// press any top document of this browser took (`press`: where), every line the dock put over an app's place
+// (`note`, with the presses in it and the cover of the slot in front at that moment), and every asking for the tab
+// the dock's document was sent (`asksTab`: the origin the browser reports, and the slot whose own frame window sent
+// it, null where it is no slot's), told to the walk as it happens: the document is gone a moment later.
 const heard = [];
 await context.exposeBinding("__walkHeard", (_source, what) => void heard.push(what));
 await context.addInitScript(() => {
     if (window.top !== window) return;
     window.addEventListener("pointerdown", (e) => window.__walkHeard?.({ press: window.location.host, on: e.target?.id || e.target?.tagName || "" }), true);
     if (!window.location.host.startsWith("home.")) return;
+    window.addEventListener("pageshow", (e) => void (e.persisted && (window.__restored = true)));
+    window.addEventListener(
+        "message",
+        (e) => {
+            const m = e.data;
+            if (!m || m.dock !== 1 || m.type !== "account" || m.want !== "go") return;
+            let slot = null;
+            for (const f of document.querySelectorAll("#stage > iframe")) if (f.contentWindow === e.source) slot = f.dataset.app ?? "";
+            window.__walkHeard?.({ asksTab: e.origin, slot });
+        },
+        true,
+    );
     const watch = () => {
         const note = document.getElementById("note");
         if (!note) return;
         const say = () => {
-            if (!note.hidden) window.__walkHeard?.({ note: note.innerText.replace(/\s+/g, " ").trim(), presses: note.querySelectorAll("button, a").length, at: window.location.pathname });
+            const front = window.__home?.active;
+            if (!note.hidden) window.__walkHeard?.({ note: note.innerText.replace(/\s+/g, " ").trim(), presses: note.querySelectorAll("button, a").length, at: window.location.pathname, cover: front ? (window.__home.slots?.[front]?.cover ?? null) : null });
         };
         new MutationObserver(say).observe(note, { childList: true, subtree: true, attributes: true, characterData: true });
         say();
@@ -103,13 +121,17 @@ await context.addInitScript(() => {
 const SIGN_IN = (u) => u.host === `supervisor.${root}` && u.pathname === "/sign-in.html";
 /** The passkey device's count of answers, over all its passkeys (it goes up by one each time a passkey answers). */
 const passkeyUses = async () => (await p.cdp.send("WebAuthn.getCredentials", { authenticatorId: p.authenticatorId })).credentials.reduce((n, c) => n + c.signCount, 0);
+const SIGN_IN_ORIGIN = `https://supervisor.${root}`;
+/** The sign-in page's own words to the dock (Supervisor `sign-in/in-dock.ts` `leave`), for a window of the walk's choosing to say. */
+const ASK = { dock: 1, type: "account", want: "go", href: `${SIGN_IN_ORIGIN}/sign-in.html?app=${GATED_APP}&path=/` };
 /**
  * THE DOCK TOOK THE TAB TO THE NETWORK'S SIGN-IN PAGE BY ITSELF: it is there, by the bar's own round (the same
  * address: asked for `home`, to come back to `place`, the dock's own path and nothing else), and since `from` (a
- * length of `heard`) nothing was pressed anywhere and the dock said over the app's place that it was taking them
- * there, with no press in that line, and never its "did not open" line.
+ * length of `heard`) nothing was pressed anywhere; the sign-in page, in the frame of `app`'s own slot, asked the dock
+ * for the tab; and the dock said over the app's place that it was taking them there, with no press in that line, and
+ * never its "did not open" line. `atOnce`: it said so before the wait for a hello ran out (not from silence).
  */
-const takenToSignIn = async (place, from, where) => {
+const takenToSignIn = async (app, place, from, where, atOnce = true) => {
     await page.waitForURL(SIGN_IN, { timeout: 20000 }).catch(() => undefined);
     const at = new URL(page.url());
     // FAULT CAUGHT: the dock leaves a visitor at its line (the round is not started).
@@ -119,13 +141,44 @@ const takenToSignIn = async (place, from, where) => {
     const since = heard.slice(from);
     const presses = since.filter((h) => h.press !== undefined);
     check(presses.length === 0, `${where}: something was pressed on the way: ${JSON.stringify(presses)}`);
+    if (atOnce) {
+        const asks = since.filter((h) => h.asksTab !== undefined);
+        check(asks.some((a) => a.asksTab === SIGN_IN_ORIGIN && a.slot === app), `${where}: the sign-in page did not ask the dock for the tab from @${app}'s own frame: ${JSON.stringify(asks)}`);
+    }
     const notes = since.filter((h) => h.note !== undefined);
-    check(notes.some((n) => /opens for somebody who is signed in\. Taking you to the sign-in page\./.test(n.note)), `${where}: the dock did not say it was taking them to sign in: ${JSON.stringify(notes)}`);
+    const going = notes.filter((n) => /opens for somebody who is signed in\. Taking you to the sign-in page\./.test(n.note));
+    check(going.length > 0, `${where}: the dock did not say it was taking them to sign in: ${JSON.stringify(notes)}`);
     check(notes.every((n) => n.presses === 0 && !/did not open here/.test(n.note)), `${where}: the dock's lines on the way: ${JSON.stringify(notes)}`);
+    // FAULT CAUGHT: the dock waits to hear nothing from the app (the whole wait for a hello) before it takes them.
+    if (atOnce) check(going[0].cover !== "silent", `${where}: THE DOCK TOOK THEM ONLY WHEN THE WAIT FOR A HELLO RAN OUT: ${JSON.stringify(going[0])}`);
     return at;
 };
-/** BACK AT `place` AS NOBODY: the dock takes them nowhere a second time (held for longer than its wait), and says its line. */
-const leftAtTheLine = async (app, place, where) => {
+/**
+ * BACK AT `place` AS NOBODY: the dock takes them nowhere a second time (held for longer than its wait), and says its
+ * line. `atOnce`: the line is there before the wait for a hello runs out (the dock was told where the frame is; a page
+ * the browser kept whole, shown again as it was, may have run the wait out before it left).
+ */
+const leftAtTheLine = async (app, place, where, atOnce = true) => {
+    const first = await page
+        .waitForFunction(
+            (a) => {
+                const note = document.getElementById("note");
+                if (window.__home?.account !== null || !note || note.hidden || !/did not open here/.test(note.innerText)) return false;
+                return { cover: window.__home.slots?.[a]?.cover ?? null, restored: !!window.__restored };
+            },
+            app,
+            { timeout: 15000 },
+        )
+        .then((seen) => seen.jsonValue())
+        .catch(() => null);
+    if (first === null) {
+        const gone = new URL(page.url());
+        // FAULT CAUGHT: back from the sign-in page the dock sends the visitor there again (a tab Back cannot leave).
+        check(gone.host === `home.${root}` && `${gone.pathname}${gone.search}` === place, `${where}: THE VISITOR WAS TAKEN AWAY AGAIN: the tab is at ${page.url().slice(0, 120)}`);
+        check(false, `${where}: the dock's line never came over the place`);
+    }
+    // FAULT CAUGHT: back as nobody, the place is blank until the wait for a hello runs out.
+    if (atOnce) check(first.cover !== "silent" || first.restored, `${where}: THE DOCK'S LINE CAME ONLY WHEN THE WAIT FOR A HELLO RAN OUT: ${JSON.stringify(first)}`);
     await page.waitForFunction((a) => window.__home?.account === null && window.__home.slots?.[a]?.cover === "silent", app, { timeout: 20000 });
     await page.waitForTimeout(4000);
     const at = new URL(page.url());
@@ -136,6 +189,15 @@ const leftAtTheLine = async (app, place, where) => {
     check(/did not open here for somebody who is not signed in/.test(spot.note) && spot.note.includes(CALL) && spot.presses === 0, `${where}: the dock's line: ${JSON.stringify(spot)}`);
     check((await page.evaluate(() => sessionStorage.getItem("psibase-home-visitor-sent"))) === null, `${where}: what the dock kept of having taken them is still kept`);
     return spot;
+};
+/** NOBODY WAS TAKEN ANYWHERE: the tab is still at `place` of the dock, and since `from` the dock never said it was taking them. */
+const notTaken = async (place, from, where) => {
+    await page.waitForTimeout(1500);
+    const at = new URL(page.url());
+    check(at.host === `home.${root}` && `${at.pathname}${at.search}` === place, `${where}: THE VISITOR WAS TAKEN AWAY: the tab is at ${page.url().slice(0, 140)}`);
+    const said = heard.slice(from).filter((h) => h.note !== undefined && /Taking you to the sign-in page/.test(h.note));
+    check(said.length === 0, `${where}: the dock said it was taking them to sign in: ${JSON.stringify(said)}`);
+    check((await page.evaluate(() => sessionStorage.getItem("psibase-home-visitor-sent"))) === null, `${where}: the dock kept a record of having taken them`);
 };
 const shot = (name) => page.screenshot({ path: `${shots}/visitor-${name}.png` }).catch(() => {});
 
@@ -312,7 +374,7 @@ await step(p, `HOME'S PAGE OF WAYS (/ways.html), FOR A VISITOR: the page is ther
     return `the download's part: ${JSON.stringify(part)}`;
 });
 
-await step(p, `A PAGE THAT SAYS NO HELLO IS NOT SHOWN TO A VISITOR EITHER: a page of @${PUBLIC_APP}'s with no library (${MUTE}) is not drawn and takes no press, and is told nothing; a hello with NO word and one with a MADE-UP word lift nothing; when the wait runs out THE DOCK TAKES THE VISITOR TO THE SIGN-IN PAGE (no press); back from there it takes them nowhere again and says so in its own line, which has no press of its own and points to "${CALL}"`, async () => {
+await step(p, `A PAGE THAT SAYS NO HELLO IS NOT SHOWN TO A VISITOR EITHER: a page of @${PUBLIC_APP}'s with no library (${MUTE}) is not drawn and takes no press, and is told nothing; a hello with NO word and one with a MADE-UP word lift nothing; when the wait runs out the dock says so in its own line, which has no press of its own and points to "${CALL}", AND TAKES THE VISITOR NOWHERE: silence starts no round, nor do the sign-in page's own words said by this page (another origin than that page's), nor those words said at that page's origin by a window that is not the slot's own frame, nor by the slot's own frame once it has gone elsewhere by itself`, async () => {
     const from = heard.length;
     await page.goto(`${HOME}/@${PUBLIC_APP}${MUTE}`);
     await page.waitForFunction((a) => !!window.__home?.slots[a] && window.__home.slots[a].loads === 1, PUBLIC_APP, { timeout: T });
@@ -339,24 +401,75 @@ await step(p, `A PAGE THAT SAYS NO HELLO IS NOT SHOWN TO A VISITOR EITHER: a pag
     await notShown("after a hello with NO word");
     await f.evaluate((word) => window.parent.postMessage({ dock: 1, type: "hello", word, path: `${location.pathname}${location.search}${location.hash}` }, "*"), "0".repeat(48));
     await notShown("after a hello with a made-up word");
-    // WHEN THE WAIT RUNS OUT THE DOCK TAKES THEM TO SIGN IN: it cannot tell this page from one the node sent to the
-    // sign-in page (neither says hello), and it does not ask. Back from there the page is not shown either, and the
-    // dock says so in its line.
-    await takenToSignIn(`/@${PUBLIC_APP}${MUTE}`, from, "a page that says no hello");
-    await page.goBack();
-    const place = await leftAtTheLine(PUBLIC_APP, `/@${PUBLIC_APP}${MUTE}`, "back at the page that says no hello");
-    const again = await slotFrame(PUBLIC_APP);
-    check((await again.evaluate(() => window.__told)).length === 0, `back, the page was told who is signed in`);
+    // WHEN THE WAIT RUNS OUT: the dock's line, and NO ROUND. Nothing says the node sent this page to sign in: it
+    // only said no hello.
+    await page.waitForFunction((a) => window.__home.slots[a]?.cover === "silent", PUBLIC_APP, { timeout: 20000 }).catch(() => undefined);
+    // FAULT CAUGHT: a page that only says no hello has the visitor taken to sign in (the round is started from silence).
+    await notTaken(`/@${PUBLIC_APP}${MUTE}`, from, "a page that says no hello, after the wait");
+    const place = await notShown("after the wait");
+    check(/did not open here for somebody who is not signed in/.test(place.note) && place.note.includes(CALL), `the dock's line: ${JSON.stringify(place.note)}`);
+    check(place.presses === 0, `the dock's line carries ${place.presses} press(es) of its own: the one call to sign in is the bar's`);
+    // THE SIGN-IN PAGE'S OWN WORDS, SAID BY THIS PAGE: from the slot's own frame window, at the app's origin and
+    // not the sign-in page's. Nothing.
+    const fromPage = heard.length;
+    await f.evaluate((ask) => window.parent.postMessage(ask, "*"), ASK);
+    // FAULT CAUGHT: the dock takes those words from any origin (the origin is not held).
+    await notTaken(`/@${PUBLIC_APP}${MUTE}`, from, "the sign-in page's words from the app's own page");
+    const saidByPage = heard.slice(fromPage).filter((h) => h.asksTab !== undefined);
+    check(saidByPage.length === 1 && saidByPage[0].asksTab === originOf(PUBLIC_APP) && saidByPage[0].slot === PUBLIC_APP, `the walk's own message was not what the dock was sent: ${JSON.stringify(saidByPage)}`);
+    // THOSE WORDS AT THE SIGN-IN PAGE'S OWN ORIGIN, FROM A WINDOW THAT IS NOT A SLOT'S OWN FRAME: a frame of that
+    // origin which the dock's document holds for another purpose (its asking who is signed in; where none is left,
+    // one the walk puts there). Nothing.
+    let other = page.frames().find((fr) => fr.parentFrame() === page.mainFrame() && fr.url().startsWith(`${SIGN_IN_ORIGIN}/`));
+    const whose = other ? `the dock's own frame of ${other.url().slice(SIGN_IN_ORIGIN.length).split("?")[0]}` : "a frame the walk put in the dock's document";
+    if (!other) {
+        await page.evaluate((src) => {
+            const frame = document.createElement("iframe");
+            frame.id = "walk-other";
+            frame.hidden = true;
+            frame.src = src;
+            document.body.append(frame);
+        }, `${SIGN_IN_ORIGIN}/signed-in.html`);
+        const handle = await page.locator("#walk-other").elementHandle({ timeout: T });
+        other = await handle.contentFrame();
+        await other.waitForURL((u) => u.origin === SIGN_IN_ORIGIN, { timeout: T });
+        await other.waitForLoadState("domcontentloaded");
+    }
+    // (Where that window is, as its own document says it.)
+    const otherAt = await other.evaluate(() => window.location.origin);
+    check(otherAt === SIGN_IN_ORIGIN, `the other window is at ${otherAt}, not at the sign-in page's origin`);
+    const fromOther = heard.length;
+    await other.evaluate((ask) => window.parent.postMessage(ask, "*"), ASK);
+    // FAULT CAUGHT: the dock takes those words from any window (the slot's own frame window is not held).
+    await notTaken(`/@${PUBLIC_APP}${MUTE}`, from, "the sign-in page's words from a window that is no slot's");
+    const saidByOther = heard.slice(fromOther).filter((h) => h.asksTab !== undefined);
+    check(saidByOther.length === 1 && saidByOther[0].asksTab === SIGN_IN_ORIGIN && saidByOther[0].slot === null, `the walk's own message was not what the dock was sent: ${JSON.stringify(saidByOther)}`);
+    const after = await notShown("after both");
+    check(/did not open here for somebody who is not signed in/.test(after.note), `the dock's line after both: ${JSON.stringify(after.note)}`);
     askedNothing("at a page that says no hello");
     await shot("4-no-hello");
-    return `taken to the sign-in page with no press; back from there, the dock's line: "${place.note}"`;
+    // A PAGE THE DOCK DID NOT LOAD HAS NO SAY: this page sends its own frame to another page of the sign-in page's
+    // origin (one that asks for nothing); once the dock has seen that load, the sign-in page's words from the slot's
+    // own frame window, at that origin, take nobody.
+    await f.evaluate((to) => window.location.replace(to), `${SIGN_IN_ORIGIN}/signed-in.html`);
+    await page.waitForFunction((a) => window.__home.slots[a]?.cover === "left", PUBLIC_APP, { timeout: 20000 });
+    const gone = await slotFrame(PUBLIC_APP);
+    const goneAt = await gone.evaluate(() => window.location.origin);
+    check(goneAt === SIGN_IN_ORIGIN, `the frame that went elsewhere is at ${goneAt}, not at the sign-in page's origin`);
+    const fromGone = heard.length;
+    await gone.evaluate((ask) => window.parent.postMessage(ask, "*"), ASK);
+    // FAULT CAUGHT: a page the dock did not load, at the sign-in page's origin, has the visitor taken to sign in.
+    await notTaken(`/@${PUBLIC_APP}${MUTE}`, from, "the sign-in page's words from a page the dock did not load");
+    const saidByGone = heard.slice(fromGone).filter((h) => h.asksTab !== undefined);
+    check(saidByGone.length === 1 && saidByGone[0].asksTab === SIGN_IN_ORIGIN && saidByGone[0].slot === PUBLIC_APP, `the walk's own message was not what the dock was sent: ${JSON.stringify(saidByGone)}`);
+    return `the dock's line: "${place.note}"; nobody taken: not by silence, not by the sign-in page's words from the page itself (${originOf(PUBLIC_APP)}), not by those words from ${whose}, not by them from the slot's own frame once it had gone elsewhere by itself`;
 });
 
-await step(p, `AN APP THAT IS NOT PUBLIC (@${GATED_APP}), NOBODY SIGNED IN: the node sends its frame to the sign-in page, which says no hello; nothing of it is drawn, and THE DOCK TAKES THE TAB TO THE NETWORK'S SIGN-IN PAGE ITSELF, with no press, by the bar's own round, with the app's place to come back to. BACK FROM THERE, nobody still: it does NOT take them again, its line is over the place with no press of its own and the one call is the bar's. ASKED FOR AGAIN (a reload): the sign-in page again; back from it once more: the line again, and no round after it. ONLY FOR THE APP IN FRONT: one that says no hello behind the welcome takes nobody anywhere until the visitor is back at its place`, async () => {
+await step(p, `AN APP THAT IS NOT PUBLIC (@${GATED_APP}), NOBODY SIGNED IN: the node sends its frame to the sign-in page, which asks the dock for the tab from the slot's own frame; nothing of it is drawn, and THE DOCK TAKES THE TAB TO THE NETWORK'S SIGN-IN PAGE ITSELF, AT ONCE (before the wait for a hello runs out), with no press, by the bar's own round, with the app's place to come back to. BACK FROM THERE, nobody still: it does NOT take them again, its line is over the place at once, with no press of its own, and the one call is the bar's. ASKED FOR AGAIN (a reload): the sign-in page again; back from it once more: the line again, and no round after it. ONLY FOR THE APP IN FRONT: one whose frame is sent to sign in behind the welcome takes nobody anywhere until the visitor is back at its place`, async () => {
     const place = `/@${GATED_APP}/`;
     const from = heard.length;
     await page.goto(`${HOME}${place}`);
-    const first = await takenToSignIn(place, from, `at @${GATED_APP}`);
+    const first = await takenToSignIn(GATED_APP, place, from, `at @${GATED_APP}`);
     // (THE ONE REFUSAL A VISITOR MEETS, and it is not Home's asking: the node's answer to the frame's own load of
     // an app that is not public, at that app's host. Named here, and then the list is empty again.)
     check(proxied.length === 0, `asked through the dock's own host: ${proxied.join("; ")}`);
@@ -367,6 +480,15 @@ await step(p, `AN APP THAT IS NOT PUBLIC (@${GATED_APP}), NOBODY SIGNED IN: the 
     // BACK, by the browser's own Back: at the app's place, nobody still.
     await page.goBack();
     const spot = await leftAtTheLine(GATED_APP, place, `back at @${GATED_APP}`);
+    // THE SAME DOCUMENT ASKS A SECOND TIME (the walk has the sign-in page in the slot's frame say its words again):
+    // ruled on once for a frame, it takes nobody. (The record was taken when the line was shown: a second ruling
+    // would start a round.)
+    const twice = heard.length;
+    await (await slotFrame(GATED_APP)).evaluate((ask) => window.parent.postMessage(ask, "*"), ASK);
+    // FAULT CAUGHT: a second asking from the same document takes the visitor away after all.
+    await notTaken(place, twice, "the sign-in page asking a second time");
+    const saidTwice = heard.slice(twice).filter((h) => h.asksTab !== undefined);
+    check(saidTwice.length === 1 && saidTwice[0].asksTab === SIGN_IN_ORIGIN && saidTwice[0].slot === GATED_APP, `the walk's own message was not what the dock was sent: ${JSON.stringify(saidTwice)}`);
     const c = await control();
     check(c.text === CALL && !c.menu && c.visible, `the account control: ${JSON.stringify(c)}`);
     check((await page.locator('#stage button:visible, #note button:visible, #note a:visible').count()) === 0, "a second call to sign in was put in the app's place");
@@ -376,26 +498,42 @@ await step(p, `AN APP THAT IS NOT PUBLIC (@${GATED_APP}), NOBODY SIGNED IN: the 
     // ASKED FOR AGAIN: the round again (the record was taken when the line was shown).
     const again = heard.length;
     await page.reload();
-    await takenToSignIn(place, again, `at @${GATED_APP}, loaded again`);
+    await takenToSignIn(GATED_APP, place, again, `at @${GATED_APP}, loaded again`);
     // (Somebody new is offered no way out of the sign-in page but the browser's own: Back again.)
     await page.goBack();
     const left = await leftAtTheLine(GATED_APP, place, `back at @${GATED_APP} a second time`);
     refusals.length = 0;
-    // ONLY FOR THE APP IN FRONT. Loaded again, and the visitor goes to the welcome before the wait runs out: the app
-    // says no hello BEHIND the welcome, and the dock takes nobody anywhere. Back at the app's place, it does.
-    await page.reload();
+    // ONLY FOR THE APP IN FRONT. Loaded again, with the app's own answer HELD BACK by the walk until the visitor
+    // has gone to the welcome: the frame is sent to the sign-in page, which asks for the tab, BEHIND the welcome,
+    // and the dock takes nobody anywhere. Back at the app's place, it does.
+    let letGo;
+    const heldBack = new Promise((resolve) => (letGo = resolve));
+    const gatedHost = (url) => url.host === `${GATED_APP}.${root}`;
+    const holdBack = async (route) => {
+        await heldBack;
+        await route.continue();
+    };
+    await context.route(gatedHost, holdBack);
+    const behind = heard.length;
+    // (Not waited for whole: the app's frame is part of the page's load, and its answer is what is held back.)
+    await page.reload({ waitUntil: "domcontentloaded" });
     await page.waitForFunction((a) => window.__home?.account === null && !!window.__home.slots?.[a], GATED_APP, { timeout: T });
     await page.click("#net");
     await page.waitForFunction(() => !document.getElementById("welcome").hidden && location.pathname === "/", null, { timeout: T });
-    await page.waitForFunction((a) => window.__home.slots?.[a]?.cover === "silent", GATED_APP, { timeout: 20000 });
-    await page.waitForTimeout(1500);
-    const stayed = new URL(page.url());
-    // FAULT CAUGHT: an app that says no hello behind the welcome takes the visitor away from the welcome.
-    check(stayed.host === `home.${root}` && stayed.pathname === "/" && (await page.evaluate(() => !document.getElementById("welcome").hidden)), `with the welcome in front, THE VISITOR WAS TAKEN AWAY: the tab is at ${page.url().slice(0, 120)}`);
-    const behind = heard.length;
+    letGo();
+    // (Where the dock took the tab away after all, there is no dock to wait for: said below, as what it is.)
+    await page.waitForFunction((a) => window.__home.slots?.[a]?.cover === "silent", GATED_APP, { timeout: 20000 }).catch(() => undefined);
+    await context.unroute(gatedHost, holdBack);
+    const askedBehind = heard.slice(behind).filter((h) => h.asksTab !== undefined);
+    check(askedBehind.some((a) => a.asksTab === SIGN_IN_ORIGIN && a.slot === GATED_APP), `behind the welcome, the sign-in page did not ask for the tab from @${GATED_APP}'s frame (the step holds nothing then): ${JSON.stringify(askedBehind)}`);
+    // FAULT CAUGHT: an app whose frame is sent to sign in behind the welcome takes the visitor away from the welcome.
+    await notTaken("/", behind, "with the welcome in front");
+    check(await page.evaluate(() => !document.getElementById("welcome").hidden), "with the welcome in front, the welcome is gone");
+    const front = heard.length;
+    // (The one press of this step, on the network's button, is before `front`.)
     await page.goBack();
-    // FAULT CAUGHT: an app that had said no hello before it came to the front leaves the visitor at the line.
-    await takenToSignIn(place, behind, `back at @${GATED_APP}, which said no hello behind the welcome`);
+    // FAULT CAUGHT: an app whose frame was sent to sign in before it came to the front leaves the visitor at the line.
+    await takenToSignIn(GATED_APP, place, front, `back at @${GATED_APP}, whose frame was sent to sign in behind the welcome`, false);
     await page.goBack();
     await leftAtTheLine(GATED_APP, place, `back at @${GATED_APP} a third time`);
     refusals.length = 0;
@@ -568,10 +706,12 @@ await step(p, `SIGNED OUT, IN A BROWSER THAT HOLDS NO SESSION OF THE NETWORK'S A
         const out = async () => new URL(page.url()).host === `home.${root}` && (await page.evaluate(() => window.__home && window.__home.account === null).catch(() => false));
         await carryOn(p, "", out, 60000).catch(async () => check(await out(), `signing out did not end at the dock as nobody: ${page.url()}`));
         await page.waitForTimeout(500);
-        // (THE NETWORK'S SESSIONS IN THIS BROWSER ARE GONE, as when they run out: signed out of the dock, an app the
-        // account had used is still entered at its own host by its own cookie, comes up for the dock's visitor and
-        // says in its own page to sign in. That is the app's page, not the dock's line, and no round is the dock's
-        // to start there.)
+        // (NOTHING OF THE NETWORK'S IS LEFT IN THIS BROWSER, as in one that was never anybody here. Signed out of the
+        // dock, the browser still carries the network's billing identity (`__Secure-VISITOR`), and the node serves the
+        // document of a frame of the dock on that (README, "The http service serves the document of a frame of the
+        // dock on the browser's billing identity"): an app that is not public then comes up for the dock's visitor,
+        // is told nobody, and says in its own page to sign in. That is the app's page, not the dock's line, and no
+        // round is the dock's to start there. Seen on head 1a5a44bcba with the Wallet.)
         await context.clearCookies();
         proxied.length = 0;
         refusals.length = 0;
@@ -594,7 +734,7 @@ await step(p, `SIGNED OUT, IN A BROWSER THAT HOLDS NO SESSION OF THE NETWORK'S A
     // A ROUND THEY LEAVE BY THE SIGN-IN PAGE'S OWN "Not now" (offered where the browser knows an account).
     const first = heard.length;
     await page.goto(`${HOME}${place}`);
-    await takenToSignIn(place, first, `signed out at @${GATED_APP}`);
+    await takenToSignIn(GATED_APP, place, first, `signed out at @${GATED_APP}`);
     const notNow = page.locator("a, button", { hasText: /^\s*Not now\s*$/ }).first();
     await notNow.waitFor({ state: "visible", timeout: 5000 }).catch(() => undefined);
     const offered = await notNow.isVisible().catch(() => false);
@@ -620,7 +760,7 @@ await step(p, `SIGNED OUT, IN A BROWSER THAT HOLDS NO SESSION OF THE NETWORK'S A
     const from = heard.length;
     const uses = await passkeyUses();
     await page.reload();
-    await takenToSignIn(place, from, `signed out at @${GATED_APP}, loaded again`);
+    await takenToSignIn(GATED_APP, place, from, `signed out at @${GATED_APP}, loaded again`);
     await signIn();
     const at = new URL(page.url());
     // FAULT CAUGHT: signed in, the tab is not at the place they were going to.
@@ -650,6 +790,29 @@ await step(p, `SIGNED OUT, IN A BROWSER THAT HOLDS NO SESSION OF THE NETWORK'S A
     // FAULT CAUGHT: the round the dock starts asks for a press or a passkey more than the bar's own.
     check(docks.pressesAtSignIn === bars.pressesAtSignIn && docks.passkey === bars.passkey && docks.pressesInDock === 0 && bars.pressesInDock === 1 && docks.passkey >= 1, `the round the dock started took ${JSON.stringify(docks)}; the bar's own took ${JSON.stringify(bars)}`);
     return `left by ${offered ? `"Not now" (which led to ${wentTo}); at the place again` : "Back"}: "${leftThere.note}"; then back at ${at.pathname} as ${A}; the dock's round took ${docks.pressesAtSignIn} press(es) at the sign-in page and ${docks.passkey} answer(s) of the passkey, the bar's own ${bars.pressesAtSignIn} and ${bars.passkey}; in the dock: none against the bar's one (the call)`;
+});
+
+await step(p, `SOMEBODY SIGNED IN IS NEVER TAKEN: with ${A} in the dock, the walk sends @${GATED_APP}'s frame to the sign-in page as the node sends a visitor's, and that page asks the dock for the tab from the slot's own frame: the tab stays where it is, ${A} is still the dock's account, and nothing is kept`, async () => {
+    const place = `/@${GATED_APP}/`;
+    const to = `${SIGN_IN_ORIGIN}/sign-in.html?app=${GATED_APP}&path=/`;
+    const gatedHost = (url) => url.host === `${GATED_APP}.${root}`;
+    const sendAway = (route) => (route.request().isNavigationRequest() ? route.fulfill({ status: 302, headers: { location: to } }) : route.continue());
+    await context.route(gatedHost, sendAway);
+    const from = heard.length;
+    await page.goto(`${HOME}${place}`);
+    await page.waitForFunction((who) => window.__home?.account === who, A, { timeout: T });
+    const asked = () => heard.slice(from).some((h) => h.asksTab === SIGN_IN_ORIGIN && h.slot === GATED_APP);
+    for (const end = Date.now() + 20000; !asked() && Date.now() < end; ) await page.waitForTimeout(100);
+    await context.unroute(gatedHost, sendAway);
+    check(asked(), `the sign-in page did not ask the dock for the tab from @${GATED_APP}'s own frame (the step holds nothing then): ${JSON.stringify(heard.slice(from).filter((h) => h.asksTab !== undefined))}`);
+    // FAULT CAUGHT: somebody who is signed in is taken to the sign-in page.
+    await notTaken(place, from, `${A}, whose app's frame was sent to the sign-in page`);
+    check((await page.evaluate(() => window.__home.account)) === A, `the dock's account is no longer ${A}`);
+    const spot = await placeOf(GATED_APP);
+    check(!/did not open here for somebody who is not signed in/.test(spot.note), `${A} was given a visitor's line: ${JSON.stringify(spot.note)}`);
+    proxied.length = 0;
+    refusals.length = 0;
+    return `the tab stayed at ${place} as ${A}`;
 });
 
 await step(p, `ON A SLOW LINE, ${A} IS NOT TAKEN FOR A VISITOR: while the network has not yet said who is signed in, the dock says of nobody that they are one (no welcome, no "Sign in", the account control empty and taking no press, and the tab stays); when the answer comes it is ${A}'s menu`, async () => {

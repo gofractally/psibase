@@ -5,9 +5,10 @@
 // (the supervisor's device record). It shows that app's page in the App Store and keeps the place; the place is
 // opened only after the person adds the app there.
 //
-//   signed out, at the address       the app's frame is sent to the sign-in page by the node and says no hello;
-//                                    the dock takes the tab to the network's sign-in page itself, by the bar's own
-//                                    round, with the place to come back to (its fragment stays in the tab)
+//   signed out, at the address       the app's frame is sent to the sign-in page by the node, and that page asks
+//                                    the dock for the tab: the dock takes the tab to the network's sign-in page
+//                                    itself, by the bar's own round, with the place to come back to (its fragment
+//                                    stays in the tab)
 //   sign-up from there               every new account enters by an invite (gofractally/psibase#2532): the name is
 //                                    chosen on the invite's page and the passkey is made in the vault's window,
 //                                    which ends in Home at /?welcome=<inviter>&invite=<id>, signed in. The place
