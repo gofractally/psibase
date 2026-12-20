@@ -123,6 +123,7 @@ use crate::live::{LiveCalls, LiveOut};
 use crate::reflect::{quoted, Reflect};
 use psibase_client_plugin::envelope::{view_address, Envelope, ERROR, NEXT};
 use psibase_client_plugin::host;
+use psibase_client_plugin::names::AccountNumber;
 use psio::JsonText;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -665,8 +666,13 @@ pub unsafe extern "C" fn set_verifiers(
     let (app, json) = (text(app, app_len), text(json, json_len));
     with(|state| {
         state.broker.set_now(now);
+        // (Held by number: a name, or the text of a number as the chain gives it.)
         let list = if crate::broker::valid_app(&app) {
-            psio::from_json::<Vec<String>>(&json).ok()
+            psio::from_json::<Vec<String>>(&json).ok().and_then(|list| {
+                list.iter()
+                    .map(|account| AccountNumber::from_text(account))
+                    .collect::<Option<Vec<_>>>()
+            })
         } else {
             None
         };
