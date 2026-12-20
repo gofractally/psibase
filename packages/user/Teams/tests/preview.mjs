@@ -358,22 +358,46 @@ for (const [what, query] of [["with no address", ""], ["at a team that is not th
     await close();
 }
 {
-    // A page that could not start says so in place of the app, and stays so whatever is done to its window.
+    // A PAGE THAT COULD NOT START says so in place of the app: one sentence, drawn at any width, and it stays so
+    // whatever is done to its window.
     // (The made-up layer always starts: here its start is the answer of a page that is not in Home.)
-    const context = await browser.newContext({ ignoreHTTPSErrors: true, colorScheme: "light", viewport: { width: 1360, height: 860 }, deviceScaleFactor: 2 });
-    const page = await context.newPage();
-    const faults = [];
-    page.on("pageerror", (e) => faults.push(String(e)));
-    page.on("console", (m) => m.type() === "error" && faults.push(m.text()));
-    await page.addInitScript(() => {
-        let layer;
-        Object.defineProperty(window, "TeamsData", { get: () => layer, set: (made) => (layer = Object.assign(made, { start: async () => ({ ask: false, sentence: "Teams opens inside Home." }) })) });
-        // (Counts for the walk the changes of the window's width that were told to whoever listens for them.)
-        window.__turned = 0;
-        (window.__narrow = window.matchMedia("(max-width: 700px)")).addEventListener("change", () => window.__turned++);
-    });
-    await page.goto(`${base}/?appearance=light`);
-    await page.waitForSelector("#app:not([aria-busy])");
+    const cannot = async (width, height) => {
+        const phone = width <= 700 ? { hasTouch: true, isMobile: true } : {};
+        const context = await browser.newContext({ ignoreHTTPSErrors: true, colorScheme: "light", viewport: { width, height }, deviceScaleFactor: 2, ...phone });
+        const page = await context.newPage();
+        const faults = [];
+        page.on("pageerror", (e) => faults.push(String(e)));
+        page.on("console", (m) => m.type() === "error" && faults.push(m.text()));
+        await page.addInitScript(() => {
+            let layer;
+            Object.defineProperty(window, "TeamsData", { get: () => layer, set: (made) => (layer = Object.assign(made, { start: async () => ({ ask: false, sentence: "Teams opens inside Home." }) })) });
+            // (Counts for the walk the changes of the window's width that were told to whoever listens for them.)
+            window.__turned = 0;
+            (window.__narrow = window.matchMedia("(max-width: 700px)")).addEventListener("change", () => window.__turned++);
+        });
+        await page.goto(`${base}/?appearance=light`);
+        await page.waitForSelector("#app:not([aria-busy])");
+        return { page, faults, close: () => context.close() };
+    };
+    // What a person sees of the sentence: its words as drawn, on how many lines, and whether all of it is inside the window.
+    const sentence = (page) =>
+        page.evaluate(() => {
+            const p = document.querySelector("#cannot-start");
+            const words = document.createRange();
+            words.selectNodeContents(p);
+            const lines = new Set([...words.getClientRects()].map((r) => Math.round(r.top))).size;
+            const box = p.getBoundingClientRect();
+            return [document.querySelector("#app").innerText.trim(), lines, box.width > 0 && box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight];
+        });
+    {
+        const { page, close } = await cannot(390, 844);
+        check("a page that cannot start says so on a narrow screen too: its sentence is drawn, on one line, inside the window", same(await sentence(page), ["Teams opens inside Home.", 1, true]), await sentence(page));
+        await shot(page, "12-cannot-start-narrow");
+        await close();
+    }
+    const { page, faults, close } = await cannot(1360, 860);
+    check("on a wide window the sentence has the window's width: one line, not a column as wide as the strip of teams", same(await sentence(page), ["Teams opens inside Home.", 1, true]), await sentence(page));
+    await shot(page, "12-cannot-start-wide");
     const said = () => page.evaluate(() => [document.querySelector("#app").innerText.trim(), document.querySelector("#app").children.length]);
     const before = await said();
     for (const [width, turned] of [[390, 1], [1360, 2]]) {
@@ -383,7 +407,7 @@ for (const [what, query] of [["with no address", ""], ["at a team that is not th
         for (let turn = 0; turn < 5; turn++) await page.evaluate(() => new Promise((done) => setTimeout(done, 0)));
     }
     check("a page that cannot start says so in place of the app, and made narrow and wide again it still says only that: nothing was read, nothing went wrong", same(before, ["Teams opens inside Home.", 1]) && same(await said(), before) && same(await wrong(page, faults), []), [before, await said(), await wrong(page, faults), await page.evaluate(() => window.__turned)]);
-    await context.close();
+    await close();
 }
 {
     // (A wide window draws the conversation beside the lists: there it is read as it arrives.)
