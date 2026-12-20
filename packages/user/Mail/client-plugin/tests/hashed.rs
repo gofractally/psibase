@@ -179,7 +179,7 @@ fn two_hashed_accounts_write_to_each_other() {
 }
 
 /// The file of the hashed account's letters in a sender's files.
-const HASHED_FILE: &str = "to/_lahl5g6q6hxia";
+const HASHED_FILE: &str = "to/#lahl5g6q6hxia";
 
 /// The files of `account` in this world, by their paths.
 fn files_of(world: &World, account: &str) -> Vec<String> {
@@ -235,15 +235,19 @@ fn the_letters_sent_are_listed_once_and_a_file_that_is_no_accounts_is_not_read()
         ("Two".to_string(), two.id.clone(), HASHED.to_string()),
     ];
     assert_eq!(listed(&mut world), both);
-    // A FILE UNDER THE ACCOUNT'S NAME (not the name its number gives) is no account's file: its letters are
+    // A FILE UNDER THE ACCOUNT'S NAME, or under any text that is not the one its number gives, is no
+    // account's file: its letters are
     // not listed a second time, and the receiver is not shown them twice under either text.
     let file = world.files[&("bob".to_string(), HASHED_FILE.to_string())].clone();
-    world
-        .files
-        .insert(("bob".to_string(), format!("to/{HASHED}")), file);
+    for no_accounts in [HASHED, "_lahl5g6q6hxia"] {
+        world.files.insert(
+            ("bob".to_string(), format!("to/{no_accounts}")),
+            file.clone(),
+        );
+    }
     world.log.clear();
     assert_eq!(listed(&mut world), both);
-    // (NOT READ: the vault was asked to open the two boxes of the one file, not four.)
+    // (NOT READ: the vault was asked to open the two boxes of the one file, not six.)
     let asked: Vec<&String> = world
         .log
         .iter()
@@ -283,18 +287,16 @@ fn a_reply_goes_to_the_file_the_first_letter_would() {
 }
 
 #[test]
-fn no_two_accounts_have_one_file_and_a_files_name_needs_no_escaping() {
+fn a_files_name_is_its_accounts_own_text_and_no_two_accounts_have_one_file() {
     use mail_client_plugin::api::{outbox_account, outbox_name, outbox_path};
-    // A readable account's file is its name; a hashed account's is `_` and its number's 13 characters,
-    // whichever way it is written.
+    // THE ACCOUNT'S OWN TEXT, whichever way it is written: a readable account's name, and for a hashed
+    // account `#` and its number's 13 characters.
     assert_eq!(outbox_name("bob").as_deref(), Some("bob"));
     assert_eq!(outbox_name(READABLE).as_deref(), Some(READABLE));
-    assert_eq!(outbox_name(HASHED).as_deref(), Some("_lahl5g6q6hxia"));
-    assert_eq!(
-        outbox_name(HASHED_NUMBER).as_deref(),
-        Some("_lahl5g6q6hxia")
-    );
+    assert_eq!(outbox_name(HASHED).as_deref(), Some(HASHED_NUMBER));
+    assert_eq!(outbox_name(HASHED_NUMBER).as_deref(), Some(HASHED_NUMBER));
     assert_eq!(outbox_path(HASHED).as_deref(), Some(HASHED_FILE));
+    assert_eq!(outbox_path(HASHED_NUMBER).as_deref(), Some(HASHED_FILE));
     // AN ACCOUNT NAMED AS THE HASHED ONE'S NUMBER READS (the 13 characters are a name too) is another
     // account, and its file is another file.
     let alike = "lahl5g6q6hxia";
@@ -304,7 +306,7 @@ fn no_two_accounts_have_one_file_and_a_files_name_needs_no_escaping() {
     );
     assert_ne!(it, hashed);
     assert_ne!(outbox_name(alike), outbox_name(HASHED));
-    // Every file's name gives its own account back, and no other name does.
+    // Every file's name gives its own account back, and no other account has that name.
     let all = [
         "bob",
         READABLE,
@@ -318,16 +320,11 @@ fn no_two_accounts_have_one_file_and_a_files_name_needs_no_escaping() {
     for account in all {
         let name = outbox_name(account).unwrap();
         assert_eq!(
-            outbox_account(&name).and_then(|text| AccountNumber::from_text(&text)),
-            AccountNumber::from_text(account),
+            Some(name.clone()),
+            AccountNumber::from_text(account).map(|number| number.text()),
             "{account}"
         );
-        // (What an address takes as it is: letters, digits, `-` and `_`.)
-        assert!(
-            name.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'),
-            "{name}"
-        );
+        assert_eq!(outbox_account(&name), Some(name.clone()), "{account}");
         for other in all {
             assert_eq!(
                 outbox_name(other) == Some(name.clone()),
@@ -336,16 +333,25 @@ fn no_two_accounts_have_one_file_and_a_files_name_needs_no_escaping() {
             );
         }
     }
-    // What is no primary account's text has no file; a name that is not the one an account's number gives
-    // is no account's file.
+    // What is no primary account's text has no file.
     for none in ["", "Bob", "bob+1", "_bob", "#", "a/b", ".."] {
         assert_eq!(outbox_name(none), None, "{none:?}");
     }
-    for none in [HASHED, HASHED_NUMBER, "_bob", "_", "", "Bob", "bob+1"] {
+    // A NAME THAT IS NOT THE TEXT ITS OWN NUMBER GIVES is no account's file: a hashed account's name,
+    // and what is no account's text at all.
+    for none in [
+        HASHED,
+        "a-long-name-of-somebody1",
+        "_lahl5g6q6hxia",
+        "_bob",
+        "",
+        "Bob",
+        "bob+1",
+    ] {
         assert_eq!(outbox_account(none), None, "{none:?}");
     }
     assert_eq!(
-        outbox_account("_lahl5g6q6hxia").as_deref(),
+        outbox_account(HASHED_NUMBER).as_deref(),
         Some(HASHED_NUMBER)
     );
     assert_eq!(outbox_account("bob").as_deref(), Some("bob"));

@@ -35,14 +35,16 @@ sealed.
     Outbox { letters: Vec<Sealed> }              // the file apps/mail/to/<receiver>; the oldest first
     ReadState { user, ids: Vec<bytes> }          // on the device only
 
-The `<receiver>` of `apps/mail/to/<receiver>` is made from the receiver's
-NUMBER (`api::outbox_name`), so it is one text however the account was
-written: a readable account's name as it is, and for a hashed account `_`
-and the 13 characters of its number's text (`_lahl5g6q6hxia`; the number's
-own text starts with `#`, which an address would have to escape, and no
-name has a `_`). The sender who writes the file, the receiver who reads it
-and the list of the letters sent all make or read the name there. A file
-in `to/` whose name is not one an account's number gives is not read.
+The `<receiver>` of `apps/mail/to/<receiver>` is THE ACCOUNT'S OWN TEXT, the
+text of its number (`api::outbox_name`), so it is one text however the
+account was written: a readable account's name (`bob`), and for a hashed
+account `#` and 13 characters (`#lahl5g6q6hxia`), the one written form such
+an account has everywhere. It is no rule of Mail's: Files takes the text as
+a name as it is, and where a name goes into an address it is escaped there.
+The sender who writes the file, the receiver who reads it and the list of
+the letters sent all make or read the name there. A file in `to/` whose
+name is not the text its own number gives (a hashed account's name, say) is
+not read.
 
 Wherever Mail takes an account (who a letter is for, the notice, what a box
 is bound to, who wrote a letter that was found) it takes the account's name
