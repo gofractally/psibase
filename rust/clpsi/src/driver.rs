@@ -1287,7 +1287,7 @@ pub struct Terminal {
     /// this home lends from the same store, so each has it of its own.)
     pub kept: crate::keep::Kept,
     /// Read no earlier than this block (`--at-least-block`): an answer of
-    /// an earlier block is asked for again, a bounded number of times.
+    /// an earlier block is asked for once more ([`answer_at_least`]).
     /// The client asks again; the node holds nothing.
     pub at_least: u32,
     /// Whether a view can be brought to the front here (a screen is

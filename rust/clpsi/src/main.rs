@@ -94,11 +94,12 @@ struct NodeOptions {
     #[arg(long, global = true, value_name = "DIR_OR_FILE", env = "PSIBASE_CA")]
     ca: Option<String>,
     /// Read no earlier than this block: an answer the node gives as of an
-    /// earlier one is asked for again (for a moment) until it is of this
-    /// block or later. What `clpsi call` prints as "applied in block N"
-    /// for a transaction (where the node named no block: "as of block N")
-    /// is what the next call passes here to read its own write: the
-    /// client asks again; the node holds nothing.
+    /// earlier one is asked for once more, when the node says that this
+    /// block is its head. An answer that is earlier again is given as it
+    /// is, and clpsi says that it is. What `clpsi call` prints as "applied
+    /// in block N" for a transaction (where the node named no block: "as
+    /// of block N") is what the next call passes here to read its own
+    /// write: the client asks again; the node holds nothing.
     #[arg(long, global = true)]
     at_least_block: Option<u32>,
     /// An operator's allowance: say `x-psibase-local` to a node on this machine

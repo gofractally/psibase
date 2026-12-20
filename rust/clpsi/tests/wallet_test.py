@@ -386,8 +386,9 @@ class User:
 
     def call(self, service, method, args=None, yes=False, at_least=0):
         """`at_least`: read no earlier than that block (a block a call
-        before said its transaction was applied in): clpsi asks again
-        until the node's answer is of that block."""
+        before said its transaction was applied in): where the node's
+        answer is of an earlier one, clpsi asks once more when the node
+        says that block."""
         out = self.clpsi('call', service, method, json.dumps(args or {}), *(['--yes'] if yes else []),
                          *(['--at-least-block', str(at_least)] if at_least else []))
         return json.loads(out)
