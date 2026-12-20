@@ -20,7 +20,8 @@ import { onlyInHome } from "./user/CommonApi/common/packages/common-lib/src/dock
 
 /** Imports that are not the page starting: the picture's own building blocks, and styles. */
 const QUIET = /^(react|react\/jsx-runtime)$|\.css$/;
-const LIBRARY = /^(@psibase\/common-lib|\/common\/common-lib\.js)$/;
+// (The account module is the library too, for a page that carries it and not the whole: `/common/account.js`.)
+const LIBRARY = /^(@psibase\/common-lib(\/account)?|\/common\/(common-lib|account)\.js)$/;
 
 /**
  * @param {object} how
