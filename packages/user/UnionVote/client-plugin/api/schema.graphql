@@ -1,0 +1,154 @@
+scalar UInt64
+
+type Query {
+  """
+  The unions the signed-in account is a member of, in the chain's
+  order; null where they were not read yet. Kept current: the account
+  is told when the members of a union it is in change. It fails with
+  `not-signed-in` if nobody is signed in, else with why the read
+  failed.
+  """
+  unions: [Union!]
+  """
+  One union, by its account (its name, or the text of its number);
+  null: the account has no union, or it was not read yet. Kept
+  current for a member of it and for the union itself; for anybody
+  else it is as of the plugin's last read. It fails with why the read
+  failed.
+  """
+  union(account: String!): Union
+  """
+  The motions kept for a union, the newest first: every open one, and
+  the last that ended. null: they were not read yet. As of the
+  plugin's last read: nothing tells it of a motion.
+  """
+  motions(union: String!): [Motion!]
+  """
+  One motion, by its number in digits; null: there is none, or it was
+  not read yet. As of the plugin's last read.
+  """
+  motion(id: String!): Motion
+  """
+  The motions that wait for the signed-in account's vote: open,
+  within their voting period when they were read, in a union the
+  account is a member of, and not voted on by it. The newest first.
+  null: they were not read yet. As of the plugin's last read. It
+  fails as `unions` does.
+  """
+  awaiting: [Motion!]
+}
+
+"A union: an account whose members decide by vote what it sends."
+type Union {
+  "The union's account, as the chain's answer wrote it: to show."
+  account: String!
+  "The text of the account's number: what to find the union by."
+  number: String!
+  "The members, in the union's own order."
+  members: [Member!]!
+  "All the union's votes."
+  totalVotes: UInt64!
+  "The fewest yes votes that pass a motion: more than half of all."
+  needed: UInt64!
+  "How long a motion is open for voting, in seconds."
+  period: Int!
+  "The account is under Union Vote now. (A union may be set before the account selects the service.)"
+  governed: Boolean!
+  "How many times the union was set."
+  changes: Int!
+  "When it was last set, as the chain writes a time."
+  changed: String!
+  "The votes the signed-in account holds in it; 0: it is no member, or nobody is signed in."
+  yours: Int!
+}
+
+"A member of a union, with the votes it holds."
+type Member {
+  "The member's account, as the chain's answer wrote it: to show."
+  account: String!
+  "The text of the account's number: what to find the member by."
+  number: String!
+  "The votes the member holds."
+  votes: Int!
+  "The member is the signed-in account."
+  you: Boolean!
+}
+
+"""
+A motion: what a union's members vote on. AS OF THE PLUGIN'S LAST READ:
+nothing tells the plugin of a vote or of a motion's end.
+"""
+type Motion {
+  "The motion's number, in digits."
+  id: String!
+  "The union it is of, as the chain's answer wrote the account: to show."
+  union: String!
+  "The text of the union's number: what `union(account)` and `motions(union)` find it by."
+  unionNumber: String!
+  "Who moved it, as the chain's answer wrote the account."
+  proposer: String!
+  "What it is called."
+  title: String!
+  "What it sends when it is carried out."
+  actions: [Action!]!
+  "When voting opened, as the chain writes a time."
+  opened: String!
+  "When voting closes, as the chain writes a time."
+  closes: String!
+  "Who voted, in the order they did."
+  votes: [Vote!]!
+  "The members who had not voted, with what they hold."
+  notVoted: [Member!]!
+  "The votes held by those who said yes."
+  yes: UInt64!
+  "The votes held by those who said no."
+  no: UInt64!
+  "All the union's votes."
+  total: UInt64!
+  "The fewest yes votes that pass it."
+  needed: UInt64!
+  "More than half of all votes said yes (or it was carried out)."
+  passed: Boolean!
+  "Even with every vote still out it would not pass."
+  cannotPass: Boolean!
+  "It was carried out."
+  executed: Boolean!
+  "It can no longer be voted on or carried out."
+  closed: Boolean!
+  "`open`, `executed`, `expired` or `withdrawn`."
+  state: String!
+  "When it ended, as the chain writes a time; empty: it has not."
+  ended: String!
+  "The seconds of the voting period that were left when it was read (0: none)."
+  secondsLeft: Int!
+  "What the signed-in account voted: `yes`, `no`, or empty (it has not, or nobody is signed in)."
+  voted: String!
+  "The signed-in account moved it."
+  youMoved: Boolean!
+}
+
+"One action a motion sends when it is carried out."
+type Action {
+  "The account it is sent as."
+  sender: String!
+  "The service it is sent to."
+  service: String!
+  "The service's method."
+  method: String!
+  "The method's packed arguments."
+  rawData: [Int!]!
+}
+
+"A member's vote on a motion."
+type Vote {
+  "Who voted, as the chain's answer wrote the account: to show."
+  member: String!
+  "The text of the voter's number: what to find the member by."
+  number: String!
+  "Yes, or no."
+  yes: Boolean!
+  "What the member held when the motion was read: what the vote weighs (0: no longer a member)."
+  votes: Int!
+  "When it voted, as the chain writes a time."
+  when: String!
+}
