@@ -58,7 +58,12 @@ describe("a request from the node's admin page for this passkey's keys for an ac
         expect(ask({ state: "Z".repeat(64) })?.state).toBe("Z".repeat(64));
     });
     it("HANDOVER: an account's name, or it is no request", () => {
-        for (const account of ["", "Prod", "1prod", "prod-", "a".repeat(25), "prod/../x", "prod name", "<b>"]) expect(ask({ handover: account }), account).toBeUndefined();
+        for (const account of ["", "Prod", "prod-", "a".repeat(25), "prod/../x", "prod name", "<b>"]) expect(ask({ handover: account }), account).toBeUndefined();
+    });
+    // (gofractally/psibase#2845: an account's name by the tree's shared rule. One name that reads back from its number, one that is hashed, one of the longest.)
+    it("THE PRODUCER OF A NODE WHOSE ACCOUNT'S NAME BEGINS WITH A DIGIT was told the request did not come from the node's admin page, and got no step for their keys: the request is taken; a hyphen at its end, two together or more than 24 characters is still no request", () => {
+        for (const account of ["4you", "2fast4u-9", "4bcdefghijklmnopqrstuvwx"]) expect(ask({ handover: account }), account).toEqual({ account, back: `https://x-admin.${ROOT}/`, state: STATE });
+        for (const account of ["4you-", "4--you", "4".repeat(25)]) expect(ask({ handover: account }), account).toBeUndefined();
     });
     it("a request with a part missing, or a part given twice, is no request", () => {
         expect(ask({ handover: undefined })).toBeUndefined();

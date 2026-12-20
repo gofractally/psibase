@@ -10,6 +10,8 @@
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex } from "@noble/hashes/utils";
 
+import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
+
 /** A public key as the vault gives it (hex of its DER SubjectPublicKeyInfo), and its sequence number. */
 export interface HandedKey {
     key: string;
@@ -84,9 +86,12 @@ export const provenBlock = (account: string, owner: HandedKey, active: HandedKey
 export const SHOW_KEYS = "handed-keys";
 export const RECOVER = "recover";
 export const carryOf = (what: typeof SHOW_KEYS | typeof RECOVER, account: string) => ({ what, account });
-/** What a press carried back asks of the Recover step: nothing, unless it is one of its two presses for a real name. */
+/**
+ * What a press carried back asks of the Recover step: nothing, unless it is one of its two presses for a real name
+ * (an account's, by the tree's one rule, as the step's own field takes it: it may begin with a digit).
+ */
 export const carriedPress = (carried: { what: string; account: string } | undefined): { press: "keys" | "recover"; account: string } | undefined =>
-    carried && /^[a-z][a-z0-9-]{0,23}$/.test(carried.account) && (carried.what === SHOW_KEYS || carried.what === RECOVER)
+    carried && accountNamePattern.test(carried.account) && (carried.what === SHOW_KEYS || carried.what === RECOVER)
         ? { press: carried.what === SHOW_KEYS ? "keys" : "recover", account: carried.account }
         : undefined;
 
