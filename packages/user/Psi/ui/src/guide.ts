@@ -50,7 +50,8 @@ export const guide = (config: Config | undefined): Part[] => {
                 { head: "The yield" },
                 "A bond bought for less than one psi and redeemed for one earns the difference. Said as a rate a year, compounded, so that terms of different lengths can be compared:",
                 { formula: "yield a year = (1 ÷ price) ^ (a year ÷ the bond's term) − 1" },
-                "It is shown for each pool at the price as it stands, and falls as more is paid in. A year is 365.2425 days. A yield over 1,000,000% is said as 1,000,000%.",
+                "It is shown for each pool as it stands, worked out from what was paid and the bonds for sale before the price is rounded, and falls as more is paid in. A year is 365.2425 days.",
+                `A yield of 1,000,000% or more is said as at least 1,000,000% (≥1,000,000.00% in a table). A price that is something and under the token's smallest unit is said as less than that unit: <${config ? amount(1n, config.precision) : "0.0001"}.`,
                 { head: "Two limits" },
                 {
                     list: [

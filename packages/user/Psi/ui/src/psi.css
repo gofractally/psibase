@@ -224,6 +224,27 @@ main {
 .moon-dark {
     fill: var(--moon-dark);
 }
+/* A chain started with a calendar of its own: said first, with a badge in the
+   colour kept for a notice, so that its countdown is not read as the moon's. */
+.test-calendar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    margin: 0 0 8px;
+    font-size: 14px;
+}
+.test-calendar .badge {
+    background: var(--notice-edge);
+    color: #191919; /* on the amber of either scheme: 9.3 and 7.0 to 1 */
+    border-radius: 999px;
+    padding: 2px 10px;
+    font-weight: 650;
+    white-space: nowrap;
+}
+.test-calendar .info-wrap {
+    margin-left: 0;
+}
 .eyebrow {
     color: var(--ink-2);
     margin: 0;

@@ -16,6 +16,7 @@
 //      under it, what falls due: a column for each closing at which bonds mature, the two sums that make what is
 //      owed, and the terminal view's line of the same;
 //      History's chart has a point for each closing at which its term sold, and says the table's newest figure;
+//      and a calendar that is not the moon's is said to be a test calendar by the page and the terminal view alike;
 //   6. THE PAGE TO THE TERMINAL: with the terminal view open (dumped each second, no key sent), psi is paid into the
 //      first pool on the page. The Wallet's own page comes up in Home to ask; it is approved there. The page says
 //      "Paid in." and shows the payment; the time until a dump of the terminal has it is measured, and that dump's
@@ -216,7 +217,7 @@ await view.evaluate(() => {
 const moonOf = () => view.evaluate(() => {
     const d = document.querySelector(".moon .moon-dark")?.getAttribute("d") ?? "";
     const turns = (Date.now() / 1000 - 1798075680) / 2551443, f = turns - Math.floor(turns);
-    return { rx: Number(/A([\d.]+),15 0 0,[01] 0,-15Z$/.exec(d)?.[1] ?? NaN), sky: Math.abs(Math.cos(2 * Math.PI * Math.min(f, 1 - f))) * 15, phase: f, waxing: !!document.querySelector(".moon .moon-dark")?.getAttribute("transform"), note: document.getElementById("test-calendar")?.textContent ?? "" };
+    return { rx: Number(/A([\d.]+),15 0 0,[01] 0,-15Z$/.exec(d)?.[1] ?? NaN), sky: Math.abs(Math.cos(2 * Math.PI * Math.min(f, 1 - f))) * 15, phase: f, waxing: !!document.querySelector(".moon .moon-dark")?.getAttribute("transform"), note: [...document.querySelectorAll("#test-calendar .badge, #test-calendar .words")].map((part) => part.textContent.trim()).join(": ") };
 });
 const moonFirst = await moonOf();
 const forSalePage = words(await view.evaluate(() => document.querySelector('.markets tbody tr td[data-label="For sale"]')?.firstChild?.textContent ?? ""));
@@ -262,7 +263,7 @@ const priced = await view.evaluate(() => {
     const table = document.querySelector("#view table.rtable");
     const column = [...table.querySelectorAll("thead th")].findIndex((th) => th.textContent.trim() === term);
     const cells = [...table.querySelectorAll("tbody tr")].map((row) => row.children[column]?.firstChild?.textContent.trim() ?? "?");
-    return { term, points: chart.querySelectorAll("circle.dot.main").length, sold: cells.filter((c) => /^[\d,.]+$/.test(c)).length, newest: cells[0], closings: cells.length };
+    return { term, points: chart.querySelectorAll("circle.dot.main").length, sold: cells.filter((c) => /^<?[\d,.]+$/.test(c)).length, newest: cells[0], closings: cells.length };
 });
 if (!priced.none) {
     await view.locator("#prices .chart").focus();
@@ -312,7 +313,10 @@ const dueTerm = { matured: /matured ([\d,.]+)/.exec(dueLine)?.[1] ?? "0.0000", n
 // (What the terminal view says the first pool has for sale: the first figure of its row.)
 const moonRowA = termA.out.split("----\n")[0].split("\n").find((l) => /\b1 moon\b/.test(l)) ?? "";
 const forSaleTerm = words(moonRowA).split("moon ")[1]?.split(" ")[0] ?? "?";
-say(`4b. the first pool has for sale: the page "${forSalePage}", the terminal view "${forSaleTerm}"; the moon: drawn ${moonFirst.rx} (the sky's ${moonFirst.sky.toFixed(2)}, phase ${moonFirst.phase.toFixed(3)}, ${moonFirst.waxing ? "waxing" : "waning"}); "${moonFirst.note}"`);
+// (What the terminal view says of the calendar on the line of the closing: nothing on a network that closes at each
+// full moon, "Test calendar: a closing every ..." on a chain started with a calendar of its own.)
+const calendarTerm = /Test calendar: a closing every .*$/.exec(words(termA.out.split("----\n")[0].split("\n").find((l) => /Bond pools/.test(l)) ?? ""))?.[0] ?? "";
+say(`4b. the first pool has for sale: the page "${forSalePage}", the terminal view "${forSaleTerm}"; the moon: drawn ${moonFirst.rx} (the sky's ${moonFirst.sky.toFixed(2)}, phase ${moonFirst.phase.toFixed(3)}, ${moonFirst.waxing ? "waxing" : "waning"}); the calendar: the page "${moonFirst.note || "the moon's"}", the terminal view "${calendarTerm || "the moon's"}"`);
 
 // 5b. Terms: the two documents, and psi accepted at their foot
 await go("terms");
@@ -373,7 +377,8 @@ await rows.nth(0).locator("button").click();
 await view.locator("#pay-amount").fill(String(PAGE_PAYS));
 // (Under the amount the page says what the plugin answers it would buy: looked at before the press.)
 const toldC = await until("what the amount typed would buy, under it", async () => { const t = words(await view.locator(".panel .estimate").innerText()); return /^As the pool stands: ≈ /.test(t) ? t : undefined; }, 20000);
-const quotedC = toldC.match(/≈ ([\d,.]+) bonds at ([\d.]+) psi a bond/) ?? [];
+// (A price under the token's smallest unit is said "<0.0001": that is the figure then.)
+const quotedC = toldC.match(/≈ ([\d,.]+) bonds at (<?[\d.]+) psi a bond/) ?? [];
 await shot("typed");
 const payButton = view.locator(".panel button.primary");
 const payWords = words(await payButton.innerText());
@@ -418,7 +423,7 @@ const endB = Date.now();
 const saidB = /Paid in\./.test(bid.out);
 // (The first dump: the amount typed, and under it what the plugin says it would buy. The last: after "Paid in.".)
 const toldB = words(bid.out.split("----\n")[0].split("\n").find((l) => l.includes("As the pool stands")) ?? "");
-const quotedB = toldB.match(/≈ ([\d,.]+) bonds at ([\d.]+) psi a bond/) ?? [];
+const quotedB = toldB.match(/≈ ([\d,.]+) bonds at (<?[\d.]+) psi a bond/) ?? [];
 // (The pool's row in the terminal: what it has for sale, what was paid in, the price.)
 const thenB = words(moonRow(bid.out.split("----\n").at(-2) ?? "")).split("moon ")[1]?.split(" ")[2] ?? "?";
 // (The moon again, minutes and maybe a closing later, the page never loaded again.)
@@ -617,6 +622,7 @@ if (process.env.WALK_LATER === "1") {
 const checks = [
     ["4 the page is in Home's frame, drawn for the account, its own top bar hidden", inDock.dock === "1" && inDock.chrome.every((d) => d === "none")],
     [`4 the moon drawn is the sky's, and stays it across the walk (drawn ${moonFirst.rx} then ${moonLater.rx}; the sky's ${moonFirst.sky.toFixed(2)} then ${moonLater.sky.toFixed(2)})`, Math.abs(moonFirst.rx - moonFirst.sky) < 0.05 && Math.abs(moonLater.rx - moonLater.sky) < 0.05 && Math.abs(moonLater.rx - moonFirst.rx) < 0.1],
+    [`4 a calendar that is not the moon's is said to be a test calendar, by the page and the terminal view alike ("${moonFirst.note || "the moon's"}" / "${calendarTerm || "the moon's"}")`, moonFirst.note === (calendarTerm && `${calendarTerm}, not at the full moon`)],
     [`4 what the first pool has for sale is the terminal view's (${forSalePage} / ${forSaleTerm})`, !!forSalePage && forSalePage === forSaleTerm],
     ["5 every section draws and says no error", first.every((s) => s.head && !s.notice)],
     [`5 Terms shows the issuer's two documents with their parts, none of the source's marks (${termsShown.titles.join(" / ")})`, termsShown.titles.join("|") === "PSI Token Terms|PSI Bond Terms" && termsShown.parts >= 9 && !termsShown.marks],
