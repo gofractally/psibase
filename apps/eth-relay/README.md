@@ -2,7 +2,9 @@
 
 `ethrelay`: Ethereum's finality on this chain, for apps that need to prove
 something happened on Ethereum (the Ethereum bridge). A service other apps
-depend on; it has no page.
+depend on; it has no page. What a page of another app shows of it (its
+finality, the headers it holds) is asked of the relay's client plugin,
+live.
 
 Owner: unassigned. State: live. Not installed by default.
 
@@ -10,7 +12,12 @@ Owner: unassigned. State: live. Not installed by default.
 apps/eth-relay/
   psibase.json  profile.json  terms-of-service.md  appstore/
   service/            ethrelay: committee, checkpoint, execution roots  -> server/service.wasm
+    src/lib.rs          `ui`: what it says as it changes (two UI events, to everybody)
     src/tests.rs        tests on a simulated chain
+  query/              ethrelay+1: the relay's state and its headers, as pql -> server/query.wasm
+  client-plugin/      the same, kept and answered live                  -> client/client-plugin.wasm.br
+    api/                its interface, and the schema of its live query (schema.bin, schema.graphql)
+    tests/              the node played: live.rs, schema.rs
   validate/           ethrelay+255: checks the evidence; no database     -> server/validate.wasm
   core/               SSZ, BLS, RLP and trie proofs; shared with the relayer
     fixtures/           test evidence, and saved mainnet evidence
@@ -22,8 +29,8 @@ apps/eth-relay/
 ```
 
 ```sh
-./build.sh                       # the relay and its validator, then eth-relay.app/
-./build.sh test                  # core's proofs natively, and 3 tests on a simulated chain
+./build.sh                       # the relay, its query service, its validator and its plugin, then eth-relay.app/
+./build.sh test                  # core's proofs natively (5), the plugin's (11), and 5 tests on a simulated chain
 ./build.sh fixture               # writes core/fixtures/relay-fixture.json again (see below)
 ../../tools/check-app eth-relay  # the four checks, on a fresh chain
 ```
@@ -98,6 +105,57 @@ validation.
 | `getState() -> Relay` | anyone | the state; fails before `init` |
 | `findState() -> Option<Relay>` | anyone | the state, or none before `init`. For another app's query service, which cannot open this service's tables |
 | `findHeader(block) -> Option<Header>` | anyone | a retained header by its block hash, or none; says nothing of liveness |
+| `shown() -> Option<Shown>` | anyone | the relay as a page shows it, or none before `init`: what the `State` UI event says. For the relay's own query service |
+| `shownHeaders(count) -> Vec<ShownHeader>` | anyone | the headers the relay took last (number, hash), the newest taken first, at most 100: what the `Header` UI event says of each. For the relay's own query service |
+
+## What a page shows of it: one way, and live
+
+```
+service `ethrelay`  --UI events-->  the relay's client plugin  --live answers-->  another app's plugin  -->  its page
+```
+
+The service SAYS what changed, to everybody (`service/src/lib.rs`, `ui::RelayUi`):
+
+| Event | Members | Most bytes | When |
+|---|---|---|---|
+| `State` | `network` (text, 64), `slot`, `root` (text, 64), `time`, `period`, `kept`, `capacity`, `stale_at`, `expires_at`, `paused`, `reason` (text, 160) | 345 | the relay was set up, finality moved on, it holds one header more, or it stopped. The state whole. At most one for an action, and none when nothing in it changed (a proof sent again) |
+| `Header` | `number`, `hash` (text, 64) | 74 | the relay took this execution header (`init`, `update`, `backfill`). One for each header taken, before that action's `State`. None for a header it holds already |
+
+- `network` is the genesis validators root. `slot`, `root` and `time` are
+  the finalized beacon block and its slot's time. `kept` of at most
+  `capacity` execution headers are held. From `stale_at` (a time of this
+  chain's clock) `check` and `assertLive` fail until finality moves on.
+  From `expires_at` no `update` is taken. Both are times, not flags:
+  nothing is said, and nothing is read, when one passes.
+- A hash is said as the relay's rows hold it: 64 lower-case hex digits.
+- An action takes at most one header, so it says at most one `Header` and
+  one `State`. `backfill` says its `Header`, and a `State` while the relay
+  holds fewer than `capacity` (after that `kept` no longer changes). A
+  transaction with several actions says each action's. Nothing but the
+  transaction's own limits bounds how many that is.
+- The query service (`ethrelay+1`, `query/`) answers the same from the
+  tables, as pql: `relay { network slot root time period kept capacity
+  staleAt expiresAt paused reason }` (null before `init`) and `headers {
+  number hash }`, the headers taken last, the newest taken first, at most
+  100. It asks the service's `shown` and `shownHeaders`.
+- The relay's client plugin keeps both: read once from `ethrelay+1`, then
+  each event is put in place with no read. It answers live queries of
+  `relay` (with `ready`, false before `init`) and `headers` against the
+  schema it publishes (`client-plugin/api/schema.bin`), to anybody: a view
+  or another app's plugin. Each answer says whether the node sends the
+  plugin the relay's events (`followed`). A visitor is not followed: for
+  a visitor the relay is read each time a query is opened.
+- The headers are listed as taken, not by number: a parent brought by
+  `backfill` comes before its child. The plugin keeps the newest 100, and
+  no more than `capacity`.
+
+The tests hold the three to one another. On a simulated chain
+(`service/src/tests.rs`) the service must say exactly these events for
+`init`, `update`, `backfill`, a proof sent again (none) and a stop, and
+the query service must answer the same after each. The plugin's tests
+(`client-plugin/tests/live.rs`) play the node with those same events and
+that same answer. `tests/walk.sh` asks the deployed query service the
+plugin's own query.
 
 ## The validator needs the producers
 
@@ -130,9 +188,17 @@ for a service deployed as a folder, name the schema file with
 
 - **A deploy cannot make the validator usable**: the flag is the
   producers'.
-- **No query service**: the relay's state is read by other services
-  through its actions (`getState`, `check`). A page or a relayer that wants
-  to read it without sending a transaction has nothing to ask.
+- **Nothing opens the plugin's query yet.** The Ethereum bridge's query
+  service still asks the relay itself (`findState`, `findHeader`) for what
+  the bridge's page shows of it.
+- **The plugin has no terminal view**, and the relay still has no page.
+- **The relay does not know its newest final execution block.** Its row
+  holds the finalized beacon slot and root; no row says which header that
+  block carries. So `State` names no execution block, and the headers are
+  listed as taken. A header's time is not held either.
+- **A hash is said as text**, not as 32 bytes, as the tables hold it.
+- **The events were seen on a simulated chain only.** The walk reads the
+  query service on a real node; it follows no events.
 - **A deploy registers no schema**, hence `ETH_RELAYER_SCHEMAS`.
 - **The relayer is an outside program**, and the evidence has to come from
   an Ethereum node; nothing in the folder runs either. The walk uses a TEST
