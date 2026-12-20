@@ -176,6 +176,34 @@ namespace psibase
       PSIO_REFLECT(Tag, transparent(), value)
    };
 
+   /// The number of a transfer (and of every other entry of the ledger's
+   /// history log): one value of the chain's sequence. Its high 32 bits
+   /// are the time of its block in whole seconds; 0 is no number.
+   struct Seq
+   {
+      std::uint64_t value = 0;
+
+      constexpr Seq() = default;
+      constexpr explicit Seq(std::uint64_t value) : value(value) {}
+
+      /// The number a text is the digits of, or nothing.
+      static constexpr std::optional<Seq> fromText(std::string_view text) noexcept
+      {
+         if (auto value = token_numbers::fromDigits<std::uint64_t>(text))
+            return Seq{*value};
+         return std::nullopt;
+      }
+
+      /// The time of the block the entry was made in, in whole seconds.
+      constexpr std::uint32_t seconds() const noexcept
+      {
+         return static_cast<std::uint32_t>(value >> 32);
+      }
+
+      friend auto operator<=>(const Seq&, const Seq&) = default;
+      PSIO_REFLECT(Seq, transparent(), value)
+   };
+
    struct AmountText : token_numbers::DigitsText<Amount, AmountText>
    {
       static constexpr std::string_view schema_id = "Amount";
@@ -191,8 +219,14 @@ namespace psibase
       static constexpr std::string_view schema_id = "Tag";
       static constexpr std::string_view refusal   = "Tag: not the decimal digits of a tag";
    };
+   struct SeqText : token_numbers::DigitsText<Seq, SeqText>
+   {
+      static constexpr std::string_view schema_id = "Seq";
+      static constexpr std::string_view refusal   = "Seq: not the decimal digits of a number";
+   };
 }  // namespace psibase
 
 PSIO_ADAPTER(psibase::Amount, psio::text_category, psibase::AmountText)
 PSIO_ADAPTER(psibase::Volume, psio::text_category, psibase::VolumeText)
 PSIO_ADAPTER(psibase::Tag, psio::text_category, psibase::TagText)
+PSIO_ADAPTER(psibase::Seq, psio::text_category, psibase::SeqText)

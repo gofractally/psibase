@@ -4887,7 +4887,6 @@ dependencies = [
  "psibase_service",
  "psio",
  "serde",
- "serde-aux",
  "serde_json",
  "tokens",
  "tokens-core",

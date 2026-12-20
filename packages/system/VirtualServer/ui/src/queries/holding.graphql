@@ -1,0 +1,4 @@
+{
+  user
+  holding { account reserved inUse reservedText inUseText waiting waitingText avgCostText giveBackText giveBackPerMbText giveBackFeePct costInUseText costInUsePerMbText spotText surgeOn surgePct takenText allowanceText historyOn historyPriceText }
+}

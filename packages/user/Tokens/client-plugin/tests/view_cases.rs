@@ -575,7 +575,7 @@ const MOVEMENTS: &[(&str, Place, Place, &str, &str, &str)] = &[
         ("vserver", "alice"),
         "outgoing",
         "alice",
-        "Bought fuel",
+        "Fuel refill",
     ),
     (
         "fueled",
@@ -583,7 +583,7 @@ const MOVEMENTS: &[(&str, Place, Place, &str, &str, &str)] = &[
         ("vserver", "alice"),
         "neither",
         "alice",
-        "@genesis gave you fuel",
+        "Fuel refill from @genesis",
     ),
     (
         "fueled",
@@ -591,7 +591,7 @@ const MOVEMENTS: &[(&str, Place, Place, &str, &str, &str)] = &[
         ("vserver", "alice"),
         "neither",
         "alice",
-        "Fuel was added for you",
+        "Fuel refill",
     ),
     (
         "fueled",
