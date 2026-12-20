@@ -303,6 +303,9 @@ mod service {
         fee_base: u64,
         fee_quote: u64,
         shares: u64,
+        /// The kept product every pool leg is priced from (`PoolRow.k`): a
+        /// number of up to 128 bits, as text.
+        product: String,
         per_share_base: Ratio,
         per_share_quote: Ratio,
     }
@@ -591,6 +594,7 @@ mod service {
                 fee_base: p.fx,
                 fee_quote: p.fy,
                 shares: p.t,
+                product: p.k.to_string(),
                 per_share_base: Ratio {
                     quote: p.x.saturating_add(p.fx),
                     base: p.t,

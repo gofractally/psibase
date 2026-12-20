@@ -112,10 +112,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "1", "quote": "5000", "feeBase": "0", "feeQuote": "0", "shares": "1" } }
+            "market": { "pool": { "base": "1", "quote": "5000", "feeBase": "0", "feeQuote": "0", "shares": "1", "product": "5000" } }
           }
         }
       },
@@ -134,10 +134,10 @@
         }
       },
       {
-        "query": "public { market(id: 2) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 2) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "1", "quote": "1", "feeBase": "0", "feeQuote": "0", "shares": "1" } }
+            "market": { "pool": { "base": "1", "quote": "1", "feeBase": "0", "feeQuote": "0", "shares": "1", "product": "1" } }
           }
         }
       },
@@ -156,10 +156,10 @@
         }
       },
       {
-        "query": "public { market(id: 3) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 3) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "2047", "quote": "1", "feeBase": "0", "feeQuote": "0", "shares": "2047" } }
+            "market": { "pool": { "base": "2047", "quote": "1", "feeBase": "0", "feeQuote": "0", "shares": "2047", "product": "2047" } }
           }
         }
       },

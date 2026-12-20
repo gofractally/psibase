@@ -23,6 +23,10 @@ pub struct Market {
     pub fx: u64,
     pub fy: u64,
     pub t: u64,
+    /// THE KEPT PRODUCT (point 6, 2): `x * y` when the pool was made and
+    /// after each entry and exit. A trade does not change it; every pool
+    /// leg is priced from it (`math::buy_cost`, `sell_proceeds`).
+    pub k: u128,
     /// Base, quote: the sum of every generation's `due` in that token.
     pub unclaimed: [u64; 2],
     /// `px` of the last trade (list 13): what the index service `ex+2`
@@ -592,10 +596,10 @@ impl Model {
     pub fn crosses(&self, market: u32, side: u8, p: Price) -> bool {
         let m = &self.markets[&market];
         if side == BID {
-            bid_crosses_pool(m.x, m.y, p, self.faults)
+            bid_crosses_pool(m.x, m.k, p, self.faults)
                 || self.best(market, ASK).is_some_and(|(k, _)| p.rank() >= k.2)
         } else {
-            ask_crosses_pool(m.x, m.y, p, self.faults)
+            ask_crosses_pool(m.x, m.y, m.k, p, self.faults)
                 || self.best(market, BID).is_some_and(|(k, _)| p.rank() <= k.2)
         }
     }
@@ -950,6 +954,7 @@ impl Run {
                 fx: 0,
                 fy: 0,
                 t,
+                k: x0 as u128 * y0 as u128,
                 unclaimed: [0, 0],
                 last: None,
                 next_g: 0,
@@ -1191,34 +1196,40 @@ impl Run {
                 }
             }
             let level = found.filter(|(k, _)| within(side, Price::from_rank(k.2), limit, f));
-            let (x, y) = (self.m.markets[&mk].x, self.m.markets[&mk].y);
+            let (x, y, k) = {
+                let m = &self.m.markets[&mk];
+                (m.x, m.y, m.k)
+            };
             let (yb, xq) = (w(y).mul(w(limit.base)), w(x).mul(w(limit.quote)));
             let pool_beats_limit = if buy { yb < xq } else { yb > xq };
             if level.is_none() && !pool_beats_limit {
                 break;
             }
-            let pool_beats_level = level.is_none_or(|(k, _)| {
-                let p = Price::from_rank(k.2);
+            // The hand-over (point 6, 4): with a level ahead the pool is
+            // taken only while its reserve stands above the level's limit
+            // on the kept product; otherwise the level comes first.
+            let pool_beats_level = level.is_none_or(|(key, _)| {
+                let p = Price::from_rank(key.2);
                 if buy {
-                    quote_floor_wide(x, p) > w(y)
+                    buy_room(x, k, p, f) > 0
                 } else {
-                    quote_ceil_wide(x, p) < w(y)
+                    sell_room(x, y, k, p, f) > 0
                 }
             });
             if pool_beats_level {
                 let mut bounds = vec![Bound::Ratio(limit)];
-                if let Some((k, _)) = level {
-                    bounds.push(Bound::Price(Price::from_rank(k.2)));
+                if let Some((key, _)) = level {
+                    bounds.push(Bound::Price(Price::from_rank(key.2)));
                 }
                 if buy {
-                    let mut dx = buy_pool_leg(x, y, l.left, &bounds, f, |_, _| true);
+                    let mut dx = buy_pool_leg(x, y, k, l.left, &bounds, f, |_, _| true);
                     if dx > 0 {
-                        let dy = narrow(buy_cost(x, y, dx, f))?;
+                        let dy = narrow(buy_cost(x, y, k, dx, f))?;
                         if f.has(Fault::MinPoolIgnored) && dx == x - 1 && l.left > dx {
                             // PLANTED: the pool's last atom goes with the leg, for nothing more.
                             dx = x;
                         }
-                        let fee = fee(dy, ppm);
+                        let fee = fee(dy, ppm, f);
                         spent += dy as u128 + fee as u128;
                         if spent > funds {
                             return no("insufficient funds");
@@ -1244,11 +1255,11 @@ impl Run {
                         continue;
                     }
                 } else {
-                    let dx = sell_pool_leg(x, y, l.left, &bounds, f, |_, _| true);
-                    let dy = sell_proceeds(x, y, dx, f);
+                    let dx = sell_pool_leg(x, y, k, l.left, &bounds, f, |_, _| true);
+                    let dy = sell_proceeds(x, y, k, dx, f);
                     // A pool leg that would pay nothing is not made (H2, N1).
                     if dx > 0 && dy > 0 {
-                        let fee = fee(dx, ppm);
+                        let fee = fee(dx, ppm, f);
                         spent += dx as u128 + fee as u128;
                         if spent > funds {
                             return no("insufficient funds");
@@ -1304,7 +1315,7 @@ impl Run {
                 }
                 (d, d, q)
             };
-            let fee = fee(gives, ppm);
+            let fee = fee(gives, ppm, f);
             spent += gives as u128 + fee as u128;
             if spent > funds {
                 return no("insufficient funds");
@@ -1873,16 +1884,17 @@ impl Run {
             let stop;
             if sell {
                 let more = |dx: u64, dy: u64| {
-                    let s = dx as u128 + fee(dx, ppm) as u128;
+                    let s = dx as u128 + fee(dx, ppm, f) as u128;
                     s <= a as u128
                         && w(a as u128 - s).mul(w(ry - dy as u128))
                             >= w(b as u128 + dy as u128).mul(w(rx + s))
                 };
-                let dx = sell_pool_leg(m.x, m.y, a, &bounds, f, more);
-                let dy = sell_proceeds(m.x, m.y, dx, f);
-                stop = dx >= u64::MAX - m.x || !more(dx + 1, sell_proceeds(m.x, m.y, dx + 1, f));
+                let dx = sell_pool_leg(m.x, m.y, m.k, a, &bounds, f, more);
+                let dy = sell_proceeds(m.x, m.y, m.k, dx, f);
+                stop =
+                    dx >= u64::MAX - m.x || !more(dx + 1, sell_proceeds(m.x, m.y, m.k, dx + 1, f));
                 if dx > 0 && dy > 0 {
-                    let fe = fee(dx, ppm);
+                    let fe = fee(dx, ppm, f);
                     a -= dx + fe;
                     b = add(b, dy)?;
                     let m = self.mk(mk);
@@ -1898,16 +1910,16 @@ impl Run {
                 }
             } else {
                 let more = |dx: u64, dy: u128| {
-                    let s = dy + fee(dy.min(u64::MAX as u128) as u64, ppm) as u128;
+                    let s = dy + fee(dy.min(u64::MAX as u128) as u64, ppm, f) as u128;
                     s <= b as u128
                         && w(b as u128 - s).mul(w(rx - dx as u128))
                             >= w(a as u128 + dx as u128).mul(w(ry + s))
                 };
-                let dx = buy_pool_leg(m.x, m.y, u64::MAX, &bounds, f, more);
-                stop = dx + 1 >= m.x || !more(dx + 1, buy_cost(m.x, m.y, dx + 1, f));
+                let dx = buy_pool_leg(m.x, m.y, m.k, u64::MAX, &bounds, f, more);
+                stop = dx + 1 >= m.x || !more(dx + 1, buy_cost(m.x, m.y, m.k, dx + 1, f));
                 if dx > 0 {
-                    let dy = narrow(buy_cost(m.x, m.y, dx, f))?;
-                    let fe = fee(dy, ppm);
+                    let dy = narrow(buy_cost(m.x, m.y, m.k, dx, f))?;
+                    let fe = fee(dy, ppm, f);
                     b -= dy + fe;
                     a = add(a, dx)?;
                     let m = self.mk(mk);
@@ -1939,7 +1951,7 @@ impl Run {
             let (d, gives, delivers, cap) = if sell {
                 let cap = max_base(gen.r, p);
                 let d = largest(cap.min(a), |d| {
-                    let fe = fee(d, ppm) as u128;
+                    let fe = fee(d, ppm, f) as u128;
                     let s = d as u128 + fe;
                     let q = quote_floor(d, p).expect("at most R") as u128;
                     s <= a as u128
@@ -1951,7 +1963,7 @@ impl Run {
                     let Some(q) = quote_ceil(d, p) else {
                         return false;
                     };
-                    let fe = fee(q, ppm) as u128;
+                    let fe = fee(q, ppm, f) as u128;
                     let s = q as u128 + fe;
                     s <= b as u128
                         && w(b as u128 - s).mul(w(rx)) >= w(a as u128 + d as u128).mul(w(ry + fe))
@@ -1962,7 +1974,7 @@ impl Run {
                 // Nothing fits, or it would pay nothing (H2).
                 break;
             }
-            let fe = fee(gives, ppm);
+            let fe = fee(gives, ppm, f);
             let grown = gen
                 .acc
                 .checked_add(acc_step(gives, gen.s))
@@ -2073,6 +2085,11 @@ impl Run {
             m.y = add(m.y, py)?;
             m.fy = add(m.fy, pfy)?;
             m.t += sh;
+            if !f.has(Fault::ProductNotSetAtEntry) {
+                // The kept product is set again from the reserves as they
+                // stand now (point 6, 2).
+                m.k = m.x as u128 * m.y as u128;
+            }
         }
         // Transfers: the levels' deliveries; the payment for them; the net
         // of each token between the entrant and the pool; the shares.
@@ -2236,6 +2253,9 @@ impl Run {
             m.fx -= ofx;
             m.fy -= ofy;
             m.t -= shares;
+            if !f.has(Fault::ProductNotSetAtExit) {
+                m.k = m.x as u128 * m.y as u128;
+            }
         }
         let data = Data::new("exit", mk).deal(gx, gy);
         let me = Address::spot(&self.sender);

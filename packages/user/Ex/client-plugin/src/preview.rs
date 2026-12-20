@@ -135,6 +135,7 @@ pub fn model(open: &Open, funds: Option<(u64, u64)>) -> Model {
             fx: m.fx,
             fy: m.fy,
             t: m.t,
+            k: m.k,
             unclaimed: [0, 0],
             last: None,
             next_g,

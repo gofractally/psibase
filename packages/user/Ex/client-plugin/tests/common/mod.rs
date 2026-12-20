@@ -2057,6 +2057,14 @@ pub fn agrees(held: &Picture, fresh: &Picture) -> Result<(), String> {
                 (f.x, f.y, f.t, f.fx, f.fy)
             ));
         }
+        // The product the pool keeps is not in any event: the picture keeps
+        // it by the rule (set where the shares change), a fresh read asks it.
+        if h.k != f.k {
+            return Err(format!(
+                "the list: the kept product of market {id}: {} != {}",
+                h.k, f.k
+            ));
+        }
         if (h.last, h.prev_close, h.day) != (f.last, f.prev_close, f.day) {
             return Err(format!(
                 "the list: last, prevClose, day of market {id}: {:?} != {:?}",
@@ -2072,6 +2080,12 @@ pub fn agrees(held: &Picture, fresh: &Picture) -> Result<(), String> {
     let (h, f) = (&ho.market, &fo.market);
     if (h.x, h.y, h.t, h.fx, h.fy) != (f.x, f.y, f.t, f.fx, f.fy) {
         return Err("the open market's pool".into());
+    }
+    if h.k != f.k {
+        return Err(format!(
+            "the open market's kept product: {} != {}",
+            h.k, f.k
+        ));
     }
     if (h.last, h.prev_close, h.day) != (f.last, f.prev_close, f.day) {
         return Err(format!(

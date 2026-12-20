@@ -697,6 +697,13 @@ impl Bench {
                     m.id, p.x, p.y
                 ));
             }
+            // I6: the pool never holds less than its kept product asks.
+            if (p.x as u128 * p.y as u128) < p.k {
+                faults.push(format!(
+                    "I6 market {}: X * Y of ({}, {}) is under the kept product {}",
+                    m.id, p.x, p.y, p.k
+                ));
+            }
         }
         // I2: a level's row holds the sum of R over its generations.
         let mut levels: BTreeMap<(u32, u8, u32), u64> = BTreeMap::new();

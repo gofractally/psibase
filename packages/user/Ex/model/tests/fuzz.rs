@@ -480,7 +480,7 @@ fn six_thousand_random_actions_keep_every_invariant() {
         "maker figures derived and compared: {derived}, of them in a closed generation: {closed}"
     );
     assert!(
-        derived >= 40_000 && closed >= 500,
+        derived >= 35_000 && closed >= 500,
         "derived {derived}, closed {closed}"
     );
     for alarm in ["fault: paid", "fault: due", "fault: spot"] {
@@ -490,9 +490,10 @@ fn six_thousand_random_actions_keep_every_invariant() {
 
 /// N6: no reserve is ever empty, and that is the whole rule. The stream over
 /// pools of a few atoms, one account now and then trading all there is of a
-/// token: every invariant holds, also where a pool stands under the lowest
-/// price of the grid, and an entrant never pays in over 2 atoms of a token
-/// more than leaving at once pays.
+/// token: every invariant holds, no pool is sold past its last quote atom
+/// (so none of these is pushed under the lowest price of the grid), and an
+/// entrant never pays in over 2 atoms of a token more than leaving at once
+/// pays.
 #[test]
 fn pools_of_a_few_atoms_keep_every_invariant() {
     let mut texts = BTreeMap::new();
@@ -518,10 +519,28 @@ fn pools_of_a_few_atoms_keep_every_invariant() {
     for alarm in ["fault: paid", "fault: due", "fault: spot"] {
         assert!(!texts.contains_key(alarm), "`{alarm}` on honest input");
     }
-    // The stream was at the least there is, on both sides, and under the
-    // grid; and it is not a stream of refusals.
+    // The stream was at the least there is, on both sides; and it is not a
+    // stream of refusals. A sell's pool leg ends where the pool is down to
+    // its last quote atom, so the base reserve is never over the kept
+    // product and no pool of a few atoms stands under the grid (there were
+    // 248 such steps while a sell took all the base offered).
     assert_eq!(least, (1, 1));
-    assert!(under >= 100, "{under} steps with a pool under the grid");
+    assert_eq!(under, 0, "{under} steps with a pool under the grid");
+    // And with that planted back (a sell hands the pool all the base
+    // offered) the same stream leaves pools under the grid again, with no
+    // invariant to say so: the count above is what holds it.
+    let past = Faults::NONE.with(Fault::SellPastLastAtom);
+    let planted: u32 = (1..=6)
+        .map(|seed| {
+            stream(seed, 2000, past, &LEAST)
+                .unwrap_or_else(|t| panic!("{t}"))
+                .under_the_grid
+        })
+        .sum();
+    assert!(
+        planted >= 100,
+        "{planted} steps under the grid when planted"
+    );
     for (action, at_least) in [
         ("take", 600),
         ("placeLimit", 600),

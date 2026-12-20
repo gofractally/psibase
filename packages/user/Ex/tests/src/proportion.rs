@@ -120,6 +120,7 @@ fn pool_of(id: u32, x: u64, y: u64, fx: u64, fy: u64, t: u64) -> PoolRow {
         fx,
         fy,
         t,
+        k: x as u128 * y as u128,
         unclaimed_base: 0,
         unclaimed_quote: 0,
         next_g: 0,
@@ -158,7 +159,7 @@ fn two_markets() -> Asked {
         ],
         pools: vec![
             pool_of(1, 5_000_000_000, 70_000_000, 11, 13, 5_000_000_000),
-            pool_of(7, 999_375_586, 100_062_480_414, 0, 62_481, 1_000_000_000),
+            pool_of(7, 999_375_586, 100_062_480_414, 0, 62_543, 1_000_000_000),
         ],
         log: RefCell::new(Vec::new()),
     }
@@ -173,18 +174,18 @@ fn the_read_asks_for_the_market_and_its_pool_and_nothing_else() {
     let mut world = two_markets();
     let the_two = |market: u32| vec![format!("market {market}"), format!("pool {market}")];
     let cases: [(u32, u32, u64, rules::R<u64>); 18] = [
-        // 1,000,000 * 100,062,542,895 / 999,375,586 = 100,125,062.39.
+        // 1,000,000 * 100,062,542,957 / 999,375,586 = 100,125,062.45.
         (7, 21, 1_000_000, Ok(100_125_063)),
-        // 100,000,000 * 999,375,586 / 100,062,542,895 = 998,750.94.
+        // 100,000,000 * 999,375,586 / 100,062,542,957 = 998,750.94.
         (7, 22, 100_000_000, Ok(998_751)),
         // One atom: 100.125..., and 0.00998...: the least whole amount.
         (7, 21, 1, Ok(101)),
         (7, 22, 1, Ok(1)),
         // An exact ratio is not rounded: a whole row of one token asks for
         // the whole row of the other, and twice the one for twice the other.
-        (7, 21, 999_375_586, Ok(100_062_542_895)),
-        (7, 22, 100_062_542_895, Ok(999_375_586)),
-        (7, 21, 1_998_751_172, Ok(200_125_085_790)),
+        (7, 21, 999_375_586, Ok(100_062_542_957)),
+        (7, 22, 100_062_542_957, Ok(999_375_586)),
+        (7, 21, 1_998_751_172, Ok(200_125_085_914)),
         // The token before the amount.
         (7, 23, 5, Err(NOT_ITS_TOKEN)),
         (7, 24, 0, Err(NOT_ITS_TOKEN)),
@@ -192,16 +193,16 @@ fn the_read_asks_for_the_market_and_its_pool_and_nothing_else() {
         (7, 21, 0, Err("zero amount")),
         (7, 22, 0, Err("zero amount")),
         // The end of the u64: floor((2^64 - 1) * 999,375,586 /
-        // 100,062,542,895) base is the most whose answer fits.
+        // 100,062,542,957) base is the most whose answer fits.
         (
             7,
             21,
-            184_237_029_512_635_896,
-            Ok(18_446_744_073_709_551_564),
+            184_237_029_398_480_334,
+            Ok(18_446_744_073_709_551_568),
         ),
-        (7, 21, 184_237_029_512_635_897, Err("overflow")),
+        (7, 21, 184_237_029_398_480_335, Err("overflow")),
         (7, 21, u64::MAX, Err("overflow")),
-        (7, 22, u64::MAX, Ok(184_237_029_512_635_897)),
+        (7, 22, u64::MAX, Ok(184_237_029_398_480_335)),
         // Market 1 is answered from ITS pool: 1,000,000 of its quote (21) is
         // 1,000,000 * 5,000,000,011 / 70,000,013 = 71,428,558.3 of its base;
         // 1,000,000 of its base (22) is 14,000.003 of its quote.
@@ -277,6 +278,7 @@ fn the_service_answers_what_the_model_answers() {
                 fx,
                 fy,
                 t: 1,
+                k: x as u128 * y as u128,
                 unclaimed: [0, 0],
                 last: None,
                 next_g: 0,
@@ -1025,6 +1027,7 @@ fn twin(
             fx: pool.fx,
             fy: pool.fy,
             t: pool.t,
+            k: pool.k,
             unclaimed: [0, 0],
             last: None,
             next_g: 0,
@@ -1311,7 +1314,7 @@ fn an_entry_in_proportion_that_would_trade_is_refused() {
         lo: 5,
         hi: 6,
     };
-    let pool = pool_of(3, 999_375_586, 100_062_480_414, 0, 62_481, 1_000_000_000);
+    let pool = pool_of(3, 999_375_586, 100_062_480_414, 0, 62_543, 1_000_000_000);
     let world = Mem::of(&market, &pool, (1 << 40, 1 << 50));
     // Twice the quote: quote is sold for base. Twice the base: base is sold.
     for (base, quote, sells_base) in [

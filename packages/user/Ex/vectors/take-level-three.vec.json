@@ -127,19 +127,19 @@
       "args": { "market": 1, "mode": 0, "side": 0, "amount": "2000000", "worstPrice": { "quote": "803", "base": "8" }, "atLeast": "0" },
       "expect": {
         "refused": null,
-        "result": { "base": "1875747", "quote": "187926703", "fee": "187930", "levels": 3 },
+        "result": { "base": "1875747", "quote": "187926702", "fee": "188118", "levels": 3 },
         "transfers": [
-          { "token": 1, "from": "ex.ex.19.4315743009", "to": "ex.carol.16.0", "amount": "1001", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 801, "x": -3, "o": "0", "b": "1875747", "q": "187926703", "t": "21474836480" } },
-          { "token": 1, "from": "ex.ex.19.4315743010", "to": "ex.carol.16.0", "amount": "2003", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 802, "x": -3, "o": "0", "b": "1875747", "q": "187926703", "t": "21474836480" } },
-          { "token": 1, "from": "ex.ex.19.4315743011", "to": "ex.carol.16.0", "amount": "3001", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 803, "x": -3, "o": "0", "b": "1875747", "q": "187926703", "t": "21474836480" } },
-          { "token": 2, "from": "ex.carol.16.0", "to": "ex.ex.22.1", "amount": "602253", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "1875747", "q": "187926703", "t": "21474836480" } },
-          { "token": 2, "from": "ex.carol.16.0", "to": "ex.ex.18.1", "amount": "187512380", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "1875747", "q": "187926703", "f": "187930", "t": "21474836480" } },
-          { "token": 1, "from": "ex.ex.18.1", "to": "ex.carol.16.0", "amount": "1869742", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "1875747", "q": "187926703", "t": "21474836480" } }
+          { "token": 1, "from": "ex.ex.19.4315743009", "to": "ex.carol.16.0", "amount": "1001", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 801, "x": -3, "o": "0", "b": "1875747", "q": "187926702", "t": "21474836480" } },
+          { "token": 1, "from": "ex.ex.19.4315743010", "to": "ex.carol.16.0", "amount": "2003", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 802, "x": -3, "o": "0", "b": "1875747", "q": "187926702", "t": "21474836480" } },
+          { "token": 1, "from": "ex.ex.19.4315743011", "to": "ex.carol.16.0", "amount": "3001", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 803, "x": -3, "o": "0", "b": "1875747", "q": "187926702", "t": "21474836480" } },
+          { "token": 2, "from": "ex.carol.16.0", "to": "ex.ex.22.1", "amount": "602253", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "1875747", "q": "187926702", "t": "21474836480" } },
+          { "token": 2, "from": "ex.carol.16.0", "to": "ex.ex.18.1", "amount": "187512567", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "1875747", "q": "187926702", "f": "188118", "t": "21474836480" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.carol.16.0", "amount": "1869742", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "1875747", "q": "187926702", "t": "21474836480" } }
         ],
         "events": [
           {
             "name": "poolChanged",
-            "fields": [1, "998130258", "100187324450", "1000000000", "0", "187930", 1004]
+            "fields": [1, "998130258", "100187324449", "1000000000", "0", "188118", 1004]
           },
           {
             "name": "levelChanged",
@@ -159,8 +159,8 @@
               1,
               0,
               "1875747",
-              "187926703",
-              "187930",
+              "187926702",
+              "188118",
               "1869742",
               3,
               { "m": 3368026112, "x": -25 },
@@ -186,7 +186,7 @@
         "events": [
           {
             "name": "poolChanged",
-            "fields": [1, "998130258", "100187324450", "1000000000", "0", "187931", 1005]
+            "fields": [1, "998130258", "100187324449", "1000000000", "0", "188119", 1005]
           },
           {
             "name": "levelChanged",
@@ -214,7 +214,7 @@
         "events": [
           {
             "name": "poolChanged",
-            "fields": [1, "998130258", "100187324450", "1000000000", "0", "187932", 1006]
+            "fields": [1, "998130258", "100187324449", "1000000000", "0", "188120", 1006]
           },
           {
             "name": "levelChanged",
@@ -242,7 +242,7 @@
         "events": [
           {
             "name": "poolChanged",
-            "fields": [1, "998130258", "100187324450", "1000000000", "0", "187933", 1007]
+            "fields": [1, "998130258", "100187324449", "1000000000", "0", "188121", 1007]
           },
           {
             "name": "levelChanged",
@@ -264,19 +264,19 @@
       { "address": "ex.bob.16.0", "token": 1, "amount": "9999999993995", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 2, "amount": "10000000602250", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 1, "amount": "10000001875747", "terms": 35 },
-      { "address": "ex.carol.16.0", "token": 2, "amount": "9999811885367", "terms": 35 },
+      { "address": "ex.carol.16.0", "token": 2, "amount": "9999811885180", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.ex.18.1", "token": 1, "amount": "998130258", "terms": 33 },
-      { "address": "ex.ex.18.1", "token": 2, "amount": "100187512383", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 2, "amount": "100187512570", "terms": 33 },
       { "address": "ex.ex.22.1", "token": 2, "amount": "0", "terms": 33 }
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "998130258", "quote": "100187324450", "feeBase": "0", "feeQuote": "187933", "shares": "1000000000" } }
+            "market": { "pool": { "base": "998130258", "quote": "100187324449", "feeBase": "0", "feeQuote": "188121", "shares": "1000000000", "product": "100000000000000000000" } }
           }
         }
       },

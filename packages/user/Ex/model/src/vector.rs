@@ -507,8 +507,8 @@ pub fn finals(m: &Model) -> Value {
     let mut queries = vec![];
     for (id, mk) in &m.markets {
         queries.push(json!({
-            "query": format!("public {{ market(id: {id}) {{ pool {{ base quote feeBase feeQuote shares }} }} }}"),
-            "answer": { "public": { "market": { "pool": { "base": s(mk.x), "quote": s(mk.y), "feeBase": s(mk.fx), "feeQuote": s(mk.fy), "shares": s(mk.t) } } } }
+            "query": format!("public {{ market(id: {id}) {{ pool {{ base quote feeBase feeQuote shares product }} }} }}"),
+            "answer": { "public": { "market": { "pool": { "base": s(mk.x), "quote": s(mk.y), "feeBase": s(mk.fx), "feeQuote": s(mk.fy), "shares": s(mk.t), "product": s(mk.k) } } } }
         }));
         // What the index service answers (one block late on a chain): list 12.
         queries.push(json!({

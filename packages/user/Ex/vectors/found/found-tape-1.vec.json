@@ -137,10 +137,10 @@
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "1", "quote": "4096", "feeBase": "0", "feeQuote": "2", "shares": "1" } }
+            "market": { "pool": { "base": "1", "quote": "4096", "feeBase": "0", "feeQuote": "2", "shares": "1", "product": "4096" } }
           }
         }
       },

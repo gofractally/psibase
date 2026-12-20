@@ -134,6 +134,7 @@ fn planted(rng: &mut Rng) -> Model {
             fx,
             fy,
             t,
+            k: x as u128 * y as u128,
             unclaimed: [0, 0],
             last: None,
             next_g: 0,

@@ -8,6 +8,7 @@ import { baseFloor, compare, gridRatio, restsAt, step } from "./price";
 const M = 1_000_000n;
 const ceilDiv = (a: bigint, b: bigint): bigint => (a + b - 1n) / b;
 const min = (a: bigint, b: bigint): bigint => (a < b ? a : b);
+const max = (a: bigint, b: bigint): bigint => (a > b ? a : b);
 
 /** The whole-number square root, rounded down. */
 export function isqrt(n: bigint): bigint {
@@ -20,7 +21,31 @@ export function isqrt(n: bigint): bigint {
     }
 }
 
-export const fee = (amount: Quantity, ppm: Ppm): Quantity => ceilDiv(amount * BigInt(ppm), M);
+/**
+ * THE FEE of a part of a trade of which `amount` reaches the pool or the makers: the part `ppm` of what is HANDED OVER
+ * for it, fee included, so ceil(amount * ppm / (1,000,000 - ppm)).
+ */
+export const fee = (amount: Quantity, ppm: Ppm): Quantity => ceilDiv(amount * BigInt(ppm), M - BigInt(ppm));
+
+/**
+ * THE POOL'S LEGS, priced from the product K the pool KEEPS: X * Y when it was made and after each entry and exit. A
+ * trade does not change it, so the atom one leg rounds (always the pool's way) is given back by the next.
+ * Buying `d` costs ceil(K / (X - d)) - Y, and at least one atom; selling `d` pays Y - ceil(K / (X + d)), never all of Y.
+ */
+export const buyCost = (X: bigint, Y: bigint, K: bigint, d: bigint): bigint => (d <= 0n ? 0n : max(ceilDiv(K, X - d) - Y, 1n));
+export const sellProceeds = (X: bigint, Y: bigint, K: bigint, d: bigint): bigint => Y - min(ceilDiv(K, X + d), Y);
+/**
+ * THE HAND-OVER to an order at the price `at`: the most base a pool leg moves before that order is taken. A buy's leg
+ * ends where the base reserve would reach isqrt(K / at) + 1; a sell's where the quote reserve would reach
+ * isqrt(K * at) + 1.
+ */
+export const buyRoom = (X: bigint, K: bigint, at: Ratio): bigint => max(X - (isqrt((K * at.base) / at.quote) + 1n), 0n);
+export function sellRoom(X: bigint, Y: bigint, K: bigint, at: Ratio): bigint {
+    const limit = isqrt((K * at.quote) / at.base) + 1n;
+    return Y > limit ? max(ceilDiv(K, limit) - X, 0n) : 0n;
+}
+/** With no order ahead a sale ends where the pool is down to its LAST quote atom (a base reserve of K): base past it would be paid nothing more. */
+export const sellLastRoom = (X: bigint, Y: bigint, K: bigint): bigint => (Y > 1n ? max(K - X, 0n) : 0n);
 
 /**
  * The largest d in [0, top] with ok(d), where ok holds up to some point and not after it (ok(0) is taken to hold).
@@ -63,12 +88,12 @@ export type DepthPoint = { price: Price; pool: Quantity; orders: Quantity };
 /**
  * ENTERING THE POOL with `a` of base and `b` of quote, against the pool alone (build/actions.md rule 4; the worked
  * example is vectors/enter-worked-example). The pool's PROPORTION is that of all it holds: the reserves X, Y and the
- * fees kept beside them FX, FY. The side in excess is sold on the curve X * Y, the fee on top and INTO THE FEE POT,
- * until what is left is in that proportion; then the most shares are minted that what is left pays for, of the
- * reserves and of the pot alike. Every rounding is in the pool's favour: the fee up, what the conversion buys down,
- * shares down, what is paid in up. Returns the entry and the pool after it.
+ * fees kept beside them FX, FY. The side in excess is sold on the pool's curve (its kept product `k`), the fee INTO
+ * THE FEE POT, until what is left is in that proportion; then the most shares are minted that what is left pays for,
+ * of the reserves and of the pot alike. Every rounding is in the pool's favour: the fee up, what the conversion buys
+ * down, shares down, what is paid in up. Returns the entry and the pool after it (whose kept product is its X * Y).
  */
-export function enter(pool: Pool, a: Quantity, b: Quantity, feePpm: Ppm): { entry: PoolEntry; after: Pool } {
+export function enter(pool: Pool, a: Quantity, b: Quantity, feePpm: Ppm, k: Quantity): { entry: PoolEntry; after: Pool } {
     const before: Ratio = { quote: pool.quote, base: pool.base };
     const none: PoolEntry = { shares: 0n, sold: NOTHING, bought: NOTHING, fee: 0n, paid_in: NOTHING, returned: { base: a, quote: b }, price_before: before, price_after: before, levels: 0, whole: true, refused: null };
     if (pool.base <= 0n || pool.quote <= 0n || pool.shares <= 0n || (a <= 0n && b <= 0n)) return { entry: none, after: pool };
@@ -78,16 +103,16 @@ export function enter(pool: Pool, a: Quantity, b: Quantity, feePpm: Ppm): { entr
     const F = BigInt(feePpm), T = pool.shares, X = pool.base, Y = pool.quote, RX = X + pool.fee_base, RY = Y + pool.fee_quote; // prettier-ignore
     let p: Pool = pool, left: Pair = { base: a, quote: b }, sold = NOTHING, bought = NOTHING, charged = 0n; // prettier-ignore
     if (sells) {
-        const leg = (d: bigint) => ({ s: d + fee(d, feePpm), out: (Y * d) / (X + d) });
+        const leg = (d: bigint) => ({ s: d + fee(d, feePpm), out: sellProceeds(X, Y, k, d) });
         // One token: the short form's root is the guess; then the exact test.
-        const guess = b === 0n ? (isqrt((2n * M + F) ** 2n * X * X + 4n * (M + F) * M * a * X) - (2n * M + F) * X) / (2n * (M + F)) : 0n;
-        const d = largest(a, (d) => { const { s, out } = leg(d); return s <= a && (a - s) * (RY - out) >= (b + out) * (RX + s); }, guess); // prettier-ignore
+        const guess = b === 0n ? (isqrt((2n * M - F) ** 2n * X * X + 4n * M * (M - F) * a * X) - (2n * M - F) * X) / (2n * M) : 0n;
+        const d = largest(min(a, sellLastRoom(X, Y, k)), (d) => { const { s, out } = leg(d); return s <= a && (a - s) * (RY - out) >= (b + out) * (RX + s); }, guess); // prettier-ignore
         const { s, out } = leg(d);
         [sold, bought, charged] = [{ base: d, quote: 0n }, { base: 0n, quote: out }, s - d];
         left = { base: a - s, quote: b + out };
         p = { ...pool, base: X + d, quote: Y - out, fee_base: pool.fee_base + charged };
     } else if (buys) {
-        const leg = (d: bigint) => { const pay = ceilDiv(Y * d, X - d); return { s: pay + fee(pay, feePpm), pay }; }; // prettier-ignore
+        const leg = (d: bigint) => { const pay = buyCost(X, Y, k, d); return { s: pay + fee(pay, feePpm), pay }; }; // prettier-ignore
         const d = largest(X - 1n, (d) => { const { s } = leg(d); return s <= b && (b - s) * (RX - d) >= (a + d) * (RY + s); }); // prettier-ignore
         const { s, pay } = d > 0n ? leg(d) : { s: 0n, pay: 0n };
         [sold, bought, charged] = [{ base: 0n, quote: pay }, { base: d, quote: 0n }, s - pay];
@@ -117,7 +142,7 @@ export function enter(pool: Pool, a: Quantity, b: Quantity, feePpm: Ppm): { entr
         after,
     };
 }
-export const poolEntry = (pool: Pool, a: Quantity, b: Quantity, feePpm: Ppm): PoolEntry => enter(pool, a, b, feePpm).entry;
+export const poolEntry = (pool: Pool, a: Quantity, b: Quantity, feePpm: Ppm, k: Quantity): PoolEntry => enter(pool, a, b, feePpm, k).entry;
 
 /** One interval of the pool charts: a point of the history, or the one before it carried forward (nothing changed, no fees). */
 export type PoolRow = PoolPoint & { carried: boolean };

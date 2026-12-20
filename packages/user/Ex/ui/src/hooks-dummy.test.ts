@@ -301,8 +301,11 @@ describe("expiration and stops are the client's", () => {
         const fired = (await now(d.stops(1)))[0];
         expect(fired.state).toBe("DONE");
         expect(fired.tx).not.toBeNull();
-        // the sale that moved the price, its fee, and the stop's own one sale with its fee
-        expect(btc.spot - (await spot(d, BTC)).spot).toBe(60_000_000n + 60_000n + 1_000_000n + 1_000n);
+        // the sale that moved the price and the stop's own one sale, each with the fee its own line says. Every part of a
+        // sale (the pool, each level) pays its fee rounded up: the fee of the whole in one part, or a few atoms more
+        const fees = rowsOf(await now(d.history(null, ["FILL"], null, 2, null))).reduce((t, e) => t + (e.fee ?? 0n), 0n);
+        expect(btc.spot - (await spot(d, BTC)).spot).toBe(60_000_000n + 1_000_000n + fees);
+        expect(fees >= 60_061n + 1_002n && fees <= 60_061n + 1_002n + 3n).toBe(true);
         const sold = (await spot(d, BTC)).spot;
         for (let i = 0; i < 10; i++) d.tick_once();
         expect((await spot(d, BTC)).spot).toBe(sold);
@@ -339,7 +342,7 @@ describe("the pool", () => {
         expect(after.pool.shares - m.pool.shares).toBe(e.shares);
     });
     it("keeps the conversion's fee BESIDE the reserves, as the service does (lib/pool `enter`)", async () => {
-        const d = dummy(), m = (await now(d.market(1)))!, want = enter(m.pool, 10_000_000n, 0n, m.fee_ppm); // prettier-ignore
+        const d = dummy(), m = (await now(d.market(1)))!, want = enter(m.pool, 10_000_000n, 0n, m.fee_ppm, m.pool.base * m.pool.quote); // prettier-ignore
         expect(want.entry.fee).toBeGreaterThan(0n);
         await d.enter_pool(1, 10_000_000n, 0n, 0n);
         const after = (await now(d.market(1)))!.pool;
@@ -355,6 +358,30 @@ describe("the pool", () => {
         expect(shares.spot - (await spot(d, m.share_token)).spot).toBe(100_000_000n);
         expect((await spot(d, BTC)).spot - btc.spot).toBeGreaterThanOrEqual((m.pool.base * 100_000_000n) / m.pool.shares);
         expect((await spot(d, USD)).spot - usd.spot).toBeGreaterThanOrEqual((m.pool.quote * 100_000_000n) / m.pool.shares);
+    });
+    it("is priced from the product it keeps: a trade does not change it, an entry and an exit set it again", async () => {
+        const d = dummy();
+        // 3 : 10 keeps 30 (no fee: the figures are the pool's alone)
+        expect((await d.create_market(4, USD, 3n, 10n, 0)).state).toBe("APPLIED");
+        const id = (await now(d.markets(100, null))).at(-1)!.id;
+        const pool = async () => { const p = (await now(d.market(id)))!.pool; return [p.base, p.quote, p.shares]; }; // prettier-ignore
+        const sell = { quote: 1n, base: 1_000_000_000n }, buy = { quote: 1_000_000_000n, base: 1n }; // prettier-ignore
+        // one sold is paid 10 - ceil(30 / 4) = 2: the pool stands at 4 : 8, which is more than its product asks
+        expect((await d.take(id, "SELL", 1n, sell, 0n)).state).toBe("APPLIED");
+        expect(await pool()).toEqual([4n, 8n, 3n]);
+        // one bought back costs ceil(30 / 3) - 8 = 2, from the product kept (from the reserves as they stand: ceil(8 / 3) = 3)
+        expect((await d.take(id, "BUY", 1n, buy, 0n)).state).toBe("APPLIED");
+        expect(await pool()).toEqual([3n, 10n, 3n]);
+        // an entry sets it: 6 : 20 keeps 120, and one sold is paid 20 - ceil(120 / 7) = 2 (on the 30 of before: 15)
+        expect((await d.enter_pool(id, 3n, 10n, 0n)).state).toBe("APPLIED");
+        expect(await pool()).toEqual([6n, 20n, 6n]);
+        expect((await d.take(id, "SELL", 1n, sell, 0n)).state).toBe("APPLIED");
+        expect(await pool()).toEqual([7n, 18n, 6n]);
+        // an exit sets it: half the shares take 3 and 9, 4 : 9 keeps 36, and one bought costs ceil(36 / 3) - 9 = 3 (on the 120 of before: 31)
+        expect((await d.exit_pool(id, 3n, 0n, 0n)).state).toBe("APPLIED");
+        expect(await pool()).toEqual([4n, 9n, 3n]);
+        expect((await d.take(id, "BUY", 1n, buy, 0n)).state).toBe("APPLIED");
+        expect(await pool()).toEqual([3n, 12n, 3n]);
     });
     it("a market is made by anybody: listed with an unnamed share token; a pool with none of a token and a twin are refused", async () => {
         const d = dummy(), count = (await now(d.markets(100, null))).length; // prettier-ignore

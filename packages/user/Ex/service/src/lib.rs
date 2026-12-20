@@ -474,6 +474,10 @@ pub mod tables {
         pub fx: u64,
         pub fy: u64,
         pub t: u64,
+        /// THE KEPT PRODUCT (point 6, 2): `x * y` when the pool was made
+        /// and after each entry and exit. A trade does not change it; every
+        /// pool leg is priced from it (`math::buy_cost`, `sell_proceeds`).
+        pub k: u128,
         pub unclaimed_base: u64,
         pub unclaimed_quote: u64,
         /// The number the market's next generation takes (list 13): one

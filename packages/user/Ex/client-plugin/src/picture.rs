@@ -192,6 +192,11 @@ pub struct MarketP {
     pub t: u64,
     pub fx: u64,
     pub fy: u64,
+    /// The kept product every pool leg is priced from (point 6, 2): the
+    /// query's `product` at the load; after it, `x * y` of each event 1
+    /// that changed the shares (the creation, an entry, an exit: the only
+    /// things that set it), and unchanged by one that did not (a trade).
+    pub k: u128,
     pub last: Option<Px>,
     pub prev_close: Option<Px>,
     pub day: Option<Candle>,
@@ -238,6 +243,9 @@ impl MarketP {
         } = *e
         {
             if market == self.id {
+                if t != self.t {
+                    self.k = x as u128 * y as u128;
+                }
                 (self.x, self.y, self.t, self.fx, self.fy) = (x, y, t, fx, fy);
             }
         }

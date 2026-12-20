@@ -211,7 +211,7 @@ pub fn event(body: &[u8], service: u64) -> Option<Ev> {
 // literal (`after: 12884901888`); in quotes it is refused ("expected type
 // Int"). A connection's cursor is a string (`after: "7"`).
 
-const MARKET: &str = "id base quote basePrecision feePpm shareToken sidePoolOf pool { base quote feeBase feeQuote shares } last { m x } prevClose { m x } day { start open { m x } high { m x } low { m x } close { m x } base quote } bestBid { m x } bestAsk { m x }";
+const MARKET: &str = "id base quote basePrecision feePpm shareToken sidePoolOf pool { base quote feeBase feeQuote shares product } last { m x } prevClose { m x } day { start open { m x } high { m x } low { m x } close { m x } base quote } bestBid { m x } bestAsk { m x }";
 const LEVEL: &str =
     "edges { node { price { m x } generation remaining shares acc } } pageInfo { hasNextPage }";
 const TRADE: &str = "seq side base quote px { m x } time";
@@ -443,6 +443,8 @@ struct JPool {
     fee_quote: u64,
     #[serde(deserialize_with = "u64_any")]
     shares: u64,
+    #[serde(deserialize_with = "u128_text")]
+    product: u128,
 }
 
 /// A printed price: two JSON numbers.
@@ -515,6 +517,7 @@ impl JMarket {
             t: self.pool.shares,
             fx: self.pool.fee_base,
             fy: self.pool.fee_quote,
+            k: self.pool.product,
             last: self.last.map(JPx::pair),
             prev_close: self.prev_close.map(JPx::pair),
             day: self.day.as_ref().map(JCandle::candle),

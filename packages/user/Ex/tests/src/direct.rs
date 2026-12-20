@@ -29,7 +29,7 @@ fn the_pinned_pool_leg_moves_the_tokens_it_says(chain: Chain) -> Result<(), Erro
     let t = b.take(bob, market, 0, 0, 1_000_000, ratio(801, 8), 0);
     assert_eq!(
         (t.u64("base"), t.u64("quote"), t.u64("fee"), t.u64("levels")),
-        (624_414, 62_480_414, 62_481, 0)
+        (624_414, 62_480_414, 62_543, 0)
     );
     assert_eq!(
         t.sent.len(),
@@ -38,11 +38,17 @@ fn the_pinned_pool_leg_moves_the_tokens_it_says(chain: Chain) -> Result<(), Erro
         t.sent
     );
     assert_eq!(b.spot(bob, base), had_base + 624_414);
-    assert_eq!(b.spot(bob, quote), had_quote - 62_542_895);
+    assert_eq!(b.spot(bob, quote), had_quote - 62_542_957);
     let p = b.pool(market);
     assert_eq!(
-        (p.x, p.y, p.fx, p.fy),
-        (999_375_586, 100_062_480_414, 0, 62_481)
+        (p.x, p.y, p.fx, p.fy, p.k),
+        (
+            999_375_586,
+            100_062_480_414,
+            0,
+            62_543,
+            100_000_000_000_000_000_000
+        )
     );
     b.sound();
     Ok(())
@@ -764,9 +770,10 @@ fn a_bid_that_earned_more_than_a_u64_since_it_joined_is_paid(chain: Chain) -> Re
         )
         .u64("order");
     assert_eq!(had - b.spot(mallory, quote), 512);
-    // 2^55 - 1,000,000 through the pool (999,999 quote: it then stands at the bid's own price, 2^55 base
-    // atoms to its last quote atom) and D1 into the level for 256.
-    let through = (1u64 << 55) - 1_000_000;
+    // 10^12 - 1,000,000 through the pool (999,999 quote: on its kept product, 10^12, the pool then holds
+    // 10^12 base atoms to its last quote atom, and no base more is handed to it) and D1 into the level
+    // for 256.
+    let through = 1_000_000_000_000 - 1_000_000;
     let t = b.take(bob, market, 0, 1, through + D1, bottom(), 0);
     assert_eq!(
         (t.u64("base"), t.u64("quote")),

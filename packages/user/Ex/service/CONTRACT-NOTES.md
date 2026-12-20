@@ -817,6 +817,97 @@ The owner's ruling (first hand): no minimum reserve beyond what the arithmetic i
   - the entry's conversion may buy the last atom: `adv-first-inflation` step 42,
     `attempt to divide by zero`; with the old floor: step 43 gives 27 shares where 36 are
     stated.
+## Point 6: the spot arithmetic follows the tested model, to the atom (2026-12-20)
+
+The coordinator's decision (a detail, changeable): the tested model of the exchange's arithmetic
+is the reference, and ours follows it to the atom. The reasons, the formulas and what each means
+are in the model's notes (`model/CONTRACT-NOTES.md`, the section of the same name). This section
+is items 1, 2 and 4 of that point as the service has them (one commit: each alone leaves the
+pinned figures of the others wrong).
+
+- THE DECLARED SHAPE THAT CHANGED: `PoolRow` has `k: u128` (after `t`), the product the pool
+  keeps. The query service's `Pool` answers it as `product` (text: it is up to 128 bits). No
+  action, argument, event or refusal text changed, and no event carries `k`: a reader of the
+  events keeps it himself (it is `base * quote` of the `poolChanged` whose `shares` differ from
+  the one before, and the `product` of the query when he starts).
+- WHAT CHANGED IN `service/`, all of it:
+  - `lib.rs`: the field, with its comment.
+  - `math.rs`:
+    - `fee(a, fee_ppm) = ceil(a * fee_ppm / (10^6 - fee_ppm))` (it was `/ 10^6`). `MAX_FEE_PPM`
+      is 100,000 as it was, so the divisor is 900,000 at least.
+    - `buy_cost(x, y, k, dx) = max(ceil(k / (x - dx)) - y, 1)` for `dx >= 1` and
+      `sell_proceeds(x, y, k, dx) = y - min(ceil(k / (x + dx)), y)` (they were
+      `ceil(y * dx / (x - dx))` and `floor(y * dx / (x + dx))`). The floor of one atom on a buy
+      is ours (the model's notes say where it is needed).
+    - `base_limit(k, p) = isqrt(floor(k / p)) + 1`, `quote_limit(k, p) = isqrt(floor(k * p)) + 1`
+      (128 bits wide by `mul_wide` and `div_wide`; a limit over 128 bits means no room),
+      `buy_room(x, k, p) = x - base_limit`, `sell_room(x, y, k, p) = ceil(k / quote_limit) - x`
+      where `y > quote_limit`, else 0, and `sell_last_room(x, y, k) = k - x` where `y > 1`,
+      else 0 (a sell's pool leg ends where the pool is down to its last quote atom). `isqrt`
+      and `ceil_div` are new.
+    - `buy_pool_leg(x, y, k, left, level, l)` and `sell_pool_leg(..)`: the largest leg within
+      `left`, within the room before the level ahead (if one is), within the pool's last atom
+      (a buy: `x - 1`; a sell: `sell_last_room`), and within the taker's worst price `l` on the
+      reserves as they stand after the leg. `buy_within` and `sell_within` are that last test.
+    - `bid_crosses_pool(x, k, p)` and `ask_crosses_pool(x, y, k, p)`: room for one atom.
+    - GONE: `Bound`, `buy_fits`, `sell_fits`, `pool_cheaper_than`, `pool_better_than` (the
+      hand-over by the reserves as they stood). `pool_cheaper_than_limit` and
+      `pool_better_than_limit` (the worst price before any leg) stay.
+  - `rules.rs`: `createMarket` sets `k`; a take's legs and the entry's conversion read `k` and
+    ask the room before the level ahead in place of the comparison of prices; the entry's
+    conversion, when it sells, also holds `sell_last_room`; `enterPool`, `enterInProportion`
+    and `exitPool` set `k = x * y` once the shares have changed; a post-only order's test of the
+    pool takes `k`.
+- THE QUERY SERVICE: `Pool.product`. Nothing else: `inProportion` reads the reserves and the
+  pot, not `k`, and its figures did not move.
+- WHAT IS NOW DIFFERENT FOR A PERSON:
+  - the fee of every take and of an entry's conversion is a little more: 62,543 where it was
+    62,481 on the pinned leg of 62,480,414 (`pool-leg-pinned`), one part in a thousand of what
+    is handed over, not of what arrives;
+  - the atom a pool leg rounds is given back by the next leg (a walk there and back ends where
+    it began), where it stayed in the pool before;
+  - a sell is filled only as far as the pool pays for it: the rest of the amount comes back in
+    the answer (a part fill, as at a worst price), where the pool took all of it before;
+  - an order rests, and a take hands over to it, at a point that is at most a few atoms from
+    where it was.
+- VECTORS: every file was written again (the final pool query asks `product`). The model's notes
+  list what was re-scripted and what is new (`take-pool-product`, `take-worst-before-ask`); the
+  package's own `tests/vectors-b/pool-leg-pinned` has the model's new figures on its 8 lines of
+  figures.
+- TESTS: `math::tests`: `the_fee_is_inside_what_is_handed_over`,
+  `the_pool_is_priced_from_its_kept_product`, `the_least_pool`, `the_hand_over` (the tested
+  model's own figures: before an ask at 150.25 the pool sells 832,293 base for 124,947,944;
+  before a bid at 149.75 it takes 834,377 for 125,052,209). `direct::` and `proportion::` with
+  their figures moved to the model's. THE AUDIT every vector and stream is checked by
+  (`tests/src/driver.rs`, `bench.rs`) no longer says "X * Y fell in a take" (it may, by what a
+  leg rounds): it says "the kept product moved with the shares unchanged" and "X * Y is under
+  the kept product".
+- PLANTED in `service/src` (and one in the query service), each run alone and put back, each
+  red:
+  - the fee on top again (`PPM` for `PPM - fee_ppm`): `pool-leg-pinned` step 1, fee 62,481
+    where 62,543 is stated;
+  - a buy priced from the reserves as they stand: `take-pool-product` step 2 costs 2 where 1
+    is stated; a sell so: `adv-rounding-small-trades` step 2 is paid 100 where 101 is stated;
+  - `k` not set at creation: `create-first-shares`, the final query (and every leg after it);
+    not set after an entry: `enter-worked-example`, the final query; not set after an exit:
+    `exit-with-pot`;
+  - a buy's hand-over one atom later, and one atom sooner: `adv-dust-minimum-orders` step 42
+    (19,419,741 and 19,419,739 base where 19,419,740 is stated);
+  - a sell's hand-over one atom later: `enter-level-part` step 2; one atom sooner:
+    `claim-past-u64-bid` step 2;
+  - a buy with no floor of one atom: `take-pool-product` step 2 costs 0 where 1 is stated;
+  - the entry's conversion without the hand-over to the order ahead, selling:
+    `enter-level-part` step 2 (4,985,066 sold and no level crossed where 4,997,289 are
+    stated); buying: `enter-through-asks` step 2;
+  - a sell past the pool's last quote atom: `take-pool-minimum` step 5 sells all
+    1,000,000,000,000 for 79 (and a fee of 1,001,001,002) where 78,999,999 is stated; the
+    entry's conversion so: `adv-first-inflation` step 43;
+  - the worst price not held where an order is ahead, buying: `take-worst-before-ask` step 2
+    (the ask sells 112,275 where 112,284 is stated; no other vector noticed, which is why
+    that vector was added); selling: `claim-bid-pinned` step 2;
+  - the query's `product` answered from the reserves: `pool-leg-pinned`, the final query
+    (100,000,000,000,354,772,604 where 100,000,000,000,000,000,000 is stated).
+
 ## Building and testing
 
 - The tests are compiled into the service crate (`#[path]` module in `service/src/lib.rs`): the

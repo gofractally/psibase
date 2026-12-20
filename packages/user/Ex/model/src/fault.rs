@@ -44,6 +44,13 @@ faults! {
     TakeBuyRoundsDown = "take-level", "a buy's level payment rounded down";
     TakeSellRoundsUp = "take-level", "a sell's level proceeds rounded up";
     TakeFeeNotTaken = "take-pool", "no fee on a take";
+    FeeOnTop = "take-pool", "the fee as a part of what reaches the pool or the makers, on top of it (the form before point 6)";
+    LegFromReserves = "take-pool", "a pool leg priced from the reserves as they stand, not from the kept product";
+    FreeLeg = "take-pool", "a buy inside the pool's rounding costs nothing";
+    HandOverOff = "take-level", "a pool leg before a level ends one atom past the hand-over";
+    SellPastLastAtom = "take-pool", "a sell hands the pool base past where it is down to its last quote atom";
+    ProductNotSetAtEntry = "enter", "the kept product not set again after an entry";
+    ProductNotSetAtExit = "exit", "the kept product not set again after an exit";
     LevelLimitOffByOne = "take-limit", "one level more than max_levels";
     AtLeastIgnored = "take-limit", "atLeast not tested";
     MinPoolIgnored = "take-pool", "a buy may take the pool's last atom of the base";

@@ -249,16 +249,21 @@ pub fn check_step(
             continue;
         };
         let (t0, t1) = (w(b.t), w(a.t));
-        if w(a.x).mul(w(a.y)).mul(t0).mul(t0) < w(b.x).mul(w(b.y)).mul(t1).mul(t1) {
-            return fail(format!(
-                "share value: market {id}: sqrt(X*Y) per share fell"
-            ));
+        // The pool's size is its kept product: a trade does not change it,
+        // an entry and an exit set it again from the reserves.
+        if w(a.k).mul(t0).mul(t0) < w(b.k).mul(t1).mul(t1) {
+            return fail(format!("share value: market {id}: sqrt(k) per share fell"));
         }
         if w(a.fx).mul(t0) < w(b.fx).mul(t1) || w(a.fy).mul(t0) < w(b.fy).mul(t1) {
             return fail(format!("share value: market {id}: the pot per share fell"));
         }
-        if a.t == b.t && w(a.x).mul(w(a.y)) < w(b.x).mul(w(b.y)) {
-            return fail(format!("I6: market {id}: X*Y fell"));
+        if a.t == b.t && a.k != b.k {
+            return fail(format!(
+                "I6: market {id}: the kept product moved in a trade"
+            ));
+        }
+        if w(a.x).mul(w(a.y)) < w(a.k) {
+            return fail(format!("I6: market {id}: X*Y is under the kept product"));
         }
     }
     Ok(())

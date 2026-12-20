@@ -110,16 +110,16 @@
       "args": { "market": 1, "mode": 0, "side": 0, "amount": "4611545280939032576", "worstPrice": { "quote": "1", "base": "1073741824" }, "atLeast": "4611545280939032576" },
       "expect": {
         "refused": null,
-        "result": { "base": "4611545280939032576", "quote": "4294836224", "fee": "4294837", "levels": 1 },
+        "result": { "base": "4611545280939032576", "quote": "4294836224", "fee": "4299136", "levels": 1 },
         "transfers": [
           { "token": 1, "from": "ex.ex.19.4313383424", "to": "ex.carol.16.0", "amount": "4611545280939032576", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 512, "x": -39, "o": "0", "b": "4611545280939032576", "q": "4294836224", "t": "17179869184" } },
           { "token": 2, "from": "ex.carol.16.0", "to": "ex.ex.22.1", "amount": "4294836224", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "4611545280939032576", "q": "4294836224", "t": "17179869184" } },
-          { "token": 2, "from": "ex.carol.16.0", "to": "ex.ex.18.1", "amount": "4294837", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "4611545280939032576", "q": "4294836224", "f": "4294837", "t": "17179869184" } }
+          { "token": 2, "from": "ex.carol.16.0", "to": "ex.ex.18.1", "amount": "4299136", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "4611545280939032576", "q": "4294836224", "f": "4299136", "t": "17179869184" } }
         ],
         "events": [
           {
             "name": "poolChanged",
-            "fields": [1, "8796093022208", "8192", "17592186044416", "0", "4294842", 1003]
+            "fields": [1, "8796093022208", "8192", "17592186044416", "0", "4299141", 1003]
           },
           {
             "name": "levelChanged",
@@ -132,7 +132,7 @@
               0,
               "4611545280939032576",
               "4294836224",
-              "4294837",
+              "4299136",
               "0",
               1,
               { "m": 2147483648, "x": -61 },
@@ -209,7 +209,7 @@
         "events": [
           {
             "name": "poolChanged",
-            "fields": [1, "8796093022208", "8192", "17592186044416", "0", "4294844", 1006]
+            "fields": [1, "8796093022208", "8192", "17592186044416", "0", "4299143", 1006]
           },
           {
             "name": "levelChanged",
@@ -243,20 +243,20 @@
       { "address": "ex.alice.16.0", "token": 3, "amount": "17592186044416", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 1, "amount": "0", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 1, "amount": "4611555176543682560", "terms": 35 },
-      { "address": "ex.carol.16.0", "token": 2, "amount": "9995700863812", "terms": 35 },
+      { "address": "ex.carol.16.0", "token": 2, "amount": "9995700859513", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 1, "amount": "0", "terms": 35 },
       { "address": "ex.erin.16.0", "token": 1, "amount": "0", "terms": 35 },
       { "address": "ex.ex.18.1", "token": 1, "amount": "8796093022208", "terms": 33 },
-      { "address": "ex.ex.18.1", "token": 2, "amount": "4303036", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 2, "amount": "4307335", "terms": 33 },
       { "address": "ex.ex.19.4313383424", "token": 1, "amount": "4611825656404115456", "terms": 1 },
       { "address": "ex.ex.22.1", "token": 2, "amount": "4294837248", "terms": 33 }
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "8796093022208", "quote": "8192", "feeBase": "0", "feeQuote": "4294844", "shares": "17592186044416" } }
+            "market": { "pool": { "base": "8796093022208", "quote": "8192", "feeBase": "0", "feeQuote": "4299143", "shares": "17592186044416", "product": "72057594037927936" } }
           }
         }
       },

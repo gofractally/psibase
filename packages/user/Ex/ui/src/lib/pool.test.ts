@@ -2,11 +2,13 @@
 import { describe, expect, it } from "vitest";
 
 import type { Level, Pool, PoolPoint } from "../hooks";
-import { carried, depthPoints, enter, isqrt, largest, poolBaseTo, poolEntry, sharesWorth } from "./pool";
+import { buyCost, buyRoom, carried, depthPoints, enter, fee, isqrt, largest, poolBaseTo, poolEntry, sellLastRoom, sellProceeds, sellRoom, sharesWorth } from "./pool";
 import { compare, gridRatio } from "./price";
 import { take } from "./take";
 
 const pool: Pool = { base: 1_000_000_000n, quote: 2_000_000_000n, fee_base: 0n, fee_quote: 0n, shares: 1_000_000_000n };
+/** The product a pool keeps when nothing was traded since its last entry or exit. */
+const K = (p: { base: bigint; quote: bigint }) => p.base * p.quote;
 
 describe("the whole-number square root", () => {
     it("is rounded down, also for numbers past 2^128", () => {
@@ -34,35 +36,47 @@ describe("the largest value that still holds", () => {
 
 describe("entering the pool with one token", () => {
     it("the worked example with the fee pot (vectors/enter-worked-example), figure for figure", () => {
-        const { entry: e, after } = enter(pool, 100_000_000n, 0n, 1000);
-        expect(e.sold).toEqual({ base: 48_784_455n, quote: 0n });
-        expect(e.fee).toBe(48_785n);
-        expect(e.bought).toEqual({ base: 0n, quote: 93_030_469n });
-        expect(e.shares).toBe(48_784_454n);
-        expect(e.paid_in).toEqual({ base: 51_166_758n, quote: 93_030_468n });
-        expect(e.returned).toEqual({ base: 2n, quote: 1n });
+        const { entry: e, after } = enter(pool, 100_000_000n, 0n, 1000, K(pool));
+        expect(e.sold).toEqual({ base: 48_784_431n, quote: 0n });
+        expect(e.fee).toBe(48_834n);
+        expect(e.bought).toEqual({ base: 0n, quote: 93_030_425n });
+        expect(e.shares).toBe(48_784_430n);
+        expect(e.paid_in).toEqual({ base: 51_166_734n, quote: 93_030_424n });
+        expect(e.returned).toEqual({ base: 1n, quote: 1n });
         expect(e.price_before).toEqual({ quote: 2_000_000_000n, base: 1_000_000_000n });
         // the pool after (the vector's poolChanged): the conversion's fee and the entrant's part of the pot are BESIDE the reserves
-        expect(after).toEqual({ base: 1_099_948_833n, quote: 1_999_999_999n, fee_base: 51_165n, fee_quote: 0n, shares: 1_048_784_454n });
+        expect(after).toEqual({ base: 1_099_948_782n, quote: 1_999_999_999n, fee_base: 51_217n, fee_quote: 0n, shares: 1_048_784_430n });
         expect(e.price_after).toEqual({ quote: after.quote, base: after.base });
     });
     it("with the other token it is the mirror (vectors/enter-quote-only): the fee is quote", () => {
-        const { entry: e, after } = enter(pool, 0n, 200_000_000n, 1000);
-        expect(e.sold).toEqual({ base: 0n, quote: 97_568_911n });
-        expect(e.fee).toBe(97_569n);
-        expect(e.bought).toEqual({ base: 46_515_235n, quote: 0n });
-        expect(e.shares).toBe(48_784_455n);
-        expect(e.paid_in).toEqual({ base: 46_515_235n, quote: 102_333_517n });
-        expect(e.returned).toEqual({ base: 0n, quote: 3n });
-        expect(after).toEqual({ base: 1_000_000_000n, quote: 2_199_897_668n, fee_base: 0n, fee_quote: 102_329n, shares: 1_048_784_455n });
+        const { entry: e, after } = enter(pool, 0n, 200_000_000n, 1000, K(pool));
+        expect(e.sold).toEqual({ base: 0n, quote: 97_568_863n });
+        expect(e.fee).toBe(97_667n);
+        expect(e.bought).toEqual({ base: 46_515_213n, quote: 0n });
+        expect(e.shares).toBe(48_784_431n);
+        expect(e.paid_in).toEqual({ base: 46_515_213n, quote: 102_333_469n });
+        expect(e.returned).toEqual({ base: 0n, quote: 1n });
+        expect(after).toEqual({ base: 1_000_000_000n, quote: 2_199_897_567n, fee_base: 0n, fee_quote: 102_432n, shares: 1_048_784_431n });
+    });
+    it("into a pool of one swollen share (vectors/adv-first-inflation): the conversion sells only what the pool pays for", () => {
+        // 1 : 4,096 keeps 4,096, with 9,100 of each token in the pot beside it, all under ONE share; the fee is 10%
+        const one: Pool = { base: 1n, quote: 4_096n, fee_base: 9_100n, fee_quote: 9_100n, shares: 1n };
+        const { entry: e, after } = enter(one, 1_000_000n, 204_800n, 100_000, 4_096n);
+        expect(e.sold).toEqual({ base: 4_095n, quote: 0n });
+        expect(e.bought).toEqual({ base: 0n, quote: 4_095n });
+        expect(e.fee).toBe(455n);
+        expect(e.shares).toBe(22n);
+        expect(e.paid_in).toEqual({ base: 300_322n, quote: 200_222n });
+        expect(e.returned).toEqual({ base: 695_128n, quote: 8_673n });
+        expect(after).toEqual({ base: 94_208n, quote: 23n, fee_base: 219_765n, fee_quote: 209_300n, shares: 23n });
     });
     it("with no fee the conversion is sqrt(X (X + a)) - X", () => {
-        const e = poolEntry(pool, 100_000_000n, 0n, 0);
+        const e = poolEntry(pool, 100_000_000n, 0n, 0, K(pool));
         expect(e.fee).toBe(0n);
         expect(e.sold.base).toBe(isqrt(pool.base * (pool.base + 100_000_000n)) - pool.base);
     });
     it("in the pool's proportion nothing is converted and nothing is charged", () => {
-        const e = poolEntry(pool, 10_000_000n, 20_000_000n, 1000);
+        const e = poolEntry(pool, 10_000_000n, 20_000_000n, 1000, K(pool));
         expect(e.sold).toEqual({ base: 0n, quote: 0n });
         expect(e.fee).toBe(0n);
         expect(e.shares).toBe(10_000_000n);
@@ -71,16 +85,16 @@ describe("entering the pool with one token", () => {
     it("the proportion is that of the reserves AND the fees beside them; an entrant pays for its part of both", () => {
         const pot: Pool = { ...pool, fee_base: 10_000_000n, fee_quote: 0n };
         // in the proportion of all the pool holds (1,010 : 2,000): nothing to convert
-        const e = enter(pot, 10_100_000n, 20_000_000n, 1000);
+        const e = enter(pot, 10_100_000n, 20_000_000n, 1000, K(pot));
         expect(e.entry.sold).toEqual({ base: 0n, quote: 0n });
         expect(e.entry.shares).toBe(10_000_000n);
         expect(e.entry.paid_in).toEqual({ base: 10_100_000n, quote: 20_000_000n });
         expect(e.after).toEqual({ base: 1_010_000_000n, quote: 2_020_000_000n, fee_base: 10_100_000n, fee_quote: 0n, shares: 1_010_000_000n });
         // in the proportion of the reserves alone, base is short: quote is converted
-        expect(poolEntry(pot, 10_000_000n, 20_000_000n, 1000).sold.quote).toBeGreaterThan(0n);
+        expect(poolEntry(pot, 10_000_000n, 20_000_000n, 1000, K(pot)).sold.quote).toBeGreaterThan(0n);
     });
     it("both tokens in another proportion: only the excess is converted", () => {
-        const e = poolEntry(pool, 50_000_000n, 20_000_000n, 1000);
+        const e = poolEntry(pool, 50_000_000n, 20_000_000n, 1000, K(pool));
         expect(e.sold.base > 0n && e.sold.base < 40_000_000n).toBe(true);
         expect(e.bought.quote > 0n).toBe(true);
     });
@@ -90,7 +104,7 @@ describe("entering the pool with one token", () => {
         for (let i = 0; i < 400; i++) {
             const p: Pool = { base: 1000n + rnd(10n ** 12n), quote: 1000n + rnd(10n ** 14n), fee_base: i % 2 ? rnd(10n ** 9n) : 0n, fee_quote: i % 5 ? rnd(10n ** 11n) : 0n, shares: 1000n + rnd(10n ** 12n) };
             const a = i % 3 === 1 ? 0n : rnd(p.base), b = i % 3 === 2 ? 0n : rnd(p.quote), ppm = Number(rnd(100_000n)); // prettier-ignore
-            const { entry: e, after } = enter(p, a, b, ppm);
+            const { entry: e, after } = enter(p, a, b, ppm, K(p));
             expect(e.returned.base >= 0n && e.returned.quote >= 0n).toBe(true);
             const feeBase = e.sold.base > 0n ? e.fee : 0n, feeQuote = e.sold.quote > 0n ? e.fee : 0n; // prettier-ignore
             // what was brought = what the conversion took and its fee - what it gave + what was paid in + what comes back
@@ -107,7 +121,7 @@ describe("entering the pool with one token", () => {
         }
     });
     it("nothing brought, nothing minted", () => {
-        expect(poolEntry(pool, 0n, 0n, 1000).shares).toBe(0n);
+        expect(poolEntry(pool, 0n, 0n, 1000, K(pool)).shares).toBe(0n);
     });
     it("shares are worth their part of both sides, rounded down", () => {
         expect(sharesWorth(pool, 3n)).toEqual({ base: 3n, quote: 6n });
@@ -182,20 +196,44 @@ describe("the depth chart's series", () => {
 });
 
 describe("a take stops where it was told to", () => {
-    const p = { base: 1_000_000n, quote: 1_024_000_000n };
+    const p = { base: 1_000_000n, quote: 1_024_000_000n, k: 1_000_000n * 1_024_000_000n };
     const ask = (m: number, remaining: bigint): Level => ({ side: "SELL", price: { m, x: 1 }, remaining });
     const asks = [ask(513, 100n), ask(514, 100n), ask(515, 100n)];
-    it("never past the limit: the pool ends at or just inside it, and X * Y does not fall", () => {
+    it("never past the limit: the pool ends at or just inside it, and holds no less than its kept product asks", () => {
         const limit = { quote: 1027n, base: 1n }; // between 513 * 2 and 514 * 2
         const t = take(p, asks, "BUY", 50_000n, limit, 32, 1000);
         expect(t.ended).toBe("limit");
         expect(t.levels).toBe(1);
         expect(t.pool.quote * limit.base <= t.pool.base * limit.quote).toBe(true);
-        expect(t.pool.base * t.pool.quote >= p.base * p.quote).toBe(true);
+        expect(t.pool.base * t.pool.quote >= p.k).toBe(true);
         expect(t.base + t.left).toBe(50_000n);
         // one more base atom from the pool would have been past the limit
         const X = t.pool.base, Y = t.pool.quote; // prettier-ignore
-        expect((Y + (Y + X - 2n) / (X - 1n)) * limit.base > (X - 1n) * limit.quote).toBe(true);
+        expect((Y + buyCost(X, Y, p.k, 1n)) * limit.base > (X - 1n) * limit.quote).toBe(true);
+    });
+    it("with no order ahead the limit is held on the reserves as they then stand, to the atom", () => {
+        // 2,000 : 500 keeps 1,000,000. A buy up to 1 : 1 takes 1,000 for 500: the pool stands at 1,000 : 1,000, at the
+        // price exactly. (The hand-over to an ORDER at that price would be one atom before: an order is not the limit.)
+        const one = { quote: 1n, base: 1n };
+        const t = take({ base: 2_000n, quote: 500n, k: 1_000_000n }, [], "BUY", 5_000n, one, 32, 0);
+        expect([t.base, t.quote, t.left, t.ended]).toEqual([1_000n, 500n, 4_000n, "limit"]);
+        expect(t.pool).toEqual({ base: 1_000n, quote: 1_000n });
+        expect(buyRoom(2_000n, 1_000_000n, one)).toBe(999n);
+        // and a sale down to 1 : 1 from the other side: 500 : 2,000 takes 500 for 1,000
+        const s = take({ base: 500n, quote: 2_000n, k: 1_000_000n }, [], "SELL", 5_000n, one, 32, 0);
+        expect([s.base, s.quote, s.left, s.ended]).toEqual([500n, 1_000n, 4_500n, "limit"]);
+        expect(s.pool).toEqual({ base: 1_000n, quote: 1_000n });
+    });
+    it("with an order ahead both hold, and the smaller ends the pool's part (vectors/take-worst-before-ask)", () => {
+        // a market whose base is the cheap token; a buy up to the ask's own price. On the kept product the pool would
+        // hand over after 124,887,725; by its reserves it is at the taker's price after 124,887,716
+        const cheap = { base: 100_000_000_000n, quote: 1_000_000_000n, k: 100_000_000_000n * 1_000_000_000n };
+        const price = { m: 657, x: -16 };
+        const t = take(cheap, [{ side: "SELL", price, remaining: 1_000_000n } as Level], "BUY", 125_000_000n, { quote: 657n, base: 65_536n }, 32, 1000);
+        expect(buyRoom(cheap.base, cheap.k, gridRatio(price))).toBe(124_887_725n);
+        expect([t.base, t.quote, t.fee, t.pool_base, t.levels]).toEqual([125_000_000n, 1_251_565n, 1_254n, 124_887_716n, 1]);
+        expect(t.pool).toEqual({ base: 99_875_112_284n, quote: 1_001_250_439n });
+        expect(t.book.map((l) => l.remaining)).toEqual([887_716n]);
     });
     it("after the levels one order may cross, the rest is returned", () => {
         const t = take(p, asks, "BUY", 500_000n, null, 2, 1000);
@@ -204,10 +242,74 @@ describe("a take stops where it was told to", () => {
         expect(t.left > 0n).toBe(true);
         expect(t.book.map((l) => l.price.m)).toEqual([515]);
     });
-    it("the fee is on top, in the token paid, rounded up, and beside the reserves", () => {
-        const t = take(p, [], "SELL", 1_000n, null, 32, 1000);
+    it("the fee is the part of what is handed over, in the token paid, rounded up, and beside the reserves", () => {
+        // 999 and its fee of 1 are 1,000 handed over, of which 0.1% is 1; 1,000 asks for 2 (1.001..., rounded up)
+        expect(fee(999n, 1000)).toBe(1n);
+        expect(fee(1_000n, 1000)).toBe(2n);
+        expect(fee(150_150_151n, 1000)).toBe(150_301n);
+        expect(fee(10n, 100_000)).toBe(2n);
+        expect(fee(5n, 0)).toBe(0n);
+        const t = take(p, [], "SELL", 999n, null, 32, 1000);
         expect(t.fee).toBe(1n);
-        expect(take(p, [], "SELL", 1_001n, null, 32, 1000).fee).toBe(2n);
-        expect(t.pool.base).toBe(p.base + 1_000n);
+        expect(take(p, [], "SELL", 1_000n, null, 32, 1000).fee).toBe(2n);
+        expect(t.pool.base).toBe(p.base + 999n);
+    });
+});
+
+describe("the pool is priced from the product it keeps, and hands over to an order where the tested design does", () => {
+    // the tested design's own figures (vectors/tested): a pool of 1,000,000,000 : 150,000,000,000 at 0.1%
+    const first = { base: 1_000_000_000n, quote: 150_000_000_000n, k: 150_000_000_000_000_000_000n };
+    it("its first buy and its first sell of 1,000,000 (tested-first-buy, tested-first-sell)", () => {
+        const b = take(first, [], "BUY", 1_000_000n, null, 32, 1000);
+        expect([b.base, b.quote, b.fee, b.pool_base]).toEqual([1_000_000n, 150_150_151n, 150_301n, 1_000_000n]);
+        expect(b.pool).toEqual({ base: 999_000_000n, quote: 150_150_150_151n });
+        const s = take(first, [], "SELL", 1_000_000n, null, 32, 1000);
+        expect([s.base, s.quote, s.fee, s.pool_base]).toEqual([1_000_000n, 149_850_149n, 1_002n, 1_000_000n]);
+        expect(s.pool).toEqual({ base: 1_001_000_000n, quote: 149_850_149_851n });
+    });
+    it("the atom one leg rounds is given back by the next: there and back ends where it started", () => {
+        // 3 : 10 keeps 30. One sold is paid 10 - ceil(30 / 4) = 2 and the pool stands at 4 : 8; from there one bought
+        // costs ceil(30 / 3) - 8 = 2 (from the reserves as they stand it would be ceil(8 / 3) = 3)
+        expect(sellProceeds(3n, 10n, 30n, 1n)).toBe(2n);
+        expect(buyCost(4n, 8n, 30n, 1n)).toBe(2n);
+        expect(sellProceeds(4n, 8n, 30n, 1n)).toBe(2n);
+        // a pool that holds more than its product asks: a buy still costs one atom, whatever it buys
+        expect(sellProceeds(1000n, 1n, 1000n, 1n)).toBe(0n);
+        expect(buyCost(1001n, 1n, 1000n, 1n)).toBe(1n);
+        expect(buyCost(1001n, 1n, 1000n, 501n)).toBe(1n);
+        expect(buyCost(1001n, 1n, 1000n, 502n)).toBe(2n);
+        expect(buyCost(1001n, 1n, 1000n, 0n)).toBe(0n);
+        // and a sale into it that would be paid nothing is not made
+        const t = take({ base: 1000n, quote: 1n, k: 1000n }, [], "SELL", 5n, null, 32, 0);
+        expect([t.base, t.quote, t.left]).toEqual([0n, 0n, 5n]);
+    });
+    it("a sale ends where the pool is down to its last quote atom: base past it is not taken (vectors/take-pool-minimum)", () => {
+        // 20,000 : 4,000 keeps 80,000,000; bought down to its last base atom it stands at 1 : 80,000,000
+        const k = 80_000_000n;
+        const a = take({ base: 1n, quote: 80_000_000n, k }, [], "SELL", 1_000_000n, null, 32, 1000);
+        expect([a.base, a.quote, a.fee, a.left]).toEqual([1_000_000n, 79_999_920n, 1_002n, 0n]);
+        // of 1,000,000,000,000 the pool takes the 78,999,999 it pays for (its base reserve is then the product kept) for 79
+        const b = take({ ...a.pool, k }, [], "SELL", 1_000_000_000_000n, null, 32, 1000);
+        expect([b.base, b.quote, b.fee, b.left]).toEqual([78_999_999n, 79n, 79_080n, 1_000_000_000_000n - 78_999_999n]);
+        expect(b.pool).toEqual({ base: 80_000_000n, quote: 1n });
+        expect(b.ended).toBe("empty");
+        const c = take({ ...b.pool, k }, [], "SELL", 1_000_000n, null, 32, 1000);
+        expect([c.base, c.quote, c.left]).toEqual([0n, 0n, 1_000_000n]);
+        expect([sellLastRoom(80_000_000n, 1n, k), sellLastRoom(500n, 3n, 1000n), sellLastRoom(1n, 2n, 2n)]).toEqual([0n, 500n, 1n]);
+    });
+    it("the hand-over to an ask at 150.25 and back to a bid at 150 (tested-hand-over), figure for figure", () => {
+        const at = (m: number) => gridRatio({ m, x: -2 });
+        expect(buyRoom(first.base, first.k, at(601))).toBe(832_293n);
+        expect(sellRoom(first.base, first.quote, first.k, at(599))).toBe(834_377n);
+        const up = take(first, [{ side: "SELL", price: { m: 601, x: -2 }, remaining: 300_007n } as Level], "BUY", 900_000n, null, 32, 1000);
+        expect([up.base, up.quote, up.fee, up.pool_base, up.levels]).toEqual([900_000n, 135_120_921n, 135_258n, 832_293n, 1]);
+        expect(up.pool).toEqual({ base: 999_167_707n, quote: 150_124_947_944n });
+        expect(up.book.map((l) => l.remaining)).toEqual([232_300n]);
+        // one atom more of the pool before the order would be one too many, one less one too few
+        expect(buyRoom(up.pool.base, first.k, at(601))).toBe(0n);
+        const down = take({ ...up.pool, k: first.k }, [{ side: "BUY", price: { m: 600, x: -2 }, remaining: 45_001_650n } as Level], "SELL", 950_000n, null, 32, 1000);
+        expect([down.base, down.quote, down.fee, down.pool_base, down.levels]).toEqual([950_000n, 142_603_994n, 952n, 832_293n, 1]);
+        expect(down.pool).toEqual({ base: 1_000_000_000n, quote: 150_000_000_000n });
+        expect(down.book.map((l) => l.remaining)).toEqual([27_345_600n]);
     });
 });

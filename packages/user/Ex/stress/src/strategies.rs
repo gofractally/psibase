@@ -251,6 +251,12 @@ pub const PLANTED: &[Planted] = &[
     planted(Fault::UnclaimedNotLoweredAtE5, "omniscient"),
     planted(Fault::DueNotGrown, "omniscient"),
     planted(Fault::BurnSkipped, "omniscient"),
+    // Point 6: the pool's kept product.
+    planted(Fault::ProductNotSetAtEntry, "first-entrant"),
+    planted(Fault::ProductNotSetAtExit, "rounding"),
+    // (`stacked` plays its twin on the correct model, so it sees any figure
+    // that differs: a leg that costs nothing breaks no bound of its own.)
+    planted(Fault::FreeLeg, "stacked"),
 ];
 
 /// How a planted fault was found.

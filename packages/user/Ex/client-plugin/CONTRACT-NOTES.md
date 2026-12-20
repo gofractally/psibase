@@ -1089,3 +1089,44 @@ in the implementation alone, one at a time, each red and put back: nine
 in the plugin, thirteen in the page, and two on the tester (a query that
 names a field the service has not, which the mock refuses as well, and
 `more` always false).
+
+## 13. The product a pool keeps (point 6, 2026-12-20)
+
+Since point 6 the service prices every pool leg from a product the pool
+KEEPS (`PoolRow.k`: `base * quote` as they stood when the market was made
+or its shares last changed; a trade does not change it). The previews
+(`quote`, `entry`, the reach) are the model's arithmetic on the picture,
+so the picture has to hold that product too, and NO EVENT CARRIES IT.
+
+- AT THE LOAD it is read: the market query asks
+  `pool { base quote feeBase feeQuote shares product }` (`wire.rs`,
+  `MARKET`; `product` is a number of up to 128 bits, as text), for the
+  list's rows and for the open market alike.
+- BY THE EVENTS it is kept by the service's own rule: a `poolChanged`
+  whose `shares` differ from the picture's sets it to that event's
+  `base * quote`; any other `poolChanged` leaves it (`picture.rs`,
+  `MarketP::pool`). An entry always mints a share or is refused, an exit
+  of no shares is refused, and one action sends one `poolChanged` for a
+  market, so "the shares changed" is exactly "the service set it again".
+  A market made while the picture stands begins at shares 0, so its first
+  `poolChanged` sets it.
+- THE PLUGIN'S OWN ANSWERS DO NOT CARRY IT (plugin.schema's `Pool` is as
+  it was). The page needs it for nothing it shows: the previews are the
+  plugin's. The depth chart's pool curve is drawn from `base * quote` of
+  the reserves, which is the kept product or a few atoms over it (what
+  the legs since rounded): an estimate, as that curve always was.
+- THE FEE in the previews is the service's new one
+  (`ceil(a * ppm / (10^6 - ppm))`) with no change here: it is the
+  model's function.
+
+TESTS. `tests/stream.rs`: the comparison of the picture with a fresh read
+(`tests/common/mod.rs`, `agrees`) now compares the product too, for every
+row of the list and for the open market, after each of 700 blocks of
+takes, orders, entries and exits; the join's fold holds the same against
+the real query service on the tester. `tests/page.rs`: the previews in
+the page's fixture are the new figures. Planted in the implementation
+alone, each red and put back: the product never set by an event (step
+12, after the first entry: `the kept product of market 2: 50000000000000
+!= 50118197699059`); set by every event (step 0, after the first trade);
+taken from the reserves at the load, in the plugin and in the mock's
+answer (the page's fixture: the previews move).

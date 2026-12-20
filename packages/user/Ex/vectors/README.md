@@ -51,19 +51,19 @@ kind, m, x, market, counts) are numbers.
                 "worstPrice": { "quote": "801", "base": "8" }, "atLeast": "0" },
       "expect": {
         "refused": null,                      // or the exact text of actions.md
-        "result": { "base": "624414", "quote": "62480414", "fee": "62481", "levels": 0 },
+        "result": { "base": "624414", "quote": "62480414", "fee": "62543", "levels": 0 },
         "transfers": [                        // in order; from/to as trustee.beneficiary.kind.tag
-          { "token": 2, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "62542895",
-            "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "624414", "q": "62480414", "f": "62481", "t": "8589934592" } },
+          { "token": 2, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "62542957",
+            "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "624414", "q": "62480414", "f": "62543", "t": "8589934592" } },
           ...
         ],
-        "events": [ { "name": "poolChanged", "fields": [1, "999375586", "100062480414", "...", "0", "62481", 1001] }, ... ]
+        "events": [ { "name": "poolChanged", "fields": [1, "999375586", "100062480414", "...", "0", "62543", 1001] }, ... ]
       } },
     ...
   ],
   "final": {                                  // optional: checked after the last step
     "rows":   [ { "address": "ex.ex.18.1", "token": 1, "amount": "..." } ],
-    "queries":[ { "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }", "answer": { ... } } ]
+    "queries":[ { "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }", "answer": { ... } } ]
   }
 }
 ```
@@ -137,7 +137,8 @@ pool leg (`/Users/dlarimer/agents/c++/notes/trade-spec-stage1.md` section 3 and 
 
 ## In this folder (package A, 2026-12-18, contract list (8))
 
-This file is the contract's `vectors/README.md` as of change list (14) of `actions.md`, copied (one line differs: the `poolChanged` example in "Format" has its seventh field, the block's time, which the contract's file still lacks; and the families `proportion`, rule 4b, and `proportion-enter`, rule 4c, are this tree's additions of 2026-12-19). The 86 files beside
+This file is the contract's `vectors/README.md` as of change list (14) of `actions.md`, copied (one line differs: the `poolChanged` example in "Format" has its seventh field, the block's time, which the contract's file still lacks; and the families `proportion`, rule 4b, and `proportion-enter`, rule 4c, are this tree's additions of 2026-12-19; and since point 6, 2026-12-20, the example's fee is the
+fee inside what is handed over and its pool query asks `product`). The 91 `.vec.json` files beside
 it are WRITTEN BY THE MODEL (`packages/user/Ex/model`, `ex-vec gen`) from the scripts in
 `model/src/scenarios.rs`; nobody typed an `expect`. The figures worked out by hand are held apart,
 in `model/tests/hand.rs` and `model/tests/live.rs`. To check a build against them: read each file,
@@ -186,6 +187,21 @@ failed by a file of its own four.)
 The `events` family's property ("a picture built from one read and then ONLY the events equals a
 fresh read after every step") is a property of a driver, not of a file: the model's is
 `model/tests/common/picture.rs`, run over every vector here and over the random stream.
+
+### `product`, and `tested/` (point 6, 2026-12-20)
+
+- `final.queries` asks every market's pool for `product` too
+  (`pool { base quote feeBase feeQuote shares product }`): the product the pool keeps and prices
+  every leg from, a number of up to 128 bits as text. It is `base * quote` as they stood when the
+  market was made or the shares last changed; a trade does not change it.
+- `tested/*.tvec.json` are NOT written by this model and not of the format above. They are the
+  tested model's own answers (`"form": "tested 1"`; each file's `how` says how it is read),
+  copied byte for byte from the tree that prints them and never edited here: per step a
+  `tested` object with every account's balances and shares, the pool (with `product`), the
+  orders still resting and the step's own answer. `model/src/tested.rs` runs each through this
+  model (`model/tests/tested.rs`) and compares every figure; it refuses a file that carries
+  `extended` (those are of stage 2) or another form. The tested model pays a maker when he is
+  filled: the driver claims every open order after a take before it compares.
 
 ### `found/`: traces the stress driver finds (package G)
 

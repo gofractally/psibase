@@ -557,3 +557,120 @@ the pool sells for 1 and a fee of 1 and rests the other 99.
 The stress driver's long run on this model (15,000,935 actions, 15 strategies): no invariant
 broke and no guard fired; `tape` alone breaks its own bound, F3 as said above (`stress/FINDINGS.md`
 has the figures of the run).
+
+## Point 6: the spot arithmetic follows the tested model, to the atom (2026-12-20)
+
+The coordinator's decision (a detail, changeable): the tested model (the reference of the
+exchange's arithmetic; its judge's notes call it T) is followed to the atom, so that a stage 2
+model can be judged by it on the same streams. Four places, and two additions. THIS SECTION IS
+1, 2 AND 4 (one commit: each alone leaves the pinned figures of the others wrong); 3 and the two
+additions say their own below as they land.
+
+**1. The fee is INSIDE what is handed over.** `math::fee(a, ppm) = ceil(a * ppm / (10^6 - ppm))`
+of the `a` atoms that reach the pool or the makers, for every part of a take and of an entry's
+conversion on its own (it was `ceil(a * ppm / 10^6)`, the part of the net amount, on top). What
+the taker hands over for the part is `a + fee`, and the fee is `ppm` of THAT. `bad fee` holds
+`fee_ppm` to 100,000, so the divisor is 900,000 at least. Nothing else of the fee changed: it is
+still in the token handed over, still beside the reserves (the pot), still named in the answer.
+
+**2. The pool is priced from a product it KEEPS.** `Market.k`: `X * Y` when the market is made
+and after each entry and each exit; a trade does not change it.
+
+- a buy of `dx` costs `ceil(k / (X - dx)) - Y`; a sell of `dx` is paid `Y - min(ceil(k / (X + dx)), Y)`.
+  (They were `ceil(Y * dx / (X - dx))` and `floor(Y * dx / (X + dx))`, from the reserves as they
+  stood, so every leg's rounding stayed in the pool and the next leg was priced from the larger
+  product. Now the atom one leg rounds is given back by the next: a walk of legs there and back
+  ends where it started, to the atom, as the tested model's does.)
+- `X * Y >= k` always, and after any leg `Y = ceil(k / X)` unless the pool held more.
+- THE ONE-ATOM FLOOR OF A BUY IS THIS MODEL'S, not the tested model's: `buy_cost` is at least 1
+  for `dx >= 1`. Where a pool holds more than `k` asks (a sell that was paid nothing leaves it
+  so: 1,000 : 1 after one atom sold stands at 1,001 : 1), the formula alone prices a small buy at
+  0. The tested model never meets this (its trade names what is HANDED IN, 10,000 atoms at
+  least); ours names the base bought. Found by `tests/proportion.rs` before the floor was there:
+  an entry's conversion bought 35,926,985 base atoms for nothing (`fault: leg`). The vector
+  `take-pool-product` plays it: 1,000 : 1, buys of 1, 499 and 250 cost one atom each, and the
+  pool is back at 1,000 : 1 after the two sells.
+- A sell that would be paid nothing is still not made (H2): unchanged.
+
+**4. The hand-over to an order is on the kept product** (the tested model's `v_lim`).
+`base_limit(k, p) = isqrt(floor(k / p)) + 1` is the base reserve at and under which the pool is
+dearer than an ask at `p`; `quote_limit(k, p) = isqrt(floor(k * p)) + 1` the quote reserve at and
+under which it is dearer than a bid at `p`. A buy's pool leg before an ask takes at most
+`X - base_limit` (`buy_room`); a sell's before a bid hands in at most `ceil(k / quote_limit) - X`,
+and nothing unless `Y > quote_limit` (`sell_room`). (It was the largest leg after which the
+pool's price, by its reserves, had not passed the level's.) `bid_crosses_pool` and
+`ask_crosses_pool` are the same test with room for one atom, so an order rests exactly where a
+take would not touch the pool before it.
+
+WITH NO ORDER AHEAD the tested model's limit is 1: the pool's last atom. For a buy that is N6 as
+it stood (the last base atom is not for sale). FOR A SELL IT IS NEW HERE: the pool leg hands in
+base up to a base reserve of `k`, where the pool is down to its last quote atom, and no further
+(`sell_last_room`). Base past that point would be paid nothing more, and before this the pool
+took all of it: a sell of 1,000,000,000,000 into 1,000,001 : 80 was paid 79 for the whole
+amount; now the pool takes the 78,999,999 it pays for and the rest of the order comes back
+(`take-pool-minimum`). The tested model refuses such a take whole (`no liquidity`: it fills in
+part in one case only); ours fills what there is, as at a worst price. Why it had to follow: with
+a kept product the base handed in for nothing did not stay with the pool's holders, it went to
+whoever bought next (the play of `adv-first-inflation` as first written: 20,000 sold for 4,095
+and 10,000 bought back for ONE atom).
+
+THE TAKER'S OWN WORST PRICE (rule 9, a `Ratio`) is not the tested model's (it has none: its
+trade is routed whole and judged by what came out). It stays as it was: after the leg the pool,
+BY ITS RESERVES AS THEY THEN STAND, is within the worst price; with an order ahead both hold.
+
+**The invariants** (`check.rs`): share value is `k` per share squared and never falls; I6 is
+now "the kept product moved in a trade" (`k` changes only where the shares do) and "X*Y is
+under the kept product"; no reserve is empty (N6).
+
+**The vectors.** The finals' pool query asks `product` too
+(`pool { base quote feeBase feeQuote shares product }`), so every file was written again; the
+figures that moved are fees (every take and conversion), the pool legs after a first leg, and
+the legs before an order. Re-scripted: `claim-past-u64-bid` (the pool leg now ends at 10^12 base
+atoms, where the pool is down to its last quote atom; it went on to 2^55, handing the pool base
+for nothing); `adv-first-inflation` (the first entrant can no longer swell her share by handing
+the pool base: of each sell the pool takes the 4,095 it pays for, so the share grows by the fee
+she pays into her own pot and by nothing else, to 9,101 base and 13,196 quote; the second
+entrant is minted 22 whole shares and still gets back what he paid in, less at most 2 atoms a
+token); `adv-fee-enter-exit` (the take's amount); `take-pool-minimum` (its sells, as said
+above). New: `take-pool-product`, and `take-worst-before-ask`: a buy up to the price of the ask
+ahead, in a market whose base is the cheap token (100,000,000,000 base to 1,000,000,000 quote),
+where the worst price by the reserves ends the pool leg 9 base atoms before the hand-over on the
+kept product would (124,887,716, not 124,887,725). No vector held that for a buy before (with
+the worst price left out before an ask every other vector still passed); for a sell
+`claim-bid-pinned` holds it.
+
+**What the section on N6 above says and is no longer so:** "a sell has NO bound of N6" (it ends
+at the pool's last quote atom, as said); "`X * Y` never falls in a take" (it never falls UNDER
+THE KEPT PRODUCT; over it, it moves by what the legs round); "a pool need not be on the grid ...
+248 of the 12,000 steps left a pool there" (those were pools handed base for nothing: the base
+reserve is now never over the kept product, so a pool's price is never under `1 / k`, and in
+that stream no pool leaves the grid: `tests/fuzz.rs` holds it to 0); the figures of
+`adv-first-inflation` (36 shares, 100,001 base atoms).
+
+**The tested model's own answers** (`vectors/tested/*.tvec.json`, nine files of the form
+"tested 1", copied byte for byte from the stage 2 model's tree and never edited here) are run
+by `src/tested.rs` (`tests/tested.rs`): each step is applied, after a take every open order is
+claimed (the tested model pays a maker when he is filled), and every figure of the step's
+`tested` is compared: each account's balances and shares, the pool with its product, the orders
+still resting, and the step's own answer with what went through the pool and through the
+orders. A file with `extended` keys (stage 2) or of another form is REFUSED, not run in part.
+With 1, 2 and 4: `tested-first-buy`, `tested-first-sell`, `tested-pool-legs` and
+`tested-entry-first` agree in every figure. The other five differ in ONE place each, pinned in
+`tests/tested.rs` (`NOT_YET`) so that a second difference fails: four at a maker who is one atom
+short after his claim (3), one at a bid taken whole (the first addition).
+
+**Planted faults** (`fault.rs`), each caught by its family's vectors and by the tested files:
+`FeeOnTop` (`tested-first-buy`: the fee), `LegFromReserves` (`tested-pool-legs`),
+`ProductNotSetAtEntry` (`tested-entry-first`: the product), `ProductNotSetAtExit` (the vectors;
+no tested file leaves a pool), `HandOverOff` (one atom, either side: `tested-hand-over`,
+`tested-orders-as-found`), `FreeLeg` (`take-pool-product`), `SellPastLastAtom`
+(`take-pool-minimum`; and the stream over the least pools, which with it planted leaves pools
+under the grid again and breaks no invariant: `tests/fuzz.rs` counts them).
+
+**Figures of the tests.** `tests/math.rs` pins the tested model's own figures (the first buy
+150,150,151 with its fee 150,301; the first sell 149,850,149; the hand-over to an ask at 150.25:
+832,293 base for 124,947,944, and to a bid at 149.75: 834,377 base for 125,052,209) and small
+cases by hand. `tests/hand.rs` and `tests/adversarial.rs` hold the figures the model now gives,
+moved after the tested files agreed; the three-level take there was worked again independently.
+The stream's coverage floor in `tests/fuzz.rs` is 35,000 derived checks (38,915 now; it was
+40,000: the stream takes another path).

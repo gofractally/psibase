@@ -10,7 +10,7 @@
 //! service. [`debit_spot`] is the ONE function that takes from a person's
 //! spot row (rule S1).
 
-use crate::math::{self, Bound, Price, Ratio, ASK, BID};
+use crate::math::{self, Price, Ratio, ASK, BID};
 use crate::tables::*;
 use core::cmp::Ordering;
 use psibase::services::tokens::{Address, Kind, Tag};
@@ -416,6 +416,7 @@ pub fn create_market<W: World>(
         fx: 0,
         fy: 0,
         t: shares,
+        k: base_amount as u128 * quote_amount as u128,
         unclaimed_base: 0,
         unclaimed_quote: 0,
         next_g: 0,
@@ -987,7 +988,7 @@ impl<'a, W: World> Act<'a, W> {
                 break;
             }
             let level = level.filter(|(p, _)| math::within(buy, *p, limit));
-            let (x, y) = (self.p.x, self.p.y);
+            let (x, y, k) = (self.p.x, self.p.y, self.p.k);
             let pool_within = if buy {
                 math::pool_cheaper_than_limit(x, y, limit)
             } else {
@@ -996,25 +997,25 @@ impl<'a, W: World> Act<'a, W> {
             if level.is_none() && !pool_within {
                 break;
             }
-            let pool_beats = match &level {
+            // The hand-over (point 6, 4): with a level ahead the pool is
+            // taken only while its reserve stands above the level's limit
+            // on the kept product; otherwise the level comes first.
+            let ahead = level.as_ref().map(|(p, _)| *p);
+            let pool_beats = match ahead {
                 None => true,
-                Some((p, _)) => {
+                Some(p) => {
                     if buy {
-                        math::pool_cheaper_than(x, y, *p)
+                        math::buy_room(x, k, p) > 0
                     } else {
-                        math::pool_better_than(x, y, *p)
+                        math::sell_room(x, y, k, p) > 0
                     }
                 }
             };
             if pool_beats {
-                let bound = match &level {
-                    Some((p, _)) => Bound::Grid(*p),
-                    None => Bound::Exact(limit),
-                };
                 if buy {
-                    let dx = math::buy_pool_leg(x, y, l.left, bound);
+                    let dx = math::buy_pool_leg(x, y, k, l.left, ahead, limit);
                     if dx > 0 {
-                        let dy = amount_of(math::buy_cost(x, y, dx))?;
+                        let dy = amount_of(math::buy_cost(x, y, k, dx))?;
                         let fee = self.fee(dy);
                         self.p.x -= dx;
                         self.p.y = add(y, dy)?;
@@ -1028,10 +1029,10 @@ impl<'a, W: World> Act<'a, W> {
                         continue;
                     }
                 } else {
-                    let dx = math::sell_pool_leg(x, y, l.left, bound);
+                    let dx = math::sell_pool_leg(x, y, k, l.left, ahead, limit);
                     // A pool leg that would pay nothing is not made (TS H2,
                     // N1): the take goes on with the level.
-                    let dy = math::sell_proceeds(x, y, dx);
+                    let dy = math::sell_proceeds(x, y, k, dx);
                     if dx > 0 && dy > 0 {
                         let fee = self.fee(dx);
                         self.p.x = add(x, dx)?;
@@ -1242,14 +1243,14 @@ impl<'a, W: World> Act<'a, W> {
         } else {
             base
         };
-        let (x, y) = (self.p.x, self.p.y);
+        let (x, y, k) = (self.p.x, self.p.y, self.p.k);
         let other = self.w.best(self.id(), side ^ 1);
         let rank = price.rank();
         if side == BID {
-            if math::bid_crosses_pool(x, y, price) || other.is_some_and(|ask| rank >= ask) {
+            if math::bid_crosses_pool(x, k, price) || other.is_some_and(|ask| rank >= ask) {
                 return Err(CROSS);
             }
-        } else if math::ask_crosses_pool(x, y, price) || other.is_some_and(|bid| rank <= bid) {
+        } else if math::ask_crosses_pool(x, y, k, price) || other.is_some_and(|bid| rank <= bid) {
             return Err(CROSS);
         }
         let fresh = |g: u32| GenRow {
@@ -1611,32 +1612,31 @@ impl<'a, W: World> Act<'a, W> {
                     out.whole = false;
                     break;
                 }
-                let (x, y) = (self.p.x, self.p.y);
-                let pool_beats = match &level {
-                    None => true,
-                    Some((p, _)) => {
-                        if selling {
-                            math::pool_better_than(x, y, *p)
-                        } else {
-                            math::pool_cheaper_than(x, y, *p)
-                        }
-                    }
+                let (x, y, k) = (self.p.x, self.p.y, self.p.k);
+                // The most a pool leg may move, as in a take: up to the
+                // hand-over to the level ahead, and a sale not past the
+                // pool's last quote atom.
+                let ahead = level.as_ref().map(|(p, _)| *p);
+                let room = if selling {
+                    ahead
+                        .map_or(u64::MAX, |p| math::sell_room(x, y, k, p))
+                        .min(math::sell_last_room(x, y, k))
+                } else {
+                    ahead.map_or(u64::MAX, |p| math::buy_room(x, k, p))
                 };
-                if pool_beats {
-                    let bound = level.as_ref().map_or(Bound::None, |(p, _)| Bound::Grid(*p));
+                if room != 0 {
                     if selling {
                         // 2. The pool leg, and not past the proportion.
                         let even = |dx: u64| {
                             let s = dx as u128 + fee(dx);
-                            let dy = math::sell_proceeds(x, y, dx) as u128;
+                            let dy = math::sell_proceeds(x, y, k, dx) as u128;
                             s <= a
                                 && math::cmp_mul(a - s, ry - dy, b + dy, rx + s) != Ordering::Less
                         };
                         let hi = u64::MAX - x;
-                        let dx =
-                            math::largest(hi, |dx| math::sell_fits(x, y, dx, bound) && even(dx));
+                        let dx = math::largest(room.min(hi), &even);
                         let stopped = dx < hi && !even(dx + 1);
-                        let dy = math::sell_proceeds(x, y, dx);
+                        let dy = math::sell_proceeds(x, y, k, dx);
                         let made = dx > 0 && dy > 0;
                         if made {
                             let f = self.fee(dx);
@@ -1661,7 +1661,7 @@ impl<'a, W: World> Act<'a, W> {
                         }
                     } else {
                         let even = |dx: u64| {
-                            let dy = math::buy_cost(x, y, dx);
+                            let dy = math::buy_cost(x, y, k, dx);
                             if dy > u64::MAX as u128 {
                                 return false;
                             }
@@ -1671,11 +1671,10 @@ impl<'a, W: World> Act<'a, W> {
                                     != Ordering::Less
                         };
                         let hi = x.saturating_sub(math::MIN_RESERVE);
-                        let dx =
-                            math::largest(hi, |dx| math::buy_fits(x, y, dx, bound) && even(dx));
+                        let dx = math::largest(room.min(hi), &even);
                         let stopped = dx < hi && !even(dx + 1);
                         if dx > 0 {
-                            let dy = amount(math::buy_cost(x, y, dx))?;
+                            let dy = amount(math::buy_cost(x, y, k, dx))?;
                             let f = self.fee(dy);
                             b -= dy as u128 + f as u128;
                             a += dx as u128;
@@ -1787,6 +1786,9 @@ impl<'a, W: World> Act<'a, W> {
         self.p.y = add(y, amount(dy)?)?;
         self.p.fy = add(fy, amount(dfy)?)?;
         self.p.t = t + sh;
+        // The kept product is set again from the reserves as they now
+        // stand (point 6, 2): only an entry and an exit do that.
+        self.p.k = self.p.x as u128 * self.p.y as u128;
         let paid_in = (amount(dx + dfx)?, amount(dy + dfy)?);
         out.shares = sh;
         out.fee = fees;
@@ -1952,6 +1954,7 @@ impl<'a, W: World> Act<'a, W> {
         self.p.fx -= dfx;
         self.p.fy -= dfy;
         self.p.t -= shares;
+        self.p.k = self.p.x as u128 * self.p.y as u128;
         let leg = Leg {
             w: "exit",
             mk: self.id(),
@@ -2201,7 +2204,7 @@ mod tests {
         fn market(&mut self, id: u32) -> Option<MarketRow> { (id == 1).then_some(MarketRow { id, base: 1, quote: 2, bp: 4, fee_ppm: 0, share_token: 3, lo: 1, hi: 2 }) }
         fn put_market(&mut self, _: &MarketRow) { unimplemented!() }
         fn market_of_pair(&mut self, _: u32, _: u32, _: u32) -> bool { unimplemented!() }
-        fn pool(&mut self, id: u32) -> Option<PoolRow> { (id == 1).then_some(PoolRow { id, x: 0, y: 0, fx: 0, fy: 0, t: 0, unclaimed_base: 0, unclaimed_quote: 0, next_g: 1, handed: 0 }) }
+        fn pool(&mut self, id: u32) -> Option<PoolRow> { (id == 1).then_some(PoolRow { id, x: 0, y: 0, fx: 0, fy: 0, t: 0, k: 0, unclaimed_base: 0, unclaimed_quote: 0, next_g: 1, handed: 0 }) }
         fn put_pool(&mut self, _: &PoolRow) { unimplemented!() }
         fn accepted(&mut self, _: u32) -> bool { unimplemented!() }
         fn set_accepted(&mut self, _: u32, _: u32) { unimplemented!() }

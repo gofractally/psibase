@@ -409,12 +409,12 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
             .chain
             .start_block_at(BlockTime::from_ticks(block_time));
         let block = run.b.block();
-        let pool_before: Vec<(u32, u128)> = run
+        let pool_before: Vec<(u32, u64, u128)> = run
             .b
             .markets()
             .iter()
             .map(|m| (m.id, run.b.pool(m.id)))
-            .map(|(id, p)| (id, p.x as u128 * p.y as u128))
+            .map(|(id, p)| (id, p.t, p.k))
             .collect();
         let done = run.play(sender, action, &step["args"]);
         match (
@@ -543,13 +543,14 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
         }
         let mut faults = run.b.audit();
         faults.extend(Bench::s1(sender, &done));
-        if action == "take" {
-            // I6: X * Y never falls in a take.
-            for (id, was) in pool_before {
-                let p = run.b.pool(id);
-                if (p.x as u128 * p.y as u128) < was {
-                    faults.push(format!("I6 market {id}: X * Y fell in a take"));
-                }
+        // I6: the kept product is set by an entry and an exit (the shares
+        // change) and by nothing else: no trade moves it.
+        for (id, shares, was) in pool_before {
+            let p = run.b.pool(id);
+            if p.t == shares && p.k != was {
+                faults.push(format!(
+                    "I6 market {id}: the kept product moved with the shares unchanged"
+                ));
             }
         }
         if !faults.is_empty() {

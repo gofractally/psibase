@@ -875,6 +875,7 @@ impl MockEx {
             "sidePoolOf": side_pool_of,
             "pool": {
                 "base": m.x, "quote": m.y, "feeBase": m.fx, "feeQuote": m.fy, "shares": m.t,
+                "product": m.k.to_string(),
                 "perShareBase": ratio((m.x + m.fx, m.t)), "perShareQuote": ratio((m.y + m.fy, m.t)),
             },
             "last": kept.and_then(|k| k.last).map(px),

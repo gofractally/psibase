@@ -196,9 +196,21 @@ pub fn ratio_ceil(d: u64, l: Ratio) -> u128 {
     p / l.base as u128 + (p % l.base as u128 != 0) as u128
 }
 
-/// N4: `ceil(a * fee_ppm / 1000000)`.
-pub fn fee(a: u64, ppm: u32) -> u64 {
-    ((a as u128 * ppm as u128 + 999_999) / 1_000_000) as u64
+/// A million: the whole of which `fee_ppm` is the part.
+pub const PPM: u128 = 1_000_000;
+
+/// N4: the fee of a part of a take of which `a` atoms reach the pool or
+/// the makers: `ceil(a * fee_ppm / (1000000 - fee_ppm))`. It is the part
+/// `fee_ppm` of what the taker HANDS OVER for that part, fee included
+/// (the tested model's `split`), not of `a`. `fee_ppm` is under a million
+/// (`bad fee` holds it to 100,000), so the answer is under `a`.
+pub fn fee(a: u64, ppm: u32, f: Faults) -> u64 {
+    if f.has(Fault::FeeOnTop) {
+        // PLANTED: the part of the net amount, on top.
+        return ((a as u128 * ppm as u128 + PPM - 1) / PPM) as u64;
+    }
+    let rest = PPM - ppm as u128;
+    ((a as u128 * ppm as u128 + rest - 1) / rest) as u64
 }
 
 /// `10^bp`; saturating far above any amount.
@@ -362,106 +374,224 @@ pub fn largest(hi: u64, ok: impl Fn(u64) -> bool) -> u64 {
     lo
 }
 
-/// A buy of `dx` from the pool `(x, y)` costs `ceil(y * dx / (x - dx))`, `dx < x`.
-pub fn buy_cost(x: u64, y: u64, dx: u64, f: Faults) -> u128 {
-    let p = y as u128 * dx as u128;
-    let d = (x - dx) as u128;
-    if f.has(Fault::PoolBuyRoundsDown) {
-        return p / d;
+/// `floor(sqrt(v))`.
+pub fn isqrt(v: u128) -> u64 {
+    if v == 0 {
+        return 0;
     }
-    p / d + (p % d != 0) as u128
+    // Newton from above: the first guess is at least the root.
+    let mut r = 1u128 << (128 - v.leading_zeros()).div_ceil(2);
+    loop {
+        let next = (r + v / r) / 2;
+        if next >= r {
+            return r as u64;
+        }
+        r = next;
+    }
 }
 
-/// A sell of `dx` into the pool `(x, y)` pays `floor(y * dx / (x + dx))`:
+/// `ceil(k / d)`, `d > 0`.
+fn ceil_div(k: u128, d: u128) -> u128 {
+    k / d + (k % d != 0) as u128
+}
+
+/// THE KEPT PRODUCT (point 6, 2; the tested model's `k`). A pool is priced
+/// from `k`, the product of its reserves when it was made and after each
+/// entry and exit. A trade does not change it. After a leg the reserve that
+/// was computed is `ceil(k / the other)`: rounded up, the pool's favour, and
+/// because `k` is kept the atom one leg rounds is given back by the next.
+/// So `x * y >= k` always, and `y = ceil(k / x)` after any leg.
+///
+/// A buy of `dx` from the pool `(x, y)` costs `ceil(k / (x - dx)) - y`,
+/// `dx < x`, AND AT LEAST ONE ATOM. Where the pool holds more than `k`
+/// asks (an earlier leg's rounding), a small buy would cost nothing by the
+/// formula: the least anybody can hand over is one atom (the tested model
+/// has no trade that hands nothing), and it buys `dx`, not more.
+pub fn buy_cost(x: u64, y: u64, k: u128, dx: u64, f: Faults) -> u128 {
+    if dx == 0 {
+        return 0;
+    }
+    if f.has(Fault::LegFromReserves) {
+        // PLANTED: priced from the reserves as they stand.
+        return ceil_div(y as u128 * dx as u128, (x - dx) as u128);
+    }
+    let d = (x - dx) as u128;
+    let after = if f.has(Fault::PoolBuyRoundsDown) {
+        k / d
+    } else {
+        ceil_div(k, d)
+    };
+    if f.has(Fault::FreeLeg) {
+        // PLANTED: a leg inside the pool's rounding costs nothing.
+        return after.saturating_sub(y as u128);
+    }
+    after.saturating_sub(y as u128).max(1)
+}
+
+/// A sell of `dx` into the pool `(x, y)` pays `y - min(ceil(k / (x + dx)), y)`:
 /// under `y` whatever `dx` is, so a sell never empties the quote (N6).
-pub fn sell_proceeds(x: u64, y: u64, dx: u64, f: Faults) -> u64 {
-    let p = y as u128 * dx as u128;
+pub fn sell_proceeds(x: u64, y: u64, k: u128, dx: u64, f: Faults) -> u64 {
     let d = x as u128 + dx as u128;
     if d == 0 {
         // Nothing sold into a base reserve that only a planted fault empties.
         return 0;
     }
-    if f.has(Fault::PoolSellRoundsUp) {
-        return (p / d + (p % d != 0) as u128) as u64;
+    if f.has(Fault::LegFromReserves) {
+        // PLANTED: priced from the reserves as they stand.
+        return (y as u128 * dx as u128 / d) as u64;
     }
-    (p / d) as u64
+    let after = if f.has(Fault::PoolSellRoundsUp) {
+        k / d
+    } else {
+        ceil_div(k, d)
+    };
+    y - after.min(y as u128) as u64
 }
 
-/// After a buy of `dx` the pool is not dearer than the bound (TS 9, rule 9).
-pub fn buy_within(x: u64, y: u64, dx: u64, b: Bound, f: Faults) -> bool {
-    let after_y = w(y as u128 + buy_cost(x, y, dx, f));
+/// THE HAND-OVER (point 6, 4; the tested model's `v_lim`). The pool's base
+/// reserve at and under which the pool is dearer than an ASK at `p`:
+/// `isqrt(floor(k / p)) + 1`. A buy's pool leg before that ask ends where
+/// the base reserve would reach it; with the reserve not above it the ask
+/// is taken first. Nothing: over every reserve there can be.
+pub fn base_limit(k: u128, p: Price) -> Option<u128> {
+    let q = w(k).shl(64).div_floor(p.scaled()).to_u128()?;
+    Some(isqrt(q) as u128 + 1)
+}
+
+/// The pool's quote reserve at and under which the pool is dearer than a
+/// BID at `p`: `isqrt(floor(k * p)) + 1`.
+pub fn quote_limit(k: u128, p: Price) -> Option<u128> {
+    let q = w(k).mul(p.scaled()).shr(64).to_u128()?;
+    Some(isqrt(q) as u128 + 1)
+}
+
+/// The most base a buy's pool leg may take before an ask at `p`.
+pub fn buy_room(x: u64, k: u128, p: Price, f: Faults) -> u64 {
+    let Some(limit) = base_limit(k, p) else {
+        return 0;
+    };
+    let off = f.has(Fault::HandOverOff) as u128;
+    (x as u128).saturating_sub(limit - off) as u64
+}
+
+/// The most base a sell's pool leg may hand in before a bid at `p`: up to
+/// the base reserve `ceil(k / limit)`, and nothing unless the quote
+/// reserve is above the limit.
+pub fn sell_room(x: u64, y: u64, k: u128, p: Price, f: Faults) -> u64 {
+    let Some(limit) = quote_limit(k, p) else {
+        return 0;
+    };
+    if y as u128 <= limit {
+        return 0;
+    }
+    let off = f.has(Fault::HandOverOff) as u128;
+    let target = ceil_div(k, limit) + off;
+    target.saturating_sub(x as u128).min(u64::MAX as u128) as u64
+}
+
+/// WITH NO BID AHEAD the limit is the pool's last quote atom (the tested
+/// model's `v_lim` of 1 where no order rests): a sell's pool leg hands in
+/// base up to the reserve `k`, where the pool is down to that atom, and
+/// nothing when it already is. Base past it would be paid nothing more.
+/// (The same for a buy is N6: the pool's last base atom is not for sale.)
+pub fn sell_last_room(x: u64, y: u64, k: u128, f: Faults) -> u64 {
+    if f.has(Fault::SellPastLastAtom) {
+        // PLANTED: all the base offered goes in.
+        return u64::MAX;
+    }
+    if y <= MIN_RESERVE {
+        return 0;
+    }
+    k.saturating_sub(x as u128).min(u64::MAX as u128) as u64
+}
+
+/// After a buy of `dx` the pool, as its reserves then stand, is not dearer
+/// than the taker's own worst price (rule 9; ours: the tested model has no
+/// such bound).
+pub fn buy_within(x: u64, y: u64, k: u128, dx: u64, l: Ratio, f: Faults) -> bool {
+    let after_y = w(y as u128 + buy_cost(x, y, k, dx, f));
     let after_x = w(x - dx);
-    match b {
-        // quote_floor(X - dx, B) >= Y + dy
-        Bound::Price(p) => after_x.mul(p.scaled()) >= after_y.shl(64),
-        Bound::Ratio(l) => {
-            if f.has(Fault::BoundByDivision) {
-                // PLANTED: two divisions instead of the cross-multiplication.
-                return after_y.div_floor(after_x) <= w(l.quote / l.base);
-            }
-            after_y.mul(w(l.base)) <= after_x.mul(w(l.quote))
-        }
+    if f.has(Fault::BoundByDivision) {
+        // PLANTED: two divisions instead of the cross-multiplication.
+        return after_y.div_floor(after_x) <= w(l.quote / l.base);
     }
+    after_y.mul(w(l.base)) <= after_x.mul(w(l.quote))
 }
 
-/// After a sell of `dx` the pool is not cheaper than the bound.
-pub fn sell_within(x: u64, y: u64, dx: u64, b: Bound, f: Faults) -> bool {
-    let after_y = w(y - sell_proceeds(x, y, dx, f));
+/// After a sell of `dx` the pool is not cheaper than the taker's worst price.
+pub fn sell_within(x: u64, y: u64, k: u128, dx: u64, l: Ratio, f: Faults) -> bool {
+    let after_y = w(y - sell_proceeds(x, y, k, dx, f));
     let after_x = w(x as u128 + dx as u128);
-    match b {
-        // quote_ceil(X + dx, B) <= Y - dy
-        Bound::Price(p) => after_x.mul(p.scaled()) <= after_y.shl(64),
-        Bound::Ratio(l) => after_y.mul(w(l.base)) >= after_x.mul(w(l.quote)),
-    }
+    after_y.mul(w(l.base)) >= after_x.mul(w(l.quote))
 }
 
 /// The pool leg of a buy: the largest `dx <= cap`, `dx <= x - 1` (N6: the
-/// pool's last atom is not for sale), after which the pool is within every
-/// bound and `more(dx, dy)` holds.
+/// pool's last atom is not for sale), that ends before the level (a
+/// `Bound::Price`, the hand-over) and leaves the pool within the taker's
+/// worst price (a `Bound::Ratio`), and for which `more(dx, dy)` holds.
 pub fn buy_pool_leg(
     x: u64,
     y: u64,
+    k: u128,
     cap: u64,
     bounds: &[Bound],
     f: Faults,
     more: impl Fn(u64, u128) -> bool,
 ) -> u64 {
-    let room = x.saturating_sub(MIN_RESERVE).min(cap);
+    let mut room = x.saturating_sub(MIN_RESERVE).min(cap);
+    for b in bounds {
+        if let Bound::Price(p) = b {
+            room = room.min(buy_room(x, k, *p, f));
+        }
+    }
     largest(room, |dx| {
-        bounds.iter().all(|b| buy_within(x, y, dx, *b, f)) && more(dx, buy_cost(x, y, dx, f))
+        bounds.iter().all(|b| match b {
+            Bound::Ratio(l) => buy_within(x, y, k, dx, *l, f),
+            Bound::Price(_) => true,
+        }) && more(dx, buy_cost(x, y, k, dx, f))
     })
 }
 
-/// The pool leg of a sell: the largest `dx <= cap` that leaves the pool
-/// within every bound, and `more(dx, dy)`. N6 asks nothing of it: what a
-/// sell is paid is under `y`.
+/// The pool leg of a sell: the largest `dx <= cap` that ends before the
+/// level, or with no level before the pool's last quote atom
+/// ([`sell_last_room`]), and leaves the pool within the taker's worst
+/// price, and `more(dx, dy)`.
 pub fn sell_pool_leg(
     x: u64,
     y: u64,
+    k: u128,
     cap: u64,
     bounds: &[Bound],
     f: Faults,
     more: impl Fn(u64, u64) -> bool,
 ) -> u64 {
-    let room = cap.min(u64::MAX - x);
+    let mut room = cap.min(u64::MAX - x).min(sell_last_room(x, y, k, f));
+    for b in bounds {
+        if let Bound::Price(p) = b {
+            room = room.min(sell_room(x, y, k, *p, f));
+        }
+    }
     largest(room, |dx| {
-        bounds.iter().all(|b| sell_within(x, y, dx, *b, f)) && more(dx, sell_proceeds(x, y, dx, f))
+        bounds.iter().all(|b| match b {
+            Bound::Ratio(l) => sell_within(x, y, k, dx, *l, f),
+            Bound::Price(_) => true,
+        }) && more(dx, sell_proceeds(x, y, k, dx, f))
     })
 }
 
-/// TS A2: a bid at `p` crosses the pool when a buy of one atom bounded by
-/// `p` is possible.
-pub fn bid_crosses_pool(x: u64, y: u64, p: Price, f: Faults) -> bool {
-    x > MIN_RESERVE && buy_within(x, y, 1, Bound::Price(p), f)
+/// TS A2: a bid at `p` crosses the pool when a buy's pool leg of one atom
+/// before an ask at `p` is possible (the same test as the hand-over).
+pub fn bid_crosses_pool(x: u64, k: u128, p: Price, f: Faults) -> bool {
+    x > MIN_RESERVE && buy_room(x, k, p, f) > 0
 }
 
-/// TS A2: an ask at `p` crosses the pool when a sell of one atom bounded by
-/// `p` is possible.
-pub fn ask_crosses_pool(x: u64, y: u64, p: Price, f: Faults) -> bool {
+/// TS A2: an ask at `p` crosses the pool when a sell's pool leg of one atom
+/// before a bid at `p` is possible.
+pub fn ask_crosses_pool(x: u64, y: u64, k: u128, p: Price, f: Faults) -> bool {
     if x == u64::MAX {
         return false;
     }
-    sell_within(x, y, 1, Bound::Price(p), f)
+    sell_room(x, y, k, p, f) > 0
 }
 
 /// `ceil(a * b / d)`, three amounts.

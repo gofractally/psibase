@@ -1105,48 +1105,48 @@
       "args": { "market": 1, "mode": 0, "side": 0, "amount": "400000000", "worstPrice": { "quote": "900", "base": "8" }, "atLeast": "0" },
       "expect": {
         "refused": null,
-        "result": { "base": "19419740", "quote": "1980432731", "fee": "1980471", "levels": 32 },
+        "result": { "base": "19419740", "quote": "1980432712", "fee": "1982454", "levels": 32 },
         "transfers": [
-          { "token": 1, "from": "ex.ex.19.4315743009", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 801, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743010", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 802, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743011", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 803, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743012", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 804, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743013", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 805, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743014", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 806, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743015", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 807, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743016", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 808, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743017", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 809, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743018", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 810, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743019", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 811, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743020", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 812, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743021", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 813, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743022", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 814, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743023", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 815, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743024", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 816, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743025", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 817, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743026", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 818, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743027", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 819, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743028", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 820, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743029", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 821, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743030", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 822, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743031", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 823, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743032", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 824, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743033", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 825, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743034", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 826, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743035", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 827, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743036", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 828, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743037", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 829, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743038", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 830, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743039", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 831, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.19.4315743040", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 832, "x": -3, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.22.1", "amount": "42472", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } },
-          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.18.1", "amount": "1982370730", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "19419740", "q": "1980432731", "f": "1980471", "t": "184683593728" } },
-          { "token": 1, "from": "ex.ex.18.1", "to": "ex.victor.16.0", "amount": "19419324", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "19419740", "q": "1980432731", "t": "184683593728" } }
+          { "token": 1, "from": "ex.ex.19.4315743009", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 801, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743010", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 802, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743011", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 803, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743012", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 804, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743013", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 805, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743014", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 806, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743015", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 807, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743016", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 808, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743017", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 809, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743018", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 810, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743019", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 811, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743020", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 812, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743021", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 813, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743022", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 814, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743023", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 815, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743024", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 816, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743025", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 817, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743026", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 818, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743027", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 819, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743028", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 820, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743029", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 821, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743030", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 822, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743031", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 823, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743032", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 824, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743033", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 825, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743034", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 826, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743035", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 827, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743036", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 828, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743037", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 829, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743038", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 830, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743039", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 831, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.19.4315743040", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 832, "x": -3, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.22.1", "amount": "42472", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } },
+          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.18.1", "amount": "1982372694", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "19419740", "q": "1980432712", "f": "1982454", "t": "184683593728" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.victor.16.0", "amount": "19419324", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "19419740", "q": "1980432712", "t": "184683593728" } }
         ],
         "events": [
           {
             "name": "poolChanged",
-            "fields": [1, "980580676", "101980390259", "1000000000", "0", "1980471", 1042]
+            "fields": [1, "980580676", "101980390240", "1000000000", "0", "1982454", 1042]
           },
           {
             "name": "levelChanged",
@@ -1282,8 +1282,8 @@
               1,
               0,
               "19419740",
-              "1980432731",
-              "1980471",
+              "1980432712",
+              "1982454",
               "19419324",
               32,
               { "m": 3489660928, "x": -25 },
@@ -1301,24 +1301,24 @@
       "args": { "market": 1, "mode": 0, "side": 0, "amount": "400000000", "worstPrice": { "quote": "900", "base": "8" }, "atLeast": "0" },
       "expect": {
         "refused": null,
-        "result": { "base": "37771738", "quote": "4085637775", "fee": "4085647", "levels": 8 },
+        "result": { "base": "37771738", "quote": "4085637769", "fee": "4089737", "levels": 8 },
         "transfers": [
-          { "token": 1, "from": "ex.ex.19.4315743041", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 833, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
-          { "token": 1, "from": "ex.ex.19.4315743042", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 834, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
-          { "token": 1, "from": "ex.ex.19.4315743043", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 835, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
-          { "token": 1, "from": "ex.ex.19.4315743044", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 836, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
-          { "token": 1, "from": "ex.ex.19.4315743045", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 837, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
-          { "token": 1, "from": "ex.ex.19.4315743046", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 838, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
-          { "token": 1, "from": "ex.ex.19.4315743047", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 839, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
-          { "token": 1, "from": "ex.ex.19.4315743048", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 840, "x": -3, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
-          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.22.1", "amount": "10878", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } },
-          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.18.1", "amount": "4089712544", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "37771738", "q": "4085637775", "f": "4085647", "t": "188978561024" } },
-          { "token": 1, "from": "ex.ex.18.1", "to": "ex.victor.16.0", "amount": "37771634", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "37771738", "q": "4085637775", "t": "188978561024" } }
+          { "token": 1, "from": "ex.ex.19.4315743041", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 833, "x": -3, "o": "0", "b": "37771738", "q": "4085637769", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.19.4315743042", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 834, "x": -3, "o": "0", "b": "37771738", "q": "4085637769", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.19.4315743043", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 835, "x": -3, "o": "0", "b": "37771738", "q": "4085637769", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.19.4315743044", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 836, "x": -3, "o": "0", "b": "37771738", "q": "4085637769", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.19.4315743045", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 837, "x": -3, "o": "0", "b": "37771738", "q": "4085637769", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.19.4315743046", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 838, "x": -3, "o": "0", "b": "37771738", "q": "4085637769", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.19.4315743047", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 839, "x": -3, "o": "0", "b": "37771738", "q": "4085637769", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.19.4315743048", "to": "ex.victor.16.0", "amount": "13", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 840, "x": -3, "o": "0", "b": "37771738", "q": "4085637769", "t": "188978561024" } },
+          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.22.1", "amount": "10878", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "37771738", "q": "4085637769", "t": "188978561024" } },
+          { "token": 2, "from": "ex.victor.16.0", "to": "ex.ex.18.1", "amount": "4089716628", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "37771738", "q": "4085637769", "f": "4089737", "t": "188978561024" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.victor.16.0", "amount": "37771634", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "37771738", "q": "4085637769", "t": "188978561024" } }
         ],
         "events": [
           {
             "name": "poolChanged",
-            "fields": [1, "942809042", "106066017156", "1000000000", "0", "6066118", 1043]
+            "fields": [1, "942809042", "106066017131", "1000000000", "0", "6072191", 1043]
           },
           {
             "name": "levelChanged",
@@ -1358,11 +1358,11 @@
               1,
               0,
               "37771738",
-              "4085637775",
-              "4085647",
+              "4085637769",
+              "4089737",
               "37771634",
               8,
-              { "m": 3774873597, "x": -25 },
+              { "m": 3774873596, "x": -25 },
               1043,
               "188978561024"
             ]
@@ -1408,19 +1408,19 @@
       { "address": "ex.dave.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.ex.18.1", "token": 1, "amount": "942809042", "terms": 33 },
-      { "address": "ex.ex.18.1", "token": 2, "amount": "106072083274", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 2, "amount": "106072089322", "terms": 33 },
       { "address": "ex.ex.19.4298965892", "token": 2, "amount": "45000000000", "terms": 1 },
       { "address": "ex.ex.22.1", "token": 2, "amount": "53350", "terms": 33 },
       { "address": "ex.mallory.16.0", "token": 1, "amount": "39480", "terms": 35 },
       { "address": "ex.victor.16.0", "token": 1, "amount": "57191478", "terms": 35 },
-      { "address": "ex.victor.16.0", "token": 2, "amount": "9948927863376", "terms": 35 }
+      { "address": "ex.victor.16.0", "token": 2, "amount": "9948927857328", "terms": 35 }
     ],
     "queries": [
       {
-        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares } } }",
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "942809042", "quote": "106066017156", "feeBase": "0", "feeQuote": "6066118", "shares": "1000000000" } }
+            "market": { "pool": { "base": "942809042", "quote": "106066017131", "feeBase": "0", "feeQuote": "6072191", "shares": "1000000000", "product": "100000000000000000000" } }
           }
         }
       },
@@ -1428,7 +1428,7 @@
         "query": "public { market(id: 1) { last { m x } } }",
         "answer": {
           "public": {
-            "market": { "last": { "m": 3774873597, "x": -25 } }
+            "market": { "last": { "m": 3774873596, "x": -25 } }
           }
         }
       },

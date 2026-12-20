@@ -441,7 +441,7 @@ fn book() -> Vec<(String, Value)> {
             .step("mallory", cancel(1))
             .step("mallory", cancel(2))
             .done(),
-        vec("claim-past-u64-bid", &["8", "7", "I3", "TS A5"], "The mirror of `claim-past-u64-ask` for a bid, whose proceeds are BASE: a bid for 2^64 - 1 base atoms at the grid's bottom (512, -64), one quote atom for 2^55 base atoms, rests 512 quote atoms. A sell of 2^55 - 1,000,000 through the pool (down to the bid's own price: one quote atom is left in it) and of 2^63 + 2^55 - 1 into the level takes 256 of them; the bidder claims that base and passes it back to the seller by three transfers of Tokens; a sell of 2^63 - 1 takes 255 more. The order has then earned 2^64 + 2^55 - 2 base since it joined, more than a u64 holds, with no second order at the level. It is paid the 2^63 - 1 it earned since it was last paid, and the cancel gives back the quote atom still resting.")
+        vec("claim-past-u64-bid", &["8", "7", "I3", "TS A5"], "The mirror of `claim-past-u64-ask` for a bid, whose proceeds are BASE: a bid for 2^64 - 1 base atoms at the grid's bottom (512, -64), one quote atom for 2^55 base atoms, rests 512 quote atoms. A sell of 10^12 - 1,000,000 through the pool (on its kept product, 10^12, the pool then holds its last quote atom; the hand-over gives the rest to the level) and of 2^63 + 2^55 - 1 into the level takes 256 of them; the bidder claims that base and passes it back to the seller by three transfers of Tokens; a sell of 2^63 - 1 takes 255 more. The order has then earned 2^64 + 2^55 - 2 base since it joined, more than a u64 holds, with no second order at the level. It is paid the 2^63 - 1 it earned since it was last paid, and the cancel gives back the quote atom still resting.")
             .token(1, 0)
             .token(2, 8)
             .fund("alice", 1, 1 << 40)
@@ -451,7 +451,7 @@ fn book() -> Vec<(String, Value)> {
             .fund("bob", 1, 9_300_000_000_000_000_000)
             .step("alice", create(1, 2, 1_000_000, 1_000_000, 100))
             .step("mallory", limit(1, BUY, u64::MAX, GRID_BOTTOM))
-            .step("bob", take(1, SELL, (1 << 55) - 1_000_000 + (1 << 63) + (1 << 55) - 1, GRID_BOTTOM, 0))
+            .step("bob", take(1, SELL, 1_000_000_000_000 - 1_000_000 + (1 << 63) + (1 << 55) - 1, GRID_BOTTOM, 0))
             .step("mallory", claim(1))
             .step("mallory", move_tokens(1, "ex.mallory.16.0", "mallory.mallory.0.0", (1 << 63) + (1 << 55) - 1))
             .step("mallory", move_tokens(1, "mallory.mallory.0.0", "bob.bob.0.0", (1 << 63) + (1 << 55) - 1))
@@ -505,7 +505,7 @@ fn takes() -> Vec<(String, Value)> {
             .step("bob", take(2, BUY, 2_000_000, (100_100_100_100, 999_000_000), 0))
             .step("bob", take(3, BUY, 2_000_000, (100_100_100_102, 999_000_000), 0))
             .done(),
-        vec("take-pool-minimum", &["9", "N6", "I6"], "N6 in a take: no reserve is ever empty, and nothing more is kept. Pool 20,000 base to 4,000 quote. A buy of 15,000 leaves 5,000; a buy of 10,000 with no worst price is sold all but the pool's last atom, 4,999 for 16,000 * 4,999 = 79,984,000 (the product stays 80,000,000), and the rest of the order comes back; one more atom: `nothing done`. Then sells with no worst price: each is paid floor(Y * dx / (X + dx)), under all the quote there is: 79,999,920 of 80,000,000, then 79 of 80; at one quote atom a sell would be paid nothing: `nothing done`.")
+        vec("take-pool-minimum", &["9", "N6", "I6"], "N6 in a take: no reserve is ever empty, and nothing more is kept. Pool 20,000 base to 4,000 quote. A buy of 15,000 leaves 5,000; a buy of 10,000 with no worst price is sold all but the pool's last atom, 4,999 for 16,000 * 4,999 = 79,984,000 (the product stays 80,000,000), and the rest of the order comes back; one more atom: `nothing done`. Then sells with no worst price. 1,000,000 are paid 80,000,000 - ceil(80,000,000 / 1,000,001) = 79,999,920 and leave 80 quote atoms. Of 1,000,000,000,000 the pool takes what it pays for and no more: 78,999,999, up to a base reserve of 80,000,000 (the product kept), for 79; the pool is down to its last quote atom and the rest of the order comes back. There a sell would be paid nothing: `nothing done`.")
             .people()
             .step("alice", create(1, 2, 20_000, 4_000, 1000))
             .step("bob", take(1, BUY, 15_000, ANY_BUY, 0))
@@ -524,6 +524,20 @@ fn takes() -> Vec<(String, Value)> {
             .step("alice", create(1, 2, 1_000_000, 5_000, 1000))
             .step("bob", take(1, SELL, 100, ANY_SELL, 0))
             .step("bob", take(1, SELL, 300, ANY_SELL, 0))
+            .done(),
+        vec("take-pool-product", &["9", "I6"], "The pool is priced from the product it keeps (1,000 x 1 = 1,000; a trade does not change it), and a buy costs at least one atom. Pool 1,000 base to 1 quote, precision 0, no fee. A buy of 1 costs ceil(1000 / 999) - 1 = 1: the pool stands at 999 : 2 and holds more than its product asks. By the formula the next 499 would cost ceil(1000 / 500) - 2 = 0: they cost ONE atom (nobody is handed base for nothing), pool 500 : 3. 250 more cost ceil(1000 / 250) - 3 = 1: 250 : 4, on the curve again. Selling 250 back is paid 4 - ceil(1000 / 500) = 2 and selling 500 more 2 - ceil(1000 / 1000) = 1: the pool is 1,000 : 1 again, and what the first legs rounded has been given back.")
+            .token(1, 0)
+            .token(2, 0)
+            .fund("alice", 1, RICH)
+            .fund("alice", 2, RICH)
+            .fund("bob", 1, RICH)
+            .fund("bob", 2, RICH)
+            .step("alice", create(1, 2, 1_000, 1, 0))
+            .step("bob", take(1, BUY, 1, ANY_BUY, 0))
+            .step("bob", take(1, BUY, 499, ANY_BUY, 0))
+            .step("bob", take(1, BUY, 250, ANY_BUY, 0))
+            .step("bob", take(1, SELL, 250, ANY_SELL, 0))
+            .step("bob", take(1, SELL, 500, ANY_SELL, 0))
             .done(),
         vec("take-refusals", &["9", "E2"], "Rule 9: every refusal in the order written.")
             .usual()
@@ -565,6 +579,13 @@ fn takes() -> Vec<(String, Value)> {
             .usual()
             .step("bob", post(1, SELL, 1000, p(802)))
             .step("carol", take(1, BUY, 2_000_000, p(801), 0))
+            .done(),
+        vec("take-worst-before-ask", &["9", "TS A8"], "The taker's worst price is tested on the pool as its reserves stand after the leg, also when an ask waits ahead (rule 9; point 6, 4: both bounds hold, and the smaller ends the leg). A market whose base is the cheap token: 100,000,000,000 base to 1,000,000,000 quote (0.01), an ask of 1,000,000 at 657 / 65536 (0.010025). A buy of 125,000,000 up to that same price: on the kept product the hand-over to the ask would be after 124,887,725 base; with one atom more than 124,887,716 the pool's reserves would stand above the taker's price, so the pool leg is 124,887,716 and the ask sells the other 112,284.")
+            .people()
+            .step("alice", create(1, 2, 100_000_000_000, 1_000_000_000, 1000))
+            .step("bob", post(1, SELL, 1_000_000, (657, 65536)))
+            .step("carol", take(1, BUY, 125_000_000, (657, 65536), 0))
+            .step("bob", claim(1))
             .done(),
         vec("take-level-nothing-paid", &["9", "TS H2", "TS G1"], "TS H2: a sell's level leg that would pay nothing is not made and the take ends. A bid at 0.125: a sell of 7 would receive floor(0.875) = 0: `nothing done`; a sell of 8 receives 1 and pays the fee 1 on top.")
             .token(1, 0)
@@ -1262,7 +1283,7 @@ fn adversarial() -> Vec<(String, Value)> {
     out.push(adv_time("adv-time-alone", 0, "adv-time, the measure: bob's two orders alone on the book, left twenty years; dave takes 500 from the ask, bob claims and cancels. Compare with `adv-time-crowd`."));
     out.push(adv_time("adv-time-crowd", 40, "adv-time: forty strangers place eighty orders in the same block as bob's and leave them twenty years. Dave's take, bob's claim and bob's cancels make exactly the transfers, results and events of `adv-time-alone` (tests/adversarial.rs compares the two): no action does work for orders it neither trades with nor names, whatever their number or age. Eight of the crowd then cancel in one block, each in their own action for their own two orders."));
     // First-entrant share inflation.
-    let mut v = vec("adv-first-inflation", &["3", "4", "5", "I6"], "adv-first: mallory creates the least pool there is of the base, ONE atom (and 4,096 quote), so the one share there is stands for the whole pool; she cannot gift to the pool's row (`NoDeposits`), and swells the share by trading with herself (fee 10%: some of her sells into the last quote atom would be paid nothing, `nothing done`): the one share then stands for 100,001 base atoms and 30,000 of the pot. Victor then enters with 1,000,000 base and 204,800 quote. With `atLeast` from the figures he saw he is refused (`too few shares`); without it he is minted the whole shares his holding pays for (36) and pays for those and no more; left at once, they give back what he paid in less at most two atoms a token: the first entrant chose no price he pays and took nothing from him.")
+    let mut v = vec("adv-first-inflation", &["3", "4", "5", "I6"], "adv-first: mallory creates the least pool there is of the base, ONE atom (and 4,096 quote), so the one share there is stands for the whole pool; she cannot gift to the pool's row (`NoDeposits`), and swells the share by trading with herself at a fee of 10%. She cannot hand the pool base for nothing either: of each sell of 20,000 the pool takes the 4,095 it pays for (it is then down to its last quote atom) and the rest comes back, and each buy takes the 4,095 it sells back. So all that swells the share is the fee she pays into her own pot, 455 a trade: after 40 trades the one share stands for 9,101 base and 13,196 quote. Victor then enters with 1,000,000 base and 204,800 quote. With `atLeast` from the figures he saw he is refused (`too few shares`); without it he is minted the whole shares his holding pays for (22) and pays for those and no more; left at once, they give back what he paid in less at most two atoms a token: the first entrant chose no price he pays and took nothing from him.")
         .token(1, 4)
         .token(2, 4)
         .fund("mallory", 1, RICH)
@@ -1280,7 +1301,7 @@ fn adversarial() -> Vec<(String, Value)> {
     out.push(
         v.step("victor", enter(1, 1_000_000, 204_800, 1_000_000))
             .step("victor", enter(1, 1_000_000, 204_800, 0))
-            .step("victor", exit(1, 36, (0, 0)))
+            .step("victor", exit(1, 22, (0, 0)))
             .done(),
     );
 
@@ -1364,7 +1385,7 @@ fn adversarial() -> Vec<(String, Value)> {
             .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1001))
             .step("mallory", enter(1, 10_000_000, 0, 0))
             .step("mallory", exit(1, 4_985_068, (0, 0)))
-            .step("mallory", take(2, SELL, 4_985_069, ANY_SELL, 0))
+            .step("mallory", take(2, SELL, 4_985_066, ANY_SELL, 0))
             .done(),
     );
 
