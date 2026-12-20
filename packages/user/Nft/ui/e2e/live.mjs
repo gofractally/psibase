@@ -201,12 +201,18 @@ const press = async (view, selector, what, at) => {
     if (NARROW && (box.width < 43.5 || box.height < 43.5)) red(`SMALLER THAN 44x44 at ${VIEW}: ${what}: "${label}" is ${Math.round(box.width)}x${Math.round(box.height)}`);
     const x = at === "end" ? box.x + box.width - 12 : box.x + box.width / 2, y = box.y + box.height / 2;
     // (What is at that point of the WINDOW: the thing itself, or, for a thing in a frame, the frame that holds it.)
-    const covered = !(await loc.evaluate((el) => {
-        const r = el.getBoundingClientRect();
-        const at = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
-        return !!at && (el === at || el.contains(at) || at.contains(el));
-    }).catch(() => true));
-    if (covered) red(`SOMETHING ELSE IS DRAWN OVER IT: ${what}: "${label}"`);
+    // (A menu fades in as well as slides: for up to three seconds the thing is waited for, as a person waits for
+    // it; what is over it after that is named.)
+    const over = () =>
+        loc.evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            const at = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+            if (!!at && (el === at || el.contains(at) || at.contains(el))) return "";
+            return at ? `${at.tagName.toLowerCase()}${at.id ? `#${at.id}` : ""}${typeof at.className === "string" && at.className ? `.${at.className.trim().split(/\s+/).join(".")}` : ""}` : "nothing of the page";
+        }).catch(() => "it could not be asked");
+    let covering = await over();
+    for (const end = Date.now() + 3000; covering && Date.now() < end; covering = await over()) await pause(100);
+    if (covering) red(`SOMETHING ELSE IS DRAWN OVER IT: ${what}: "${label}" is under ${covering}`);
     await p.mouse.click(x, y);
     return label;
 };
