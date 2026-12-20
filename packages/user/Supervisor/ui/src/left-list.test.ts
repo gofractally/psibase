@@ -8,6 +8,10 @@ import { endLeft, endOwn, forgetLeft, forgetSignedOut, namesIn, noteLeft, noteSi
 /** A name that is stored hashed (its code does not fit the number), and the other way it is written: the text of its number. */
 const HASHED = "zzyzx-quartz-vortex-9917";
 const HASHED_TEXT = accountName(accountNumber(HASHED));
+/** Names of an account that begin with a digit: a readable one, and one that is stored hashed. */
+const DIGIT = "1alice";
+const DIGIT_HASHED = "4zyzx-quartz-vortex-9917";
+const DIGIT_HASHED_TEXT = accountName(accountNumber(DIGIT_HASHED));
 
 describe("the note of apps that were left", () => {
     beforeEach(() => void takeLeft());
@@ -89,6 +93,40 @@ describe("the note of accounts that signed out of the dock", () => {
         noteSignedOut("alice");
         for (const nobody of ["", "#", "Not A Name", "#aaaaaaaaaaaaa", "alicea", "alic"]) forgetSignedOut(nobody);
         expect(new Set(takeSignedOut())).toEqual(new Set([HASHED, "alice"]));
+    });
+
+    // AN ACCOUNT'S NAME, BY THE ONE SHARED RULE FOR ONE (shared-ui account-form.ts): it may begin with a digit, which an
+    // app's may not. The note's filter was the app's rule for both: such an account's sign-out was not noted at all.
+    it("AN ACCOUNT WHOSE NAME BEGINS WITH A DIGIT IS NOTED AND TAKEN AS ANY OTHER, readable or stored hashed; and dropped by its log-in, by either way a hashed one is written", () => {
+        expect(accountName(accountNumber(DIGIT))).toBe(DIGIT);
+        expect(DIGIT_HASHED_TEXT).toMatch(/^#[a-z2-7]{13}$/);
+        for (const account of [DIGIT, DIGIT_HASHED, "alice", HASHED]) noteSignedOut(account);
+        expect(new Set(takeSignedOut())).toEqual(new Set([DIGIT, DIGIT_HASHED, "alice", HASHED]));
+        for (const said of [DIGIT_HASHED, DIGIT_HASHED_TEXT]) {
+            noteSignedOut(DIGIT);
+            noteSignedOut(DIGIT_HASHED);
+            forgetSignedOut(said);
+            expect(takeSignedOut(), said).toEqual([DIGIT]);
+        }
+        noteSignedOut(DIGIT);
+        forgetSignedOut(DIGIT);
+        expect(takeSignedOut()).toEqual([]);
+    });
+
+    it("THE NOTE OF APPS TAKES NO SUCH NAME: an app's name begins with a letter (`namesIn`, an app's form unless an account's is asked for)", () => {
+        noteLeft(DIGIT);
+        noteLeft("chat");
+        expect(takeLeft()).toEqual(["chat"]);
+        expect(namesIn(`${DIGIT}.chat.${DIGIT_HASHED}`)).toEqual(["chat"]);
+        document.cookie = `LEFT=${DIGIT}.files; Path=/`;
+        expect(takeLeft()).toEqual(["files"]);
+    });
+
+    it("WHAT IS NO ACCOUNT'S NAME BY THAT RULE IS NOT NOTED, and not taken from a value that holds it", () => {
+        for (const bad of ["Alice", "a--b", "-a", "a-", "1-", "a".repeat(25), "#ng3ytczr2iiaa", "a b", "alice+1"]) noteSignedOut(bad);
+        expect(takeSignedOut()).toEqual([]);
+        document.cookie = `OUT=a--b.-a.a-.${DIGIT}.#ng3ytczr2iiaa.alice+1; Path=/`;
+        expect(takeSignedOut()).toEqual([DIGIT]);
     });
 
     // WHAT A VALUE NOBODY HERE WROTE CAN SAY (the cookie's value is read as it stands, whoever put it there).

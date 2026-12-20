@@ -37,7 +37,7 @@ type Same = { live: Map<string, string>; cookies: Map<string, string>; keys: Set
 const world = (same?: Same) => {
     /** The node: the tokens it takes, and each account's figures. */
     const live = same?.live ?? new Map<string, string>();
-    const figures: Record<string, string> = { alice: "1,000 AURUM", bob: "7 AURUM", carol: "0 AURUM" };
+    const figures: Record<string, string> = { alice: "1,000 AURUM", bob: "7 AURUM", carol: "0 AURUM", "1alice": "11 AURUM", "4zyzx-quartz-vortex-9917": "44 AURUM" };
     /** The browser: each app host's session cookie; the vault's keys; the key store. */
     const cookies = same?.cookies ?? new Map<string, string>();
     const keys = same?.keys ?? new Set<string>();
@@ -601,6 +601,33 @@ describe("after Sign out in Home", () => {
         // (Her other apps, which she never left on this page's record, are hers still.)
         expect(w.personal("ex")).toBe("1,000 AURUM");
     });
+
+    // AN ACCOUNT'S NAME MAY BEGIN WITH A DIGIT (the one shared rule for an account's name: shared-ui account-form.ts).
+    for (const [kind, name, figures] of [
+        ["readable", "1alice", "11 AURUM"],
+        ["stored hashed", "4zyzx-quartz-vortex-9917", "44 AURUM"],
+    ] as const) {
+        it(`AN ACCOUNT WHOSE NAME BEGINS WITH A DIGIT (${kind}) SIGNS OUT OF HOME AS ANY OTHER, the frame kept apart with a record of its own: the vault forgets its key, it is noted, and the next sign-in page ends its session at the app it entered at its own address`, async () => {
+            // (That account is the person at Home, by a sign-in page and its passkey; it entered `ex` at its own address.)
+            w.bring(name);
+            w.enter("home", name);
+            w.enter("ex", name);
+            expect(w.personal("ex")).toBe(figures);
+            const { frame, own, page } = apartWithItsOwn(name);
+            expect(await signOut(frame, originOf("home"))).toBe(true);
+            expect(w.keys.has(name)).toBe(false);
+            expect(own().accounts.map((a) => [a.name, a.signedOut])).toEqual([[name, true]]);
+            expect(notedOut()).toEqual([name]);
+            expect(await page()).toEqual([]);
+            for (const app of ["home", "ex", "chat", "supervisor"]) expect(w.personal(app), app).toBe("sign-in required");
+            expect(w.nodeTakes(name)).toBe(false);
+            expect(signedOutHere(name)).toBe(true);
+            expect(accountFor("ex") || undefined).toBeUndefined();
+            // (Alice's app and bob's, which none of this was about, are as they were.)
+            expect(w.personal("files")).toBe("1,000 AURUM");
+            expect(w.personal("tokens")).toBe("7 AURUM");
+        });
+    }
 
     // WHAT A NOTE CAN DO, WHOEVER WROTE IT (only a script of this host can: ../left-list.test.ts holds how it is
     // written). At most it signs an account of this browser OUT; the way back is that account's passkey.

@@ -101,6 +101,8 @@
 //     sign-in pages' own key store holds is not retired from here. THEY retire it: a sign-in page, as it starts,
 //     logs this host out where its key store has it entered as an account its record marks as signed out
 //     (../left-list.ts `endOwn`).
+import { appNamePattern, isAccountName } from "../../../../../shared-ui/lib/account-form.ts";
+
 import { DOCK_APP, originOfApp, serviceFromOrigin, SUPERVISOR_APP } from "./origin";
 
 /** The sign-in pages' record of accounts (sign-in/device.ts). */
@@ -125,7 +127,10 @@ export type SignOutDoors = {
     arrived(app: string, account?: string): void;
 };
 
-const ACCOUNT = /^[a-z][a-z0-9-]{0,23}$/;
+// AN ACCOUNT'S NAME AND AN APP'S NAME ARE WHAT THE ONE SHARED RULE SAYS (shared-ui account-form.ts: `isAccountName`,
+// `appNamePattern`), and this file has no pattern of its own. It had one, for both, that wanted a leading letter: an
+// account's name may begin with a digit, and the dock's sign-out as such an account was taken for one that names
+// nobody (the vault not told which account left, nobody marked, nothing noted for the sign-in pages).
 
 /**
  * The record with `app` marked as left ("": the visitor logged out of it; device.ts `rememberChoice`) and, given
@@ -153,7 +158,7 @@ export const leftIn = (record: string, app: string, account?: string): string | 
 export const enteredAsIn = (record: string, app: string): string | undefined => {
     try {
         const name = (JSON.parse(record) as { apps?: Record<string, unknown> } | null)?.apps?.[app];
-        return typeof name === "string" && ACCOUNT.test(name) ? name : undefined;
+        return typeof name === "string" && isAccountName(name) ? name : undefined;
     } catch {
         return undefined;
     }
@@ -166,10 +171,10 @@ export const enteredAsIn = (record: string, app: string): string | undefined => 
  */
 export const enteredIn = (record: string, account: string, but: string): string[] => {
     try {
-        if (!ACCOUNT.test(account)) return [];
+        if (!isAccountName(account)) return [];
         const apps = (JSON.parse(record) as { apps?: unknown } | null)?.apps;
         if (typeof apps !== "object" || apps === null || Array.isArray(apps)) return [];
-        return Object.keys(apps).filter((app) => app !== but && ACCOUNT.test(app) && (apps as Record<string, unknown>)[app] === account);
+        return Object.keys(apps).filter((app) => app !== but && appNamePattern.test(app) && (apps as Record<string, unknown>)[app] === account);
     } catch {
         return [];
     }
@@ -184,7 +189,7 @@ export const signOutOf = async (origin: string, doors: SignOutDoors, mine: strin
         const recorded = before === null ? undefined : enteredAsIn(before, app);
         const said = await doors.logout(origin);
         // THE ACCOUNT THAT LEAVES, for the dock and no other app: the key store's word, else the sign-in pages'.
-        const account = app === DOCK_APP ? (typeof said === "string" && ACCOUNT.test(said) ? said : recorded) : undefined;
+        const account = app === DOCK_APP ? (typeof said === "string" && isAccountName(said) ? said : recorded) : undefined;
         await doors.left(app, account);
         const record = doors.record();
         const left = record === null ? undefined : leftIn(record, app, account);
