@@ -164,7 +164,7 @@ Each with the alternative that was not taken.
    page that never loads is said so in the panel ("<App> could not show its
    question here"), and the dock sends nobody anywhere for it.
    A second, different request while one is up is answered
-   at once with the owning app's own refusal, as if the person had closed it.
+   at once with the owning app's own refusal, said as "busy" (decision 8).
    Alternative: a queue.
    **An app that asks again at once can be blocked.** When a request of app
    A's page is shown or refused as busy less than 2 seconds (a constant,
@@ -201,6 +201,13 @@ Each with the alternative that was not taken.
    nothing was decided: the asking app hears the owning app's refusal and may
    ask again; the request stays on record in the owning app until it runs out.
    Declining is the owning app's own button.
+   **The dock says HOW a question ended with nothing decided**, in one word
+   of its own (`question-ends.ts`): `closed`, `busy` (another was up),
+   `blocked` (the account blocked the app), `cannot-show` (never put up).
+   The supervisor hands that word, and nothing else of the question, to the
+   docked page that asked, beside the refusal, so the page can say something
+   calm in its own words instead of the refusal's text (Supervisor
+   `DOCK-APPS.md`, section 5).
    **A question is up only while the app that asked is in front.** When the
    person goes to the dock's own screen or to another app, or closes the
    app, the question ends the same way, as closed (`question-ends.ts`
