@@ -63,6 +63,7 @@ fn style(kind: Kind) -> Style {
         Kind::Bold => Style::new().add_modifier(Modifier::BOLD),
         Kind::Good => Style::new().fg(Color::Green),
         Kind::Bad => Style::new().fg(Color::LightRed),
+        Kind::Warn => Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
         // The style kept for the names of accounts, as in every terminal view.
         Kind::Name => Style::new()
             .fg(Color::LightMagenta)

@@ -63,7 +63,7 @@ use crate::{average_says, Store};
 use appstore::ui::AppStoreUi;
 use psibase::UiEvents;
 use psibase_client_plugin::live::Live;
-use psibase_client_plugin::{self as pcp, envelope, host, Page, Result, Signal};
+use psibase_client_plugin::{self as pcp, envelope, host, rt, Page, Result, Signal};
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -312,12 +312,23 @@ fn number(account: &str) -> u64 {
 /// with no read where the event says enough, and otherwise what it
 /// changed is marked to be read again by the queries that select it.
 /// Whether anything a query may select changed.
+///
+/// WHOSE AN EVENT IS, IS SAID BY NUMBER. An event's account is a number;
+/// `user` is the NAME the account signed in with. Where the name does not
+/// fit the number (a hashed account) the number's text is `#…` and never
+/// that name: an account's text is not compared with `user`
+/// (`psibase_client_plugin::names`, gofractally/psibase#2718). A review's
+/// author, which the store writes as the text of its number, is held to
+/// the event's account by number too.
 pub fn took(user: &str, block: u32, type_bits: u64, data: &[u8]) -> bool {
     let Some(event) = AppStoreUi::decode(type_bits, data) else {
         return false;
     };
     at_block(block);
     let _ = FOLDS.try_with(|n| n.set(n.get() + 1));
+    // (The number of who is signed in: `listen` hands on nothing once that
+    // is no longer `user`.)
+    let me = rt::user_number().value;
     kept(|k| match event {
         AppStoreUi::Mine {
             account,
@@ -326,7 +337,7 @@ pub fn took(user: &str, block: u32, type_bits: u64, data: &[u8]) -> bool {
             added,
         } => {
             // (Sent to the account alone: another's is nobody's here.)
-            if account.to_string() != user || k.user != user {
+            if account.value != me || k.user != user {
                 return false;
             }
             let app = app.to_string();
@@ -383,13 +394,13 @@ pub fn took(user: &str, block: u32, type_bits: u64, data: &[u8]) -> bool {
             bars,
             ..
         } => {
-            let (app, account) = (app.to_string(), account.to_string());
+            let app = app.to_string();
             let (rating, tenths) = rating_of(&bars);
             each_card(&mut k.reads, &app, &|card| {
                 card.reviews = rating.reviews;
                 card.average = average_says(tenths);
             });
-            let own = account == user && k.user == user;
+            let own = account.value == me && k.user == user;
             if let Some((_, Ok(value))) = k.reads.get_mut(&Need::App(app.clone())) {
                 if let Some(Some(page)) = value.downcast_ref::<Option<AppPage>>() {
                     let mut page = page.clone();
@@ -411,7 +422,7 @@ pub fn took(user: &str, block: u32, type_bits: u64, data: &[u8]) -> bool {
                     }
                     if let Some(page) = value.downcast_ref::<Reviewed>() {
                         let mut page = page.clone();
-                        page.reviews.retain(|r| r.account != account);
+                        page.reviews.retain(|r| number(&r.account) != account.value);
                         *value = Rc::new(page);
                     }
                 }

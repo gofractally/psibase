@@ -14,6 +14,10 @@ export const SAFARI = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebK
 /** Everything that was done to the stores, by name. A test of "read-only" reads this. */
 export type Trace = string[];
 
+// The day token-reader.fixture.json was captured, while its token was live.
+export const NOW = Date.parse("2026-12-02T12:00:00Z");
+export const LATER = NOW / 1000 + 24 * 3600;
+
 /** The supervisor origin's storage as far as the reader may see it, recording every use. */
 export const stores = (options: {
     local: Record<string, string>;
@@ -26,6 +30,7 @@ export const stores = (options: {
     locks?: boolean;
     /** The document's cookie text (WebKit keeps the client key there); absent, there is no document. */
     cookie?: string;
+    now?: number;
 }) => {
     const trace: Trace = [];
     const local = new Proxy(
@@ -102,6 +107,7 @@ export const stores = (options: {
         locks,
         subtle,
         userAgent: options.userAgent ?? CHROME,
+        now: () => options.now ?? NOW,
         ...(cookie === undefined ? {} : { cookie: () => (trace.push("cookie.read"), cookie) }),
     };
     return { env, trace };

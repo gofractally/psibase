@@ -38,6 +38,7 @@ pub const SITE_PATH: &str = "/site";
 pub const SITE_TIER: u8 = ipfs_core::REPLICATED;
 
 /// The most content ids one `have` query takes (`r-ipfs`: `MAX_HAVE`).
+#[cfg(not(target_family = "wasm"))]
 pub const MAX_HAVE: usize = 1024;
 
 /// A site, as it will be stored: everything it is made of, and its id.

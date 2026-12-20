@@ -124,7 +124,7 @@ const writeStory = (ended) => {
 <li>Back on <b>Log in</b> it now says "No passkey was used. erin needs the passkey it was created with." and under the button "Is it yours? Recover it · Sign in with a key file". Press <b>Sign in with a key file</b>.</li>
 <li><b>Import an account with its key</b>: type the name in the field "account name", paste the content of the person's key file into the field under it, press <b>Import</b>. Home opens as that person. The key files are <code>${esc(DEMO)}/keys/&lt;name&gt;.pem</code>; in a terminal, <code>pbcopy &lt; ${esc(DEMO)}/keys/erin.pem</code> puts erin's on the clipboard. They are scratch keys of this demo only.</li>
 </ol>
-<p style="margin:8px 0 0"><b>The trade union as dave or erin:</b> on Home, under Your apps, press <b>Union Vote</b>. The page lists "Your unions": <b>tradeunion</b> with your votes, and any motion waiting for your vote. Press tradeunion to open it.</p>
+<p style="margin:8px 0 0"><b>The trade union as dave or erin:</b> on Home, press the icon <b>Union Vote</b>. The page lists "Your unions": <b>tradeunion</b> with your votes, and any motion waiting for your vote. Press tradeunion to open it.</p>
 <p style="margin:8px 0 0"><b>As alice, through larimerllc:</b> press <b>@alice</b> at the top right and in the menu press the row <b>larimerllc</b>. The top now reads alice › larimerllc. Open the same menu again and press the row <b>tradeunion</b>: alice › larimerllc › tradeunion. Then press <b>Union Vote</b> under Your apps: it is the union's page as larimerllc sees it, 12 votes.</p>
 <p style="margin:8px 0 0;color:#555">For a second person at the same time use a private window or another browser profile, as the walk does (one browser each). These clicks were made in a headless browser; the device's passkey prompt in step 3 is the one thing it does not show.</p>
 </div>
@@ -269,7 +269,7 @@ try {
         await alice.page.goto(`${HOME}/@auth-sig/#/security`);
         await frame(alice, "auth-sig", async (f) => (await f.locator("#page h1, #page h2").count()) > 0, "the Account page (Sign-in & security)");
         await homeAsSelf(alice);
-        if (process.env.NO_ACCOUNT_TILE === "1") check((await alice.page.locator('a.app-row[data-open="auth-sig"]').count()) === 0, "Home's app list has a tile for the Account page");
+        if (process.env.NO_ACCOUNT_TILE === "1") check((await alice.page.locator('#track .slot[data-key="auth-sig"]').count()) === 0, "Home's home screen has an icon for the Account page");
         const row = await menu(alice);
         check(/larimerllc/.test(row) && /Approve/.test(row), `the menu's row says: ${row}`);
         const rows = asPerson("alice", "roles", "roles_of", { who: "alice" });
@@ -292,8 +292,8 @@ try {
     const aliceProfile = ownProfile();
     let ask;
     await step(alice, "alice-asked-why", "alice saves larimerllc's Profile; larimerllc's own service asks why, on its own page, showing the whole of what would be sent", "page", async () => {
-        // (Opened from Home's own list: the role is held by the page; a reload is alice herself again.)
-        await alice.page.click('a.app-row[data-open="profiles"]');
+        // (Opened from Home's own home screen: the role is held by the page; a reload is alice herself again.)
+        await alice.page.click('#track .slot[data-key="profiles"] .launch');
         const f = await frame(alice, "profiles", async (f) => (await f.locator("#display-name").count()) > 0, "the Profile page");
         check((await alice.page.evaluate(() => window.__home?.role?.account)) === "larimerllc", "Home is no longer acting as larimerllc");
         await saveProfile(alice, f, NAME, "Three partners, two signatures.");
@@ -502,7 +502,7 @@ try {
     });
 
     await step(alice, "union-asks-title", "alice saves tradeunion's Profile: the union's own service asks, on its page, for the motion's title and whether larimerllc votes yes with it", "page", async () => {
-        await alice.page.click('a.app-row[data-open="profiles"]');
+        await alice.page.click('#track .slot[data-key="profiles"] .launch');
         const f = await frame(alice, "profiles", async (f) => (await f.locator("#display-name").count()) > 0, "the Profile page");
         await saveProfile(alice, f, UNION, "Sixty votes; thirty-one carry a motion.");
         ask = await frameAt(alice, `https://union-vote.${root}/ask.html`, async (f) => (await f.locator("#title").count()) > 0, "union-vote's ask page");
@@ -652,7 +652,7 @@ try {
         check(rows.some((r) => r.account === HOLD && r.level === "approve"), `the registry says ${JSON.stringify(rows)}`);
         const had = openAt(HOLD, "carol").map((p) => p.id);
         await enter(carol, HOLD);
-        await carol.page.click('a.app-row[data-open="profiles"]');
+        await carol.page.click('#track .slot[data-key="profiles"] .launch');
         const f = await frame(carol, "profiles", async (f) => (await f.locator("#display-name").count()) > 0, "the Profile page");
         await saveProfile(carol, f, HNAME, "Holds what the company owns.");
         const a = await frameAt(carol, `https://auth-multi.${root}/ask.html`, async (f) => (await f.locator("#reason").count()) > 0, "auth-multi's ask page");
@@ -793,7 +793,7 @@ try {
     await step(alice, "alice-in-role-a-minute", "alice acts as larimerllc with the Profile form open for a minute: the wallet behind the top bar, which is refused the account's balance, asks again only now and then", "page", async () => {
         await menu(alice);
         await enter(alice, "larimerllc");
-        await alice.page.click('a.app-row[data-open="profiles"]');
+        await alice.page.click('#track .slot[data-key="profiles"] .launch');
         await frame(alice, "profiles", async (f) => (await f.locator("#display-name").count()) > 0, "the Profile page");
         // (What the wallet's client plugin tells Home on the dock's own channel to it: counted in Home's page.)
         await alice.page.evaluate(() => { window.__walletSaid = 0; window.addEventListener("message", (e) => { if (e.data?.type === "CLIENT_PLUGIN_MESSAGE" && e.data.channel === "dock/tokens") window.__walletSaid++; }, true); });

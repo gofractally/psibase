@@ -49,7 +49,8 @@ fn after_each_event_what_is_held_is_what_a_fresh_read_gives_and_nothing_was_read
         first[0]["waiting"][0],
         json!({"id": 31, "proposer": "bob", "reason": "rent for May", "expires": 1_800_000_031u32,
                "control": false, "approved": ["bob"], "rejected": [], "needed": 2, "yours": true,
-               "pending": false, "sends": [{"service": "tokens", "method": "credit"}]})
+               "pending": false, "sends": [{"service": "tokens", "method": "credit"}],
+               "ready": false, "sendable": false})
     );
 
     // Somebody else proposes: it is there whole, with the proposer's approval.
@@ -548,6 +549,71 @@ fn the_same_query_asked_again_is_answered_the_same_and_the_node_is_not_asked() {
         asked
     );
     assert!(host.items(page).is_empty());
+}
+
+/// Of the first account `user` shares, its open proposal number `at`:
+/// (ready, sendable, yours), as a plugin that starts now says them.
+fn stands(node: &common::Node, user: &str, at: usize) -> (Value, Value, Value) {
+    let waiting = fresh(node, user)[0]["waiting"][at].clone();
+    (
+        waiting["ready"].clone(),
+        waiting["sendable"].clone(),
+        waiting["yours"].clone(),
+    )
+}
+
+#[test]
+fn what_has_its_approvals_is_ready_and_is_to_send_for_who_may_propose_or_approve() {
+    let mut node = sample();
+    // alice, bob and carol approve and dave may only view (the sample);
+    // erin is invited to propose, and accepts. Two approvals to send,
+    // three to change who controls it.
+    node.invite_members("larimerllc", &[("erin", 2)], "bob");
+    node.accept_invite("larimerllc", "erin");
+    // Proposal 31 is bob's, with his approval: one of the two it needs.
+    // Ready for nobody; alice's to approve.
+    assert_eq!(
+        stands(&node, "alice", 0),
+        (json!(false), json!(false), json!(true))
+    );
+    assert_eq!(
+        stands(&node, "erin", 0),
+        (json!(false), json!(false), json!(false))
+    );
+    // Carol approves: it has the two. READY, as everybody in the account
+    // is told; to SEND for who may approve (alice, who has not approved it
+    // and still may; bob, who has) and for who may propose (erin) ...
+    node.approve(31, "carol");
+    assert_eq!(
+        stands(&node, "alice", 0),
+        (json!(true), json!(true), json!(true))
+    );
+    assert_eq!(
+        stands(&node, "bob", 0),
+        (json!(true), json!(true), json!(false))
+    );
+    assert_eq!(
+        stands(&node, "erin", 0),
+        (json!(true), json!(true), json!(false))
+    );
+    // ... and not for who may only view.
+    assert_eq!(
+        stands(&node, "dave", 0),
+        (json!(true), json!(false), json!(false))
+    );
+    // A change of who controls the account needs its other number, three:
+    // with two it is not ready, with the third it is.
+    let (control, _) = node.propose("larimerllc", "bob", "", &[("auth-multi", "setRecord")]);
+    node.approve(control, "alice");
+    assert_eq!(
+        stands(&node, "carol", 1),
+        (json!(false), json!(false), json!(true))
+    );
+    node.approve(control, "carol");
+    assert_eq!(
+        stands(&node, "carol", 1),
+        (json!(true), json!(true), json!(false))
+    );
 }
 
 #[test]

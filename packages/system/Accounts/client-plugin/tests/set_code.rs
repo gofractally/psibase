@@ -544,3 +544,103 @@ fn the_confirmed_file_is_sent_as_it_was_shown_or_not_at_all() {
     assert!(foreign.contains("own view"), "{foreign}");
     assert!(host.submitted.is_empty());
 }
+
+// ------------------------------ an account whose name does not fit its number
+//
+// gofractally/psibase#2718 item 9. An account is a NUMBER. A name that does
+// not fit the number is hashed: the number's own text is `#` and 13
+// characters, and is never the name. The host signs the plugin in with the
+// NAME. A caller names the account whose program is replaced by a text: its
+// name, or (a plugin that holds accounts as numbers, as the library's rule
+// has it) the text of its number. Whether that is the signed-in account is
+// therefore said by comparing numbers.
+
+/// The names of issue 2718's rule: one that is hashed, one that reads back.
+const HASHED: &str = "tkbznonku";
+const READABLE: &str = "tkaghnhqw";
+/// Another account whose name is hashed.
+const OTHER_HASHED: &str = "mhcfhrdpw";
+
+/// The text of an account's number: `#...` for a hashed one.
+fn written(name: &str) -> String {
+    psibase::AccountNumber::from_exact(name)
+        .unwrap()
+        .to_string()
+}
+
+/// THE FAULT THIS CATCHES (`may_replace`): the account a caller names
+/// compared, as text, with the name signed in with. For an account whose
+/// name is hashed, named by the text of its number, the two are different
+/// texts of one account: its own program was refused ("You are signed in as
+/// tkbznonku. Only #lahl5g6q6hxia can replace its own program: sign in as
+/// #lahl5g6q6hxia first."). Also: a request or a trust recorded under one
+/// text of the account and not found under the other.
+#[test]
+fn the_signed_in_account_has_its_own_program_replaced_whichever_text_names_it() {
+    assert!(written(HASHED).starts_with('#') && written(OTHER_HASHED).starts_with('#'));
+    assert_eq!(written(READABLE), READABLE);
+    for user in [READABLE, HASHED] {
+        let mut host = Host::default();
+        host.sign_in(user);
+        // Accounts' own view, by the name and by the number's text: one
+        // transaction each, of the same action.
+        for named in [user.to_string(), written(user)] {
+            host.submitted.clear();
+            host.view("set_code", set_code(&named, MODULE, None))
+                .unwrap_or_else(|refusal| panic!("{user} named as {named}: {refusal}"));
+            assert_eq!(host.submitted, vec![the_action(user, MODULE)]);
+        }
+        // Another app's plugin, naming the account by its number's text:
+        // the person is asked about the account by the name signed in with.
+        let asked = host
+            .app_sets("appstore", &written(user), MODULE)
+            .unwrap_err();
+        let id = needed(&asked);
+        assert!(
+            asked.ends_with(&format!(
+                ": Accounts needs your OK: Allow appstore to replace the program of {user}?"
+            )),
+            "{asked}"
+        );
+        // The same request, whichever text names the account.
+        assert_eq!(
+            needed(&host.app_sets("appstore", user, MODULE).unwrap_err()),
+            id
+        );
+        assert_eq!(host.requests().len(), 1);
+        // A trust given is of the ACCOUNT: it covers both texts of it.
+        host.answer(&id, true, true).unwrap();
+        assert_eq!(
+            host.trusted(),
+            vec![(user.to_string(), "appstore".to_string())]
+        );
+        host.app_sets("appstore", user, MODULE).unwrap();
+        host.app_sets("appstore", &written(user), OTHER_MODULE)
+            .unwrap();
+        assert_eq!(
+            host.allowed,
+            vec![
+                (7, the_action(user, MODULE), 2),
+                (7, the_action(user, OTHER_MODULE), 2)
+            ]
+        );
+        // Another account's program is not the user's to replace, hashed
+        // or not, trusted app or not.
+        for other in [
+            OTHER_HASHED.to_string(),
+            written(OTHER_HASHED),
+            "bob".into(),
+        ] {
+            for (origin, from, tx) in [("accounts", VIEW, None), ("appstore", "appstore", Some(7))]
+            {
+                let refused = host
+                    .call_on(origin, from, "set_code", set_code(&other, MODULE, tx))
+                    .unwrap_err();
+                assert_eq!(
+                    refused,
+                    format!("refused: You are signed in as {user}. Only {other} can replace its own program: sign in as {other} first.")
+                );
+            }
+        }
+    }
+}

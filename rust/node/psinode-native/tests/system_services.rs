@@ -91,10 +91,12 @@ impl Chain {
             OpenMode::CreateNew,
         )
         .unwrap();
-        let system_context = Rc::new(SystemContext::new(
-            shared.clone(),
-            WasmCache::new(16, None).unwrap(),
-        ));
+        let mut system_context =
+            SystemContext::new(shared.clone(), WasmCache::new(16, None).unwrap());
+        // (the events of a block stay in its context, for the tests that
+        // read them: `applied_events`)
+        system_context.keep_events = true;
+        let system_context = Rc::new(system_context);
         let writer = shared.create_writer();
         let revision = shared.get_head();
         let mut chain = Chain {
@@ -345,7 +347,9 @@ fn refused(result: Result<Vec<u8>, String>, text: &str) {
     refused_by("db", result, text)
 }
 
-fn refused_by(service: &str, result: Result<Vec<u8>, String>, text: &str) {
+// (`_service` says which service refuses, for the reader: a service's abort
+// is its bytes alone, so the text does not name it)
+fn refused_by(_service: &str, result: Result<Vec<u8>, String>, text: &str) {
     let error = result.expect_err(text);
     assert!(
         error == format!("{text}"),
@@ -2381,7 +2385,8 @@ fn transact_refused(result: Result<Vec<Vec<u8>>, String>, text: &str) {
     transact_refused_by("transact", result, text)
 }
 
-fn transact_refused_by(service: &str, result: Result<Vec<Vec<u8>>, String>, text: &str) {
+// (`_service`: as for `refused_by`)
+fn transact_refused_by(_service: &str, result: Result<Vec<Vec<u8>>, String>, text: &str) {
     let error = result.expect_err(text);
     assert!(
         error == format!("{text}"),
@@ -2751,6 +2756,169 @@ fn transact_runs_the_transactions_of_blocks() {
         (tapos_index, suffix),
         (expected.refBlockIndex, expected.refBlockSuffix)
     );
+    chain.finish(bc);
+}
+
+// EVERY ACCOUNT A TRANSACTION IS APPLIED AS IS TOLD
+// (gofractally/psibase#2720; the C++ service's cases are "Transact applied:
+// ..." in packages/system/Transact/test/Transact-test.cpp). `applied` names
+// at most 64 accounts, so a transaction with more distinct top-level senders
+// is announced with one event for each 64 of them, in action order by first
+// occurrence: every sender is in exactly one event's audience.
+
+/// The `applied` events of transact in the block so far, in order: the
+/// transaction, and who is told (the accounts the node sends the event to,
+/// which are the ones its first argument names)
+fn applied_events(bc: &BlockContext) -> Vec<(psibase::Checksum256, Vec<AccountNumber>)> {
+    bc.events
+        .borrow()
+        .iter()
+        .filter(|e| e.service == psibase::TRANSACTION_SERVICE && e.kind == 1)
+        .filter_map(|e| {
+            let event = psibase::unpack_event(&e.event).expect("an event the node takes");
+            // (the second of the service's history events)
+            if event.r#type & ((1 << 56) - 1) != 2 {
+                return None;
+            }
+            assert_eq!(
+                event.data[..8],
+                MethodNumber::from("applied").value.to_le_bytes()
+            );
+            let (who, id): (psibase::Audience, psibase::Checksum256) =
+                psio::from_pssz(&event.data[8..]).unwrap();
+            assert!(!who.everyone);
+            assert_eq!(event.readers.as_ref(), Some(&who.readers));
+            Some((id, who.readers))
+        })
+        .collect()
+}
+
+fn sender_name(i: usize) -> String {
+    format!(
+        "snd{}{}",
+        (b'a' + (i / 26) as u8) as char,
+        (b'a' + (i % 26) as u8) as char
+    )
+}
+
+#[test]
+fn transact_tells_every_account_a_transaction_was_applied_as() {
+    // One action as each of the first `count` accounts, in their order
+    let nothing = |i: usize| {
+        action(
+            &sender_name(i),
+            "transact",
+            "setWork",
+            psio::to_pssz(&(false,)),
+        )
+    };
+    let senders = |count: usize| -> Vec<AccountNumber> {
+        (0..count).map(|i| account(&sender_name(i))).collect()
+    };
+    let id_of = |trx: &SignedTransaction| psibase::sha256(trx.transaction.bytes());
+    // IN THE BOOT, before finishBoot: no authority is checked there, so
+    // the transactions are transact's alone. (After it, a transaction of
+    // some 62 actions is refused on this chain for another reason: the
+    // Rust `accounts` keeps a database handle open for every call of
+    // getAuthOf, and a transaction has 64, "Too many database handles".)
+    let boot = Tapos {
+        expiration: TimePointSec::from_ticks(3),
+        ..Default::default()
+    };
+    let mut chain = Chain::with_transact("applied", TRANSACT_WASM.to_vec(), true, |bc| {
+        let mut told_so_far = applied_events(bc).len();
+        for count in [3usize, 64, 65, 130] {
+            let mut actions: Vec<Action> = (0..count).map(nothing).collect();
+            // (one of them twice: it is told once)
+            actions.push(nothing(0));
+            let trx = signed(boot.clone(), actions);
+            let id = id_of(&trx);
+            let (_, result) = bc.push_transaction(trx, true, true);
+            if let Err(e) = result {
+                panic!("{count} senders: {}", e.what());
+            }
+            let applied = applied_events(bc).split_off(told_so_far);
+            told_so_far += applied.len();
+            let mut told = Vec::new();
+            for (event_id, audience) in &applied {
+                assert_eq!(*event_id, id, "{count} senders");
+                assert!(
+                    !audience.is_empty() && audience.len() <= 64,
+                    "{count} senders: an event names {}",
+                    audience.len()
+                );
+                told.extend(audience.iter().copied());
+            }
+            // Every sender in exactly one event, none twice, none left out
+            assert!(
+                told == senders(count),
+                "{count} senders: {} were told in {} event(s)",
+                told.len(),
+                applied.len()
+            );
+            assert_eq!(applied.len(), count.div_ceil(64), "{count} senders");
+        }
+
+        // A transaction that fails is in no block: nobody is told
+        let mut actions: Vec<Action> = (0..65).map(nothing).collect();
+        actions.push(action(
+            &sender_name(0),
+            "no-such-svc",
+            "nothing",
+            Vec::new(),
+        ));
+        push(bc, boot.clone(), actions).unwrap_err();
+        assert_eq!(applied_events(bc).len(), told_so_far);
+        // (three accounts, for the trial below)
+        let mut actions = vec![action("accounts", "accounts", "init", Vec::new())];
+        for i in 0..3 {
+            actions.push(action(
+                "accounts",
+                "accounts",
+                "newAccount",
+                psio::to_pssz(&(
+                    account(&sender_name(i)),
+                    account("auth-any"),
+                    NewAccountMode::RequireNew,
+                )),
+            ));
+        }
+        actions.push(action("transact", "transact", "finishBoot", Vec::new()));
+        push(bc, boot.clone(), actions).unwrap();
+    });
+
+    // A trial run (execTrx, as r-transact runs what is pushed to a node)
+    // names a block, so it is of a block after the boot
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    assert_eq!(applied_events(&bc), Vec::new());
+    let trx = signed(tapos_of(&chain, 5), (0..3).map(nothing).collect());
+    {
+        let tc = TransactionContext::new(
+            &bc,
+            Rc::new(SignedTransaction::default()),
+            DbMode::speculative(),
+        );
+        let session = bc.db.start_write(chain.writer.clone()).unwrap();
+        let result = tc.exec_non_trx_action(
+            0,
+            Action {
+                sender: AccountNumber::default(),
+                service: psibase::TRANSACTION_SERVICE,
+                method: MethodNumber::from("execTrx"),
+                rawData: psio::to_pssz(&(trx.transaction.clone(), true)).into(),
+            },
+        );
+        result.map_err(|e| e.what()).expect("the trial passes");
+        tc.set_failed();
+        drop(session);
+    }
+    assert_eq!(applied_events(&bc), Vec::new());
+    // (and applied, it is announced: the trial above was of this one)
+    let id = id_of(&trx);
+    let (_, result) = bc.push_transaction(trx, true, true);
+    result.map_err(|e| e.what()).unwrap();
+    assert_eq!(applied_events(&bc), vec![(id, senders(3))]);
     chain.finish(bc);
 }
 

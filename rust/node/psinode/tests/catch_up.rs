@@ -265,7 +265,6 @@ fn a_node_killed_in_catch_up_resumes_from_a_published_head() {
         // states were never stored).
         for settle_before_kill in [false, true] {
             let dir = tempfile::tempdir().unwrap();
-            let mut at = 0;
             let mut restarts = 0;
             for stop in [all / 4, all / 2, all * 3 / 4, all] {
                 let mode = if restarts == 0 {
@@ -280,7 +279,7 @@ fn a_node_killed_in_catch_up_resumes_from_a_published_head() {
                     restarts == 0 || head >= 2,
                     "{what}: a node that had a chain has a head"
                 );
-                at = frames
+                let mut at = frames
                     .blocks
                     .iter()
                     .position(|(num, _)| *num > head)
@@ -579,7 +578,7 @@ fn the_commits_of_a_run_are_paid_over_several_calls() {
         chain.insert(m.block.bytes()).unwrap();
     }
     chain.set_term(1000);
-    let mut switch = |chain: &mut ForkDb| {
+    let switch = |chain: &mut ForkDb| {
         chain.more_waits = false;
         chain
             .async_switch_fork(&mut |chain, state| {
