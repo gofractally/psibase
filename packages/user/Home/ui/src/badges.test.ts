@@ -1,0 +1,533 @@
+// THE APPS' BADGES, FOLLOWED (badges.ts): who is asked and when, the count on each icon, the one list, which notices
+// were not seen and what opening the list does, and whose all of it is. The apps' plugins and the chain are played
+// here; the reader and the follower are the pages' library's own (common-lib badge.ts), not played.
+//
+// EVERY TEST IS PLAYED TWICE: signed in under a name whose number reads back as the name, and under one whose number
+// is a hash (Tokens e2e/names.mjs draws each on purpose). An account's other spelling is its number's own text.
+import { describe, expect, it } from "vitest";
+
+import { hashedName, numberText, readableName } from "../../../Tokens/ui/e2e/names.mjs";
+import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
+import { MARKS_KEY } from "./badge-core";
+import { type BadgesDeps, badges, keptMarks } from "./badges";
+import type { Live } from "./hooks";
+
+/** The chain's time when a test begins, in seconds. */
+const T = 1_800_000_000;
+const DAY = 86400;
+type SaidNotice = { id: number | string; title: string; text: string; path: string; at: number };
+const notice = (id: number | string, at: number, more: Partial<SaidNotice> = {}): SaidNotice => ({ id, title: `title ${id}`, text: `text ${id}`, path: `/at/${id}`, at, ...more });
+
+/** A device's store, as a page has one: text by name. `broken`: a browser that keeps nothing (every call throws). */
+const storeOf = (broken = false) => {
+    const texts = new Map<string, string>();
+    const sound = () => {
+        if (broken) throw new Error("this browser keeps nothing");
+    };
+    return { texts, getItem: (key: string) => (sound(), texts.get(key) ?? null), setItem: (key: string, value: string) => (sound(), void texts.set(key, value)) };
+};
+
+/**
+ * THE APPS' PLUGINS AND THE CHAIN, PLAYED. `says`: what each app's plugin says its badge is for whoever its channel
+ * runs as now (an app that is not there has no `badge` method). `user`: who the channels run as. `time`: the chain's
+ * time as the page was told it (none: not told yet).
+ */
+const world = (options: { user: string; says: Record<string, unknown>; time?: number; store?: ReturnType<typeof storeOf>; chain?: string; origin?: (app: string) => string }) => {
+    let user = options.user;
+    let says = new Map(Object.entries(options.says));
+    let time = options.time;
+    const asked: string[] = [];
+    const heard = new Map<string, Set<(args: unknown) => void>>();
+    const sessions = new Set<() => void>();
+    const watchers = new Set<(now: Live<number>) => void>();
+    const store = options.store ?? storeOf();
+    const deps: BadgesDeps = {
+        channel: (app) => ({
+            call: () => {
+                asked.push(app);
+                return says.has(app) ? Promise.resolve(structuredClone(says.get(app))) : Promise.reject(new Error("no such method"));
+            },
+            on: (_event, handler) => {
+                const of = heard.get(app) ?? new Set();
+                heard.set(app, of);
+                of.add(handler);
+                return () => void of.delete(handler);
+            },
+            state: () => ({ user }),
+            onSession: (handler) => {
+                sessions.add(handler);
+                return () => void sessions.delete(handler);
+            },
+        }),
+        chainTime: (onItem) => {
+            watchers.add(onItem);
+            if (time !== undefined) onItem({ pending: false, followed: true, data: time });
+            return () => void watchers.delete(onItem);
+        },
+        kept: keptMarks(store, options.chain ?? "chain-a"),
+        origin: options.origin ?? ((app) => `https://${app}.example.org`),
+    };
+    return {
+        deps,
+        store,
+        /** Each `badge` that was asked: of which app, in order. */
+        asked,
+        /** The app's plugin says another value (its `badge_changed`, the whole new value). */
+        say(app: string, value: unknown) {
+            says.set(app, value);
+            for (const hear of [...(heard.get(app) ?? [])]) hear({ badge: structuredClone(value) });
+        },
+        /** A block at `seconds`: whoever watches the chain's time is told. */
+        block(seconds: number) {
+            time = seconds;
+            for (const tell of [...watchers]) tell({ pending: false, followed: true, data: seconds });
+        },
+        /** The channels run as another account from here on, whose plugins say `now`; the sessions of before are over. */
+        runAs(account: string, now: Record<string, unknown>) {
+            user = account;
+            says = new Map(Object.entries(now));
+            for (const over of [...sessions]) over();
+        },
+        /** How many listen for `app`'s event now; and how many watch the chain's time. */
+        listeners: (app: string) => heard.get(app)?.size ?? 0,
+        watchers: () => watchers.size,
+    };
+};
+/** Every answer that was on its way has come. */
+const settled = async () => {
+    for (let n = 0; n < 6; n++) await Promise.resolve();
+};
+
+/** What a person's apps say at the start: three wait in the wallet (two told of), one talk beyond what a page's number holds, files with nothing, letters past what an icon writes; `post8` has no badge. */
+const SAYS = (): Record<string, unknown> => ({
+    wallet1: { count: 3, notices: [notice(41, T - 20, { title: "12.00 USD from carol3", text: "Waiting for you to accept", path: "/pending/41" }), notice(38, T - 3 * DAY - 7200)] },
+    talk3: { count: 12, notices: [notice("9007199254740993", T - 120)] },
+    files7: { count: 0, notices: [] },
+    letters2: { count: 1203, notices: [notice(7, T - 3600)] },
+});
+const APPS = ["wallet1", "talk3", "files7", "letters2", "post8"];
+const listed = (keeper: ReturnType<typeof badges>) => keeper.rows().map((row) => `${row.app} ${row.id} ${row.ago}`);
+const AT_START = ["wallet1 41 now", "talk3 9007199254740993 2m", "letters2 7 1h", "wallet1 38 3d"];
+/** What the device keeps for `account` on `chain`, as it is kept. */
+const keptFor = (store: ReturnType<typeof storeOf>, account: string, chain = "chain-a") => JSON.parse(store.texts.get(MARKS_KEY) ?? "{}")?.[chain]?.[String(accountNumber(account))];
+
+for (const [kind, draw] of [
+    ["readable", readableName],
+    ["hashed", hashedName],
+] as const) {
+    describe(`signed in under a ${kind} name`, () => {
+        const ME = draw("bdg");
+        const OTHER = draw("oth");
+        /** The same account, as its number reads back (the name itself where it is readable). */
+        const ME_AGAIN = numberText(ME);
+        const begun = async (options: Partial<Parameters<typeof world>[0]> = {}) => {
+            const w = world({ user: ME, says: SAYS(), time: T, ...options });
+            const keeper = badges(w.deps);
+            keeper.follow(ME, APPS);
+            await settled();
+            return { w, keeper };
+        };
+
+        describe("who is asked, and the count on each icon", () => {
+            it("each app handed in is asked once, as it is first followed", async () => {
+                const { w } = await begun();
+                expect([...w.asked].sort()).toEqual([...APPS].sort());
+            });
+            it("the count is the app's own number; an app that says none, or has no badge, has no count", async () => {
+                const { keeper } = await begun();
+                expect(keeper.counts()).toEqual({ wallet1: 3, talk3: 12, letters2: 1203 });
+            });
+            it("a count is another when its app says another value, and nothing is asked a second time", async () => {
+                const { w, keeper } = await begun();
+                w.say("files7", { count: 5, notices: [] });
+                w.say("wallet1", { count: 0, notices: [] });
+                w.block(T + 60);
+                keeper.opened();
+                keeper.closed();
+                keeper.follow(ME, APPS);
+                await settled();
+                expect(keeper.counts()).toEqual({ talk3: 12, files7: 5, letters2: 1203 });
+                expect(w.asked.length).toBe(APPS.length);
+            });
+            it("AN APP THAT IS HANDED IN NO LONGER IS FOLLOWED NO LONGER: its count and its notices go, and what it says later is not heard", async () => {
+                const { w, keeper } = await begun();
+                keeper.follow(ME, ["wallet1", "files7"]);
+                expect(keeper.counts()).toEqual({ wallet1: 3 });
+                expect(listed(keeper)).toEqual(["wallet1 41 now", "wallet1 38 3d"]);
+                expect([w.listeners("talk3"), w.listeners("letters2"), w.listeners("wallet1")]).toEqual([0, 0, 1]);
+                w.say("talk3", { count: 40, notices: [] });
+                expect(keeper.counts()).toEqual({ wallet1: 3 });
+            });
+            it("an app that is handed in later is asked then, and the others are not asked again", async () => {
+                const w = world({ user: ME, says: SAYS(), time: T });
+                const keeper = badges(w.deps);
+                keeper.follow(ME, ["wallet1"]);
+                await settled();
+                keeper.follow(ME, ["wallet1", "talk3"]);
+                await settled();
+                expect(w.asked).toEqual(["wallet1", "talk3"]);
+                expect(keeper.counts()).toEqual({ wallet1: 3, talk3: 12 });
+            });
+            it("a value that is not the form is no badge: no count, no notice, and which member it was is said for whoever builds the app", async () => {
+                const { keeper } = await begun({ says: { ...SAYS(), board5: { count: 5, notices: [notice(3, T - 60, { path: "https://elsewhere.example/t/3" })] } } });
+                keeper.follow(ME, [...APPS, "board5"]);
+                await settled();
+                expect(keeper.counts()).toEqual({ wallet1: 3, talk3: 12, letters2: 1203 });
+                expect(listed(keeper)).toEqual(AT_START);
+                expect(keeper.refused()).toEqual({ board5: "path" });
+            });
+        });
+
+        describe("the one list, and how long ago", () => {
+            it("every followed app's notices are one list, the newest first by its time, each with how long ago by the chain's time", async () => {
+                const { keeper } = await begun();
+                expect(listed(keeper)).toEqual(AT_START);
+            });
+            it("a row carries the app's own two lines as they were said", async () => {
+                const { keeper } = await begun();
+                expect(keeper.rows()[0]).toEqual({ app: "wallet1", id: "41", title: "12.00 USD from carol3", text: "Waiting for you to accept", ago: "now", fresh: false });
+            });
+            it("HOW LONG AGO IS BY THE CHAIN'S TIME: a later block makes every row older, and no app is asked", async () => {
+                const { w, keeper } = await begun();
+                w.block(T + 600);
+                expect(listed(keeper)).toEqual(["wallet1 41 10m", "talk3 9007199254740993 12m", "letters2 7 1h", "wallet1 38 3d"]);
+                expect(w.asked.length).toBe(APPS.length);
+            });
+            it("the chain's time never goes back: an earlier one, or the same, changes nothing and nobody is told to draw", async () => {
+                const { w, keeper } = await begun();
+                let draws = 0;
+                keeper.subscribe(() => draws++);
+                w.block(T - 100);
+                w.block(T);
+                expect(listed(keeper)).toEqual(AT_START);
+                expect(draws).toBe(0);
+            });
+            it("A NOTICE STAMPED LATER THAN THE CHAIN'S TIME IS HELD BACK: not listed, its app's count standing, until a block has reached it", async () => {
+                const { w, keeper } = await begun({ says: { ...SAYS(), trade4: { count: 1, notices: [notice(9, T + 600)] } } });
+                keeper.follow(ME, [...APPS, "trade4"]);
+                await settled();
+                expect(keeper.counts().trade4).toBe(1);
+                expect(listed(keeper)).toEqual(AT_START);
+                let draws = 0;
+                keeper.subscribe(() => draws++);
+                w.block(T + 599);
+                expect(listed(keeper).filter((row) => row.startsWith("trade4"))).toEqual([]);
+                // (A block that reveals nothing has nobody draw; the one that reveals the notice has.)
+                expect(draws).toBe(0);
+                w.block(T + 600);
+                expect(listed(keeper)[0]).toBe("trade4 9 now");
+                expect(draws).toBe(1);
+                expect(w.asked.filter((app) => app === "trade4")).toEqual(["trade4"]);
+            });
+            it("until the chain's time is told no notice can be placed in time: nothing with one is shown, and all of it is once the time is told", async () => {
+                const { w, keeper } = await begun({ time: undefined, says: { ...SAYS(), meter6: { count: 2, notices: [] } } });
+                keeper.follow(ME, [...APPS, "meter6"]);
+                await settled();
+                expect(keeper.counts()).toEqual({ meter6: 2 });
+                expect(listed(keeper)).toEqual([]);
+                w.block(T);
+                expect(keeper.counts()).toEqual({ wallet1: 3, talk3: 12, letters2: 1203, meter6: 2 });
+                expect(listed(keeper)).toEqual(AT_START);
+                expect(w.asked.length).toBe(APPS.length + 1);
+            });
+            it("A ROW LEAVES WHEN ITS APP STOPS SAYING IT, and by nothing else", async () => {
+                const { w, keeper } = await begun();
+                keeper.opened();
+                keeper.closed();
+                expect(listed(keeper)).toEqual(AT_START);
+                w.say("wallet1", { count: 2, notices: [notice(38, T - 3 * DAY - 7200)] });
+                expect(listed(keeper)).toEqual(["talk3 9007199254740993 2m", "letters2 7 1h", "wallet1 38 3d"]);
+            });
+        });
+
+        describe("not seen, and opening the list", () => {
+            it("on a device that kept nothing, every notice listed is not seen", async () => {
+                const { keeper } = await begun();
+                expect(keeper.unseen()).toBe(4);
+            });
+            it("OPENING THE LIST IS SEEING: none is left not seen, and what was not seen until then is drawn as new while the list stays open", async () => {
+                const { keeper } = await begun();
+                keeper.opened();
+                expect(keeper.unseen()).toBe(0);
+                expect(keeper.rows().map((row) => row.fresh)).toEqual([true, true, true, true]);
+            });
+            it("put away and opened again, nothing is drawn as new; one that came meanwhile is, and it alone", async () => {
+                const { w, keeper } = await begun();
+                keeper.opened();
+                keeper.closed();
+                expect(keeper.rows().map((row) => row.fresh)).toEqual([false, false, false, false]);
+                w.say("letters2", { count: 1204, notices: [notice(8, T - 5), notice(7, T - 3600)] });
+                expect(keeper.unseen()).toBe(1);
+                keeper.opened();
+                expect(keeper.rows().filter((row) => row.fresh).map((row) => `${row.app} ${row.id}`)).toEqual(["letters2 8"]);
+                expect(keeper.unseen()).toBe(0);
+            });
+            it("a notice that comes while the list is open is seen as it comes, and drawn as new", async () => {
+                const { w, keeper } = await begun();
+                keeper.opened();
+                keeper.closed();
+                keeper.opened();
+                w.say("wallet1", { count: 4, notices: [notice(42, T - 1), notice(41, T - 20), notice(38, T - 3 * DAY - 7200)] });
+                expect(keeper.unseen()).toBe(0);
+                expect(keeper.rows().filter((row) => row.fresh).map((row) => `${row.app} ${row.id}`)).toEqual(["wallet1 42"]);
+                keeper.closed();
+                expect(keeper.unseen()).toBe(0);
+            });
+            it("each app has its own mark: a later notice of one app is not seen, and no other app's is un-seen by it", async () => {
+                const { w, keeper } = await begun();
+                keeper.opened();
+                keeper.closed();
+                w.say("wallet1", { count: 4, notices: [notice(42, T - 1), notice(41, T - 20), notice(38, T - 3 * DAY - 7200)] });
+                w.say("letters2", { count: 1203, notices: [notice(7, T - 3600)] });
+                expect(keeper.unseen()).toBe(1);
+            });
+            it("WHAT WAS SEEN STAYS SEEN WHEN THE PAGE IS LOADED AGAIN: the device keeps, for each app, the newest notice that was listed", async () => {
+                const { w, keeper } = await begun();
+                keeper.opened();
+                expect(keptFor(w.store, ME)).toMatchObject({ wallet1: { seen: "41" }, talk3: { seen: "9007199254740993" }, letters2: { seen: "7" } });
+                const later = await begun({ store: w.store, says: { ...SAYS(), letters2: { count: 1204, notices: [notice(8, T - 5), notice(7, T - 3600)] } } });
+                expect(later.keeper.unseen()).toBe(1);
+                expect(later.keeper.rows().map((row) => row.fresh)).toEqual([false, false, false, false, false]);
+            });
+            it("a mark is held exactly where a page's number would not hold it", async () => {
+                const says = { talk3: { count: 2, notices: [notice("9007199254740993", T - 120), notice("9007199254740992", T - 130)] } };
+                const { w, keeper } = await begun({ says });
+                keeper.opened();
+                const later = await begun({ store: w.store, says });
+                expect(later.keeper.unseen()).toBe(0);
+                later.w.say("talk3", { count: 3, notices: [notice("9007199254740994", T - 1), ...says.talk3.notices] });
+                expect(later.keeper.unseen()).toBe(1);
+            });
+            it("how far each app was shown is kept too: the newest notice read, and below every id where there was none", async () => {
+                const { w } = await begun();
+                expect(keptFor(w.store, ME)).toEqual({ wallet1: { shown: "41" }, talk3: { shown: "9007199254740993" }, files7: { shown: "-1" }, letters2: { shown: "7" } });
+            });
+            it("an app that is followed again after it was not keeps what was seen of it", async () => {
+                const { w, keeper } = await begun();
+                keeper.opened();
+                keeper.closed();
+                keeper.follow(ME, ["wallet1"]);
+                keeper.follow(ME, APPS);
+                await settled();
+                expect(keeper.unseen()).toBe(0);
+                expect(w.asked.filter((app) => app === "talk3").length).toBe(2);
+            });
+            it("in a browser that keeps nothing, what was seen is seen for as long as the page is", async () => {
+                const { keeper } = await begun({ store: storeOf(true) });
+                expect(keeper.unseen()).toBe(4);
+                keeper.opened();
+                keeper.closed();
+                expect(keeper.unseen()).toBe(0);
+            });
+        });
+
+        describe("whose it is", () => {
+            it("NOBODY SIGNED IN: no app is asked, nothing is listened for, and nothing is shown", async () => {
+                const w = world({ user: ME, says: SAYS(), time: T });
+                const keeper = badges(w.deps);
+                keeper.follow(null, APPS);
+                await settled();
+                expect(w.asked).toEqual([]);
+                expect([w.listeners("wallet1"), w.watchers()]).toEqual([0, 0]);
+                expect([keeper.counts(), keeper.rows(), keeper.unseen()]).toEqual([{}, [], 0]);
+            });
+            it("signed out: every picture is gone at once, and nothing is followed any more", async () => {
+                const { w, keeper } = await begun();
+                keeper.follow(null, APPS);
+                expect([keeper.counts(), keeper.rows(), keeper.unseen()]).toEqual([{}, [], 0]);
+                expect([w.listeners("wallet1"), w.listeners("talk3"), w.watchers()]).toEqual([0, 0, 0]);
+                w.say("wallet1", { count: 9, notices: [] });
+                expect(keeper.counts()).toEqual({});
+            });
+            it("ANOTHER ACCOUNT: nothing of the first is shown from the moment it is another, then the other's own; each app is asked once more", async () => {
+                const { w, keeper } = await begun();
+                keeper.opened();
+                keeper.closed();
+                w.runAs(OTHER, { wallet1: { count: 1, notices: [notice(5, T - 30)] } });
+                keeper.follow(OTHER, APPS);
+                expect([keeper.counts(), keeper.rows(), keeper.unseen()]).toEqual([{}, [], 0]);
+                await settled();
+                expect(keeper.counts()).toEqual({ wallet1: 1 });
+                expect(listed(keeper)).toEqual(["wallet1 5 now"]);
+                // (Nothing the first account saw is seen by the other: a notice below the first's mark is not seen.)
+                expect(keeper.unseen()).toBe(1);
+                expect(w.asked.length).toBe(2 * APPS.length);
+                expect(APPS.map((app) => w.listeners(app))).toEqual([1, 1, 1, 1, 1]);
+            });
+            it("the list was open when the account became another: nothing of the next account is seen by that, or drawn as new", async () => {
+                const { w, keeper } = await begun();
+                keeper.opened();
+                w.runAs(OTHER, { wallet1: { count: 1, notices: [notice(41, T - 30)] } });
+                keeper.follow(OTHER, APPS);
+                await settled();
+                expect(keeper.unseen()).toBe(1);
+                expect(keeper.rows().map((row) => row.fresh)).toEqual([false]);
+            });
+            it("and back to the first: what it had seen is still seen, and the other's marks are the other's", async () => {
+                const { w, keeper } = await begun();
+                keeper.opened();
+                keeper.closed();
+                w.runAs(OTHER, { wallet1: { count: 1, notices: [notice(50, T - 30)] } });
+                keeper.follow(OTHER, APPS);
+                await settled();
+                keeper.opened();
+                keeper.closed();
+                w.runAs(ME, SAYS());
+                keeper.follow(ME, APPS);
+                await settled();
+                expect(listed(keeper)).toEqual(AT_START);
+                expect(keeper.unseen()).toBe(0);
+                expect(keptFor(w.store, OTHER)).toMatchObject({ wallet1: { seen: "50" } });
+                expect(keptFor(w.store, ME)).toMatchObject({ wallet1: { seen: "41" } });
+            });
+            it("THE SAME ACCOUNT IN ITS OTHER SPELLING IS THE SAME ACCOUNT: nothing is stopped, asked again or drawn again", async () => {
+                const { w, keeper } = await begun();
+                let draws = 0;
+                keeper.subscribe(() => draws++);
+                keeper.follow(ME_AGAIN, APPS);
+                await settled();
+                expect(w.asked.length).toBe(APPS.length);
+                expect(keeper.counts()).toEqual({ wallet1: 3, talk3: 12, letters2: 1203 });
+                expect(draws).toBe(0);
+            });
+            it("a channel that names the account in its other spelling runs as that account: its values are taken", async () => {
+                const { keeper } = await begun({ user: ME_AGAIN });
+                expect(keeper.counts()).toEqual({ wallet1: 3, talk3: 12, letters2: 1203 });
+                expect(listed(keeper)).toEqual(AT_START);
+            });
+            it("NEVER ANOTHER ACCOUNT'S: what a channel that runs as somebody else answers or says is shown to nobody", async () => {
+                const { w, keeper } = await begun({ user: OTHER });
+                expect([keeper.counts(), keeper.rows()]).toEqual([{}, []]);
+                w.say("wallet1", { count: 8, notices: [notice(60, T - 1)] });
+                expect([keeper.counts(), keeper.rows()]).toEqual([{}, []]);
+            });
+            it("what was seen is kept under the account's NUMBER: seen under one spelling, it is seen under the other; and is nobody else's", async () => {
+                const { w, keeper } = await begun();
+                keeper.opened();
+                expect(Object.keys(JSON.parse(w.store.texts.get(MARKS_KEY) ?? "{}")["chain-a"])).toEqual([String(accountNumber(ME))]);
+                const again = world({ user: ME_AGAIN, says: SAYS(), time: T, store: w.store });
+                const other = badges(again.deps);
+                other.follow(ME_AGAIN, APPS);
+                await settled();
+                expect(other.unseen()).toBe(0);
+                const else1 = world({ user: OTHER, says: SAYS(), time: T, store: w.store });
+                const theirs = badges(else1.deps);
+                theirs.follow(OTHER, APPS);
+                await settled();
+                expect(theirs.unseen()).toBe(4);
+            });
+            it("and for ONE CHAIN: on another chain the same account has seen nothing", async () => {
+                const { w, keeper } = await begun();
+                keeper.opened();
+                const there = await begun({ store: w.store, chain: "chain-b" });
+                expect(there.keeper.unseen()).toBe(4);
+                expect((await begun({ store: w.store })).keeper.unseen()).toBe(0);
+            });
+        });
+
+        describe("what a press on a row opens", () => {
+            it("the notice's place inside its app's own address", async () => {
+                const { keeper } = await begun({ says: { ...SAYS(), files7: { count: 1, notices: [notice(2, T - 9, { path: "" })] } } });
+                expect(keeper.place("wallet1", "41")).toBe("https://wallet1.example.org/pending/41");
+                expect(keeper.place("talk3", "9007199254740993")).toBe("https://talk3.example.org/at/9007199254740993");
+                // (No path: the app's front.)
+                expect(keeper.place("files7", "2")).toBe("https://files7.example.org/");
+            });
+            it("nothing for a notice its app says no longer, for another app's notice, or for an app that is not followed", async () => {
+                const { w, keeper } = await begun();
+                w.say("wallet1", { count: 2, notices: [notice(38, T - 3 * DAY - 7200)] });
+                expect([keeper.place("wallet1", "41"), keeper.place("talk3", "38"), keeper.place("nobody9", "1"), keeper.place("wallet1", "")]).toEqual([null, null, null, null]);
+            });
+            it("nothing where the app has no address the place could be inside", async () => {
+                const { keeper } = await begun({ origin: () => "" });
+                expect(keeper.place("wallet1", "41")).toBeNull();
+            });
+        });
+
+        describe("whoever draws", () => {
+            it("is told when an app's value comes, when the list is opened and put away, and when who is followed changes; and no more once it stops", async () => {
+                const w = world({ user: ME, says: SAYS(), time: T });
+                const keeper = badges(w.deps);
+                let draws = 0;
+                const stop = keeper.subscribe(() => draws++);
+                const drawn = () => {
+                    const was = draws;
+                    draws = 0;
+                    return was > 0;
+                };
+                keeper.follow(ME, APPS);
+                expect(drawn()).toBe(true);
+                await settled();
+                expect(drawn()).toBe(true);
+                w.say("files7", { count: 1, notices: [] });
+                expect(drawn()).toBe(true);
+                keeper.opened();
+                expect(drawn()).toBe(true);
+                keeper.closed();
+                expect(drawn()).toBe(true);
+                keeper.follow(ME, ["wallet1"]);
+                expect(drawn()).toBe(true);
+                keeper.follow(null, []);
+                expect(drawn()).toBe(true);
+                stop();
+                keeper.follow(ME, APPS);
+                await settled();
+                expect(drawn()).toBe(false);
+            });
+            it("is told when an app says the same count with other words, another time, or one notice more; and not for a notice's place alone, which is not drawn", async () => {
+                const { w, keeper } = await begun();
+                let draws = 0;
+                keeper.subscribe(() => draws++);
+                const drawn = (value: unknown) => {
+                    draws = 0;
+                    w.say("letters2", value);
+                    return draws;
+                };
+                expect(drawn({ count: 1203, notices: [notice(7, T - 3600, { title: "another title" })] })).toBe(1);
+                expect(drawn({ count: 1203, notices: [notice(7, T - 3600, { title: "another title", text: "another text" })] })).toBe(1);
+                expect(drawn({ count: 1203, notices: [notice(7, T - 7200, { title: "another title", text: "another text" })] })).toBe(1);
+                expect(drawn({ count: 1203, notices: [notice(7, T - 7200, { title: "another title", text: "another text", path: "/elsewhere" })] })).toBe(0);
+                expect(keeper.place("letters2", "7")).toBe("https://letters2.example.org/elsewhere");
+                expect(drawn({ count: 1203, notices: [notice(8, T - 60), notice(7, T - 7200, { title: "another title", text: "another text", path: "/elsewhere" })] })).toBe(1);
+                // (From a value that is the form to one that is not, with the same count and no notice either way.)
+                expect(drawn({ count: 0, notices: [] })).toBe(1);
+                expect(drawn({ count: 0, notices: "none" })).toBe(1);
+            });
+            it("is not told where nothing changed: the same account and the same apps again, nobody again, a list that was not open put away, a block that reveals nothing, a value said again as it was", async () => {
+                const { w, keeper } = await begun();
+                let draws = 0;
+                keeper.subscribe(() => draws++);
+                keeper.follow(ME, APPS);
+                keeper.closed();
+                w.block(T + 60);
+                w.say("wallet1", SAYS().wallet1);
+                expect(draws).toBe(0);
+                keeper.follow(null, []);
+                draws = 0;
+                keeper.follow(null, APPS);
+                expect(draws).toBe(0);
+            });
+        });
+
+        describe("what the device keeps", () => {
+            it("nothing for a text that is no account's name, and nothing of it is read", () => {
+                const store = storeOf();
+                const kept = keptMarks(store, "chain-a");
+                kept.write("Not An Account!", new Map([["wallet1", { seen: 5n }]]));
+                expect(store.texts.size).toBe(0);
+                store.texts.set(MARKS_KEY, JSON.stringify({ "chain-a": { "0": { wallet1: { seen: "5" } } } }));
+                expect(kept.read("Not An Account!").size).toBe(0);
+            });
+            it("only marks under an app's name are read", () => {
+                const store = storeOf();
+                store.texts.set(MARKS_KEY, JSON.stringify({ "chain-a": { [String(accountNumber(ME))]: { wallet1: { seen: "5" }, "Not An App": { seen: "6" }, "9lives": { seen: "7" } } } }));
+                expect([...keptMarks(store, "chain-a").read(ME).keys()]).toEqual(["wallet1"]);
+            });
+            it("a browser that keeps nothing breaks nothing: nothing is read, and a write is let go", () => {
+                const kept = keptMarks(storeOf(true), "chain-a");
+                expect(kept.read(ME).size).toBe(0);
+                expect(() => kept.write(ME, new Map([["wallet1", { seen: 5n }]]))).not.toThrow();
+            });
+        });
+    });
+}

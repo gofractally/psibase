@@ -1,0 +1,248 @@
+// HOME · THE APPS' BADGES, FOLLOWED: the count each app says for its icon, and the one list of what the apps would tell
+// the person now ("Alerts", by the account's name).
+//
+// EVERY APP SAYS ITS BADGE IN ONE FORM (rust/psibase_client_plugin/src/badge.rs), and the pages' library reads it
+// (common-lib badge.ts): `followBadge` for one app's channel, `mergeNotices` for the one list, `placeOf` for what a
+// press opens. Nothing of that is written again here. This file is who is followed, and what a person is shown:
+//   - ONE FOLLOWER FOR EACH APP HANDED IN (`follow`), for the account signed in. Nobody signed in: nobody is followed
+//     and nothing is asked. Another account: every follower of the one before is stopped and its picture is gone
+//     before anything of the next is shown. An app that is handed in no longer is followed no longer.
+//   - THE COUNT on an app's icon is the app's own number (`counts`).
+//   - THE LIST is every followed app's notices as one, newest first (`rows`). A row leaves when its app stops saying
+//     it, never by being seen.
+//   - NOT SEEN (`unseen`, the number by the bell): the notices above each app's `seen` mark. OPENING THE LIST IS
+//     SEEING (`opened`): every app's mark moves up to its newest notice listed, and is kept on the device, so the
+//     number stays cleared after the page is loaded again. What was not seen when the list was opened, and what
+//     comes while it is open, is drawn as new for as long as the list stays open (`fresh`).
+//   - HOW LONG AGO a notice is, is counted against THE CHAIN'S TIME as the page was last told it (`chainTime`), never
+//     the device's clock. A newer time has each follower read again what its app last said (a notice held back
+//     until then is given). It is right whenever the list is drawn: when it opens, and at each new value.
+//   - WHOEVER DRAWS IS TOLD ONLY WHEN WHAT A PERSON IS SHOWN IS ANOTHER (`subscribe`): a block that reveals nothing,
+//     and a value said again as it was, tell nobody.
+// NO TIMER, NO SECOND ASK: what changes anything here is an app's value, the chain's time, or the person's press.
+// AN ACCOUNT IS COMPARED BY ITS NUMBER, never as text: two spellings of one account are one account.
+import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
+import { accountNumberFromString } from "../../../CommonApi/common/packages/common-lib/src/account-number";
+import { type BadgeChannel, type BadgeFollower, type BadgeNotice, type BadgePicture, type BadgeRefusal, followBadge, mergeNotices, placeOf } from "../../../CommonApi/common/packages/common-lib/src/badge";
+import { MARKS_KEY, type Marks, agoOf, marksOf, unseenOf, withMarks } from "./badge-core";
+import type { Watch } from "./hooks";
+
+/** One line of the list of alerts, as Home draws it: whose it is, the app's two lines, and how long ago. */
+export type AlertRow = {
+    app: string;
+    /** The notice's id, in digits (a 64-bit number): with the app, what a press names. */
+    id: string;
+    title: string;
+    text: string;
+    ago: string;
+    /** Not seen when the list was opened, or come while it is open. */
+    fresh: boolean;
+};
+
+export type BadgesDeps = {
+    /** The way to `app`'s client plugin as that app's own view (hooks.ts `badgeChannel`). */
+    channel(app: string): BadgeChannel;
+    /** The chain's time, in seconds: the newest block the page was told of (hooks.ts `chainTime`). */
+    chainTime: Watch<number>;
+    /** What this device keeps for an account on this chain (badge-core.ts `marksOf`, `withMarks`). */
+    kept: { read(account: string): Map<string, Marks>; write(account: string, marks: ReadonlyMap<string, Marks>): void };
+    /** An app's own origin, as `location.origin` gives one. */
+    origin(app: string): string;
+};
+
+export type Badges = ReturnType<typeof badges>;
+
+const sameAccount = (a: string, b: string): boolean => {
+    if (a === b) return true;
+    const [one, other] = [accountNumberFromString(a), accountNumberFromString(b)];
+    return one !== 0n && one === other;
+};
+const keyOf = (app: string, id: bigint) => `${app} ${id}`;
+/** What a person is shown of a picture, as one text: two pictures that draw the same are the same text. */
+const drawnOf = (picture: BadgePicture): string => JSON.stringify([picture.count, picture.refused ?? "", picture.notices.map((notice) => [String(notice.id), notice.at, notice.title, notice.text])]);
+
+/**
+ * WHAT A DEVICE KEEPS OF THE BADGES (badge-core.ts), in `storage` under `MARKS_KEY`, for the chain `chain`: for each
+ * account, by app, how far it was shown and seen. AN ACCOUNT IS KEPT UNDER ITS NUMBER, so two spellings of one account
+ * have one set of marks. A browser that keeps nothing: the marks last as long as the page.
+ */
+export const keptMarks = (storage: Pick<Storage, "getItem" | "setItem">, chain: string): BadgesDeps["kept"] => {
+    const numberOf = (account: string) => accountNumberFromString(account);
+    return {
+        read(account) {
+            try {
+                const number = numberOf(account);
+                return number === 0n ? new Map() : marksOf(storage.getItem(MARKS_KEY), chain, String(number), (app) => appNamePattern.test(app));
+            } catch {
+                return new Map();
+            }
+        },
+        write(account, marks) {
+            try {
+                const number = numberOf(account);
+                if (number !== 0n) storage.setItem(MARKS_KEY, withMarks(storage.getItem(MARKS_KEY), chain, String(number), marks));
+            } catch {
+                // (Nothing is kept: the number by the bell comes back when the page is loaded again.)
+            }
+        },
+    };
+};
+
+export const badges = (deps: BadgesDeps) => {
+    let account: string | null = null;
+    const following = new Map<string, { follower?: BadgeFollower; picture?: BadgePicture; drawn?: string }>();
+    let marks = new Map<string, Marks>();
+    /** The chain's time as last told; undefined: not told yet. */
+    let time: number | undefined;
+    let timeOff: (() => void) | undefined;
+    /** The list is open; and the notices that are drawn as new while it is. */
+    let open = false;
+    const fresh = new Set<string>();
+    const subs = new Set<() => void>();
+    const emit = () => {
+        for (const draw of [...subs]) draw();
+    };
+    const keep = () => {
+        if (account !== null) deps.kept.write(account, marks);
+    };
+
+    /** An app's follower handed a picture: kept, its marks with it. */
+    const took = (app: string, picture: BadgePicture) => {
+        const of = following.get(app);
+        if (!of) return;
+        const drawn = drawnOf(picture);
+        const another = of.drawn !== drawn;
+        of.picture = picture;
+        of.drawn = drawn;
+        const was = marks.get(app) ?? {};
+        const now: Marks = { ...was };
+        if (picture.mark !== undefined) now.shown = picture.mark;
+        // (What comes while the list is open is seen as it comes, and is drawn as new while the list stays open.)
+        if (open && picture.notices.length) {
+            for (const notice of picture.notices) if (was.seen === undefined || notice.id > was.seen) fresh.add(keyOf(app, notice.id));
+            if (was.seen === undefined || picture.notices[0].id > was.seen) now.seen = picture.notices[0].id;
+        }
+        if (now.shown !== was.shown || now.seen !== was.seen) {
+            marks.set(app, now);
+            keep();
+        }
+        if (another) emit();
+    };
+
+    const unfollow = (app: string) => {
+        following.get(app)?.follower?.stop();
+        following.delete(app);
+    };
+    const timeOn = () => {
+        timeOff ??= deps.chainTime((told) => {
+            // (The chain's time goes on and never back: what is not later than what was told is not news.)
+            if (typeof told.data !== "number" || Number.isNaN(told.data) || (time !== undefined && told.data <= time)) return;
+            time = told.data;
+            // (Each follower reads again what its app last said: whoever draws is told where that shows something else.)
+            for (const of of [...following.values()]) of.follower?.again();
+        });
+    };
+
+    return {
+        /**
+         * WHO IS SIGNED IN (null: nobody) AND THE APPS TO FOLLOW FOR THEM: the apps the person added whose switch is on.
+         * Called whenever either may have changed; only what changed is started or stopped, and whoever draws is told
+         * only where something was.
+         */
+        follow(who: string | null, apps: readonly string[]) {
+            const another = who === null || account === null ? who !== account : !sameAccount(who, account);
+            let changed = another;
+            if (another) {
+                for (const app of [...following.keys()]) unfollow(app);
+                fresh.clear();
+                open = false;
+                account = who;
+                marks = who === null ? new Map() : deps.kept.read(who);
+            }
+            const as = account;
+            if (as === null) {
+                timeOff?.();
+                timeOff = undefined;
+                if (changed) emit();
+                return;
+            }
+            timeOn();
+            // (An app that is followed no longer keeps its marks: followed again, what it said meanwhile is new, and what was seen stays seen.)
+            for (const app of [...following.keys()]) {
+                if (apps.includes(app)) continue;
+                unfollow(app);
+                changed = true;
+            }
+            for (const app of apps) {
+                if (following.has(app)) continue;
+                changed = true;
+                const of: { follower?: BadgeFollower; picture?: BadgePicture; drawn?: string } = {};
+                following.set(app, of);
+                const channel = deps.channel(app);
+                of.follower = followBadge(
+                    // (Who the channel runs as is held against the account BY NUMBER: the follower compares texts.)
+                    { call: (method) => channel.call(method), on: (event, handler) => channel.on(event, handler), onSession: (handler) => channel.onSession(handler), state: () => ({ user: sameAccount(channel.state().user, as) ? as : channel.state().user }) },
+                    { account: as, mark: marks.get(app)?.shown, notAfter: () => time ?? Number.NaN },
+                    (picture) => took(app, picture),
+                );
+            }
+            if (changed) emit();
+        },
+        /** The count each app says, by app: only the apps that have one. */
+        counts(): Record<string, number> {
+            return Object.fromEntries([...following].flatMap(([app, of]) => (of.picture && of.picture.count > 0 ? [[app, of.picture.count] as const] : [])));
+        },
+        /** How many notices the person has not seen. */
+        unseen(): number {
+            let sum = 0;
+            for (const [app, of] of following) sum += unseenOf(of.picture?.notices ?? [], marks.get(app)?.seen);
+            return sum;
+        },
+        /** The list of alerts as it is now: every followed app's notices as one, newest first. */
+        rows(): AlertRow[] {
+            const said = [...following].flatMap(([app, of]) => (of.picture?.notices.length ? [{ app, notices: of.picture.notices }] : []));
+            return mergeNotices(said).map((notice) => ({ app: notice.app, id: String(notice.id), title: notice.title, text: notice.text, ago: agoOf(notice.at, time ?? notice.at), fresh: fresh.has(keyOf(notice.app, notice.id)) }));
+        },
+        /** THE PERSON OPENED THE LIST: what it lists is seen from here on, and what was not seen until now is drawn as new while it stays open. */
+        opened() {
+            open = true;
+            let moved = false;
+            for (const [app, of] of following) {
+                const notices: readonly BadgeNotice[] = of.picture?.notices ?? [];
+                if (!notices.length) continue;
+                const was = marks.get(app) ?? {};
+                for (const notice of notices) if (was.seen === undefined || notice.id > was.seen) fresh.add(keyOf(app, notice.id));
+                if (was.seen !== undefined && notices[0].id <= was.seen) continue;
+                marks.set(app, { ...was, seen: notices[0].id });
+                moved = true;
+            }
+            if (moved) keep();
+            emit();
+        },
+        /** The list was put away: nothing is drawn as new the next time. */
+        closed() {
+            if (!open) return;
+            open = false;
+            fresh.clear();
+            emit();
+        },
+        /**
+         * THE ADDRESS A PRESS ON THE NOTICE `id` OF `app` OPENS: the notice's place inside the app's own address
+         * (common-lib `placeOf`). Null: the app says that notice no longer, or it has no place at the app's origin;
+         * nothing opens.
+         */
+        place(app: string, id: string): string | null {
+            const notice = following.get(app)?.picture?.notices.find((one) => String(one.id) === id);
+            return notice ? placeOf(deps.origin(app), notice.path) : null;
+        },
+        /** For whoever builds an app: which followed apps said something that was refused, and the member that is not the form's. A person is shown nothing of it. */
+        refused(): Record<string, BadgeRefusal> {
+            return Object.fromEntries([...following].flatMap(([app, of]) => (of.picture?.refused ? [[app, of.picture.refused] as const] : [])));
+        },
+        /** Told whenever what a person is shown may have changed. The function returned stops it. */
+        subscribe(draw: () => void) {
+            subs.add(draw);
+            return () => void subs.delete(draw);
+        },
+    };
+};
