@@ -34,9 +34,12 @@ pub use mail_client_api as api;
 pub mod badge;
 pub mod letters;
 pub mod query;
+pub mod seen;
 pub mod store;
 
-use api::{ApiHandler, Inbox, Message, Outbox, ReadState, Sent, MAX_READ, OWN_COPY, OWN_KEY};
+use api::{
+    ApiHandler, FirstSeen, Inbox, Message, Outbox, ReadState, Sent, MAX_READ, OWN_COPY, OWN_KEY,
+};
 use ipfs_client_api as files;
 use key_roots_client_api as roots;
 use psibase_client_plugin::badge as pcp_badge;
@@ -270,6 +273,8 @@ pub(crate) async fn read_inbox(user: &str) -> Result<Inbox> {
             None => unopened += 1,
         }
     }
+    // (What orders them: never later than when this device first saw each.)
+    seen::order(user, seen::Folder::Inbox, &mut found, |letter| &letter.from).await?;
     Ok(Inbox {
         letters: letters::newest_first(found),
         unopened,
@@ -313,6 +318,8 @@ pub(crate) async fn read_sent(user: &str) -> Result<Vec<Message>> {
             found.push(letters::message(&letter, false));
         }
     }
+    // (What orders them: never later than when this device first saw each.)
+    seen::order(user, seen::Folder::Sent, &mut found, |letter| &letter.to).await?;
     Ok(letters::newest_first(found))
 }
 
@@ -485,6 +492,9 @@ impl ApiHandler for Mail {
         // STORED: where the letters sent are held it is one of them now, with no read. REFUSED: it is
         // gone from them, and the view that sent it is told why by this call's failure.
         if stored.is_ok() {
+            // MADE HERE, SEEN NOW. (The letter is stored: a device that cannot write this down has sent it
+            // all the same, and first sees it when the letters sent are next read.)
+            let _ = seen::made(&user, &to, &id, message.time_ms).await;
             store::sent_one(&user, message);
         }
         drop(pending);
@@ -523,7 +533,7 @@ impl ApiHandler for Mail {
 psibase_client_plugin::export! {
     contract: 2,
     interfaces: [api::api::Tag, api::events::api::Tag],
-    tables: [ReadState],
+    tables: [ReadState, FirstSeen],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&Mail, &m.method, &m.body).await
     },

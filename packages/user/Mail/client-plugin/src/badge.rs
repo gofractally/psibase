@@ -10,13 +10,18 @@
 //! - A NOTICE for each of the newest of them. `title`: who wrote it, as
 //!   the inbox names the sender. `text`: the subject. `path`: the letter's
 //!   own place in the app, `/l/<id>` ([`path_of`]).
-//! - `id` and `at` are FROM THE LETTER ITSELF: the time its sender wrote
-//!   in it and its id ([`notice_id`]). A letter is a sealed file, not a
-//!   row of the chain, so the time is ITS SENDER'S WORD; the reader holds
-//!   back a notice whose time has not come by the chain's. This plugin
-//!   cannot know the chain's time (its host hands it block numbers, and
-//!   Mail's service answers no time), so it leaves no letter out for its
-//!   time and keeps the eight newest by what they say.
+//! - `id` and `at` are FROM THE LETTER, AND NEVER LATER THAN WHEN THIS
+//!   DEVICE FIRST SAW IT: the time the letter is ordered by
+//!   (`Message::order_ms`) and its id ([`notice_id`]). A letter is a
+//!   sealed file, not a row of the chain, so its time is ITS SENDER'S
+//!   WORD, any number at all; the plugin cannot know the chain's time (its
+//!   host hands it block numbers, and Mail's service answers no time). So
+//!   a letter dated in the future counts as a letter first seen now: it is
+//!   a notice like any new letter and takes a place only as one, and eight
+//!   of them do not keep the places of the eight newest for ever. For a
+//!   letter whose own time is believed (it is not later than when it was
+//!   first seen) the id is the same on every device; for one that is not,
+//!   two devices may make two ids, as each first saw it at its own moment.
 //! - WHAT THE PLUGIN KNOWS is the inbox AS IT WAS LAST READ, kept in
 //!   memory for the account signed in ([`crate::store`], the one place the
 //!   live queries are answered from too): read when a view asks, and once
@@ -34,8 +39,8 @@ use crate::{letters, store};
 use psibase_client_plugin::badge::{Badge, Notice};
 use psibase_client_plugin::Result;
 
-/// A NOTICE'S ID, FROM THE LETTER ITSELF: the time the letter says in
-/// milliseconds (44 bits: to the year 2527, and a later time is that), then
+/// A NOTICE'S ID, FROM THE LETTER ITSELF: the time the letter is ordered
+/// by in milliseconds (44 bits: to the year 2527, and a later time is that), then
 /// the first 20 bits of the letter's id, so that two letters of one
 /// millisecond are two notices. A letter that says a later time has a
 /// greater id. The same on every device: nothing of it is the device's.
@@ -53,13 +58,13 @@ pub fn path_of(id: &str) -> String {
 fn notice_of(letter: &Message) -> Notice {
     Notice {
         id: notice_id(
-            letter.time_ms,
+            letter.order_ms,
             &letters::unhex(&letter.id).unwrap_or_default(),
         ),
         title: letter.from.clone(),
         text: letter.subject.clone(),
         path: path_of(&letter.id),
-        at: u32::try_from(letter.time_ms / 1000).unwrap_or(u32::MAX),
+        at: u32::try_from(letter.order_ms / 1000).unwrap_or(u32::MAX),
     }
 }
 

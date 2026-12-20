@@ -20,6 +20,7 @@ service's postinstall and postboot). It is in no default package set:
 | The same letter **sealed to the sender** (so that Sent works on every device) | the same file | the sender's vault only |
 | A notice "`from` has letters for `to`" | the chain, one row for the pair (service `mail`) | the two accounts by query; whoever runs a node |
 | Which letters were opened | the device only (the plugin's table `Read`) | nobody else |
+| When the device first saw each letter | the device only (the plugin's table `FirstSeen`) | nobody else |
 
 So a node operator can learn THAT one account wrote to another (the notice,
 and the file's name and size in the sender's files), not what, and not how
@@ -34,6 +35,15 @@ sealed.
     Sealed { to_box: bytes, own_box: bytes }     // one letter, two boxes
     Outbox { letters: Vec<Sealed> }              // the file apps/mail/to/<receiver>; the oldest first
     ReadState { user, ids: Vec<bytes> }          // on the device only
+    FirstSeen { user (the text of the account's number),
+                inbox, sent: Vec<Seen { who: u64, id: bytes, ms: u64 }> }   // on the device only
+
+A letter's `time_ms` is its writer's word, any number at all. A view shows it
+as it is. Wherever a letter's time ORDERS letters (the inbox, the letters
+sent) or makes a notice of the badge, it counts as the earlier of that time
+and when this device first saw the letter (`FirstSeen`), so a letter dated in
+the future is a letter first seen now and is on top only until a newer one
+comes. Two devices of one account may order such a letter differently.
 
 A box is `eph[33] || AES-256-GCM(pssz(Letter))` as `psibase_app_keys::seal_to`
 makes it, bound to the network, the account it is for, the app `mail` and a

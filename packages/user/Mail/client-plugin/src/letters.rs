@@ -240,14 +240,17 @@ pub fn message(letter: &Letter, unread: bool) -> Message {
         first_line: first_line(&letter.body),
         body: letter.body.clone(),
         time_ms: letter.time_ms,
+        // (Until the folder's read says when the device first saw it: `seen::order`.)
+        order_ms: letter.time_ms,
         in_reply_to: letter.in_reply_to.as_deref().map(hex).unwrap_or_default(),
         unread,
     }
 }
 
-/// The newest first; two of one time by their ids, so that the order does not change between reads.
+/// The newest first, BY THE TIME EACH IS ORDERED BY (`Message::order_ms`: never later than when the
+/// device first saw the letter); two of one time by their ids, so that the order does not change between reads.
 pub fn newest_first(mut letters: Vec<Message>) -> Vec<Message> {
-    letters.sort_by(|a, b| b.time_ms.cmp(&a.time_ms).then(a.id.cmp(&b.id)));
+    letters.sort_by(|a, b| b.order_ms.cmp(&a.order_ms).then(a.id.cmp(&b.id)));
     letters.dedup_by(|a, b| a.id == b.id && a.from == b.from);
     letters
 }

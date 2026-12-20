@@ -8,10 +8,11 @@
 mod common;
 
 use common::pen::{casts, hex, id, letter, put, reads, Cast, THEN, THEN_MS};
-use common::{World, APP};
-use mail_client_plugin::api::{Inbox, Letter};
+use common::{World, APP, NOW_MS};
+use mail_client_plugin::api::{Inbox, Letter, Outbox};
 use mail_client_plugin::badge as mail_badge;
 use psibase_client_plugin::badge::{Badge, Notice};
+use psibase_client_plugin::rt::testing as broker;
 
 /// The badge as the app's own view is answered it, by a module started new.
 fn badge(world: &mut World, user: &str) -> Badge {
@@ -21,6 +22,11 @@ fn badge(world: &mut World, user: &str) -> Badge {
 /// The same, of the module as it stands.
 fn badge_again(world: &mut World, user: &str) -> Badge {
     psio::from_pssz(&world.again(user, "badge", psio::to_pssz(&())).unwrap()).unwrap()
+}
+
+/// The inbox as a view is answered it, by a module started new.
+fn inbox_again_new(world: &mut World, user: &str) -> Inbox {
+    psio::from_pssz(&world.call(user, "inbox", psio::to_pssz(&())).unwrap()).unwrap()
 }
 
 fn inbox_again(world: &mut World, user: &str) -> Inbox {
@@ -552,23 +558,28 @@ fn two_letters_that_would_have_one_id_are_one_notice_and_two_of_the_count_by(c: 
     assert_eq!(mail_badge::of(&inbox).unwrap(), value);
 }
 
-#[test]
-fn a_letter_that_says_a_time_no_clock_has_reached_is_told_with_that_time() {
-    for c in casts() {
-        a_letter_that_says_a_time_no_clock_has_reached_is_told_with_that_time_by(c);
-    }
+/// Each letter of an inbox as (subject, the time its writer said, the time it is ordered by).
+fn order(inbox: &Inbox) -> Vec<(&str, u64, u64)> {
+    inbox
+        .letters
+        .iter()
+        .map(|letter| (letter.subject.as_str(), letter.time_ms, letter.order_ms))
+        .collect()
 }
 
-fn a_letter_that_says_a_time_no_clock_has_reached_is_told_with_that_time_by(c: Cast) {
-    let mut world = World::with(&[c.alice, c.bob]);
-    // Its sender's word, far ahead: the plugin cannot know the chain's time, so it says what the letter
-    // says, and the reader holds the notice back. A time past what `at` holds is the last it holds.
-    let (ahead, far) = (id([0, 0, 0x10], 1), id([0, 0, 0x20], 2));
-    put(
-        &mut world,
-        c.alice,
-        c.bob,
-        &[
+#[test]
+fn a_letter_dated_ahead_is_ordered_and_told_as_first_seen_and_shown_with_its_writers_time() {
+    for c in casts() {
+        let mut world = World::with(&[c.alice, c.bob]);
+        // Its sender's word, far ahead: 2100, and the greatest number there is. One letter says a time
+        // that has passed.
+        let (old, ahead, far) = (
+            id([0, 0, 0x30], 3),
+            id([0, 0, 0x10], 1),
+            id([0, 0, 0x20], 2),
+        );
+        let first = [
+            letter(c.alice, c.bob, old.clone(), THEN_MS, "Old"),
             letter(
                 c.alice,
                 c.bob,
@@ -576,38 +587,321 @@ fn a_letter_that_says_a_time_no_clock_has_reached_is_told_with_that_time_by(c: C
                 4_102_444_800_000,
                 "From 2100",
             ),
-            letter(
+            letter(c.alice, c.bob, far.clone(), u64::MAX, "From nowhen"),
+        ];
+        put(&mut world, c.alice, c.bob, &first);
+        // READ AT NOW_MS: the two dated ahead are letters first seen now. Of one time, by their ids.
+        let value = badge(&mut world, c.bob);
+        assert_eq!(
+            value,
+            Badge {
+                count: 3,
+                notices: vec![
+                    notice(
+                        NOW_MS * 1_048_576 + 2,
+                        c.alice,
+                        "From nowhen",
+                        &far,
+                        1_704_067_200
+                    ),
+                    notice(
+                        NOW_MS * 1_048_576 + 1,
+                        c.alice,
+                        "From 2100",
+                        &ahead,
+                        1_704_067_200
+                    ),
+                    notice(THEN_MS * 1_048_576 + 3, c.alice, "Old", &old, THEN),
+                ],
+            }
+        );
+        // The inbox: what a view SHOWS is the writer's own word; what orders is not later than now.
+        assert_eq!(
+            order(&inbox_again(&mut world, c.bob)),
+            [
+                ("From 2100", 4_102_444_800_000, NOW_MS),
+                ("From nowhen", u64::MAX, NOW_MS),
+                ("Old", THEN_MS, THEN_MS),
+            ]
+        );
+        // AN HOUR LATER a letter comes that says half an hour ago: it is the newest, and the two dated
+        // ahead are where they were first seen, which later reads do not move.
+        broker::set_now(NOW_MS + 3_600_000);
+        let new = id([0, 0, 0x40], 4);
+        let mut all = first.to_vec();
+        all.push(letter(
+            c.alice,
+            c.bob,
+            new.clone(),
+            NOW_MS + 1_800_000,
+            "New",
+        ));
+        put(&mut world, c.alice, c.bob, &all);
+        assert_eq!(
+            order(&inbox_again(&mut world, c.bob)),
+            [
+                ("New", NOW_MS + 1_800_000, NOW_MS + 1_800_000),
+                ("From 2100", 4_102_444_800_000, NOW_MS),
+                ("From nowhen", u64::MAX, NOW_MS),
+                ("Old", THEN_MS, THEN_MS),
+            ]
+        );
+        assert_eq!(
+            badge_again(&mut world, c.bob).notices[0],
+            notice(
+                (NOW_MS + 1_800_000) * 1_048_576 + 4,
                 c.alice,
-                c.bob,
-                far.clone(),
-                5_000_000_000_000_000,
-                "From nowhen",
-            ),
-        ],
-    );
-    let value = badge(&mut world, c.bob);
-    assert_eq!(
-        value,
-        Badge {
-            count: 2,
-            notices: vec![
-                notice(
-                    18_446_744_073_708_503_040 + 2,
-                    c.alice,
-                    "From nowhen",
-                    &far,
-                    u32::MAX
-                ),
-                notice(
-                    4_102_444_800_000 * 1_048_576 + 1,
-                    c.alice,
-                    "From 2100",
-                    &ahead,
-                    4_102_444_800
-                ),
+                "New",
+                &new,
+                1_704_069_000
+            )
+        );
+    }
+}
+
+#[test]
+fn eight_letters_dated_ahead_do_not_keep_the_eight_places() {
+    for c in casts() {
+        let mut world = World::with(&[c.alice, c.bob, c.carol]);
+        // carol writes eight letters dated at the end of time; bob's device first sees them now.
+        let ahead: Vec<Letter> = (0..8u8)
+            .map(|n| {
+                letter(
+                    c.carol,
+                    c.bob,
+                    // (Each begins with its own byte: eight notices of one time, and eight ids.)
+                    id([n, 0, 0], n),
+                    u64::MAX,
+                    &format!("Ahead {n}"),
+                )
+            })
+            .collect();
+        put(&mut world, c.carol, c.bob, &ahead);
+        let value = badge(&mut world, c.bob);
+        assert_eq!((value.count, value.notices.len()), (8, 8));
+        assert!(value.notices.iter().all(|n| n.at == 1_704_067_200));
+        // A minute later alice has written two letters, ten and twenty seconds after that first read.
+        broker::set_now(NOW_MS + 60_000);
+        put(
+            &mut world,
+            c.alice,
+            c.bob,
+            &[
+                letter(c.alice, c.bob, id([9, 0, 0], 8), NOW_MS + 10_000, "Real 1"),
+                letter(c.alice, c.bob, id([9, 0, 0], 9), NOW_MS + 20_000, "Real 2"),
             ],
-        }
+        );
+        inbox_again(&mut world, c.bob);
+        let value = badge_again(&mut world, c.bob);
+        assert_eq!(value.count, 10);
+        // THE REAL LETTERS ARE TOLD, first: the eight dated ahead hold only the places of letters seen before.
+        assert_eq!(
+            value
+                .notices
+                .iter()
+                .map(|notice| (notice.text.as_str(), notice.at))
+                .collect::<Vec<_>>()[..3],
+            [
+                ("Real 2", 1_704_067_220),
+                ("Real 1", 1_704_067_210),
+                ("Ahead 7", 1_704_067_200),
+            ]
+        );
+        // Eight are told, as ever: the two real ones and the six of the eight whose ids are greatest.
+        assert_eq!(value.notices.len(), 8);
+        assert_eq!(value.notices[7].text, "Ahead 2");
+    }
+}
+
+#[test]
+fn when_a_letter_was_first_seen_is_kept_on_the_device_and_goes_with_the_letter() {
+    for c in casts() {
+        let mut world = World::with(&[c.alice, c.bob]);
+        let far = letter(c.alice, c.bob, id([0, 0, 0x20], 2), u64::MAX, "From nowhen");
+        let old = letter(c.alice, c.bob, id([0, 0, 0x30], 3), THEN_MS, "Old");
+        put(&mut world, c.alice, c.bob, &[far.clone(), old.clone()]);
+        let read = |world: &mut World| -> Inbox {
+            psio::from_pssz(&world.call(c.bob, "inbox", psio::to_pssz(&())).unwrap()).unwrap()
+        };
+        assert_eq!(
+            order(&read(&mut world))[0],
+            ("From nowhen", u64::MAX, NOW_MS)
+        );
+        // Written down once: a second read that finds nothing new writes nothing.
+        let writes = world.table_writes;
+        assert_eq!(writes, 1);
+        // A MODULE STARTED NEW, a day later: the letter is where it was first seen.
+        world.now_ms = NOW_MS + 86_400_000;
+        assert_eq!(
+            order(&read(&mut world))[0],
+            ("From nowhen", u64::MAX, NOW_MS)
+        );
+        assert_eq!(world.table_writes, writes);
+        // THE LETTER IS GONE from the folder, and the read says so to the table.
+        put(&mut world, c.alice, c.bob, &[old.clone()]);
+        assert_eq!(order(&read(&mut world)), [("Old", THEN_MS, THEN_MS)]);
+        assert_eq!(world.table_writes, writes + 1);
+        // It comes back another day later: it is a letter first seen then.
+        world.now_ms = NOW_MS + 2 * 86_400_000;
+        put(&mut world, c.alice, c.bob, &[far.clone(), old.clone()]);
+        assert_eq!(
+            order(&read(&mut world))[0],
+            ("From nowhen", u64::MAX, NOW_MS + 2 * 86_400_000)
+        );
+    }
+}
+
+#[test]
+fn the_first_seen_times_are_the_accounts_by_its_number_however_the_host_writes_it() {
+    use mail_client_plugin::api::{FirstSeen, Seen};
+    use psibase_client_plugin::names::AccountNumber;
+    // (A hashed account is written two ways: its name and the text of its number. One cast's reader is.)
+    let mut two_texts = 0;
+    for c in casts() {
+        let mut world = World::with(&[c.alice, c.bob]);
+        let far = id([0, 0, 0x20], 2);
+        put(
+            &mut world,
+            c.alice,
+            c.bob,
+            &[letter(c.alice, c.bob, far.clone(), u64::MAX, "From nowhen")],
+        );
+        // Read as the account's NAME.
+        assert_eq!(
+            order(&inbox_again_new(&mut world, c.bob)),
+            [("From nowhen", u64::MAX, NOW_MS)]
+        );
+        // The row is under the text of the account's NUMBER, and under nothing else.
+        let number = AccountNumber::from_text(c.bob).unwrap().text();
+        two_texts += usize::from(number != c.bob);
+        let row =
+            |key: &str| world.devices[c.bob].get("FirstSeen", &psio::to_key(&key.to_string()));
+        assert_eq!(
+            row(&number).map(|bytes| psio::from_pssz::<FirstSeen>(&bytes).unwrap()),
+            Some(FirstSeen {
+                user: number.clone(),
+                inbox: vec![Seen {
+                    who: AccountNumber::from_text(c.alice).unwrap().value,
+                    id: far.clone(),
+                    ms: NOW_MS,
+                }],
+                sent: vec![],
+            })
+        );
+        assert_eq!(row(c.bob).is_some(), number == c.bob);
+    }
+    assert_eq!(two_texts, 1, "one cast's reader is written two ways");
+}
+
+#[test]
+fn a_letter_made_here_is_first_seen_when_it_is_made_and_one_of_another_device_when_it_is_read() {
+    for c in casts() {
+        let mut world = World::with(&[c.alice, c.bob]);
+        let sent = |world: &mut World| -> Vec<(String, u64, u64)> {
+            let all: Vec<mail_client_plugin::api::Message> =
+                psio::from_pssz(&world.again(c.bob, "sent", psio::to_pssz(&())).unwrap()).unwrap();
+            all.into_iter()
+                .map(|letter| (letter.subject, letter.time_ms, letter.order_ms))
+                .collect()
+        };
+        // bob sends "Here" at NOW_MS on this device.
+        let answer = world.send(c.bob, c.alice, "Here", "A line.", "").unwrap();
+        assert_eq!(answer.state, mail_client_plugin::api::sent::SENT);
+        // THE DEVICE'S CLOCK IS SET BACK an hour, and the letters sent are read: the letter made here was
+        // first seen when it was made, not at this read.
+        broker::set_now(NOW_MS - 3_600_000);
+        assert_eq!(sent(&mut world), [("Here".to_string(), NOW_MS, NOW_MS)]);
+        // ANOTHER DEVICE of bob's has written a letter dated at the end of time into bob's own file: this
+        // device first sees it at this read, and it is ordered there, after the one made here.
+        let held: Outbox =
+            psio::from_pssz(&world.files[&(c.bob.to_string(), format!("to/{}", c.alice))]).unwrap();
+        put(
+            &mut world,
+            c.bob,
+            c.alice,
+            &[letter(
+                c.bob,
+                c.alice,
+                id([0, 0, 0x50], 5),
+                u64::MAX,
+                "Elsewhere",
+            )],
+        );
+        let mut both: Outbox =
+            psio::from_pssz(&world.files[&(c.bob.to_string(), format!("to/{}", c.alice))]).unwrap();
+        both.letters.extend(held.letters);
+        world.files.insert(
+            (c.bob.to_string(), format!("to/{}", c.alice)),
+            psio::to_pssz(&both),
+        );
+        broker::set_now(NOW_MS - 1_800_000);
+        assert_eq!(
+            sent(&mut world),
+            [
+                ("Here".to_string(), NOW_MS, NOW_MS),
+                ("Elsewhere".to_string(), u64::MAX, NOW_MS - 1_800_000),
+            ]
+        );
+    }
+}
+
+#[test]
+fn what_is_written_down_after_a_read_is_each_letter_found_once_with_the_time_it_had() {
+    use mail_client_plugin::api::Seen;
+    use mail_client_plugin::seen::noted;
+    let seen = |who: u64, id: u8, ms: u64| Seen {
+        who,
+        id: vec![id],
+        ms,
+    };
+    // Held: (1, a) at 10, (1, b) at 20, (2, a) at 30. Found now, at 99: (2, a), (1, a) twice, (3, c).
+    assert_eq!(
+        noted(
+            &[seen(1, 0xa, 10), seen(1, 0xb, 20), seen(2, 0xa, 30)],
+            &[
+                (2, vec![0xa]),
+                (1, vec![0xa]),
+                (1, vec![0xa]),
+                (3, vec![0xc])
+            ],
+            99
+        ),
+        // In the order found; each once; a known one keeps its time; a new one is seen now; (1, b) is gone.
+        [seen(2, 0xa, 30), seen(1, 0xa, 10), seen(3, 0xc, 99)]
     );
+}
+
+#[test]
+fn a_letter_with_the_id_of_another_writers_letter_is_first_seen_when_it_comes() {
+    for c in casts() {
+        let mut world = World::with(&[c.alice, c.bob, c.carol]);
+        let same = id([0, 0, 0x20], 2);
+        put(
+            &mut world,
+            c.alice,
+            c.bob,
+            &[letter(c.alice, c.bob, same.clone(), u64::MAX, "Alice's")],
+        );
+        assert_eq!(
+            order(&inbox_again_new(&mut world, c.bob)),
+            [("Alice's", u64::MAX, NOW_MS)]
+        );
+        // A day later carol writes a letter with THE SAME ID, dated ahead too: it is seen then, not before.
+        broker::set_now(NOW_MS + 86_400_000);
+        put(
+            &mut world,
+            c.carol,
+            c.bob,
+            &[letter(c.carol, c.bob, same.clone(), u64::MAX, "Carol's")],
+        );
+        assert_eq!(
+            order(&inbox_again(&mut world, c.bob)),
+            [
+                ("Carol's", u64::MAX, NOW_MS + 86_400_000),
+                ("Alice's", u64::MAX, NOW_MS),
+            ]
+        );
+    }
 }
 
 #[test]

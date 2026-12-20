@@ -126,6 +126,11 @@ pub struct World {
     pub files: BTreeMap<(String, String), Vec<u8>>,
     /// Each device's own table, by account.
     pub devices: BTreeMap<String, Store>,
+    /// The device's clock when a module is started new (`call`): milliseconds since 1970. A module that
+    /// goes on (`again`) reads the clock as the test last set it (`broker::set_now`).
+    pub now_ms: u64,
+    /// How often the plugin wrote to the device's table.
+    pub table_writes: usize,
     /// What happened, in order: "tx <user>: <methods>", "write <user> <path>", "vault <user> <kind> <items>", "query <text>".
     pub log: Vec<String>,
     /// The next write to Files fails with these words.
@@ -146,9 +151,16 @@ pub struct World {
     items: BTreeMap<u64, Vec<Live>>,
 }
 
+/// The device's clock in a world as it is made: 1 January 2024, 00:00:00 UTC, in milliseconds. (Later than
+/// every time the tests' letters say, but for those a test dates ahead on purpose.)
+pub const NOW_MS: u64 = 1_704_067_200_000;
+
 impl World {
     pub fn with(names: &[&str]) -> World {
-        let mut world = World::default();
+        let mut world = World {
+            now_ms: NOW_MS,
+            ..World::default()
+        };
         for name in names {
             world.people.insert(name.to_string(), Person::new(name));
         }
@@ -224,6 +236,7 @@ impl World {
         body: Vec<u8>,
     ) -> Result<Vec<u8>, String> {
         broker::reset();
+        broker::set_now(self.now_ms);
         mail_client_plugin::store::forget();
         broker::login(plugin, user, APP, CHAIN_HEX);
         self.serve(user, from, origin, method, body)
@@ -424,6 +437,7 @@ impl World {
             }
             (HOST, "table_apply") => {
                 let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
+                self.table_writes += 1;
                 let store = self.devices.entry(user.to_string()).or_default();
                 psio::to_pssz(&store.apply(&a.writes))
             }
@@ -508,6 +522,7 @@ impl World {
     /// A module as new, signed in as `user`: nothing is held, nothing is open.
     pub fn fresh(&mut self, user: &str) {
         broker::reset();
+        broker::set_now(self.now_ms);
         mail_client_plugin::store::forget();
         broker::login(plugin, user, APP, CHAIN_HEX);
         self.pump(user);
