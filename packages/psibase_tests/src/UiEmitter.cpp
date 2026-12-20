@@ -46,4 +46,16 @@ void UiEmitter::mixed()
    emitPublicEvent(EventKind::history, 2, "d"sv);
 }
 
+void UiEmitter::notify(std::uint8_t bit, std::vector<AccountNumber> audience, std::uint8_t soon)
+{
+   using namespace std::string_view_literals;
+   const auto type = std::uint64_t{1} << bit;
+   const auto mark = eventMark(soon);
+   emitUiEventNotify(type, audience, "named"sv, soon);
+   emitPublicEvent(EventKind::ui, type | mark, "public"sv);
+   emitEvent(EventKind::ui, type | (mark & eventSoonBits), audience, "soon only"sv);
+   emitEvent(EventKind::ui, type | eventSpareBit, audience, "spare"sv);
+   emitEvent(EventKind::history, type | mark, audience, "history"sv);
+}
+
 PSIBASE_DISPATCH(UiEmitter)

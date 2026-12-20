@@ -88,6 +88,15 @@ void psibase::emitUiEvent(std::uint64_t                  type,
    emitEvent(EventKind::ui, type, audience, data);
 }
 
+void psibase::emitUiEventNotify(std::uint64_t                  type,
+                                std::span<const AccountNumber> audience,
+                                std::span<const char>          data,
+                                unsigned                       soon)
+{
+   check(soon <= 15, "a UI event's how-soon step is 0 to 15");
+   emitEvent(EventKind::ui, type | eventMark(soon), audience, data);
+}
+
 void psibase::emitPublicUiEvent(std::uint64_t type, std::span<const char> data)
 {
    emitPublicEvent(EventKind::ui, type, data);

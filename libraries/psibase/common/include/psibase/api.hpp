@@ -1521,6 +1521,20 @@ namespace psibase
    void emitUiEvent(std::uint64_t                  type,
                     std::span<const AccountNumber> audience,
                     std::span<const char>          data);
+   /// emitUiEvent with the notify mark (gofractally/psibase#2853): the node
+   /// may also tell the accounts of `audience` of the event when no page
+   /// of theirs is open, within the time of the how-soon step `soon` (0 to
+   /// 15, psibase::eventSoonSeconds).
+   ///
+   /// Only the accounts named here can be told, and each of them only if
+   /// they turned the service's notifications on for a device of theirs:
+   /// the mark makes the event eligible and decides nothing else. There
+   /// is no marked form of a public event: the node drops the mark from
+   /// one.
+   void emitUiEventNotify(std::uint64_t                  type,
+                          std::span<const AccountNumber> audience,
+                          std::span<const char>          data,
+                          unsigned                       soon);
    /// Emits a UI event that anybody who can reach the node's API may see.
    void emitPublicUiEvent(std::uint64_t type, std::span<const char> data);
 
