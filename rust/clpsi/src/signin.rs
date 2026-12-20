@@ -756,7 +756,8 @@ impl SignIn {
                 "Esc" => self.stage = Stage::Menu,
                 "Enter" => {
                     let account = text.trim().to_string();
-                    if account.is_empty() || psibase::AccountNumber::from_exact(&account).is_err() {
+                    // (A NAME: the page makes the code of the name typed there, never of a number's text.)
+                    if account.parse::<psibase::AccountName>().is_err() {
                         self.message = "That is not an account's name. Type the account this terminal is to act as, or Esc.".to_string();
                     } else {
                         self.message.clear();
@@ -1329,7 +1330,7 @@ fn wrapped(text: &str, width: usize) -> Vec<String> {
 /// Takes a key file into the vault under the account's name.
 fn take_in(vault: &VaultClient, account: &str, path: &str, passphrase: &str) -> anyhow::Result<()> {
     use anyhow::{anyhow, Context};
-    if psibase::AccountNumber::from_exact(account).is_err() || account.is_empty() {
+    if account.parse::<psibase::AccountName>().is_err() {
         return Err(anyhow!("`{account}` is not an account name"));
     }
     if vault
@@ -1372,4 +1373,90 @@ pub fn plainly(account: &str, error: &str) -> anyhow::Error {
         format!("The network could not be asked: {error}")
     };
     anyhow::anyhow!("{text}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Home;
+    use crate::driver::tests::OwnHome;
+
+    /// A vault of the test's own, in a folder that goes with the test.
+    fn a_vault(name: &str) -> (VaultClient, OwnHome) {
+        let dir =
+            std::env::temp_dir().join(format!("clpsi-signin-test-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        (VaultClient::of_a_test(&Home(dir.clone())), OwnHome(dir))
+    }
+
+    fn press(screen: &mut SignIn, vault: &VaultClient, codes: &[&str]) {
+        for code in codes {
+            let key = Key {
+                code: code.to_string(),
+                ..Key::default()
+            };
+            screen.key(&key, vault);
+        }
+    }
+
+    fn write(screen: &mut SignIn, vault: &VaultClient, text: &str) {
+        for letter in text.chars() {
+            press(screen, vault, &[letter.to_string().as_str()]);
+        }
+    }
+
+    // The account typed for the browser sign-in is a NAME: the code this
+    // terminal shows is made of the text typed here, and the page makes
+    // it of the name typed there, which is never the text of a number.
+    // For `#...` no link is shown and the person is told that a name is
+    // wanted; the hashed name itself gets its link.
+    #[test]
+    fn the_browser_sign_in_is_started_for_a_name_and_not_for_a_numbers_text() {
+        let (vault, _home) = a_vault("browser");
+        let mut screen = SignIn::new("alice", Vec::new(), "")
+            .given(Some("a passphrase".to_string()))
+            .opening(Some(false))
+            .on("net", "c0ffee");
+        // "Sign in with your browser", then which account.
+        press(&mut screen, &vault, &["Enter"]);
+        write(&mut screen, &vault, "#lahl5g6q6hxia");
+        press(&mut screen, &vault, &["Enter"]);
+        assert!(
+            !screen.waits_for_the_browser(),
+            "a link is shown for a number's text"
+        );
+        assert_eq!(
+            screen.message,
+            "That is not an account's name. Type the account this terminal is to act as, or Esc."
+        );
+        // The same account, by its name.
+        press(&mut screen, &vault, &["Esc", "Enter"]);
+        write(&mut screen, &vault, "tkbznonku");
+        press(&mut screen, &vault, &["Enter"]);
+        assert!(screen.waits_for_the_browser(), "{}", screen.message);
+    }
+
+    // A key file is taken in under an account's NAME. For the text of a
+    // number the person is told so, in the words for a name that is none,
+    // and not what a key's file may be called; the hashed name itself is
+    // taken, and is the one key the vault then has.
+    #[test]
+    fn a_key_file_is_taken_in_under_a_name_and_not_under_a_numbers_text() {
+        use p256::pkcs8::EncodePrivateKey;
+        let (vault, home) = a_vault("keyfile");
+        let file = home.0.join("a-key.pem");
+        let key = p256::SecretKey::from_slice(&[7; 32])
+            .unwrap()
+            .to_pkcs8_pem(p256::pkcs8::LineEnding::LF)
+            .unwrap();
+        std::fs::write(&file, key.as_bytes()).unwrap();
+        let path = file.to_str().unwrap();
+        let refused = take_in(&vault, "#lahl5g6q6hxia", path, "a passphrase").unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "`#lahl5g6q6hxia` is not an account name"
+        );
+        take_in(&vault, "tkbznonku", path, "a passphrase").unwrap();
+        assert_eq!(vault.names().unwrap(), ["tkbznonku"]);
+    }
 }

@@ -19,7 +19,7 @@
             "reason": "the signed-in account whose wallet and whose bridge balance it is"
         },
         "btcrelay": {
-            "reason": "says which Bitcoin blocks are confirmed; a deposit's and a payment's proof is checked against it"
+            "reason": "says which Bitcoin blocks are confirmed; a deposit's and a payment's proof is checked against it, and the page shows its newest block"
         },
         "signhash": {
             "reason": "the three providers' keys that control the bridge's Bitcoin wallet, and their signatures of each payment"

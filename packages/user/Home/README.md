@@ -1222,11 +1222,32 @@ Each with the alternative that was not taken.
     above another, by an account of the producers' own (`roles-hooks.ts`
     `standingOf`, `arrive.ts` `isNetworksOwn`). The accounts service's
     page, "Account settings" in the account's menu, is shown that way, at
-    `/@accounts/<account>/<tab>`. An app the store lists is unchanged
-    (decision 45). A site of the network's own whose page does not come
-    up in the dock's frame (its policy does not let the dock frame it)
-    is not one of the dock's pages: the frame is taken away and the
-    address has the plain line it had before. NOT SHOWN ON A CHAIN YET.
+    `/@accounts/<account>/<tab>`. An app the store lists is the person's
+    to add, whoever speaks for it (decision 45). ONE EXCEPTION: an app
+    that a row of the dock's own account menu offers a page of (the one
+    list, `roles-hooks.ts` `makeAccountWays`; `menuOffers`) is framed by
+    the same rule WHETHER THE STORE LISTS IT OR NOT: the dock's own row
+    ("＋ New shared account") opens its page at the press, with no "Add
+    app" and no transaction. The owner's rule has no test of the store's
+    list; "add it first" is the dock's narrowing for links, and a row of
+    the dock's is not one. The rule is BY APP, not by the press and not
+    by the one page the row names: a frame is an app's, and its page
+    moves on inside it; and the address of that page must come up again
+    on a reload, where nobody pressed ("An address that loads", below).
+    For such an app `show` asks the chain where its account stands BEFORE
+    the store's page (`arrive.ts` `asksStandingFirst`): the producers
+    speak for it, and it is framed at the place asked for; they do not,
+    or there is no such account, and it has its page in the store as any
+    listed app has; the chain could not be asked, and the dock's line
+    says only that, with "Try again", and nothing is framed
+    (`unframedGets`). The row frames nothing by itself, and no other
+    listed app is framed this way. A site of the network's
+    own whose page does not come up in the dock's frame (its policy does
+    not let the dock frame it) is not one of the dock's pages: the frame
+    is taken away and the address has what it had before, the plain line
+    or, for a listed app, its page in the store, under the line that it
+    is not one of the person's apps (it never left their list: `Carried`,
+    "silent"). NOT SHOWN ON A CHAIN YET.
 
 ## An address that loads (gofractally/psibase#2740)
 

@@ -18,6 +18,7 @@
         "@scure/btc-signer": "^1.8.0",
         "@tanstack/react-query": "^5.90.6",
         "lucide-react": "^0.475.0",
+        "psio": "workspace:*",
         "qrcode-generator": "^1.4.4",
         "react": "^19.1.0",
         "react-dom": "^19.1.0",
