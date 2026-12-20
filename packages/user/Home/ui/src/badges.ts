@@ -7,6 +7,9 @@
 //   - ONE FOLLOWER FOR EACH APP HANDED IN (`follow`), for the account signed in. Nobody signed in: nobody is followed
 //     and nothing is asked. Another account: every follower of the one before is stopped and its picture is gone
 //     before anything of the next is shown. An app that is handed in no longer is followed no longer.
+//   - NOBODY IS FOLLOWED UNTIL THE CHAIN'S TIME IS KNOWN (`known`). A notice cannot be placed in time without it, and
+//     a count with no alerts would be half a picture: until the page is told a time no app is asked or listened to,
+//     and nothing is shown, not a count and not a bell that would say there are no alerts.
 //   - THE COUNT on an app's icon is the app's own number (`counts`).
 //   - THE LIST is every followed app's notices as one, newest first (`rows`). A row leaves when its app stops saying
 //     it, never by being seen.
@@ -94,11 +97,15 @@ export const keptMarks = (storage: Pick<Storage, "getItem" | "setItem">, chain: 
 
 export const badges = (deps: BadgesDeps) => {
     let account: string | null = null;
+    /** Who is signed in, and the apps handed in for them: followed once the chain's time is known. Undefined: nobody is signed in. */
+    let wanted: { as: string; apps: readonly string[] } | undefined;
     const following = new Map<string, { follower?: BadgeFollower; picture?: BadgePicture; drawn?: string }>();
     let marks = new Map<string, Marks>();
     /** The chain's time as last told; undefined: not told yet. */
     let time: number | undefined;
     let timeOff: (() => void) | undefined;
+    /** The watch of the chain's time is being opened by `follow`, which goes on from what it is told at once. */
+    let opening = false;
     /** The list is open; and the notices that are drawn as new while it is. */
     let open = false;
     const fresh = new Set<string>();
@@ -138,11 +145,46 @@ export const badges = (deps: BadgesDeps) => {
         following.get(app)?.follower?.stop();
         following.delete(app);
     };
+    /**
+     * WHO IS FOLLOWED IS MADE WHAT IT IS TO BE: the apps handed in, for the account signed in, once the chain's time is
+     * known; nobody until then. Only what changed is started or stopped. Whether anything was.
+     */
+    const sync = (): boolean => {
+        const { as, apps } = wanted !== undefined && time !== undefined ? wanted : { as: "", apps: [] };
+        let changed = false;
+        // (An app that is followed no longer keeps its marks: followed again, what it said meanwhile is new, and what was seen stays seen.)
+        for (const app of [...following.keys()]) {
+            if (apps.includes(app)) continue;
+            unfollow(app);
+            changed = true;
+        }
+        for (const app of apps) {
+            if (following.has(app)) continue;
+            changed = true;
+            const of: { follower?: BadgeFollower; picture?: BadgePicture; drawn?: string } = {};
+            following.set(app, of);
+            const channel = deps.channel(app);
+            of.follower = followBadge(
+                // (Who the channel runs as is held against the account BY NUMBER: the follower compares texts.)
+                { call: (method) => channel.call(method), on: (event, handler) => channel.on(event, handler), onSession: (handler) => channel.onSession(handler), state: () => ({ user: sameAccount(channel.state().user, as) ? as : channel.state().user }) },
+                { account: as, mark: marks.get(app)?.shown, notAfter: () => time ?? Number.NaN },
+                (picture) => took(app, picture),
+            );
+        }
+        return changed;
+    };
     const timeOn = () => {
         timeOff ??= deps.chainTime((told) => {
             // (The chain's time goes on and never back: what is not later than what was told is not news.)
             if (typeof told.data !== "number" || Number.isNaN(told.data) || (time !== undefined && told.data <= time)) return;
+            const first = time === undefined;
             time = told.data;
+            if (first) {
+                // (THE TIME IS KNOWN FROM HERE ON: the apps are followed, and whoever draws is told there is something to draw.)
+                if (opening) return;
+                sync();
+                return emit();
+            }
             // (Each follower reads again what its app last said: whoever draws is told where that shows something else.)
             for (const of of [...following.values()]) of.follower?.again();
         });
@@ -164,34 +206,25 @@ export const badges = (deps: BadgesDeps) => {
                 account = who;
                 marks = who === null ? new Map() : deps.kept.read(who);
             }
-            const as = account;
-            if (as === null) {
+            wanted = who === null ? undefined : { as: who, apps: [...apps] };
+            if (who === null) {
                 timeOff?.();
                 timeOff = undefined;
-                if (changed) emit();
-                return;
+            } else {
+                // (The time may be told at once, as its watch is opened: the apps are followed just below either way.)
+                opening = true;
+                timeOn();
+                opening = false;
             }
-            timeOn();
-            // (An app that is followed no longer keeps its marks: followed again, what it said meanwhile is new, and what was seen stays seen.)
-            for (const app of [...following.keys()]) {
-                if (apps.includes(app)) continue;
-                unfollow(app);
-                changed = true;
-            }
-            for (const app of apps) {
-                if (following.has(app)) continue;
-                changed = true;
-                const of: { follower?: BadgeFollower; picture?: BadgePicture; drawn?: string } = {};
-                following.set(app, of);
-                const channel = deps.channel(app);
-                of.follower = followBadge(
-                    // (Who the channel runs as is held against the account BY NUMBER: the follower compares texts.)
-                    { call: (method) => channel.call(method), on: (event, handler) => channel.on(event, handler), onSession: (handler) => channel.onSession(handler), state: () => ({ user: sameAccount(channel.state().user, as) ? as : channel.state().user }) },
-                    { account: as, mark: marks.get(app)?.shown, notAfter: () => time ?? Number.NaN },
-                    (picture) => took(app, picture),
-                );
-            }
+            if (sync()) changed = true;
             if (changed) emit();
+        },
+        /**
+         * WHETHER THE BADGES CAN BE SHOWN: somebody is signed in, and the chain's time is known. Until then nothing of
+         * any app is said: no count, no alert, and no bell that would say there are none.
+         */
+        known(): boolean {
+            return account !== null && time !== undefined;
         },
         /** The count each app says, by app: only the apps that have one. */
         counts(): Record<string, number> {

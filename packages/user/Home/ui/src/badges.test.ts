@@ -223,16 +223,72 @@ for (const [kind, draw] of [
                 expect(draws).toBe(1);
                 expect(w.asked.filter((app) => app === "trade4")).toEqual(["trade4"]);
             });
-            it("until the chain's time is told no notice can be placed in time: nothing with one is shown, and all of it is once the time is told", async () => {
+            it("UNTIL THE CHAIN'S TIME IS TOLD NOBODY IS FOLLOWED: no app is asked or listened to, and nothing is shown, not even a count that has no notices", async () => {
                 const { w, keeper } = await begun({ time: undefined, says: { ...SAYS(), meter6: { count: 2, notices: [] } } });
                 keeper.follow(ME, [...APPS, "meter6"]);
                 await settled();
-                expect(keeper.counts()).toEqual({ meter6: 2 });
+                expect(w.asked).toEqual([]);
+                expect([...APPS, "meter6"].map((app) => w.listeners(app))).toEqual([0, 0, 0, 0, 0, 0]);
+                expect(keeper.counts()).toEqual({});
                 expect(listed(keeper)).toEqual([]);
+                expect(keeper.unseen()).toBe(0);
+            });
+            it("once the time is told every app handed in is asked, once, and all of it is shown; whoever draws is told", async () => {
+                const { w, keeper } = await begun({ time: undefined, says: { ...SAYS(), meter6: { count: 2, notices: [] } } });
+                keeper.follow(ME, [...APPS, "meter6"]);
+                let draws = 0;
+                keeper.subscribe(() => void draws++);
                 w.block(T);
+                expect(draws).toBe(1);
+                await settled();
+                expect([...w.asked].sort()).toEqual([...APPS, "meter6"].sort());
                 expect(keeper.counts()).toEqual({ wallet1: 3, talk3: 12, letters2: 1203, meter6: 2 });
                 expect(listed(keeper)).toEqual(AT_START);
+                expect(keeper.unseen()).toBe(4);
+                // (And a later block asks nobody again.)
+                w.block(T + 1);
+                await settled();
                 expect(w.asked.length).toBe(APPS.length + 1);
+            });
+            it("the apps followed once the time is told are the ones handed in last, not those of before", async () => {
+                const { w, keeper } = await begun({ time: undefined });
+                keeper.follow(ME, ["wallet1", "talk3"]);
+                keeper.follow(ME, ["talk3", "letters2"]);
+                w.block(T);
+                await settled();
+                expect([...w.asked].sort()).toEqual(["letters2", "talk3"]);
+                expect(keeper.counts()).toEqual({ talk3: 12, letters2: 1203 });
+            });
+            it("signed out before the time was told: nobody is followed when a time comes, and nobody watches for it", async () => {
+                const { w, keeper } = await begun({ time: undefined });
+                keeper.follow(null, []);
+                expect(w.watchers()).toBe(0);
+                w.block(T);
+                await settled();
+                expect(w.asked).toEqual([]);
+                expect(keeper.counts()).toEqual({});
+            });
+            it("THE BADGES CAN BE SHOWN once somebody is signed in and the time is told, and not before", async () => {
+                const waiting = await begun({ time: undefined });
+                expect(waiting.keeper.known()).toBe(false);
+                waiting.w.block(T);
+                expect(waiting.keeper.known()).toBe(true);
+                waiting.keeper.follow(null, []);
+                expect(waiting.keeper.known()).toBe(false);
+                // (The time is the chain's: the next account's apps are followed at once.)
+                waiting.keeper.follow(OTHER, APPS);
+                expect(waiting.keeper.known()).toBe(true);
+                const nobody = world({ user: ME, says: SAYS(), time: T });
+                expect(badges(nobody.deps).known()).toBe(false);
+            });
+            it("whoever draws is told when the time is first told, also where no app is followed: the bell is there from then on", async () => {
+                const w = world({ user: ME, says: SAYS() });
+                const keeper = badges(w.deps);
+                keeper.follow(ME, []);
+                let draws = 0;
+                keeper.subscribe(() => void draws++);
+                w.block(T);
+                expect([draws, keeper.known()]).toEqual([1, true]);
             });
             it("A ROW LEAVES WHEN ITS APP STOPS SAYING IT, and by nothing else", async () => {
                 const { w, keeper } = await begun();
@@ -326,14 +382,13 @@ for (const [kind, draw] of [
         });
 
         describe("whose it is", () => {
-            it("NOBODY SIGNED IN: no app is asked, nothing is listened for, and nothing is shown", async () => {
+            it("NOBODY SIGNED IN: no app is asked, nothing is listened for, and the chain's time is not watched", async () => {
                 const w = world({ user: ME, says: SAYS(), time: T });
                 const keeper = badges(w.deps);
                 keeper.follow(null, APPS);
                 await settled();
                 expect(w.asked).toEqual([]);
                 expect([w.listeners("wallet1"), w.watchers()]).toEqual([0, 0]);
-                expect([keeper.counts(), keeper.rows(), keeper.unseen()]).toEqual([{}, [], 0]);
             });
             it("signed out: every picture is gone at once, and nothing is followed any more", async () => {
                 const { w, keeper } = await begun();
@@ -477,6 +532,14 @@ for (const [kind, draw] of [
                 keeper.follow(ME, APPS);
                 await settled();
                 expect(drawn()).toBe(false);
+            });
+            it("is told once when somebody is first followed, also where the chain's time is told as its watch is opened", () => {
+                const w = world({ user: ME, says: SAYS(), time: T });
+                const keeper = badges(w.deps);
+                let draws = 0;
+                keeper.subscribe(() => void draws++);
+                keeper.follow(ME, APPS);
+                expect(draws).toBe(1);
             });
             it("is told when an app says the same count with other words, another time, or one notice more; and not for a notice's place alone, which is not drawn", async () => {
                 const { w, keeper } = await begun();
