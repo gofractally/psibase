@@ -373,6 +373,7 @@ namespace psibase
             if (uiEvents)
             {
                uiEvents->blockNum = current.header.blockNum;
+               uiEvents->time     = current.header.time.time_since_epoch().count();
                uiEvents->previous = current.header.previous;
                // Said once for each limit the chain sets
                if (auto need = streamTo->ringShortOf(std::uint64_t{maxEvents[0]} + maxEvents[1] + 1))
@@ -1728,6 +1729,7 @@ namespace psibase
       if (uiEvents && streamTo)
       {
          uiEvents->blockNum = current.header.blockNum;
+         uiEvents->time     = current.header.time.time_since_epoch().count();
          uiEvents->previous = current.header.previous;
          streamTo->stream(*uiEvents);
       }
@@ -1943,6 +1945,7 @@ namespace psibase
       if (uiEvents)
       {
          uiEvents->blockNum = current.header.blockNum;
+         uiEvents->time     = current.header.time.time_since_epoch().count();
          uiEvents->blockId  = blockId;
          uiEvents->previous = current.header.previous;
       }
