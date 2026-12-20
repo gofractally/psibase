@@ -1,10 +1,12 @@
 // Plants faults, one at a time, in what makes the apps' badges, and says which tests each turns red: the count as it
 // is written and what a device keeps (badge-core.ts), who is followed and what a person is shown (badges.ts), the bell
 // and the list as drawn (alerts-panel.ts), when the list gives way to a notice of Home's own (alerts-page.ts), the
-// dummy hooks' apps and chain (hooks-dummy.ts), the system's notifications and their switch (notify-core.ts), and the
-// switches as drawn (notify-settings.ts).
+// dummy hooks' apps and chain (hooks-dummy.ts), the system's notifications and their switch (notify-core.ts), the
+// switches as drawn (notify-settings.ts); and the live half: the chain's time or not known (chain-time.ts), the way to
+// each app's badge (badge-door.ts), the live hooks' part in it (hooks-live.ts), and the Carrier's word of who a host
+// runs as (carry.ts).
 //
-//   node src/badges.faults.mjs [badge-core|badges|alerts-panel|alerts-page|hooks-dummy|notify-core|notify-settings]      (from packages/user/Home/ui; Node 22, offline)
+//   node src/badges.faults.mjs [badge-core|badges|alerts-panel|alerts-page|hooks-dummy|notify-core|notify-settings|chain-time|badge-door|hooks-live|carry]      (from packages/user/Home/ui; Node 22, offline)
 //
 // A fault here is what a careless edit makes: every function keeps its name and what it takes, and does the wrong
 // thing. Each part and its tests are copied to a scratch folder of this run's own, inside this package and outside
@@ -89,6 +91,9 @@ const WHILE_OPEN = "        if (open && picture.notices.length) {\n            f
 const LATER = "if (typeof told.data !== \"number\" || Number.isNaN(told.data) || (time !== undefined && told.data <= time)) return;";
 const ANOTHER = "                for (const app of [...following.keys()]) unfollow(app);\n                fresh.clear();\n                open = false;\n                account = who;\n                marks = who === null ? new Map() : deps.kept.read(who);";
 const STATE = "state: () => ({ user: sameAccount(channel.state().user, as) ? as : channel.state().user })";
+const WANTED = "wanted = who === null ? undefined : { as: who, apps: [...apps] };";
+const FIRST_TIME = "                sync();\n                return emit();";
+const KNOWN = "return account !== null && time !== undefined;";
 const UNSEEN = "for (const [app, of] of following) sum += unseenOf(of.picture?.notices ?? [], marks.get(app)?.seen);";
 const ROWS = "return mergeNotices(said).map((notice) => ({ app: notice.app, id: String(notice.id), title: notice.title, text: notice.text, ago: agoOf(notice.at, time ?? notice.at), fresh: fresh.has(keyOf(notice.app, notice.id)) }));";
 const OPENED_FRESH = "                for (const notice of notices) if (was.seen === undefined || notice.id > was.seen) fresh.add(keyOf(app, notice.id));\n";
@@ -123,7 +128,7 @@ const BADGES_FAULTS = [
     ["a notice's time alone is not held to change what is drawn", DRAWN, DRAWN.replace("[String(notice.id), notice.at, ", "[String(notice.id), ")],
     ["a value that became refused, or is the form again, is taken to draw the same", DRAWN, DRAWN.replace(`picture.refused ?? "", `, "")],
     ["a notice's place alone has whoever draws told", DRAWN, DRAWN.replace("notice.title, notice.text]", "notice.title, notice.text, notice.path]")],
-    ["only the first app handed in is followed", "            for (const app of apps) {\n                if (following.has(app)) continue;", "            for (const app of apps.slice(0, 1)) {\n                if (following.has(app)) continue;"],
+    ["only the first app handed in is followed", "        for (const app of apps) {\n            if (following.has(app)) continue;", "        for (const app of apps.slice(0, 1)) {\n            if (following.has(app)) continue;"],
     ["an app that is followed no longer is still listened to", "        following.get(app)?.follower?.stop();\n", ""],
     ["an app that is followed no longer keeps its picture", "        following.get(app)?.follower?.stop();\n        following.delete(app);", "        following.get(app)?.follower?.stop();"],
     ["an app that is followed no longer loses what was seen of it", "        following.get(app)?.follower?.stop();\n        following.delete(app);", "        following.get(app)?.follower?.stop();\n        following.delete(app);\n        marks.delete(app);"],
@@ -134,12 +139,23 @@ const BADGES_FAULTS = [
     ["another account: the list stays open for it", ANOTHER, ANOTHER.replace("                open = false;\n", "")],
     ["another account: what was drawn as new for the first stays so", ANOTHER, ANOTHER.replace("                fresh.clear();\n", "")],
     ["another account: the marks of the first are used for it", ANOTHER, ANOTHER.replace("                marks = who === null ? new Map() : deps.kept.read(who);", "")],
-    ["nobody signed in: the apps are followed all the same", "            const as = account;\n            if (as === null) {", `            const as = account ?? "nobody";\n            if (as === null) {`],
+    ["nobody signed in: the apps are followed all the same", WANTED, `wanted = { as: who ?? "nobody", apps: [...apps] };`],
+    ["the apps followed are those handed in first, whatever is handed in later", WANTED, `if (another || wanted === undefined) ${WANTED}`],
+    ["the apps are followed before the chain's time is told", "wanted !== undefined && time !== undefined ? wanted", "wanted !== undefined ? wanted"],
+    ["the apps are not followed when the time is first told", FIRST_TIME, "                return emit();"],
+    ["nobody is told to draw when the time is first told", FIRST_TIME, "                sync();\n                return;"],
+    ["a time told as its watch is opened has whoever draws told twice", "                if (opening) return;\n", ""],
+    ["the badges can be shown before the chain's time is told", KNOWN, "return account !== null;"],
+    ["the badges can be shown with nobody signed in", KNOWN, "return time !== undefined;"],
     ["nobody signed in: the chain's time is still watched", "                timeOff?.();\n                timeOff = undefined;\n", ""],
-    ["signed out: nobody is told to draw", "                if (changed) emit();\n                return;", "                return;"],
-    ["nobody is signed in, again: told to draw all the same", "                if (changed) emit();\n                return;", "                emit();\n                return;"],
-    ["an app that is handed in no longer stays followed", "                if (apps.includes(app)) continue;\n                unfollow(app);\n                changed = true;", "                continue;"],
-    ["an app that is followed already is followed anew, and asked again", "                if (following.has(app)) continue;\n                changed = true;", "                if (following.has(app)) unfollow(app);\n                changed = true;"],
+    ["nobody signed in from the start: the chain's time is watched all the same", "            if (who === null) {\n                timeOff?.();", "            if (who === null && timeOff !== undefined) {\n                timeOff?.();"],
+    [
+        "nobody signed in from the start: the apps handed in are asked",
+        `${WANTED}\n            if (who === null) {`,
+        `wanted = { as: who ?? "nobody", apps: [...apps] };\n            if (who === null && timeOff !== undefined) {`,
+    ],
+    ["an app that is handed in no longer stays followed", "            if (apps.includes(app)) continue;\n            unfollow(app);\n            changed = true;", "            continue;"],
+    ["an app that is followed already is followed anew, and asked again", "            if (following.has(app)) continue;\n            changed = true;", "            if (following.has(app)) unfollow(app);\n            changed = true;"],
     ["a channel is held to the account's text as the channel spells it", STATE, "state: () => channel.state()"],
     ["a channel is taken to run as the account, whoever it runs as", STATE, "state: () => ({ user: as })"],
     ["a notice is in time whatever the chain's time", "notAfter: () => time ?? Number.NaN }", "notAfter: () => Number.POSITIVE_INFINITY }"],
@@ -376,6 +392,100 @@ const SETTINGS_FAULTS = [
     ["the app's name stands before its mark", APP_ROW, APP_ROW.replace(`mark, el("div", {}, name)`, `el("div", {}, name), mark`)],
 ];
 
+const SAID = "(typeof said === \"number\" && Number.isInteger(said) && said > 0 && said <= 0xffff_ffff ? said : NOT_KNOWN);";
+const TAKEN_TIME = "if (told === NOT_KNOWN || (time !== NOT_KNOWN && told <= time)) return;";
+const MAY_ASK = "if (!wanted || live === undefined || asked) return;";
+const ASKS_IT = "deps.ask().then(take, () => undefined);";
+const HEARS_IT = "    const heard = (record: unknown) => take(typeof record === \"object\" && record !== null ? (record as { time?: unknown }).time : undefined);\n";
+const HEARD_WHILE = "            if (on) unhear ??= deps.hear(heard);\n";
+const CLOCK_FAULTS = [
+    ["0 counts as a time", SAID, SAID.replace("said > 0", "said >= 0")],
+    ["a part of a second counts as a time", SAID, SAID.replace("Number.isInteger(said) && ", "")],
+    ["more than 32 bits hold counts as a time", SAID, SAID.replace(" && said <= 0xffff_ffff", "")],
+    ["the last second 32 bits hold is no time", SAID, SAID.replace("said <= 0xffff_ffff", "said < 0xffff_ffff")],
+    ["a text of digits counts as a time", SAID, "(Number.isInteger(Number(said)) && Number(said) > 0 && Number(said) <= 0xffff_ffff ? Number(said) : NOT_KNOWN);"],
+    ["until the plugin says a time, the device's clock is the time", "    let time: ChainTime = NOT_KNOWN;\n", "    let time: ChainTime = Math.floor(Date.now() / 1000);\n"],
+    ["the plugin is asked though nobody wants the time", MAY_ASK, "if (live === undefined || asked) return;"],
+    ["the plugin is asked before its host says it is live", MAY_ASK, "if (!wanted || asked) return;"],
+    ["the plugin is asked at every word of its host", MAY_ASK, "if (!wanted || live === undefined) return;"],
+    ["another session of the host, or the host connected again, is not asked", "            if (now !== live) asked = false;\n", ""],
+    ["a host that says it is not live counts as live", `const now = status === "live" ? (session ?? true) : undefined;`, "const now = session ?? true;"],
+    ["a host that names no session is never asked", `const now = status === "live" ? (session ?? true) : undefined;`, `const now = status === "live" ? session : undefined;`],
+    ["the host's word does not have the plugin asked", "            live = now;\n            ask();", "            live = now;"],
+    ["wanted while the host is live already: not asked until the host speaks again", "            wanted = on;\n            ask();", "            wanted = on;"],
+    ["once wanted, wanted for good", "            wanted = on;\n", "            wanted ||= on;\n"],
+    ["another account: its host is taken for the one before", "        forget() {\n            live = undefined;\n        },", "        forget() {},"],
+    ["the plugin's answer is not taken", ASKS_IT, "deps.ask().then(() => undefined, () => undefined);"],
+    ["a question that fails is asked again at once", ASKS_IT, "deps.ask().then(take, () => void ((asked = false), ask()));"],
+    ["the plugin's event is not heard", HEARD_WHILE, "            if (on) void deps.hear;\n"],
+    ["the event's record is taken for the time itself", HEARS_IT, "    const heard = (record: unknown) => take(record);\n"],
+    ["the plugin's event is heard though nobody wants the time", HEARS_IT, `${HEARS_IT}    deps.hear(heard);\n`],
+    ["each time it is said to be wanted, the event is heard by one more", HEARD_WHILE, "            if (on) unhear = deps.hear(heard);\n"],
+    ["nobody wants the time any more: the event is still heard", "                unhear?.();\n                unhear = undefined;\n", "                unhear = undefined;\n"],
+    ["wanted again: the event is not heard again", "                unhear?.();\n                unhear = undefined;\n", "                unhear?.();\n"],
+    ["wanted again after a while it was not: the plugin is not asked again", "                asked = false;\n            }\n            wanted = on;\n", "            }\n            wanted = on;\n"],
+    ["an earlier time is taken", TAKEN_TIME, "if (told === NOT_KNOWN) return;"],
+    ["the same time is told again", TAKEN_TIME, TAKEN_TIME.replace("told <= time", "told < time")],
+    ["no time after a time makes it not known again", TAKEN_TIME, "if (told === NOT_KNOWN) return void (time = NOT_KNOWN);\n        if (time !== NOT_KNOWN && told <= time) return;"],
+    ["whoever follows the time is not told", "        for (const tell of [...subs]) tell(told);\n", ""],
+    ["who stopped following the time is still told", "return () => void subs.delete(tell);", "return () => undefined;"],
+];
+
+const WATCH_HANDS = "            if (now !== NOT_KNOWN) hand(now);\n";
+const RUNS_AS = "            host.user = user;\n";
+const OVER = "            if (another) for (const over of [...host.over]) over();\n";
+const DOOR_FAULTS = [
+    ["while the time is not known, whoever watches is handed the device's clock", WATCH_HANDS, "            hand(now !== NOT_KNOWN ? now : Math.floor(Date.now() / 1000));\n"],
+    ["a watch opened once the time is known is not handed it", WATCH_HANDS, ""],
+    ["a watch that is opened does not have the plugin asked", "            watching++;\n            clock.want(signedIn);\n", "            watching++;\n"],
+    ["a watch that is stopped is still handed the time", "            return () => {\n                stop();\n", "            return () => {\n"],
+    ["a watch that is stopped still counts as watching", "                watching--;\n", ""],
+    ["the last watch stopped: the time is still wanted", "                watching--;\n                clock.want(signedIn && watching > 0);\n", "                watching--;\n"],
+    ["nobody signed in counts as somebody", "            signedIn = who !== null;\n", "            signedIn = true;\n"],
+    ["signed out: the time is still wanted", "            signedIn = who !== null;\n            clock.want(signedIn && watching > 0);\n", "            signedIn = who !== null;\n"],
+    ["any app's host saying it is live has the dock's plugin asked", "            if (app === deps.own) clock.hostSaid(status, session);", "            clock.hostSaid(status, session);"],
+    ["the dock's own host is not heard", "            if (app === deps.own) clock.hostSaid(status, session);", "            if (app !== deps.own) clock.hostSaid(status, session);"],
+    ["the chain's time is asked of each app's plugin, not the dock's own", "ask: () => deps.ask(deps.own, CHAIN_TIME)", `ask: () => deps.ask("wallet1", CHAIN_TIME)`],
+    ["the time's event is not heard", "hear: (handler) => deps.hear(deps.own, CHAIN_TIME_CHANGED, handler)", "hear: () => () => undefined"],
+    ["one of two who watch the time stops: it is wanted no longer", "                watching--;\n                clock.want(signedIn && watching > 0);\n", "                watching--;\n                clock.want(false);\n"],
+    ["an app's badge is asked of the dock's own plugin", "            call: (method) => deps.ask(app, method),", "            call: (method) => deps.ask(deps.own, method),"],
+    ["an app's event is heard on the dock's own channel", "            on: (event, handler) => deps.hear(app, event, handler),", "            on: (event, handler) => deps.hear(deps.own, event, handler),"],
+    ["an app that is followed no longer is still heard", "            on: (event, handler) => deps.hear(app, event, handler),", "            on: (event, handler) => (deps.hear(app, event, handler), () => undefined),"],
+    ["who a host runs as is not kept", RUNS_AS, ""],
+    ["a channel runs as whoever its host was first said to run as", RUNS_AS, "            host.user ||= user;\n"],
+    ["another session of an app's host is not told to who follows it", OVER, ""],
+    ["every word of an app's host counts as another session", OVER, "            for (const over of [...host.over]) over();\n"],
+    ["another session of one app's host is told to who follows any app", OVER, "            if (another) for (const of of hosts.values()) for (const over of [...of.over]) over();\n"],
+    ["another account: the channels still run as the one before", "            for (const host of hosts.values()) host.user = \"\";\n", ""],
+    ["another account: the dock's host of before is taken for the next", "            clock.forget();\n", ""],
+];
+
+const GIVES = "            for (const tell of [...heard.told]) tell(block, record);";
+const DOOR_MADE = "const badge = badgeDoor({ own: DOCK, ask, hear: (app, event, tell) => hear(app, event, (_block, record) => tell(record)) });";
+const LIVE_FAULTS = [
+    ["an event reaches whoever hears it without its record", GIVES, "            for (const tell of [...heard.told]) tell(block, undefined);"],
+    ["the block an event is of is handed on as its record", DOOR_MADE, DOOR_MADE.replace("(_block, record) => tell(record)", "(block) => tell(block)")],
+    ["the chain's time is asked of another app's plugin than the dock's own", DOOR_MADE, DOOR_MADE.replace("own: DOCK", "own: FUEL_APP")],
+    ["the badges' questions are not put through the door", DOOR_MADE, DOOR_MADE.replace("ask, hear", `ask: () => Promise.reject(new Error("not asked")), hear`)],
+    ["another account is not said to the badges' channels", "            badge.began(now);\n", ""],
+];
+
+const CARRY_SOURCE = readFileSync(path.join(here, "carry.ts"), "utf8");
+const RUNS = `                    deps.hostRuns?.(mine.app, userOfState(m.payload) ?? "", !!session && before !== undefined && session !== before);\n`;
+const ENDS = "                    if (mine.session !== undefined && session !== undefined && session !== mine.session) endAsks(mine, SESSION_ENDED);\n";
+/** From where what was asked of the last session is ended, to where who the host runs as is said. */
+const ENDS_TO_RUNS = CARRY_SOURCE.slice(CARRY_SOURCE.indexOf(ENDS), CARRY_SOURCE.indexOf(RUNS) + RUNS.length);
+const CARRY_FAULTS = [
+    ["who a host runs as is said as the dock's own person, not in the state's word", RUNS, RUNS.replace(`userOfState(m.payload) ?? ""`, "runsAs")],
+    ["a host's first numbered session is said to be another", RUNS, RUNS.replace("before !== undefined && ", "")],
+    ["a host that is starting again is said to be another session", RUNS, RUNS.replace("!!session && ", "")],
+    ["the same session said again is said to be another", RUNS, RUNS.replace(" && session !== before", "")],
+    ["another session is never said to be another", RUNS, RUNS.replace("!!session && before !== undefined && session !== before", "false")],
+    ["who a host runs as is said under the dock's own name, whatever app's channel said it", RUNS, RUNS.replace("mine.app", "DOCK")],
+    ["who a host runs as is never said", RUNS, ""],
+    ["another session is said before what was asked of the last one was ended", ENDS_TO_RUNS, `${RUNS}${ENDS_TO_RUNS.replace(RUNS, "")}`],
+];
+
 /** The parts: the file the faults go into, and its tests. */
 const SETS = [
     { name: "badge-core", model: "badge-core.ts", tests: "badge-core.test.ts", faults: CORE_FAULTS },
@@ -385,6 +495,10 @@ const SETS = [
     { name: "hooks-dummy", model: "hooks-dummy.ts", tests: "hooks-dummy-badges.test.ts", faults: DUMMY_FAULTS },
     { name: "notify-core", model: "notify-core.ts", tests: "notify-core.test.ts", faults: NOTIFY_FAULTS },
     { name: "notify-settings", model: "notify-settings.ts", tests: "notify-settings.test.ts", faults: SETTINGS_FAULTS },
+    { name: "chain-time", model: "chain-time.ts", tests: "chain-time.test.ts", faults: CLOCK_FAULTS },
+    { name: "badge-door", model: "badge-door.ts", tests: "badge-door.test.ts", faults: DOOR_FAULTS },
+    { name: "hooks-live", model: "hooks-live.ts", tests: "hooks-live-badges.test.ts", faults: LIVE_FAULTS },
+    { name: "carry", model: "carry.ts", tests: "carry-host-runs.test.ts", faults: CARRY_FAULTS },
 ];
 /** `node src/badges.faults.mjs badges`: one part only. */
 const only = process.argv[2];
