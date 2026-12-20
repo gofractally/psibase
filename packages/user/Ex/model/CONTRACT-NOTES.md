@@ -8585,3 +8585,50 @@ this model works out a share's worth it counts the interest charged so far, in w
   statement of 4c counts it too. Vector `margin-interest-share`.
 CARRIED, not built: what a LEAVER is handed of the interest (leaving while lent, part 5). An
 exit today pays reserve and fee pot by shares as before; the interest stays the pool's.
+
+## 20 Dec, 17:29: MARGIN PART 2: THE JUDGE'S MARGIN STREAMS (this model against the tested model, loan by loan)
+
+`model/judge/judge.rs`, "margin, part 2: streams with loans". Two streams go through this
+model and the tested model, and after every step the two are compared: every person's
+balance of each token, the pool, its product, the fee pots and the shares (as before), and
+for each token the debt (`sd`), its units, the rate and since when, the interest earned, the
+rounding of payments, every occupied step (units, counted collateral, how many stand there)
+and who stands where with how many units. All equal, to the atom and to the unit.
+
+THE MAPPINGS:
+- CUSTODY, the one allowance: the tested model takes a position's counted collateral out of
+  the wallet and holds it for the level; here it stays in the person's own margin row. A
+  person's balance is spot plus margin rows here, the wallet plus what the level holds for
+  them there.
+- A LOAN: here one margin take borrows what its margin row lacks, trades, and files the
+  position. There: `Borrow` of the same atoms at the step this model filed, BEFORE the trade
+  (so its tests read the pool before the trade), then the trade.
+- A PAYMENT: here the opposite margin trade, or a move of the token owed into the margin row.
+  There: the trade, then `Repay` with the parts per million that remove the same units (a
+  million when nothing is left).
+- FILING: there `SetLevel` to the step this model filed, when it differs.
+- TIME: the tested model charges interest when the block comes, this model at the first
+  action of a later second; the debt, the rate and the interest earned are compared after
+  that action. A stream never lets time pass twice with no action between.
+
+THE STREAMS: owing base (two borrowers, interest over 3,000 s and over a day, the rate
+stepping, a payment in part, collateral taken out, both closed) and owing quote (a purchase
+with borrowed quote, a move of quote that pays part back, a sale that pays more, a move that
+pays all). Sizes of 300,000 to 500,000 base keep the pool where neither model stops or adds
+to the fee.
+
+PLANTED in this model and seen, each as its own comparison: `MgCollateralPooled` (a
+person's balance), `MgInterestByTheHour` (the debt), `MgUnitsRoundDown` (the units),
+`MgRateOneStep` (the rate), `MgInterestNotBooked` (the interest earned), `MgResidualDropped`
+(the rounding of payments), `MgStepNotLeft` (the steps), `MgPaymentRoundsUp` (no parts per
+million remove the units we removed).
+
+WHAT THE STREAMS DO NOT HOLD, said plainly:
+- refused actions: this model's 1.25 is not a figure of the tested model, and the streams
+  stay far above both tests. The refusals are held by `tests/margin.rs` and the vectors;
+- a step beyond 700: the tested model has none (a second borrower with collateral over 1,059
+  atoms a debt atom was refused there, `borrow: amount or level`, where this model files at
+  step 708; the stream now stays inside);
+- margin orders (the loan when the order is posted is this exchange's own), forced covers;
+- no tested vector is written from these streams: the `margin-*` vectors are this model's
+  own, and the judge says the model is the tested model's arithmetic on streams of its kind.
