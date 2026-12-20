@@ -1,28 +1,61 @@
 // @vitest-environment node
-// A SUBSCRIPTION THE NODE ANSWERS AND THE PLUGIN LETS GO OF AT ONCE came to nothing, as one the node refused did:
-// the plugin's next one waits, longer each time (host.ts `letGo`, `retryAfter`). A plugin that keeps its
-// subscription up asks again the moment one ends; a service that answers its query with a refusal inside a
-// GraphQL answer (status 200) made that a loop as fast as the node answered, each turn a request and an event
-// to every page of the app (the wallet's query asked for an account the node does not take the caller for).
+// AFTER A SUBSCRIPTION CAME TO NOTHING THE APP'S NEXT ONE IS HELD FOR A PERSON'S MOMENT, AND NO TIMER ASKS FOR IT
+// (host.ts `due`, `passOn`, `retryAfter`). What comes to nothing: the service answered a status other than 200; the
+// query could not be made ready (pql.test.ts has that one); or the plugin let go of the answer at once (`letGo`: a
+// service that answers its query with a refusal inside a GraphQL answer, status 200, as the wallet's query did when it
+// asked for an account the node does not take the caller for).
+//
+// A plugin that keeps its subscription up asks again the moment one ends, or after a pause of its own. The host used
+// to pass that next one on by a timer of its own (2 s, doubling to a minute): the node was asked again and again for
+// as long as the page was open, whatever the refusal was. Now the next one's call stays open, nothing is scheduled,
+// and it is passed on at a moment of THAT APP that comes not sooner than that wait: a page of the app connects, calls
+// its plugin, opens a live query on it, or its window comes to the front. The two loops the wait was put in for (a
+// request in every turn of a plugin that asks again at once) still do not turn: the turns are counted here.
 import { describe, expect, it } from "vitest";
 
 import type { HostCall } from "./broker";
-import { ClientHost, type HostDeps, KEPT_MS, toHex } from "./host";
+import { type Channel, ClientHost, type HostDeps, KEPT_MS, toHex } from "./host";
 import { memorySubscribed } from "./subscribed";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 
-/** A host with a clock and timers the test moves, and an event socket that keeps what it is sent and says what the test gives it. */
-const made = () => {
+/** A smallest client plugin (wasm-module.test.ts): memory, alloc, deliver, schema, _initialize. */
+const smallest = (): Uint8Array => {
+    const text = (s: string) => [s.length, ...new TextEncoder().encode(s)];
+    const section = (id: number, body: number[]) => [id, body.length, ...body];
+    const exported = (name: string, kind: number, index: number) => [...text(name), kind, index];
+    const exports = [exported("memory", 2, 0), exported("alloc", 0, 1), exported("deliver", 0, 2), exported("schema", 0, 3), exported("_initialize", 0, 4)];
+    return Uint8Array.from([
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        ...section(1, [4, 0x60, 0, 1, 0x7f, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 0, 0x60, 0, 0]),
+        ...section(3, [5, 0, 1, 2, 1, 3]),
+        ...section(5, [1, 0, 1]),
+        ...section(7, [exports.length, ...exports.flat()]),
+        ...section(10, [5, ...[4, 0, 0x41, 1, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b]]),
+    ]);
+};
+
+type Reply = { id: number; method: string; value: unknown };
+
+/**
+ * A host of `user` (nobody: a guest) with a clock and timers the test moves, an event socket that keeps what it is
+ * sent and says what the test gives it, and pages. Its plugins are played: a test makes their host calls, and says
+ * what one does when a call of its is answered (`plugin.heard`).
+ */
+const made = (user: string) => {
     let now = 1_000_000;
     const timers: { at: number; run: () => void }[] = [];
     const messages = new WeakMap<ArrayBuffer, unknown>();
     const sockets: { onopen: ((e: unknown) => void) | null; onmessage: ((e: unknown) => void) | null; sent: any[] }[] = [];
+    const replies: Reply[] = [];
+    const plugin: { heard?: (reply: Reply) => void } = {};
     const host = new ClientHost({
-        user: "alice",
+        user,
         chain: "c0ffee",
+        session: 1,
         token: () => "the-token",
         subscribed: memorySubscribed(),
+        loadPlugin: async () => new WebAssembly.Module(smallest() as BufferSource),
         read: async () => {
             throw new Error("nothing is read in this test");
         },
@@ -44,11 +77,21 @@ const made = () => {
         clearTimeout: () => undefined,
         log: () => undefined,
     } as unknown as HostDeps);
-    const inner = host as unknown as { hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
-    inner.answer = () => undefined;
+    // (No broker in this test: a plugin that started is listed and says nothing; a page's call and its live query are taken and not answered.)
+    const nothing = { log: [], outside: [], hostCalls: [], nextDeadline: 0 };
+    let requests = 0;
+    const taken = () => ({ ...nothing, error: null, request: ++requests });
+    const inner = host as unknown as { start(): Promise<void>; broker: unknown; hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
+    inner.start = async () => void (inner.broker = { listen: () => undefined, addPlugin: () => nothing, setFuelApp: () => undefined, call: taken, live: taken, cancel: () => nothing });
+    inner.answer = (id, method, json) => {
+        const reply = { id, method, value: JSON.parse(json) };
+        replies.push(reply);
+        plugin.heard?.(reply);
+    };
     let last = 100;
+    /** The plugin of tokens makes a host call, of its own accord. */
     const call = (method: string, args: unknown, id = ++last) => {
-        inner.hostCall({ id, from: "tokens", app: "tokens", origin: "tokens", root: 7, notification: false, confirm: false, method, json: JSON.stringify(args) } as unknown as HostCall);
+        inner.hostCall({ id, from: "tokens", app: "tokens", origin: "tokens", root: 0, notification: false, confirm: false, method, json: JSON.stringify(args) } as unknown as HostCall);
         return id;
     };
     /**
@@ -56,10 +99,10 @@ const made = () => {
      * notification with the call's own id, whose empty body the broker has no shape for and calls unreadable.
      */
     const dropped = (id: number) =>
-        inner.hostCall({ id, from: "tokens", app: "tokens", origin: "tokens", root: 7, notification: true, confirm: false, method: "cancelled", json: '{"unreadable":"no method cancelled"}' } as unknown as HostCall);
+        inner.hostCall({ id, from: "tokens", app: "tokens", origin: "tokens", root: 0, notification: true, confirm: false, method: "cancelled", json: '{"unreadable":"no method cancelled"}' } as unknown as HostCall);
     /** What the socket was told to stop. */
     const stopped = () => sockets.flatMap((s) => s.sent.filter((m) => m.unsubscribe).flatMap((m) => m.unsubscribe as number[]));
-    /** The subscriptions the socket was asked for so far. */
+    /** The subscriptions the node was asked for so far, by their numbers. */
     const asked = () => sockets.flatMap((s) => s.sent.filter((m) => m.query).map((m) => m.query.sub as number));
     /** The clock moves on by `ms`, and the timers due by then run. */
     const pass = async (ms: number) => {
@@ -75,44 +118,189 @@ const made = () => {
         messages.set(data, message);
         sockets[sockets.length - 1].onmessage!({ data });
     };
-    return { call, dropped, stopped, asked, pass, said, sockets, timers };
+    /** A page of `app`, not yet connected. */
+    const page = (app: string): Channel => ({ app, page: true, send: () => undefined });
+    let numbers = 0;
+    /** A number of a page's own for its next call or live query. */
+    const number = () => ++numbers;
+    return { host, call, dropped, stopped, asked, pass, said, page, number, plugin, sockets, timers, replies };
 };
+type Made = ReturnType<typeof made>;
 
 const request = { content_type: "application/graphql", body: toHex(new TextEncoder().encode("{ wallet }")) };
 /** The service's refusal as a GraphQL answer: status 200. */
 const refusal = new TextEncoder().encode('{"errors":[{"message":"permission denied"}]}');
+const DAY = 24 * 60 * 60_000;
 
-describe("a subscription that is answered and let go of at once (host.ts `letGo`)", () => {
-    it("counts as failed: the plugin's next one is not asked of the node at once, and each turn waits longer", async () => {
-        const h = made();
-        const first = h.call("subscribe", { request });
+/** EACH KIND OF A PERSON'S MOMENT for the app whose page `open` is (host.ts `moment`). */
+const MOMENTS: { kind: string; comes: (h: Made, open: Channel) => void }[] = [
+    { kind: "a page of the app connects", comes: (h, open) => h.host.attach(h.page(open.app)) },
+    { kind: "a page of the app calls its plugin", comes: (h, open) => h.host.call(open, h.number(), "balance", "{}") },
+    { kind: "a page of the app opens a live query on its plugin", comes: (h, open) => h.host.live(open, h.number(), new Uint8Array([1])) },
+    { kind: "the page's window comes to the front", comes: (h, open) => h.host.pageFront(open) },
+];
+
+/**
+ * A page of tokens is open, its plugin subscribes, and THE SERVICE REFUSES THE QUERY (403). `again`: the plugin
+ * subscribes again at once, as one that keeps its subscription up does; that call's number is `next`.
+ */
+const refused = async (h: Made, again = true) => {
+    const wallet = h.page("tokens");
+    h.host.attach(wallet);
+    await turns();
+    h.call("subscribe", { request });
+    await turns();
+    h.sockets[0].onopen!({});
+    h.said({ type: "subscribed", block: 10 });
+    h.said({ type: "result", sub: 1, block: 10, status: 403, body: new TextEncoder().encode("permission denied") });
+    const next = again ? h.call("subscribe", { request }) : 0;
+    await turns();
+    return { wallet, next };
+};
+
+// WHO IS SIGNED IN has no part in this beyond that somebody is (no account is compared, and the name reaches nothing
+// that is looked at): each is run as a person whose name is readable and as one whose name is hashed (the names of
+// entered-as.test.ts).
+describe.each([
+    { kind: "readable", user: "alice" },
+    { kind: "hashed", user: "carolaccount1" },
+])("after a subscription came to nothing, for a person with a $kind name", ({ user }) => {
+    it("the service refused the query: for the plugin's next subscription NO timer is set", async () => {
+        const h = made(user);
+        await refused(h);
+        expect(h.timers).toEqual([]);
+    });
+
+    it("its call stays open, unanswered, and the node is not asked, however long nothing happens", async () => {
+        const h = made(user);
+        await refused(h);
+        await h.pass(DAY);
+        expect(h.asked()).toEqual([1]);
+        expect(h.replies.map((r) => r.method)).toEqual(["error"]);
+    });
+
+    it.each(MOMENTS)("AFTER THE WAIT nothing is asked until a moment; when $kind: the node is asked, once", async ({ comes }) => {
+        const h = made(user);
+        const { wallet } = await refused(h);
+        await h.pass(2000);
+        expect(h.asked()).toEqual([1]);
+        comes(h, wallet);
+        expect(h.asked()).toEqual([1, 2]);
+        comes(h, wallet);
+        expect(h.asked()).toEqual([1, 2]);
+        await turns();
+    });
+
+    it.each(MOMENTS)("INSIDE THE WAIT, when $kind: nothing is asked and nothing is scheduled; the wait over, nothing happens until the next moment, which asks", async ({ comes }) => {
+        const h = made(user);
+        const { wallet } = await refused(h);
+        await h.pass(1999);
+        comes(h, wallet);
+        expect(h.asked()).toEqual([1]);
+        expect(h.timers).toEqual([]);
+        await h.pass(DAY);
+        expect(h.asked()).toEqual([1]);
+        comes(h, wallet);
+        expect(h.asked()).toEqual([1, 2]);
+        await turns();
+    });
+
+    it.each(MOMENTS)("a moment of ANOTHER app ($kind) asks nothing", async ({ comes }) => {
+        const h = made(user);
+        const shop = h.page("echo");
+        h.host.attach(shop);
+        await refused(h);
+        await h.pass(2000);
+        comes(h, shop);
+        expect(h.asked()).toEqual([1]);
+        await turns();
+    });
+
+    it("a page of the app that is not attached here is nobody's moment", async () => {
+        const h = made(user);
+        await refused(h);
+        await h.pass(2000);
+        h.host.pageFront(h.page("tokens"));
+        expect(h.asked()).toEqual([1]);
+    });
+
+    it("one the plugin LETS GO OF while it is held is never asked for", async () => {
+        const h = made(user);
+        const { wallet, next } = await refused(h);
+        h.dropped(next);
+        await h.pass(2000);
+        h.host.call(wallet, h.number(), "balance", "{}");
+        expect(h.asked()).toEqual([1]);
+        await turns();
+    });
+
+    it("a plugin that pauses by itself before it subscribes again (as long as the wait) is held all the same: the wait alone passes nothing on", async () => {
+        const h = made(user);
+        const { wallet } = await refused(h, false);
+        await h.pass(2000);
+        h.call("subscribe", { request });
+        expect(h.asked()).toEqual([1]);
+        h.host.call(wallet, h.number(), "balance", "{}");
+        expect(h.asked()).toEqual([1, 2]);
+        await turns();
+    });
+
+    it("a moment after the wait at which nothing is held yet lets through what it causes: a plugin that subscribes when its page calls is asked for at once; inside the wait it is held", async () => {
+        const h = made(user);
+        const { wallet } = await refused(h, false);
+        await h.pass(1999);
+        h.host.call(wallet, h.number(), "balance", "{}");
+        const early = h.call("subscribe", { request });
+        expect(h.asked()).toEqual([1]);
+        h.dropped(early);
+        await h.pass(1);
+        h.host.call(wallet, h.number(), "balance", "{}");
+        h.call("subscribe", { request });
+        // (The one that was held and let go of had the number 2: it was never asked for.)
+        expect(h.asked()).toEqual([1, 3]);
+        await turns();
+    });
+
+    it("THE LOOP OF A QUERY ANSWERED 200 THAT THE PLUGIN LETS GO OF AT ONCE does not turn: the plugin asks again at once, 200 times over, and the node was asked once; it is asked once more at each moment after a wait that doubles", async () => {
+        const h = made(user);
+        const wallet = h.page("tokens");
+        h.host.attach(wallet);
+        await turns();
+        let turn = h.call("subscribe", { request });
         await turns();
         h.sockets[0].onopen!({});
         h.said({ type: "subscribed", block: 10 });
-        expect(h.asked()).toEqual([1]);
         // The node answers (200, the refusal inside); the plugin cannot read it, lets go and subscribes again at once.
-        let turn = first;
-        const waits: number[] = [];
-        for (let sub = 1; sub <= 4; ++sub) {
-            h.said({ type: "result", sub, block: 10, status: 200, body: refusal });
+        const again = () => {
             h.dropped(turn);
             turn = h.call("subscribe", { request });
-            await turns();
-            // NOT ASKED YET: that is the whole of it. (A hundred more turns of the page change nothing.)
-            expect(h.asked()).toEqual(Array.from({ length: sub }, (_, i) => i + 1));
-            let waited = 0;
-            while (h.asked().length === sub && waited < 120_000) {
-                await h.pass(500);
-                waited += 500;
-            }
-            waits.push(waited);
+        };
+        h.said({ type: "result", sub: 1, block: 10, status: 200, body: refusal });
+        for (let i = 0; i < 200; ++i) again();
+        await turns();
+        expect(h.asked()).toEqual([1]);
+        // The one that was asked for was stopped at the node (the socket is told): none stays open on it.
+        expect(h.stopped()).toHaveLength(1);
+        expect(h.timers).toEqual([]);
+        // From here the loop turns with the person: once at each moment, and not before the wait since the last turn is over.
+        for (const [i, wait] of [2000, 4000, 8000, 16_000, 32_000, 60_000, 60_000].entries()) {
+            await h.pass(wait - 1);
+            h.host.call(wallet, h.number(), "balance", "{}");
+            expect(h.asked()).toHaveLength(1 + i);
+            await h.pass(1);
+            h.host.call(wallet, h.number(), "balance", "{}");
+            expect(h.asked()).toHaveLength(2 + i);
+            h.said({ type: "result", sub: h.asked().at(-1), block: 10, status: 200, body: refusal });
+            again();
         }
-        expect(waits).toEqual([2000, 4000, 8000, 16000]);
-        // AND EACH ONE DROPPED IS STOPPED AT THE NODE (the socket is told, once for each): none stays open on it.
-        expect(h.stopped()).toHaveLength(4);
+        expect(h.stopped()).toHaveLength(8);
     });
-    it("one that was kept is not: the next is asked at once, and what failed before is forgotten", async () => {
-        const h = made();
+
+    it("a subscription that was KEPT is the end of it: the next is asked for at once, and what failed before is forgotten", async () => {
+        const h = made(user);
+        const wallet = h.page("tokens");
+        h.host.attach(wallet);
+        await turns();
         const first = h.call("subscribe", { request });
         await turns();
         h.sockets[0].onopen!({});
@@ -121,6 +309,7 @@ describe("a subscription that is answered and let go of at once (host.ts `letGo`
         h.dropped(first);
         const second = h.call("subscribe", { request });
         await h.pass(2000);
+        h.host.call(wallet, h.number(), "balance", "{}");
         expect(h.asked()).toEqual([1, 2]);
         // This one is of use: the plugin keeps it, and lets go of it later (its query changed).
         h.said({ type: "result", sub: 2, block: 11, status: 200, body: new TextEncoder().encode("{}") });
@@ -129,5 +318,75 @@ describe("a subscription that is answered and let go of at once (host.ts `letGo`
         h.call("subscribe", { request });
         await turns();
         expect(h.asked()).toEqual([1, 2, 3]);
+    });
+});
+
+// THE NODE TELLS A GUEST OF BLOCKS ONLY, and closes the socket of one that asks a service's query: a guest's
+// subscription to one is not sent. It used to be failed on a timer (after a second at least, then on the wait of an
+// app that keeps failing), so that a plugin that asks again at once did not spin; and so a guest's plugin turned on
+// the host's clock for as long as its page was open. Now the first is failed at once, and a further one is held like
+// any other.
+describe("nobody is signed in: a plugin's subscription to its service's query", () => {
+    const WORDS = "not-signed-in: sign in to follow this live: the network tells a guest of blocks only";
+    /** A guest's page of tokens is open. The plugin keeps its subscription up: it subscribes again the moment one fails (`turnsLeft` times at most, so that a loop shows as a count). */
+    const guest = async (turnsLeft = 200) => {
+        const h = made("");
+        const wallet = h.page("tokens");
+        h.host.attach(wallet);
+        await turns();
+        h.plugin.heard = (reply) => {
+            if (reply.method === "error" && turnsLeft-- > 0) h.call("subscribe", { request });
+        };
+        return { h, wallet };
+    };
+
+    it("the first is failed AT ONCE, in the words, and no timer is set", async () => {
+        const { h } = await guest(0);
+        const first = h.call("subscribe", { request });
+        expect(h.timers).toEqual([]);
+        expect(h.replies).toEqual([{ id: first, method: "error", value: WORDS }]);
+    });
+
+    it("the plugin asks again at once and DOES NOT TURN: its next one is held, unanswered, however long nothing happens", async () => {
+        const { h } = await guest();
+        h.call("subscribe", { request });
+        expect(h.replies).toHaveLength(1);
+        await h.pass(DAY);
+        expect(h.replies).toHaveLength(1);
+    });
+
+    it.each(MOMENTS)("AFTER THE WAIT, when $kind: the one held is failed in the same words, once, and the node is not asked it (as it never is a guest's query); the plugin's next is held again", async ({ comes }) => {
+        const { h, wallet } = await guest();
+        h.call("subscribe", { request });
+        await h.pass(2000);
+        comes(h, wallet);
+        expect(h.sockets).toHaveLength(0);
+        expect(h.replies.map((r) => r.value)).toEqual([WORDS, WORDS]);
+        comes(h, wallet);
+        expect(h.replies).toHaveLength(2);
+        await turns();
+    });
+
+    it("INSIDE THE WAIT a moment fails nothing", async () => {
+        const { h, wallet } = await guest();
+        h.call("subscribe", { request });
+        await h.pass(1999);
+        h.host.call(wallet, h.number(), "balance", "{}");
+        expect(h.replies).toHaveLength(1);
+        await turns();
+    });
+
+    it("one of two that are held, let go of when the other is answered, is not answered", async () => {
+        const { h, wallet } = await guest(0);
+        const first = h.call("subscribe", { request });
+        const one = h.call("subscribe", { request });
+        const other = h.call("subscribe", { request });
+        h.plugin.heard = (reply) => {
+            if (reply.id === one) h.dropped(other);
+        };
+        await h.pass(2000);
+        h.host.call(wallet, h.number(), "balance", "{}");
+        expect(h.replies.map((r) => r.id)).toEqual([first, one]);
+        await turns();
     });
 });
