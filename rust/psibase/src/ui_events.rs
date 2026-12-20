@@ -74,6 +74,10 @@ pub const UI_EVENT_SOON_BITS: u64 = 0xf << UI_EVENT_SOON_SHIFT;
 /// Everything of the mark (C++ `eventMarkBits`). Bit 59 is spare: the
 /// node drops it.
 pub const UI_EVENT_MARK_BITS: u64 = UI_EVENT_NOTIFY_BIT | UI_EVENT_SOON_BITS;
+// A kind's bit is never a bit of the mark (the kinds there are: UI at 56,
+// history at 57; bit 59 is spare). The node holds the same of its own
+// count of kinds (`psinode_native::ui_events`, C++ `UiEvent.hpp`).
+const _: () = assert!((0b11 << 56) & (UI_EVENT_MARK_BITS | (1 << 59)) == 0);
 /// The longest each how-soon step lets a notice wait, in seconds (C++
 /// `eventSoonSeconds`): now, 5 s, 15 s, 30 s, 1 min, 2 min, 5 min, 10 min,
 /// 15 min, 30 min, 1 h, 2 h, 6 h, 12 h, 1 day. Step 15 has no time of its
@@ -105,8 +109,13 @@ pub const UI_EVENT_SOON_NEVER_ALONE: u8 = 15;
 /// The mark for a how-soon step (0 to 15; C++ `eventMark`): what a
 /// service adds to the event bit of a UI event it wants its readers told
 /// of.
+///
+/// A STEP THERE IS NOT IS REFUSED, NOT WRAPPED (16 would read as 0, "now",
+/// the step that interrupts most): as a constant it does not compile, and
+/// at run time it panics, which in a service aborts.
 pub const fn ui_event_mark(soon: u8) -> u64 {
-    UI_EVENT_NOTIFY_BIT | (((soon & 0xf) as u64) << UI_EVENT_SOON_SHIFT)
+    assert!(soon <= 15, "a UI event's how-soon step is 0 to 15");
+    UI_EVENT_NOTIFY_BIT | ((soon as u64) << UI_EVENT_SOON_SHIFT)
 }
 
 /// The how-soon step of an event's type as a subscriber is sent it, if

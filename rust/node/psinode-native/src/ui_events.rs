@@ -68,7 +68,10 @@ pub const EVENT_KIND_SHIFT: u32 = 56;
 pub const EVENT_TYPE_BITS: u64 = (1 << EVENT_KIND_SHIFT) - 1;
 /// `eventKindBits`
 pub const EVENT_KIND_BITS: u64 = !EVENT_TYPE_BITS;
-/// `numEventKinds`
+/// `numEventKinds`. THE ONE COUNT OF KINDS: the host call
+/// (`native_functions`), a block's counts of events (`block_context`) and
+/// the tester (`psitest`) all use this one, so the assertion below that
+/// no kind's bit is a bit of the notify mark holds of each of them.
 pub const NUM_EVENT_KINDS: u32 = 2;
 /// `maxUiEventFilters`
 pub const MAX_UI_EVENT_FILTERS: usize = 64;
@@ -122,6 +125,14 @@ pub const EVENT_SOON_SHIFT: u32 = 60;
 pub const EVENT_SOON_BITS: u64 = 0xf << EVENT_SOON_SHIFT;
 /// `eventMarkBits`: everything of the mark.
 pub const EVENT_MARK_BITS: u64 = EVENT_NOTIFY_BIT | EVENT_SOON_BITS;
+// A KIND'S BIT IS NEVER A BIT OF THE MARK. A kind's bit is
+// 1 << (56 + kind): a third kind would be bit 58, the notify bit, and
+// every event of it would read as marked. Whoever adds a kind moves the
+// mark first (and its twin: `UiEvent.hpp`, the same assertion).
+const _: () = assert!(
+    EVENT_REAL_KIND_BITS & (EVENT_MARK_BITS | EVENT_SPARE_BIT) == 0,
+    "an event kind's bit is a bit of the notify mark"
+);
 
 /// `eventKeptMark`: what the node keeps of the top byte a service wrote in an
 /// event's type: the notify bit and the how-soon step, on a UI event with
