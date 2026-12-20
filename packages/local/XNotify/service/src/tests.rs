@@ -1858,8 +1858,10 @@ fn an_app_says_how_its_notice_reads(mut chain: psibase::Chain) -> Result<(), psi
 
 /// AN APP WHOSE CODE DIES WHEN IT IS ASKED ENDS THE TIMER'S CALL AND
 /// NOTHING ELSE: no request of a device and no block's events. It is
-/// asked once: its notices are told without its words from then on, with
-/// no wait, until its code is another.
+/// asked once: its notices are told without its words for an hour from
+/// then, with no wait. (One whose code is still running when its time is
+/// up ends the call the same way: a real node's limit, which a simulated
+/// node does not have; `live-xnotify.sh` shows it.)
 #[psibase::test_case(packages("Tokens", "XNotifyTest"))]
 fn an_app_whose_code_dies_is_asked_once_and_ends_no_request(
     mut chain: psibase::Chain,
@@ -1942,6 +1944,105 @@ fn an_app_whose_code_dies_is_asked_once_and_ends_no_request(
     let given = notices(&pending(&chain, &device, &secret));
     assert_eq!(given.len(), 1);
     assert_eq!(given[0]["title"], "Paid 11");
+    // What its answers took of the node's time this hour is the
+    // operator's to see.
+    let app = operator(&chain, "GET", "/apps?app=ntf-app", None);
+    assert!(app["usedMs"].is_u64(), "{app}");
+
+    // AN OPERATOR WHO GIVES APPS' SERVERS NONE OF THE NODE'S TIME: no
+    // server is asked, and nothing waits for one.
+    let sent_before = sent(&chain).len();
+    operator(
+        &chain,
+        "POST",
+        "/config",
+        Some(json!({ "limits": { "askHourMs": 0 } })),
+    );
+    assert_eq!(
+        operator(&chain, "GET", "/apps?app=ntf-app", None)["asked"],
+        false
+    );
+    let trace = hand_as(
+        &chain,
+        AccountNumber::new(0),
+        103,
+        now(&chain),
+        vec![event(NTF, 0, &[ALICE], b"paid 12")],
+    );
+    assert!(trace.error.is_none(), "{:?}", trace.error);
+    assert!(!asking(&chain));
+    assert_eq!(sent(&chain).len(), sent_before + 1);
+    let given = notices(&pending(&chain, &device, &secret));
+    assert_eq!(given.len(), 1);
+    assert_eq!(given[0]["title"], "ntf-app");
+    assert_eq!(given[0]["text"], "New activity");
+    // With a share again: asked.
+    operator(
+        &chain,
+        "POST",
+        "/config",
+        Some(json!({ "limits": { "askHourMs": 10_000 } })),
+    );
+    assert_eq!(
+        operator(&chain, "GET", "/apps?app=ntf-app", None)["asked"],
+        true
+    );
+    Ok(())
+}
+
+/// A NOTICE THAT WILL ONLY COUNT IS NOT ASKED ABOUT: past what a device
+/// shows of an app one by one (three), an event is a number on the app's
+/// one notice, and the app's server is not run for words nobody is told.
+#[psibase::test_case(packages("Tokens", "XNotifyTest"))]
+fn a_notice_that_only_counts_is_not_asked_about(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    let device = register(
+        &chain,
+        &people.alice,
+        &format!("{FCM}alice-1"),
+        &secret,
+        NTF,
+    );
+    let events: Vec<MarkedEvent> = (1..=5)
+        .map(|n| event(NTF, 0, &[ALICE], format!("paid {n}").as_bytes()))
+        .collect();
+    let trace = hand_as(
+        &chain,
+        AccountNumber::new(0),
+        100,
+        now(&chain),
+        events.clone(),
+    );
+    assert!(trace.error.is_none(), "{:?}", trace.error);
+    let asked: Vec<bool> = test(&chain)["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|notice| notice["askBy"].as_u64() != Some(0))
+        .collect();
+    assert_eq!(asked, [true, true, true, false, false]);
+    assert_eq!(ask_apps(&chain), 0);
+    let given = notices(&pending(&chain, &device, &secret));
+    assert_eq!(given.len(), 4, "{given:?}");
+    for (n, one) in given[..3].iter().enumerate() {
+        assert_eq!(one["id"], id_of(100, &events[n]).as_str());
+        assert_eq!(one["title"], format!("Paid {}", n + 1).as_str());
+    }
+    assert_eq!(given[3]["id"], "count.ntf-app");
+    assert_eq!(given[3]["count"], 2);
+    // Until the person opens the app, what comes counts: not asked about.
+    let trace = hand_as(
+        &chain,
+        AccountNumber::new(0),
+        101,
+        now(&chain),
+        vec![event(NTF, 0, &[ALICE], b"paid 6")],
+    );
+    assert!(trace.error.is_none(), "{:?}", trace.error);
+    assert!(!asking(&chain));
     Ok(())
 }
 

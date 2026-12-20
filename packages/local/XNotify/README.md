@@ -55,15 +55,34 @@ app and says "New activity". An example: `test/app`.
   sender is `x-notify`. Anybody can put the same action in a transaction and
   name any account: a server that would say anything about an account that
   the event does not say answers `x-notify` and nobody else.
-- **A server whose code dies when asked is left alone for an hour**, or
-  until its code is another; its notices name the app meanwhile. For an
-  event it has no words for, it answers `None`. (A server without the action
-  is one of these: it costs one failed call of the node's timer in an hour,
-  and nothing else.)
+- **A server whose code dies when asked, or has not answered in `askMs`
+  (a quarter of a second) of the node's time, is left alone for an hour**;
+  its notices name the app meanwhile. New code is no way to be asked
+  sooner. For an event it has no words for, it answers `None`. (A server
+  without the action is one of these: it costs one failed call of the
+  node's timer in an hour, and nothing else.)
+- **A server's answers have `askHourMs` (ten seconds) of the node's time in
+  an hour.** Once they have used it the server is not asked until the hour
+  is over, and its notices name the app. So one app's server has at most
+  `askHourMs` + `askMs` of the node's timer thread in each hour that is
+  counted, whatever it does (the hours are counted from when it is first
+  asked: under twice that in any sixty minutes).
 - It is asked from a call of the node's timer, never in a device's request
   or in the node's hand-over. A device waits for the answer `askS` seconds
   (3) and is then woken with what there is.
 - An event with more than 4096 bytes of data is told, and not asked about.
+  Neither is an event that will only count (past `oneByOne`): nobody is told
+  its words.
+- **What the call lets a server do.** It runs as a timer's callback does:
+  it can read the chain's state and call other services (as itself); it
+  cannot write the chain's state ("database cannot be written in subjective
+  context"), open a node-local database or a socket (both are for services
+  that are local and privileged), or call back into x-notify or the node's
+  timer service ("Cannot reenter service"). Nothing it does there is in a
+  block. THE NODE PUTS NO TIME LIMIT ON A TIMER'S CALLBACK: x-notify sets
+  one itself before each app's server runs (`setMaxCpuTime`, which a
+  privileged service may call), and a server still running then ends that
+  call of the timer and nothing else.
 - A path that would leave the app (`https://x`, `//x`, `/\x`, a control
   character, over 256 bytes) is dropped.
 
@@ -135,6 +154,8 @@ removed.
 | `holdS` | how long a push service is asked to hold a wake-up; a notice older is dropped | 86400 |
 | `tries` | failed wake-ups in a row before a device is given up | 5 |
 | `askS` | how long a notice waits for its app's words | 3 |
+| `askMs` | the node's time one app's server has to answer in one call of the timer; past it the call is ended and the server left alone for an hour | 250 |
+| `askHourMs` | the node's time one app's server has for its answers in an hour; 0: no app's server is asked | 10000 |
 
 ## Known limits
 
@@ -143,6 +164,13 @@ removed.
   ahead by the hand-over, a door or a push service's answer. A wait found
   out only in a look, with no look arranged after it, ends with the next of
   those.
+- A call of the timer asks at most four apps' servers, and four calls
+  follow a block: with more apps than that waiting to be asked at once, the
+  rest are told without their words when `askS` is over.
+- A simulated node (the tester) has no time limit: that an app's server
+  which never answers is ended is shown on a real node
+  (`live-xnotify.sh`, the wake-up for its event arrives `askMs` later than
+  another's).
 - The timers are the node's and do not outlive it: after a restart, what
   waits is looked at with the next marked block or request.
 - Usage is logged per account and app (`/usage`); nothing is billed.

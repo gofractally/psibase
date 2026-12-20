@@ -331,7 +331,7 @@ fn words_are_cut_between_characters_and_a_path_stays_in_the_app() {
 fn the_limits_are_the_design_s_numbers_and_each_is_set_by_its_name() {
     let mut limits = limits();
     let named = limits.named();
-    assert_eq!(named.len(), 20);
+    assert_eq!(named.len(), 22);
     let design = [
         ("oneByOne", 3),
         ("countEveryS", 60),
@@ -375,6 +375,7 @@ fn the_limits_are_the_design_s_numbers_and_each_is_set_by_its_name() {
         "pending",
         "devices",
         "apps",
+        "askMs",
     ] {
         assert!(!limits.set(name, 0), "{name}");
     }
@@ -382,6 +383,9 @@ fn the_limits_are_the_design_s_numbers_and_each_is_set_by_its_name() {
     assert!(!limits.set("devices", DEVICES_MOST + 1));
     assert!(!limits.set("apps", APPS_MOST + 1));
     assert!(!limits.set("askS", 61));
+    assert!(!limits.set("askMs", 5_001));
+    assert!(!limits.set("askHourMs", 600_001));
+    assert!(limits.set("askHourMs", 0));
     assert!(limits.set("quietAfter", 0));
 }
 
@@ -744,4 +748,50 @@ fn the_key_and_the_signature_are_asked_of_one_epoch_by_name() {
         Err("the vault is locked".to_string())
     );
     assert!(vault::sign(&mut locked, 3, &[0u8; 32]).is_err());
+}
+
+#[test]
+fn a_server_has_an_hours_share_of_the_nodes_time_and_a_new_one_the_hour_after() {
+    let mut limits = limits();
+    assert!(limits.set("askHourMs", 10));
+    // (A time as a clock has it: hours after nothing.)
+    let t = 10 * HOUR_MS;
+    let used = Used::default().at(t);
+    assert_eq!(
+        used,
+        Used {
+            hour: t,
+            used_us: 0
+        }
+    );
+    assert!(used.may_ask(&limits));
+    // Just under the share: asked once more. At it: no more.
+    let used = used.with(9_999);
+    assert!(used.at(t + 1_000).may_ask(&limits));
+    let used = used.with(1);
+    assert!(!used.at(t + 1_000).may_ask(&limits));
+    assert!(!used.at(t + HOUR_MS - 1).may_ask(&limits));
+    // The hour after: nothing used.
+    let after = used.at(t + HOUR_MS);
+    assert_eq!(
+        after,
+        Used {
+            hour: t + HOUR_MS,
+            used_us: 0
+        }
+    );
+    assert!(after.may_ask(&limits));
+    // A clock that went back begins an hour too: no server is left out
+    // until a time that was.
+    assert_eq!(used.at(t - 1).used_us, 0);
+    // No share: nobody is asked.
+    assert!(limits.set("askHourMs", 0));
+    assert!(!Used::default().at(t).may_ask(&limits));
+    // Nothing overflows.
+    let most = Used {
+        hour: u64::MAX,
+        used_us: u64::MAX,
+    };
+    assert_eq!(most.with(1).used_us, u64::MAX);
+    assert_eq!(most.at(u64::MAX).hour, u64::MAX);
 }

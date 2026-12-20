@@ -510,8 +510,12 @@ pub mod tables {
 
     /// A SERVER THAT WAS ASKED HOW EVENTS READ. The row is written before
     /// the question is put, as of a server whose code died; and righted
-    /// when the answer is back. So a server whose code does die is asked
-    /// once, and not again until its code is another or an hour is over.
+    /// when the answer is back. So a server whose code does die, or does
+    /// not come back in the time it has, is asked once, and not again for
+    /// an hour. (Whatever its code is by then: new code is no way to be
+    /// asked sooner.) And what its answers took of the node's time in
+    /// this hour: a server that has used the hour's share is not asked
+    /// until the hour is over.
     #[table(name = "ReaderTable", index = 15, db = "Subjective")]
     #[derive(
         Debug,
@@ -526,11 +530,22 @@ pub mod tables {
     pub struct Reader {
         #[primary_key]
         pub server: AccountNumber,
-        /// The hash of the server's code when it was asked.
-        pub code: Checksum256,
         /// When a question was put to it that no answer came back to.
         /// 0: it answered.
         pub died: u64,
+        /// The hour this count is of (when it began), and what the
+        /// server's answers took in it, microseconds.
+        pub hour: u64,
+        pub used_us: u64,
+    }
+
+    impl Reader {
+        pub fn used(&self) -> xnotify_wire::Used {
+            xnotify_wire::Used {
+                hour: self.hour,
+                used_us: self.used_us,
+            }
+        }
     }
 
     /// A wake-up on its way: the socket its answer comes on.
@@ -634,6 +649,13 @@ pub mod service {
     /// did not come to, or died before.
     const ASK_AT_ONCE: usize = 64;
     const ASK_AFTER_MS: [u64; 4] = [0, 20, 100, 500];
+    /// Apps whose servers are asked in one call of the timer: each has
+    /// `ask_ms` of the node's time, and the call is the node's one thread
+    /// for timers and hand-overs.
+    const ASK_APPS_AT_ONCE: usize = 4;
+    /// What replaces an app's limit when the apps are asked: this
+    /// service's own work in a timer's call has a minute.
+    const OWN_WORK_US: u64 = 60_000_000;
     /// How long a server whose code died when asked is left alone.
     const REASK_MS: u64 = wire::HOUR_MS;
     /// A look is not arranged where one is arranged within this long
@@ -673,6 +695,11 @@ pub mod service {
     }
 
     // ---- the clock, and what is random ------------------------------------
+
+    /// The node's clock of what this call has used of its time: what the
+    /// node's limit on a call counts (the time a service's code takes to
+    /// load is in neither).
+    const CLOCK_USED: u32 = 2;
 
     fn clock(id: u32) -> u64 {
         let mut nanos = 0u64;
@@ -877,32 +904,23 @@ pub mod service {
         HttpServer::call().getServer(app)
     }
 
-    /// The hash of a service's code as it is now.
-    fn code_of(service: AccountNumber) -> Option<Checksum256> {
-        let db = KvHandle::new(DbId::Native, &[], KvMode::Read);
-        kv_get::<CodeRow, _>(&db, &code_key(service))
-            .ok()
-            .flatten()
-            .map(|row| row.codeHash)
-    }
-
-    /// THE SERVER THAT IS ASKED HOW `app`'S EVENTS READ, and its code:
-    /// the server the app registered, unless that code died when it was
-    /// asked before.
-    fn asked_of(app: AccountNumber) -> Option<(AccountNumber, Checksum256)> {
+    /// THE SERVER THAT IS ASKED HOW `app`'S EVENTS READ: the server the
+    /// app registered, unless its code died when it was asked within the
+    /// last hour, or its answers have used the hour's share of the node's
+    /// time.
+    fn asked_of(app: AccountNumber) -> Option<AccountNumber> {
         if !chain_booted() {
             return None;
         }
         let server = reader_of(app)?;
-        let code = code_of(server)?;
         let now = now_ms();
-        let died = ReaderTable::read()
+        let limits = config().limits;
+        let reader = ReaderTable::read()
             .get_index_pk()
             .get(&server)
-            .is_some_and(|reader| {
-                reader.died != 0 && reader.code == code && now < reader.died + REASK_MS
-            });
-        (!died).then_some((server, code))
+            .unwrap_or_default();
+        let died = reader.died != 0 && now < reader.died.saturating_add(REASK_MS);
+        (!died && reader.used().at(now).may_ask(&limits)).then_some(server)
     }
 
     /// The network's address, from this service's own.
@@ -2109,8 +2127,14 @@ pub mod service {
                 "app": app.to_string(),
                 "blocked": blocked(app),
                 "reader": chain_booted().then(|| reader_of(app)).flatten().map(|server| server.to_string()),
-                // Whether that server is asked how the app's events read.
+                // Whether that server is asked how the app's events read,
+                // and what its answers took of the node's time this hour.
                 "asked": asked_of(app).is_some(),
+                "usedMs": chain_booted()
+                    .then(|| reader_of(app))
+                    .flatten()
+                    .and_then(|server| ReaderTable::read().get_index_pk().get(&server))
+                    .map_or(0, |reader| reader.used().at(now_ms()).used_us / 1000),
             }),
         )
     }
@@ -2353,10 +2377,18 @@ pub mod service {
                         if notices.get_index_by_id().get(&(device.id, id.clone())).is_some() {
                             continue;
                         }
-                        if notices_of(device.id).len() >= limits.pending as usize {
+                        let waiting = notices_of(device.id);
+                        if waiting.len() >= limits.pending as usize {
                             full += 1;
                             continue;
                         }
+                        // A NOTICE THAT WILL ONLY COUNT IS NOT ASKED ABOUT:
+                        // nobody is told its words. (With what the device
+                        // shows of the app one by one and what waits for
+                        // it, this one is over what is shown one by one.)
+                        let of_app = waiting.iter().filter(|notice| notice.app == app).count();
+                        let counts = slot.shown as usize + of_app >= limits.one_by_one as usize;
+                        let ask_by = if counts { 0 } else { ask_by };
                         // "Now" is the app's to claim a few times an hour
                         // for an account; past that it waits as the rest.
                         let mut row = standing(reader, app);
@@ -2522,21 +2554,52 @@ pub mod service {
         let mut apps: Vec<AccountNumber> = questions.iter().map(|(_, app, ..)| *app).collect();
         apps.sort_by_key(|app| app.value);
         apps.dedup();
+        // THE NODE BOUNDS A TIMER'S CALL BY NOTHING, so this call bounds
+        // itself before it runs code that is not the node's: each app's
+        // server has `ask_ms` of the node's time from where it is first
+        // asked. (The node's limit and its clock of what a call has used
+        // are one count, from the call's start.) A server that is still
+        // running then ends this call, as one whose code dies does.
+        let limits = config().limits;
+        let used_us = || clock(CLOCK_USED) / 1000;
+        let limit_at = |us: u64| {
+            let us = i64::try_from(us).unwrap_or(i64::MAX).min(i64::MAX / 1000);
+            psibase::native::set_max_cpu_time(MicroSeconds::from_ticks(us));
+        };
+        let mut asked = 0;
         for app in apps {
             let mine = questions.iter().filter(|(_, of, ..)| *of == app);
-            let Some((server, code)) = asked_of(app) else {
+            let Some(server) = asked_of(app) else {
                 // (Nobody to ask any more.)
                 for (account, _, id, ..) in mine {
                     answered(*account, id, None);
                 }
                 continue;
             };
-            let reader = |died: u64| {
+            // (So many apps in one call: the rest by the next.)
+            if asked == ASK_APPS_AT_ONCE {
+                continue;
+            }
+            asked += 1;
+            let hour = ReaderTable::read()
+                .get_index_pk()
+                .get(&server)
+                .unwrap_or_default()
+                .used()
+                .at(now);
+            let reader = |died: u64, hour: wire::Used| {
                 subjective_tx! {
-                    ReaderTable::new().put(&Reader { server, code: code.clone(), died }).unwrap();
+                    ReaderTable::new().put(&Reader {
+                        server,
+                        died,
+                        hour: hour.hour,
+                        used_us: hour.used_us,
+                    }).unwrap();
                 }
             };
-            reader(now);
+            reader(now, hour);
+            let before = used_us();
+            limit_at(before.saturating_add(u64::from(limits.ask_ms) * 1000));
             for (account, _, id, kind, data) in mine {
                 let said: Option<crate::NoticeText> = ask(
                     server,
@@ -2545,8 +2608,11 @@ pub mod service {
                 );
                 answered(*account, id, words_of(said));
             }
-            reader(0);
+            reader(0, hour.with(used_us().saturating_sub(before)));
         }
+        // (This service's own work after: a limit once set can only be
+        // replaced, so it is replaced by one that work does not come to.)
+        limit_at(used_us().saturating_add(OWN_WORK_US));
         tick(now);
     }
 

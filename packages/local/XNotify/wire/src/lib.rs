@@ -383,6 +383,13 @@ pub struct Limits {
     /// How long a notice waits for its app to say how it reads before it
     /// is told without the app's words, seconds.
     pub ask_s: u32,
+    /// The node's time one app's server has, in one call that asks, to
+    /// say how its events read, milliseconds. Past it the call is ended.
+    pub ask_ms: u32,
+    /// The node's time one app's server has in an hour for the same,
+    /// milliseconds: once it is used the server is not asked until the
+    /// hour is over. 0: no app's server is asked, ever.
+    pub ask_hour_ms: u32,
 }
 
 impl Default for Limits {
@@ -408,13 +415,15 @@ impl Default for Limits {
             hold_s: 86_400,
             tries: 5,
             ask_s: 3,
+            ask_ms: 250,
+            ask_hour_ms: 10_000,
         }
     }
 }
 
 impl Limits {
     /// Each limit by its name, in the order of the fields.
-    pub fn named(&self) -> [(&'static str, u32); 20] {
+    pub fn named(&self) -> [(&'static str, u32); 22] {
         [
             ("oneByOne", self.one_by_one),
             ("countEveryS", self.count_every_s),
@@ -436,6 +445,8 @@ impl Limits {
             ("holdS", self.hold_s),
             ("tries", self.tries),
             ("askS", self.ask_s),
+            ("askMs", self.ask_ms),
+            ("askHourMs", self.ask_hour_ms),
         ]
     }
 
@@ -464,6 +475,8 @@ impl Limits {
             "holdS" => &mut self.hold_s,
             "tries" => &mut self.tries,
             "askS" => &mut self.ask_s,
+            "askMs" => &mut self.ask_ms,
+            "askHourMs" => &mut self.ask_hour_ms,
             _ => return false,
         };
         let allowed = match name {
@@ -473,6 +486,8 @@ impl Limits {
             "apps" => (1..=APPS_MOST).contains(&value),
             "holdS" => value <= 86_400 * 28,
             "askS" => value <= 60,
+            "askMs" => (1..=5_000).contains(&value),
+            "askHourMs" => value <= 600_000,
             _ => true,
         };
         if allowed {
@@ -498,6 +513,45 @@ pub const DATA_MAX: usize = 4096;
 
 pub const MINUTE_MS: u64 = 60_000;
 pub const HOUR_MS: u64 = 3_600_000;
+
+/// WHAT AN APP'S SERVER HAS USED OF THE NODE'S TIME, saying how its events
+/// read, in the hour that began at `hour` (milliseconds; `used_us` in
+/// microseconds).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Used {
+    pub hour: u64,
+    pub used_us: u64,
+}
+
+impl Used {
+    /// The account as of `now`: an hour that is over is followed by one
+    /// that begins now, with nothing used.
+    pub fn at(self, now: u64) -> Used {
+        if now >= self.hour.saturating_add(HOUR_MS) || now < self.hour {
+            Used {
+                hour: now,
+                used_us: 0,
+            }
+        } else {
+            self
+        }
+    }
+
+    /// With `more_us` used.
+    pub fn with(self, more_us: u64) -> Used {
+        Used {
+            hour: self.hour,
+            used_us: self.used_us.saturating_add(more_us),
+        }
+    }
+
+    /// Whether the server may still be asked in this hour: it has used
+    /// less than the hour's share. (So one server has at most the hour's
+    /// share and one call's of the node's time in an hour.)
+    pub fn may_ask(self, limits: &Limits) -> bool {
+        self.used_us < u64::from(limits.ask_hour_ms) * 1000
+    }
+}
 pub const DAY_MS: u64 = 86_400_000;
 
 /// When a notice must have gone by: `seconds` is the mark's step

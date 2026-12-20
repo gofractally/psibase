@@ -14,13 +14,14 @@
 //! about an account that the event does not say answers `x-notify` and
 //! nobody else, as here.
 //!
-//! A SERVER WHOSE CODE DIES WHEN ASKED IS NOT ASKED AGAIN until its code
-//! is another: for an event it does not know, it answers nothing.
+//! A SERVER WHOSE CODE DIES WHEN ASKED, or is still running after a
+//! quarter of a second, IS NOT ASKED AGAIN FOR AN HOUR: for an event it
+//! does not know, it answers nothing.
 //!
 //! This one reads an event's data as words that say what to answer, so
 //! that x-notify's tests can have an app that answers well, one that
-//! answers what is not allowed, one that has no answer and one whose code
-//! dies.
+//! answers what is not allowed, one that has no answer, one whose code
+//! dies and one whose code never comes back.
 #![allow(non_snake_case)]
 
 /// How an event reads.
@@ -53,6 +54,12 @@ pub mod service {
     fn noticeFor(account: AccountNumber, kind: u64, data: Vec<u8>) -> Option<NoticeText> {
         if get_sender() != X_NOTIFY {
             return None;
+        }
+        // An event numbered 128: code that never comes back. (For a real
+        // node, which ends it at its limit; a simulated node has none.)
+        if kind & 0xffff == 0x80 {
+            #[allow(clippy::empty_loop)]
+            loop {}
         }
         let words = String::from_utf8_lossy(&data).to_string();
         let (what, rest) = words.split_once(' ').unwrap_or((&words, ""));
