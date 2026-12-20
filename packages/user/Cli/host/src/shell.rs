@@ -1091,6 +1091,11 @@ impl Shell {
         }
     }
 
+    /// What the title bar says of the connection: WHAT THE SUPERVISOR'S
+    /// FRAME SAID of the plugin of the app in front (`state`), and nothing
+    /// this shell was not told. It says "live" on that frame's word alone;
+    /// where the frame has said nothing of that plugin (or nobody is signed
+    /// in, or no app is in front) the bar says nothing of a connection.
     fn connection(&self) -> Connection {
         // Nobody signed in: the supervisor's host follows nothing for a
         // visitor (the node gives its events to an account), so there is
@@ -1152,6 +1157,10 @@ impl Shell {
             network: &self.network,
             connection: &connection,
             block: self.head,
+            // Never one here: this shell is told of no answer's block
+            // (`crate::driver::Behind`). What it knows of the app in
+            // front is `connection`, the supervisor's frame's own word.
+            behind: None,
             hint,
             notice: &self.notice,
             presenting: None,
@@ -1778,6 +1787,42 @@ mod tests {
             .contains("● live"));
         shell.state("shop", "live", "", "bob");
         assert_eq!(cmds(&mut shell), [("reload".to_string(), String::new())]);
+    }
+
+    #[test]
+    fn the_title_bar_says_of_the_connection_what_the_supervisors_frame_said_and_nothing_else() {
+        let title = |shell: &Shell| shell.grid().to_text().lines().next().unwrap().to_string();
+        let status = |shell: &Shell| shell.grid().to_text().lines().last().unwrap().to_string();
+        let why = "the node is busy: not followed";
+        // shop is in front, and the frame has said nothing of its plugin
+        // yet: the bar claims nothing, whatever was said of another's.
+        let (_io, mut shell, _, _) = opened();
+        shell.state("www", "live", "", "alice");
+        assert!(!title(&shell).contains("live"), "{}", title(&shell));
+        // LIVE, on the frame's word: that mark, and not "not live" (this
+        // shell has no answer of too early a block to say).
+        shell.state("shop", "live", "", "alice");
+        assert!(
+            title(&shell).trim_end().ends_with("● live"),
+            "{}",
+            title(&shell)
+        );
+        // NOT LIVE, on the frame's word: the other mark, never the first,
+        // and the frame's reason on the status bar.
+        shell.state("shop", "not live", why, "alice");
+        assert!(
+            title(&shell).trim_end().ends_with("◍ not live"),
+            "{}",
+            title(&shell)
+        );
+        assert!(status(&shell).contains(why), "{}", status(&shell));
+        // And live again when the frame says so.
+        shell.state("shop", "live", "", "alice");
+        assert!(
+            title(&shell).trim_end().ends_with("● live"),
+            "{}",
+            title(&shell)
+        );
     }
 
     #[test]
