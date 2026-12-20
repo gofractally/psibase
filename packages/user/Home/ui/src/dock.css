@@ -421,6 +421,19 @@ body[data-width="narrow"] .switch { width: 51px; height: 31px; border-radius: 16
 body[data-width="narrow"] .switch::after { width: 27px; height: 27px; }
 body[data-width="narrow"] .switch.on::after { transform: translateX(20px); }
 @media (prefers-reduced-motion: reduce) { .switch, .switch::after { transition: none; } }
+/* THE SWITCH "Notifications" (notify-settings.ts): a bell before its name. Refused by the person in their browser: it
+   cannot be pressed, and says so by its shape, not in words: the bell struck through, the switch an empty outline. */
+.notify-mark { flex: none; position: relative; width: 22px; height: 22px; display: grid; place-items: center; color: var(--dim); }
+.notify-mark .bell { width: 18px; height: 18px; }
+.notify-row.cant { color: var(--dim); cursor: default; }
+button.notify-row.cant:hover { background: none; }
+.notify-row.cant .notify-mark::after { content: ""; position: absolute; left: 50%; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; border-radius: 1px; background: currentColor; box-shadow: 0 0 0 1.5px var(--card); transform: rotate(-45deg); }
+.notify-row.cant .switch { background: none; box-shadow: inset 0 0 0 1.5px var(--line); }
+.notify-row.cant .switch::after { background: none; box-shadow: inset 0 0 0 1.5px var(--line); }
+body[data-width="narrow"] .notify-mark { width: 26px; height: 26px; }
+body[data-width="narrow"] .notify-mark .bell { width: 21px; height: 21px; }
+/* (At the top of the list of alerts, while the person was never asked: set apart from the notices under it.) */
+#panel-alerts .notify-row { margin: 0 0 6px; min-height: 44px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--line); }
 /* ---- "you were going to an app that is not installed": the dock's own line under the bar, over the store's page
    of that app (main.ts `drawCarried`; README, decision 45). The stage starts under it, whatever its height. ---- */
 #carried { position: fixed; z-index: 21; top: var(--top); left: 0; right: 0; display: flex; align-items: center; gap: 10px; padding: 8px calc(14px + env(safe-area-inset-right, 0px)) 8px calc(14px + env(safe-area-inset-left, 0px));

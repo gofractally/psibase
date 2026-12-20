@@ -60,12 +60,13 @@
                 <button id="mock-acts" type="button">Acts</button>
                 <button id="mock-settings" type="button" aria-pressed="false">Settings</button>
             </span>
-            <!-- The apps and the chain, played: a notice arrives, a count changes, blocks pass, a notice is dealt with (src/launcher-mock.tsx). -->
+            <!-- The apps and the chain, played: a notice arrives, a count changes, blocks pass, a notice is dealt with; and a notice arrives whenever the window goes out of sight (src/launcher-mock.tsx). -->
             <span class="mock-set" data-set="badges" hidden>
                 <button id="mock-notice" type="button">Notice</button>
                 <button id="mock-count" type="button">Count</button>
                 <button id="mock-block" type="button">Block</button>
                 <button id="mock-read" type="button">Read</button>
+                <button id="mock-away" type="button" aria-pressed="false">Away</button>
             </span>
             <!-- (On a phone it is drawn as the bell alone: the strip has no room for the word.) -->
             <button id="mock-badges" type="button" aria-pressed="false" aria-label="Badges"><span class="bell" aria-hidden="true"></span><span class="mock-word" aria-hidden="true">Badges</span></button>

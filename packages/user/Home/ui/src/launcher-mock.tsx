@@ -34,8 +34,17 @@
 //   "Count"    the count of Files goes on to the next of 1, 12, 999, 1000, none
 //   "Block"    ten minutes of blocks with nothing said: the chain's time goes on (a notice held back until then comes)
 //   "Read"     the app of the newest notice says it no longer, and counts one less (the person dealt with it there)
+//   "Away"     while it is pressed, a notice arrives each time the window goes out of sight (the person looks elsewhere)
 // What was asked of the apps, what Home holds of each and what is kept are noted on the page (`data-badges`), and the
 // chain's time (`data-chain-time`).
+//
+// THE SYSTEM'S NOTIFICATIONS AND THE SWITCHES are here as Home has them (notify-core.ts, notify-settings.ts): a notice
+// that is new while the window is out of sight is raised as the system's own notification, and its press brings the
+// window forward and opens the notice as its row does. The browser is asked for its permission only by a press on the
+// switch "Notifications": in Settings, section "General", and at the top of the list of alerts while the person was
+// never asked. Under the switch in Settings, one switch for each of the person's apps ("Badges and alerts"): off, that
+// app is asked nothing and has no count and no alert. Here the apps' switches are this browser's (in Home they are the
+// account's settings).
 //
 // THE STATES A FRAGMENT OF THE ADDRESS OPENS (each is the same however the page was left before):
 //   (none)                 the sample: a folder, two pages, and three apps open behind Home
@@ -68,6 +77,7 @@
 //   #settings/apps/activity-other    Settings: the OTHER switch of an app that has both cannot be kept
 //   #settings/apps/activity-absent   Settings under a supervisor that has no leave to give (its frame names no such
 //                          call): no switch "Can see your activity", and no group of them
+//   #settings/general      Settings: the switch "Notifications", and the switch of each of the person's apps
 //   #signed-ask            an app's page reads the record of what this browser sent: Home asks
 //   #signed-ask-long       an app with the longest account there is, and a long name, does
 //   #signed-ask-after      an app asks to act in the background, then another's page reads the record: one sheet
@@ -87,12 +97,14 @@
 //                          to approve, as pictures (approvals-mock.ts)
 import { bellAs, whenPosted } from "./alerts-page";
 import { ALERTS_BELL, ALERTS_PANEL, ALERT_APP, ALERT_ID, alertsBell, alertsPanel } from "./alerts-panel";
+import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
+import { accountNumberFromString } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 import { approvalsState } from "./approvals-mock";
 import { namedApp } from "./arrive";
 import { mountBackground } from "./background";
 import { BACKGROUND_SECTION, type BackgroundSwitches, backgroundSwitches } from "./background-core";
 import { BACKGROUND_AGAIN, BACKGROUND_DO, backgroundRows } from "./background-settings";
-import { MARKS_KEY } from "./badge-core";
+import { MARKS_KEY, badgeTurned, followedOf, followsBadge, switchesOf } from "./badge-core";
 import { badges, keptMarks } from "./badges";
 import { widthClass } from "./desk";
 import "./dock.css";
@@ -102,6 +114,8 @@ import * as L from "./launcher-layout";
 import "./launcher-mock.css";
 import { type LauncherApp, mountLauncher } from "./launcher-mount";
 import { NET_CLOSE, netPanel } from "./net-panel";
+import { type Device, NOTIFY_KEY, keptNotify, notifier, notifyPress, notifyState } from "./notify-core";
+import { BADGE_DO, NOTIFY_DO, notifyRows } from "./notify-settings";
 import { type Books, openApps } from "./open-apps";
 import { pressHold } from "./press-hold";
 import { settingsView } from "./settings";
@@ -222,10 +236,16 @@ const OPEN_AT_START = ["mail", "forum", "tokens"];
 const STARS = ["psitube", "activity", "forum"];
 const GOT_SINCE = ["names", "polls"];
 const STARS_ARRANGED = ["polls", ...STARS];
-/** The badges two of the mock's own apps say, beside the sample's (hooks-dummy.ts): one app in the folder, one on the second screen. */
+/**
+ * The badges four of the mock's own apps say, beside the sample's (hooks-dummy.ts): one app in the folder, one on the
+ * second screen, and two with nothing waiting yet (each says a notice later, at the strip's "Notice": what an app says
+ * after it has answered once is new, where the first thing an app ever says is not).
+ */
 const MORE_BADGES = (): Record<string, unknown> => ({
     accounts: { count: 1, notices: [{ id: 7, title: "bakery5 needs your signature", text: "bob22 asks you to approve a payment", path: "/requests/7", at: SAMPLE_TIME - 5 * 60 }] },
     teams: { count: 4, notices: [{ id: 3, title: "Design", text: "3 new messages", path: "/channels/design", at: SAMPLE_TIME - 3 * 3600 }] },
+    contacts: { count: 0, notices: [] },
+    psitube: { count: 0, notices: [] },
 });
 /** What arrives at the strip's "Notice", each in its turn: the app, and its notice's two lines as the app writes them. The third writes markup; the fourth the longest lines there can be (80 characters each). */
 const ARRIVALS: { app: string; title: string; text: string; path: string }[] = [
@@ -305,9 +325,45 @@ const lineOf = (app: string) => apps.find((one) => one.app === app)?.about ?? li
 // name. An app's own address is under the network's, as on a network.
 const CHAIN = "mock";
 const store = { getItem: (key: string) => localStorage.getItem(key), setItem: (key: string, value: string) => localStorage.setItem(key, value) };
-const keeper = badges({ channel: hooks.badgeChannel, chainTime: hooks.chainTime, kept: keptMarks(store, CHAIN), origin: (app) => `${SITE.protocol}//${app}.${SITE.host.replace(/^home\./, "")}` });
-/** Whose badges are followed, and of which apps: the person's own apps, while somebody is signed in. */
-const followNow = () => keeper.follow(SIGNED_IN ? dummy.data.account : null, apps.map((one) => one.app));
+// THE SYSTEM'S NOTIFICATIONS (notify-core.ts): the browser's own `Notification` where it has one, the switch as this
+// device keeps it, and whether the window is out of sight. What is new at a step of an app's follower is handed to it.
+const notifyDevice = (): Device | undefined => (typeof Notification === "undefined" ? undefined : Notification);
+const notifyKept = keptNotify({ getItem: (key) => localStorage.getItem(key), setItem: (key, value) => localStorage.setItem(key, value), removeItem: (key) => localStorage.removeItem(key) });
+/** What the switch "Notifications" shows now. */
+const notifyNow = () => notifyState(notifyDevice(), notifyKept.off());
+const tells = notifier({
+    device: notifyDevice,
+    switchedOff: () => notifyKept.off(),
+    hidden: () => document.visibilityState === "hidden",
+    // (An account in the one text it has however it is spelled: its number.)
+    who: () => (SIGNED_IN ? String(accountNumberFromString(dummy.data.account)) : ""),
+    name: (app) => nameOf(app),
+    focus: () => window.focus(),
+    open: (app, id) => openNotice(app, id),
+});
+const keeper = badges({ channel: hooks.badgeChannel, chainTime: hooks.chainTime, kept: keptMarks(store, CHAIN), origin: (app) => `${SITE.protocol}//${app}.${SITE.host.replace(/^home\./, "")}`, announce: (app, notices) => tells.announce(app, notices) });
+// THE SWITCH OF EACH APP (badge-core.ts): only what was switched off is kept. Here: in this browser's store.
+const SWITCHES_KEPT = "home.launcher.mock.badges.v1";
+const readSwitches = (): Record<string, boolean> => {
+    try {
+        return switchesOf(JSON.parse(localStorage.getItem(SWITCHES_KEPT) ?? "null"), (name) => appNamePattern.test(name));
+    } catch {
+        return {};
+    }
+};
+let badgeSwitches = readSwitches();
+/** Whose badges are followed, and of which apps: the person's own apps whose switch is on, while somebody is signed in. */
+const followNow = () => keeper.follow(SIGNED_IN ? dummy.data.account : null, followedOf(apps.map((one) => one.app), badgeSwitches));
+/** AN APP'S SWITCH WAS PRESSED: it is the other way from here on, and kept; the app is followed, or no longer. */
+const turnBadge = (app: string) => {
+    badgeSwitches = badgeTurned(badgeSwitches, app, !followsBadge(badgeSwitches, app));
+    try {
+        localStorage.setItem(SWITCHES_KEPT, JSON.stringify(badgeSwitches));
+    } catch {
+        // (A browser that keeps nothing: the switch lasts as long as the page.)
+    }
+    followNow();
+};
 /** What this browser keeps of what was shown and seen, as it is kept (for whoever reads the page). */
 const keptText = () => {
     try {
@@ -318,6 +374,8 @@ const keptText = () => {
 };
 /** The strip shows the presses that play the apps and the chain ("Badges"), or its others. */
 let stripBadges = false;
+/** The strip's "Away" is pressed: a notice arrives each time the window goes out of sight. */
+let away = false;
 /** How many notices arrived at the strip's "Notice", and whose turn it is at "Count". */
 let arrivals = 0;
 let countTurn = 0;
@@ -407,6 +465,18 @@ const showAt = (app: string, place: string) => {
     turnTo(frame, pageOf(frame));
     draw();
 };
+/**
+ * A NOTICE IS OPENED, by a press on its row of the list or on its notification: its app is brought forward at the
+ * notice's place, and the list is put away. A notice its app says no longer, or one with no place inside its app,
+ * opens nothing.
+ */
+const openNotice = (app: string, id: string) => {
+    const place = keeper.place(app, id);
+    if (place === null) return;
+    closePanel();
+    showAt(app, place);
+    $(view === "store" ? "store-back" : "mock-app-back").focus({ preventScroll: true });
+};
 /** The apps that are open when the sample is first shown (and again after "Reset"): loaded behind Home. */
 const openAtStart = () => {
     for (const app of [...books.frames.keys()]) open.drop(app);
@@ -448,7 +518,8 @@ const panelHold = pressHold($("panel-net"), window, fillPanel);
 /** The list as the apps say it now: the app's mark and listed name are the dock's own, the two lines the app's, put in as text. */
 const fillAlerts = () => {
     if (panel !== "alerts") return;
-    const holder = el("div", {}, ...alertsPanel(el, mark, keeper.rows(), nameOf));
+    // (And at its top the switch "Notifications", while the person was never asked.)
+    const holder = el("div", {}, ...alertsPanel(el, mark, keeper.rows(), nameOf, notifyNow() === "ask"));
     const section = $(ALERTS_PANEL);
     if (section.dataset.html === holder.innerHTML) return;
     section.dataset.html = holder.innerHTML;
@@ -562,7 +633,7 @@ const act = (app: string, how: { applied?: boolean } = {}) => {
 const actors = () => dummy.data.background.filter((row) => row.on).map((row) => row.app).sort();
 const settingsUi = settingsView(el, {
     shown: () => shownFor({ word: section }, document.body.dataset.width === "narrow", false),
-    // (Of Home's settings only these rows are here: the other sections are empty in the mock.)
+    // (Of Home's settings only these rows are here: what else its sections have is not in the mock.)
     rows: (of) =>
         of === "apps"
             ? [
@@ -570,7 +641,10 @@ const settingsUi = settingsView(el, {
                   ...backgroundRows(el, switches.rows(), switches.said(), (app) => ({ name: nameOf(app), mark: mark(app, nameOf(app)) }), signedBeside(el, reads.lines(), reads.said(), readRow)),
                   ...signedRows(el, reads.lines(), reads.said(), readRow, new Set(switches.rows().map((row) => row.app))),
               ]
-            : [],
+            : of === "general"
+              ? // (The switch "Notifications", and the switch of each of the person's apps, in the order the store lists them.)
+                notifyRows(el, notifyNow(), SIGNED_IN ? apps.map((one) => ({ app: one.app, name: one.name, mark: mark(one.app, one.name) })) : [], badgeSwitches)
+              : [],
     role: () => ({ name: "", about: "" }),
     go: (to) => {
         section = to ?? "";
@@ -675,10 +749,11 @@ const draw = () => {
     if (bell) bellAs(bell, alertsBell(el, keeper.unseen(), panel === "alerts"));
     drawPanel();
     // (The apps' badges, for whoever reads the page: each `badge` asked, what Home holds of each app, and what this browser keeps.)
-    document.documentElement.dataset.badges = JSON.stringify({ asked: dummy.badgeAsked, counts: keeper.counts(), unseen: keeper.unseen(), refused: keeper.refused(), kept: keptText() });
+    document.documentElement.dataset.badges = JSON.stringify({ asked: dummy.badgeAsked, counts: keeper.counts(), unseen: keeper.unseen(), refused: keeper.refused(), kept: keptText(), off: Object.keys(badgeSwitches) });
     document.documentElement.dataset.chainTime = String(dummy.data.chainTime);
     for (const set of document.querySelectorAll<HTMLElement>("#mock-foot .mock-set")) set.hidden = (set.dataset.set === "badges") !== stripBadges;
     $("mock-badges").setAttribute("aria-pressed", String(stripBadges));
+    $("mock-away").setAttribute("aria-pressed", String(away));
     $<HTMLButtonElement>("mock-read").disabled = !keeper.rows().length;
     $("mock-net").setAttribute("aria-pressed", String(net));
     $("mock-settings").setAttribute("aria-pressed", String(view === "settings"));
@@ -748,18 +823,14 @@ document.addEventListener("click", (event) => {
     // notice with no place inside its app opens nothing. A press anywhere else than in the list closes it.
     if (target.closest(`#${ALERTS_BELL}`)) return panel === "alerts" ? closePanel() : openPanel("alerts");
     const alert = target.closest<HTMLElement>(`#${ALERTS_PANEL} [${ALERT_APP}]`);
-    if (alert) {
-        const app = alert.getAttribute(ALERT_APP) ?? "";
-        const place = keeper.place(app, alert.getAttribute(ALERT_ID) ?? "");
-        if (place === null) return;
-        closePanel();
-        showAt(app, place);
-        return $(view === "store" ? "store-back" : "mock-app-back").focus({ preventScroll: true });
-    }
+    if (alert) return openNotice(alert.getAttribute(ALERT_APP) ?? "", alert.getAttribute(ALERT_ID) ?? "");
     // (The strip is nobody's press in Home: an app says something, a block comes. What is open stays open.)
     const strip = target.closest("#mock-foot");
     const inPanel = target.closest("#panel-net");
     if (!inPanel && !strip && panel && !target.closest(`#${ALERTS_PANEL}`)) closePanel();
+    // THE SWITCH "Notifications", in Settings and at the top of the list of alerts: the one press that has the browser
+    // ask the person. Drawn again when the browser has its answer (the list stays open: its row is gone once they answered).
+    if (target.closest(`[data-do="${NOTIFY_DO}"]`)) return void notifyPress(notifyDevice(), notifyKept).then(() => draw());
     const closes = inPanel ? target.closest<HTMLElement>(`[${NET_CLOSE}]`) : null;
     if (closes) {
         // (The keyboard stays in the list: on the close that took this one's place, or on what stands first.)
@@ -815,6 +886,16 @@ document.addEventListener("click", (event) => {
     if (target.closest("#mock-count")) return dummy.badgeSay(COUNTED, { ...saidBy(COUNTED), count: COUNTS[countTurn++ % COUNTS.length] });
     if (target.closest("#mock-block")) return blockAt(dummy.data.chainTime + BLOCKS);
     if (target.closest("#mock-read")) return readNewest();
+    if (target.closest("#mock-away")) {
+        away = !away;
+        return draw();
+    }
+    // (An app's switch of Settings: the app is followed from here on, or no longer.)
+    const badged = target.closest<HTMLElement>(`#settings [data-do="${BADGE_DO}"]`);
+    if (badged?.dataset.app) {
+        turnBadge(badged.dataset.app);
+        return draw();
+    }
     // (A switch of Settings: the supervisor is asked, and the row is drawn again when its list is another.)
     const turned = target.closest<HTMLElement>(`#settings [data-do="${BACKGROUND_DO}"]`);
     if (turned?.dataset.app) return void switches.press(turned.dataset.app);
@@ -857,9 +938,13 @@ document.addEventListener("click", (event) => {
         // (And nothing is kept of what was seen: nobody is followed while the sample is made anew, then the person again.)
         try {
             localStorage.removeItem(MARKS_KEY);
+            localStorage.removeItem(SWITCHES_KEPT);
+            localStorage.removeItem(NOTIFY_KEY);
         } catch {
             // (Nothing was kept.)
         }
+        badgeSwitches = {};
+        away = false;
         closePanel();
         keeper.follow(null, []);
         dummy.reset();
@@ -979,6 +1064,10 @@ const toState = () => {
     if (word === "signed-missed" && rest === "-more") for (let n = MISSED_MANY + 1; n <= MISSED_MANY + 20; ++n) dummy.signedSeen(SENT_MISSED(n));
 };
 window.addEventListener("hashchange", toState);
+// (The strip's "Away": the person looks elsewhere, and an app has something to tell them just then.)
+document.addEventListener("visibilitychange", () => {
+    if (away && document.visibilityState === "hidden") arrive();
+});
 
 seed();
 fillTop();
