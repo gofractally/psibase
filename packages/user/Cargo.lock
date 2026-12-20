@@ -3251,6 +3251,7 @@ dependencies = [
  "mail-client-api",
  "psibase_client_plugin",
  "psio",
+ "psio-pql-macros",
  "ratatui",
 ]
 

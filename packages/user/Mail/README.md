@@ -135,6 +135,9 @@ given an account's opened letters or may send one (`may_call`).
 - `client-plugin/tests/flow.rs`: the plugin end to end over a played world:
   one send is one notice and one file; the inbox; a reply; a forged letter;
   an account that cannot be sealed to; who may call.
+- `cli-view/tests/driven.rs`: the terminal view driven by keys with the plugin
+  played from its own kept bytes: when it opens a query, lets go of one, and
+  has the plugin read.
 - `cli-view/tests/screen.rs`, `ui/src/*.test.ts(x)`: what is shown and what
   a press does.
 - `service/src/tests.rs`: the notices on a tester chain (`rs-test-Mail`).

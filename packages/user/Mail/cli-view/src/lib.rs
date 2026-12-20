@@ -1,11 +1,25 @@
 //! Mail on a terminal: `mail`'s `/cli/cli.wasm`.
 //!
 //! A view of the app's own plugin, as the page is: the inbox, one letter,
-//! and writing one. What is drawn ([`lines`]) and what a key does
-//! ([`press`]) are plain code over a [`Model`]; the rest asks the plugin.
-//! A letter's text is shown as text, as it was written.
+//! and writing one. What is drawn ([`lines`]), what a key does ([`press`])
+//! and what an answer of the plugin changes ([`took_inbox`],
+//! [`took_letter`]) are plain code over a [`Model`]; the rest asks the
+//! plugin. A letter's text is shown as text, as it was written.
+//!
+//! WHAT IS SHOWN IS WATCHED: the inbox, and the text of the letter that is
+//! open, are live queries of the plugin ([`queries`]). The view keeps no
+//! letters of its own and changes none: a letter opened is no longer
+//! marked when the plugin's next answer says so.
+//!
+//! NOT LIVE. Nothing tells the plugin of a new letter: what is shown is as
+//! of the plugin's last read, and the view says so with that read's time.
+//! `r` has the plugin read again (`check`). Nothing here reads because
+//! time passed.
 
-use mail_client_api::{self as api, sent, Message};
+pub mod queries;
+
+use mail_client_api::{self as api, sent};
+use psibase_client_plugin::live::{self, Live};
 use psibase_client_plugin::term::{self, view::ApiHandler as ViewHandler, Key, Mouse, Screen};
 use psibase_client_plugin::{self as pcp, host, Remote, Result};
 use ratatui::style::{Color, Modifier, Style};
@@ -17,6 +31,10 @@ pub const HINT_LIST: &str =
     "Up/Down: choose   Enter: open   c: compose   r: check again   Esc: leave";
 pub const HINT_READ: &str = "r: reply   Esc: back";
 pub const HINT_WRITE: &str = "Tab: next line   Enter on Send: send   Esc: discard";
+/// The mark for what is not kept current: the time of the read shown follows it.
+pub const NOT_LIVE: &str = "Not live";
+/// The plugin was replaced by one with another schema while the view was open.
+pub const UPDATED: &str = "Mail was updated: open it again.";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -32,15 +50,32 @@ pub const SUBJECT: usize = 1;
 pub const TEXT: usize = 2;
 pub const SEND: usize = 3;
 
+/// A letter as the list shows it: without its text.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub id: String,
+    pub from: String,
+    pub subject: String,
+    pub first_line: String,
+    pub time_ms: u64,
+    pub unread: bool,
+}
+
 /// What the screen is drawn from.
 #[derive(Debug, Default, Clone)]
 pub struct Model {
     pub mode: Mode,
-    /// The inbox; None: not read yet.
-    pub letters: Option<Vec<Message>>,
+    /// The inbox as the plugin last said it; None: not said yet.
+    pub letters: Option<Vec<Row>>,
     /// Letters that are there and could not be opened.
     pub unopened: u32,
+    /// When the plugin read the inbox that is shown, by the device's clock: milliseconds since 1970.
+    pub read_ms: u64,
+    /// The plugin's own word: nothing keeps what it says current.
+    pub not_live: bool,
     pub chosen: usize,
+    /// The text of the letter that is open, with the letter's id: as the plugin last said it.
+    pub text: Option<(String, String)>,
     /// The letter being written.
     pub fields: [String; 3],
     pub focus: usize,
@@ -54,7 +89,8 @@ pub struct Model {
 /// What a key asks of the plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
-    Load,
+    /// The plugin reads again.
+    Check,
     /// The letter with this id was opened.
     Opened(String),
     Send,
@@ -106,6 +142,9 @@ pub fn lines(m: &Model) -> Vec<String> {
     match m.mode {
         Mode::List => {
             out.push("Mail: Inbox".to_string());
+            if m.not_live {
+                out.push(format!("  {NOT_LIVE}, as of {} (UTC)", when(m.read_ms)));
+            }
             out.push(String::new());
             match &m.letters {
                 None => out.push("  Checking…".to_string()),
@@ -156,7 +195,10 @@ pub fn lines(m: &Model) -> Vec<String> {
                 when(letter.time_ms)
             ));
             out.push(String::new());
-            out.extend(letter.body.lines().map(str::to_string));
+            // (Its text is the plugin's answer for THIS letter; until that came there is none.)
+            if let Some((_, text)) = m.text.as_ref().filter(|(id, _)| *id == letter.id) {
+                out.extend(text.lines().map(str::to_string));
+            }
         }
         Mode::Write => {
             out.push(
@@ -222,25 +264,23 @@ pub fn press(m: &mut Model, key: &Key) -> Option<Effect> {
                 "Enter" if m.chosen < count => {
                     m.mode = Mode::Read;
                     m.said.clear();
-                    let letter = &mut m.letters.as_mut().unwrap()[m.chosen];
+                    // (That it waits no longer is the plugin's next answer, not the view's to say.)
+                    let letter = &m.letters.as_ref().unwrap()[m.chosen];
                     if letter.unread {
-                        letter.unread = false;
                         return Some(Effect::Opened(letter.id.clone()));
                     }
                 }
                 "c" if !key.ctrl => {
-                    *m = Model {
-                        mode: Mode::Write,
-                        letters: m.letters.take(),
-                        unopened: m.unopened,
-                        chosen: m.chosen,
-                        ..Model::default()
-                    };
-                }
-                "r" if !key.ctrl => {
-                    m.letters = None;
+                    m.mode = Mode::Write;
+                    m.fields = Default::default();
+                    m.focus = TO;
+                    m.in_reply_to.clear();
                     m.said.clear();
-                    return Some(Effect::Load);
+                }
+                // THE PERSON SAYS SO: the plugin reads again. What is shown stays until it has.
+                "r" if !key.ctrl => {
+                    m.said.clear();
+                    return Some(Effect::Check);
                 }
                 _ => {}
             }
@@ -298,13 +338,109 @@ pub fn press(m: &mut Model, key: &Key) -> Option<Effect> {
     None
 }
 
+/// The id of the letter whose text the view shows now: the one that is watched.
+pub fn reading(m: &Model) -> Option<String> {
+    match m.mode {
+        Mode::Read => m
+            .letters
+            .as_ref()
+            .and_then(|all| all.get(m.chosen))
+            .map(|letter| letter.id.clone()),
+        _ => None,
+    }
+}
+
+/// Reads one answer of a live query with the reader made for its query:
+/// whether it is kept current and the data, or why there is none.
+macro_rules! read {
+    ($query:ident, $item:expr) => {
+        $item.and_then(|live: Live| match queries::$query::read(&live.answer) {
+            Ok(queries::$query::Answer::Data {
+                data: Some(data),
+                errors,
+            }) => Ok((live.followed, data, errors)),
+            Ok(queries::$query::Answer::Data { errors, .. }) => Err(errors
+                .first()
+                .map(|e| e.message.clone())
+                .unwrap_or_default()),
+            Ok(queries::$query::Answer::Refused(why)) => Err(why),
+            Ok(queries::$query::Answer::OtherDefinitions) => Err(UPDATED.to_string()),
+            Err(why) => Err(why.to_string()),
+        })
+    };
+}
+
+/// AN ANSWER OF THE INBOX'S QUERY (or why it ended): what is shown is
+/// what the plugin says now. The letter that was chosen stays the chosen
+/// one, wherever it is in the new list; a letter that was open and is
+/// there no longer is gone. An answer that could not be said leaves what
+/// was shown and says why.
+pub fn took_inbox(m: &mut Model, item: std::result::Result<Live, String>) {
+    let failed = match read!(inbox, item) {
+        Ok((followed, data, errors)) => match data.inbox.flatten() {
+            Some(inbox) => {
+                let chosen = m
+                    .letters
+                    .as_ref()
+                    .and_then(|all| all.get(m.chosen))
+                    .map(|letter| letter.id.clone());
+                let letters: Vec<Row> = inbox
+                    .letters
+                    .into_iter()
+                    .map(|row| Row {
+                        id: row.id,
+                        from: row.from,
+                        subject: row.subject,
+                        first_line: row.first_line,
+                        time_ms: row.time_ms,
+                        unread: row.unread,
+                    })
+                    .collect();
+                m.chosen = match chosen.and_then(|id| letters.iter().position(|l| l.id == id)) {
+                    Some(at) => at,
+                    // (Open and gone: no row is at the count, and the screen says the letter is gone.)
+                    None if m.mode == Mode::Read => letters.len(),
+                    None => m.chosen.min(letters.len().saturating_sub(1)),
+                };
+                m.letters = Some(letters);
+                m.unopened = inbox.unopened;
+                m.read_ms = inbox.read_ms;
+                m.not_live = !followed;
+                return;
+            }
+            // (A field that failed is null, and its reason is the answer's first error.)
+            None => errors
+                .first()
+                .map(|e| e.message.clone())
+                .unwrap_or_default(),
+        },
+        Err(why) => why,
+    };
+    m.letters.get_or_insert_with(Vec::new);
+    m.said = format!("Your letters could not be read: {failed}");
+}
+
+/// AN ANSWER OF THE QUERY OF THE LETTER `id`: its text, as the plugin says
+/// it. An answer without the letter changes nothing.
+pub fn took_letter(m: &mut Model, id: &str, item: std::result::Result<Live, String>) {
+    if let Ok((_, data, _)) = read!(letter, item) {
+        if let Some(letter) = data.letter {
+            m.text = Some((id.to_string(), letter.body));
+        }
+    }
+}
+
 struct State {
     screen: Option<Screen>,
     model: Model,
+    /// The inbox's query, open for as long as the view is.
+    inbox: Option<live::Watch>,
+    /// The query of the letter that is open, with its id.
+    letter: Option<(String, live::Watch)>,
 }
 
 thread_local! {
-    static STATE: RefCell<State> = RefCell::new(State { screen: None, model: Model::default() });
+    static STATE: RefCell<State> = RefCell::new(State { screen: None, model: Model::default(), inbox: None, letter: None });
 }
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -343,17 +479,45 @@ fn redraw() {
     term::client().hint(hint(with(|s| s.model.mode)).to_string());
 }
 
-async fn load() {
-    match plugin().inbox().await {
-        Ok(inbox) => with(|s| {
-            s.model.chosen = s.model.chosen.min(inbox.letters.len().saturating_sub(1));
-            s.model.unopened = inbox.unopened;
-            s.model.letters = Some(inbox.letters);
-        }),
-        Err(error) => with(|s| {
-            s.model.letters = Some(Vec::new());
-            s.model.said = format!("Your letters could not be read: {}", error.text());
-        }),
+/// Opens the inbox's query: every answer is put where it is drawn from.
+fn watch_inbox() {
+    let Ok(request) = (queries::inbox::Variables {}).request() else {
+        return;
+    };
+    let watch = live::watch(&host::service(), request, |item| {
+        with(|s| took_inbox(&mut s.model, item.map_err(|e| e.text().to_string())));
+        redraw();
+    });
+    with(|s| s.inbox = Some(watch));
+}
+
+/// THE LETTER THAT IS OPEN IS THE ONE WATCHED: another letter's query, or
+/// one of a letter that was left, is let go of.
+fn watch_letter() {
+    let want = with(|s| reading(&s.model));
+    if want == with(|s| s.letter.as_ref().map(|(id, _)| id.clone())) {
+        return;
+    }
+    let before = with(|s| s.letter.take());
+    drop(before);
+    let Some(id) = want else {
+        return;
+    };
+    let Ok(request) = (queries::letter::Variables { id: id.clone() }).request() else {
+        return;
+    };
+    let of = id.clone();
+    let watch = live::watch(&host::service(), request, move |item| {
+        with(|s| took_letter(&mut s.model, &of, item.map_err(|e| e.text().to_string())));
+        redraw();
+    });
+    with(|s| s.letter = Some((id, watch)));
+}
+
+/// The plugin reads again; what it read comes by the open queries.
+async fn check() {
+    if let Err(error) = plugin().check().await {
+        with(|s| s.model.said = format!("Not checked: {}", error.text()));
     }
 }
 
@@ -400,8 +564,7 @@ impl ViewHandler for View {
         });
         redraw();
         if first {
-            load().await;
-            redraw();
+            watch_inbox();
         }
         Ok(())
     }
@@ -413,10 +576,11 @@ impl ViewHandler for View {
 
     async fn key(&self, key: Key) -> Result<()> {
         let effect = with(|s| press(&mut s.model, &key));
+        watch_letter();
         redraw();
         match effect {
             Some(Effect::Quit) => term::client().quit(),
-            Some(Effect::Load) => load().await,
+            Some(Effect::Check) => check().await,
             // (Kept on the device only; a failure changes nothing the person sees.)
             Some(Effect::Opened(id)) => drop(plugin().mark_read(id).await),
             Some(Effect::Send) => send().await,

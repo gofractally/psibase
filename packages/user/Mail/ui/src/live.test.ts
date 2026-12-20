@@ -152,6 +152,16 @@ describe("the page's prepared queries", () => {
     });
 });
 
+describe("an answer with no data and no reason", () => {
+    it("is said as one that could not be read, not as data", () => {
+        const { items, onItem } = heard();
+        plugin.watchInbox(onItem);
+        // (An answer by its framing: data, of no bytes, and no field's error after it.)
+        lib.opened[0].onItem({ block: 0, pending: false, followed: false, answer: new Uint8Array([0, 0, 0, 0, 0]) });
+        expect(items).toEqual([{ pending: false, followed: false, error: "It could not be read." }]);
+    });
+});
+
 describe("a watch follows who is signed in", () => {
     it("nothing is open for nobody; it opens at sign-in, and is opened anew for another account", () => {
         lib.state = { status: "starting", user: "", reason: "" };
