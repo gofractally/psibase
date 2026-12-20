@@ -1,0 +1,21 @@
+<!doctype html>
+<!--
+    Chat's page ON MADE-UP DATA (src/mock.tsx): the same screens over a
+    plugin kept in memory, with no node, no supervisor and no key.
+    Built to ONE FILE that opens from disk: `yarn mock`
+    (vite.mock.config.mts) writes mock-dist/index.html.
+    (The person's Dark / Auto / Light is the node's own script, which a
+    page on disk has not: this page is drawn light.)
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+        <meta name="referrer" content="no-referrer" />
+        <title>Chat (made-up data)</title>
+    </head>
+    <body>
+        <div id="root"></div>
+        <script type="module" src="/src/mock.tsx"></script>
+    </body>
+</html>
