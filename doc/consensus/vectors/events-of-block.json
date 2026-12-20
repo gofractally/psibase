@@ -1,0 +1,43 @@
+{
+ "about": "The packed EventSocketMessage that holds an EventsOfBlock (psibase/UiEvent.hpp), as every node writes it and every host reads it. gofractally/psibase#2659: the record's last member is the block's time, its header's, seconds since 1970. Written out by hand from the layout, not by either node: [u8 1: which message][u32 16: the size of the record's fixed part][u32 block][u32 sub][u32 16: where the list begins, from the fixed part][u32 time], the list [u32 where body i begins, from the list] * n, and the bodies, each a packed UiEventBody [u16 18][u64 service][u64 type][u16 18: where the data begins][data].",
+ "service": "tokens",
+ "serviceNumber": "2280627857514299392",
+ "messages": [
+  {
+   "block": 1234,
+   "sub": 17,
+   "time": 1766102400,
+   "events": [
+    {
+     "kind": "ui",
+     "bit": 1,
+     "text": "first"
+    },
+    {
+     "kind": "history",
+     "bit": 2,
+     "text": ""
+    },
+    {
+     "kind": "ui",
+     "bit": 4,
+     "text": "z repeated 300 times"
+    }
+   ],
+   "bodies": [
+    "120000000000f46aa61f010000000000000112006669727374",
+    "120000000000f46aa61f02000000000000021200",
+    "120000000000f46aa61f040000000000000112007a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"
+   ],
+   "hex": "0110000000d20400001100000010000000809544690c0000002500000039000000120000000000f46aa61f010000000000000112006669727374120000000000f46aa61f02000000000000021200120000000000f46aa61f040000000000000112007a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"
+  },
+  {
+   "block": 5,
+   "sub": 6,
+   "time": 7,
+   "events": [],
+   "bodies": [],
+   "hex": "011000000005000000060000001000000007000000"
+  }
+ ]
+}

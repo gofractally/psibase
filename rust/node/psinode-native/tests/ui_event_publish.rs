@@ -205,6 +205,21 @@ fn sent(hub: &UiEventHub, sink: &Capture) -> Vec<String> {
         .collect()
 }
 
+/// The time in each `EventsOfBlock` the socket was sent since this was last
+/// asked, in the order sent.
+fn sent_times(hub: &UiEventHub, sink: &Capture) -> Vec<u32> {
+    hub.drain();
+    std::mem::take(&mut *sink.messages.lock().unwrap())
+        .iter()
+        .filter_map(
+            |m| match psio::from_pssz::<EventSocketMessage>(m).unwrap() {
+                EventSocketMessage::EventsOfBlock(e) => Some(e.time),
+                _ => None,
+            },
+        )
+        .collect()
+}
+
 /// Subscribes a new socket to the events of `transact` (not the block's
 /// own event).
 fn subscriber(hub: &UiEventHub, key: u64) -> Arc<Capture> {
@@ -310,6 +325,15 @@ fn an_execution_that_is_not_committed_publishes_nothing_ever() {
     );
     assert_eq!(sent(&hub, &sink), [format!("{block_num}:1")]);
 
+    // What is sent while the block is still being built carries the
+    // block's time already: the header's, which is not the block's number
+    // and not the 0 that says "not known"
+    let block_time = bc.current.borrow().header.time.ticks();
+    assert_ne!(block_time, 0);
+    assert_ne!(block_time, block_num);
+    applied(&bc, transaction(6));
+    assert_eq!(sent_times(&hub, &sink), [block_time]);
+
     // Again between two committed ones, and one that fails (a transaction
     // the block cannot take is not this test's; a failed one takes its
     // events back by itself)
@@ -318,11 +342,11 @@ fn an_execution_that_is_not_committed_publishes_nothing_ever() {
     let (_, result) = bc.exec(&Rc::new(transaction(4)), true, false);
     result.unwrap();
     applied(&bc, transaction(5));
-    assert_eq!(bc.events.borrow().len(), 2);
-    assert_eq!(stream.sent.transactions.load(Ordering::Relaxed), 2);
+    assert_eq!(bc.events.borrow().len(), 3);
+    assert_eq!(stream.sent.transactions.load(Ordering::Relaxed), 3);
     assert_eq!(
         stream.sent.transaction_bytes.load(Ordering::Relaxed),
-        2 * the_event().len() as u64
+        3 * the_event().len() as u64
     );
     assert_eq!(sent(&hub, &sink), [format!("{block_num}:1")]);
 
@@ -355,7 +379,7 @@ fn with_nobody_subscribed_a_transaction_costs_one_check_and_no_allocation() {
     let id = Checksum256::default();
     let before = allocations();
     for index in 0..10_000u32 {
-        assert!(!hub.publish_transaction(5, index, id, &events));
+        assert!(!hub.publish_transaction(5, 5, index, id, &events));
     }
     assert_eq!(allocations() - before, 0);
     assert_eq!(stream.sent.transactions.load(Ordering::Relaxed), 0);
@@ -385,7 +409,7 @@ fn with_nobody_subscribed_a_transaction_costs_one_check_and_no_allocation() {
         [format!("subscribed {}", 0), format!("{block_num}:3")]
     );
     let with_subscriber = allocations();
-    assert!(hub.publish_transaction(block_num, 9, id, &events));
+    assert!(hub.publish_transaction(block_num, block_num, 9, id, &events));
     assert!(allocations() > with_subscriber);
 
     // The socket goes: nothing again
@@ -393,7 +417,7 @@ fn with_nobody_subscribed_a_transaction_costs_one_check_and_no_allocation() {
     hub.drain();
     assert!(!stream.wanted());
     let before = allocations();
-    assert!(!hub.publish_transaction(block_num, 10, id, &events));
+    assert!(!hub.publish_transaction(block_num, block_num, 10, id, &events));
     assert_eq!(allocations() - before, 0);
     drop(bc);
 }

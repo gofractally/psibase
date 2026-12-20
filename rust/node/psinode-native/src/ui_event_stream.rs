@@ -91,6 +91,9 @@ pub struct TransactionEvents {
     /// The block the transaction is applied in. On a producer that block
     /// is being built and has no id yet.
     pub block_num: BlockNum,
+    /// That block's time: its header's, seconds since 1970. It is set when
+    /// the block starts.
+    pub block_time: u32,
     /// Which transaction of the block (0 is the block's own first
     /// transaction, `startBlock`). Grows within a block; a transaction that
     /// emitted nothing is not published, so numbers can be missing.
@@ -233,6 +236,7 @@ impl Publisher {
     pub fn publish_if_wanted(
         &self,
         block_num: BlockNum,
+        block_time: u32,
         tx_index: u32,
         tx_id: Checksum256,
         events: &[EmittedEvent],
@@ -240,7 +244,7 @@ impl Publisher {
         if !self.wanted() {
             return false;
         }
-        self.publish(block_num, tx_index, tx_id, events.to_vec());
+        self.publish(block_num, block_time, tx_index, tx_id, events.to_vec());
         true
     }
 
@@ -253,6 +257,7 @@ impl Publisher {
     pub fn publish(
         &self,
         block_num: BlockNum,
+        block_time: u32,
         tx_index: u32,
         tx_id: Checksum256,
         events: Vec<EmittedEvent>,
@@ -279,6 +284,7 @@ impl Publisher {
         let item = Item::Transaction(
             TransactionEvents {
                 block_num,
+                block_time,
                 tx_index,
                 tx_id,
                 events,
@@ -657,6 +663,8 @@ mod tests {
     fn transaction(block_num: u32, tx_index: u32, events: Vec<EmittedEvent>) -> TransactionEvents {
         TransactionEvents {
             block_num,
+            // (as `block`: the time of block n is n seconds)
+            block_time: block_num,
             tx_index,
             tx_id: id(1000 * block_num + tx_index),
             events,
@@ -975,7 +983,7 @@ mod tests {
         // and what it did is one item in the channel and its own counters
         let (publisher, rx) = channel();
         for i in 0..100u32 {
-            assert!(publisher.publish(5, i, id(i), vec![event("tokens", "x", None)]));
+            assert!(publisher.publish(5, 5, i, id(i), vec![event("tokens", "x", None)]));
         }
         assert_eq!(publisher.sent.transactions.load(Ordering::Relaxed), 100);
         assert_eq!(publisher.transactions_waiting(), 100);
@@ -1007,7 +1015,7 @@ mod tests {
         );
         let before = Instant::now();
         for i in 1..=50u32 {
-            hub.publish_transaction(5, i, id(i), &vec![event("tokens", &i.to_string(), None)]);
+            hub.publish_transaction(5, 5, i, id(i), &vec![event("tokens", &i.to_string(), None)]);
         }
         hub.publish(block(
             5,
@@ -1057,7 +1065,7 @@ mod tests {
         let all = MAX_TRANSACTIONS_WAITING as u32 + 1000;
         let started = Instant::now();
         for i in 1..=all {
-            hub.publish_transaction(5, i, id(i), &vec![event("tokens", &i.to_string(), None)]);
+            hub.publish_transaction(5, 5, i, id(i), &vec![event("tokens", &i.to_string(), None)]);
             // The consumer is in the socket with the first before the rest
             // come: taken later, it would make room after the first loss,
             // and the one let in then is not delivered either.
@@ -1084,7 +1092,7 @@ mod tests {
         hub.publish(block(5, vec![]));
         drop(held);
         hub.drain();
-        hub.publish_transaction(6, 1, id(1), &vec![event("tokens", "six", None)]);
+        hub.publish_transaction(6, 6, 1, id(1), &vec![event("tokens", "six", None)]);
         hub.publish(block(6, vec![event("tokens", "six", None)]));
         hub.drain();
         let frames = sent(&s);
@@ -1105,7 +1113,7 @@ mod tests {
         let large = "z".repeat(2000);
         let mut accepted = 0u64;
         for i in 1..=4000u32 {
-            if stream.publish(7, i, id(i), vec![event("tokens", &large, None)]) {
+            if stream.publish(7, 7, i, id(i), vec![event("tokens", &large, None)]) {
                 accepted += 1;
             }
         }
@@ -1183,7 +1191,7 @@ mod tests {
                 filters: vec![filter("tokens", ALL, "", 1)],
             },
         );
-        hub.publish_transaction(5, 1, id(1), &vec![event("tokens", "a", None)]);
+        hub.publish_transaction(5, 5, 1, id(1), &vec![event("tokens", "a", None)]);
         let guard = StreamedBlock::new(hub.clone(), 5);
         assert_eq!(guard.block_num(), 5);
         drop(guard);
@@ -1191,7 +1199,7 @@ mod tests {
         assert_eq!(sent(&s), ["subscribed 4", "5:a", "reset 4"]);
         assert_eq!(hub.stream().sent.abandoned.load(Ordering::Relaxed), 1);
         // Published: nothing is said
-        hub.publish_transaction(5, 1, id(2), &vec![event("tokens", "b", None)]);
+        hub.publish_transaction(5, 5, 1, id(2), &vec![event("tokens", "b", None)]);
         let guard = StreamedBlock::new(hub.clone(), 5);
         hub.publish(block(5, vec![event("tokens", "b", None)]));
         guard.published();
@@ -1217,7 +1225,7 @@ mod tests {
                 filters: vec![filter("tokens", ALL, "", 1)],
             },
         );
-        hub.publish_transaction(5, 1, id(1), &vec![event("tokens", "a", None)]);
+        hub.publish_transaction(5, 5, 1, id(1), &vec![event("tokens", "a", None)]);
         hub.abandon(5);
         hub.drain();
         assert_eq!(sent(&s), ["subscribed 4"]);

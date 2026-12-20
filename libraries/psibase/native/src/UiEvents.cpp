@@ -427,6 +427,7 @@ namespace psibase
       }
       if (!sink->uiEvents(UiStreamEvents{.block   = block.blockNum,
                                          .sub     = sub.sub,
+                                         .time    = block.time,
                                          .runs    = runs,
                                          .expires = block.expires,
                                          .stream  = &stream_}))
@@ -676,22 +677,24 @@ namespace psibase
    std::size_t eventsOfBlockHeader(std::vector<char>&             header,
                                    BlockNum                       block,
                                    std::uint32_t                  sub,
+                                   std::uint32_t                  time,
                                    std::span<const std::uint32_t> bodySizes)
    {
       // [u8 which message][u32 size of the record's fixed part][u32 block]
-      // [u32 sub][u32 where the list begins] and the list: [u32 where body
-      // i begins] * n, the bodies after.
-      static constexpr std::size_t fixed = 1 + 4 + 4 + 4 + 4;
+      // [u32 sub][u32 where the list begins][u32 time] and the list: [u32
+      // where body i begins] * n, the bodies after.
+      static constexpr std::size_t fixed = 1 + 4 + 4 + 4 + 4 + 4;
       const auto                   n     = static_cast<std::uint32_t>(bodySizes.size());
       header.resize(fixed + std::size_t{n} * 4);
       static_assert(
           std::is_same_v<std::variant_alternative_t<1, EventSocketMessage>, EventsOfBlock>);
       header[0] = 1;  // which alternative of EventSocketMessage
-      std::uint32_t listAt = 4 + 4 + 4;  // the fixed part, and where the list is in it
+      std::uint32_t listAt = 4 + 4 + 4 + 4;  // the fixed part, and where the list is from it
       std::memcpy(header.data() + 1, &listAt, 4);
       std::memcpy(header.data() + 5, &block, 4);
       std::memcpy(header.data() + 9, &sub, 4);
       std::memcpy(header.data() + 13, &listAt, 4);
+      std::memcpy(header.data() + 17, &time, 4);
       std::uint32_t at  = n * 4;  // from the start of the list
       std::size_t   pos = fixed;
       for (auto size : bodySizes)
@@ -822,15 +825,17 @@ namespace psibase
                             std::uint64_t      token,
                             std::uint8_t       flags,
                             BlockNum           blockNum,
+                            std::uint32_t      blockTime,
                             const Checksum256& blockId,
                             const Checksum256& previous)
    {
       auto dest = dispatcher.stream().record(type, token, 0, flags,
                                              streamRecordHeader + sizeof(EventControl));
-      EventControl c{.timeMs   = eventClockMs(),
-                     .blockNum = blockNum,
-                     .blockId  = blockId,
-                     .previous = previous};
+      EventControl c{.timeMs    = eventClockMs(),
+                     .blockNum  = blockNum,
+                     .blockTime = blockTime,
+                     .blockId   = blockId,
+                     .previous  = previous};
       std::memcpy(dest, &c, sizeof(c));
    }
 
@@ -889,7 +894,7 @@ namespace psibase
          w.previous = block.previous;
          w.startPos = ring.tail();
          control(EventRecord::blockStart, w.token, w.skipped ? eventsSkipped : 0, block.blockNum,
-                 {}, block.previous);
+                 block.time, {}, block.previous);
          w.started = true;
       }
       ring.event(caller, kind, event);
@@ -1098,7 +1103,7 @@ namespace psibase
       if (ring.tail() == ring.published())
          return;
       control(EventRecord::transactionEnd, w.token, w.skipped ? eventsSkipped : 0, block.blockNum,
-              {}, {});
+              block.time, {}, {});
       published();
       if (lagCheckedPerTransaction)
          checkLag();
@@ -1124,7 +1129,7 @@ namespace psibase
       headRecord_.store(dispatcher.stream().tail(), std::memory_order_seq_cst);
       control(EventRecord::blockEnd, w.token,
               (w.skipped ? eventsSkipped : 0) | (w.started ? eventsStarted : 0), block->blockNum,
-              block->blockId, block->previous);
+              block->time, block->blockId, block->previous);
       w.token      = 0;
       block->token = 0;
       published();
@@ -1233,7 +1238,7 @@ namespace psibase
       const auto token = std::exchange(w.token, 0);
       if (w.told)
       {
-         control(EventRecord::blockAbandoned, token, 0, w.blockNum, {}, {});
+         control(EventRecord::blockAbandoned, token, 0, w.blockNum, 0, {}, {});
          published();
       }
    }
@@ -1250,7 +1255,7 @@ namespace psibase
       if (!enabled())
          return;
       headRecord_.store(dispatcher.stream().tail(), std::memory_order_seq_cst);
-      control(EventRecord::headChanged, 0, 0, blockNum, blockId, {});
+      control(EventRecord::headChanged, 0, 0, blockNum, 0, blockId, {});
       published();
    }
 
@@ -1434,6 +1439,7 @@ namespace psibase
       for (auto& p : parts)
       {
          p.blockNum = cur.blockNum;
+         p.time     = cur.time;
          p.previous = cur.previous;
          p.expires  = writtenMs + dispatcher.lifetimeMs;
          part(std::move(p));
@@ -1517,7 +1523,7 @@ namespace psibase
             case EventRecord::blockStart:
                if (!resync)
                {
-                  begin(token, c.blockNum, c.previous);
+                  begin(token, c.blockNum, c.blockTime, c.previous);
                   if (flags & eventsSkipped)
                      cur.holed = true;
                }
@@ -1611,7 +1617,7 @@ namespace psibase
    {
       // Its start was not seen (it went by while nothing was known)
       const bool missed = (flags & eventsStarted) && !(cur.active && cur.token == token);
-      begin(token, c.blockNum, c.previous);
+      begin(token, c.blockNum, c.blockTime, c.previous);
       if (missed)
          cur.lost = true;
       if (flags & eventsSkipped)
@@ -1654,7 +1660,10 @@ namespace psibase
       dispatcher.prune();
    }
 
-   void UiEventHub::begin(std::uint64_t token, BlockNum blockNum, const Checksum256& previous)
+   void UiEventHub::begin(std::uint64_t      token,
+                          BlockNum           blockNum,
+                          std::uint32_t      time,
+                          const Checksum256& previous)
    {
       if (cur.active && cur.token == token)
          return;
@@ -1666,6 +1675,7 @@ namespace psibase
       cur.active   = true;
       cur.token    = token;
       cur.blockNum = blockNum;
+      cur.time     = time;
       cur.previous = previous;
       cur.deferred = haveLast && previous != lastId;
       dispatcher.given.clear();

@@ -32,7 +32,11 @@ front end reads again.
   `from` on (0: from the next block).
 * What a socket is sent, all packed (`EventSocketMessage`):
   `EventsSubscribed{block}` (events of the blocks after `block` follow),
-  `EventsOfBlock{block, sub, events}`, `EventsReset{block}` (what you hold
+  `EventsOfBlock{block, sub, events, time}` (`time`: the block's, its
+  header's, seconds since 1970; gofractally/psibase#2659. It is known when
+  the block starts, so the events of a transaction carry it before the
+  block is finished. The bytes: `doc/consensus/vectors/events-of-block.json`),
+  `EventsReset{block}` (what you hold
   is to be read again; your subscriptions continue with the blocks after
   `block`), `EventsGap{sub, oldest}`, and `QueryResult` (written by
   `x-events`). The node's own `BlockEvent{blockNum, time, producer,
