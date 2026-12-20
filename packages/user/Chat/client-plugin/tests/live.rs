@@ -81,7 +81,12 @@ impl Open {
     #[track_caller]
     fn item(&self, peer: &Peer) -> Live {
         let mut items = self.items(peer);
-        assert_eq!(items.len(), 1, "one answer: {items:?}");
+        assert_eq!(
+            items.len(),
+            1,
+            "one answer: {items:?}; the query ended: {:?}",
+            self.ended(peer)
+        );
         items.remove(0)
     }
     /// What that one item says.

@@ -85,6 +85,13 @@ pub const DEFAULT_PAGE: usize = 30;
 /// account is not open on this device.
 pub const LOCKED: &str = "locked";
 
+/// How a query ENDS when the plugin cannot complete its answer: the answer
+/// still lacked what the plugin had already read for it. It is a fault of
+/// the plugin's, never of what the view asked, and it ends the query so
+/// that the plugin does not read for ever. The words are for a person.
+pub const STUCK: &str =
+    "Chat could not complete this answer: what it read for it was not what it lacked";
+
 /// A place in the order of the two lists: the time a conversation's last
 /// line says (milliseconds, eight bytes, the most significant first) and
 /// then the conversation's id (sixteen bytes). It is the cursor each row
