@@ -12,6 +12,7 @@
 // the app and the fact, NEVER the accounts. NOTHING IS REPAIRED: both
 // records are read and neither is written; putting them right is the
 // sign-in pages'. The answer stays the sealed record's.
+import { accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import type { SessionRead } from "./session-reader";
 
 /**
@@ -54,10 +55,63 @@ export const enteredAs = (device: (app: string) => string | undefined, log: (lin
 export const behind = (device: string | undefined, read: SessionRead, out: boolean): boolean => !out && !!device && read.ok && (read.session.user ?? "") !== device;
 
 /**
+ * WHAT A FRAME KEPT APART FROM THE SIGN-IN PAGES LOOKS AT, to learn whether anything is left to take up
+ * (`nothingLeft`). All three are read; none writes.
+ */
+export interface Apart {
+    /** The vault's frame's answer to `ks/held` for the app, as it came; undefined where this frame is not kept apart or the vault's frame did not answer (frame.ts `Legacy.held`). */
+    held(app: string): Promise<unknown>;
+    /** The frame's own note of what it took up last for the app, as it is stored (signed-mark.ts `takenUp`); null: none. */
+    mark(app: string): string | null;
+    /** Whether this frame's page is an app's page shown by the dock (origin.ts `underDock`). */
+    dock(): boolean;
+}
+
+/** The number of the account `name` names; undefined for what names none. (The number, never the text: a hashed name is written two ways.) */
+const numberOf = (name: unknown): bigint | undefined => (typeof name === "string" && accountNumberFromString(name)) || undefined;
+
+/**
+ * WHETHER NOTHING IS LEFT TO TAKE UP for `app`, where this frame is kept apart from the sign-in pages (Safari).
+ * There the taking up (Supervisor `seedFromVault`) loads the legacy path and its plugins on EVERY load of a page,
+ * to learn in nearly all of them that the app is entered as the account it was entered as before
+ * (gofractally/psibase#2810). This says so beforehand, and ONLY WHEN THREE THINGS NAME ONE ACCOUNT, BY ITS NUMBER:
+ *   - the key store's record, read (`read`): who the app is entered as here;
+ *   - the frame's own note of what it took up last (`mark`: the account, and the moment its keys were placed);
+ *   - the vault's frame beside this one (`held`): the account whose keys were placed for the app LAST, placed at
+ *     THE VERY MOMENT THE NOTE NAMES. (Keys placed since are a new entry: another account, or this one again
+ *     after it left.)
+ * That is exactly the state in which the taking up would change nothing: the key store names the account, and the
+ * note already says so. ANYTHING missing, unreadable or different is false, and the legacy path decides as before.
+ * Never the other way round: this lets a load go WITHOUT the legacy path; it enters nobody, and writes nothing.
+ *
+ * NEVER when the app has just been entered as another account (`again`), under the dock (the legacy path enters the
+ * app as the dock's account itself: `seedFromDock`), or where the key store's record is behind the sign-in pages'
+ * (`isBehind`). The vault's frame is asked last, and only if the other two agree. If it does not answer, `held` is
+ * undefined once the vault's client has waited its own limit (vault-client.ts), and the legacy path follows: nothing
+ * waits here on a clock of its own.
+ */
+const nothingLeft = async (apart: Apart, app: string, again: boolean, isBehind: boolean, read: SessionRead): Promise<boolean> => {
+    if (again || isBehind || apart.dock() || !read.ok) return false;
+    const user = numberOf(read.session.user);
+    if (user === undefined) return false;
+    // (A note that is no note, a refusal of the storage: thrown, and that is "something is left", `takeUpFor`.)
+    const noted = JSON.parse(apart.mark(app) ?? "null") as { account?: unknown; at?: unknown } | null;
+    if (numberOf(noted?.account) !== user) return false;
+    const held = (await apart.held(app)) as { partition?: unknown; accounts?: unknown; at?: unknown } | null | undefined;
+    if (held?.partition !== true || !Array.isArray(held.accounts)) return false;
+    // (As `seedFromVault` reads it: the first name is the account whose keys were placed last.)
+    const latest = (held.accounts as unknown[]).filter((a): a is string => typeof a === "string")[0];
+    return numberOf(latest) === user && typeof held.at === "number" && held.at === noted?.at;
+};
+
+/**
  * The frame's taking up of a sign-in for `origin`'s app (`seed`: frame.ts `Legacy.seed`), TOLD WHETHER THE KEY
  * STORE'S RECORD IS BEHIND (`behind`, from the device's record and the sealed one as they are read now; `signedOut`:
  * whether the device's record marks an account as signed out, for which nothing is ever taken up). A failure
  * of the reading or of the taking up is nobody signed in: it resolves all the same.
+ *
+ * `apart`: where given, the legacy path is NOT asked when nothing is left to take up (`nothingLeft`). Whatever
+ * fails in learning that, the legacy path is asked as before.
  */
 export const takeUpFor = async (
     seed: ((origin: string, again?: boolean, behind?: boolean) => Promise<void>) | undefined,
@@ -67,11 +121,15 @@ export const takeUpFor = async (
     device: (app: string) => string | undefined,
     read: (app: string) => Promise<SessionRead>,
     signedOut: (account: string) => boolean,
+    apart?: Apart,
 ): Promise<void> => {
     if (!seed) return;
     try {
         const named = app ? device(app) || undefined : undefined;
-        await seed(origin, again, !!app && behind(named, await read(app), !!named && signedOut(named)));
+        const session = app ? await read(app) : undefined;
+        const isBehind = !!session && behind(named, session, !!named && signedOut(named));
+        if (apart && app && session && (await nothingLeft(apart, app, again, isBehind, session).catch(() => false))) return;
+        await seed(origin, again, isBehind);
     } catch {
         // Nobody signed in.
     }
