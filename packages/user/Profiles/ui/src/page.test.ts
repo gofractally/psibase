@@ -305,6 +305,21 @@ describe("your picture", () => {
         expect([p.dummy.calls, p.picture(), p.words("choose-picture")]).toEqual([["removePicture"], null, "Add a picture"]);
     });
 
+    // An account whose name does not fit an account number is written as the text of its number, `#` and thirteen
+    // characters (gofractally/psibase#2718): where its picture is, is said with that text.
+    it("the picture of a person whose name is hashed is shown from an address the node is asked for whole", () => {
+        /** What a browser makes of the address: the path the node is asked for, what follows `?`, and what is never sent (from `#` on). */
+        const asked = (src: string | null) => {
+            const url = new URL(src ?? "", "https://profiles.example");
+            return { path: decodeURIComponent(url.pathname), version: url.search, kept: url.hash };
+        };
+        const p = open({ user: "tkbznonku", mine: { ...ALICE, picture: "/avatar/#lahl5g6q6hxia", pictureBlock: 7 } });
+        expect(asked(p.picture())).toEqual({ path: "/avatar/#lahl5g6q6hxia", version: "?v=7", kept: "" });
+        // (A name that reads back: the address it had.)
+        const other = open({ user: "tkaghnhqw", mine: { ...ALICE, picture: "/avatar/tkaghnhqw", pictureBlock: 7 } });
+        expect(other.picture()).toBe("/avatar/tkaghnhqw?v=7");
+    });
+
     it("the picture of a second open page changes with it", async () => {
         const dummy = makeDummy({ mine: ALICE, pick: async () => PICTURE });
         const first = page(dummy);

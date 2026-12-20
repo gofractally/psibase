@@ -50,6 +50,15 @@ Known limit: letters dated ahead that a device first sees at one read, and
 whose ids start with the same 20 bits, share one notice of the badge. The
 count is the truth; a notice may stand for more than one letter.
 
+The `<receiver>` of `apps/mail/to/<receiver>` is made from the receiver's
+NUMBER (`api::outbox_name`), so it is one text however the account was
+written: a readable account's name as it is, and for a hashed account `_`
+and the 13 characters of its number's text (`_lahl5g6q6hxia`; the number's
+own text starts with `#`, which an address would have to escape, and no
+name has a `_`). The sender who writes the file, the receiver who reads it
+and the list of the letters sent all make or read the name there. A file
+in `to/` whose name is not one an account's number gives is not read.
+
 A box is `eph[33] || AES-256-GCM(pssz(Letter))` as `psibase_app_keys::seal_to`
 makes it, bound to the network, the account it is for, the app `mail` and a
 kind: `mail.letter/1` for the receiver's box, `mail.own-copy/1` for the
