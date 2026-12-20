@@ -293,6 +293,23 @@ describe("the page", () => {
         expect(shown.slice(0, 3).every((seq, i) => i === 0 || seq < shown[i - 1])).toBe(true);
         expect(shown[0]).toBe(payout.seq);
     });
+    it("a pool entered or left is a line of the history: what was pooled, of each token, and no price", async () => {
+        const doc = await page("atab=history");
+        const { hooks } = await import("#hooks");
+        const { first, rowsOf } = await import("./lib/history");
+        const { prices } = await import("./view");
+        const px = prices((await first(hooks.market(1)))!);
+        // An entry with one token (half of it is converted first), then an exit with some of the shares.
+        await act(async () => void (await hooks.enter_pool(1, 10_000_000n, 0n, 0n)));
+        await act(async () => void (await hooks.exit_pool(1, 100_000_000n, 0n, 0n)));
+        const [left] = rowsOf(await first(hooks.history(null, ["EXIT"], null, 1, null)));
+        const [entered] = rowsOf(await first(hooks.history(null, ["ENTER"], null, 1, null)));
+        expect([entered.base! > 0n && entered.base! < 10_000_000n, entered.quote! > 0n, left.base! > 0n, left.quote! > 0n]).toEqual([true, true, true, true]);
+        for (const [line, word] of [[entered, "Enter pool"], [left, "Exit pool"]] as const) {
+            const cells = doc.querySelector(`#hlines tr[data-seq="${line.seq}"]`)!.querySelectorAll("td");
+            expect([cells[1].textContent, cells[3].textContent, cells[4].textContent, cells[5].textContent]).toEqual([word, `${px.base(line.base!)} BTC + ${px.quote(line.quote!)} USD`, "—", "—"]);
+        }
+    });
     it("the history's first group is the person's resting orders: of each what still rests and what is ready to collect, and nothing else", async () => {
         const doc = await page("atab=history");
         const { hooks } = await import("#hooks");

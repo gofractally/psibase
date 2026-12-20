@@ -11,13 +11,16 @@ use ex_client_api::SPOT_KIND;
 
 /// The kinds of line of the history (`Entry.what`). DEPOSIT and WITHDRAW
 /// are read here, from the person's transfers; FILL (a trade the person
-/// made as the taker) and PAYOUT (proceeds of their orders paid to them)
-/// are the exchange's own lines of the person (`history::entry`).
+/// made as the taker), PAYOUT (proceeds of their orders paid to them),
+/// ENTER and EXIT (a pool entered and left) are the exchange's own lines
+/// of the person (`history::entry`).
 pub mod what {
     pub const DEPOSIT: &str = "DEPOSIT";
     pub const WITHDRAW: &str = "WITHDRAW";
     pub const FILL: &str = "FILL";
     pub const PAYOUT: &str = "PAYOUT";
+    pub const ENTER: &str = "ENTER";
+    pub const EXIT: &str = "EXIT";
 }
 
 /// One transfer between the person and `ex`, as the history walks it: its

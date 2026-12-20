@@ -751,7 +751,9 @@ fn the_pages_queries_are_answered_by_the_plugin_over_the_chain_as_over_the_mock(
             "the history over {over} has her trades and her payouts: {history}"
         );
         assert!(
-            whats.iter().all(|what| ["FILL", "PAYOUT"].contains(what)),
+            whats
+                .iter()
+                .all(|what| ["FILL", "PAYOUT", "ENTER", "EXIT"].contains(what)),
             "the history over {over} has no deposit of hers: {whats:?}"
         );
     }

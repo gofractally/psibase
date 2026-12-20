@@ -307,7 +307,8 @@ pub struct HistoryRow {
     pub token: u32,
     pub amount: u64,
     pub incoming: bool,
-    /// A payout: what was paid of each token of the market (none: nothing of it).
+    /// A payout: what was paid of each token of the market (none: nothing of it). A pool entered or left:
+    /// what was pooled of each.
     pub base: Option<u64>,
     pub quote: Option<u64>,
     /// What the person paid or got a unit, over all of the action: (quote, base). A trade's only.
@@ -1836,14 +1837,18 @@ pub fn lines(model: &Model) -> Vec<String> {
                         model.token_label(token)
                     )
                 };
-                // (A payout: what was paid of each token of the market, the second on a line of its own under
-                // the first. Any other line: what it moved.)
+                // (A payout, a pool entered or left: what was paid of each token of the market, the second on
+                // a line of its own under the first; an entry paid it out of the exchange balance. Any other
+                // line: what it moved.)
+                let sign = if e.incoming { "+" } else { "−" };
                 let mut signed = match (e.what.as_str(), market) {
-                    ("PAYOUT", Some(m)) => [(e.base, &m.base), (e.quote, &m.quote)]
-                        .into_iter()
-                        .filter_map(|(paid, token)| paid.map(|atoms| one("+", atoms, token)))
-                        .collect::<Vec<_>>(),
-                    _ => vec![one(if e.incoming { "+" } else { "−" }, e.amount, &token)],
+                    ("PAYOUT" | "ENTER" | "EXIT", Some(m)) => {
+                        [(e.base, &m.base), (e.quote, &m.quote)]
+                            .into_iter()
+                            .filter_map(|(paid, token)| paid.map(|atoms| one(sign, atoms, token)))
+                            .collect::<Vec<_>>()
+                    }
+                    _ => vec![one(sign, e.amount, &token)],
                 }
                 .into_iter();
                 // THE PERSON'S PRICE is the average of all the action traded, by the one text function: never

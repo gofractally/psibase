@@ -6,9 +6,10 @@
 //! else:
 //!
 //! - THE PERSON'S OWN LINES, `me.history` ([`Lines`]): the trades they made
-//!   as the taker (FILL) and the proceeds of their orders paid to them
-//!   (PAYOUT). The exchange's index keeps them, a line an action of the
-//!   person's own, and answers them to the person alone.
+//!   as the taker (FILL), the proceeds of their orders paid to them
+//!   (PAYOUT), and the pools they entered and left (ENTER, EXIT). The
+//!   exchange's index keeps them, a line an action of the person's own,
+//!   and answers them to the person alone.
 //! - THE PERSON'S TRANSFERS WITH `ex`, `me.transfers` ([`Reader`]): of
 //!   these ONLY a deposit and a withdrawal (DEPOSIT, WITHDRAW). Every other
 //!   transfer (the legs of a trade, of a claim, of a cancel, of the pool)
@@ -325,13 +326,24 @@ impl Reader {
 
 // ------------------------------------------------------------------ lines
 
+/// What a line of `me.history` is: the person traded as the taker;
+/// proceeds of their orders were paid to them; they entered a pool; they
+/// left one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Kind {
+    Took,
+    #[default]
+    Paid,
+    Entered,
+    Exited,
+}
+
 /// One line of `me.history` as the exchange answers it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Line {
     /// The line's number among the person's own, from 0.
     pub n: u64,
-    /// The person traded as the taker; else: proceeds were paid to them.
-    pub took: bool,
+    pub kind: Kind,
     pub time: u32,
     pub market: u32,
     pub base_token: u32,
@@ -346,7 +358,10 @@ pub struct Line {
 /// The line as the views are given it. A trade: what the person got (a
 /// buy: the base; a sell: the quote), both sides of the deal, its fee, and
 /// its average price; the order the placing left resting. A payout: what
-/// was paid, of each token; the one order, none: of several, summed.
+/// was paid, of each token; the one order, none: of several, summed. A
+/// pool entered or left: what was paid into it for the shares (out of the
+/// person's exchange balance: not incoming) or out of it for them
+/// (incoming), of each token.
 pub fn entry(l: &Line) -> Entry {
     let common = Entry {
         seq: order_key(l.time, true, l.n),
@@ -356,7 +371,7 @@ pub fn entry(l: &Line) -> Entry {
         incoming: true,
         ..Entry::default()
     };
-    if l.took {
+    if l.kind == Kind::Took {
         let buy = l.side == BUY;
         return Entry {
             what: what::FILL.into(),
@@ -374,13 +389,19 @@ pub fn entry(l: &Line) -> Entry {
         };
     }
     Entry {
-        what: what::PAYOUT.into(),
+        what: match l.kind {
+            Kind::Entered => what::ENTER,
+            Kind::Exited => what::EXIT,
+            _ => what::PAYOUT,
+        }
+        .into(),
         token: if l.base != 0 {
             l.base_token
         } else {
             l.quote_token
         },
         amount: if l.base != 0 { l.base } else { l.quote },
+        incoming: l.kind != Kind::Entered,
         base: (l.base != 0).then_some(l.base),
         quote: (l.quote != 0).then_some(l.quote),
         ..common

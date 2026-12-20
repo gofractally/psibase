@@ -22,9 +22,11 @@ pub const TAPE_KEPT: usize = 240;
 pub const SERIES_KEPT: usize = 1440;
 /// The lines of one account the index keeps (`ex_index::person::LINES`).
 pub const LINES_KEPT: usize = 148;
-/// `ex::index::LINE_TOOK`, `LINE_PAID`.
+/// `ex::index::LINE_TOOK`, `LINE_PAID`, `LINE_ENTERED`, `LINE_EXITED`.
 pub const LINE_TOOK: u8 = 1;
 pub const LINE_PAID: u8 = 2;
+pub const LINE_ENTERED: u8 = 3;
+pub const LINE_EXITED: u8 = 4;
 pub const INTERVALS: [(&str, u32); 6] = [
     ("M1", 60),
     ("M5", 300),
@@ -405,11 +407,24 @@ impl MarketIndex {
     }
 }
 
+/// A line's kind as `ex+1` answers it (`LineKind`).
+fn kind_word(kind: u8) -> &'static str {
+    match kind {
+        LINE_TOOK => "TOOK",
+        LINE_ENTERED => "ENTERED",
+        LINE_EXITED => "EXITED",
+        _ => "PAID",
+    }
+}
+
 /// A line of a person's own history as `ex+2` keeps it
 /// (`ex_index::person::Line`): they traded as the taker (`LINE_TOOK`: the
 /// trade's own figures; `order`: the order the placing left resting, 0:
 /// none), or proceeds of their orders were paid to them (`LINE_PAID`:
-/// `base`, `quote` paid; `order`: the one order, 0: a `cancelAll`'s sums).
+/// `base`, `quote` paid; `order`: the one order, 0: a `cancelAll`'s sums),
+/// or they entered or left a pool (`LINE_ENTERED`, `LINE_EXITED`: `base`,
+/// `quote` paid into it for the shares, or out of it for them; nothing
+/// else).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LineRow {
     pub kind: u8,
@@ -711,8 +726,11 @@ impl MockEx {
     /// THE SENDER'S LINE: a take, or a placing, that traded (the order it
     /// left resting with it); or the proceeds a claim, a cancel or a
     /// `cancelAll` paid from the level's proceeds row, summed by token
-    /// (never what a cancel gives back unfilled). A pool entry that traded
-    /// leaves none, and no fill leaves a line of its makers.
+    /// (never what a cancel gives back unfilled); or what an entry paid
+    /// into the pool for its shares (a market's creation is its pool's
+    /// first entry) and what an exit was paid out of it: nothing of the
+    /// trade an entry's conversion made. No fill leaves a line of its
+    /// makers.
     fn handed(&self, sender: &str, action: &Action, out: &Outcome) -> Option<Handed> {
         let traded = out.events.iter().find_map(|e| match *e {
             Event::Traded {
@@ -791,6 +809,38 @@ impl MockEx {
                     }
                 })
             }
+            Action::CreateMarket {
+                base_amount,
+                quote_amount,
+                ..
+            } => {
+                pool.map(|market| self.pool_line(LINE_ENTERED, market, *base_amount, *quote_amount))
+            }
+            Action::EnterPool { market, .. } | Action::EnterInProportion { market, .. } => {
+                match &out.result {
+                    ex_model::Answer::Enter(e) => {
+                        Some(self.pool_line(LINE_ENTERED, *market, e.paid_in.base, e.paid_in.quote))
+                    }
+                    _ => None,
+                }
+            }
+            Action::ExitPool { market, .. } => {
+                // What the pool paid the leaver, of each token.
+                let m = &self.model.markets[market];
+                let of = |token: u32| -> u64 {
+                    out.transfers
+                        .iter()
+                        .filter(|t| {
+                            t.token == token
+                                && t.data.w == "exit"
+                                && t.to.kind == ex_model::ledger::kind::SPOT
+                                && t.to.beneficiary == sender
+                        })
+                        .map(|t| t.amount)
+                        .sum()
+                };
+                Some(self.pool_line(LINE_EXITED, *market, of(m.base), of(m.quote)))
+            }
             _ => None,
         };
         let market = traded
@@ -801,6 +851,22 @@ impl MockEx {
             market,
             line: line.map(|l| (sender.to_string(), l)),
         })
+    }
+
+    /// The line of a pool entered or left: what was pooled, and nothing else.
+    fn pool_line(&self, kind: u8, market: u32, base: u64, quote: u64) -> LineRow {
+        LineRow {
+            kind,
+            seq: 0,
+            time: self.time,
+            market,
+            side: 0,
+            px: Px { m: 0, x: 0 },
+            base,
+            quote,
+            fee: 0,
+            order: 0,
+        }
     }
 
     /// The person's own `tokens.transfer` with a memo (a deposit, a withdrawal).
@@ -854,7 +920,7 @@ impl MockEx {
             .map(|(l, n)| {
                 let m = &self.model.markets[&l.market];
                 json!({
-                    "n": n, "kind": if l.kind == LINE_TOOK { "TOOK" } else { "PAID" }, "time": l.time, "market": l.market,
+                    "n": n, "kind": kind_word(l.kind), "time": l.time, "market": l.market,
                     "baseToken": m.base, "quoteToken": m.quote, "side": side_word(l.side), "base": l.base, "quote": l.quote,
                     "fee": l.fee, "px": px(l.px), "order": (l.order != 0).then_some(l.order), "seq": l.seq,
                 })

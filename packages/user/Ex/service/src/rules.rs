@@ -231,6 +231,7 @@ fn pool_record(p: &PoolRow, time: u32) -> crate::index::Record {
         sender: AccountNumber::new(0),
         line: crate::index::LINE_NONE,
         order: 0,
+        pooled: None,
     }
 }
 
@@ -441,7 +442,16 @@ pub fn create_market<W: World>(
     w.put_pool(&p);
     w.emit(Event::MarketCreated(m, side_pool));
     let now = w.now();
-    w.index(pool_record(&p, now));
+    // The maker's own line: the creation is the pool's first entry.
+    w.index(crate::index::Record {
+        sender,
+        line: crate::index::LINE_ENTERED,
+        pooled: Some(crate::index::Pooled {
+            base: base_amount,
+            quote: quote_amount,
+        }),
+        ..pool_record(&p, now)
+    });
     w.emit(Event::PoolChanged(p, now));
     Ok(id)
 }
@@ -611,6 +621,10 @@ pub struct Act<'a, W: World> {
     line_order: u64,
     /// The proceeds this action paid the sender from PAID: (base, quote).
     paid: (u64, u64),
+    /// What the sender's entry paid into the pool, or their exit was paid
+    /// out of it: (base, quote). Their line (`index::LINE_ENTERED`,
+    /// `LINE_EXITED`).
+    pooled: (u64, u64),
     /// Without funds, PAID check or transfers: the query's "what would it do".
     pub dry: bool,
 }
@@ -639,6 +653,7 @@ impl<'a, W: World> Act<'a, W> {
             line: crate::index::LINE_NONE,
             line_order: 0,
             paid: (0, 0),
+            pooled: (0, 0),
             dry: false,
         })
     }
@@ -875,10 +890,11 @@ impl<'a, W: World> Act<'a, W> {
                 seq,
             });
             // One record for the index service: the trade, and the pool as
-            // the action left it; with the sender's line where they took
-            // (a pool entry that traded leaves none).
+            // the action left it; with the sender's line: they took, or
+            // they entered the pool and this is the entry's conversion.
             if !self.dry {
                 let took = self.line == crate::index::LINE_TOOK;
+                let entered = self.line == crate::index::LINE_ENTERED;
                 let r = crate::index::Record {
                     kind: crate::index::TRADED,
                     px,
@@ -887,17 +903,18 @@ impl<'a, W: World> Act<'a, W> {
                     traded_quote: quote,
                     fee,
                     seq,
-                    sender: if took {
+                    sender: if took || entered {
                         self.sender
                     } else {
                         AccountNumber::new(0)
                     },
-                    line: if took {
-                        crate::index::LINE_TOOK
+                    line: if took || entered {
+                        self.line
                     } else {
                         crate::index::LINE_NONE
                     },
                     order: if took { self.line_order } else { 0 },
+                    pooled: self.pooled_line().filter(|_| entered),
                     ..pool_record(&self.p, time)
                 };
                 self.w.index(r);
@@ -913,6 +930,9 @@ impl<'a, W: World> Act<'a, W> {
                 }
                 (r.traded_base, r.traded_quote) = self.paid;
                 (r.sender, r.line, r.order) = (self.sender, self.line, self.line_order);
+            } else if let Some(pooled) = self.pooled_line() {
+                // An entry that converted nothing, or an exit: their line.
+                (r.sender, r.line, r.pooled) = (self.sender, self.line, Some(pooled));
             }
             self.w.index(r);
         }
@@ -926,6 +946,15 @@ impl<'a, W: World> Act<'a, W> {
             }
         }
         Ok(())
+    }
+
+    /// What was pooled, where the sender's line is an entry or an exit.
+    fn pooled_line(&self) -> Option<crate::index::Pooled> {
+        (self.line == crate::index::LINE_ENTERED || self.line == crate::index::LINE_EXITED)
+            .then_some(crate::index::Pooled {
+                base: self.pooled.0,
+                quote: self.pooled.1,
+            })
     }
 
     /// THE SEQ OF THE ACTION'S TRADE, taken once, when the action is known
@@ -1850,6 +1879,8 @@ impl<'a, W: World> Act<'a, W> {
         out.shares = sh;
         out.fee = fees;
         out.paid_in = paid_in;
+        // The entrant's own line: what went into the pool for the shares.
+        (self.line, self.pooled) = (crate::index::LINE_ENTERED, paid_in);
         out.returned = (
             amount(a - paid_in.0 as u128)?,
             amount(b - paid_in.1 as u128)?,
@@ -2032,6 +2063,8 @@ impl<'a, W: World> Act<'a, W> {
         let pool = self.pool_at();
         pay_person(self.w, self.m.base, &pool, self.sender, gets.0, &leg);
         pay_person(self.w, self.m.quote, &pool, self.sender, gets.1, &leg);
+        // The leaver's own line: what the shares were paid.
+        (self.line, self.pooled) = (crate::index::LINE_EXITED, gets);
         Ok(gets)
     }
 }

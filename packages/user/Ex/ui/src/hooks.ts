@@ -163,8 +163,10 @@ export type Balance = { token: TokenInfo; wallet: Quantity | null; spot: Quantit
 /**
  * One line of the person's history: what ONE action of theirs did (`What`). A FILL: `side`, `base`, `quote`, `fee` of
  * the trade, `order` the order it left resting (null: none); `avg`: THE PERSON'S PRICE, the average of the trade
- * (quote/base). A PAYOUT: `base`, `quote` paid, `order` the order paid (null: several, summed). `token`, `amount`,
- * `incoming`: what the line moved to or from the exchange balance, of one token. `seq` orders the lines, newest highest.
+ * (quote/base). A PAYOUT: `base`, `quote` paid, `order` the order paid (null: several, summed). An ENTER, an EXIT:
+ * `base`, `quote` paid into the pool for the shares (out of the exchange balance: not `incoming`), or out of it for
+ * them. `token`, `amount`, `incoming`: what the line moved to or from the exchange balance, of one token. `seq` orders
+ * the lines, newest highest.
  */
 export type Entry = {
     seq: Seq;

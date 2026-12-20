@@ -375,6 +375,11 @@ describe("the pool", () => {
         expect(btc.spot - (await spot(d, BTC)).spot).toBe(10_000_000n - e.returned.base);
         const after = (await now(d.market(1)))!;
         expect(after.pool.shares - m.pool.shares).toBe(e.shares);
+        // HER LINE, as the plugin gives it: what went into the pool for the shares, of each token (the half that was
+        // converted is there as the other token), out of the exchange balance.
+        expect(e.paid_in.base).toBeLessThan(5_100_000n);
+        expect(e.paid_in.quote).toBeGreaterThan(0n);
+        expect(rowsOf(await now(d.history(null, ["ENTER"], null, 1, null)))[0]).toMatchObject({ what: "ENTER", market: 1, token: BTC, amount: e.paid_in.base, incoming: false, base: e.paid_in.base, quote: e.paid_in.quote, order: null, fee: null, avg: null }); // prettier-ignore
     });
     it("keeps the conversion's fee BESIDE the reserves, as the service does (lib/pool `enter`)", async () => {
         const d = dummy(), m = (await now(d.market(1)))!, want = enter(m.pool, 10_000_000n, 0n, m.fee_ppm, m.pool.base * m.pool.quote); // prettier-ignore
@@ -393,6 +398,9 @@ describe("the pool", () => {
         expect(shares.spot - (await spot(d, m.share_token)).spot).toBe(100_000_000n);
         expect((await spot(d, BTC)).spot - btc.spot).toBeGreaterThanOrEqual((m.pool.base * 100_000_000n) / m.pool.shares);
         expect((await spot(d, USD)).spot - usd.spot).toBeGreaterThanOrEqual((m.pool.quote * 100_000_000n) / m.pool.shares);
+        // HER LINE: what the shares were paid out of the pool, of each token, into the exchange balance.
+        const got = { base: (await spot(d, BTC)).spot - btc.spot, quote: (await spot(d, USD)).spot - usd.spot };
+        expect(rowsOf(await now(d.history(null, ["EXIT"], null, 1, null)))[0]).toMatchObject({ what: "EXIT", market: 1, token: BTC, amount: got.base, incoming: true, base: got.base, quote: got.quote, order: null }); // prettier-ignore
     });
     it("is priced from the product it keeps: a trade does not change it, an entry and an exit set it again", async () => {
         // (trades of one atom: the least a market order hands over is set to one atom)
@@ -449,7 +457,10 @@ describe("the pool", () => {
         // What it took came out of the wallet; all of it is in the pool, and its shares are the person's.
         expect((await now(d.balances([1, USD]))).map((b) => [b.wallet, b.spot])).toEqual([[490_000_000n, 0n], [817_500_000n, 0n]]); // prettier-ignore
         expect((await spot(d, all[0].share_token)).spot).toBe(10_000_000n);
-        expect(rowsOf(await now(d.history(null, null, null, 10, null))).map((e) => [e.what, e.token, e.amount])).toEqual([["ENTER", all[0].share_token, 10_000_000n], ["DEPOSIT", USD, 2_500_000n], ["DEPOSIT", 1, 10_000_000n]]); // prettier-ignore
+        // (Making a market is its pool's first entry: the line says what was paid into the pool, of each token.)
+        const made = rowsOf(await now(d.history(null, null, null, 10, null)));
+        expect(made.map((e) => [e.what, e.token, e.amount])).toEqual([["ENTER", 1, 10_000_000n], ["DEPOSIT", USD, 2_500_000n], ["DEPOSIT", 1, 10_000_000n]]); // prettier-ignore
+        expect(made[0]).toMatchObject({ market: all[0].id, incoming: false, base: 10_000_000n, quote: 2_500_000n });
         // (The pair at that fee is there now.)
         expect(await d.create_market(USD, 1, 10_000_000n, 2_500_000n, 1000)).toMatchObject({ state: "REFUSED", refused: "market exists" });
     });

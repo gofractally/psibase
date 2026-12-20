@@ -368,6 +368,10 @@ mod service {
         Took,
         /// Proceeds of the person's orders were paid to them.
         Paid,
+        /// The person entered the market's pool.
+        Entered,
+        /// The person left the market's pool.
+        Exited,
     }
     /// One line of the person's own history: `ex+2`'s row of the account
     /// (`ex_index::person`). `n`: the line's number, from 0, over every
@@ -375,8 +379,9 @@ mod service {
     /// `quote`, `fee` and `px` are the trade's own (as on the tape);
     /// `order` is the order the placing left resting. PAID: `base` and
     /// `quote` are the proceeds paid, of each token; `order` is the one
-    /// order paid, none: the orders of a `cancelAll`, summed. The tokens
-    /// are the market's.
+    /// order paid, none: the orders of a `cancelAll`, summed. ENTERED,
+    /// EXITED: `base` and `quote` are what was paid into the pool for the
+    /// shares, or out of it for them. The tokens are the market's.
     #[derive(SimpleObject)]
     struct HistoryLine {
         n: u64,
@@ -1307,10 +1312,11 @@ mod service {
                     });
                     page.push(HistoryLine {
                         n: run.line(row.slot),
-                        kind: if l.kind == ex::index::LINE_TOOK {
-                            LineKind::Took
-                        } else {
-                            LineKind::Paid
+                        kind: match l.kind {
+                            ex::index::LINE_TOOK => LineKind::Took,
+                            ex::index::LINE_ENTERED => LineKind::Entered,
+                            ex::index::LINE_EXITED => LineKind::Exited,
+                            _ => LineKind::Paid,
                         },
                         time: l.time,
                         market: l.market,

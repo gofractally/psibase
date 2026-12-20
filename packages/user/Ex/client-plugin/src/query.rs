@@ -796,7 +796,8 @@ impl Root {
     /// The person's history with the exchange, newest first, at most 100 a
     /// page; `before`: an entry's seq, for older ones. `what`: any of FILL
     /// (a trade the person made as the taker), PAYOUT (proceeds of their
-    /// orders paid to them), DEPOSIT, WITHDRAW. The trades and payouts are
+    /// orders paid to them), ENTER, EXIT (a pool entered, left), DEPOSIT,
+    /// WITHDRAW. The trades, payouts and pool lines are
     /// the exchange's own lines of the person, as many as it keeps; what
     /// filled a resting order, one fill at a time, is kept by nobody (the
     /// order's row says what rests and what is ready: `orders`). The

@@ -254,7 +254,10 @@ shape! {
     /// what the person got; `order`: the order the placing left resting,
     /// if one). PAYOUT, proceeds of the person's orders paid to them
     /// (`base`, `quote`: what was paid of each token, null where nothing;
-    /// `order`: the one order, null: several, summed). DEPOSIT, WITHDRAW:
+    /// `order`: the one order, null: several, summed). ENTER, EXIT: the
+    /// person entered or left a market's pool (`base`, `quote`: what was
+    /// paid into the pool for the shares, or out of it for them;
+    /// `incoming`: false for an entry). DEPOSIT, WITHDRAW:
     /// the person's own transfer into and out of their exchange balance
     /// (`token`, `amount`, `memo`). `seq`: the line's place in the list,
     /// and what `before` takes. `final`: the line is older than an hour, or

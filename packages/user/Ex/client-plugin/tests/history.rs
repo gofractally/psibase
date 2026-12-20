@@ -587,6 +587,17 @@ fn payout(base: u64, quote: u64, order: Option<u64>, time: u32) -> Value {
     })
 }
 
+/// What the line of a pool entered or left must say: what was pooled of each token (none: null); an entry
+/// paid it out of her exchange balance (not incoming), an exit was paid it.
+fn pool_line(what: &str, base: u64, quote: u64, time: u32) -> Value {
+    json!({
+        "what": what, "market": 1, "side": null, "order": null,
+        "token": if base != 0 { BASE } else { QUOTE }, "amount": if base != 0 { base } else { quote },
+        "incoming": what == "EXIT", "base": (base != 0).then_some(base), "quote": (quote != 0).then_some(quote),
+        "fee": null, "avg": null, "time": time,
+    })
+}
+
 /// The reads of the person's own lines since last asked.
 fn line_reads(host: &mut Host) -> Vec<String> {
     host.reads_taken()
@@ -767,6 +778,87 @@ fn a_payout_is_a_line_that_names_its_order_and_a_cancel_all_is_one_line_with_the
         view.now(&mut host),
         (
             vec![payout(got, earned[1], None, cancelled_at), first, bought],
+            current()
+        )
+    );
+}
+
+/// A POOL ENTERED OR LEFT IS A LINE: what went into the pool for the shares (an entry: out of her exchange
+/// balance), or came out of it for them (an exit: into it), of each token. An entry that converts is still
+/// ONE line, and nothing of the conversion's trade is in it: no FILL, no fee, no price. (carol made the
+/// market: alice has no line of that.)
+#[test]
+fn a_pool_entered_or_left_is_a_line_of_what_was_pooled() {
+    let mut host = Host::with_market();
+    let orders = host.open(ORDERS);
+    host.latest(&orders);
+    let mut view = View::open(&mut host);
+    assert_eq!(view.now(&mut host), (vec![], current()));
+    let enters = |host: &mut Host, base: u64, quote: u64| -> u32 {
+        let receipt = host.intent("enter_pool", psio::to_pssz(&(1u32, base, quote, 0u64)));
+        assert_eq!(receipt.state, api::state::APPLIED, "{receipt:?}");
+        host.chain.time
+    };
+
+    // In the pool's own proportion (10,000,000 : 20,000,000): nothing is converted, and the line is what
+    // she gave.
+    let time = enters(&mut host, 100_000, 200_000);
+    assert_eq!(traded(&host), vec![], "nothing to convert");
+    host.block();
+    let first = pool_line("ENTER", 100_000, 200_000, time);
+    assert_eq!(view.now(&mut host), (vec![first.clone()], current()));
+
+    // With base alone: a part of it is sold to the pool first (a trade, on the tape). ONE line: what was
+    // then paid in for the shares, of both tokens, as the exchange's own answer says it.
+    let asked = Action::EnterPool {
+        market: 1,
+        base: 300_000,
+        quote: 0,
+        at_least: 0,
+    };
+    let answer = host
+        .chain
+        .model
+        .clone()
+        .apply(host.chain.time, "alice", &asked)
+        .unwrap()
+        .result;
+    let ex_model::Answer::Enter(e) = answer else {
+        panic!("{answer:?}")
+    };
+    assert!(
+        e.paid_in.base > 0 && e.paid_in.base < 300_000 && e.paid_in.quote > 0,
+        "the entry is to convert: {e:?}"
+    );
+    let time = enters(&mut host, 300_000, 0);
+    assert_eq!(traded(&host).len(), 1, "the conversion is a trade");
+    host.block();
+    let second = pool_line("ENTER", e.paid_in.base, e.paid_in.quote, time);
+    assert_eq!(
+        view.now(&mut host),
+        (vec![second.clone(), first.clone()], current()),
+        "one line, and nothing of the trade in it"
+    );
+
+    // She leaves with half her shares: what the pool paid her, of each token, is what her balances rose by.
+    let held = |host: &Host, token: u32| {
+        host.chain
+            .model
+            .ledger
+            .balance(&Address::spot("alice"), token)
+    };
+    let shares = held(&host, host.chain.model.markets[&1].share_token) / 2;
+    let had = (held(&host, BASE), held(&host, QUOTE));
+    let receipt = host.intent("exit_pool", psio::to_pssz(&(1u32, shares, 0u64, 0u64)));
+    assert_eq!(receipt.state, api::state::APPLIED, "{receipt:?}");
+    let time = host.chain.time;
+    host.block();
+    let got = (held(&host, BASE) - had.0, held(&host, QUOTE) - had.1);
+    assert!(got.0 > 0 && got.1 > 0, "{got:?}");
+    assert_eq!(
+        view.now(&mut host),
+        (
+            vec![pool_line("EXIT", got.0, got.1, time), second, first],
             current()
         )
     );

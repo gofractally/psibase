@@ -312,14 +312,15 @@ OTHER:
 |---|---|---|
 | FILL: a trade the person made as the TAKER (a take; a placing that traded: `order` is then the order it left resting) | `me.history` of `ex+1`, kind `TOOK` | `ex+2`'s rows of the person: the head by its key (the account), then the lines of the page by a range of their keys (account, slot). Never a scan; never more rows than are answered. The newest 148 of a person are kept |
 | PAYOUT: proceeds of the person's orders paid to them (a claim, or a cancel that paid proceeds: `order` names the one order; a `cancelAll` that paid: ONE line with the sums of both tokens, `order` null) | `me.history`, kind `PAID` | the same |
+| ENTER, EXIT: the person entered or left a market's pool (2026-12-20, section 16): `base`, `quote` what was paid into the pool for the shares, or out of it for them | `me.history`, kinds `ENTERED`, `EXITED` | the same |
 | DEPOSIT, WITHDRAW: the person's own transfer into and out of their exchange balance | `me.transfers` of `ex+1`: the token service's range read of the pair (person, `ex`) | Tokens' list of the pair (only where the rows are linked: see "over a real chain" below) |
 
 - NOT A LINE, and nothing pretends otherwise: a placing that only rests;
   a cancel that pays no proceeds; A MAKER'S SINGLE FILLS (nobody keeps
   them: what an order still has resting and what it has ready to collect
   are the order's own row, `orders { remaining claimable }`, and what it
-  was paid before are its PAYOUT lines, which name it); the pool's entries
-  and exits (not built yet).
+  was paid before are its PAYOUT lines, which name it). (The pool's
+  entries and exits were no line until 2026-12-20: section 16.)
 - OF THE TRANSFERS ONLY A DEPOSIT AND A WITHDRAWAL (`memo::decode`): a
   transfer without data into the person's spot row from elsewhere, or out
   of it to the person's own. Every other transfer of the pair (the legs
@@ -1315,3 +1316,56 @@ paid". What the plugin has of it:
 
 NOT RUN for this: any walk in a browser (the walks come at the end of
 point 6). The page shown to people (`ui/mock-dist`) is not built again.
+
+## 16. A pool entered or left is a line (2026-12-20)
+
+Ordered by the coordinator (20 Dec): the plugin produces `Entry.what`
+ENTER and EXIT (the dummy has always logged them; the shape already named
+them). Nothing of the published shape changed but two descriptions
+(`Entry`, `history`: `api/schema.graphql`; `api/schema.bin` is byte for
+byte what it was).
+
+- READ FROM `me.history` like a trade and a payout: `ex+1` answers the
+  kinds `ENTERED` and `EXITED` (`wire::lines` takes the four kinds and
+  refuses any other, as before; `history::Kind`).
+- THE LINE AS A VIEW IS GIVEN IT (`history::entry`): `what` ENTER or EXIT;
+  `market`; `base`, `quote`: what was paid into the pool for the shares
+  (an entry) or out of it for them (an exit), null where nothing; `token`,
+  `amount`: the base where there is some, else the quote (as a payout);
+  `incoming`: FALSE for an entry (it came out of the exchange balance),
+  true for an exit; `side`, `order`, `fee`, `avg` null.
+- AN ENTRY THAT CONVERTS IS ONE LINE, the entry's, with what went into the
+  pool after the conversion: no FILL beside it, no fee, no price. The
+  conversion is a trade of the market (on the tape and in the candles);
+  what it cost the person is in the entry's own answer and preview
+  (`sold`, `bought`, `fee`), not in the history. So the line of an entry
+  with one token says about half of what was given, and the other token
+  beside it: the service's choice, flagged to the coordinator
+  (service/CONTRACT-NOTES.md, "A pool entered or left is a line").
+- THE CREATION OF A MARKET is its pool's first entry: an ENTER line of the
+  maker with the two amounts put in (the service's second flagged choice).
+- THE VIEWS. The page had the row already (`components/account.tsx`:
+  "Enter pool", "Exit pool", both amounts joined by "+"); the dummy now
+  logs the line in the plugin's form (`base`, `quote`, `incoming` false
+  for an entry). The terminal draws both tokens, the second on a line of
+  its own under the first, signed − for an entry and + for an exit.
+- TESTS, each red under the planted faults named:
+  `tests/history.rs::a_pool_entered_or_left_is_a_line_of_what_was_pooled`
+  (an entry in proportion, an entry with base alone that converts, an
+  exit: the mock's entry line saying what was given; its exit's tokens
+  swapped; an entry answered as a payout; the mock leaving the trade's
+  line for an entry that converted; the wire taking an exit for an entry;
+  an entry said to come in; an entry called a payout; an exit said to go
+  out); the terminal's
+  `the_pool_is_entered_with_the_shares_the_preview_says_and_left_by_shares`
+  (one token shown of a pool line; an entry signed +); the dummy's three
+  pool tests and the page's "a pool entered or left is a line of the
+  history" (the dummy's entry said to come in; its line saying one token;
+  its creation leaving no line; the page showing one token). Over the
+  chain: `tests/src/join/walk.rs` (her creation, entry and exit are lines
+  of the service's and of the mock's alike, and the terminal shows two
+  "Enter pool" and one "Exit pool").
+- NOT TESTED: an entry or an exit made on another device is read like a
+  trade made there (by the wallet's word that a balance moved, or her
+  orders' event): the same path as a FILL's, held for FILL by section 4's
+  tests, not played again for a pool line.

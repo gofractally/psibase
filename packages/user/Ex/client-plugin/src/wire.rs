@@ -1003,14 +1003,16 @@ pub fn lines(body: &[u8]) -> Result<(Vec<Line>, Option<Stand>), String> {
     let lines = rows
         .into_iter()
         .map(|l| {
-            let took = match l.kind.as_str() {
-                "TOOK" => true,
-                "PAID" => false,
+            let kind = match l.kind.as_str() {
+                "TOOK" => crate::history::Kind::Took,
+                "PAID" => crate::history::Kind::Paid,
+                "ENTERED" => crate::history::Kind::Entered,
+                "EXITED" => crate::history::Kind::Exited,
                 other => return Err(format!("the exchange's answer: a line of kind {other}")),
             };
             Ok(Line {
                 n: l.n,
-                took,
+                kind,
                 time: l.time,
                 market: l.market,
                 base_token: l.base_token,

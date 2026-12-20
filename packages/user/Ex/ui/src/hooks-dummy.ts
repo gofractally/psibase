@@ -270,6 +270,9 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         if (options.index && !seeding && what !== "DEPOSIT" && what !== "WITHDRAW") return void unsaid.unshift(e);
         entries.unshift(e);
     }
+    /** A pool entered or left: one line. What was paid into it for the shares (out of the exchange balance) or out of it for them, of each token. */
+    const pooled = (what: "ENTER" | "EXIT", market: MarketId, of: { base: TokenId; quote: TokenId }, base: Quantity, quote: Quantity, at?: Time) =>
+        log(what, { market, token: base > 0n ? of.base : of.quote, amount: base > 0n ? base : quote, incoming: what === "EXIT", base: base > 0n ? base : null, quote: quote > 0n ? quote : null }, at); // prettier-ignore
     /** Proceeds of the person's orders paid to them by ONE action: one line, summed by token; of one order, or of several (`order` null). */
     function paidOut(paid: { o: Ord; amount: Quantity }[], order: bigint | null) {
         const got = paid.filter((p) => p.amount > 0n);
@@ -290,7 +293,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         seed = save;
         log("DEPOSIT", { token: 3, amount: 100_000_000n, incoming: true }, NOW - 86460);
         log("DEPOSIT", { token: 2, amount: 300_000_000n, incoming: true }, NOW - 86400);
-        log("ENTER", { market: 1, token: 5, amount: 1_200_000n, incoming: true, base: 1_200_000n, quote: 768_000_000n }, NOW - 40000);
+        pooled("ENTER", 1, SPEC[1], 1_200_000n, 768_000_000n, NOW - 40000);
         log("FILL", { market: 2, side: "SELL", token: 2, amount: 15_990_000n, incoming: true, base: 50_000_000n, quote: 15_990_000n, fee: 50_051n }, NOW - 9100);
         log("PAYOUT", { market: 1, order: 9098n, token: 3, amount: 4_000_000n, incoming: true, base: 4_000_000n }, NOW - 5400);
         log("FILL", { market: 1, side: "BUY", token: 3, amount: 10_000_000n, incoming: true, base: 10_000_000n, quote: 63_984_400n, fee: 64_049n }, NOW - 2600);
@@ -867,7 +870,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             add(spot, base, -baseAmount);
             add(spot, quote, -quoteAmount);
             add(spot, share, baseAmount);
-            log("ENTER", { market: id, token: share, amount: baseAmount, incoming: true, base: baseAmount, quote: quoteAmount });
+            // (a market's creation is its pool's first entry: what was paid into the pool, of each token)
+            pooled("ENTER", id, { base, quote }, baseAmount, quoteAmount);
         }, ...ALL), // prettier-ignore
         place_limit: (order) => send(delay ? 900 : 0, () => place(order, null), ...ALL),
         take: (market, side, amount, worst, atLeast) => send(delay, () => place({ market, mode: "SPOT", side, amount, limit: worst, kind: "STANDARD", expires: null, auto: false }, atLeast), ...ALL),
@@ -925,7 +929,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             Object.assign(m, { X: after.base, Y: after.quote, FX: after.fee_base, FY: after.fee_quote, T: after.shares, K: after.base * after.quote });
             if (e.sold.base > 0n) m.taken.base += e.fee;
             else m.taken.quote += e.fee;
-            log("ENTER", { market, token: m.share, amount: e.shares, incoming: true, base: base - e.returned.base, quote: quote - e.returned.quote, fee: e.fee });
+            // (the line of an entry: what went into the pool for the shares, of each token; nothing of its conversion)
+            pooled("ENTER", market, m, e.paid_in.base, e.paid_in.quote);
         }, "MARKETS", "POOL", "BALANCES"), // prettier-ignore
         exit_pool: (market, shares, atLeastBase, atLeastQuote) => send(delay, () => {
             const m = markets.get(market);
@@ -951,7 +956,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
                 add(spot, m.base, w.base);
                 add(spot, m.quote, w.quote);
             }
-            log("EXIT", { market, token: m.share, amount: shares, incoming: false, base: w.base, quote: w.quote });
+            pooled("EXIT", market, m, w.base, w.quote);
         }, "MARKETS", "POOL", "BALANCES", "EXITS"), // prettier-ignore
         forget_history: () => Promise.resolve(true),
         to_margin: (market, token, amount) => marginOf(market) ? marginNotOpen() : send(delay, () => {

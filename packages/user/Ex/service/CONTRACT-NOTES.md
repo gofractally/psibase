@@ -504,7 +504,8 @@ in 8kb circular buffer in a single row in the DB".
 - WHAT IS KEPT. For each account that ever took or was paid: ONE HEAD ROW (`PersonTable`, key the
   account: how many lines it ever wrote) and ONE ROW A LINE (`LineTable`, key (account, slot),
   slot = the line's number mod 148): the account's newest 148 lines (`ex_index::person::LINES`,
-  the one place that says how many). A line is one of two things the account itself did that no
+  the one place that says how many). A line is one of two things (four since 2026-12-20: "A
+  pool entered or left is a line", below) the account itself did that no
   row of `ex` keeps: it traded as the TAKER (a take; a placing that traded: the trade's own
   figures as on the tape, and the order the placing left resting), or proceeds of its orders
   were PAID to it (a claim, a cancel, a `cancelAll`: what was paid of each token; the one order,
@@ -598,6 +599,68 @@ in 8kb circular buffer in a single row in the DB".
 - NOT TESTED, and why: that no timer reads the history (nothing can show the absence of one;
   where the reads are made is in the plugin's notes); that the five public events carry no
   account (a rule for whoever changes `mod ui`, as above).
+
+### A pool entered or left is a line (2026-12-20)
+
+Ordered by the coordinator (list of 20 Dec): `LINE_ENTERED = 3`, `LINE_EXITED = 4`, a trailing
+`pooled` on the record, `ex+2`'s writer, `ex+1`'s kinds. A third and a fourth thing the account
+itself did that no row of `ex` keeps: it ENTERED a market's pool, it LEFT one.
+
+- WHAT THE LINE SAYS: what was POOLED, of each token, and nothing else (`time`, `market`,
+  `base`, `quote`; `seq`, `side`, `px`, `fee` and `order` are 0). ENTERED: what went into the
+  pool's rows for the shares (the action's own answer, `paidIn`). EXITED: what the shares were
+  paid out of the pool (what arrives in the leaver's balance). The line's own 55 bytes are as
+  they were: `kind` took two more values, no field was added, so no row of `ex+2` changes shape.
+- TWO CHOICES OF OURS, to be confirmed or turned:
+  1. AN ENTRY'S FIGURE IS WHAT WAS PAID IN FOR THE SHARES, not what the person's balance moved
+     by. An entry with one token sells about half of it to the pool first: the balance of the
+     token given falls by all of it, and the line says about half of it and the other token
+     beside it (2,000,000 of base given: the line says about 1,000,000 base and the quote the
+     other half bought). The two differ by the conversion, which is a trade on the tape; its
+     fee is in the entry's answer and in no line. The other choice (the net movement of each
+     token) would say a figure the pool never got and would hide the half that was converted.
+  2. `createMarket` LEAVES AN ENTERED LINE of the maker, with the two amounts it put in: the
+     creation is the pool's first entry (the dummy has always shown it so). Taking it out is
+     one expression in `rules::create_market`.
+- WHAT WRITES IT: the record the action hands anyway (`createMarket`, `enterPool`,
+  `enterInProportion`, `exitPool` each change the pool and so always handed one). The record
+  gained ONE field, its last: `pooled: Option<Pooled { base, quote }>`, present with
+  `LINE_ENTERED` and `LINE_EXITED` and with no other line. A record without it is the 91 bytes
+  it always was (pssz leaves a trailing absent optional out); with it the record is 109 bytes
+  and names its sender, as a take's does. No new record, no new kind of record, no new gas figure stated.
+  AN ENTRY THAT CONVERTED hands ONE record of kind `TRADED`: the trade's own figures for the
+  tape and the candles, as before, and `line = LINE_ENTERED` with `pooled` for the line. `ex+2`
+  writes the line from `pooled` alone.
+- THE WRITER (`ex+2`, `index`) refuses ("not a record") a pool line without `pooled`, `pooled`
+  with any other line, and a line over 4.
+- THE READ: `ex+1`'s `LineKind` has `ENTERED` and `EXITED`; nothing else of `me.history`
+  changed (same rows, same range reads, answered to the person alone).
+- WHO IS NAMED WHERE is unchanged: the five public events and the tape name nobody; the records
+  of a creation, an entry and an exit now name their sender, whom the block already names as
+  the action's sender, and only `ex+2`'s writer reads a record.
+- THE COST. Each creation, entry and exit now also writes the sender's line: the head read, one
+  line row put, the head put (87 bytes a line up to the person's 148th, 36 once for the head,
+  then 0), as a take's record does. These records state `index::GAS` (1,000,000) as before.
+  A pool change without a trade wrote 7 rows, 567 bytes; an entry or an exit now writes 9, 690.
+  NOT MEASURED AGAIN YET: the dearest record is still a trade with the sender's line, which an
+  entry's conversion at full lists now equals but for the 18 bytes of `pooled`; the test of
+  1,445 exits (`a_markets_first_trade_makes_its_ring_when_its_points_are_full`) now writes a
+  line with each and passes at the limit. The figures are measured once more at the final tip.
+- THE TESTS (`tests/src/lines.rs`), each red under the planted faults named:
+  - `a_pool_entered_or_left_is_a_line_of_what_was_pooled` (a chain: a creation; an entry in
+    proportion; an entry with base alone, whose conversion is on the tape by the one record;
+    `enterInProportion`; an exit; the rows as `ex+2` holds them): the entry leaving no line;
+    the exit leaving none; the creation leaving none; the entry's line saying what was given;
+    an entry that converted leaving no line; the exit's tokens swapped; the pool line written
+    from the trade's figures; the pool line keeping the trade's seq and fee; an exit answered
+    as an entry; an entry answered as a payout.
+  - `the_writer_takes_what_was_pooled_with_a_pool_line_and_with_no_other` (a chain; the action
+    pushed in a transaction with twelve records): a pool line without `pooled` taken;
+    `pooled` taken with another line; a line of 5 taken; `pooled` not the record's last
+    field (the record without it is then 92 bytes, not 91).
+  - `a_persons_lines_are_their_own_takes_and_their_orders_payouts` now begins with the maker's
+    creation line; `join::walk` holds the service and the mock to the same lines, kinds
+    included (the mock's creation leaving no line turns it red).
 
 ## Rule 8's last line: an order that is paid stands at its level's figure (2026-12-19)
 

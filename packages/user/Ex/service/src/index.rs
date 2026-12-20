@@ -8,11 +8,13 @@
 //! taker, and an order's row is gone once it is paid out, so what a person
 //! did is told to the index service in the record their own action hands
 //! over: `sender`, `line` and `order`. A take, and a placing that traded,
-//! ride the record the action hands anyway. A claim, or a cancel, that
-//! PAID PROCEEDS hands one record for it (kind [`PAID`] where the action
-//! changed nothing else the index keeps). Nothing is handed for a maker's
-//! fill (no fill knows its makers), for a placing that only rests, or for
-//! a cancel that paid no proceeds.
+//! ride the record the action hands anyway; so do an entry into a pool
+//! (the market's creation is its first) and an exit from it, with what
+//! was pooled ([`Pooled`]). A claim, or a cancel, that PAID PROCEEDS hands
+//! one record for it (kind [`PAID`] where the action changed nothing else
+//! the index keeps). Nothing is handed for a maker's fill (no fill knows
+//! its makers), for a placing that only rests, or for a cancel that paid
+//! no proceeds.
 //!
 //! WHO IS NAMED WHERE. The five public events and the tape name nobody,
 //! as before. This record names the sender of the action that hands it,
@@ -60,6 +62,11 @@ pub const THREAD: u32 = 2;
 /// is the measured figure and 38%): the count is the compiled code's, so a
 /// new compiler or library moves it, and the two tests fail if it ever
 /// passes the limit.
+///
+/// SINCE THE POOL LINES (2026-12-20) an entry and an exit write the
+/// sender's line too (the same three steps a take's record makes), and
+/// their record is 109 bytes: the branches a record chooses between are
+/// the same, and the dearest is still a trade with its sender's line.
 pub const GAS: u64 = 1_000_000;
 
 /// The most gas the indexing of a record of kind [`PAID`] may use: a
@@ -98,6 +105,32 @@ pub const LINE_TOOK: u8 = 1;
 /// unfilled); `order` is the one order, 0: the orders of a `cancelAll`,
 /// summed.
 pub const LINE_PAID: u8 = 2;
+/// The sender ENTERED the market's pool (`enterPool`, `enterInProportion`;
+/// `createMarket`, which is the pool's first entry): `pooled` is what was
+/// paid into the pool for the shares, of each token. Where the entry
+/// converted, the record is the conversion's trade ([`TRADED`]) and
+/// `traded_base`, `traded_quote`, `fee`, `px` and `seq` are that trade's.
+pub const LINE_ENTERED: u8 = 3;
+/// The sender LEFT the market's pool (`exitPool`): `pooled` is what the
+/// shares were paid out of the pool, of each token.
+pub const LINE_EXITED: u8 = 4;
+
+/// What an entry paid into a pool, or an exit was paid out of it.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+)]
+pub struct Pooled {
+    pub base: u64,
+    pub quote: u64,
+}
 
 /// One record. `TRADED`: a trade (event 3, but `poolBase` and `levels`,
 /// which the index does not keep: list (16)) with the pool as the action
@@ -137,8 +170,13 @@ pub struct Record {
     /// The action's sender where it leaves a line of theirs (`line`); 0
     /// with [`LINE_NONE`].
     pub sender: AccountNumber,
-    /// What the sender's line is: [`LINE_NONE`], [`LINE_TOOK`], [`LINE_PAID`].
+    /// What the sender's line is: [`LINE_NONE`], [`LINE_TOOK`],
+    /// [`LINE_PAID`], [`LINE_ENTERED`], [`LINE_EXITED`].
     pub line: u8,
     /// The order of the line (see `line`); 0: none.
     pub order: u64,
+    /// With [`LINE_ENTERED`] and [`LINE_EXITED`], and with no other line:
+    /// what was pooled. (The record's LAST field, and optional: a record
+    /// without it is the bytes it always was.)
+    pub pooled: Option<Pooled>,
 }

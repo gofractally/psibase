@@ -662,7 +662,8 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
             .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
             .unwrap_or_else(|| panic!("a number: {v}"))
     };
-    // (What a line gives the person: a buy the base, a sell the quote; a payout what was paid.)
+    // (What a line gives the person: a buy the base, a sell the quote; a payout what was paid; a pool
+    // entered or left what was pooled.)
     let chains: Vec<(String, u32, u64, u64)> = said
         .iter()
         .map(|l| {
@@ -670,7 +671,14 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
             let took = l["kind"] == "TOOK";
             let of_base = if took { l["side"] == "BUY" } else { base != 0 };
             (
-                if took { "FILL" } else { "PAYOUT" }.to_string(),
+                match l["kind"].as_str() {
+                    Some("TOOK") => "FILL",
+                    Some("PAID") => "PAYOUT",
+                    Some("ENTERED") => "ENTER",
+                    Some("EXITED") => "EXIT",
+                    other => panic!("a line of kind {other:?}"),
+                }
+                .to_string(),
                 number(&l["time"]) as u32,
                 number(&l[if of_base { "baseToken" } else { "quoteToken" }]),
                 if of_base { base } else { quote },
@@ -681,6 +689,15 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
     assert!(
         kinds.contains(&"FILL") && kinds.contains(&"PAYOUT"),
         "she traded and was paid out above: {kinds:?}"
+    );
+    // (She made the market, which is its pool's first entry, entered the pool and left it.)
+    assert_eq!(
+        (
+            kinds.iter().filter(|k| **k == "ENTER").count(),
+            kinds.iter().filter(|k| **k == "EXIT").count()
+        ),
+        (2, 1),
+        "{kinds:?}"
     );
     assert!(open.model.history_known);
     let shown: Vec<(String, u32, u64, u64)> = open
@@ -699,6 +716,15 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
             .filter(|l| l.contains("Bought") || l.contains("Sold"))
             .count(),
         kinds.iter().filter(|k| **k == "FILL").count(),
+        "{}",
+        open.text()
+    );
+    assert_eq!(
+        (
+            text.iter().filter(|l| l.contains("Enter pool")).count(),
+            text.iter().filter(|l| l.contains("Exit pool")).count()
+        ),
+        (2, 1),
         "{}",
         open.text()
     );

@@ -535,6 +535,7 @@ fn only_the_newest_trades_candles_and_points_are_kept(chain: Chain) -> Result<()
         sender: bob,
         line: crate::index::LINE_TOOK,
         order: 1,
+        pooled: None,
     };
     println!(
         "MEASURE ex record handed over: {} bytes",

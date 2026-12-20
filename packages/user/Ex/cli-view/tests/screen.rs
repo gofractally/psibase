@@ -1646,6 +1646,57 @@ fn the_pool_is_entered_with_the_shares_the_preview_says_and_left_by_shares() {
         open.host.chain.model.markets[&1].share_token,
     );
     assert_eq!(left, held - (held + 1) / 100);
+    // THE HISTORY HAS BOTH, each with what was pooled of each token, the second under the first: an entry
+    // paid it out of her exchange balance (−), an exit was paid it (+). Newest first.
+    open.keys("Esc Esc 4");
+    open.block();
+    let pooled: Vec<(String, Option<u64>, Option<u64>)> = open
+        .model
+        .history
+        .iter()
+        .map(|e| (e.what.clone(), e.base, e.quote))
+        .collect();
+    let [(exit, Some(out_base), Some(out_quote)), (enter, Some(in_base), Some(in_quote))] =
+        &pooled[..]
+    else {
+        panic!("her two lines: {pooled:?}")
+    };
+    assert_eq!((exit.as_str(), enter.as_str()), ("EXIT", "ENTER"));
+    assert_eq!(
+        (*in_base, *in_quote),
+        preview.paid_in,
+        "what the preview said would be paid in"
+    );
+    let shown = lines(&open.model);
+    let at = |with: &str| shown.iter().position(|l| l.contains(with)).unwrap();
+    assert!(at("Exit pool") < at("Enter pool"), "{}", open.text());
+    for (word, sign, base, quote) in [
+        ("Enter pool", "−", *in_base, *in_quote),
+        ("Exit pool", "+", *out_base, *out_quote),
+    ] {
+        assert_eq!(
+            cells(&shown[at(word)])[2..],
+            [
+                word.split(' ').next().unwrap(),
+                "pool",
+                "issuer.#1/issuer.#2",
+                &format!("{sign}{}", model::amount(base, 4, 4))[..],
+                "issuer.#1",
+                "—"
+            ],
+            "{}",
+            open.text()
+        );
+        assert_eq!(
+            cells(&shown[at(word) + 1]),
+            [
+                &format!("{sign}{}", model::amount(quote, 2, 2))[..],
+                "issuer.#2"
+            ],
+            "{}",
+            open.text()
+        );
+    }
 }
 
 /// TWO TOKENS FAR APART IN PLACES AND IN WORTH: token 1 has 4 places, token 2 has 8 and one of it pays for about
