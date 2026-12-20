@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { knownWho, welcomeShown, ASK_AGAIN_MS, MAX_SHOWN_PATH, askRuling, askedFrom, askedOnce, asksStandingFirst, unframedGets, stillWhereAsked, blockWords, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, waitsForStore, SIGN_CALL, accountControl, helloTo, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, SENT_KEY, SENT_MS, MAX_SENT_PLACE } from "./arrive";
+import { knownWho, welcomeShown, ASK_AGAIN_MS, MAX_SHOWN_PATH, askRuling, askedFrom, askedOnce, asksStandingFirst, unframedGets, stillWhereAsked, blockWords, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, waitsForStore, SIGN_CALL, accountControl, helloTo, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, SENT_KEY, SENT_MS, MAX_SENT_PLACE } from "./arrive";
 
 describe("only an app the person has installed is framed", () => {
     it("frames an app that is in the account's list", () => {
@@ -291,6 +291,27 @@ describe("what says a visitor's app was sent to sign in: the sign-in page's own 
     it("nothing else that page says is the asking", () => {
         for (const said of [null, undefined, "go", 1, [], {}, { dock: 1, type: "ask-word" }, { dock: 1, type: "route", path: "/sign-in.html" }, { dock: 1, type: "height", height: 800 }, { dock: 1, type: "account", want: "sign-in" }, { dock: 1, type: "account" }, { dock: 2, type: "account", want: "go" }, { type: "account", want: "go" }, { dock: 1, type: "go", want: "go" }])
             expect(signInAsksTab(SIGN_IN, SIGN_IN, APP, said)).toBe(false);
+    });
+});
+
+describe("an app's own page, which did come up, asks the dock for sign-in (the library's account.signIn): what it gets", () => {
+    it("the library's asking is the one word of signing in and up, or of switching; nothing else a page says of the account is it", () => {
+        expect(pageAsksSignIn("sign-in")).toBe(true);
+        expect(pageAsksSignIn("switch")).toBe(true);
+        // (The sign-in page's own asking for the tab, "Account & keys", signing out: each has its own rule.)
+        for (const want of ["go", "manage", "sign-out", "", "sign-up", "SIGN-IN", "sign-in ", undefined, null, 1, true, {}, ["sign-in"], { want: "sign-in" }]) expect(pageAsksSignIn(want)).toBe(false);
+    });
+    it("AN ACCOUNT: its own panel, as before, and never a round", () => {
+        expect(pageAskGets("alice")).toBe("panel");
+        expect(pageAskGets(knownWho(true, "alice"))).toBe("panel");
+    });
+    it("A VISITOR KNOWN TO BE ONE: the dock's own round, which is ruled once for a place", () => {
+        expect(pageAskGets(null)).toBe("round");
+        expect(pageAskGets(knownWho(true, null))).toBe("round");
+    });
+    it("WHILE IT IS NOT KNOWN WHO IS SIGNED IN: nothing; somebody who is signed in, on a slow line, is not sent to sign in", () => {
+        expect(pageAskGets(undefined)).toBe("nothing");
+        expect(pageAskGets(knownWho(false, null))).toBe("nothing");
     });
 });
 

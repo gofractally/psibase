@@ -49,6 +49,7 @@ import { createRequire } from "node:module";
 import tls from "node:tls";
 import { fileURLToPath } from "node:url";
 
+import { atRest, press as pressByTheLibrary, reds } from "../../../system/MultiAuth/ui/e2e/press.mjs";
 import { firstContact } from "../../Supervisor/ui/e2e/first-contact.mjs";
 import { hashedName, kindOf, numberText, readableName } from "../../Tokens/ui/e2e/names.mjs";
 import { softPasskeys } from "../../Vault/e2e/soft-passkey.mjs";
@@ -95,7 +96,7 @@ const SECRETS = [SUBJECT, BODY.split("\n")[0], BODY.split("\n")[1], REPLY];
 
 let failed = 0,
     passed = 0;
-const reds = [];
+// (The reds are kept in the walks' library's list, `reds`: what its press says of a panel's row is among this walk's.)
 const check = (ok, what) => {
     if (!ok) throw new Error(what);
 };
@@ -239,17 +240,19 @@ const person = async (label, name) => {
 };
 
 // ------------------------------------------------------------------ looking, then pressing where it is drawn
-/** Where a thing is once it has stopped moving (a panel that drops down from under the bar is measured where it comes to rest): the same box on two frames in a row, 3 s at the most. */
-const atRest = async (page, loc) => {
-    let box = await loc.boundingBox();
-    for (const end = Date.now() + 3000; Date.now() < end; ) {
-        await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
-        const next = await loc.boundingBox();
-        const still = !!box && !!next && box.x === next.x && box.y === next.y && box.width === next.width && box.height === next.height;
-        box = next;
-        if (still) break;
-    }
-    return box;
+// (WHERE A THING IS ONCE IT HAS STOPPED MOVING, `atRest`, is the walks' library's (MultiAuth ui/e2e/press.mjs): a panel
+// that drops down from under the bar is drawn at its closed place for its first frames, and two looks that agree
+// there are not rest.)
+/**
+ * A ROW OF ONE OF HOME'S PANELS is pressed by the library's own press: once its panel is at rest, where the row is
+ * drawn then, and a row the dock drew anew under the look is found again. What it says as a RED is among this
+ * walk's, and the press is counted as the person's.
+ */
+const pressRow = async (p, loc, what) => {
+    const counted = { tag: `${tag.slice(0, -1)} ${p.label}]`, presses: 0 };
+    const label = await pressByTheLibrary(counted, p.page, p.page, loc.first(), what);
+    p.presses += counted.presses;
+    return label;
 };
 /** A press on what is drawn in the window (`loc`: of the page or of a frame of it). Not in the window without scrolling: a RED. */
 const press = async (p, loc, what) => {
@@ -356,7 +359,7 @@ const homeScreen = async (p) => {
     if (await page.locator("#store-screen:not([hidden]) #store-back").isVisible().catch(() => false)) await press(p, page.locator("#store-back"), 'the store\'s list: "‹ Home"');
     else {
         if (!(await page.locator("#panel-net.open").count())) await press(p, page.locator("#net"), "Home's bar: the network's button");
-        await press(p, page.locator('#panel-net.open [data-do="desktop"]:visible'), 'the network\'s panel: "Home"');
+        await pressRow(p, page.locator('#panel-net.open [data-do="desktop"]:visible'), 'the network\'s panel: "Home"');
     }
     await until("Home's home screen did not come to the front", () => homeScreenUp(page));
 };
