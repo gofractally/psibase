@@ -122,6 +122,7 @@ set(UI_PROJECTS
     system/Accounts/ui:Accounts_js
     system/AuthDelegate/ui:AuthDelegate_js
     user/Profiles/ui:Profiles_js
+    user/Psi/ui:Psi_js
     user/Forum/ui:Forum_js
     user/Chat/ui:Chat_js
     user/Mail/ui:Mail_js
@@ -337,6 +338,15 @@ psibase_page_queries(AppStore_js
     SDL ${APPSTORE_DIR}/client-plugin/api/schema.graphql
     QUERIES ${APPSTORE_DIR}/ui/src/queries
     OUT ${APPSTORE_DIR}/ui/src/generated
+)
+# psi's page: its live queries (packages/user/Psi/ui/src/queries), prepared the
+# same way against the schema psi's client plugin publishes.
+set(PSI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Psi)
+psibase_page_queries(Psi_js
+    SCHEMA ${PSI_DIR}/client-plugin/api/schema.bin
+    SDL ${PSI_DIR}/client-plugin/api/schema.graphql
+    QUERIES ${PSI_DIR}/ui/src/queries
+    OUT ${PSI_DIR}/ui/src/generated
 )
 
 # The example and test of the step above (tools/page-queries-example): a
