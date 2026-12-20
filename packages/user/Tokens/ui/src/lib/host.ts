@@ -7,9 +7,14 @@
 //   own host the browser follows it; under the dock the library hands it
 //   to the dock, which shows that app. A page never calls
 //   `location.assign` with another app's address.
-// - A page that must go back to where a request came from (`leaveTo`)
-//   does so here, so that the day the host does it (the dock takes the
-//   frame away; `host::dismiss_to`) is a change to this file alone.
+// - A page that ends on a result another app waits for (an invoice
+//   paid, a permission allowed, a deposit made) has ONE PLAIN LINK back
+//   to that app and moves nobody by itself: the same rule.
+// - THE QUESTION'S SHEET (`/approve.html`) is the one page that still
+//   leaves by itself, where it is the tab's own document (`leaveTo`):
+//   that trip is the host's and goes with it (gofractally/psibase#2892);
+//   under the dock the sheet does not navigate, its host takes the frame
+//   away when the plugin says the request is decided.
 
 // (By its file: the library's index needs a browser, and this module is
 // also read by tests that have none.)
@@ -43,10 +48,11 @@ export const appLink = (
 };
 
 /**
- * Leaves this page for an address a RECORD of the wallet's plugin gave
- * (where a request came from). Under the dock a framed page does not
- * navigate: its host takes the frame away when the plugin says the
- * request is decided, so this does nothing there.
+ * THE QUESTION'S SHEET leaves for an address a RECORD of the wallet's
+ * plugin gave (where a request came from), and nothing else calls this.
+ * Under the dock a framed page does not navigate: its host takes the
+ * frame away when the plugin says the request is decided, so this does
+ * nothing there.
  */
 export const leaveTo = (address: string, win: Window = window) => {
     if (framed(win)) return;
