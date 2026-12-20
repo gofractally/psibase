@@ -16,7 +16,7 @@ import {
     withdrawalProgressText,
 } from "@/lib/bridge";
 import { bridgePlugin, u64Arg } from "@/lib/bridge-plugin";
-import { payoutKey, payoutStateText, proofStateText } from "@/lib/proofs";
+import { payoutButtonText, payoutKey, payoutStateText, proofButtonText, proofStateText } from "@/lib/proofs";
 import { relativeTime } from "@/lib/words";
 
 import { cn } from "@shared/lib/utils";
@@ -182,8 +182,9 @@ export const BridgeSection = () => {
                     ) : (
                         <ul className="mt-2 max-w-xl divide-y" data-testid="in-progress">
                             {bridge.deposits.map((d) => {
-                                // Deep enough on Bitcoin: what is left is its proof here, which this page
-                                // brings itself (hooks/use-own-proofs.tsx) unless the person turned that off.
+                                // Deep enough on Bitcoin: what is left is its proof here, which waits for the
+                                // person's press (a transaction on their fuel), unless they switched on that this
+                                // page sends it without asking (hooks/use-own-proofs.tsx).
                                 const deep = d.confirmations >= state.required;
                                 const proof = proofs.states[outpointOf(d)];
                                 return (
@@ -202,16 +203,16 @@ export const BridgeSection = () => {
                                                 onClick={() => proofs.prove(d)}
                                                 data-testid="prove-deposit"
                                             >
-                                                {proof?.kind === "failed" ? "Try again" : "Prove it now"}
+                                                {proofButtonText(proof)}
                                             </Button>
                                         )}
                                     </li>
                                 );
                             })}
                             {overview.mine.withdrawals.map((w) => {
-                                // Signed by two: the payment is whole. This page sends it to Bitcoin and
-                                // proves it (hooks/use-own-proofs.tsx), the oldest batch first, unless the
-                                // person turned that off.
+                                // Signed by two: the payment is whole. Sending it to Bitcoin and proving it
+                                // here each wait for the person's press, the oldest batch first, unless they
+                                // switched on that this page does both without asking (hooks/use-own-proofs.tsx).
                                 const mine = w.status === 1 && w.signed >= 2 && proofs.payout?.batch === w.batch;
                                 const payout = mine ? proofs.states[payoutKey(w.batch)] : undefined;
                                 return (
@@ -242,7 +243,7 @@ export const BridgeSection = () => {
                                                 onClick={proofs.settle}
                                                 data-testid="settle-payout"
                                             >
-                                                {payout?.kind === "failed" ? "Try again" : payout?.kind === "waiting" ? "Look again" : "Send it now"}
+                                                {payoutButtonText(payout)}
                                             </Button>
                                         )}
                                     </li>

@@ -497,15 +497,22 @@ await step(a, 'In progress follows the deposit: "0 of 2 confirmations" in the me
     await shot("05-deposit-in-progress");
 });
 
-await step(a, "EACH PERSON BRINGS THEIR OWN PROOF: when Bitcoin has made the payment deep enough, the page itself brings the two block headers the relay lacks and the proof, in one transaction signed as the account; nobody else does anything, and the bridge holds the deposit", async () => {
+await step(a, 'NOTHING IS SENT WITH NOBODY PRESSING: when Bitcoin has made the payment deep enough, the line says its proof waits for the person and what it costs them, the relay stands still and nothing is held. EACH PERSON BRINGS THEIR OWN PROOF: at "Prove it now" the page brings the two block headers the relay lacks and the proof, in one transaction signed as the account; nobody else does anything, and the bridge holds the deposit', async () => {
     const second = side("quiet");
-    // FAULT CAUGHT: the page waits for somebody else's relayer and publisher (the row would say "waiting for its
-    // proof here" for ever: nobody in this walk brings a header or a proof); the headers and the proof go in two
-    // transactions and the second is never sent; the proof names the block's hash or a sibling with its bytes in
-    // the wrong order (the chain refuses it and the row says its proof failed); the deposit address was not this
-    // account's (the credit goes elsewhere and this one still holds 0).
+    // FAULT CAUGHT: the page's part on for a person who never switched it on (this account was made in this walk and
+    // chose nothing): a transaction signed as them, on their fuel, that nobody pressed for. The line would say
+    // "bringing…" and go, and never say that it waits for the person; the relay would move and the deposit be held.
     // (The wallet looks at Bitcoin again, which is how it learns the payment is two deep; nothing else is pressed.)
-    await progressIs("credited by the page's own proof", []);
+    await progressIs("deep enough, and waiting for the person", ["Deposit 0.01 2 of 2 confirmations, waiting for you to prove it (uses your fuel)"]);
+    await shows("the relay line, with nothing sent", relay, (have) => have.startsWith(`Relay: Bitcoin block ${relayBefore},`));
+    check((await held()) === "0 btc", `before the press the bridge holds ${await held()}`);
+    await shows("the line's button", () => text(app().getByTestId("prove-deposit")), "Prove it now");
+    // FAULT CAUGHT: the press looks and sends nothing; the headers and the proof go in two transactions and the
+    // second is never sent; the proof names the block's hash or a sibling with its bytes in the wrong order (the
+    // chain refuses it and the row says its proof failed); the deposit address was not this account's (the credit
+    // goes elsewhere and this one still holds 0). Nobody in this walk brings a header or a proof but this press.
+    await app().getByTestId("prove-deposit").click();
+    await progressIs("credited by the person's own proof", []);
     // FAULT CAUGHT: the relay learned nothing from the proof's transaction (the headers were not in it).
     await shows("the relay line", relay, (have) => have.startsWith(`Relay: Bitcoin block ${second.height},`));
     check(second.height === relayBefore + 2, `the relay was at ${relayBefore} and Bitcoin is at ${second.height}`);
@@ -517,7 +524,7 @@ await step(a, "EACH PERSON BRINGS THEIR OWN PROOF: when Bitcoin has made the pay
     credited = sats;
     check(prompts() === 0, `proving asked for the passkey ${prompts()} times`);
     await shot("06-held");
-    return `${now} held; the relay went from block ${relayBefore} to ${second.height} by the page's own transaction`;
+    return `nothing sent until the press; then ${now} held, and the relay went from block ${relayBefore} to ${second.height} by the page's own transaction`;
 });
 
 await step(a, "a withdrawal that is in no batch yet can be taken back: Cancel is on its line, and what was set aside is held for the account again", async () => {
@@ -559,7 +566,7 @@ await step(a, "Move bitcoin out pays the wallet's own next address unless anothe
     await shows("what the bridge still holds", held, `${btcText(credited - 510100n)} btc`);
 });
 
-await step(a, 'the withdrawal in progress names its batch and its signatures: "batch 1, signed 0 of 3"; when two providers have signed, THE PAGE ITSELF SENDS THE PAYMENT TO BITCOIN: nobody else broadcasts it', async () => {
+await step(a, 'the withdrawal in progress names its batch and its signatures: "batch 1, signed 0 of 3"; when two providers have signed, the line says the payment waits for the person and NOTHING IS SENT TO BITCOIN; at "Send it now" THE PAGE SENDS THE PAYMENT TO BITCOIN: nobody else broadcasts it', async () => {
     const { batch } = side("batch");
     // FAULT CAUGHT: the batch or the count of signatures is not read from the chain (a fixed text, or the count of
     // signing REQUESTS, which is 2 as soon as they are asked for).
@@ -569,21 +576,28 @@ await step(a, 'the withdrawal in progress names its batch and its signatures: "b
     const sentBefore = posted.length;
     const gathered = side("gather");
     payout.raw = gathered.raw;
+    payout.batch = batch;
     payout.txid = txidOf(btc.Transaction.fromRaw(hex.decode(gathered.raw), PARSE));
     // (What the payout spends that this run never saw: the bridge's, by its plan.)
     for (const input of gathered.inputs) if (!coinAt(input.txid, input.vout)) before.set(`${input.txid}:${input.vout}`, { ...someone, value: input.value });
+    // FAULT CAUGHT: the page sends for a person who never switched that on (the line would go straight to "Sent to
+    // Bitcoin" and the server would have the payment); the bridge's word that two have signed does not reach the
+    // page (the line would stay at "signed 0 of 3"). NOTHING IS PRESSED up to here.
+    await progressIs("signed, and waiting for the person", [`Withdraw 0.005 batch ${batch}, signed 2 of 3, waiting for you to send it to Bitcoin`], false);
+    check(posted.length === sentBefore, `${posted.length - sentBefore} transactions were sent to Bitcoin with nobody pressing`);
+    await shows("the line's button", () => text(app().getByTestId("settle-payout")), "Send it now");
     // FAULT CAUGHT: a signed payment sits on this network until somebody else sends it to Bitcoin (nobody in this
-    // walk does: the row would say "signed 2 of 3" for ever); the page sends something other than the transaction
-    // the signers signed; it is sent again at every look. NOTHING IS PRESSED: the bridge's word that two have signed
-    // is what has the page read the whole transaction and send it to its own Bitcoin server.
-    await progressIs("signed, and sent to Bitcoin by the page", [`Withdraw 0.005 batch ${batch}, signed 2 of 3, Sent to Bitcoin, waiting for a block`], false);
+    // walk does); the page sends something other than the transaction the signers signed; it is sent again at
+    // every look.
+    await app().getByTestId("settle-payout").click();
+    await progressIs("sent to Bitcoin at the press", [`Withdraw 0.005 batch ${batch}, signed 2 of 3, Sent to Bitcoin, waiting for a block`], false);
     const sent = posted.slice(sentBefore);
     check(sent.length === 1 && sent[0] === payout.raw, `the page sent ${sent.length} transactions to Bitcoin${sent.length ? `, the first ${sent[0] === payout.raw ? "being" : "NOT being"} the batch's` : ""}`);
     check(txs.some((t) => t.txid === payout.txid), `the server does not have ${payout.txid}`);
     await shot("08-withdraw-signed");
 });
 
-await step(a, "EACH PERSON BRINGS THEIR OWN PROOF, OUT AS IN: Bitcoin confirms the payment in blocks NOBODY brings to the relay; the page brings the headers and the payment's proof in one transaction; nothing is in progress, the unused fee is back, and the bitcoin is in the wallet", async () => {
+await step(a, 'OUT AS IN: Bitcoin confirms the payment in blocks NOBODY brings to the relay, and the line says its proof waits for the person and what it costs them; nothing is sent. THE SWITCH: "Send my proofs without asking" is off and says so; switched on, the page brings the headers and the payment\'s proof in one transaction with nothing else pressed; nothing is in progress, the unused fee is back, and the bitcoin is in the wallet', async () => {
     const tx = btc.Transaction.fromRaw(hex.decode(payout.raw), PARSE);
     const paid = Array.from({ length: tx.outputsLength }, (_, i) => ({ to: addressOf(hex.encode(tx.getOutput(i).script)), sats: tx.getOutput(i).amount }));
     check(paid[0].to === payout.to && paid[0].sats === 500000n, `the bridge's transaction pays ${paid.map((o) => `${o.to}=${o.sats}`).join(", ")}`);
@@ -592,10 +606,24 @@ await step(a, "EACH PERSON BRINGS THEIR OWN PROOF, OUT AS IN: Bitcoin confirms t
     const first = side("quiet", payout.raw);
     confirm(payout.txid, first.height);
     const second = side("quiet");
-    // FAULT CAUGHT: the page waits for somebody else to prove the payment (the row would stay for ever: nobody in
-    // this walk brings a header or calls `complete`); the proof is sent without the headers it stands on.
-    // (The wallet looks at Bitcoin again, which is how it learns the payment is two deep; nothing else is pressed.)
-    await progressIs("settled by the page's own proof", []);
+    // FAULT CAUGHT: the proof sent for a person who never switched that on (the row would go, and the relay move);
+    // the page not looking at Bitcoin again for a payment it sent (the row would say "Sent to Bitcoin, waiting for
+    // a block" for ever, and the person would not know there is something to press).
+    // (The wallet looks at Bitcoin again, which is how the page learns the payment is two deep; nothing else is pressed.)
+    await progressIs("confirmed on Bitcoin, and waiting for the person", [`Withdraw 0.005 batch ${payout.batch}, signed 2 of 3, confirmed on Bitcoin, waiting for you to prove it (uses your fuel)`]);
+    await shows("the relay line, with nothing sent", relay, (have) => have.startsWith(`Relay: Bitcoin block ${relayWas},`));
+    await shows("the line's button", () => text(app().getByTestId("settle-payout")), "Prove it now");
+    // THE SWITCH. FAULT CAUGHT: it reads on for a person who never chose, or says nothing of what it does and at
+    // whose cost; switched on, the page still waits (the row would stay for ever: nobody in this walk brings a
+    // header or calls `complete`, and nothing but the switch is pressed); the proof is sent without the headers it
+    // stands on.
+    await app().getByTestId("tab-relay").click();
+    const part = app().getByTestId("own-proofs");
+    check((await part.getAttribute("aria-checked")) === "false", `"Send my proofs without asking" is ${await part.getAttribute("aria-checked")} for a person who never chose`);
+    await shows("what the switch says, off", () => text(app().getByTestId("own-proofs-says")), "Off: each waits for your press.");
+    await part.click();
+    await shows("what the switch says, on", () => text(app().getByTestId("own-proofs-says")), "On: sent as soon as each can be made, while this page is open, on your fuel.");
+    await progressIs("settled by the page's own proof, once switched on", [], false);
     await shows("the relay line", relay, (have) => have.startsWith(`Relay: Bitcoin block ${second.height},`));
     check(second.height > relayWas, `the relay was at ${relayWas} and Bitcoin is at ${second.height}`);
     // FAULT CAUGHT: what is held does not follow the bridge settling (it would still say what it said).

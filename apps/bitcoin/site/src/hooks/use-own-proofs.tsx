@@ -10,11 +10,15 @@ import { type DepositPayment, type SignedPayout, outpointOf, signedPayouts } fro
 import { bridgePlugin } from "@/lib/bridge-plugin";
 import { isMock } from "@/lib/keys-select";
 import { loadOwnProofs, saveOwnProofs } from "@/lib/prefs";
-import { type ProofState, depositStep, payoutKey, payoutStep } from "@/lib/proofs";
+import { type ProofState, payoutKey, payoutPressSends, tryDeposit, tryPayout } from "@/lib/proofs";
 import type { Relay } from "@/lib/relay";
 
 export interface OwnProofs {
-    /** This page brings the account's own proofs by itself, as soon as each can be made. */
+    /**
+     * The person's word that this page need not ask each time: it sends
+     * the account's own proofs as soon as each can be made. OFF UNLESS THEY
+     * SWITCHED IT ON; off, the page looks and each waits for a press.
+     */
     own: boolean;
     setOwn: (on: boolean) => void;
     /**
@@ -22,11 +26,11 @@ export interface OwnProofs {
      * signed payment out by its batch (`payoutKey`); none: nothing was tried.
      */
     states: Record<string, ProofState>;
-    /** Proves one payment in now: what "Prove it now" and "Try again" press. */
+    /** Proves one payment in now: what "Prove it now", "Bring headers" and "Try again" press. */
     prove: (payment: DepositPayment) => void;
     /** The account's oldest payment out that two have signed, if any: the one this page works on. */
     payout: SignedPayout | undefined;
-    /** Sends that payment to Bitcoin, or proves it, now: what "Send it now" and "Try again" press. */
+    /** Sends that payment to Bitcoin, or proves it, now: what "Send it now", "Prove it now" and "Try again" press. ("Look again" sends only where `own` is on.) */
     settle: () => void;
     /** One of them is on its way. */
     busy: boolean;
@@ -41,7 +45,6 @@ export const useOwnProofs = (): OwnProofs => {
 };
 
 const words = (e: unknown) => (e instanceof Error ? e.message : String(e));
-const count = (headers: string[]) => `${headers.length} Bitcoin header${headers.length === 1 ? "" : "s"}`;
 
 /**
  * EACH PERSON BRINGS THEIR OWN PROOF. What happened on Bitcoin counts here
@@ -58,12 +61,20 @@ const count = (headers: string[]) => `${headers.length} Bitcoin header${headers.
  * confirmed it, which settles the withdrawal. (Making the batch and
  * gathering the signers' signatures is not done here.)
  *
- * WHEN IT ACTS. Nothing here runs on a clock. A step is tried when what it
- * stands on changed: the wallet found the payment deep enough or saw
- * another Bitcoin block, the relay said another block (its live answer),
- * or the bridge said the payment was signed. Each is tried once for each
- * such state; one the chain refused is not tried again until the person
- * presses "Try again".
+ * WHAT IS SENT WITH NOBODY PRESSING: NOTHING, unless the person switched
+ * that on ("Your part"; `own`). Each proof is a transaction signed as the
+ * person, on their fuel, so by default the page only LOOKS (it reads the
+ * wallet's Bitcoin server) and says what waits for their press; the press
+ * sends it. With `own` on the page sends each as soon as it can be made,
+ * without asking, for as long as it is open. (lib/proofs.ts `tryDeposit`
+ * and `tryPayout` are the one place that sends, and take `send`.)
+ *
+ * WHEN IT LOOKS. Nothing here runs on a clock. A step is looked at when
+ * what it stands on changed: the wallet found the payment deep enough or
+ * saw another Bitcoin block, the relay said another block (its live
+ * answer), or the bridge said the payment was signed. Each is tried once
+ * for each such state; one the chain refused is not tried again until the
+ * person presses "Try again".
  */
 export const OwnProofsProvider = ({ children }: { children: ReactNode }) => {
     const { status, proofs: source, source: chain, scan } = useWallet();
@@ -105,24 +116,32 @@ export const OwnProofsProvider = ({ children }: { children: ReactNode }) => {
         }
     }, []);
 
+    /** What a try sends as the account: the plugin's transactions. */
+    const headers = useCallback(
+        async (brought: string[]) => {
+            await bridgePlugin().callAs(account, "bring_headers", { headers: brought });
+        },
+        [account],
+    );
+
     const run = useCallback(
-        (payment: DepositPayment, seen: Relay) =>
-            attempt(outpointOf(payment), "reading its proof from Bitcoin…", /already processed/i, "proven, being credited…", async (say) => {
-                const step = await depositStep(source, seen, payment.txid);
-                if (step.kind === "wait") say({ kind: "waiting", why: step.why });
-                else if (step.kind === "headers") {
-                    say({ kind: "working", what: `bringing ${count(step.headers)} to the relay…` });
-                    await bridgePlugin().callAs(account, "bring_headers", { headers: step.headers });
-                    // (The relay's next word is what has the rest brought.)
-                    say({ kind: "working", what: "more Bitcoin headers to bring…" });
-                } else {
-                    say({ kind: "working", what: step.proof.headers.length ? `bringing ${count(step.proof.headers)} and its proof…` : "bringing its proof…" });
-                    await bridgePlugin().callAs(account, "prove_deposit", { ...step.proof, vout: payment.vout });
-                    // (The bridge's own word that it credited the output takes the line away.)
-                    say({ kind: "working", what: "proven, being credited…" });
-                }
-            }),
-        [attempt, source, account],
+        (payment: DepositPayment, seen: Relay, send: boolean) =>
+            attempt(outpointOf(payment), "reading its proof from Bitcoin…", /already processed/i, "proven, being credited…", (say) =>
+                tryDeposit(
+                    source,
+                    seen,
+                    payment.txid,
+                    send,
+                    {
+                        headers,
+                        prove: async (proof) => {
+                            await bridgePlugin().callAs(account, "prove_deposit", { ...proof, vout: payment.vout });
+                        },
+                    },
+                    say,
+                ),
+            ),
+        [attempt, source, account, headers],
     );
 
     // THE ACCOUNT'S OLDEST SIGNED PAYMENT OUT, and its whole transaction as
@@ -135,30 +154,31 @@ export const OwnProofsProvider = ({ children }: { children: ReactNode }) => {
     const raw = whole.data?.payout ?? undefined;
 
     const pay = useCallback(
-        (paid: SignedPayout, seen: Relay, signed: string | undefined) =>
-            attempt(payoutKey(paid.batch), "looking for it on Bitcoin…", /already completed/i, "proven, being settled…", async (say) => {
-                const step = await payoutStep(source, seen, paid.txid, signed);
-                if (step.kind === "wait") say({ kind: "waiting", why: step.why });
-                else if (step.kind === "send") {
-                    say({ kind: "working", what: "sending it to Bitcoin…" });
-                    await broadcastTx(chain, step.raw, paid.txid);
-                    // (The wallet's next look at Bitcoin, or the relay's next block, is what has it proven.)
-                    say({ kind: "waiting", why: "Sent to Bitcoin, waiting for a block." });
-                } else if (step.kind === "headers") {
-                    say({ kind: "working", what: `bringing ${count(step.headers)} to the relay…` });
-                    await bridgePlugin().callAs(account, "bring_headers", { headers: step.headers });
-                    say({ kind: "working", what: "more Bitcoin headers to bring…" });
-                } else {
-                    say({ kind: "working", what: step.proof.headers.length ? `bringing ${count(step.proof.headers)} and its proof…` : "bringing its proof…" });
-                    await bridgePlugin().callAs(account, "prove_payout", step.proof);
-                    // (The bridge's own word that the withdrawal is paid takes the line away.)
-                    say({ kind: "working", what: "proven, being settled…" });
-                }
-            }),
-        [attempt, source, chain, account],
+        (paid: SignedPayout, seen: Relay, signed: string | undefined, send: boolean) =>
+            attempt(payoutKey(paid.batch), "looking for it on Bitcoin…", /already completed/i, "proven, being settled…", (say) =>
+                tryPayout(
+                    source,
+                    seen,
+                    paid.txid,
+                    signed,
+                    send,
+                    {
+                        headers,
+                        prove: async (proof) => {
+                            await bridgePlugin().callAs(account, "prove_payout", proof);
+                        },
+                        broadcast: async (raw) => {
+                            await broadcastTx(chain, raw, paid.txid);
+                        },
+                    },
+                    say,
+                ),
+            ),
+        [attempt, source, chain, account, headers],
     );
 
     const deposits = bridge.deposits;
+    const mode = own ? "send" : "look";
     const able = relay !== undefined && account !== null && bridge.sameNetwork;
     /** The newest Bitcoin block the wallet has seen: a payment out is looked for again at each. */
     const tip = scan?.tipHeight ?? 0;
@@ -169,44 +189,48 @@ export const OwnProofsProvider = ({ children }: { children: ReactNode }) => {
         for (const p of payouts) open.add(payoutKey(p.batch));
         for (const key of tried.current.keys()) if (!open.has(key)) tried.current.delete(key);
         setStates((was) => (Object.keys(was).every((key) => open.has(key)) ? was : Object.fromEntries(Object.entries(was).filter(([key]) => open.has(key)))));
-        if (!own || !able || !relay || running.current) return;
+        if (!able || !relay || running.current) return;
+        // WITH NOBODY PRESSING: each is looked at, and SENT ONLY WHERE THE PERSON SWITCHED THAT ON (`own`).
+        // (`mode` is part of what a try stood on: switching it on has what waits sent.)
         if (required !== undefined)
             for (const payment of deposits) {
                 if (payment.confirmations < required) continue;
                 const key = outpointOf(payment);
-                const at = `${relay.height}:${payment.confirmations}`;
+                const at = `${mode}:${relay.height}:${payment.confirmations}`;
                 const was = tried.current.get(key);
                 if (was === at || was === "failed") continue;
                 tried.current.set(key, at);
-                void run(payment, relay);
+                void run(payment, relay, own);
                 return;
             }
         if (payout) {
             const key = payoutKey(payout.batch);
-            const at = `${relay.height}:${tip}:${payout.txid}:${raw === undefined ? "" : "whole"}`;
+            const at = `${mode}:${relay.height}:${tip}:${payout.txid}:${raw === undefined ? "" : "whole"}`;
             const was = tried.current.get(key);
             if (was !== at && was !== "failed") {
                 tried.current.set(key, at);
-                void pay(payout, relay, raw);
+                void pay(payout, relay, raw, own);
             }
         }
         // (`busy`: when one is done, the next is looked for.)
-    }, [own, able, relay, required, deposits, payouts, payout, raw, tip, busy, run, pay]);
+    }, [own, mode, able, relay, required, deposits, payouts, payout, raw, tip, busy, run, pay]);
 
+    // THE PERSON'S PRESS sends what is next.
     const prove = useCallback(
         (payment: DepositPayment) => {
             if (!relay || running.current) return;
-            tried.current.set(outpointOf(payment), `${relay.height}:${payment.confirmations}`);
-            void run(payment, relay);
+            tried.current.set(outpointOf(payment), `${mode}:${relay.height}:${payment.confirmations}`);
+            void run(payment, relay, true);
         },
-        [relay, run],
+        [relay, run, mode],
     );
 
     const settle = useCallback(() => {
         if (!relay || !payout || running.current) return;
-        tried.current.set(payoutKey(payout.batch), `${relay.height}:${tip}:${payout.txid}:${raw === undefined ? "" : "whole"}`);
-        void pay(payout, relay, raw);
-    }, [relay, payout, raw, tip, pay]);
+        const key = payoutKey(payout.batch);
+        tried.current.set(key, `${mode}:${relay.height}:${tip}:${payout.txid}:${raw === undefined ? "" : "whole"}`);
+        void pay(payout, relay, raw, payoutPressSends(states[key], own));
+    }, [relay, payout, raw, tip, pay, mode, own, states]);
 
     const value = useMemo(() => ({ own, setOwn, states, prove, payout, settle, busy }), [own, setOwn, states, prove, payout, settle, busy]);
     return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
