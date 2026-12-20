@@ -857,11 +857,6 @@ pub fn retry_after(failures: u32) -> Duration {
     }
 }
 
-/// How often a SUBSCRIPTION's answer of too early a block is asked for
-/// again, and how long apart: about 10 s in all. Then the answer is given
-/// as it is.
-const ASK_AGAIN: (u32, Duration) = (34, Duration::from_millis(300));
-
 /// WHAT THE EVENT SOCKET LAST SAID OF THE NODE'S BLOCKS, for a read that
 /// waits for one ([`answer_at_least`]). It is told on a watch channel
 /// ([`Driver::waits`]): whoever waits is woken when the socket speaks,
@@ -1164,10 +1159,15 @@ pub use psibase_client_plugin::{no_terminal, NO_TERMINAL};
 struct Sub {
     call: u64,
     app: String,
-    /// What was asked, to ask it again where its answer is of too early a
-    /// block (`--at-least-block`), and how often that was done.
+    /// What was asked, to ask it once more where its answer is of too
+    /// early a block (the session's own last transaction,
+    /// `--at-least-block`), and whether that was done.
     command: Option<events::Command>,
-    asked_again: u32,
+    asked_again: bool,
+    /// The block the event socket is to say before it is asked for that
+    /// once more: its answer was of an earlier one, and the node is not
+    /// subscribed to meanwhile.
+    waits_for: Option<u32>,
     /// The block its query was answered at, once it was.
     answered: Option<u32>,
     answered_at: Option<Instant>,
@@ -2741,6 +2741,22 @@ impl Driver {
             events::Event::State(state) => {
                 if let Connection::Reconnecting(why) | Connection::NotLive(why) = &state {
                     crate::dev_log(&format!("the event socket: {why}"));
+                    // A subscription that waits for the socket to say a
+                    // block is over as every other is when the connection
+                    // goes (the socket itself knows of none to end: it is
+                    // not subscribed to meanwhile): with the reason, and
+                    // its plugin asks again.
+                    let waited: Vec<u32> = self
+                        .subs
+                        .iter()
+                        .filter(|(_, sub)| sub.waits_for.is_some())
+                        .map(|(sub, _)| *sub)
+                        .collect();
+                    for sub in waited {
+                        if let Some(entry) = self.subs.remove(&sub) {
+                            self.broker.host_fail(entry.call, why);
+                        }
+                    }
                 }
                 // For the reads that wait for a block: a connection has
                 // said none yet, and one that is down will say none (a
@@ -2789,6 +2805,20 @@ impl Driver {
                     head: head.block,
                     down: false,
                 });
+                // A subscription that waits for this block (its answer was
+                // of an earlier one) is asked for once more.
+                let due: Vec<events::Command> = self
+                    .subs
+                    .values_mut()
+                    .filter(|sub| sub.waits_for.is_some_and(|block| head.block >= block))
+                    .filter_map(|sub| {
+                        sub.waits_for = None;
+                        sub.command.clone()
+                    })
+                    .collect();
+                for command in due {
+                    self.handle(Msg::Subscribe(command));
+                }
                 // A subscription that has lived a while is a good one.
                 let proven: Vec<String> = self
                     .subs
@@ -2851,20 +2881,33 @@ impl Driver {
                     );
                     return;
                 }
-                // Of too early a block (`--at-least-block`): asked again.
-                if block < floor && entry.asked_again < ASK_AGAIN.0 {
+                // OF TOO EARLY A BLOCK (the session's own last transaction,
+                // `--at-least-block`): asked for ONCE more, and on no
+                // clock: when the socket has said a head of that block
+                // (`Head`, above). Until then the plugin's call stays open
+                // and nothing of this answer is given. The one more answer
+                // is the subscription's whatever block it is of: the node
+                // sends what comes after it, so what the plugin holds
+                // moves on with the chain by itself.
+                if block < floor && !entry.asked_again {
                     if let Some(command) = entry.command.clone() {
-                        entry.asked_again += 1;
+                        entry.asked_again = true;
                         if let Some(socket) = &self.socket {
                             let _ = socket.send(events::Command::Unsubscribe { sub });
                         }
-                        let tx = self.tx.clone();
-                        tokio::spawn(async move {
-                            tokio::time::sleep(ASK_AGAIN.1).await;
-                            let _ = tx.send(Msg::Subscribe(command));
-                        });
+                        crate::dev_log(&format!("{}: a subscription for block {floor} was answered as of block {block}: asked once more when the node says that block", entry.app));
+                        match self.head.is_some_and(|head| head.block >= floor) {
+                            // (It said that block already: at once.)
+                            true => {
+                                let _ = self.tx.send(Msg::Subscribe(command));
+                            }
+                            false => entry.waits_for = Some(floor),
+                        }
                         return;
                     }
+                }
+                if block < floor {
+                    crate::dev_log(&format!("{}: its subscription for block {floor} was answered as of block {block} once more: given as it is", entry.app));
                 }
                 // The answer to a query this host compiled, as the GraphQL
                 // answer the plugin asked for.
@@ -3195,7 +3238,8 @@ impl Driver {
                             answered: Some(block),
                             answered_at: Some(Instant::now()),
                             command: None,
-                            asked_again: 0,
+                            asked_again: false,
+                            waits_for: None,
                             at_least: 0,
                             told: block,
                             compiled: None,
@@ -3275,7 +3319,8 @@ impl Driver {
                         answered: None,
                         answered_at: None,
                         command: None,
-                        asked_again: 0,
+                        asked_again: false,
+                        waits_for: None,
                         at_least: self.at_least_of(self.whose(call.root)),
                         told: 0,
                         compiled,
@@ -5029,7 +5074,8 @@ pub(crate) mod tests {
             call: 1,
             app: "tokens".into(),
             command: None,
-            asked_again: 0,
+            asked_again: false,
+            waits_for: None,
             answered: Some(1332),
             answered_at: None,
             at_least: 0,
@@ -10433,6 +10479,182 @@ pub(crate) mod tests {
             driver.socket_event(event);
             assert_eq!(*waits.says.borrow(), said, "after {what}");
         }
+    }
+
+    /// The driver's event socket is the test's from here on: what the
+    /// driver sends on it, the test receives.
+    fn a_played_socket(driver: &mut Driver) -> mpsc::UnboundedReceiver<events::Command> {
+        let (commands, sent) = mpsc::unbounded_channel();
+        driver.socket = Some(commands);
+        sent
+    }
+
+    /// What the driver sent on the played socket since it was last asked.
+    fn sent_on(socket: &mut mpsc::UnboundedReceiver<events::Command>) -> Vec<String> {
+        let mut sent = Vec::new();
+        while let Ok(command) = socket.try_recv() {
+            sent.push(match command {
+                events::Command::Subscribe { sub, .. } => format!("subscribe {sub}"),
+                events::Command::Unsubscribe { sub } => format!("unsubscribe {sub}"),
+            });
+        }
+        sent
+    }
+
+    /// The node's answer to the subscription `sub`, as of `block`.
+    fn answered_as_of(sub: u32, block: u32) -> events::Event {
+        events::Event::Answer {
+            sub,
+            block,
+            status: 200,
+            body: b"what the service answered".to_vec(),
+        }
+    }
+
+    /// A driver whose session's last transaction is in block 77, whose
+    /// event socket is played and has said `head`, and whose plugin has
+    /// subscribed (its request 1, the socket's subscription 1).
+    fn a_subscriber_after_block_77(
+        name: &str,
+        head: u32,
+    ) -> (
+        Driver,
+        Fake,
+        mpsc::UnboundedReceiver<events::Command>,
+        OwnHome,
+    ) {
+        let (mut driver, plugin, home) = a_driver(name, false);
+        let mut socket = a_played_socket(&mut driver);
+        driver.last_applied = Some(LastApplied {
+            block: Stamp {
+                number: 77,
+                id: String::new(),
+            },
+        });
+        driver.socket_event(events::Event::State(Connection::Live));
+        driver.socket_event(the_head_is(head));
+        let query = (host::Query::pql(vec![1, 2, 3]),);
+        asks_host(&mut driver, &plugin, "shop", None, 1, "subscribe", &query);
+        assert_eq!(sent_on(&mut socket), ["subscribe 1"]);
+        (driver, plugin, socket, home)
+    }
+
+    /// The blocks of the updates the plugin was sent for its request 1.
+    fn updates_of(plugin: &Fake) -> Vec<u32> {
+        plugin
+            .replies(1)
+            .iter()
+            .map(|(method, body)| {
+                assert_eq!(method, NEXT);
+                psio::from_pssz::<host::Update>(body).unwrap().block
+            })
+            .collect()
+    }
+
+    /// THE ORDINARY CASE FOR A SUBSCRIPTION: the session's transaction is
+    /// in block 77 and the node answers the subscription as of block 76.
+    /// Nothing of that answer is given; the node is let go of; and the
+    /// subscription is asked for ONCE more when the socket says block 77
+    /// (not for a head below it, and not again for a later one). That
+    /// answer is the plugin's.
+    ///
+    /// FAULTS CAUGHT: asked again on a clock and not for the block (in a
+    /// runtime that is never run a clock never comes, and then the head
+    /// asks nothing); not asked when the block is said; asked for any
+    /// head; asked again with every later head; the node not let go of.
+    #[test]
+    fn a_subscription_answered_one_block_early_is_asked_for_once_more_when_the_socket_says_its_block(
+    ) {
+        let runtime = never_run();
+        let _entered = runtime.enter();
+        let (mut driver, plugin, mut socket, _home) = a_subscriber_after_block_77("early-sub", 76);
+        driver.socket_event(answered_as_of(1, 76));
+        driver.settle();
+        assert_eq!(sent_on(&mut socket), ["unsubscribe 1"]);
+        assert!(updates_of(&plugin).is_empty(), "the early answer was given");
+        assert!(driver.rx.try_recv().is_err(), "something is due already");
+        driver.socket_event(the_head_is(76));
+        assert!(sent_on(&mut socket).is_empty(), "asked for a head below");
+        driver.socket_event(the_head_is(77));
+        assert_eq!(sent_on(&mut socket), ["subscribe 1"]);
+        driver.socket_event(the_head_is(78));
+        assert!(sent_on(&mut socket).is_empty(), "asked a third time");
+        driver.socket_event(answered_as_of(1, 78));
+        driver.settle();
+        assert_eq!(updates_of(&plugin), [78]);
+        assert!(sent_on(&mut socket).is_empty());
+    }
+
+    /// The socket said block 77 before the answer of block 76 came: the
+    /// subscription is asked for once more at once.
+    ///
+    /// FAULT CAUGHT: it waits for a head that was said already.
+    #[test]
+    fn a_subscription_answered_early_after_its_block_was_said_is_asked_for_once_more_at_once() {
+        let runtime = never_run();
+        let _entered = runtime.enter();
+        let (mut driver, plugin, mut socket, _home) = a_subscriber_after_block_77("early-said", 77);
+        driver.socket_event(answered_as_of(1, 76));
+        assert_eq!(sent_on(&mut socket), ["unsubscribe 1"]);
+        let due = driver.rx.try_recv().ok().expect("nothing is due");
+        assert!(matches!(due, Msg::Subscribe(_)));
+        driver.handle(due);
+        assert_eq!(sent_on(&mut socket), ["subscribe 1"]);
+        assert!(updates_of(&plugin).is_empty());
+    }
+
+    /// NOTHING IS ASKED ON A CLOCK, AND NOTHING A THIRD TIME. In a second
+    /// and a fifth after the early answer the driver's step is ended by
+    /// nothing and the node is asked nothing. (Time has to pass to see
+    /// that nothing happens in it.) The one more answer is early too: it
+    /// is given as it is, the subscription stays, and no later head asks
+    /// again.
+    ///
+    /// FAULTS CAUGHT: the 300 ms timer back in its place; asked for as
+    /// long as the answer is early.
+    #[tokio::test]
+    async fn a_subscription_answered_early_is_asked_for_on_no_clock_and_no_third_time() {
+        let (mut driver, plugin, mut socket, _home) =
+            a_subscriber_after_block_77("early-clock", 76);
+        driver.socket_event(answered_as_of(1, 76));
+        assert_eq!(sent_on(&mut socket), ["unsubscribe 1"]);
+        let came = driver.step(Duration::from_millis(1200)).await;
+        assert!(
+            !came,
+            "something came for the driver while the socket said nothing"
+        );
+        assert!(sent_on(&mut socket).is_empty(), "asked again on a clock");
+        driver.socket_event(the_head_is(77));
+        assert_eq!(sent_on(&mut socket), ["subscribe 1"]);
+        driver.socket_event(answered_as_of(1, 76));
+        driver.settle();
+        assert_eq!(updates_of(&plugin), [76], "given as it is");
+        assert!(sent_on(&mut socket).is_empty(), "a third ask, or let go of");
+        driver.socket_event(the_head_is(78));
+        assert!(sent_on(&mut socket).is_empty());
+    }
+
+    /// THE SOCKET IS LOST WHILE A SUBSCRIPTION WAITS FOR ITS BLOCK: it is
+    /// over as every other is, with the reason (the plugin asks again),
+    /// and the connection that comes asks nothing for it.
+    ///
+    /// FAULT CAUGHT: it is kept, waiting, and its plugin never hears.
+    #[test]
+    fn a_subscription_that_waits_for_its_block_ends_with_the_socket() {
+        let runtime = never_run();
+        let _entered = runtime.enter();
+        let (mut driver, plugin, mut socket, _home) = a_subscriber_after_block_77("early-gone", 76);
+        driver.socket_event(answered_as_of(1, 76));
+        assert_eq!(sent_on(&mut socket), ["unsubscribe 1"]);
+        driver.socket_event(the_socket_is_lost());
+        driver.settle();
+        assert!(driver.subs.is_empty());
+        let why = refusal(&plugin, 1);
+        assert_eq!(psibase_client_plugin::failure_parts(&why).0, kind::LOST);
+        assert!(why.contains("the connection dropped"), "{why}");
+        driver.socket_event(events::Event::State(Connection::Live));
+        driver.socket_event(the_head_is(77));
+        assert!(sent_on(&mut socket).is_empty());
     }
 
     // -----------------------------------------------------------------
