@@ -98,6 +98,9 @@ const declare = (psio: Psio) => {
             sub: u32,
             // Each as its bytes: that is how the page is given them.
             events: list(nested(UiEventBody, { deferred: true })),
+            // The block's time: its header's, seconds since 1970. The page
+            // is not given it.
+            time: u32,
         }),
         EventsReset: record("EventsReset", { block: u32 }),
         QueryResult: record("QueryResult", {
