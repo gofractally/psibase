@@ -5,6 +5,14 @@
 /** What the dock holds of such a page: the app it was opened for, that app's own number for it, and its origin. */
 export type Outside = { app: string; id: number; origin: string };
 
+/**
+ * WHAT ALLOWING AN APP A HOST FOR ITS FILES MEANS, in the dock's own words: said IN the dock's question about a host
+ * (approvals.ts `hostQuestion`), in sight, never behind a press. It says what the supervisor's own sentence says
+ * (Supervisor `ui/src/host/outside.ts` `ALLOWING_MEANS`, OUTSIDE-HOSTS.md), by its subjects and with no word for a
+ * header, and what the dock's question said before of the address.
+ */
+export const ALLOWING_MEANS = "The app can send that host anything it knows about you here. The host learns which network you came from and sees your network address.";
+
 /** The most an address may be. */
 export const MAX_ADDRESS = 2000;
 

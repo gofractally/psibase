@@ -631,3 +631,339 @@ fn the_plugins_own_command_is_read_again_only_where_the_events_are_not_followed(
     assert_eq!(said["data"]["app"]["mine"], json!(false), "{said}");
     assert_eq!(said["data"]["app"]["card"]["added"], json!(2));
 }
+
+// ------------------------------- an account whose name does not fit its number
+//
+// gofractally/psibase#2718. An account is a NUMBER. A name that does not fit
+// the number is hashed: the number's own text is `#` and 13 characters, and
+// is never the name. The host signs the plugin in with the NAME; the
+// service's events carry the NUMBER, and the store's query service writes
+// an account (a card's, a review's author) as the number's text. Whose an
+// event is, is therefore said by comparing numbers, never the text of an
+// event's account with the name signed in with.
+
+/// The names of issue 2718's rule: one that is hashed, one that reads back.
+const HASHED: &str = "tkbznonku";
+const READABLE: &str = "tkaghnhqw";
+/// Another account whose name is hashed.
+const OTHER_HASHED: &str = "mhcfhrdpw";
+
+/// An account as the store's query service writes it (a review's
+/// `account`): the text of its number.
+fn written(name: &str) -> String {
+    account(name).to_string()
+}
+
+/// What the tests below take of the three names, asked of the names coder
+/// (this is about the tests' own names, and says nothing of the plugin).
+fn the_names_are_what_the_tests_take_them_for() {
+    for name in [HASHED, OTHER_HASHED] {
+        assert!(account(name).is_hashed(), "{name} is to be hashed");
+        assert!(
+            written(name).starts_with('#') && written(name) != name,
+            "{name} is written {}",
+            written(name)
+        );
+    }
+    assert!(!account(READABLE).is_hashed(), "{READABLE} is to read back");
+    assert_eq!(written(READABLE), READABLE);
+    assert_ne!(account(HASHED), account(OTHER_HASHED));
+}
+
+fn reviewed(by: &str, app: &str, stars: u8, bars: [u32; 5]) -> Vec<u8> {
+    event(AppStoreUi::Reviewed {
+        account: account(by),
+        app: account(app),
+        stars,
+        time: if stars == 0 { 0 } else { 1796947200 },
+        bars,
+    })
+}
+
+/// The store of `node`, for the account HASHED once it has `todo` and
+/// reviewed it: its apps are tokens and todo, todo's page says it is the
+/// account's and holds its review, and todo's reviews are the account's,
+/// READABLE's and OTHER_HASHED's.
+fn node_with_a_review(query: &str) -> Result<String, String> {
+    let todo = card("todo", "To do", 3, false);
+    let own = review(&written(HASHED), 4, "Fine");
+    if query.contains("myCards") {
+        Ok(format!(
+            r#""myCards":[{},{todo}]"#,
+            card("tokens", "Wallet", 0, true)
+        ))
+    } else if query.contains("myReview(") {
+        Ok(format!(r#""myReview":{own}"#))
+    } else if query.contains("reviews(app") {
+        Ok(format!(
+            r#""reviews":{{"reviews":[{own},{},{}],"hasNextPage":false,"endCursor":"{}"}}"#,
+            review(READABLE, 5, "Good"),
+            review(&written(OTHER_HASHED), 3, "Fair"),
+            written(OTHER_HASHED)
+        ))
+    } else if query.contains(r#"app(account: "todo")"#) {
+        Ok(format!(r#""app":{}"#, page(&todo, true, &own)))
+    } else {
+        node(query)
+    }
+}
+
+/// The fault this catches (gofractally/psibase#2718, `took`'s `Mine`): whose
+/// the event is decided by comparing the TEXT of the event's account with
+/// the name signed in with. For an account whose name is hashed the two are
+/// different texts of one account, so its own "added" was dropped: the app
+/// it added in the store never showed among its apps (Home's dock) until
+/// the page was loaded again. Also: the answer naming the account by the
+/// text of its number, which no view holds beside its own account.
+#[test]
+fn an_account_whose_name_is_hashed_is_told_of_the_app_it_added_removed_and_added_again() {
+    the_names_are_what_the_tests_take_them_for();
+    start(HASHED);
+    let (page, mine_q, list) = (
+        Prepared::new(PAGE),
+        Prepared::new(MINE),
+        Prepared::new(LIST),
+    );
+    let (a, b, c) = (
+        open(7, page.request(r#"{"a":"todo"}"#)),
+        open(8, mine_q.request("{}")),
+        open(9, list.request("{}")),
+    );
+    let subscription = subscription();
+    serve_with(&node);
+    // (Whose the answer is: the name the account signed in with, which is
+    // what a view compares with its own account.)
+    assert_eq!(
+        mine_q.read(&last(b).expect("my apps").answer)["data"],
+        json!({ "user": HASHED, "myApps": [{ "account": "tokens", "name": "Wallet" }] })
+    );
+    block(subscription, 40, vec![]);
+    items(a);
+    items(b);
+    items(c);
+
+    // It adds `todo`: the service says it to the account, by its number.
+    block(subscription, 42, vec![mine(HASHED, "todo", true, 3)]);
+    assert!(queries().is_empty(), "the event is taken with no read");
+    let said = page.read(&last(a).expect("the page after the add").answer);
+    assert_eq!(said["data"]["app"]["mine"], json!(true), "{said}");
+    assert_eq!(said["data"]["app"]["card"]["added"], json!(3), "{said}");
+    assert_eq!(
+        mine_q.read(&last(b).expect("my apps after the add").answer)["data"]["myApps"],
+        json!([{ "account": "tokens", "name": "Wallet" }, { "account": "todo", "name": "To do" }])
+    );
+    let said = list.read(&last(c).expect("the list after the add").answer);
+    assert_eq!(
+        said["data"]["apps"]["edges"][1]["node"]["added"],
+        json!(3),
+        "{said}"
+    );
+
+    // It removes it.
+    block(subscription, 43, vec![mine(HASHED, "todo", false, 2)]);
+    assert!(queries().is_empty(), "the removal is taken with no read");
+    assert_eq!(
+        mine_q.read(&last(b).expect("my apps after the removal").answer)["data"]["myApps"],
+        json!([{ "account": "tokens", "name": "Wallet" }])
+    );
+    let said = page.read(&last(a).expect("the page after the removal").answer);
+    assert_eq!(said["data"]["app"]["mine"], json!(false), "{said}");
+    assert_eq!(said["data"]["app"]["card"]["added"], json!(2), "{said}");
+
+    // And adds it again.
+    block(subscription, 44, vec![mine(HASHED, "todo", true, 4)]);
+    assert!(queries().is_empty(), "the second add is taken with no read");
+    assert_eq!(
+        mine_q.read(&last(b).expect("my apps after the second add").answer)["data"]["myApps"],
+        json!([{ "account": "tokens", "name": "Wallet" }, { "account": "todo", "name": "To do" }])
+    );
+    let said = page.read(&last(a).expect("the page after the second add").answer);
+    assert_eq!(said["data"]["app"]["mine"], json!(true), "{said}");
+    assert_eq!(said["data"]["app"]["card"]["added"], json!(4), "{said}");
+}
+
+/// The fault this catches (the same comparison, at `took`'s `Reviewed`):
+/// the review of an account whose name is hashed taken for somebody
+/// else's, so that its words are never read: the page shows the new rating
+/// and, under it, no review of the account's own (or the one before).
+#[test]
+fn the_review_of_an_account_whose_name_is_hashed_is_its_own_and_its_words_are_read_once() {
+    the_names_are_what_the_tests_take_them_for();
+    start(HASHED);
+    let (page, reviews) = (Prepared::new(PAGE), Prepared::new(REVIEWS));
+    let none = |query: &str| {
+        if query.contains("reviews(app") {
+            Ok(r#""reviews":{"reviews":[],"hasNextPage":false,"endCursor":""}"#.to_string())
+        } else {
+            node(query)
+        }
+    };
+    let (a, r) = (
+        open(7, page.request(r#"{"a":"todo"}"#)),
+        open(8, reviews.request("{}")),
+    );
+    let subscription = subscription();
+    serve_with(&none);
+    block(subscription, 40, vec![]);
+    items(a);
+    items(r);
+
+    // It reviews `todo` with 4 stars (here or on another device).
+    block(
+        subscription,
+        42,
+        vec![reviewed(HASHED, "todo", 4, [0, 0, 0, 1, 0])],
+    );
+    let asked = serve_with(&node_with_a_review);
+    assert_eq!(
+        asked.len(),
+        2,
+        "its review's words and the newest reviews, once each: {asked:?}"
+    );
+    assert!(
+        asked.iter().any(|q| q.contains("myReview("))
+            && asked.iter().any(|q| q.contains("reviews(app")),
+        "{asked:?}"
+    );
+    let said = page.read(&last(a).expect("the page").answer);
+    assert_eq!(
+        said["data"]["app"]["myReview"],
+        json!({ "stars": 4, "text": "Fine" }),
+        "{said}"
+    );
+    assert_eq!(said["data"]["app"]["rating"]["reviews"], json!(1), "{said}");
+}
+
+/// The fault this catches (the same comparison, where a review is
+/// REMOVED): the account's own removal taken for somebody else's, so that
+/// the page goes on showing "Your review" under a rating that no longer
+/// counts it; and the review left in, or the wrong one taken out of, the
+/// list that is held.
+#[test]
+fn the_review_an_account_whose_name_is_hashed_removed_is_taken_out_with_no_read() {
+    the_names_are_what_the_tests_take_them_for();
+    start(HASHED);
+    let (page, reviews) = (Prepared::new(PAGE), Prepared::new(REVIEWS));
+    let (a, r) = (
+        open(7, page.request(r#"{"a":"todo"}"#)),
+        open(8, reviews.request("{}")),
+    );
+    let subscription = subscription();
+    serve_with(&node_with_a_review);
+    // (What the removal is to take out is there to begin with.)
+    assert_eq!(
+        page.read(&last(a).expect("the page").answer)["data"]["app"]["myReview"],
+        json!({ "stars": 4, "text": "Fine" })
+    );
+    block(subscription, 40, vec![]);
+    items(a);
+    items(r);
+
+    block(
+        subscription,
+        42,
+        vec![reviewed(HASHED, "todo", 0, [0, 0, 1, 0, 1])],
+    );
+    assert!(queries().is_empty(), "a removal is taken with no read");
+    let said = page.read(&last(a).expect("the page after the removal").answer);
+    assert_eq!(said["data"]["app"]["myReview"], json!(null), "{said}");
+    assert_eq!(said["data"]["app"]["rating"]["reviews"], json!(2), "{said}");
+    let said = reviews.read(&last(r).expect("the reviews after it").answer);
+    assert_eq!(
+        said["data"]["reviews"]["reviews"],
+        json!([
+            { "account": READABLE, "stars": 5, "text": "Good" },
+            { "account": written(OTHER_HASHED), "stars": 3, "text": "Fair" }
+        ]),
+        "{said}"
+    );
+}
+
+/// The faults this catches: the account left out of the comparison (every
+/// `Mine` the node sends taken as the signed-in account's); every account
+/// whose name is hashed taken for the one signed in; another account's
+/// review, or its removal, taken as the signed-in account's own (its words
+/// read for nothing; "Your review" gone from the page though it stands);
+/// a removal that takes the signed-in account's review out of the list in
+/// place of the remover's.
+#[test]
+fn another_accounts_event_changes_nothing_of_what_is_the_signed_in_accounts_own() {
+    the_names_are_what_the_tests_take_them_for();
+    start(HASHED);
+    let (page, mine_q, reviews) = (
+        Prepared::new(PAGE),
+        Prepared::new(MINE),
+        Prepared::new(REVIEWS),
+    );
+    let (a, b, r) = (
+        open(7, page.request(r#"{"a":"todo"}"#)),
+        open(8, mine_q.request("{}")),
+        open(9, reviews.request("{}")),
+    );
+    let subscription = subscription();
+    serve_with(&node_with_a_review);
+    block(subscription, 40, vec![]);
+    let own = json!({ "stars": 4, "text": "Fine" });
+    assert_eq!(
+        page.read(&last(a).expect("the page").answer)["data"]["app"]["myReview"],
+        own
+    );
+    items(b);
+    items(r);
+
+    // Another account removed `todo` from ITS apps, whoever the node sent
+    // that to: one whose name reads back, then one whose name is hashed.
+    for (at, other) in [(41, READABLE), (42, OTHER_HASHED)] {
+        block(subscription, at, vec![mine(other, "todo", false, 1)]);
+        assert!(queries().is_empty(), "{other}: nothing is read");
+        assert!(
+            items(a).is_empty() && items(b).is_empty(),
+            "{other}'s removal changed what is the signed-in account's"
+        );
+    }
+
+    // Another account removed ITS review of `todo`: the rating is the
+    // app's, the review taken out of the list is the remover's, and the
+    // signed-in account's own stands.
+    block(
+        subscription,
+        43,
+        vec![reviewed(READABLE, "todo", 0, [0, 0, 1, 1, 0])],
+    );
+    assert!(queries().is_empty());
+    let said = page.read(&last(a).expect("the page").answer);
+    assert_eq!(said["data"]["app"]["myReview"], own, "{said}");
+    assert_eq!(said["data"]["app"]["rating"]["reviews"], json!(2), "{said}");
+    assert_eq!(
+        reviews.read(&last(r).expect("the reviews").answer)["data"]["reviews"]["reviews"],
+        json!([
+            { "account": written(HASHED), "stars": 4, "text": "Fine" },
+            { "account": written(OTHER_HASHED), "stars": 3, "text": "Fair" }
+        ])
+    );
+    block(
+        subscription,
+        44,
+        vec![reviewed(OTHER_HASHED, "todo", 0, [0, 0, 0, 1, 0])],
+    );
+    assert!(queries().is_empty());
+    let said = page.read(&last(a).expect("the page").answer);
+    assert_eq!(said["data"]["app"]["myReview"], own, "{said}");
+    assert_eq!(
+        reviews.read(&last(r).expect("the reviews").answer)["data"]["reviews"]["reviews"],
+        json!([{ "account": written(HASHED), "stars": 4, "text": "Fine" }])
+    );
+
+    // Another account reviewed `todo`: the newest reviews are read, and
+    // the signed-in account's own review, which did not change, is not.
+    for (at, other) in [(45, READABLE), (46, OTHER_HASHED)] {
+        block(
+            subscription,
+            at,
+            vec![reviewed(other, "todo", 5, [0, 0, 0, 1, 1])],
+        );
+        let asked = serve_with(&node_with_a_review);
+        assert_eq!(asked.len(), 1, "{other}: the newest reviews: {asked:?}");
+        assert!(asked[0].contains("reviews(app"), "{other}: {asked:?}");
+    }
+}

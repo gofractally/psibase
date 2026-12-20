@@ -20,6 +20,8 @@
 //   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> PSIBASE=<the psibase command line> CHAIN_DIR=<the chain's
 //   directory: its socket and psi-token> [WALK_BROWSER=webkit] [VIEW=1280x800] [SHOTS=<dir>]
 //   [PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core>] [CHROME=<Chromium's executable>]
+//   [WALK_PROXY=http://127.0.0.1:<port>: in WebKit, a proxy that takes the chain's names to the node, where no name
+//   server is asked; Chromium is launched knowing the chain's names as this machine and no other name at all]
 //       node settings.mjs <https-port>
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -103,16 +105,23 @@ const step = async (label, fn) => {
 };
 
 // ------------------------------------------------------------------ the browser
+// (WALK_PROXY, in WebKit: where no name server is to be asked for the chain's names, a proxy on this machine that
+// takes the browser's connections to them to the node. The browser's own TLS goes through it untouched. Chromium is
+// told the names itself, below.)
+const proxied = process.env.WALK_PROXY ? { proxy: { server: process.env.WALK_PROXY } } : {};
 if (ENGINE === "webkit") {
     browser = await pw.webkit.launch({ headless: true });
-    context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: W, height: Hh } });
+    context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: W, height: Hh }, ...proxied });
     await firstContact(context, "webkit");
 } else {
     const exe = process.env.CHROME ?? path.join(process.env.HOME, "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
+    // (THE CHAIN'S NAMES ARE THIS MACHINE AND NO OTHER NAME IS ANY ADDRESS, as lib.mjs launches it: what the browser
+    // asks for by itself, of its maker's hosts, is not looked up and goes nowhere.)
+    const only = `--host-resolver-rules=MAP ${host} 127.0.0.1, MAP *.${host} 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`;
     // (The node's own certificate is pinned: the leaf the CA signed.)
     const key = execFileSync("openssl", ["x509", "-in", path.join(ca, `${host}.pem`), "-pubkey", "-noout"]);
     const der = execFileSync("openssl", ["pkey", "-pubin", "-outform", "der"], { input: key });
-    browser = await pw.chromium.launch({ executablePath: exe, headless: true, args: [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(der).digest("base64")}`, "--disable-features=LocalNetworkAccessChecks"] });
+    browser = await pw.chromium.launch({ executablePath: exe, headless: true, args: [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(der).digest("base64")}`, "--disable-features=LocalNetworkAccessChecks", only] });
     context = await browser.newContext({ viewport: { width: W, height: Hh } });
 }
 soft = await softPasskeys(context, { prf: true });
@@ -148,11 +157,18 @@ const press = async (p, selector, what, at) => {
     // (A phone's finger: 44 by 44 at the least.)
     if (NARROW && (box.width < 43.5 || box.height < 43.5)) red(`SMALLER THAN 44x44 at ${VIEW}: ${what}: "${label}" is ${Math.round(box.width)}x${Math.round(box.height)}`);
     const x = at === "end" ? box.x + box.width - 12 : box.x + box.width / 2, y = box.y + box.height / 2;
-    const covered = !(await loc.evaluate((el, [x, y]) => {
+    // (WHAT IS AT THAT POINT: the thing, or something of it. The dock puts a panel's rows anew when what they say
+    // changes (an answer came; never under a press, press-hold.ts): a row put anew in the instant it was looked at is
+    // not in the page any more, and the row that is there now is asked about, AT THE SAME POINT: one that moved is
+    // still a red.)
+    const there = () => loc.evaluate((el, [x, y]) => {
+        if (!el.isConnected) return "anew";
         const at = document.elementFromPoint(x, y);
         return !!at && (el === at || el.contains(at) || at.contains(el));
-    }, [x, y]).catch(() => true));
-    if (covered) red(`SOMETHING ELSE IS DRAWN OVER IT: ${what}: "${label}"`);
+    }, [x, y]).catch(() => false);
+    let seen = await there();
+    for (let again = 0; seen === "anew" && again < 3; again++) seen = await there();
+    if (seen !== true) red(`SOMETHING ELSE IS DRAWN OVER IT: ${what}: "${label}"`);
     await p.mouse.click(x, y);
     return label;
 };

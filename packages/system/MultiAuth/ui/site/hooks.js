@@ -8,8 +8,11 @@
 //             as whoever is signed in. The page holds no token and opens no connection.
 //   commands  the service's plugin (auth-multi:plugin/api): approve, reject, withdraw, propose-set-record,
 //             propose-invite-members (somebody added is invited, and is a member once they accept) are the
-//             person's own transactions; send-pre-approved is the account's own UNSIGNED send, charged to the
-//             account, which the host pushes (supervisor:roles/host push-pre-approved).
+//             person's own transactions. THE SEND OF AN APPROVED PROPOSAL IS THE ACCOUNT'S OWN, AND THE ACCOUNT
+//             PAYS: send-pre-approved, with no key, which the host pushes (supervisor:roles/host
+//             push-pre-approved). Only where the account cannot pay, and the person then says so on the page,
+//             is it the person's own transaction instead, which the person pays for: pay-and-send. (That
+//             transaction is the one action and nothing else: the service takes a member's send only alone.)
 //
 // A page never packs or reads bytes: packed arguments travel as the plugin gave them (hex text from the client
 // plugin), and what they say is the plugin's to work out (`describe`).
@@ -139,6 +142,14 @@ const until = async (get, seen) => {
     return last;
 };
 let person = null; // who the page last asked about: the person signed in
+/**
+ * THE MARK OF "THE ACCOUNT CANNOT PAY FOR ITS SEND": an error of this service's own plugin of the kind `out-of-fuel`
+ * (packages/system/MultiAuth/plugin/src/errors.rs, `OutOfFuel`). The plugin alone decides what is one (logic.rs,
+ * `refused_for_fuel`: its one function for it); this goes by the plugin's mark and reads nothing of what the
+ * network said. An error of the same words from anybody else is not it.
+ */
+const OUT_OF_FUEL = "out-of-fuel: ";
+const outOfFuel = (e) => Boolean(e && typeof e === "object" && e.pluginId?.service === SERVICE && e.pluginId?.plugin === "plugin" && typeof e.message === "string" && e.message.startsWith(OUT_OF_FUEL));
 
 /** @type {import("/hooks.js").Hooks} */
 export const hooks = {
@@ -159,7 +170,7 @@ export const hooks = {
         for (const person of [told, ...members.filter((m) => m !== told)]) if (await read("waiting_count", { person, role: account }).then(() => true, () => false)) return person;
         return told;
     },
-    /** The account's proposals that have the approvals they need and only wait to be sent (any member may send). */
+    /** The account's proposals that have the approvals they need and only wait to be sent. */
     readyOf: async (account) => (await read("ready_of", { account })).map(proposal),
     waitingCount: async (who, role) => Number(await read("waiting_count", { person: who, role })),
     sendOutcome: async (account, who) => {
@@ -188,10 +199,31 @@ export const hooks = {
         const p = await until(() => hooks.proposal(id), (p) => !p || p.approved.some((a) => a.member === person));
         return Boolean(p?.complete);
     },
+    // THE SEND OF A PROPOSAL THAT HAS ITS APPROVALS: THE ACCOUNT'S OWN, WHICH THE ACCOUNT PAYS FOR. It carries no
+    // key and nothing of the person's: the host pushes it (the plugin's send-pre-approved). The account is the
+    // proposal's own, as the service says it.
+    //
+    // WHERE THE ACCOUNT CANNOT PAY (the plugin's mark, `outOfFuel`) nothing was sent and nothing failed that the
+    // person can mend here: it is ANSWERED, with the account that is out of fuel, and the page offers that the
+    // person pays. Every other refusal is thrown as it came.
     sendPreApproved: async (id) => {
         const p = await hooks.proposal(id);
         if (!p) throw new Error("That proposal is not open any more.");
-        await command("api", "sendPreApproved", [p.account, BigInt(id)]);
+        try {
+            await command("api", "sendPreApproved", [p.account, BigInt(id)]);
+        } catch (e) {
+            if (!outOfFuel(e)) throw e;
+            return { sent: false, outOfFuel: p.account };
+        }
+        await until(() => hooks.proposal(id), (p) => !p);
+        return { sent: true };
+    },
+    // THE SAME SEND AS THE PERSON'S OWN TRANSACTION, WHICH THE PERSON PAYS FOR: asked for only after the person
+    // pressed the page's offer for an account that is out of fuel. The service takes it from a member who may
+    // propose or approve, and from nobody else. (The person pays for the space the send uses too: whoever pays
+    // for a transaction pays for what its actions store. The page's offer says so.)
+    payAndSend: async (id) => {
+        await command("api", "payAndSend", [BigInt(id)]);
         await until(() => hooks.proposal(id), (p) => !p);
     },
     reject: async (id, reason) => {

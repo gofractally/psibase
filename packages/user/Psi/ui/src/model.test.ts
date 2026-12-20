@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import type { PublicData } from "./generated/public.pql";
 import { WAITING } from "./live";
-import { DUE_EVERY, type Maturing, type Model, type PastPool, askAgain, bidState, FULL_MOON, MOON, closingsShown, cover, daysShown, dueAgain, dueSpan, moonPhase, priceLine, start, termShown } from "./model";
+import { DUE_EVERY, type Maturing, type Model, type PastPool, askAgain, bidState, FULL_MOON, MOON, closingsShown, cover, daysShown, dueAgain, dueSpan, moonPhase, priceLine, start, termShown, testCalendar } from "./model";
 
 const pub = (lines = 1): PublicData =>
     ({
@@ -85,6 +85,24 @@ describe("what the clock allows", () => {
         expect(moonPhase(Date.UTC(2026, 11, 19, 12) / 1000)).toBeCloseTo(0.846, 3);
         // A minute later it has all but not moved.
         expect(moonPhase(Date.UTC(2026, 11, 19, 12, 1) / 1000) - moonPhase(Date.UTC(2026, 11, 19, 12) / 1000)).toBeLessThan(0.0001);
+    });
+});
+
+// THE FAULTS THIS CATCHES (the owner, 2026-12-19, of "in 4m 17s" beside the moon as it is in the sky: "what is going
+// on.. test mode?"): a chain started with a calendar of its own not said to be one; a network that closes at each
+// full moon said to be a test; a day of its own length not said where the "i" explains.
+describe("a calendar that is not the moon's", () => {
+    it("is said to be a test calendar, with how often a closing comes and how long a day is", () => {
+        expect(testCalendar({ period: MOON, day: 86400 })).toBeUndefined();
+        expect(testCalendar({ period: 600, day: 3600 })).toEqual({
+            words: "a closing every 10 minutes, not at the full moon",
+            more: "A real network closes its bond pools at each full moon. This one was started with a calendar of its own, for testing. A day here is 60 minutes.",
+        });
+        // (A day of the usual length is not said.)
+        expect(testCalendar({ period: 1000, day: 86400 })).toEqual({
+            words: "a closing every 16.67 minutes, not at the full moon",
+            more: "A real network closes its bond pools at each full moon. This one was started with a calendar of its own, for testing.",
+        });
     });
 });
 

@@ -51,7 +51,7 @@
 //! its accounts together, `names::worded_now`). Nothing is read from the
 //! node for a name.
 
-use crate::api::live::{Group, Invite, Invited, Person, Sends, Waiting, APPROVE};
+use crate::api::live::{Group, Invite, Invited, Person, Sends, Waiting, APPROVE, PROPOSE};
 use crate::names;
 use auth_multi_core::ui::AuthMultiUi;
 use psibase::{AccountNumber, UiEvents};
@@ -125,6 +125,15 @@ impl Account {
         self.members
             .iter()
             .any(|(member, level)| *member == account && *level == APPROVE)
+    }
+
+    /// Whether `account` may send what has its approvals: the service's
+    /// rule for a send a member makes and pays for, a member who may
+    /// propose or approve (one who may only view may not).
+    fn sender(&self, account: u64) -> bool {
+        self.members
+            .iter()
+            .any(|(member, level)| *member == account && *level >= PROPOSE)
     }
 }
 
@@ -257,6 +266,19 @@ pub fn groups(user: u64) -> (Vec<Group>, bool) {
                     .iter()
                     .map(|proposal| {
                         let has = proposal.approved.contains(&user);
+                        let needed = if proposal.control {
+                            account.control
+                        } else {
+                            account.needed
+                        };
+                        // IT HAS THE APPROVALS IT NEEDS, as they are held:
+                        // those of who approves now, each once (`fold`
+                        // keeps them so, as the service does). (The
+                        // service also counts no two approvals given by
+                        // the same one key; which key gave an approval is
+                        // not held here. The proposal's own page asks the
+                        // service.)
+                        let ready = proposal.approved.len() as u32 >= needed;
                         let pending =
                             !has && s.pending.approvals.iter().any(|(_, id)| *id == proposal.id);
                         any |= pending;
@@ -276,11 +298,7 @@ pub fn groups(user: u64) -> (Vec<Group>, bool) {
                                 .iter()
                                 .map(|member| names::written(*member))
                                 .collect(),
-                            needed: if proposal.control {
-                                account.control
-                            } else {
-                                account.needed
-                            },
+                            needed,
                             yours: !has && account.approver(user),
                             pending,
                             sends: proposal
@@ -291,6 +309,8 @@ pub fn groups(user: u64) -> (Vec<Group>, bool) {
                                     method: method.clone(),
                                 })
                                 .collect(),
+                            ready,
+                            sendable: ready && account.sender(user),
                         }
                     })
                     .collect(),
