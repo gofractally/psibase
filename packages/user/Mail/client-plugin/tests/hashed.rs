@@ -460,11 +460,11 @@ fn an_account_the_host_writes_by_its_number_sends_and_its_own_copy_is_its_own() 
     assert_eq!(sealed("tkbznonku+1", "bob"), none);
 }
 
-/// WAITS FOR THE KEY DIRECTORY. Mail takes the receiver under either text,
-/// and the key directory, asked for the receiver's key, takes a NAME only:
-/// `"#lahl5g6q6hxia" is not an account name` is what the person reads.
+/// Mail takes the receiver under either text, and so does the key
+/// directory, which is asked for the receiver's key with the text that was
+/// typed (`KeyRoots/client-plugin/tests/by_number.rs` is the directory's own
+/// side of it).
 #[test]
-#[ignore = "waits for KeyRoots: key_of takes an account's name only (KeyRoots/client-plugin/api/src/lib.rs number_of, client-plugin/src/lib.rs account_query)"]
 fn a_letter_to_an_account_typed_as_its_number_is_sent_and_found() {
     let mut world = World::with(&[HASHED, "bob"]);
     world
