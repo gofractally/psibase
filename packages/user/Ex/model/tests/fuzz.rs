@@ -576,7 +576,7 @@ fn the_stream_is_deterministic() {
 /// invariant that fault breaks. One fault per invariant at least.
 #[test]
 fn the_stream_finds_each_planted_fault() {
-    let cases: [(&[Fault], &[&str]); 18] = [
+    let cases: [(&[Fault], &[&str]); 19] = [
         (&[Fault::LastClaimLeavesDue], &["fault: due"]),
         (&[Fault::FeeNotInPot], &["I1"]),
         (&[Fault::CancelKeepsR], &["I2"]),
@@ -598,6 +598,9 @@ fn the_stream_finds_each_planted_fault() {
             &["live: order", "live: generation"],
         ),
         (&[Fault::EnterNoTraded], &["live: the tape"]),
+        // SHOWN = PAID: a claim that moves what an open generation is due
+        // and does not say so leaves a view showing what was paid already.
+        (&[Fault::LevelDueQuiet], &["live: generation"]),
     ];
     for (faults, expected) in cases {
         let set = faults.iter().fold(Faults::NONE, |s, f| s.with(*f));

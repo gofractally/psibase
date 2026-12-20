@@ -57,7 +57,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 512, -12, 0, "100", "100", "0", true]
+            "fields": [1, 0, 512, -12, 0, "100", "100", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -93,7 +93,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 512, -12, 0, "99", "100", "1475739525896764129", true]
+            "fields": [1, 0, 512, -12, 0, "99", "100", "1475739525896764129", true, "8", 1]
           },
           {
             "name": "traded",
@@ -172,7 +172,7 @@
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "1", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 512, "x": -12 }, "generation": 0, "shares": "100", "acc0": "0", "remaining": "99", "claimable": "7", "open": true }
+                  "node": { "id": "1", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 512, "x": -12 }, "generation": 0, "shares": "100", "acc0": "0", "remaining": "99", "claimable": "8", "open": true }
                 }
               ]
             }

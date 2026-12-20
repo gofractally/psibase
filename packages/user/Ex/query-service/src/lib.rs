@@ -663,7 +663,8 @@ mod service {
         let g = GenTable::with_service(EX)
             .get_index_pk()
             .get(&(o.market, o.side, o.rank, o.g))?;
-        let (remaining, claimable) = rules::order_figures(o, &g).ok()?;
+        // SHOWN = PAID: "to collect" is what a claim pays the order now.
+        let (remaining, claimable) = rules::order_pays(o, &g).ok()?;
         Some(Order {
             id: o.id,
             market: o.market,

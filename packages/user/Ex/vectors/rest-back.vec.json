@@ -67,7 +67,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 802, -3, 0, "25521746", "25521746", "0", true]
+            "fields": [1, 0, 802, -3, 0, "25521746", "25521746", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -115,11 +115,11 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 802, -3, 0, "0", "25521746", "184008139559618102", false]
+            "fields": [1, 0, 802, -3, 0, "0", "25521746", "184008139559618102", false, "254582", 1]
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 798, -3, 1, "245392", "245392", "0", true]
+            "fields": [1, 1, 798, -3, 1, "245392", "245392", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -206,7 +206,7 @@
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "1", "market": 1, "side": "BUY", "kind": "STANDARD", "price": { "m": 802, "x": -3 }, "generation": 0, "shares": "25521746", "acc0": "0", "remaining": "0", "claimable": "254581", "open": false }
+                  "node": { "id": "1", "market": 1, "side": "BUY", "kind": "STANDARD", "price": { "m": 802, "x": -3 }, "generation": 0, "shares": "25521746", "acc0": "0", "remaining": "0", "claimable": "254582", "open": false }
                 }
               ]
             }

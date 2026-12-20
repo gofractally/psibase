@@ -96,7 +96,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 801, -3, 0, "13", "13", "0", true]
+            "fields": [1, 1, 801, -3, 0, "13", "13", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -121,7 +121,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 801, -3, 0, "27", "27", "0", true]
+            "fields": [1, 1, 801, -3, 0, "27", "27", "0", true, "0", 2]
           },
           {
             "name": "orderChanged",
@@ -150,7 +150,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 801, -3, 0, "0", "27", "1847407258344838058135", false]
+            "fields": [1, 1, 801, -3, 0, "0", "27", "1847407258344838058135", false, "2704", 2]
           },
           {
             "name": "traded",
@@ -184,7 +184,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 801, -3, 0, "0", "27", "1847407258344838058135", false]
+            "fields": [1, 1, 801, -3, 0, "0", "27", "1847407258344838058135", false, "1403", 1]
           },
           {
             "name": "orderChanged",
@@ -207,7 +207,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 801, -3, 0, "0", "0", "1847407258344838058135", false]
+            "fields": [1, 1, 801, -3, 0, "0", "0", "1847407258344838058135", false, "0", 0]
           },
           {
             "name": "orderChanged",

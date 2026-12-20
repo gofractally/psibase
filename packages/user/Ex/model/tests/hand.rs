@@ -1265,7 +1265,19 @@ fn the_entry_in_proportion_at_a_level_and_far_apart() {
     assert_eq!(said(&v, 12), ["poolChanged", "levelChanged"]);
     assert_eq!(
         v["steps"][12]["expect"]["events"][1]["fields"],
-        serde_json::json!([1, 0, 799, -3, 1, "51", "1299", "177509084619991836", false])
+        serde_json::json!([
+            1,
+            0,
+            799,
+            -3,
+            1,
+            "51",
+            "1299",
+            "177509084619991836",
+            false,
+            "13",
+            1
+        ])
     );
     // The four entries are those `proportion-at-a-level` makes by
     // `enterPool` with the read's answers: the two pools end the same.

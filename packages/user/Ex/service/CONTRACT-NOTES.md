@@ -684,8 +684,9 @@ in 8kb circular buffer in a single row in the DB".
     `claim-partial` step 5).
   - the plugin (`client-plugin/tests/intents.rs`):
     `a_paid_order_keeps_what_rests_and_can_claim_only_what_it_earns_after`: a claim of an open
-    generation sends the person's `orderChanged` and no `levelChanged`; the plugin takes it as the
-    same order with nothing earned since. Planted: the figure it held kept -> claimable is not 0
+    generation sends the person's `orderChanged` and no `levelChanged` (as of "Shown = paid"
+    below it sends the generation's `levelChanged` too); the plugin takes it as the same order
+    with nothing earned since. Planted: the figure it held kept -> claimable is not 0
     after the claim; the paid order taken as a new one -> what rests reads 0.
 - FOR STAGE 2, which is stacked on this: its code meets the change where it builds or matches an
   order row (`OrderRow { .., acc0, taken }` in the service, `Order { .., acc0, taken }` in the
@@ -932,7 +933,9 @@ section of the same number. What the service has of it:
   atom after nearly every fill of an order alone). The walk over the chain through the terminal
   view holds the figures as they are (`tests/src/join/walk.rs`: the row says 316.12, the claim
   pays 316.13 and the history line says 316.13). The coordinator's ruling (2026-12-20): shown
-  must equal paid; that is the commit after this one, not this one.
+  must equal paid; that is the commit after this one, not this one. NOW SO: "Shown = paid"
+  below; `order_figures` is as it was, the queries answer by `order_pays`, and the walk's row
+  says 316.13.
 - READINGS 5 AND 8 ABOVE: "then the dust" and "E5 (dust to the pool)" are the LEVEL's `R` alone
   now. THE COST STATED UNDER "Rule 8's last line" ("that dust stays in the generation's `due`
   and goes to the pot with its last order") is no longer so: it goes to the generation's last
@@ -1129,6 +1132,73 @@ whose amount its own comment says is not set) and why it is a figure of the conf
   eighth field. The join's random walk plays at the default: its market sells of under some
   9,970 base atoms (it sells 500 to 120,500 a take) are now refused, by the chain and by the
   mock alike, and the walk compares that as it compares every answer.
+
+### Shown = paid: "to collect" is what a claim pays (2026-12-20)
+
+The coordinator's ruling: a person is not shown 316.12 where 316.13 arrives. What an order can
+collect is, wherever it is said, what a claim or a cancel pays it now: all its generation is due
+while it is alone in it, the figure by its shares while it shares it. The model's notes of the
+same name have the rule's reasons and how its one corner was found.
+
+- DECLARED SHAPE, one: `levelChanged` (event 2) has two fields more, at its END: `due: u64`,
+  what the generation is still due (paid in for its fills, not yet claimed; quote for an ask,
+  base for a bid), and `n: u32`, how many orders it has, both as the action left them. They are
+  the row's own figures and are never frozen (a closed generation's `R` and `S` are). A swept
+  generation says 0 and 0. Nothing else declared moved: no row, action, argument, refusal text
+  or query type.
+- WHEN THE EVENT IS SENT: once per generation whose `R`, `S`, `acc`, `open`, `due` or `n` the
+  action changed. New of that: A CLAIM IN AN OPEN GENERATION sends its generation's event (it
+  moves `due` alone; it sent the claimant's `orderChanged` only). Every other action that moves
+  `due` or `n` sent the event already. THE COST: one public event more for such a claim, which
+  names nobody, and 12 bytes more in every `levelChanged`. The bound on an action's events is
+  not touched (a claim sends two at most).
+- ONE EVENT PER CHANGED THING: a claim that leaves the ORDER as it was writes no order row and
+  sends no `orderChanged`. One case: an order alone in an open generation that stands at its
+  level's `acc` already (it was paid by its shares while it shared the level) and collects what
+  the others' rounding left of `due`. The service sent the order's event there with nothing
+  changed, the model none, and no vector reached it; `events-alone-leftover` does now. What
+  tells the claimant's view that the claim went through: the generation's `levelChanged`
+  (`due` 0, `n` 1: nothing more to collect) and the person's balance, which the token service
+  says (the plugin's notes, section 15, have the test of the picture).
+- A VIEW'S RULE, with no guessing: `claimable = due` when `n == 1`, else
+  `floor(s * (acc - acc0) / 2^64)`.
+- WHAT CHANGED IN `service/`, all of it:
+  - `lib.rs`, `mod ui`: `LevelChanged` has `due` and `n` (the module is 164 lines; the docs
+    tool's bound on it is raised from 160 to 170 in `tools/schema-docs/source-sites.json`, the
+    one line of this commit outside the package).
+  - `chain.rs`, `emit`: the two fields, from the generation's row.
+  - `rules.rs`: `order_pays` (public, a free function) is what `Act::figures` was, which is
+    gone: `claim`, `cancel` and `cancelAll` pay by it and the query service answers by it, so
+    the figure shown and the figure paid are ONE function. In `cancel_or_claim`, the open
+    branch: the generation is noted for its event; the order's row is written and its event
+    sent only where its `acc0` moved.
+- THE QUERY SERVICE (`ex+1`), `order_of`: `claimable` is `rules::order_pays`. No shape changed;
+  the figure is one atom higher where an order alone was shown the figure by its shares.
+  (`order_figures` stays public: the tested files' test reads what rests by it.)
+- TESTS:
+  - `direct::an_order_alone_in_its_generation_is_shown_what_its_claim_pays` (new): an ask of
+    300,001 alone at 100.125, 200,001 of it bought: the row says `due` 20,025,101 where the
+    shares give 20,025,100; the read says 20,025,101, the claim pays it, then 0 and 0; after a
+    second fill 5,006,351 where the shares give 5,006,350, and the cancel pays that.
+  - `lines::` `to_be_paid`: what the read shows IS what the payout's line says.
+  - `join::walk`, the chain through the terminal view: the row says 316.13, the claim pays
+    316.13 and the history line says 316.13 (RED FIRST: 31612 shown, 31613 paid).
+  - the vectors through the driver: 100 files, every `levelChanged` with its two fields, the
+    22 claims with their generation's event, `events-alone-leftover`, and the `me` answers
+    with what a claim pays (49 one atom higher).
+- PLANTED, each run alone through the whole chain suite and put back, each red:
+  - a claim not noting its generation (`rules.rs`): `adv-claim-races` step 6, bob's claim, has
+    the order's event alone where the level's, with due 41,807 and n 3, is stated first;
+  - the unchanged order written and said again (`rules.rs`): `events-alone-leftover` step 8,
+    dave's claim, sends two events where one is stated;
+  - the event saying nothing due (`chain.rs`): `adv-claim-races` step 5, the take;
+  - the event saying one order always (`chain.rs`): `adv-claim-races` step 3, the second
+    order of the level;
+  - the query answering the figure by shares (`query-service`): the new `direct` test,
+    20,025,100 where 20,025,101 is paid.
+- NOT RUN for this: the stress driver's long run (its crate builds and its own four tests are
+  in the suites); any walk in a browser; gas (a claim in an open generation now sends one
+  event more: measured with the rest at the final tip).
 
 ## Building and testing
 

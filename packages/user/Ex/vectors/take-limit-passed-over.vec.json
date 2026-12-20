@@ -96,7 +96,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 799, -3, 0, "1299", "1299", "0", true]
+            "fields": [1, 0, 799, -3, 0, "1299", "1299", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -121,7 +121,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 799, -3, 0, "2598", "2598", "0", true]
+            "fields": [1, 0, 799, -3, 0, "2598", "2598", "0", true, "0", 2]
           },
           {
             "name": "orderChanged",
@@ -146,7 +146,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 798, -3, 1, "99750", "99750", "0", true]
+            "fields": [1, 0, 798, -3, 1, "99750", "99750", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -175,7 +175,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 0, 799, -3, 0, "102", "2598", "177509084619991836", true]
+            "fields": [1, 0, 799, -3, 0, "102", "2598", "177509084619991836", true, "25", 2]
           },
           {
             "name": "traded",
@@ -210,7 +210,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 799, -3, 0, "51", "1299", "177509084619991836", true]
+            "fields": [1, 0, 799, -3, 0, "51", "1299", "177509084619991836", true, "13", 1]
           },
           {
             "name": "orderChanged",
@@ -319,7 +319,7 @@
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "1", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 799, "x": -3 }, "generation": 0, "shares": "1299", "acc0": "0", "remaining": "51", "claimable": "12", "open": true }
+                  "node": { "id": "1", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 799, "x": -3 }, "generation": 0, "shares": "1299", "acc0": "0", "remaining": "51", "claimable": "13", "open": true }
                 },
                 {
                   "node": { "id": "3", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 798, "x": -3 }, "generation": 1, "shares": "99750", "acc0": "0", "remaining": "99750", "claimable": "0", "open": true }

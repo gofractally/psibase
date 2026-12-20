@@ -716,7 +716,8 @@ generation's last order (E5). Now:
 - **What an order is SHOWN to have earned** (`order_figures`: the `me.orders` query, a picture)
   is still the figure by shares. The events carry `acc`, not `due`, so a picture cannot know the
   rest; the figure shown is never more than what is paid, and it is under it by the rounding only
-  (`tests/live.rs`: dave derives 400,495,995 and is paid 400,495,996).
+  (`tests/live.rs`: dave derives 400,495,995 and is paid 400,495,996). NO LONGER SO: "Shown =
+  paid" below (the events carry `due` and `n`; dave derives 400,495,996).
 - **The planted fault** is `LastClaimLeavesDue` (family `paid`): the order alone is paid by its
   shares. Held by the vectors of its family, by the stream (`tests/fuzz.rs`: `fault: due`, the
   last claim of a closed generation is refused), by the four tested files
@@ -891,3 +892,58 @@ CONFIGURATION, beside the level limit and set the same way, not a constant of th
 - **What a person is told**: the refusal is the existing `order too small` (no new text). The
   page says "Amount too small" under the form while such an amount is typed and a press sends
   nothing; the terminal says the same words.
+
+### Shown = paid: `levelChanged` says `due` and `n` (2026-12-20)
+
+The coordinator's ruling: a person is not shown 316.12 where 316.13 arrives. What an order can
+collect is, wherever it is said, what a claim or a cancel PAYS it now (`Model::order_pays`): all
+its generation is due while it is alone in it, the figure by its shares while it shares it.
+
+- **The event.** `levelChanged` has two fields more, at its end: `due` (what the generation is
+  still due: paid in for its fills and not yet claimed) and `n` (how many orders it has), as the
+  action left them. They are the generation's own figures and are never frozen (a closed
+  generation's `R` and `S` are; `due` and `n` go on moving as its orders are paid and leave). A
+  swept generation says 0 and 0. In a vector: fields 9 and 10, `due` as text.
+- **When it is sent.** One per generation whose `R`, `S`, `acc`, `open`, `due` or `n` changed.
+  What is new of that: A CLAIM IN AN OPEN GENERATION sends its generation's event (it moves `due`
+  and nothing else). Every other action that moves `due` or `n` sent the event already: a fill, a
+  placing, a cancel, a claim in a closed generation. The cost: one public event more for such a
+  claim, which names nobody; the bound on an action's events (R-D) is not touched (a claim sends
+  two at most).
+- **A view's rule**, with no guessing: `claimable = due` when `n == 1`, else
+  `floor(s * (acc - acc0) / 2^64)`. `tests/common/picture.rs` keeps `(due, n)` of every
+  generation from its events alone and compares them with a fresh read after every step, like
+  every other figure; `derive` is that rule, and what it says is compared with `order_pays`.
+- **One event per changed thing.** A claim that leaves the ORDER as it was sends no
+  `orderChanged`. That is one case: an order alone in an open generation that stands at its
+  level's `acc` already (it was paid by its shares while it shared the generation) and collects
+  what the others' rounding left of `due`. The model always sent none there; the service sent the
+  order's event with nothing changed (since "Rule 8's last line"), and no vector reached it. Now
+  the vector `events-alone-leftover` does: bob and dave share an open ask, carol buys 9,999,900
+  of it for 1,001,239,988, bob claims 600,743,992 and dave 400,495,995 (due 400,495,996, then 1),
+  bob cancels (due 1, n 1), and dave's claim of that atom sends ONE event, the generation's, with
+  due 0. His next claim is `nothing done`.
+- **How the corner was found.** The first design added the fields and kept the old rule of
+  sending (a view would have taken a lone order's claim for "all of `due` paid": its own
+  `orderChanged` with `acc0` moved). The stream refused it: `tests/fuzz.rs`, seed 2, step 1157,
+  an order paid up by its shares collecting the atom, with no event at all to say so. Hence the
+  rule above, which needs no inference.
+- **The vectors' `me` answers** say `claimable` as `order_pays` (49 answers one atom higher, 35
+  of them in `adv-dust-minimum-orders`). 60 files and `found/found-tape-1` were written again
+  (every `levelChanged` has its two fields; 22 claims gained their generation's event), one is
+  new: 100 files.
+- **The planted fault** is `LevelDueQuiet` (family `events`): no event when a claim moved what an
+  open generation is due. 12 vector files fail under it (`events-alone-leftover` of its family),
+  and the stream finds it (`tests/fuzz.rs`: `live: generation ... pictured (due, n)`).
+- **By hand**: `tests/live.rs` `a_maker_follows_a_fill_from_level_changed_alone`: the take says
+  due 1,001,239,988 and n 2; bob's leaving says 400,495,996 and 1, and dave derives 400,495,996,
+  what his claim pays. `tests/hand.rs`: the closed bid of `proportion-enter-at-a-level` says due
+  13, n 1.
+- **Planted in the model's own code**, each run alone and put back: `order_pays` answering the
+  figure by shares (red: the stream, `live: order ... derived ... 17 ... pays Some(16)`;
+  `tests/live.rs` over the vectors; the plugin's stream test and the terminal view's row against
+  the claim, 31,613 and 31,612); the swept event saying one order (red: the vector files). ONE
+  PLANT WAS NOT RED and its code was TAKEN OUT: the event took `due` and `n` from the generation
+  as it stands at the action's end where it had the figures of the generation as it was closed;
+  nothing moves either after a generation is closed within one action, so the event says the
+  figures it has (the files written with and without it are the same, byte for byte).

@@ -62,7 +62,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 801, -3, 0, "6000000", "6000000", "0", true]
+            "fields": [1, 1, 801, -3, 0, "6000000", "6000000", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -87,7 +87,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 1, 803, -3, 1, "900000000", "900000000", "0", true]
+            "fields": [1, 1, 803, -3, 1, "900000000", "900000000", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -117,7 +117,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 801, -3, 0, "5624414", "6000000", "115616656359057359177", true]
+            "fields": [1, 1, 801, -3, 0, "5624414", "6000000", "115616656359057359177", true, "37605549", 1]
           },
           {
             "name": "traded",
@@ -158,7 +158,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 801, -3, 0, "0", "6000000", "1846980253454626201170", false]
+            "fields": [1, 1, 801, -3, 0, "0", "6000000", "1846980253454626201170", false, "600750001", 1]
           },
           {
             "name": "traded",
@@ -199,7 +199,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [1, 1, 803, -3, 1, "890664317", "900000000", "19206528199682619153", true]
+            "fields": [1, 1, 803, -3, 1, "890664317", "900000000", "19206528199682619153", true, "937069182", 1]
           },
           {
             "name": "traded",
@@ -284,7 +284,7 @@
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 801, "x": -3 }, "generation": 0, "shares": "6000000", "acc0": "0", "remaining": "0", "claimable": "600750000", "open": false }
+                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 801, "x": -3 }, "generation": 0, "shares": "6000000", "acc0": "0", "remaining": "0", "claimable": "600750001", "open": false }
                 }
               ]
             }
@@ -298,7 +298,7 @@
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "2", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 803, "x": -3 }, "generation": 1, "shares": "900000000", "acc0": "0", "remaining": "890664317", "claimable": "937069181", "open": true }
+                  "node": { "id": "2", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 803, "x": -3 }, "generation": 1, "shares": "900000000", "acc0": "0", "remaining": "890664317", "claimable": "937069182", "open": true }
                 }
               ]
             }

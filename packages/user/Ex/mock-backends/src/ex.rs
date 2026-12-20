@@ -69,6 +69,8 @@ struct LevelChanged {
     s: u128,
     acc: u128,
     open: bool,
+    due: u64,
+    n: u32,
 }
 #[derive(PsszPack)]
 struct Traded {
@@ -170,6 +172,8 @@ fn record(e: &Event) -> (u8, Option<String>, Vec<u8>) {
             s,
             acc,
             open,
+            due,
+            n,
         } => (
             2,
             None,
@@ -183,6 +187,8 @@ fn record(e: &Event) -> (u8, Option<String>, Vec<u8>) {
                 s: *s,
                 acc: *acc,
                 open: *open,
+                due: *due,
+                n: *n,
             }),
         ),
         Event::Traded {
@@ -1020,7 +1026,10 @@ impl MockEx {
 
     fn order(&self, id: u64) -> Value {
         let o = &self.model.orders[&id];
-        let (remaining, claimable) = self.model.order_figures(id).expect("an order");
+        let (remaining, _) = self.model.order_figures(id).expect("an order");
+        // (To collect: what a claim PAYS, as the query service says it. An order alone in its generation is
+        // paid all the generation is due, which the figure by its shares may be an atom under.)
+        let claimable = self.model.order_pays(id);
         let gen = &self.model.levels[&(o.market, o.side, o.price.rank())].gens[&o.g];
         let kind = ["STANDARD", "POST_ONLY", "LEND"][o.kind as usize];
         json!({

@@ -348,6 +348,8 @@ impl World for OnChain {
                     shares: g.s,
                     acc: g.acc,
                     open: g.open,
+                    due: g.due,
+                    n: g.n,
                 };
                 stream(&Audience::Public, ui::LEVEL_CHANGED, &psio::to_pssz(&e));
             }

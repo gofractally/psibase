@@ -561,6 +561,26 @@ fn paid_up(o: &mut OrderRow, acc: u128) {
     o.acc0 = acc;
 }
 
+/// What a LIVE order has left in its generation and what a claim or a
+/// cancel PAYS it now: (remaining, paid). SHOWN = PAID: this is also the
+/// order's "to collect" in the queries, and what a view works out from
+/// the generation's `levelChanged` (`due` when `n` is 1, else by shares).
+///
+/// POINT 6, 3: an order ALONE in its generation is paid ALL the
+/// generation is due, by every claim and by its cancel: the takers
+/// paid it for this order's fills and for nobody else's (each part
+/// fill is paid for rounded up to an atom, and the figure by shares
+/// rounds that atom away again). With several orders in the
+/// generation each is paid by its shares ([`order_figures`]), and
+/// the one that is left alone in the end is paid what the others'
+/// rounding left: nothing of `due` is left to sweep. The test of
+/// [`order_figures`] comes first: `overflow` and `fault: due` are
+/// refused as before.
+pub fn order_pays(o: &OrderRow, g: &GenRow) -> R<(u64, u64)> {
+    let (left, by_shares) = order_figures(o, g)?;
+    Ok((left, if g.n == 1 { g.due } else { by_shares }))
+}
+
 /// ONE ACTION ON ONE MARKET: the market's rows in hand, written once when
 /// the action is done, with its events and the PAID check.
 pub struct Act<'a, W: World> {
@@ -684,7 +704,7 @@ impl<'a, W: World> Act<'a, W> {
     /// E5: the last order of a generation went. What is left of its `R`
     /// goes to the pool's fee pot, and its row is removed. NOTHING IS LEFT
     /// OF ITS `due` (point 6, 3): the order that went last was alone in
-    /// the generation and was paid all of it ([`Self::figures`]). A
+    /// the generation and was paid all of it ([`order_pays`]). A
     /// generation emptied with proceeds unpaid is a fault, and the action
     /// that would leave it so is refused.
     fn sweep(&mut self, g: &GenRow) -> R<()> {
@@ -762,24 +782,6 @@ impl<'a, W: World> Act<'a, W> {
         self.w
             .gen(o.market, o.side, o.rank, o.g)
             .ok_or("fault: generation")
-    }
-
-    /// What a LIVE order has left in its generation and what a claim or
-    /// a cancel PAYS it now: (remaining, paid).
-    ///
-    /// POINT 6, 3: an order ALONE in its generation is paid ALL the
-    /// generation is due, by every claim and by its cancel: the takers
-    /// paid it for this order's fills and for nobody else's (each part
-    /// fill is paid for rounded up to an atom, and the figure by shares
-    /// rounds that atom away again). With several orders in the
-    /// generation each is paid by its shares ([`order_figures`]), and
-    /// the one that is left alone in the end is paid what the others'
-    /// rounding left: nothing of `due` is left to sweep. The test of
-    /// [`order_figures`] comes first: `overflow` and `fault: due` are
-    /// refused as before.
-    fn figures(o: &OrderRow, g: &GenRow) -> R<(u64, u64)> {
-        let (left, by_shares) = order_figures(o, g)?;
-        Ok((left, if g.n == 1 { g.due } else { by_shares }))
     }
 
     /// `offered` of a side's own asset and `proceeds` of the other, as
@@ -1487,7 +1489,7 @@ impl<'a, W: World> Act<'a, W> {
     /// is left of it and what it earned are paid.
     fn remove(&mut self, mut o: OrderRow) -> R<()> {
         let mut g = self.gen_of(&o)?;
-        let (left, claimable) = Self::figures(&o, &g)?;
+        let (left, claimable) = order_pays(&o, &g)?;
         g.r -= left;
         if g.open {
             g.s -= o.s;
@@ -1529,7 +1531,7 @@ impl<'a, W: World> Act<'a, W> {
         }
         // TS 8 with A5, A6.
         let mut g = self.gen_of(&o)?;
-        let (left, claimable) = Self::figures(&o, &g)?;
+        let (left, claimable) = order_pays(&o, &g)?;
         if g.open && claimable == 0 {
             return Err(NOTHING);
         }
@@ -1550,11 +1552,22 @@ impl<'a, W: World> Act<'a, W> {
             self.paid_touched = true;
             self.paid_out(o.side, claimable)?;
         }
+        // One event per changed thing. An order ALONE in its generation
+        // that stands at the level's `acc` already is paid what the
+        // others' rounding left of `due`: nothing of the order changes,
+        // so its row is not written and it has no event of its own.
+        let stood = o.acc0 == g.acc;
         paid_up(&mut o, g.acc);
         if g.open {
-            self.w.put_order(&o);
+            if !stood {
+                self.w.put_order(&o);
+                self.orders.push((o, true));
+            }
+            // SHOWN = PAID: what the generation is still due moved, and
+            // its `levelChanged` says so (an open generation is paid
+            // something or the claim was `nothing done`).
             self.w.put_gen(&g);
-            self.orders.push((o, true));
+            self.note(&g);
             return Ok(());
         }
         // A closed generation: what is left of the order is paid too and

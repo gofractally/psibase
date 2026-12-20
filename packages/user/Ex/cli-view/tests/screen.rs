@@ -1157,8 +1157,14 @@ fn the_history_begins_with_her_resting_orders_and_a_payout_is_a_line_that_names_
         open.text()
     );
     assert!(!open.text().contains("Time"), "{}", open.text());
-    // What the claim pays: her order is alone in its generation, so all the generation is due (point 6, 3).
-    let pays = model::amount(open.host.chain.model.order_pays(id).unwrap(), 2, 2);
+    // SHOWN = PAID: what her row says is to collect is what the claim pays (her order is alone in its
+    // generation, so all the generation is due: point 6, 3).
+    assert_eq!(
+        Some(order.claimable),
+        open.host.chain.model.order_pays(id),
+        "the row and the claim"
+    );
+    let pays = waiting;
     // She collects: the payout is a line that names the order, and nothing is to collect of it.
     open.keys("2 l");
     assert_eq!(open.model.message, "Collected");
@@ -1228,7 +1234,8 @@ fn the_history_begins_with_her_resting_orders_and_a_payout_is_a_line_that_names_
     open.press("4");
     open.host.act("bob", take(1, 1, 6_0000, 1, 1_000)).unwrap();
     open.block();
-    // (What the row of each says is to collect, and what its cancel pays: all its generation is due.)
+    // SHOWN = PAID: what the row of each says is to collect is what its cancel pays (all its generation is
+    // due, each being alone in its own).
     let paid = |side: &str| {
         let order = open
             .model
@@ -1237,16 +1244,18 @@ fn the_history_begins_with_her_resting_orders_and_a_payout_is_a_line_that_names_
             .find(|o| o.side == side)
             .unwrap_or_else(|| panic!("her {side} order: {:?}", open.model.orders));
         assert!(order.claimable > 0, "{order:?}");
-        (
-            order.claimable,
-            open.host.chain.model.order_pays(order.id).unwrap(),
-        )
+        assert_eq!(
+            Some(order.claimable),
+            open.host.chain.model.order_pays(order.id),
+            "the row and the cancel: {order:?}"
+        );
+        order.claimable
     };
-    let to_collect = model::amount(paid("BUY").0, 4, 4);
     let (base, quote) = (
-        model::amount(paid("BUY").1, 4, 4),
-        model::amount(paid("SELL").1, 2, 2),
+        model::amount(paid("BUY"), 4, 4),
+        model::amount(paid("SELL"), 2, 2),
     );
+    let to_collect = base.clone();
     // (A buy order's row: what rests of it and what is to collect are both of the base.)
     let bid = open
         .model

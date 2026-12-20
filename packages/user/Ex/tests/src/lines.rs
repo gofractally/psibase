@@ -63,10 +63,12 @@ fn figures(b: &Bench, who: AccountNumber, order: u64) -> (u64, u64) {
     )
 }
 
-/// What a claim or a cancel of an order PAYS now, from the service's own
-/// rows: the figure by its shares that its row says while it shares its
-/// generation, and ALL the generation is due when it is alone in it
-/// (point 6, 3: the figure by shares may be an atom of rounding under it).
+/// What a claim or a cancel of an order PAYS now, worked out from the
+/// service's own rows: ALL its generation is due when it is alone in it
+/// (point 6, 3), the figure by its shares while it shares the generation.
+/// SHOWN = PAID: the read's `claimable` (a person's "To collect") is this
+/// figure (where the figure by shares is an atom of rounding under it
+/// too: `direct::an_order_alone_in_its_generation_is_shown_what_its_claim_pays`).
 fn to_be_paid(b: &Bench, who: AccountNumber, order: u64) -> u64 {
     let o = b.order(order).expect("the order");
     let g = b
@@ -74,13 +76,15 @@ fn to_be_paid(b: &Bench, who: AccountNumber, order: u64) -> u64 {
         .into_iter()
         .find(|g| (g.market, g.side, g.rank, g.g) == (o.market, o.side, o.rank, o.g))
         .expect("the order's generation");
-    let by_shares = figures(b, who, order).1;
-    if g.n == 1 {
-        assert!(by_shares <= g.due && g.due <= by_shares + 1);
-        g.due
-    } else {
-        by_shares
-    }
+    let by_shares = crate::math::earned(o.s, g.acc, o.acc0).expect("it fits");
+    let pays = if g.n == 1 { g.due } else { by_shares };
+    assert_eq!(
+        figures(b, who, order).1,
+        pays,
+        "what the read shows is not what a claim pays (by shares: {by_shares}; alone: {})",
+        g.n == 1
+    );
+    pays
 }
 
 /// The line of a trade the sender made as the taker: the trade's event's

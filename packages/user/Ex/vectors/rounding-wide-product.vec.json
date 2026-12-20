@@ -57,7 +57,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 1023, -6, 0, "1599", "1599", "0", true]
+            "fields": [1, 0, 1023, -6, 0, "1599", "1599", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",

@@ -68,6 +68,8 @@ pub fn taken(chain: &Chain) -> Vec<Value> {
                         s(e.shares),
                         s(e.acc),
                         json!(e.open),
+                        s(e.due),
+                        json!(e.n),
                     ],
                 )
             }

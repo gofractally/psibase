@@ -61,7 +61,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [1, 0, 512, -7, 0, "400", "400", "0", true]
+            "fields": [1, 0, 512, -7, 0, "400", "400", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -111,7 +111,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [2, 0, 512, -8, 0, "200", "200", "0", true]
+            "fields": [2, 0, 512, -8, 0, "200", "200", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -136,7 +136,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [2, 0, 1023, -9, 1, "200", "200", "0", true]
+            "fields": [2, 0, 1023, -9, 1, "200", "200", "0", true, "0", 1]
           },
           {
             "name": "orderChanged",
@@ -167,7 +167,7 @@
           },
           {
             "name": "levelChanged",
-            "fields": [2, 0, 512, -8, 0, "398", "398", "0", true]
+            "fields": [2, 0, 512, -8, 0, "398", "398", "0", true, "0", 2]
           },
           {
             "name": "orderChanged",
@@ -207,7 +207,7 @@
         "events": [
           {
             "name": "levelChanged",
-            "fields": [2, 0, 512, -8, 0, "598", "598", "0", true]
+            "fields": [2, 0, 512, -8, 0, "598", "598", "0", true, "0", 3]
           },
           {
             "name": "orderChanged",

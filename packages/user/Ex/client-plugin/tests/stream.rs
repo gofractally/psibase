@@ -812,3 +812,114 @@ fn a_late_event_of_an_old_generation_does_not_land_on_the_levels_new_one() {
     );
     assert_eq!(host.reads_taken(), Vec::<String>::new(), "nothing is read");
 }
+
+/// SHOWN = PAID, where nothing of the person's ORDER changes. alice and bob share an open ask; carol buys
+/// most of it; each claims by his shares, and the two roundings leave ONE atom of what the level is due. bob
+/// cancels: alice is ALONE, her order stands at its level's `acc` (by her shares she has earned nothing
+/// more), and that atom is hers to collect. Her view says so from the event of bob's leaving (due 1, n 1).
+/// She claims it: the action sends ONE event, the generation's `levelChanged` with due 0, and none for her
+/// order, which is as it was. That event and her balance tell her view the claim went through: "to
+/// collect" is 0 again, the atom is in her exchange balance, and nothing is read.
+#[test]
+fn a_lone_order_paid_up_is_shown_the_atom_left_and_its_claim_is_heard_from_the_level_alone() {
+    let (mut host, queries) = opened();
+    host.block();
+    // (carol buys the pool up to the price the asks will rest at.)
+    host.act("carol", take(1, 0, 100_000_000, 5, 2)).unwrap();
+    host.block();
+    let order_of = |out: &ex_model::Outcome| {
+        out.events
+            .iter()
+            .find_map(|e| match e {
+                ex_model::Event::OrderChanged { order, .. } => Some(*order),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let alices = order_of(&host.act("alice", limit(1, 1, 4_000_001, 5, 2)).unwrap());
+    let bobs = order_of(&host.act("bob", limit(1, 1, 6_000_000, 5, 2)).unwrap());
+    host.block();
+    // 9,999,900 of the 10,000,001 at 2.5 (a price of the grid): 24,999,750 paid. By their shares bob has
+    // earned 14,999,848 and alice 9,999,901: one atom less than was paid.
+    host.act("carol", take(1, 0, 9_999_900, 5, 2)).unwrap();
+    host.act("bob", Action::Claim { order: bobs }).unwrap();
+    host.act("alice", Action::Claim { order: alices }).unwrap();
+    host.block();
+    host.act("bob", Action::Cancel { order: bobs }).unwrap();
+    host.block();
+    // THE CASE: alone, paid up by her shares, and an atom of the level's `due` left.
+    let level = |host: &Host| {
+        let o = &host.chain.model.orders[&alices];
+        let g = &host.chain.model.levels[&(1, 1, o.price.rank())].gens[&o.g];
+        (g.n, g.due, g.open, o.acc0 == g.acc)
+    };
+    assert_eq!(level(&host), (1, 1, true, true), "the case");
+    let shown = |host: &mut Host, queries: &[Query]| {
+        let orders = host.latest(&queries[2]);
+        let mine = orders["orders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["id"] == alices)
+            .expect("alice's order")
+            .clone();
+        let balances = host.latest(&queries[3]);
+        let quote = balances["balances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["token"]["id"] == QUOTE)
+            .expect("the quote token")
+            .clone();
+        (
+            mine["claimable"].as_u64().unwrap(),
+            quote["claimable"].as_u64().unwrap(),
+            quote["spot"].as_u64().unwrap(),
+        )
+    };
+    let (to_collect, in_all, spot) = shown(&mut host, &queries);
+    assert_eq!((to_collect, in_all), (1, 1), "shown: the atom that is paid");
+    let held = ex_client_plugin::held();
+    agrees(&held, &fresh(&host, held.chain_time())).unwrap();
+    let before = held.mine.as_ref().unwrap().orders[&alices].clone();
+    assert_eq!(before.earned, 1);
+    // THE CLAIM: one atom paid, one event, and it is the level's.
+    let claimed = host.act("alice", Action::Claim { order: alices }).unwrap();
+    assert!(
+        matches!(
+            claimed.events[..],
+            [ex_model::Event::LevelChanged {
+                due: 0,
+                n: 1,
+                open: true,
+                ..
+            }]
+        ),
+        "{:?}",
+        claimed.events
+    );
+    host.block();
+    assert_eq!(level(&host), (1, 0, true, true));
+    assert_eq!(
+        shown(&mut host, &queries),
+        (0, 0, spot + 1),
+        "nothing more to collect, and the atom is in her exchange balance"
+    );
+    let held = ex_client_plugin::held();
+    agrees(&held, &fresh(&host, held.chain_time())).unwrap();
+    let after = held.mine.as_ref().unwrap().orders[&alices].clone();
+    assert_eq!(
+        after,
+        ex_client_plugin::picture::MyOrder {
+            earned: 0,
+            ..before
+        },
+        "the order is as it was, with nothing to collect"
+    );
+    // A second claim is `nothing done`.
+    assert_eq!(
+        host.act("alice", Action::Claim { order: alices }).err(),
+        Some("nothing done".to_string())
+    );
+    assert_eq!(host.reads_taken(), Vec::<String>::new(), "nothing is read");
+}

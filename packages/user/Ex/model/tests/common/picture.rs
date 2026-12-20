@@ -24,6 +24,12 @@ pub struct Picture {
     pub pools: BTreeMap<u32, (u64, u64, u64, u64, u64)>,
     /// (market, side, m, x, generation) -> (R, S, acc, open)
     pub gens: BTreeMap<GenKey, (u64, u128, u128, bool)>,
+    /// (market, side, m, x, generation) -> (due, n): what the generation
+    /// is still due and how many orders it has, from its `levelChanged`.
+    /// An order ALONE in its generation goes by `due`. Every action that
+    /// moves either says so (a claim in an open generation too), so this
+    /// is compared with a fresh read like every other figure.
+    pub dues: BTreeMap<GenKey, (u64, u32)>,
     pub orders: BTreeMap<u64, MyOrder>,
     pub max_levels: u32,
     pub min_take: u64,
@@ -38,8 +44,11 @@ fn gen_key(key: &(u32, u8, u32), g: u32) -> GenKey {
 }
 
 /// live.md section 3: (remaining, claimable) of an order from the public
-/// figures of its generation.
-pub fn derive(o: &MyOrder, gen: (u64, u128, u128, bool)) -> (u64, u64) {
+/// figures of its generation. SHOWN = PAID: an order ALONE in its
+/// generation (`n == 1`) can collect ALL the generation is due, which is
+/// what a claim or a cancel pays it; one that shares it, the figure by its
+/// shares.
+pub fn derive(o: &MyOrder, gen: (u64, u128, u128, bool), (due, n): (u64, u32)) -> (u64, u64) {
     let (r, s_all, acc, _) = gen;
     let remaining = if s_all == 0 {
         0
@@ -50,12 +59,12 @@ pub fn derive(o: &MyOrder, gen: (u64, u128, u128, bool)) -> (u64, u64) {
             .to_u64()
             .expect("remaining fits")
     };
-    let earned = w(o.s)
+    let by_shares = w(o.s)
         .mul(w(acc - o.acc0))
         .shr(64)
         .to_u64()
         .expect("earned fits");
-    (remaining, earned)
+    (remaining, if n == 1 { due } else { by_shares })
 }
 
 impl Picture {
@@ -89,6 +98,7 @@ impl Picture {
                     (gen.final_r, gen.final_s, gen.acc, false)
                 };
                 p.gens.insert(gen_key(key, *g), figures);
+                p.dues.insert(gen_key(key, *g), (gen.due, gen.n));
             }
         }
         for (id, o) in &m.orders {
@@ -152,9 +162,12 @@ impl Picture {
                 s,
                 acc,
                 open,
+                due,
+                n,
             } => {
-                self.gens
-                    .insert((*market, *side, *m, *x, *generation), (*r, *s, *acc, *open));
+                let at = (*market, *side, *m, *x, *generation);
+                self.gens.insert(at, (*r, *s, *acc, *open));
+                self.dues.insert(at, (*due, *n));
             }
             Event::OrderChanged {
                 account,
@@ -170,11 +183,12 @@ impl Picture {
                 ..
             } => {
                 if *open {
+                    let at = (*market, *side, *m, *x, *generation);
                     self.orders.insert(
                         *order,
                         MyOrder {
                             account: account.clone(),
-                            at: (*market, *side, *m, *x, *generation),
+                            at,
                             s: *s,
                             acc0: *acc0,
                         },
@@ -270,6 +284,14 @@ impl Picture {
                 ));
             }
         }
+        for (key, kept) in &fresh.dues {
+            if self.dues.get(key) != Some(kept) {
+                return Err(format!(
+                    "generation {key:?}: pictured (due, n) {:?}, is {kept:?}",
+                    self.dues.get(key)
+                ));
+            }
+        }
         for (key, figures) in &self.gens {
             if figures.3 && figures.0 > 0 && !fresh.gens.contains_key(key) {
                 return Err(format!(
@@ -295,10 +317,15 @@ impl Picture {
                 .gens
                 .get(&o.at)
                 .ok_or(format!("order {id}: its generation is not pictured"))?;
-            let derived = derive(o, gen);
-            let (remaining, claimable) = m.order_figures(*id).unwrap();
-            if derived != (remaining, claimable.unwrap()) {
-                return Err(format!("order {id} of {}: derived (remaining, claimable) {derived:?}, the model has ({remaining}, {claimable:?})", o.account));
+            let kept = *self.dues.get(&o.at).ok_or(format!(
+                "order {id}: what its generation is due is not pictured"
+            ))?;
+            let derived = derive(o, gen, kept);
+            // SHOWN = PAID: what the picture says an order can collect is what a claim PAYS it.
+            let (remaining, _) = m.order_figures(*id).unwrap();
+            let pays = m.order_pays(*id);
+            if (Some(derived.0), Some(derived.1)) != (Some(remaining), pays) {
+                return Err(format!("order {id} of {}: derived (remaining, claimable) {derived:?} by {kept:?}, the model has {remaining} and pays {pays:?}", o.account));
             }
             let open = m.levels[&(
                 o.at.0,

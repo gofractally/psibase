@@ -82,6 +82,9 @@ pub struct LevelChanged {
     pub shares: u128,
     pub acc: u128,
     pub open: bool,
+    /// What the generation is still due and how many orders it has.
+    pub due: u64,
+    pub n: u32,
 }
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
 pub struct Traded {
@@ -166,6 +169,8 @@ pub fn event(body: &[u8], service: u64) -> Option<Ev> {
                 s: e.shares,
                 acc: e.acc,
                 open: e.open,
+                due: e.due,
+                n: e.n,
             }
         }
         index::TRADED => {

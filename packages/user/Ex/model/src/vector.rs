@@ -428,6 +428,8 @@ fn event(e: &Event) -> Value {
             s: shares,
             acc,
             open,
+            due,
+            n,
         } => (
             "levelChanged",
             json!([
@@ -439,7 +441,9 @@ fn event(e: &Event) -> Value {
                 s(r),
                 s(shares),
                 s(acc),
-                open
+                open,
+                s(due),
+                n
             ]),
         ),
         Event::OrderChanged {
@@ -571,7 +575,9 @@ pub fn finals(m: &Model) -> Value {
             .iter()
             .filter(|(_, o)| &o.owner == owner)
             .map(|(id, o)| {
-                let (remaining, claimable) = m.order_figures(*id).unwrap();
+                // SHOWN = PAID: `claimable` is what a claim pays the order.
+                let (remaining, _) = m.order_figures(*id).unwrap();
+                let claimable = m.order_pays(*id);
                 let open = m.levels[&(o.market, o.side, o.price.rank())].gens[&o.g].open;
                 json!({ "node": { "id": s(id), "market": o.market, "side": side_name(o.side), "kind": if o.kind == 0 { "STANDARD" } else { "POST_ONLY" }, "price": price(o.price), "generation": o.g,
                     "shares": s(o.s), "acc0": s(o.acc0), "remaining": s(remaining), "claimable": s(claimable.unwrap_or(u64::MAX)), "open": open } })

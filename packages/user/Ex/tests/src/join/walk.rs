@@ -420,12 +420,21 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
     // ---- THE SECOND ACCOUNT BUYS THROUGH IT, AND THE PERSON PRESSES NOTHING
     open.rig.act(BOB, &take(1, 0, 14_0000, 1_000, 1)).unwrap();
     open.sync();
-    let (remaining, claimable) = open.rig.mock.model.order_figures(1).expect("alice's order");
-    let claimable = claimable.expect("what the order earned");
+    let (remaining, by_shares) = open.rig.mock.model.order_figures(1).expect("alice's order");
+    // TO COLLECT IS WHAT A CLAIM PAYS (shown = paid). Her order is ALONE in its generation, so a claim pays
+    // ALL the generation is due (point 6, 3): the whole of what the buyer paid for the fill, which was
+    // rounded up to an atom. The figure by her shares rounds that atom away, and is not what is shown.
+    let claimable = open
+        .rig
+        .mock
+        .model
+        .order_pays(1)
+        .expect("what a claim pays");
     assert!(
         remaining > 0 && remaining < 4_0000 && claimable > 0,
         "the buy took the pool to the order's price and a part of the order"
     );
+    assert_eq!(by_shares, Some(claimable - 1), "the case: an atom apart");
     // The tape, the last price, the day and the book:
     assert_eq!(
         cells(&open.line("Price ")),
@@ -496,10 +505,7 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
     );
 
     // ---- collect what it earned, cancel what is left
-    // Her order is ALONE in its generation, so the claim pays ALL the generation is due (point 6, 3): the
-    // whole of what the buyer paid for the fill, which was rounded up to an atom. The row shows the figure
-    // by her shares, which rounds that atom away: the events carry `acc`, not `due`, so a view cannot know
-    // it. What is collected is one atom more than what the row said.
+    // What is collected is what the row said: all her generation is due.
     let due: u64 = open
         .rig
         .mock
@@ -509,7 +515,7 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
         .flat_map(|l| l.gens.values())
         .map(|g| g.due)
         .sum();
-    assert_eq!(due, claimable + 1);
+    assert_eq!(due, claimable);
     open.press("l");
     assert_eq!(open.model.message, "Collected");
     open.block().press("c");

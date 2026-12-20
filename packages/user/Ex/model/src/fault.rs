@@ -100,6 +100,7 @@ faults! {
     OpenDustKept = "claim", "E5 not done when the last order leaves an OPEN generation (the rule before list 12)";
     LastFromAmounts = "events", "px and the last price taken from the trade's quote / base instead of the price reached (the rule before list 13)";
     SweptClosedSilent = "events", "no event when the last order leaves a closed generation (the rule before list 13)";
+    LevelDueQuiet = "events", "no levelChanged when a claim in an open generation moved what it is due (the rule before shown = paid): a view goes on showing what was already paid";
     GenerationPerLevel = "place", "generation numbers counted per level, from 0 (the rule before list 13)";
     // Rule 4b, the read `inProportion`.
     ProportionRoundsDown = "proportion", "inProportion's answer rounded down";

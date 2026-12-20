@@ -146,10 +146,10 @@ point).
   `orderChanged` has no `taken`. The picture keeps `acc0` and what the order
   earned since (`floor(s * (acc - acc0) / 2^64)`), and THAT is `claimable`:
   nothing is subtracted. A claim of an open generation sends the person's
-  `orderChanged` with `acc0` moved and no `levelChanged`: the plugin takes it
-  as the SAME order (same shares, same generation), with nothing earned since
-  and what rests as it held it; it does not look for the level's figures of
-  the block (there are none) and reads nothing. The answer to a view is
+  `orderChanged` with `acc0` moved (and, as of section 15, its generation's
+  `levelChanged`): the plugin takes it as the SAME order (same shares, same
+  generation), with nothing left to collect and what rests as it held it,
+  and reads nothing. The answer to a view is
   `remaining`, `claimable`, `open` as before; nothing says "paid so far" or
   "sold so far" (the service's row holds neither). Held by
   `tests/intents.rs`
@@ -157,7 +157,8 @@ point).
   (planted: the earned figure kept -> 62,016 claimable after the claim where
   it is 0; the paid order taken as a new one -> 0 resting where it is 378,575).
 - A maker's `remaining` and `claimable` come from `levelChanged` of its
-  generation (live.md 3), also for a market that is not open. A swept
+  generation (live.md 3), also for a market that is not open. `claimable`
+  is what a claim pays: section 15. A swept
   generation (R 0, S 0, open false) removes that generation only: the event
   of an old generation never touches the level's new one (list 13).
 - A subscription that the host holds (the node has no place) is assumed not
@@ -1248,3 +1249,69 @@ byte for byte, each red (26):
 NOT RUN for this: any walk, in a browser or on a chain (the walks come at
 the end of point 6; the mock walk has no market order under either
 minimum). The page shown to people (`ui/mock-dist`) is not built again.
+
+## 15. Shown = paid: "to collect" is what a claim pays (2026-12-20)
+
+The coordinator's ruling: a person is not shown 316.12 where 316.13
+arrives. The rule and the event: `service/CONTRACT-NOTES.md`, "Shown =
+paid". What the plugin has of it:
+
+- NO SHAPE OF THE PLUGIN CHANGED (`api/schema.bin` is as it was). An
+  order's `claimable`, a balance's `claimable` and the terminal's "to
+  collect" say another figure where an order is alone in its generation:
+  what its claim or cancel pays.
+- THE EVENT. `wire::LevelChanged` reads the two fields at its end, `due`
+  and `n`; `picture::Ev::LevelChanged` carries them.
+- THE RULE (`MyOrder::follow`, live.md section 3): `earned` is `due` when
+  `n` is 1, else `floor(s * (acc - acc0) / 2^64)`. Nothing is guessed: every
+  action that moves `due` or `n` sends the generation's `levelChanged`, a
+  claim in an open generation too. The book (`Open`) does not use them.
+- THE LOAD. The person's orders are read with `claimable` as the query
+  service says it, which is the same figure (`rules::order_pays`).
+- A CLAIM THAT CHANGES NOTHING OF THE ORDER. An order alone in an open
+  generation that stands at its level's `acc` (paid by its shares while
+  it shared the level) can collect what the others' rounding left of
+  `due`. Its claim sends ONE event, the generation's `levelChanged` with
+  `due` 0, and no `orderChanged`. So what tells her view that the claim
+  went through is (1) that event: `follow` gives 0 to collect, and (2)
+  her balance: the wallet's live row of what the exchange holds for her
+  is higher by what was paid. (And the receipt of her own press, as for
+  any action.) `tests/stream.rs`
+  `a_lone_order_paid_up_is_shown_the_atom_left_and_its_claim_is_heard_from_the_level_alone`:
+  alice 4,000,001 and bob 6,000,000 at 2.5; carol buys 9,999,900 for
+  24,999,750; by shares bob 14,999,848 and alice 9,999,901, an atom under;
+  both claim, bob cancels; her order and her quote balance say 1 to
+  collect; her claim sends the level's event alone; then 0 and 0, her
+  exchange balance one higher, the order otherwise as it was, a second
+  claim `nothing done`, nothing read.
+- TESTS THAT MOVED. `tests/stream.rs`, the stream of 700 blocks, was RED
+  FIRST with only the mock answering what a claim pays (step 102: `earned:
+  4207` held, 4208 read). `tests/intents.rs`: the two maker tests compare
+  what is shown with `order_pays`. The terminal view's `tests/screen.rs`:
+  the row's figure IS the payout's (316.13 and 316.13; they were held apart
+  as 316.12 and 316.13). `ui/src/queries/answers.fixture.json`: one figure,
+  92,286 where 92,285.
+- THE MOCK (`mock-backends`): `orders.claimable` is `Model::order_pays`;
+  its `levelChanged` record has the two fields.
+- THE PAGE'S DUMMY already paid what it showed (it keeps one figure an
+  order and pays that): not changed.
+- PLANTED, each run alone and put back, each red unless said:
+  - the picture going by shares always: the stream (4207 where 4208), the
+    new test (0 shown where 1), the terminal's row against the claim
+    (31,612 where 31,613);
+  - "alone" taken for "with one other" (`n <= 2`), and the wire saying one
+    order always: an order that shares its level shows all the level is
+    due (99,227 where 62,016; 88,286 where 31,921);
+  - the wire dropping `due`: 0 shown where 1, where 4,208;
+  - a paid order keeping the figure it held: 62,016 after the claim where 0;
+  - the mock answering the figure by shares; the mock's event saying
+    nothing due: the stream and the new test.
+  - NOT RED, and why it is left: the figures kept for an order PLACED in
+    the block being heard (`Mine.recent`) with `due` and `n` set to 0. An
+    order just placed has nothing to collect whichever way it is worked
+    out (alone in a new generation: `due` is 0; joining one: it stands at
+    `acc`), so no answer can differ. The figures are kept as the event
+    says them.
+
+NOT RUN for this: any walk in a browser (the walks come at the end of
+point 6). The page shown to people (`ui/mock-dist`) is not built again.

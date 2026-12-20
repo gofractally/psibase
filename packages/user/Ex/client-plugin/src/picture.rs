@@ -53,6 +53,9 @@ pub enum Ev {
         s: u128,
         acc: u128,
         open: bool,
+        /// What the generation is still due, and how many orders it has.
+        due: u64,
+        n: u32,
     },
     Traded {
         market: u32,
@@ -602,6 +605,7 @@ impl Open {
                 s,
                 acc,
                 open,
+                ..
             } if *market == self.market.id && *side <= ASK => {
                 let rank = Price { m: *m, x: *x }.rank();
                 self.sides[*side as usize].level(*side, rank, *generation, *r, *s, *acc, *open);
@@ -725,8 +729,9 @@ pub struct MyOrder {
     pub acc0: u128,
     pub kind: u8,
     pub remaining: u64,
-    /// `floor(s * (acc - acc0) / 2^64)`: what it earned since it joined or was last paid, which is
-    /// what it can claim.
+    /// What it can collect, which is what a claim PAYS it: ALONE in its generation, all the
+    /// generation is due; sharing it, `floor(s * (acc - acc0) / 2^64)`, what it earned since it joined
+    /// or was last paid.
     pub earned: u64,
     pub open: bool,
 }
@@ -738,8 +743,10 @@ impl MyOrder {
     fn at(&self) -> (u32, u8, u16, i8, u32) {
         (self.market, self.side, self.m, self.x, self.generation)
     }
-    /// live.md section 3, from the figures of a `levelChanged`.
-    pub fn follow(&mut self, r: u64, s_all: u128, acc: u128, open: bool) {
+    /// live.md section 3, from the figures of a `levelChanged`. SHOWN = PAID: an order alone in its
+    /// generation (`n` = 1) is paid all of `due` by a claim or a cancel, and that is what it shows; the
+    /// figure by its shares can be an atom under it.
+    pub fn follow(&mut self, (r, s_all, acc, open, due, n): Level) {
         self.remaining = match s_all {
             0 => 0,
             _ => w(self.s)
@@ -748,14 +755,21 @@ impl MyOrder {
                 .to_u64()
                 .unwrap_or(u64::MAX),
         };
-        self.earned = w(self.s)
-            .mul(w(acc.saturating_sub(self.acc0)))
-            .shr(64)
-            .to_u64()
-            .unwrap_or(u64::MAX);
+        self.earned = if n == 1 {
+            due
+        } else {
+            w(self.s)
+                .mul(w(acc.saturating_sub(self.acc0)))
+                .shr(64)
+                .to_u64()
+                .unwrap_or(u64::MAX)
+        };
         self.open = open;
     }
 }
+
+/// A generation as its `levelChanged` says it: (R, S, acc, open, due, n).
+pub type Level = (u64, u128, u128, bool, u64, u32);
 
 /// The person's orders in every market.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -768,7 +782,7 @@ pub struct Mine {
     /// The `levelChanged` of the block being heard: an order placed in an
     /// action finds its generation's figures here (levels come before
     /// orders within an action).
-    pub recent: (u32, Vec<((u32, u8, u16, i8, u32), (u64, u128, u128, bool))>),
+    pub recent: (u32, Vec<((u32, u8, u16, i8, u32), Level)>),
     /// Orders whose generation's figures were not known when they arrived:
     /// none in a stream that keeps the contract's order of events.
     pub unknown: u32,
@@ -791,13 +805,16 @@ impl Mine {
                 s,
                 acc,
                 open,
+                due,
+                n,
             } => {
                 let at = (*market, *side, *m, *x, *generation);
+                let level = (*r, *s, *acc, *open, *due, *n);
                 for order in self.orders.values_mut().filter(|o| o.at() == at) {
-                    order.follow(*r, *s, *acc, *open);
+                    order.follow(level);
                 }
                 self.recent.1.retain(|(key, _)| *key != at);
-                self.recent.1.push((at, (*r, *s, *acc, *open)));
+                self.recent.1.push((at, level));
             }
             Ev::OrderChanged {
                 account,
@@ -824,9 +841,11 @@ impl Mine {
                     .filter(|held| held.s == *s && held.generation == *generation)
                 {
                     // The same shares of the same generation: the order was PAID (a claim of an open
-                    // generation, which sends no `levelChanged`). Rule 8's last line: it stands at its
-                    // level's `acc` from then on, so it has earned nothing since; what rests is as held.
-                    // (Whether its generation is open is the level's to say.)
+                    // generation). Rule 8's last line: it stands at its level's `acc` from then on, and
+                    // alone it was paid all its generation was due: either way nothing is left for it to
+                    // collect; what rests is as held. (Whether its generation is open is the level's to
+                    // say. A lone order that stood at `acc` already and collects the atom the others'
+                    // rounding left has NO event of its own: its generation's `levelChanged` says due 0.)
                     Some(held) => {
                         if held.acc0 != *acc0 {
                             held.acc0 = *acc0;
@@ -849,7 +868,7 @@ impl Mine {
                             open: true,
                         };
                         match self.recent.1.iter().find(|(key, _)| *key == new.at()) {
-                            Some((_, (r, s_all, acc, open))) => new.follow(*r, *s_all, *acc, *open),
+                            Some((_, level)) => new.follow(*level),
                             None => self.unknown += 1,
                         }
                         self.orders.insert(*order, new);

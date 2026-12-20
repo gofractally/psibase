@@ -379,6 +379,14 @@ pub enum Event {
         s: u128,
         acc: u128,
         open: bool,
+        /// SHOWN = PAID: what the generation is due (proceeds paid for
+        /// its fills and not yet claimed) and how many orders it has,
+        /// as the action left them. An order ALONE in its generation
+        /// (`n == 1`) is paid all of `due` by a claim or a cancel
+        /// ([`Model::order_pays`]), which the figure by its shares may
+        /// be an atom under: a view says `due` then.
+        due: u64,
+        n: u32,
     },
     OrderChanged {
         account: String,
@@ -2393,6 +2401,9 @@ impl Run {
             } else {
                 (gen.final_r, gen.final_s)
             };
+            // (`due` and `n` are never frozen: the generation's own, as the
+            // action left them. Nothing moves either after a generation
+            // is closed within the same action.)
             Event::LevelChanged {
                 market: key.0,
                 side: key.1,
@@ -2403,6 +2414,8 @@ impl Run {
                 s,
                 acc: gen.acc,
                 open,
+                due: gen.due,
+                n: gen.n,
             }
         };
         // One per generation, in the order first touched (R-B). A generation
@@ -2423,6 +2436,8 @@ impl Run {
                     s: 0,
                     acc: *acc,
                     open: false,
+                    due: 0,
+                    n: 0,
                 });
                 continue;
             }
@@ -2436,8 +2451,16 @@ impl Run {
                 continue;
             };
             if gen.open {
+                // R-B, with `due` and `n` (SHOWN = PAID): the event is sent
+                // when any figure it says changed. A claim in an open
+                // generation moves `due` alone, and says so.
+                // PLANTED (LevelDueQuiet): only when R, S or acc changed.
                 let was = before.levels.get(key).and_then(|b| b.gens.get(g));
-                if was.is_none_or(|b| (b.r, b.s, b.acc) != (gen.r, gen.s, gen.acc)) {
+                let quiet_due = self.m.faults.has(Fault::LevelDueQuiet);
+                if was.is_none_or(|b| {
+                    (b.r, b.s, b.acc) != (gen.r, gen.s, gen.acc)
+                        || (!quiet_due && (b.due, b.n) != (gen.due, gen.n))
+                }) {
                     out.push(level(key, *g, gen, true));
                 }
             } else if self.left_closed.contains(&(*key, *g)) && !quiet {

@@ -327,6 +327,12 @@ pub mod ui {
         pub shares: u128,
         pub acc: u128,
         pub open: bool,
+        /// What the generation is still due, and how many orders it has,
+        /// as the action left them. An order ALONE in it (`n` = 1) can
+        /// collect all of `due`; one that shares it, the figure by its
+        /// shares. (Swept: 0 and 0.)
+        pub due: u64,
+        pub n: u32,
     }
 
     #[derive(

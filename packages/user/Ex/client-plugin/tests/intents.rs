@@ -68,7 +68,12 @@ fn a_makers_remaining_and_claimable_follow_the_public_level_events_of_a_market_t
     // Somebody else takes part of it: no event is sent to the maker, the level's is public.
     host.act("bob", take(2, 0, 300_000, 1_000, 1)).unwrap();
     host.block();
-    let (remaining, claimable) = host.chain.model.order_figures(id).unwrap();
+    // (To collect: what a claim PAYS the order, as everywhere it is shown.)
+    let figures = |host: &Host| {
+        let (remaining, _) = host.chain.model.order_figures(id).unwrap();
+        (remaining, host.chain.model.order_pays(id))
+    };
+    let (remaining, claimable) = figures(&host);
     assert!(
         remaining > 0 && remaining < 500_000 && claimable.unwrap() > 0,
         "the take reached the order: {remaining} left"
@@ -80,7 +85,7 @@ fn a_makers_remaining_and_claimable_follow_the_public_level_events_of_a_market_t
     // The rest is taken: the generation closes, and what can be claimed is final.
     host.act("carol", take(2, 0, 900_000, 1_000, 1)).unwrap();
     host.block();
-    let (remaining, claimable) = host.chain.model.order_figures(id).unwrap();
+    let (remaining, claimable) = figures(&host);
     let closed = host.latest(&orders)["orders"].clone();
     assert_eq!(
         (
@@ -98,8 +103,9 @@ fn a_makers_remaining_and_claimable_follow_the_public_level_events_of_a_market_t
 }
 
 /// Rule 8's last line (2026-12-19): an order that is PAID stands at its level's figure from then on. A
-/// claim of an open generation sends the person's `orderChanged`, with the figure moved, and no
-/// `levelChanged`: what rests is as held, and nothing can be claimed until the level is paid again.
+/// claim of an open generation sends the person's `orderChanged`, with the figure moved, and the
+/// generation's `levelChanged` with what it is still due: what rests is as held, and nothing can be claimed
+/// until the level is paid again.
 #[test]
 fn a_paid_order_keeps_what_rests_and_can_claim_only_what_it_earns_after() {
     let mut host = two_markets();
@@ -111,7 +117,8 @@ fn a_paid_order_keeps_what_rests_and_can_claim_only_what_it_earns_after() {
     let id = host.latest(&orders)["orders"][0]["id"].as_u64().unwrap();
     host.act("bob", take(2, 0, 300_000, 1_000, 1)).unwrap();
     host.block();
-    let (remaining, earned) = host.chain.model.order_figures(id).unwrap();
+    let (remaining, _) = host.chain.model.order_figures(id).unwrap();
+    let earned = host.chain.model.order_pays(id);
     assert!(
         remaining > 0 && earned.unwrap() > 0,
         "the take reached the order: {remaining} left"
@@ -137,7 +144,8 @@ fn a_paid_order_keeps_what_rests_and_can_claim_only_what_it_earns_after() {
     // was paid in since she joined.
     host.act("bob", take(2, 0, 100_000, 1_000, 1)).unwrap();
     host.block();
-    let (left, since) = host.chain.model.order_figures(id).unwrap();
+    let (left, _) = host.chain.model.order_figures(id).unwrap();
+    let since = host.chain.model.order_pays(id);
     assert!(
         left < remaining && since.unwrap() > 0,
         "the second take reached the order: {left} left"

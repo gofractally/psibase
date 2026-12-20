@@ -321,6 +321,6 @@
   "path": "packages/user/Ex/service/src/lib.rs",
   "line": 228,
   "symbol": "pub mod ui {",
-  "max": 160
+  "max": 170
  }
 ]

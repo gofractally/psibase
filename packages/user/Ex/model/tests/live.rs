@@ -94,6 +94,18 @@ fn a_maker_follows_a_fill_from_level_changed_alone() {
             e[4].as_u64().unwrap(),
         )
     };
+    // (What the generation is due and how many orders it has, as the event says them.)
+    let due = |step: usize, nth: usize| {
+        let e = v["steps"][step]["expect"]["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["name"] == "levelChanged")
+            .nth(nth)
+            .unwrap()["fields"]
+            .clone();
+        (common::num(&e[9]) as u64, e[10].as_u64().unwrap() as u32)
+    };
     let dave = MyOrder {
         account: "dave".into(),
         at: (1, 1, 801, -3, 0),
@@ -110,15 +122,26 @@ fn a_maker_follows_a_fill_from_level_changed_alone() {
     let (r, s, acc, open, g) = level(4, 0);
     assert_eq!((r, s, open, g), (100, 10_000_000, true, 0));
     assert_eq!(acc, (1_001_239_988u128 << 64) / 10_000_000);
-    // floor(4,000,000 * 100 / 10,000,000) = 40 and floor(0.4 * 1,001,239,988) = 400,495,995.
-    assert_eq!(derive(&dave, (r, s, acc, open)), (40, 400_495_995));
-    assert_eq!(derive(&bob, (r, s, acc, open)), (60, 600_743_992));
+    // floor(4,000,000 * 100 / 10,000,000) = 40 and floor(0.4 * 1,001,239,988) = 400,495,995:
+    // two orders share the generation, each by its shares.
+    assert_eq!(due(4, 0), (1_001_239_988, 2));
+    assert_eq!(
+        derive(&dave, (r, s, acc, open), due(4, 0)),
+        (40, 400_495_995)
+    );
+    assert_eq!(
+        derive(&bob, (r, s, acc, open), due(4, 0)),
+        (60, 600_743_992)
+    );
     // Alice's joining order closes generation 0 and opens generation 1: two events.
     assert_eq!(level(5, 0), (100, 10_000_000, acc, false, 0));
     assert_eq!(level(5, 1), (50_000, 50_000, 0, true, 1));
-    // Bob's cancel in the closed generation: its figures again, unchanged
-    // (frozen at the close), so dave still derives 40 and 400,495,995.
+    // Bob's cancel in the closed generation: its R, S and acc again,
+    // unchanged (frozen at the close). What it is due and how many orders
+    // it has are never frozen: bob was paid 600,743,992 and is gone.
     assert_eq!(level(6, 0), (100, 10_000_000, acc, false, 0));
+    assert_eq!(due(5, 0), (1_001_239_988, 2));
+    assert_eq!(due(6, 0), (400_495_996, 1));
     assert_eq!(
         common::transfers(&v, 6),
         vec![
@@ -128,10 +151,14 @@ fn a_maker_follows_a_fill_from_level_changed_alone() {
     );
     // Dave is then ALONE in the generation and is paid ALL that is left
     // of its `due` (point 6, 3): 1,001,239,988 - 600,743,992 = 400,495,996,
-    // the 400,495,995 he derives by his shares and the atom the two
-    // roundings left. The events do not carry `due`: what a maker derives
-    // from them is never more than he is paid, and at most the
-    // generation's rounding under it.
+    // the 400,495,995 by his shares and the atom the two roundings left.
+    // SHOWN = PAID: the event of bob's leaving says that `due` and that
+    // one order is left, so what dave derives is what he is then paid.
+    let (r, s, acc, open, _) = level(6, 0);
+    assert_eq!(
+        derive(&dave, (r, s, acc, open), due(6, 0)),
+        (40, 400_495_996)
+    );
     assert_eq!(
         common::transfers(&v, 7)[0],
         common::t("ex.ex.22.1", "ex.dave.16.0", 2, "400495996")

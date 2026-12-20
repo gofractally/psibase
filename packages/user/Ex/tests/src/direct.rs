@@ -275,6 +275,67 @@ fn the_least_take_is_the_configurations_held_to_one_whole_token(chain: Chain) ->
     Ok(())
 }
 
+/// SHOWN = PAID (point 6; the walk's own case). An ask ALONE in its
+/// generation is filled in part: the buyer paid for the fill rounded up to
+/// an atom, and the figure by the order's shares rounds that atom away
+/// again. The read's `claimable` (a person's "To collect") is what the
+/// claim then pays, to the atom: all the generation is due. So it is
+/// again after the claim, for a second fill and the cancel.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn an_order_alone_in_its_generation_is_shown_what_its_claim_pays(
+    chain: Chain,
+) -> Result<(), Error> {
+    let (mut b, alice, bob, base, quote) = world(chain);
+    let market = b
+        .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
+        .id() as u32;
+    // An odd number of atoms at 100.125: a fill of a part of it is paid no whole share of 2^64.
+    let ask = b.post(bob, market, 1, 300_001, ratio(801, 8)).u64("order");
+    let shown = |b: &Bench| {
+        let query = format!("{{ me(user: \"{bob}\") {{ order(id: {ask}) {{ claimable }} }} }}");
+        super::queries::ask(&b.chain, Some(bob), &query).unwrap()["me"]["order"]["claimable"]
+            .as_u64()
+            .expect("an order")
+    };
+    // (how many orders its generation has, what the generation is due, the figure by the order's shares)
+    let rows = |b: &Bench| {
+        let o = b.order(ask).expect("the order");
+        let g = b
+            .gens()
+            .into_iter()
+            .find(|g| (g.market, g.side, g.rank, g.g) == (o.market, o.side, o.rank, o.g))
+            .expect("the order's generation");
+        (
+            g.n,
+            g.due,
+            crate::math::earned(o.s, g.acc, o.acc0).expect("it fits"),
+        )
+    };
+    // alice buys through the pool and into the ask: 200,001 of it, paid 20,025,101 (rounded up).
+    b.take(alice, market, 0, 0, 824_415, ratio(801, 8), 0).ok();
+    let (n, due, by_shares) = rows(&b);
+    assert_eq!(
+        (n, due, by_shares),
+        (1, 20_025_101, 20_025_100),
+        "the case: alone, and the figure by shares an atom under what the generation is due"
+    );
+    assert_eq!(shown(&b), due, "shown is not what the claim pays");
+    let had = b.spot(bob, quote);
+    b.claim(bob, ask).ok();
+    assert_eq!(b.spot(bob, quote) - had, due, "paid is not what was shown");
+    assert_eq!((shown(&b), rows(&b).1), (0, 0), "paid, and nothing since");
+    // A second fill, of 50,001 for 5,006,351: the cancel pays what is shown, to the atom.
+    b.take(alice, market, 0, 0, 50_001, ratio(801, 8), 0).ok();
+    let (n, due, by_shares) = rows(&b);
+    assert_eq!((n, due, by_shares), (1, 5_006_351, 5_006_350));
+    assert_eq!(shown(&b), due, "shown is not what the cancel pays");
+    let had = b.spot(bob, quote);
+    b.cancel(bob, ask).ok();
+    assert_eq!(b.spot(bob, quote) - had, due, "paid is not what was shown");
+    b.sound();
+    Ok(())
+}
+
 #[psibase::test_case(packages("Tokens", "Ex"))]
 fn only_ex_sets_the_level_limit_and_the_margin_actions_are_shut(chain: Chain) -> Result<(), Error> {
     let (mut b, alice, _bob, base, quote) = world(chain);
