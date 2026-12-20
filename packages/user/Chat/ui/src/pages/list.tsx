@@ -10,12 +10,18 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { Account } from "@/components/account";
 import { Face, GroupFace } from "@/components/face";
 import { type Conversations, useChat } from "@/hooks/use-chat";
+import { sameAccount } from "@/lib/account";
 import { listTime } from "@/lib/format";
 import { type ConvLine, ms, why } from "@/plugin";
 
-/** Who a line is with: its title as ordinary words, and the account's own name in the account's style. A title that IS the account's name is drawn once, as the account. */
+/**
+ * Who a line is with: its title as ordinary words, and the account's own name in the account's style. A title that
+ * IS the account is drawn once, as the account, by the name the line has for it. (Whether it is: by the account's
+ * NUMBER. A title may be the `#` text of the number where `peer` is the account's spelling, and that is no name
+ * somebody gave.)
+ */
 export const Title = ({ line }: { line: Pick<ConvLine, "group" | "peer" | "title"> }) =>
-    !line.group && line.peer && (line.title === line.peer || !line.title) ? (
+    !line.group && line.peer && (!line.title || sameAccount(line.title, line.peer)) ? (
         <Account name={line.peer} />
     ) : (
         <span className="title-words">{line.title}</span>
@@ -79,7 +85,7 @@ const Request = ({ line }: { line: ConvLine }) => {
             <Link to={`/c/${line.conv}`} className="request-text">
                 <span className="row-title">
                     <Title line={line} />
-                    {!line.group && line.peer && line.title && line.title !== line.peer && <Account name={line.peer} />}
+                    {!line.group && line.peer && line.title && !sameAccount(line.title, line.peer) && <Account name={line.peer} />}
                 </span>
                 {/* (The text only. What is attached is neither shown nor asked for before the request is accepted.) */}
                 <span className="row-last">{line.last_text}</span>

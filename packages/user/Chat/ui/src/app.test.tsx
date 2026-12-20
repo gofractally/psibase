@@ -22,7 +22,7 @@ import { ATTACHMENT_CAP } from "@/lib/attachments";
 import type { CallLine, ConvInfo, Hex } from "@/plugin";
 import type { Live, ThreadPage } from "@/reads";
 import type { CallMedia, Rtc } from "@/rtc/types";
-import { DAY, FakePlugin, NOON, hex16, pictureHash } from "@/test/fake-plugin";
+import { DAY, FakePlugin, NOON, hex16, pictureHash, worded } from "@/test/fake-plugin";
 import { unanswered } from "@/test/unanswered";
 
 import { hashedName, readableName } from "../../../Tokens/ui/e2e/names.mjs";
@@ -1719,6 +1719,65 @@ describe("the layout", () => {
         // Nowhere is a name of the network's accounts drawn bare with the mark.
         for (const el of drawn) el.remove();
         expect(text()).not.toMatch(/@(alice|bob|carol|erin)\b/);
+    });
+});
+
+// ------------------------------------------- a person whose name is hashed
+
+/**
+ * THE OTHER ACCOUNT'S NUMBER IS A HASH OF ITS NAME: the number's own text is `#` and thirteen letters, and that is
+ * what the plugin keeps as the title of a conversation of two nobody named. Where the account itself comes by its
+ * spelling, the two texts differ and are one account: the conversation is titled by the account, once, by the name
+ * the row has for it, and the number's text is nowhere drawn as words somebody gave.
+ */
+describe.each(NAMES)("a person whose name is hashed, signed in with a %s name", (_kind, user) => {
+    const person = hashedName("zo");
+    const number = worded(person);
+
+    it("titles the accepted conversation with them by the account alone, in the list", async () => {
+        expect(number).toMatch(/^#[a-z0-9]{13}$/);
+        const plugin = new FakePlugin(user).ready().dm(4, person, { title: number });
+        plugin.say(4, person, "hi", NOON - 200);
+        plugin.say(4, plugin.me, "hello", NOON - 100, { state: "read" });
+        await show(plugin);
+        const title = row(4)!.querySelector(".row-title");
+        expect(accountsIn(title)).toEqual([person]);
+        expect(text(title)).toBe(`@${person}`);
+        expect(text(row(4))).not.toContain(number);
+        expect(text(row(4))).toContain("You: hello");
+    });
+
+    it("says who asks to write once, in a request's row", async () => {
+        const plugin = new FakePlugin(user).ready().dm(9, person, { title: number, request: true });
+        plugin.say(9, person, "hello, I found your account", NOON - 500);
+        await show(plugin);
+        const request = find("request-row")!;
+        expect(accountsIn(request)).toEqual([person]);
+        expect(text(request.querySelector(".row-title"))).toBe(`@${person}`);
+        expect(text(request)).not.toContain(number);
+    });
+
+    it("heads the open conversation with them by the account, once", async () => {
+        const plugin = new FakePlugin(user).ready().dm(4, person, { title: number });
+        plugin.say(4, person, "hi", NOON - 200);
+        await show(plugin, `/c/${hex16(4)}`);
+        expect(text(find("conv-title"))).toBe(`@${person}`);
+        expect(accountsIn(document.querySelector(".conv-head"))).toEqual([person]);
+        expect(text(document.querySelector(".conv-head"))).not.toContain(number);
+    });
+
+    it("keeps a name somebody gave them as words, with the account beside it where the row says who it is, also a name that begins with the mark of a number", async () => {
+        const other = hashedName("yu");
+        const plugin = new FakePlugin(user).ready().dm(4, person, { title: "#1 friend" }).dm(9, other, { title: "#2 friend", request: true });
+        plugin.say(4, person, "hi", NOON - 200);
+        plugin.say(9, other, "hello", NOON - 100);
+        await show(plugin, `/c/${hex16(4)}`);
+        expect(text(row(4)!.querySelector(".row-title"))).toBe("#1 friend");
+        expect(accountsIn(row(4)!.querySelector(".row-title"))).toEqual([]);
+        expect(text(find("request-row")!.querySelector(".title-words"))).toBe("#2 friend");
+        expect(accountsIn(find("request-row"))).toEqual([other]);
+        expect(text(find("conv-title"))).toBe("#1 friend");
+        expect(accountsIn(document.querySelector(".conv-head"))).toEqual([person]);
     });
 });
 

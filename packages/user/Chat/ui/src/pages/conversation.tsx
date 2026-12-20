@@ -25,6 +25,7 @@ import { Composer } from "@/components/composer";
 import { Face, GroupFace } from "@/components/face";
 import { Message } from "@/components/message";
 import { useChat, useEvent, useInfo, useThread } from "@/hooks/use-chat";
+import { sameAccount } from "@/lib/account";
 import { dayKey, dayName } from "@/lib/format";
 import { type ConvInfo, type Hex, type MessageLine, isConv, ms, why } from "@/plugin";
 import { Title } from "@/pages/list";
@@ -215,7 +216,7 @@ const Conversation = ({ conv }: { conv: Hex }) => {
                     )}
                     {info && (
                         <small className="muted">
-                            {info.group ? `${info.members.length} ${info.members.length === 1 ? "member" : "members"}` : peer && <>{info.title && info.title !== peer.account && <Account name={peer.account} />} {peer.online ? "online" : ""}</>} <Route info={info} />
+                            {info.group ? `${info.members.length} ${info.members.length === 1 ? "member" : "members"}` : peer && <>{info.title && !sameAccount(info.title, peer.account) && <Account name={peer.account} />} {peer.online ? "online" : ""}</>} <Route info={info} />
                         </small>
                     )}
                 </div>
