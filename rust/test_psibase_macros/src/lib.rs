@@ -4,7 +4,6 @@ mod service {}
 
 #[cfg(test)]
 mod tests {
-    use psibase::services::http_server;
     use psibase::{account, Push};
     use serde_json::{json, Value};
 

@@ -197,8 +197,8 @@ mod tests {
 
     #[test]
     fn a_packed_event_is_taken_apart() {
-        let alice = AccountNumber::new(0x04dfae831b2ab800);
-        let bob = AccountNumber::new(0x055e340b1ba42900);
+        let alice = AccountNumber::new(0x09178f0000000000);
+        let bob = AccountNumber::new(0x5c5dc00000000000);
         for readers in [Some(vec![alice, bob]), Some(vec![]), None] {
             let packed = crate::pack_history_event(readers.as_deref(), 1 << 9, b"ABC");
             assert_eq!(

@@ -106,7 +106,13 @@ fn only_an_account_name_goes_into_a_query() {
             .trim(),
         r#"account(name: "alice")"#
     );
-    for bad in ["", "Alice", "a\") { x }", "a b", "aaaaaaaaaaaaaaaaaaa"] {
+    for bad in [
+        "",
+        "Alice",
+        "a\") { x }",
+        "a b",
+        "aaaaaaaaaaaaaaaaaaaaaaaaa",
+    ] {
         assert!(status_query(bad).is_err(), "{bad:?} went into a query");
         assert!(
             partner_query("accountsByPartner", bad, None).is_err(),

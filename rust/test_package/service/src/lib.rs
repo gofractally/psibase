@@ -313,7 +313,6 @@ fn a_table_opened_by_two_actions_of_a_transaction(
 /// every edge with its cursor, or the error.
 #[cfg(test)]
 fn owned(chain: &psibase::Chain, args: &str) -> Result<Vec<((u64, u64), String)>, String> {
-    use psibase::ServiceWrapper;
     let query = format!("{{ owned({args}) {{ edges {{ cursor node {{ owner item }} }} }} }}");
     let reply: serde_json::Value = chain
         .graphql(Wrapper::SERVICE, &query)
