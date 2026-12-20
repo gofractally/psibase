@@ -1560,6 +1560,7 @@ psibase_package(
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/base.css /base.css
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/shared.css /shared.css
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/page.css /page.css
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/entry.js /entry.js
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/main.js /main.js
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/security-data.js /security-data.js
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/hooks.js /hooks.js

@@ -70,3 +70,5 @@ add_page_node_tests(Activity-ui-tests user/Activity --test "tests/*.test.*")
 # Key notes' page is a plain file too (packages/user/KeyNotes/site); its tests
 # are in the package's `test` folder.
 add_page_node_tests(KeyNotes-ui-tests user/KeyNotes --test "test/*.test.mjs")
+# The account page (packages/system/AuthSig/ui/site): plain files; the test is of its first script.
+add_page_node_tests(AuthSig-ui-tests  system/AuthSig/ui --test "test/*.test.mjs")
