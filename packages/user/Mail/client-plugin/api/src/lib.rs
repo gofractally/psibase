@@ -9,7 +9,8 @@
 //!   (`apps/mail/to/<receiver>`, written through Files' client plugin): the
 //!   letters the sender wrote to that account, the oldest first.
 //! - On the chain: one notice for the pair (the service `mail`).
-//! - ON THE DEVICE ONLY: which letters were opened ([`ReadState`]).
+//! - ON THE DEVICE ONLY: which letters were opened ([`ReadState`]), and
+//!   when the device first saw each letter ([`FirstSeen`]).
 
 use psibase_client_plugin::interface;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -79,6 +80,42 @@ pub struct ReadState {
 }
 psibase_client_plugin::table!(ReadState as "Read", persistent, String, |row| row.user.clone());
 
+/// A letter and when this device first saw it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Seen {
+    /// The other account of the letter, by its number: who wrote it (the inbox), who it is for (the letters sent).
+    pub who: u64,
+    /// The letter's id.
+    pub id: Vec<u8>,
+    /// The device's clock when the letter was first seen here: milliseconds since 1970.
+    pub ms: u64,
+}
+
+/// ON THE DEVICE ONLY: WHEN THIS DEVICE FIRST SAW EACH LETTER of an
+/// account's folders, by the device's own clock.
+///
+/// A LETTER'S TIME IS ITS WRITER'S WORD, any number at all. Wherever a
+/// letter's time ORDERS letters or makes a notice's id, it counts as the
+/// EARLIER of what the writer said and when this device first saw the
+/// letter ([`Message::order_ms`]): a letter dated in the far future is a
+/// letter first seen now, and is on top only until a newer one comes.
+///
+/// An id is written ONCE and its time never moves; a letter that is gone
+/// from its folder leaves this at the next read of that folder. The row is
+/// the account's BY ITS NUMBER (`user`: the text of the number), whichever
+/// way the host writes the account. Two devices of one account first see a
+/// letter at different moments: for a letter whose own time is not
+/// believed, they may order it differently (as each has its own
+/// [`ReadState`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct FirstSeen {
+    /// The text of the account's number.
+    pub user: String,
+    pub inbox: Vec<Seen>,
+    pub sent: Vec<Seen>,
+}
+psibase_client_plugin::table!(FirstSeen as "FirstSeen", persistent, String, |row| row.user.clone());
+
 /// The most ids a device remembers as read: past it the oldest are forgotten.
 pub const MAX_READ: usize = 4096;
 
@@ -93,7 +130,11 @@ pub struct Message {
     /// How the letter begins: its first line with words, shortened.
     pub first_line: String,
     pub body: String,
+    /// When it was written, BY ITS WRITER'S WORD: what a view shows as the letter's time.
     pub time_ms: u64,
+    /// What ORDERS it among letters and makes its notice: the writer's time, or when this device first
+    /// saw the letter where that is earlier ([`FirstSeen`]). Not for showing.
+    pub order_ms: u64,
     /// The id of the letter it answers; empty: none.
     pub in_reply_to: String,
     /// Not opened on this device yet (a letter of the inbox; always false for one the account sent).
