@@ -5,7 +5,8 @@
 
 mod common;
 use ex_model::clock::{
-    decay, ema, exp2_int, exp2_q32, log2_q32, pow_q64, slow_after, slow_at, stops,
+    decay, ema, exp2_int, exp2_q32, log2_q32, pow_q64, rate, schedule, slow_after, slow_at, stops,
+    surcharge, Schedule,
 };
 
 struct Digest(u64);
@@ -258,4 +259,55 @@ fn the_limit_is_the_tested_reserve() {
         stops(x as u128 * y as u128, slow_at(x, y), 50_000),
         [1_025_313_763, 102_531_376_354]
     );
+}
+
+/// THE SURCHARGE AND THE BANDS, figure for figure (the judge holds the same functions to the
+/// tested model's own schedule on its own pool, average and deviation).
+#[test]
+fn the_surcharge_grows_by_bands_to_its_cap() {
+    let by = |outer| surcharge(1_000, outer, 30_000);
+    assert_eq!(
+        [1, 4, 5, 6, 7, 8, 12, 16, 20, 23, 24, 200].map(by),
+        [0, 0, 189, 414, 681, 1_000, 3_000, 7_000, 15_000, 25_908, 30_000, 30_000]
+    );
+    // Fee and surcharge together, under the cap; a cap under the fee is the rate.
+    assert_eq!(
+        [
+            rate(1_000, 4, 30_000),
+            rate(1_000, 8, 30_000),
+            rate(1_000, 24, 30_000),
+            rate(3_000, 1, 2_000),
+            rate(400_000, 9, 900_000)
+        ],
+        [1_000, 2_000, 30_000, 2_000, 500_000]
+    );
+    // The usual pool at its average, one deviation at its floor (2,500 * 6,196), a buy.
+    let (x, y) = (1_000_000_000u64, 100_000_000_000u64);
+    let k = x as u128 * y as u128;
+    let sc = schedule(k, slow_at(x, y), 15_490_000, (1_000, 30_000, 50_000), false);
+    // No surcharge within one deviation of the average (0.125% of the reserve); the cap is
+    // reached 5.75 deviations out, 0.72% of the reserve; the stop lies beyond.
+    assert_eq!(
+        (
+            sc.bands.len(),
+            sc.bands[1],
+            sc.bands[2],
+            sc.bands[20],
+            sc.stop
+        ),
+        (
+            21,
+            (100_125_071_528, 1_189),
+            (100_156_363_845, 1_414),
+            (100_721_300_879, 30_000),
+            Some(102_531_376_354)
+        )
+    );
+    assert_eq!(sc.at(sc.bands[1].0 - 1), (1_000, Some(sc.bands[1].0)));
+    assert_eq!(sc.at(sc.bands[1].0), (sc.bands[1].1, Some(sc.bands[2].0)));
+    assert_eq!(sc.at(u64::MAX), (30_000, None));
+    // A sell: the same bands over the base reserve.
+    let sell = schedule(k, slow_at(x, y), 15_490_000, (1_000, 30_000, 0), true);
+    assert_eq!((sell.bands[1], sell.stop), ((1_001_250_715, 1_189), None));
+    assert_eq!(Schedule::flat(1_000).at(7), (1_000, None));
 }

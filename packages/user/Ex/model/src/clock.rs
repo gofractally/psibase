@@ -270,6 +270,114 @@ pub fn stops(k: u128, slow: i64, speed: u32) -> [u64; 2] {
     ]
 }
 
+/// THE SURCHARGE'S BANDS (the tested model's `DirFee`, dirfee.rs:176-216, with the numbers of
+/// `Params::r4()`): four bands to one deviation; no surcharge through the fourth band; from
+/// the fifth it doubles with every deviation further out.
+pub const BANDS_PER_DEVIATION: u64 = 4;
+pub const SURCHARGE_FROM: u64 = 4;
+pub const GROWTH_MILLI: u64 = 1_000;
+
+/// The surcharge of a band whose outer edge lies `outer` bands from the average, in ppm (the
+/// tested `DirFee::surcharge`, its unit the market's fee): `fee * (2^((outer - 4) / 4) - 1)`,
+/// the power in Q32 and the product rounded down, at most `cap`.
+pub fn surcharge(fee_ppm: u32, outer: u64, cap_ppm: u32) -> u64 {
+    if outer <= SURCHARGE_FROM {
+        return 0;
+    }
+    let e = ((GROWTH_MILLI as u128 * (outer - SURCHARGE_FROM) as u128) << 32)
+        / (1_000 * BANDS_PER_DEVIATION as u128);
+    if e >> 32 >= 24 {
+        return cap_ppm as u64;
+    }
+    let (m, whole) = exp2_q32(e as i128);
+    // 2^e in Q32.
+    let f = m >> (30 - whole as u32);
+    ((fee_ppm as u128 * (f - (1 << 32))) >> 32).min(cap_ppm as u128) as u64
+}
+
+/// What a pool leg pays in a band, in ppm of what it hands the pool (the tested
+/// `DirFee::rate`): the market's fee and the band's surcharge TOGETHER, at most `cap`, at most
+/// 500,000.
+pub fn rate(fee_ppm: u32, outer: u64, cap_ppm: u32) -> u64 {
+    (fee_ppm as u64 + surcharge(fee_ppm, outer, cap_ppm))
+        .min(cap_ppm as u64)
+        .min(500_000)
+}
+
+/// What a pool leg pays over the pool's reserve of the token HANDED IN (the tested `Sched`,
+/// dirfee.rs:234-270): `bands`, each the reserve at which it begins and its rate in ppm,
+/// ascending, the first at 0; `stop`, the reserve at which the pool stops ([`stops`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Schedule {
+    pub bands: Vec<(u64, u64)>,
+    pub stop: Option<u64>,
+}
+
+impl Schedule {
+    /// One rate at every reserve and no stop: the protections closed.
+    pub fn flat(fee_ppm: u32) -> Schedule {
+        Schedule {
+            bands: vec![(0, fee_ppm as u64)],
+            stop: None,
+        }
+    }
+
+    /// The rate at the reserve `u`, and where its band ends (a band begins AT its reserve).
+    pub fn at(&self, u: u64) -> (u64, Option<u64>) {
+        let i = self.bands.partition_point(|b| b.0 <= u) - 1;
+        (self.bands[i].1, self.bands.get(i + 1).map(|b| b.0))
+    }
+
+    fn push(&mut self, start: u64, rate: u64) {
+        let last = self.bands.last_mut().unwrap();
+        if rate == last.1 {
+            return;
+        }
+        if start <= last.0 {
+            // A band of no width.
+            last.1 = rate;
+        } else {
+            self.bands.push((start, rate));
+        }
+    }
+}
+
+/// THE SCHEDULE of a pool of kept product `k` for the token handed in (`base_in`: a sell hands
+/// in base, a buy quote), the tested model's `r4_schedule` (r4.rs:329-349): toward the average
+/// and up to it the market's fee; band `j` beyond it begins where the reserve is
+/// `exp2_int((e0 + j * one / 4) >> 1)` and pays `rate(fee, j + 1, cap)`, `one` being one
+/// deviation ([`Deviation::one`]); the list ends with the first band at the cap. `speed` over
+/// 0: the stop of [`stops`].
+pub fn schedule(
+    k: u128,
+    slow: i64,
+    one: u64,
+    (fee_ppm, cap_ppm, speed): (u32, u32, u32),
+    base_in: bool,
+) -> Schedule {
+    let lk = log2_q32(k) as i128;
+    let s = (slow >> 16) as i128;
+    let e0 = if base_in { lk - s } else { lk + s };
+    let max = u64::MAX as u128;
+    let mut sc = Schedule::flat(fee_ppm);
+    for j in 0..4096i128 {
+        let r = rate(fee_ppm, j as u64 + 1, cap_ppm);
+        let u = exp2_int(
+            (e0 + j * one as i128 / BANDS_PER_DEVIATION as i128) >> 1,
+            max,
+        ) as u64;
+        sc.push(u, r);
+        if r >= (cap_ppm as u64).min(500_000) || u == u64::MAX {
+            break;
+        }
+    }
+    if speed > 0 {
+        let dd = speed as i128 * LQ_PER_PPM as i128;
+        sc.stop = Some(exp2_int((e0 + dd) >> 1, max) as u64);
+    }
+    sc
+}
+
 /// 9b: what bounds a pool leg beside rule 9's own bounds: `stop`, the two
 /// reserves of [`stops`] (none: the bit BAND is closed, or `speed_ppm` is 0).
 /// A pool leg never takes the reserve of the token handed in past its stop;

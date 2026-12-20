@@ -2761,6 +2761,61 @@ fn limits_against_the_tested(speed: u32) -> Result<usize, String> {
     Ok(compared)
 }
 
+/// THE BANDS against the tested model's own: this model's `schedule`, fed the tested model's
+/// kept product, slow average and deviation after every step of every stream that reads the
+/// protections, must give the tested model's schedule for both tokens, band for band.
+/// `fee`, `cap`: the tested 1,000 and 30,000; any other number is the slip.
+fn bands_against_the_tested(fee: u32, cap: u32) -> Result<usize, String> {
+    let mut compared = 0;
+    for (name, _, _, stream, wide) in further_streams() {
+        if !wide {
+            continue;
+        }
+        let mut r = Reader::new(None, true);
+        for (i, op) in stream.iter().enumerate() {
+            r.step(*op).map_err(|e| format!("{name}, step {i}: {e}"))?;
+            for (token, base_in) in [(tm::BASE, true), (tm::QUOTE, false)] {
+                let tested = r.t.schedule(token).bands;
+                let here = clock::schedule(
+                    r.t.k,
+                    r.t.avg.slow,
+                    r.t.sigma_q32(),
+                    (fee, cap, 50_000),
+                    base_in,
+                )
+                .bands;
+                if here != tested {
+                    let at = (0..here.len().max(tested.len()))
+                        .find(|n| here.get(*n) != tested.get(*n))
+                        .unwrap();
+                    return Err(format!(
+                        "{name}, step {i} ({op:?}), token {token} handed in: band {at} here {:?} of {}, tested {:?} of {}",
+                        here.get(at),
+                        here.len(),
+                        tested.get(at),
+                        tested.len()
+                    ));
+                }
+            }
+            compared += 1;
+        }
+    }
+    Ok(compared)
+}
+
+#[test]
+fn the_bands_are_the_tested_models_on_its_own_pool_average_and_deviation() {
+    assert_eq!(bands_against_the_tested(1_000, 30_000), Ok(33));
+    assert_eq!(
+        bands_against_the_tested(1_000, 30_001),
+        Err("tested-surcharge-buy, step 0 (Buy(2, 4000000)), token 0 handed in: band 20 here Some((1007213008, 30001)) of 21, tested Some((1007213008, 30000)) of 21".to_string())
+    );
+    assert_eq!(
+        bands_against_the_tested(1_001, 30_000),
+        Err("tested-surcharge-buy, step 0 (Buy(2, 4000000)), token 0 handed in: band 0 here Some((0, 1001)) of 21, tested Some((0, 1000)) of 21".to_string())
+    );
+}
+
 #[test]
 fn the_limit_is_the_tested_models_on_its_own_pool_and_average() {
     assert_eq!(limits_against_the_tested(50_000), Ok(33));

@@ -8074,8 +8074,7 @@ it is built). The shapes are final (A to G above): build INTO them; a shape that
 told to the coordinator BEFORE the commit. No new rule: a hole is answered by the tested code.
 
 (c) THE SURCHARGE BY BANDS, ITS POT, EVENT 9, THE HAND-OVER THAT KNOWS THE FEE.
-- Where the tested model does it (`/Users/dlarimer/agents/app/exchange-model/packages/user/
-  Exchange/margin-model/src`, read only):
+- Where the tested model does it (`T/`, read only):
   `model/r4.rs:329-349` `r4_schedule`: for the token handed in, `e0 = log2_q32(k) - (slow >>
   16)` (base handed in) or `+` (quote handed in); band `j` begins where that token's reserve
   is `exp2_int((e0 + j * sig / 4) >> 1, 2^40)`, `sig` = one deviation (`Deviation::one` here:
@@ -8199,8 +8198,9 @@ PINNED, EACH WITH ITS REASON
    `nothing done`. Stage 1's shape, not changed by this part.
 2. The conversion leg of a one-sided `enterPool` is bounded by the stop and pays for its
    atoms (it is not topped up to the stop). The tested model has no one-sided entry.
-3. `speedPpm` 0 switches the limit off for the market, as rule 9b and table P had it. In the
-   tested model there is no switch (0 would be a stop at the average itself).
+3. `speedPpm` 0 switches the limit off for the market, as rule 9b and table P had it.
+   (CORRECTED 17:14: this is the tested model's own switch too, `r4_schedule` sets a stop only
+   while `speed_ppm > 0`; the line first said the tested model had none. Not a departure.)
 4. Rule 4c's bound for a caller stays `(10^6 + speedPpm) / (10^6 - speedPpm)`: the two stops
    are a ratio of e^(2 * speedPpm / 10^6) apart, which is under it for every speed (1.10517
    under 1.10526 at 50,000). Vector `proportion-enter-band-edge`, with new figures.
@@ -8211,3 +8211,37 @@ PLANTED: `LimitLegByBase` (a cut buy pays for its base atoms alone: 7 vectors fa
 band's family; the hand test finds the quote reserve at 102,531,376,337; the judge finds
 3,797,064,505 quote for 3,797,064,531). `BandTwice` and `RefFromPool` as before, now on the
 stops.
+
+## 20 Dec, 17:14: PART 1, (c) FIRST PIECE: the bands' arithmetic, held to the tested model's
+
+ORDER OF (c)'s PIECES: (1) this one, the arithmetic alone, nothing calls it yet; (2) a pool
+leg pays by the bands, with the surcharge's pot, event 9 and the pot in a share's worth, in
+ONE piece (the pot cannot be filled before a leg pays a surcharge, and an empty pot cannot be
+tested red; once filled it must be counted, or the pool's row holds atoms no rule owns);
+(3) the hand-over that knows the fee.
+
+WHAT IT BUILDS (`src/clock.rs`): `surcharge(fee, outer, cap)`, `rate(fee, outer, cap)` and
+`schedule(k, slow, one deviation, (fee, cap, speed), base handed in)` with `Schedule { bands,
+stop }` and its `at(reserve)`: the tested `DirFee::surcharge` and `rate`, `Sched` and
+`r4_schedule`, line for line, with the numbers of `Params::r4()` as constants (four bands a
+deviation, surcharge from the fifth band, doubling each deviation) and the market's fee as
+the unit.
+
+FIGURES (fee 1,000 ppm, cap 30,000): the surcharge of bands 1 to 4 is 0; of bands 5, 6, 7, 8:
+189, 414, 681, 1,000; of 12, 16, 20: 3,000, 7,000, 15,000; of 23: 25,908; from 24 on the cap.
+The usual pool at its average with one deviation at its floor (0.25%): a buy pays the fee
+alone until the quote reserve is 100,125,071,528 (one deviation out), then 1,189 ppm, 1,414
+from 100,156,363,845, ... and 30,000 from 100,721,300,879 (5.75 deviations out, the price
+1.45% over the average); the stop is at 102,531,376,354. 21 bands.
+
+COMPARED WITH THE TESTED MODEL (the judge,
+`the_bands_are_the_tested_models_on_its_own_pool_average_and_deviation`): `schedule` fed the
+tested model's kept product, slow average and deviation after each of the 33 steps of the
+eight streams gives its schedule for both tokens, band for band (21 bands each at the first
+step). With the cap at 30,001 or the fee at 1,001 (the slips) it fails at the first step.
+
+A CONSEQUENCE OF THE TESTED ARITHMETIC, NOT A RULING: a leg pays `min(fee + surcharge, cap,
+500,000)`. A market's fee may be up to 100,000 ppm and the cap is a parameter (default
+30,000): where the cap is UNDER the market's fee, a leg away from the average pays the cap,
+less than the fee, and a leg toward it the fee. The tested model never runs a fee over its
+cap. A condition tying the two would be a new rule; none is made here.
