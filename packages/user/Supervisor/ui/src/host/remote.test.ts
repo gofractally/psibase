@@ -1,7 +1,7 @@
 // @vitest-environment node
 // The messages between a tab's frame and the host its user's tabs share, and
 // the rule of who a transaction is signed for.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { type Channel, type ClientHost, type Payload, type SubmitRequest, pageThatAsked, validApp } from "./host";
 import { type FromHost, type Port, type ToHost, remoteHost, serveHost } from "./remote";
@@ -612,7 +612,8 @@ describe("a call the frame says only reads (frame.ts `onlyReads`; host.ts `Open.
         const frame = s.frame(hello("alice", "lock-a"));
         const page = s.page("shop");
         frame.host.attach(page.channel);
-        await turns();
+        // (Until the host behind the port is made and has the page: waited for, not timed.)
+        await vi.waitFor(() => expect(s.made() && s.fake().attached.length).toBe(1));
         const calls: { method: string; reads: unknown }[] = [];
         const lives: { id: number; reads: unknown }[] = [];
         const host = s.fake().host as unknown as { call(...given: unknown[]): void; live(...given: unknown[]): void };
@@ -625,21 +626,23 @@ describe("a call the frame says only reads (frame.ts `onlyReads`; host.ts `Open.
         frame.host.call(page.channel, 1, "badge", "{}", undefined, true);
         frame.host.call(page.channel, 2, "add", "{}");
         frame.host.call(page.channel, 3, "badge", "{}", undefined, true);
-        await turns();
-        expect(calls).toEqual([
-            { method: "badge", reads: true },
-            { method: "add", reads: undefined },
-            { method: "badge", reads: true },
-        ]);
+        await vi.waitFor(() =>
+            expect(calls).toEqual([
+                { method: "badge", reads: true },
+                { method: "add", reads: undefined },
+                { method: "badge", reads: true },
+            ]),
+        );
     });
     it("a live query: the same", async () => {
         const { frame, page, lives } = await withPage();
         frame.host.live(page.channel, 1, new Uint8Array([1]), true);
         frame.host.live(page.channel, 2, new Uint8Array([1]));
-        await turns();
-        expect(lives).toEqual([
-            { id: 1, reads: true },
-            { id: 2, reads: undefined },
-        ]);
+        await vi.waitFor(() =>
+            expect(lives).toEqual([
+                { id: 1, reads: true },
+                { id: 2, reads: undefined },
+            ]),
+        );
     });
 });
