@@ -470,11 +470,16 @@ try {
     const other = process.argv[4] ?? "favor";
     const third = process.argv[5] ?? "contacts";
     const ROW = "tokens";
-    /** Brings an installed app to the front by its row in the network's panel (the person's own press). */
+    /** Brings an installed app to the front by the person's own press: its row among the open apps in the network's panel; one that is not open, by "Home" there and its icon on the home screen. */
     const toFront = async (app) => {
         await page.click("#net");
         await sleep(300);
-        await page.locator(`#panel-net [data-open="${app}"]:visible`).first().click({ timeout: T });
+        const row = page.locator(`#panel-net [data-open="${app}"]:visible`).first();
+        if (await row.isVisible().catch(() => false)) await row.click({ timeout: T });
+        else {
+            await page.locator('#panel-net [data-do="desktop"]:visible').first().click({ timeout: T });
+            await page.locator(`#track .slot[data-key="${app}"] .launch`).click({ timeout: T });
+        }
         const got = await until(async () => ((await dock()).active === app && framesOf(app)[0] ? true : undefined));
         await page.waitForFunction((a) => !document.querySelector(`#stage iframe[data-app="${a}"]`)?.dataset.waiting, app, { timeout: T }).catch(() => {});
         return !!got;

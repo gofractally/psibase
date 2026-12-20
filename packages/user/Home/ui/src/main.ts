@@ -4,8 +4,8 @@
 // under its bar, at `/@<app>/<the app's part of the address>`.
 //
 // ONE BAR ("the bar", below). The bar across the top is the dock's alone
-// and the only bar there is: the network (a button that opens the
-// person's favourite apps), which app is open, and the account (a button:
+// and the only bar there is: the network (a button that opens the list of
+// the open apps), which app is open, and the account (a button:
 // its name with its fuel as a thin line under it). It shows ONLY WHAT THE
 // DOCK AND THE SUPERVISOR KNOW. Nothing a frame says is drawn in it (not
 // its title, not its route), and there is no message by which an app
@@ -80,8 +80,11 @@ import { SIGNED_AGAIN, SIGNED_DO, signedBeside, signedRows } from "./signed-sett
 import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
 import { forgetFragment, keptPlaceOf, placeForRound as roundPlace, takeFragment, withoutFragment } from "./kept-fragment";
 import { type Opened, OPENED_BACK, OPENED_CLOSE, backOf, openedAfter, openedStill, openedWords } from "./opened";
-import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, waitsPlain, accountWays, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
+import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, waitsPlain, accountWays, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, fuelPercent, isIcon, readIcons, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
 import { websiteRow } from "./website";
+import { NET_CLOSE, netPanel as netPanelOf } from "./net-panel";
+import { openApps } from "./open-apps";
+import { seeded, withoutStars } from "./starred";
 import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 import "./dock.css";
 import { sheetHeight } from "./ask-sheet";
@@ -181,7 +184,7 @@ const storeAsking = askedOnce<{ path: string | undefined; push: boolean; how?: C
 let active: string | undefined;
 /** Whether `app` is one of this network's apps the dock lists. The dock frames no other account's site, whatever its address names. */
 const isListed = (app: string) => apps.some((a) => a.app === app) || storeKnown.has(app) || app === STORE_APP;
-/** Whether `app` is in the account's dock (its own list: what the network's panel and the favourites are of). */
+/** Whether `app` is in the account's dock (its own list: the apps of the home screen). */
 const inDock = (app: string) => apps.some((a) => a.app === app);
 /**
  * WHAT THE DOCK MAKES A FRAME FOR: an app the account HAS INSTALLED (its own list), the store, and "Account & keys"
@@ -301,6 +304,29 @@ let underBackground = false;
 /** The stage's children the dock's own sheets are drawn in: never inert themselves. */
 const SHEET_ROOTS = ["bg-root", "signed-root"];
 const left = new Set<string>();
+/**
+ * THE OPEN APPS (open-apps.ts): those the dock holds a frame of, the one most recently in front first (`draw` says
+ * which is in front). The network's panel lists them, each with its close (`netPanel`). `opens.drop` IS THE ONE WAY
+ * AN APP'S FRAME IS TAKEN AWAY WITH EVERYTHING KEPT OF ITS PAGE: for a close, and for an app that left the account's
+ * list (`dropGone`). A thing of this page's life: the order is kept nowhere, and nothing is written for it.
+ */
+const opens = openApps<HTMLIFrameElement, Slot>({
+    books: { frames, titles, heights, greeted, silent, slots, left },
+    forget: (frame) => forget(frame),
+    front: () => active,
+    onTop: (app) => {
+        dropOnTop((other) => other === app);
+        // ("<A> opened <B>", the dock's row under the bar: not about an app that is closed, and no "Back" to one.)
+        if (openedBy && (openedBy.asker === app || openedBy.app === app)) openedBy = undefined;
+    },
+    // (Where it was is not kept either: it opens at its first page the next time.)
+    unkept: (app) => {
+        closed(desk, app);
+        save();
+    },
+    home: () => goHome(),
+    draw: () => draw(),
+});
 /** A word for one load: random, from the browser. */
 const freshWord = () => wordOf(crypto.getRandomValues(new Uint8Array(WORD_BYTES)));
 /** The rule's word for a frame, put on the frame and the stage. THE ONE PLACE a frame becomes visible or pressable. */
@@ -628,6 +654,7 @@ const unloadAll = () => {
     greeted.clear();
     slots.clear();
     left.clear();
+    opens.clear();
 };
 
 // ---------------------------------------------------------------------
@@ -1025,7 +1052,6 @@ const settingsRows = (section: SectionId | "role"): (Node | string)[] => {
             el("div", { class: "rule" }),
             // (Installing the network on this device, where it is not, shown as it is done here; "Reload" in the installed app: pwa.ts.)
             ...pwa.rows("settings"),
-            el("button", { class: "item", type: "button", "data-do": "net-all" }, el("div", {}, "Favourite apps", el("small", {}, "Which apps the network's button lists first"))),
             // (The web, the installed app, the desktop app: what each gives and whose word each takes. A document of its own: ways.ts.)
             el("a", { class: "item", id: "me-ways", href: "/ways.html" }, el("div", {}, `Ways to use ${networkLabel()}`, el("small", {}, "Web, installed, or the desktop app: what each gives"))),
             el("div", { class: "rule" }),
@@ -1120,6 +1146,8 @@ const draw = () => {
     // (And the switches "Can see your activity", the supervisor's live list too. How long each row has been in view is counted from here: `signedRowsSeen`.)
     signedSwitches.show(switchesFor);
     signedRowsSeen();
+    // (The open apps are listed by which was in front last: open-apps.ts.)
+    opens.seen(active);
     drawTop();
     drawPanels();
 
@@ -1354,33 +1382,32 @@ const noteCards = (cards: readonly StoreCard[]) => {
 };
 
 /**
+ * WHAT IS ON TOP OF THE STAGE FOR AN APP WHOSE FRAME GOES, OR WAS OPENED FOR IT, GOES FIRST (`gone`: whether an app is
+ * one of those): an approval page it asked for or was asked for (ended with nothing decided), a window of another
+ * network (closed) and the question that would open one (refused), and its question about another site (taken down,
+ * and nothing kept of it: nobody refused). For an app that left the account's list and for one the person closed alike.
+ */
+const dropOnTop = (gone: (app: string) => boolean) => {
+    if (asking && (gone(asking.app) || gone(asking.askerApp))) endAsking(true);
+    if ((wanted && gone(wanted.app)) || (outside && gone(outside.app))) closeOutside();
+    if (hostWanted && gone(hostWanted.app)) dropHost();
+};
+
+/**
  * NOTHING OF AN APP THAT LEFT THE ACCOUNT'S LIST STAYS LOADED (the store just said the list: `watchDock`). The person
  * removed it in the store (here, or on another device), or the dock had framed it from this device's stale copy of
  * the list before the store answered. Its frame is taken away at once (the page stops; its channels to the supervisor
- * are closed: `forget`), with what was on top of it or opened for it (an approval page it asked for or was asked
- * for, a window of another network), and the desk keeps nothing of it. IF IT WAS IN FRONT the person is where an
- * address naming it would bring them now: through `show`, so the store's page of it (or the dock's plain line).
+ * are closed: `forget`), with what was on top of it or opened for it (`dropOnTop`), and the desk keeps nothing of
+ * it. IF IT WAS IN FRONT the person is where an address naming it would bring them now: through `show`, so the
+ * store's page of it (or the dock's plain line).
  */
 const dropGone = () => {
     const front = active && !mayShow(active) ? { app: active, path: desk.routes[active] } : undefined;
     const gone = leftTheList(desk, frames.keys(), mayShow);
     if (!gone.length && !front) return;
-    if (asking && (!mayShow(asking.app) || !mayShow(asking.askerApp))) endAsking(true);
-    if ((wanted && !mayShow(wanted.app)) || (outside && !mayShow(outside.app))) closeOutside();
-    for (const app of gone) {
-        const frame = frames.get(app);
-        if (frame) {
-            forget(frame);
-            frame.remove();
-            frames.delete(app);
-        }
-        titles.delete(app);
-        heights.delete(app);
-        greeted.delete(app);
-        silent.delete(app);
-        slots.delete(app);
-        left.delete(app);
-    }
+    dropOnTop((app) => !mayShow(app));
+    // (The frame, and every record of the page: the one function a close uses too, open-apps.ts.)
+    for (const app of gone) opens.drop(app);
     save();
     if (front) {
         active = undefined;
@@ -1388,6 +1415,19 @@ const dropGone = () => {
         // the line over its page in the store does not say that it left the list. arrive.ts `Carried`, "silent".)
         show(front.app, front.path, false, undefined, silentOwn.has(front.app) ? "silent" : "removed");
     }
+};
+
+/**
+ * THE HOME SCREEN IS SHOWN, by the person's own doing (the panel's "Home"; the close of the app in front): a welcome
+ * they were in is over, and the store's list, where it was up, is put away.
+ */
+const goHome = () => {
+    endWelcome();
+    if (active) dropWelcomePage(active);
+    save();
+    storeUp = false;
+    drawDesktop();
+    showDesktop(true);
 };
 
 /**
@@ -1613,7 +1653,9 @@ const drawLauncher = () => {
     };
     const store = appOf(STORE_APP);
     launcher.draw(settingsStoreFor(as, rolePath), {
-        apps: [...apps, ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured),
+        // (NEVER ARRANGED, by somebody who had starred apps before: those first, in their starred order. Worked out
+        // here each time, and nothing is written for it; once arranged, the layout kept rules. starred.ts.)
+        apps: seeded([...apps, ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured), settings?.get()),
         kept: settings?.get().launcher,
         store: STORE_APP,
         offer: !!carry && dockRead && dockCant === undefined && !link.dark(STORE_APP),
@@ -1815,8 +1857,8 @@ const homeAsked = (app: string) => {
 // RIGHT: the account's button: its picture, its name, and its fuel as a
 // thin line under the name (under the picture on a phone).
 //
-// THE NETWORK'S PANEL: the account's favourite apps, then Home and "All
-// apps", then the network's website (website.ts). THE ACCOUNT'S PANEL: who it is; its
+// THE NETWORK'S PANEL: the open apps, each with its close (net-panel.ts), then Home and
+// "Get more apps", then the network's website (website.ts). THE ACCOUNT'S PANEL: who it is; its
 // fuel, as ONE link to the Resources app; its balance of the system token
 // and of no other; the other accounts of this device; "Log in to another
 // account" and, set apart, "＋ Create a new account"; Profile, Account & keys, Settings, Sign out.
@@ -2395,28 +2437,26 @@ const topHold = pressHold($("top"), window, fillTop);
 const drawTop = () => topHold.draw();
 
 type Panel = "net" | "me" | "intro";
-/** What the bar has open, and which of its views. */
+/** What the bar has open. */
 let panel: Panel | undefined;
-let view: "main" | "all" = "main";
 let forgot = false;
 
-const openPanel = (which: Panel, of: typeof view = "main") => {
+const openPanel = (which: Panel) => {
     // (No account: no panel of an account's things, whoever asks.)
     if (!who) return;
-    const moved = panel !== which || view !== of;
+    const moved = panel !== which;
     panel = which;
-    view = of;
     forgot = false;
     document.body.dataset.panel = which;
     drawTop();
     drawPanels();
     // (The account's figures are watched: one that could not be read is opened again by this press.)
-    if (which === "me" && of === "main") watchFigures();
+    if (which === "me") watchFigures();
     // (And the roles of the account in use, with what waits in each.)
-    if (which === "me" && of === "main") readRoles();
+    if (which === "me") readRoles();
     // (And its published keys: asked when the panel is opened, never at the dock's start.)
     // (The changed keys are the same directory's: asked once the rows' answer shows there is one.)
-    if (which === "me" && of === "main") readKeyRows(false, readChangedKeys);
+    if (which === "me") readKeyRows(false, readChangedKeys);
     // The keyboard goes where the eye went.
     if (moved) window.setTimeout(() => $(`panel-${which}`).querySelector<HTMLElement>("button, a")?.focus({ preventScroll: true }), 30);
 };
@@ -2426,64 +2466,39 @@ const closePanel = () => {
     const was = panel;
     const within = $(`panel-${was}`).contains(document.activeElement);
     panel = undefined;
-    view = "main";
     delete document.body.dataset.panel;
     drawTop();
     drawPanels();
     if (within) $(was).focus({ preventScroll: true });
 };
 
-const appRow = (app: App, attrs: Record<string, string> = {}) =>
-    el("button", { class: `item${app.app === active ? " on" : ""}`, type: "button", "data-open": app.app, title: app.about, ...attrs }, mark(app.app, app.name), el("span", { class: "name" }, app.name));
-
+/**
+ * THE NETWORK'S PANEL (net-panel.ts draws it): THE OPEN APPS, the one most recently in front first, each with its
+ * close; then Home, "Get more apps" and the network's website. With no app open the list is not there.
+ */
 const netPanel = (): (Node | string)[] => {
-    const net = networkLabel();
-    const installed = apps.map((a) => a.app);
-    if (view === "all")
-        return [
-            el("div", { class: "head" }, el("span", {}, "All apps"), el("button", { class: "link", type: "button", "data-do": "net-main" }, "Done")),
-            ...apps.map((app) => {
-                const starred = isFavourite(desk, app.app);
-                return el(
-                    "div",
-                    { class: "starred" },
-                    appRow(app),
-                    el("button", { class: "star", type: "button", "data-star": app.app, "aria-pressed": String(starred), "aria-label": starred ? `${app.name}: take out of your favourites` : `${app.name}: add to your favourites`, title: starred ? "A favourite" : "Add to favourites" }, starred ? "★" : "☆"),
-                );
-            }),
-            ...(apps.length ? [] : [el("p", { class: "said" }, appsRead ? "You have no apps yet." : "…")]),
-            // (These are the account's own apps. More are in the store: its own page, like any app's.)
-            ...([el("div", { class: "rule" }), el("button", { class: `item${active === STORE_APP ? " on" : ""}`, type: "button", id: "net-store", "data-do": "net-store", title: "Find apps and add them" }, el("span", { class: "mark plain", "aria-hidden": "true" }, "＋"), el("span", { class: "name" }, "Get more apps"))]),
-        ];
-    const website = websiteRow(net, here);
-    const favourites = favouritesOf(desk, installed)
-        .map((name) => apps.find((a) => a.app === name))
-        .filter((a): a is App => !!a);
-    const home = (cls: string, label: Node[]) => el("button", { class: `${cls}${active ? "" : " on"}`, type: "button", "data-do": "desktop", title: "All your apps" }, ...label);
-    return [
+    const website = websiteRow(networkLabel(), here);
+    return netPanelOf(el, mark, {
+        narrow: document.body.dataset.width === "narrow",
         // (In a tab of a browser, on a narrow window: "Improve your experience", the first row. And "Update", only while a new build of the dock is ready. pwa.ts.)
-        ...pwa.rows("net"),
-        el("div", { class: "head" }, el("span", {}, document.body.dataset.width === "narrow" ? `${net} · favourites` : "Favourites"), el("button", { class: "link", type: "button", "data-do": "net-all" }, document.body.dataset.width === "narrow" ? "All apps" : "Edit")),
-        // (Wide: a list. The same apps as a grid on a phone, with Home first; one of the two is shown.)
-        el(
-            "div",
-            { class: "rows" },
-            ...favourites.map((app) => appRow(app)),
-            ...(favourites.length ? [] : [el("p", { class: "said" }, appsRead ? "No favourites yet. Press Edit and star the apps you use." : "…")]),
-            el("div", { class: "rule" }),
-            home("item", [el("span", { class: "mark plain", "aria-hidden": "true" }, "⌂"), el("span", { class: "name" }, "Home")]),
-            el("button", { class: "item", type: "button", "data-do": "net-all" }, el("span", { class: "mark plain", "aria-hidden": "true" }, "⋯"), el("span", { class: "name" }, "All apps")),
-        ),
-        el(
-            "div",
-            { class: "grid" },
-            home("cell", [el("span", { class: "mark plain", "aria-hidden": "true" }, "⌂"), el("span", {}, "Home")]),
-            ...favourites.map((app) => el("button", { class: `cell${app.app === active ? " on" : ""}`, type: "button", "data-open": app.app, title: app.about }, mark(app.app, app.name), el("span", {}, app.name))),
-        ),
-        el("div", { class: "rule" }),
-        // (A link, in this tab: the network's front page takes Home's place, and Back returns here.)
-        el("a", { class: "item dim", id: "net-website", href: website.href, target: "_top" }, website.label),
-    ];
+        first: pwa.rows("net"),
+        open: opens.list().map((app) => ({ app, name: appOf(app)?.name ?? app, about: appOf(app)?.about ?? "" })),
+        front: active,
+        website,
+    });
+};
+
+/**
+ * THE PERSON CLOSES AN APP (the × of its row in the network's panel): its frame is taken away, with what was on top
+ * of the stage for it, and nothing is kept of where it was; the app in front closed, the home screen is shown. The
+ * panel stays, and the keyboard, where the press was a key's, stays in the list.
+ */
+const closeApp = (app: string, byKey: boolean) => {
+    const closes = () => [...$("panel-net").querySelectorAll<HTMLElement>(`[${NET_CLOSE}]`)];
+    const at = closes().findIndex((one) => one.getAttribute(NET_CLOSE) === app);
+    if (!opens.close(app) || !byKey) return;
+    const now = closes();
+    (now[Math.min(Math.max(at, 0), now.length - 1)] ?? $("panel-net").querySelector<HTMLElement>("button, a"))?.focus({ preventScroll: true });
 };
 
 // ---------------------------------------------------------------------
@@ -2640,7 +2655,6 @@ const takeSettings = () => {
     // (The file said otherwise than this device had: taken as a choice made here is.)
     mine.subscribe((now) => {
         if (settings !== mine || who !== as) return;
-        if (now.favourites !== undefined) desk.favs = now.favourites;
         keepPreferences(as, { appearance: now.appearance });
         tellPreferences();
         // (Which apps may reach the account while closed may have come from its file.)
@@ -2648,11 +2662,8 @@ const takeSettings = () => {
         draw();
         drawDesktop();
     });
-    // WHAT THE DESK KEPT BEFORE THERE WERE SETTINGS (the favourites, in `home.desk.v1`) is moved, once.
-    if (!inRole && mine.get().favourites === undefined && desk.favs !== undefined) mine.set({ favourites: desk.favs });
     readAsksGone(as);
     const now = mine.get();
-    if (now.favourites !== undefined) desk.favs = now.favourites;
     keepPreferences(who, { appearance: now.appearance });
 };
 
@@ -3340,10 +3351,10 @@ const fillPanel = (which: (typeof PANELS)[number]) => {
     const holder = el("div", {}, ...kids);
     if (section.dataset.html === holder.innerHTML) return;
     const focused = section.contains(document.activeElement) ? (document.activeElement as HTMLElement) : undefined;
-    const key = focused ? ["data-open", "data-do", "data-star", "data-switch"].map((name) => `${name}=${focused.getAttribute(name) ?? ""}`).join("|") : "";
+    const key = focused ? ["data-open", "data-do", NET_CLOSE, "data-switch"].map((name) => `${name}=${focused.getAttribute(name) ?? ""}`).join("|") : "";
     section.dataset.html = holder.innerHTML;
     section.replaceChildren(...holder.childNodes);
-    if (key) [...section.querySelectorAll<HTMLElement>("button, a")].find((b) => ["data-open", "data-do", "data-star", "data-switch"].map((name) => `${name}=${b.getAttribute(name) ?? ""}`).join("|") === key)?.focus({ preventScroll: true });
+    if (key) [...section.querySelectorAll<HTMLElement>("button, a")].find((b) => ["data-open", "data-do", NET_CLOSE, "data-switch"].map((name) => `${name}=${b.getAttribute(name) ?? ""}`).join("|") === key)?.focus({ preventScroll: true });
 };
 /** NOT DRAWN AGAIN UNDER A PRESS THAT IS ON ITS WAY inside the panel: once the press is over (press-hold.ts). */
 const panelHolds = Object.fromEntries(PANELS.map((which) => [which, pressHold($(`panel-${which}`), window, () => fillPanel(which))])) as Record<(typeof PANELS)[number], PressHold>;
@@ -3397,7 +3408,7 @@ document.addEventListener("click", (event) => {
     // crumb is where the person is: the press is the button's own, and opens the panel.
     const crumb = target.closest<HTMLElement>("#me [data-crumb]");
     if (crumb?.dataset.crumb && rolePath.length && document.body.dataset.width !== "narrow") return returnRole(crumb.dataset.crumb);
-    const t = target.closest<HTMLElement>("[data-role-enter],[data-role-return],[data-open],[data-do],[data-switch],[data-continue],[data-star],[data-add],[data-cat],[data-remove-key],[data-changed-key],[data-dismiss-key]");
+    const t = target.closest<HTMLElement>(`[data-role-enter],[data-role-return],[${NET_CLOSE}],[data-open],[data-do],[data-switch],[data-continue],[data-add],[data-cat],[data-remove-key],[data-changed-key],[data-dismiss-key]`);
     // (A press anywhere else than in what the bar opened closes it. Asked of the path the press came by: a row of
     // pwa.ts that redraws its panel under the press, "Install <network>" in Settings, is no longer in the page by now.)
     if (!t) return void (panel && !event.composedPath().some((node) => node instanceof Element && node.classList.contains("panel")) && closePanel());
@@ -3406,6 +3417,8 @@ document.addEventListener("click", (event) => {
     // already names it is the account's own confirmation (its passkey) and no more; nothing here signs anybody in.
     if (t.dataset.roleEnter) return enterRole(t.dataset.roleEnter);
     if (t.dataset.roleReturn) return returnRole(t.dataset.roleReturn);
+    // THE CLOSE of an open app, in the network's panel (a key's press says no pointer: `detail` 0).
+    if (t.hasAttribute(NET_CLOSE)) return closeApp(t.getAttribute(NET_CLOSE) ?? "", event.detail === 0);
     if (t.dataset.continue) {
         const name = t.dataset.continue;
         if (!who || apart === undefined || !isApp(name) || !partedNote(who, apart).presses.some((press) => press.account === name)) return;
@@ -3455,14 +3468,6 @@ document.addEventListener("click", (event) => {
         drawStore();
         return readStore();
     }
-    // THE STAR beside an app, in the list of every app: the account's favourites, kept on this device.
-    if (t.dataset.star) {
-        toggleFavourite(desk, t.dataset.star, apps.map((a) => a.app));
-        save();
-        // (The list is one of the account's settings: the settings keep it.)
-        putSettings({ favourites: desk.favs });
-        return drawPanels();
-    }
     // ANOTHER ACCOUNT OF THIS DEVICE: the network's own round, at the top, which comes back TO THIS ADDRESS. The dock
     // then starts as that account and every app's frame is loaded anew ("Start", below): the app that was open is
     // opened again where it was, as the new account, and says itself what that place is for them.
@@ -3477,13 +3482,8 @@ document.addEventListener("click", (event) => {
             return leaveStore();
         case "desktop":
             closePanel();
-            endWelcome();
-            if (active) dropWelcomePage(active);
-            save();
             // (Home is the home screen: the store's list, where it was up, is put away.)
-            storeUp = false;
-            drawDesktop();
-            return showDesktop(true);
+            return goHome();
         case "account":
             // (Nobody is signed in: the control is the call to sign up or sign in, and a press makes that round,
             // back to this address. Never the account's menu: there is no account.)
@@ -3541,10 +3541,6 @@ document.addEventListener("click", (event) => {
         }
         case "close-panel":
             return closePanel();
-        case "net-all":
-            return openPanel("net", "all");
-        case "net-main":
-            return openPanel("net");
         case "role-page": {
             // "Sign-in & security": the page of the account in use, AT ITS OWN AUTH SERVICE, whichever the accounts
             // service says that is. The dock shows it as it shows any app's page (`mayShow`: the one app framed
@@ -4678,13 +4674,17 @@ const dropAsks = () => {
     for (const app of Object.keys(settings?.get().asks ?? {})) if (!mayShow(app)) asksGone.add(app);
     if (asksGone.size !== before) keepAsksGone();
 };
-/** A SETTINGS WRITE THE PERSON CAUSED (a press): what was dropped here rides in it. */
+/**
+ * A SETTINGS WRITE THE PERSON CAUSED (a press): what was dropped here rides in it. THE STARS OF BEFORE ARE NEVER
+ * WRITTEN, whoever hands them in (a copy of the person's own settings into a role's holds them): what an account's
+ * settings hold of them stays as it is (starred.ts).
+ */
 const putSettings = (values: Partial<HomeSettings>) => {
     if (!settings) return;
     const riding = asksGone.size ? { asks: asksNow() ?? {} } : {};
     asksGone.clear();
     keepAsksGone();
-    settings.set({ ...riding, ...values });
+    settings.set(withoutStars({ ...riding, ...values }));
 };
 /** What an app asked for and the person has not answered yet. */
 let wanted: { app: string; id: number; href: string; origin: string } | undefined;
@@ -5346,7 +5346,7 @@ const onDevice = (user: string) => {
     get apart() {
         return apart;
     },
-    /** What the bar has open ("net", "me"), the account's fuel in percent ("none": the network does not bill), its balance of the system token as shown, and its favourites. */
+    /** What the bar has open ("net", "me"), the account's fuel in percent ("none": the network does not bill), and its balance of the system token as shown. */
     get panel() {
         return panel ?? null;
     },
@@ -5360,8 +5360,13 @@ const onDevice = (user: string) => {
     get keyRows() {
         return { rows: rows ?? null, busy: rowBusy, said: rowSaid, unread: rowsUnread };
     },
-    get favourites() {
-        return favouritesOf(desk, apps.map((a) => a.app));
+    /** The open apps as the network's panel lists them: those that have a frame, the one most recently in front first. */
+    get openApps() {
+        return opens.list();
+    },
+    /** What the dock calls each of the account's apps. */
+    get appNames() {
+        return Object.fromEntries(apps.map((a) => [a.app, a.name]));
     },
     /** The account's settings as this page has them, and whether they are the account's file's (`synced`) or have a change the file lacks. */
     get settings() {
