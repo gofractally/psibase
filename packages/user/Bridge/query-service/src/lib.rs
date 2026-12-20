@@ -498,7 +498,6 @@ mod service {
                     break;
                 };
                 chains.push(row.chain);
-                from = (row.chain, u32::MAX);
                 if row.token == u32::MAX {
                     break;
                 }

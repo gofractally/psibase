@@ -206,7 +206,8 @@ pub struct Closed {
     pub account: String,
     /// `executed`, `rejected`, `expired` or `withdrawn`.
     pub outcome: String,
-    /// Who ended it; empty: nobody (a send, an expiry).
+    /// Who ended it; empty: nobody (an expiry, and the account's own
+    /// send). A send a member made and paid for names that member.
     pub by: String,
     pub when: String,
     pub proposer: String,

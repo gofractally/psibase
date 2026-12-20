@@ -499,7 +499,6 @@ enum In {
 /// process.
 struct Seat {
     app: App,
-    connection: u64,
     out: mpsc::UnboundedSender<Vec<u8>>,
     shown: Option<Grid>,
     /// Input records handled, and how many the last frame sent answered.
@@ -745,7 +744,6 @@ pub async fn serve(
                             number,
                             Seat {
                                 app,
-                                connection: number,
                                 out,
                                 shown: None,
                                 input: 0,

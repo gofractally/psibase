@@ -15,6 +15,15 @@
 //!   to its service; an event for an account whose row is held replaces
 //!   that row's parts, and the open queries are answered again. An event
 //!   for an account that is not held is dropped. Nothing is read.
+//!
+//! WHOSE A ROW IS. An account is a NUMBER, and what is held of an account
+//! is held by its number: the service's event names the account by its
+//! number, a query by one of its texts, the host says who is signed in by
+//! the NAME, and for an account whose name does not fit the number (a
+//! hashed account) the text of the number is `#…` and never the name
+//! (`psibase_client_plugin::names`, gofractally/psibase#2718). Held by a
+//! text, the signed-in account's own row was not the one its own events
+//! and its own profile as anybody asks for it are of.
 //! - Anybody's, NOT FOLLOWED (the node has no place for another
 //!   subscriber, nobody is signed in, the connection was lost and is not
 //!   yet back): NOTHING IS READ AS TIME PASSES. What a query selects is
@@ -95,11 +104,12 @@ pub struct Change {
     pub picture: Option<PictureChange>,
 }
 
-/// What the rows an open live query selected last time were.
+/// What the rows an open live query selected last time were: the
+/// accounts, each by its number.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Reads {
-    pub profiles: BTreeSet<String>,
-    pub providers: BTreeSet<String>,
+    pub profiles: BTreeSet<AccountNumber>,
+    pub providers: BTreeSet<AccountNumber>,
 }
 
 impl Reads {
@@ -124,8 +134,8 @@ enum Status {
 
 #[derive(Default)]
 struct State {
-    rows: BTreeMap<String, Row>,
-    providers: BTreeMap<String, Provider>,
+    rows: BTreeMap<AccountNumber, Row>,
+    providers: BTreeMap<AccountNumber, Provider>,
     /// In the order they were made.
     unconfirmed: Vec<(u64, Change)>,
     /// The open live queries, and what each selected last.
@@ -201,13 +211,13 @@ pub fn followed() -> bool {
 }
 
 /// The row held of `account`.
-pub fn row(account: &str) -> Option<Row> {
-    with(|s| s.rows.get(account).cloned())
+pub fn row(account: AccountNumber) -> Option<Row> {
+    with(|s| s.rows.get(&account).cloned())
 }
 
 /// The provider held of `account`.
-pub fn provider(account: &str) -> Option<String> {
-    with(|s| s.providers.get(account).map(|held| held.origin.clone()))
+pub fn provider(account: AccountNumber) -> Option<String> {
+    with(|s| s.providers.get(&account).map(|held| held.origin.clone()))
 }
 
 /// Of `wanted`, what is not held or may have missed a change.
@@ -304,20 +314,32 @@ pub fn drop_change(id: u64) {
 ///
 /// While the service's events are not followed, what the open queries
 /// select is then read from the node, once.
+///
+/// `user` is the name the host says is signed in. What is held of that
+/// account is held by its NUMBER, as the service's event of this same
+/// change names it, and its picture is at the text of the number, where
+/// the service serves it.
 pub fn confirm(id: u64, user: &str, block: Option<Stamp>) {
+    let account = AccountNumber::from_exact(user)
+        .ok()
+        .filter(|account| account.value != 0);
     let known = with(|s| {
         let Some(at) = s.unconfirmed.iter().position(|(held, _)| *held == id) else {
             return false;
         };
         let (_, change) = s.unconfirmed.remove(at);
+        // (A name that is no account's: there is nothing to hold it under.)
+        let Some(account) = account else {
+            return true;
+        };
         let number = block.as_ref().map_or(0, |b| b.number);
         let has_it = |held: &Option<Stamp>| {
             block.is_some() && held.as_ref().is_some_and(|held| held.number >= number)
         };
-        if !s.rows.get(user).is_some_and(|row| has_it(&row.block)) {
+        if !s.rows.get(&account).is_some_and(|row| has_it(&row.block)) {
             if let Some(words) = change.words {
                 // (Its picture is not changed by this: it is the one held, if any.)
-                let row = s.rows.entry(user.to_string()).or_default();
+                let row = s.rows.entry(account).or_default();
                 row.found = true;
                 row.display_name = words.display_name;
                 row.bio = words.bio;
@@ -327,9 +349,9 @@ pub fn confirm(id: u64, user: &str, block: Option<Stamp>) {
             if let Some(picture) = change.picture {
                 // (An account of which nothing is held has nothing to change:
                 // it is read when it is asked about.)
-                if let Some(row) = s.rows.get_mut(user) {
+                if let Some(row) = s.rows.get_mut(&account) {
                     row.picture = match picture {
-                        PictureChange::Set { .. } => format!("/avatar/{user}"),
+                        PictureChange::Set { .. } => format!("/avatar/{account}"),
                         PictureChange::Removed => String::new(),
                     };
                     row.picture_block = number;
@@ -341,11 +363,11 @@ pub fn confirm(id: u64, user: &str, block: Option<Stamp>) {
         if let Some(origin) = change.provider {
             if !s
                 .providers
-                .get(user)
+                .get(&account)
                 .is_some_and(|held| has_it(&held.block))
             {
                 s.providers.insert(
-                    user.to_string(),
+                    account,
                     Provider {
                         origin,
                         block,
@@ -389,8 +411,9 @@ async fn read_selected() -> Result<()> {
 // ------------------------------------------------------- reading the node
 
 /// One query for all of it: `p<i>`/`a<i>` an account's profile and where
-/// its picture is, `v<i>` an account's provider.
-fn text(profiles: &[String], providers: &[String]) -> String {
+/// its picture is, `v<i>` an account's provider. (An account is named by
+/// the text of its number.)
+fn text(profiles: &[AccountNumber], providers: &[AccountNumber]) -> String {
     let mut text = String::from("query {");
     for (i, name) in profiles.iter().enumerate() {
         // (Whether the account has a picture is the service's to say: the
@@ -408,7 +431,7 @@ fn text(profiles: &[String], providers: &[String]) -> String {
 
 /// Asks the node and puts what it says into what is held. Whether anything
 /// held changed.
-async fn read_node(profiles: &[String], providers: &[String]) -> Result<bool> {
+async fn read_node(profiles: &[AccountNumber], providers: &[AccountNumber]) -> Result<bool> {
     let asked = text(profiles, providers);
     // Read with the block the answer is of. (A client without that
     // service: the plain query, whose answer says no block.)
@@ -477,7 +500,7 @@ async fn read_node(profiles: &[String], providers: &[String]) -> Result<bool> {
                 (held.found, &held.display_name, &held.bio, &held.picture)
                     != (row.found, &row.display_name, &row.bio, &row.picture)
             });
-            s.rows.insert(name.clone(), row);
+            s.rows.insert(*name, row);
         }
         for (i, name) in providers.iter().enumerate() {
             let missed = s.asked_before.providers.remove(name) && before;
@@ -493,7 +516,7 @@ async fn read_node(profiles: &[String], providers: &[String]) -> Result<bool> {
             let origin = word(data.get(format!("v{i}")));
             changed |= held.is_none_or(|held| held.origin != origin);
             s.providers.insert(
-                name.clone(),
+                *name,
                 Provider {
                     origin,
                     block: got.clone(),
@@ -510,8 +533,8 @@ async fn read_node(profiles: &[String], providers: &[String]) -> Result<bool> {
 /// dropped where it waits (its query was withdrawn), these are no longer
 /// being read, and whoever waits for them asks for itself.
 struct Asking {
-    profiles: Vec<String>,
-    providers: Vec<String>,
+    profiles: Vec<AccountNumber>,
+    providers: Vec<AccountNumber>,
 }
 
 impl Drop for Asking {
@@ -545,14 +568,14 @@ pub async fn ensure(wanted: &Reads) -> Result<bool> {
         // What another task is reading now is waited for, not read twice.
         let read = READ.with(Signal::wait);
         let (profiles, providers) = with(|s| {
-            let profiles: Vec<String> = missing
+            let profiles: Vec<AccountNumber> = missing
                 .profiles
                 .iter()
                 .filter(|name| !s.reading.profiles.contains(*name))
                 .take(READ_AT_ONCE)
                 .cloned()
                 .collect();
-            let providers: Vec<String> = missing
+            let providers: Vec<AccountNumber> = missing
                 .providers
                 .iter()
                 .filter(|name| !s.reading.providers.contains(*name))
@@ -668,7 +691,6 @@ fn fold(body: &[u8], block: u32) -> bool {
     else {
         return false;
     };
-    let name = account.to_string();
     let as_of = |held: &mut Option<Stamp>| {
         if !held.as_ref().is_some_and(|held| held.number >= block) {
             *held = Some(Stamp {
@@ -679,7 +701,11 @@ fn fold(body: &[u8], block: u32) -> bool {
     };
     with(|s| {
         let mut changed = false;
-        if let Some(row) = s.rows.get_mut(&name).filter(|row| block >= row.events_from) {
+        if let Some(row) = s
+            .rows
+            .get_mut(&account)
+            .filter(|row| block >= row.events_from)
+        {
             let before = row.clone();
             if let Some(display_name) = display_name {
                 row.found = true;
@@ -691,7 +717,7 @@ fn fold(body: &[u8], block: u32) -> bool {
             }
             if let Some(has) = picture {
                 row.picture = if has {
-                    format!("/avatar/{name}")
+                    format!("/avatar/{account}")
                 } else {
                     String::new()
                 };
@@ -706,7 +732,7 @@ fn fold(body: &[u8], block: u32) -> bool {
         if let Some(origin) = provider.map(|origin| origin.into_inner()) {
             if let Some(held) = s
                 .providers
-                .get_mut(&name)
+                .get_mut(&account)
                 .filter(|held| block >= held.events_from)
             {
                 if held.origin != origin {

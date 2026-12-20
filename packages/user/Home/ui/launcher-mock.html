@@ -1,0 +1,63 @@
+<!doctype html>
+<!--
+    HOME ON THE DUMMY HOOKS (a mock: `yarn mock` writes mock-dist/index.html, one file).
+    Home's own launcher (src/launcher.tsx), Home's question when an app asks to act in the background
+    (src/background.tsx) with its switches in Home's settings frame (src/settings.ts), and Home's own style sheet,
+    with sample data in memory (src/hooks-dummy.ts): no node, no plugin, and nothing here asks anybody for anything.
+    The network's button in the bar opens Home's own panel (src/net-panel.ts): the open apps, each with its close
+    (src/open-apps.ts). The account's button is a picture: it opens nothing. The strip at the foot is the mock's own,
+    not Home's. The states an address opens: src/launcher-mock.tsx.
+-->
+<html lang="en" data-ready="0">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+        <meta name="color-scheme" content="dark light" />
+        <title>Home (mock)</title>
+        <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='9'%20fill='%2314181d'/%3E%3Cpath%20d='M7%2016l9-8%209%208'%20fill='none'%20stroke='%23fff'%20stroke-width='3'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3Cpath%20d='M10%2015v9h12v-9'%20fill='none'%20stroke='%23fff'%20stroke-width='3'%20stroke-linejoin='round'/%3E%3C/svg%3E" />
+    </head>
+    <body data-width="wide" data-signed="in" data-view="desktop">
+        <header id="top"></header>
+        <!-- What the network's button opens: it drops down from under the bar (src/net-panel.ts). -->
+        <div id="scrim"></div>
+        <section id="panel-net" class="panel" aria-label="Apps of this network" inert></section>
+        <main id="stage">
+            <!-- Home's question when an app asks to act in the background: the stage's first child (src/background.tsx). -->
+            <div id="bg-root"></div>
+            <!-- Home's question when an app's page reads the record of what this browser sent (src/signed.tsx). -->
+            <div id="signed-root"></div>
+            <!-- Home's notices, of what apps submit in the background and of a transaction this browser did not send: under the bar, at the stage's top (src/signed.tsx). -->
+            <div id="bg-notice-root"></div>
+            <section id="desktop">
+                <div id="tiles"></div>
+                <div id="launcher-root"></div>
+                <section id="store-screen" hidden>
+                    <button id="store-back" class="st-back" type="button"><span aria-hidden="true">‹</span> Home</button>
+                    <section id="store" aria-label="App Store">
+                        <div id="store-list" class="rows-card"></div>
+                    </section>
+                </section>
+            </section>
+            <!-- Home's settings frame (src/settings.ts). -->
+            <section id="settings" hidden></section>
+            <!-- The app in front, in the mock: its mark, its name, the way back; and under them the stand-in for each
+                 open app's page (one for an app, kept while the app is open: the one in front is shown). -->
+            <section id="mock-app" hidden>
+                <button id="mock-app-back" class="st-back" type="button"><span aria-hidden="true">‹</span> Home</button>
+                <div id="mock-app-body"></div>
+                <div id="mock-frames"></div>
+            </section>
+        </main>
+        <footer id="mock-foot">
+            <b>Mock</b>
+            <button id="mock-net" type="button" aria-pressed="true">Network</button>
+            <button id="mock-ask" type="button">Ask</button>
+            <button id="mock-over" type="button">Ends</button>
+            <button id="mock-acts" type="button">Acts</button>
+            <button id="mock-settings" type="button" aria-pressed="false">Settings</button>
+            <span class="grow"></span>
+            <button id="mock-reset" type="button">Reset</button>
+        </footer>
+        <script type="module" src="/src/launcher-mock.tsx"></script>
+    </body>
+</html>

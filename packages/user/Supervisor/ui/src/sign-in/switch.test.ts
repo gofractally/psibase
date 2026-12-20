@@ -1,0 +1,152 @@
+// THE SWITCHING PAGE AND THE SESSION IT POSTS (sign-in/switch.ts): the account's session is posted to the app's host
+// for as long as its token has left, and a session with no life left, or none that can be read, is no session: the
+// round is the sign-in page's (in a window of its own: the page's that opened it). The page is loaded as a browser
+// loads it, at its address and over its own markup (switch.html), as the app's own switch arrives where the visitor
+// set "Don't ask again": the frame under the app's page noted that the app asked. The device's record with the
+// plugins, the vault's frame, the node and the page that opened the window are stand-ins that record. The clock is
+// set, never waited for: the page stays at what it did first.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+const NETWORK = "net.example:8443";
+const SUPERVISOR = `https://supervisor.${NETWORK}`;
+const APP_ORIGIN = `https://shop.${NETWORK}`;
+const NOW = Date.parse("2026-12-02T12:00:00Z");
+const SECONDS = NOW / 1000;
+const part = (text: string) => Buffer.from(text).toString("base64url");
+const jwt = (claims: unknown) => `${part('{"typ":"JWT"}')}.${part(JSON.stringify(claims))}.c2ln`;
+
+/** The page's own markup, without its scripts. */
+const BODY = readFileSync(resolve(import.meta.dirname, "../../switch.html"), "utf8")
+    .replace(/^[\s\S]*<body[^>]*>/, "")
+    .replace(/<\/body>[\s\S]*$/, "")
+    .replace(/<script[\s\S]*?<\/script>/g, "");
+
+/** THE DEVICE'S RECORD AND THE PLUGINS: shop is entered as alice; bob is held here and shop was entered as bob before. */
+const device = vi.hoisted(() => ({ token: undefined as string | undefined, logins: [] as [string, string][] }));
+vi.mock("./device", () => ({
+    accountFor: (app: string) => (app === "shop" ? "alice" : undefined),
+    heldAccounts: () => ["alice", "bob"],
+    connectedAccounts: async (app: string) => (app === "shop" ? ["alice", "bob"] : []),
+    loginFor: async (app: string, account: string) => void device.logins.push([app, account]),
+    rememberChoice: () => undefined,
+    tokenFor: async () => device.token,
+}));
+/** THE VAULT'S FRAME: it sees the vault's own storage (a browser that does not keep a framed origin's storage apart). */
+vi.mock("./passkey", () => ({ vaultSharesStorage: async () => true, vaultEnterAs: async () => undefined }));
+
+/** What the page did that its round ends with here: posted the session to the app's host, left for another page, or told the page that opened it. */
+type End = { kind: "posted"; fields: Record<string, string> } | { kind: "left"; to: string } | { kind: "told"; message: unknown; to: string };
+let ended: (end: End) => void = () => undefined;
+/** THE NODE: every request it was sent. An app's host answers under its own name (it is the host that serves the app). */
+const node = { seen: [] as string[] };
+const closed: number[] = [];
+
+/** A PAGE THAT OPENED THE WINDOW: it says who it is when greeted (its origin is the browser's word, the event's), and records what it is told. */
+const anOpener = () => {
+    const opener = {
+        closed: false,
+        frames: { length: 0 },
+        postMessage: (message: { type?: string; n?: string }, to: string) => {
+            if (message.type !== "psibase/switch-hello") return ended({ kind: "told", message, to });
+            queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", { data: { type: "psibase/switch-opener", v: 1, n: message.n }, origin: APP_ORIGIN, source: opener as unknown as Window })));
+        },
+    };
+    return opener;
+};
+
+/** Loads the page at the address of a switch of shop to bob with the one-use value `n` (`more`: the rest of the address); answers how its round ended. */
+const load = async (n: string, more = "") => {
+    (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(`${SUPERVISOR}/switch.html?app=shop&account=bob&path=%2Finbox&n=${n}${more}`);
+    document.body.innerHTML = BODY;
+    Object.defineProperty(window, "opener", { configurable: true, value: more.includes("popup=1") ? anOpener() : null });
+    vi.resetModules();
+    // "Don't ask again" is set for the app, and the supervisor's frame under the app's page noted that the app asked for this very switch.
+    (await import("./fast-switch")).setFast("shop", true);
+    expect((await import("../asked-list")).noteAsked("shop", "bob", n)).toBe(true);
+    const end = new Promise<End>((resolve) => (ended = resolve));
+    await import("./switch");
+    return end;
+};
+
+beforeAll(() => {
+    Object.defineProperty(window, "origin", { configurable: true, value: SUPERVISOR });
+    Object.defineProperty(window, "close", { configurable: true, value: () => void closed.push(1) });
+    vi.spyOn(window.location, "replace").mockImplementation((to: string | URL) => ended({ kind: "left", to: String(to) }));
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+        node.seen.push(url);
+        if (url === `${APP_ORIGIN}/common/enter`) ended({ kind: "posted", fields: Object.fromEntries(new URLSearchParams(init.body as string)) });
+        return { ok: true, url };
+    });
+});
+afterAll(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+});
+beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    node.seen.length = 0;
+    device.logins.length = 0;
+    closed.length = 0;
+});
+afterEach(() => vi.useRealTimers());
+
+/** Sessions that are NO SESSION: [the token's exp in seconds from NOW (nothing: it says none), the clock in milliseconds from NOW]. */
+const OUT: Record<string, [number | undefined, number]> = {
+    "runs-out-now": [0, 0],
+    "ran-out-a-second-ago": [-1, 0],
+    "ran-out-a-year-ago": [-365 * 24 * 3600, 0],
+    "less-than-a-second-left": [1, 400],
+    "says-no-exp": [undefined, 0],
+};
+/** The switch for each of them, in turn; answers how each round ended. */
+const switchOut = async (round: string, more = "") => {
+    const ends: Record<string, End> = {};
+    for (const [id, [exp, clock]] of Object.entries(OUT)) {
+        vi.setSystemTime(NOW + clock);
+        device.token = jwt({ sub: "bob", ...(exp === undefined ? {} : { exp: SECONDS + exp }) });
+        ends[id] = await load(`${round}-${id}`, more);
+    }
+    return ends;
+};
+const posts = () => node.seen.filter((url) => url.endsWith("/common/enter"));
+
+describe("THE SWITCH IN THE SAME WINDOW: the account's session goes to the app's host for as long as its token has left", () => {
+    it("a session with life left is posted to the app's host, as the node's switch, for exactly the seconds left: an hour, one second", async () => {
+        for (const [n, life] of [
+            ["hour-in-window", 3600],
+            ["second-in-window", 1],
+        ] as const) {
+            device.token = jwt({ sub: "bob", exp: SECONDS + life });
+            expect(await load(n), n).toEqual({ kind: "posted", fields: { token: device.token, path: "/common/rootdomain", maxAge: String(life), mode: "switch" } });
+        }
+        // (The account was logged in to the app through the plugins first, each time.)
+        expect(device.logins).toEqual([["shop", "bob"], ["shop", "bob"]]);
+    });
+    it("a session with NO LIFE LEFT, or none that can be read, is no session: nothing is posted to the app's host, and the round is the sign-in page's", async () => {
+        const ends = await switchOut("same");
+        for (const id of Object.keys(OUT)) expect(ends[id], id).toEqual({ kind: "left", to: "/sign-in.html?step=account&switch=bob&app=shop&path=%2Finbox" });
+        expect(posts()).toEqual([]);
+    });
+});
+
+describe("THE SWITCH IN A WINDOW OF ITS OWN (`popup=1`, opened by the app's page): the same session, the same rule", () => {
+    it("a session with life left is posted to the app's host for exactly the seconds left", async () => {
+        device.token = jwt({ sub: "bob", exp: SECONDS + 3600 });
+        expect(await load("hour-own-window", "&popup=1")).toEqual({ kind: "posted", fields: { token: device.token, path: "/common/rootdomain", maxAge: "3600", mode: "switch" } });
+        device.token = jwt({ sub: "bob", exp: SECONDS + 1 });
+        expect(await load("second-own-window", "&popup=1")).toMatchObject({ kind: "posted", fields: { maxAge: "1" } });
+    });
+    it("a session with NO LIFE LEFT, or none that can be read, is no session: nothing is posted to the app's host, the page that opened the window is told to make the round itself, and the window closes", async () => {
+        const ends = await switchOut("own", "&popup=1");
+        for (const id of Object.keys(OUT))
+            expect(ends[id], id).toEqual({ kind: "told", message: { type: "psibase/switch-outcome", v: 1, n: `own-${id}`, outcome: "fallback", account: "bob" }, to: APP_ORIGIN });
+        expect(posts()).toEqual([]);
+        expect(closed).toHaveLength(Object.keys(OUT).length);
+    });
+});

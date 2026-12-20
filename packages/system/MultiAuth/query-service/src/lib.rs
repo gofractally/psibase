@@ -235,7 +235,9 @@ mod service {
         approvalsNeeded: u32,
         /// The approvals that count now.
         approvals: u32,
-        /// The approvals needed are there: anybody may push the send.
+        /// The approvals needed are there: it can be sent (by the
+        /// account, or by a member who may propose or approve and pays
+        /// for the send).
         complete: bool,
         /// The agreements, innermost deciding accounts first, this
         /// account's own last. Then it is sent as `sentAs`.
@@ -622,7 +624,9 @@ mod service {
 
         /// How many proposals of `role` have the approvals they need
         /// and only wait to be sent, as `person`, a member of any
-        /// level, is told. (Anyone may push the send.)
+        /// level, is told. (The account sends one, or a member who may
+        /// propose or approve and pays for it; a member who may only
+        /// view is told the number and can send none.)
         fn readyCount(&self, person: AccountNumber, role: AccountNumber) -> Answer<u32> {
             self.only(person)?;
             Ok(read::ready(person, role, now()).len() as u32)

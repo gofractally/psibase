@@ -123,11 +123,21 @@ into yet says what it will sell with no read.
 Every method is for psi's own view.
 
 A pool and a day say their price as they stand (`Pool.price`, psi a bond;
-`Day.price`, btc a psi), so no view divides. A pool also says what a bond
-earns a year at that price (`Pool.yearly`, in hundredths of a percent):
-bought at the closing and paid one psi at its maturity, compounded over a
-year of 365.2425 days; nothing where nothing was paid in, and at most a
-million percent.
+`Day.price`, btc a psi), so no view divides. The price is rounded down to
+the token's smallest unit. One that is something and rounds to nothing (10
+psi alone in a pool of 260,000 bonds) is 0 with `priceTiny`, and a view
+says it as less than the smallest unit, "<0.0001", the way a share under a
+tenth of a percent is said "<0.1%"; 0 without `priceTiny` is no price at
+all (nothing was paid in). A pool also says what a bond earns a year
+(`Pool.yearly`, in hundredths of a percent): bought at the closing and paid
+one psi at its maturity, compounded over a year of 365.2425 days. It is
+worked out from what was paid and the bonds for sale, not from the rounded
+price, so the cheapest pool has a yield too; nothing where nothing was
+paid in, and at most a million percent. Where it is that most,
+`yearlyAtLeast` says so, and a view says "≥1,000,000.00%" in a table and
+"at least 1,000,000.00% a year" in a sentence. A quote, a past pool and a
+day say the same of theirs. The views keep no figure of their own for any
+of this.
 
 `quote(at, term, amount)` says what a payment into a pool would come to as
 the pool stands, before anything is sent: the price a bond would then
@@ -205,10 +215,14 @@ at its own address it hands the tab to Home). Six sections and a write-up:
   page's clock alone (`moonPhase`: full on 2026-12-24 01:28 UTC and every
   2,551,443 seconds after). On a network that keeps the real calendar a
   closing is at the full moon. Where a "moon" is another length (a test
-  network's ten minutes) the page says "Test calendar: a closing every …"
-  under the countdown, and the moon is still the sky's. (Before, it was
-  drawn from the network's own period, so on a test network it ran through
-  every phase in ten minutes and looked different at every opening.)
+  network's ten minutes) the hero begins with an amber badge "Test
+  calendar" and "a closing every 10 minutes, not at the full moon"
+  (`#test-calendar`, `testCalendar` of the model), whose "i" says that a
+  real network closes at each full moon and how long a day is here; the
+  terminal view says "Test calendar: a closing every 10 minutes" on the
+  line of the closing. The moon is still the sky's. (Before, it was drawn
+  from the network's own period, so on a test network it ran through every
+  phase in ten minutes and looked different at every opening.)
 - **Yours.** Bond tokens, payments not yet taken and what is held at psi,
   each with the press the clock allows.
 - **History.** What a bond of one term cost at each of the last 12
@@ -415,6 +429,14 @@ is not installed over rows of `sites`), so psi removes it first:
 ```sh
 echo '[{"sender":"psi","service":"sites","method":"remove","data":{"path":"/token/terms.txt"}}]' | psibase push -
 ```
+
+**On a test chain, one script.** `tools/landing/psi-setup.sh <build-dir>
+<chain-dir>` does all of it on a chain that `tools/page-load/boot-chain.sh`
+made: fuel for psi, that file removed, the package installed, psi started
+on a test calendar (a closing every 10 minutes, a day of 60), the reserves
+given and counted, the producers' budget line. The walk (`ui/e2e/live.mjs`)
+needs nothing else of the chain. It can be run again; what is done is left
+as it is. Its values are a test's: it is not how a network's psi is started.
 
 The terms pages do not need it: the query service gives the page psi's own
 text from `terms/` (`query-service/src/terms.rs`, said plainly: a heading

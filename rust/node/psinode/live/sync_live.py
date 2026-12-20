@@ -1362,6 +1362,10 @@ class Live(cc.Capture):
         # Of every `finishtx` masked, how many expired record rows its
         # transaction removed (0, 1 or 2), in the order the traces are read.
         removed_rows = []
+        # Of the answer being read: what its Tokens actions returned as a
+        # `Seq`, as it stood before the mask (8 of `mask`).
+        seqs = []
+        TOKENS_SEQ_ACTIONS = ('mint', 'burn', 'transfer', 'basetransfer', 'issuerevent')
 
         def mask(node):
             """What in a trace is of the chain it ran on and not of the
@@ -1423,6 +1427,16 @@ class Live(cc.Capture):
                block 127 on one side and 128 on the other, with nothing
                else of the trace different). The root itself is in the
                status row, which the state comparison holds.
+            8. the time in a `Seq` that a Tokens action returns (`mint`,
+               `burn`, `transfer`, `baseTransfer`, `issuerEvent`): the
+               number of the entry it wrote in the ledger's history. A
+               `Seq` is 64 bits, and its high 32 are the time of the
+               block in whole seconds (psibase/TokenNumbers.hpp), which
+               is the chain's. The low 32 bits, the count within that
+               second, are compared. The root action's return value is
+               the list of what the transaction's actions returned, so
+               the same eight bytes stand there and are masked there
+               (`normal` below, after the walk).
             """
             action = node.get('action')
             if not isinstance(action, dict):
@@ -1443,6 +1457,10 @@ class Live(cc.Capture):
             if (service, method) == ('events', 'savemerkle') and 'rawRetval' in node:
                 node['rawRetval'] = '<the events root of the block>'
                 masked['savemerkle'] = masked.get('savemerkle', 0) + 1
+            if service == 'tokens' and method in TOKENS_SEQ_ACTIONS and isinstance(node.get('rawRetval'), str) and len(node['rawRetval']) == 16:
+                seqs.append(node['rawRetval'])
+                node['rawRetval'] = node['rawRetval'][:8] + '<block time>'
+                masked['tokens seq time'] = masked.get('tokens seq time', 0) + 1
             if method.startswith('usecpu') and isinstance(action.get('rawData'), str):
                 action['rawData'] = action['rawData'][:-16] + '<cpu time>'
             if (service, method) == ('vserver', 'finishtx') and isinstance(action.get('rawData'), str) and len(action['rawData']) >= 48:
@@ -1473,7 +1491,14 @@ class Live(cc.Capture):
             body = entry.get('trace')
             if body is not None:
                 body = http_diff.without_times(body)
+                del seqs[:]
                 walk(body)
+                # 8 of `mask`: the root action returns the list of what
+                # the actions returned.
+                for root in body.get('actionTraces') or []:
+                    if isinstance(root, dict) and isinstance(root.get('rawRetval'), str):
+                        for seq in seqs:
+                            root['rawRetval'] = root['rawRetval'].replace(seq, seq[:8] + '<block time>')
             text = json.dumps(body, sort_keys=True) if body is not None else 'TEXT ' + entry.get('text', '')
             # A refusal names its transaction. A transaction that holds a
             # producer's own key (a claim) is not the same transaction on

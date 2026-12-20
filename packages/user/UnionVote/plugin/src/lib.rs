@@ -110,7 +110,6 @@ fn ask<T: for<'a> Deserialize<'a>>(query: &str) -> Result<T, Error> {
 #[derive(Deserialize)]
 struct MemberRow {
     account: String,
-    votes: u32,
 }
 
 #[derive(Deserialize)]
@@ -126,7 +125,7 @@ fn union_of(account: AccountNumber) -> Result<Option<UnionRow>, Error> {
         union: Option<UnionRow>,
     }
     Ok(ask::<Data>(&format!(
-        r#"query {{ union(account: "{account}") {{ members {{ account votes }} governed }} }}"#
+        r#"query {{ union(account: "{account}") {{ members {{ account }} governed }} }}"#
     ))?
     .union)
 }
@@ -193,7 +192,19 @@ impl HookAuth for Plugin {
                 "{account_name} is not governed by Union Vote."
             )));
         };
-        if !union.members.iter().any(|m| m.account == parent) {
+        // An account is a number, and is compared as one: the query
+        // service writes a member as the text of its number (`#…` for a
+        // member whose name does not fit it), and the host names the
+        // parent by its name (gofractally/psibase#2718).
+        let member = AccountNumber::from_exact(&parent)
+            .ok()
+            .filter(|member| member.value != 0);
+        if member.is_none()
+            || !union
+                .members
+                .iter()
+                .any(|m| AccountNumber::from_exact(&m.account).ok() == member)
+        {
             return Ok(WrapAnswer::Refused(format!(
                 "{parent} is not a member of {account_name}: only a member opens a motion."
             )));
