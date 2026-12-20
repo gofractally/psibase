@@ -4,6 +4,7 @@
 
 mod common;
 
+use common::pen::{box_asks, store_asks};
 use common::{World, APP};
 use mail_client_plugin::api::{self, sent, Outbox};
 use mail_client_plugin::{may_call, notify_action, read_noticed, read_notices};
@@ -36,18 +37,18 @@ fn a_letter_goes_from_one_account_to_another_and_is_answered() {
     );
     assert_eq!(
         world.files.keys().cloned().collect::<Vec<_>>(),
-        [("alice".to_string(), "to/bob".to_string())]
+        [("alice".to_string(), "to/bob/0".to_string())]
     );
     assert_eq!(
         world
             .log
             .iter()
-            .filter(|l| !l.starts_with("query"))
+            .filter(|l| l.starts_with("tx") || l.starts_with("write") || l.starts_with("remove"))
             .collect::<Vec<_>>(),
-        ["tx alice: notify", "write alice to/bob"],
+        ["tx alice: notify", "write alice to/bob/0"],
         "the notice, then the file, and nothing else"
     );
-    let stored = world.files[&("alice".to_string(), "to/bob".to_string())].clone();
+    let stored = world.files[&("alice".to_string(), "to/bob/0".to_string())].clone();
     assert_eq!(psio::from_pssz::<Outbox>(&stored).unwrap().letters.len(), 1);
     for text in ["Lunch", "noon", "alice", "bob"] {
         assert!(
@@ -78,13 +79,18 @@ fn a_letter_goes_from_one_account_to_another_and_is_answered() {
             lunch.from.as_str(),
             lunch.to.as_str(),
             lunch.subject.as_str(),
-            lunch.body.as_str()
+            world.text("bob", &first.id).as_deref()
         ),
-        ("alice", "bob", "Lunch on Friday", "Shall we meet at noon?")
+        (
+            "alice",
+            "bob",
+            "Lunch on Friday",
+            Some("Shall we meet at noon?")
+        )
     );
     assert_eq!(lunch.first_line, "Shall we meet at noon?");
     assert!(lunch.unread && lunch.in_reply_to.is_empty() && lunch.time_ms > 0);
-    assert_eq!(world.count("vault bob"), 1);
+    assert_eq!((box_asks(&world, "bob"), store_asks(&world, "bob")), (1, 1));
     assert_eq!(
         world.count("tx") + world.count("write"),
         0,
@@ -116,7 +122,7 @@ fn a_letter_goes_from_one_account_to_another_and_is_answered() {
     world.notices.insert(("carol".into(), "alice".into()));
     world
         .files
-        .insert(("alice".into(), "to/carol".into()), stored.clone());
+        .insert(("alice".into(), "to/carol/0".into()), stored.clone());
     let carols = world.inbox("carol");
     assert_eq!(
         carols.letters.len(),
@@ -129,7 +135,7 @@ fn a_letter_goes_from_one_account_to_another_and_is_answered() {
         .remove(&("carol".to_string(), "alice".to_string()));
     world
         .files
-        .remove(&("alice".to_string(), "to/carol".to_string()));
+        .remove(&("alice".to_string(), "to/carol/0".to_string()));
 
     // BOB REPLIES: his own notice and his own file, and the letter says what it answers.
     world.log.clear();
@@ -147,9 +153,9 @@ fn a_letter_goes_from_one_account_to_another_and_is_answered() {
         world
             .log
             .iter()
-            .filter(|l| !l.starts_with("query"))
+            .filter(|l| l.starts_with("tx") || l.starts_with("write") || l.starts_with("remove"))
             .collect::<Vec<_>>(),
-        ["tx bob: notify", "write bob to/alice"]
+        ["tx bob: notify", "write bob to/alice/0"]
     );
     let alices = world.inbox("alice");
     assert_eq!(alices.letters.len(), 1);
@@ -158,9 +164,9 @@ fn a_letter_goes_from_one_account_to_another_and_is_answered() {
         (
             answer.from.as_str(),
             answer.subject.as_str(),
-            answer.body.as_str()
+            world.text("alice", &answer.id).as_deref()
         ),
-        ("bob", "Re: Lunch on Friday", "Noon is good.")
+        ("bob", "Re: Lunch on Friday", Some("Noon is good."))
     );
     assert_eq!(
         answer.in_reply_to, first.id,
@@ -180,9 +186,11 @@ fn a_letter_goes_from_one_account_to_another_and_is_answered() {
     assert!(alice_sent
         .iter()
         .all(|m| m.from == "alice" && m.to == "bob" && !m.unread));
-    assert!(alice_sent
-        .iter()
-        .any(|m| m.id == first.id && m.body == "Shall we meet at noon?"));
+    assert!(alice_sent.iter().any(|m| m.id == first.id));
+    assert_eq!(
+        world.text("alice", &first.id).as_deref(),
+        Some("Shall we meet at noon?")
+    );
     let bob_sent = world.sent("bob");
     assert_eq!(bob_sent.len(), 1);
     assert_eq!(bob_sent[0].in_reply_to, first.id);
@@ -194,10 +202,10 @@ fn a_forged_letter_is_not_shown() {
     let mut world = World::with(&["alice", "bob", "carol"]);
     world.send("carol", "bob", "Hi", "from carol", "").unwrap();
     // Carol's file for bob is put where alice's would be: sealed to bob, but it says it is from carol.
-    let carols = world.files[&("carol".to_string(), "to/bob".to_string())].clone();
+    let carols = world.files[&("carol".to_string(), "to/bob/0".to_string())].clone();
     world
         .files
-        .insert(("alice".into(), "to/bob".into()), carols);
+        .insert(("alice".into(), "to/bob/0".into()), carols);
     world.notices.insert(("bob".into(), "alice".into()));
     let inbox = world.inbox("bob");
     assert_eq!(
@@ -216,11 +224,11 @@ fn a_forged_letter_is_not_shown() {
     // A file that is not an outbox, and a notice with no file under it.
     world
         .files
-        .insert(("alice".into(), "to/bob".into()), b"junk".to_vec());
+        .insert(("alice".into(), "to/bob/0".into()), b"junk".to_vec());
     assert_eq!(world.inbox("bob").unopened, 1);
     world
         .files
-        .remove(&("alice".to_string(), "to/bob".to_string()));
+        .remove(&("alice".to_string(), "to/bob/0".to_string()));
     let inbox = world.inbox("bob");
     assert_eq!((inbox.letters.len(), inbox.unopened), (1, 0));
 }
@@ -295,8 +303,8 @@ fn only_mails_own_page_reads_or_sends() {
         ("home/view", "home"),
     ] {
         for (user, method, body) in [
-            ("bob", "inbox", psio::to_pssz(&())),
-            ("alice", "sent", psio::to_pssz(&())),
+            ("bob", "check", psio::to_pssz(&())),
+            ("alice", "live", psio::to_pssz(&(Vec::<u8>::new(),))),
             ("alice", "send", send.clone()),
             ("bob", "mark_read", psio::to_pssz(&("ab".repeat(16),))),
         ] {
@@ -314,9 +322,21 @@ fn only_mails_own_page_reads_or_sends() {
         "nothing was asked of anybody for them: {:?}",
         world.log
     );
+    // THE PLUGIN HAS NO CALL THAT ANSWERS A FOLDER: a view has its letters by a live query and no other way.
+    for method in ["inbox", "sent"] {
+        assert!(
+            world.call("bob", method, psio::to_pssz(&())).is_err(),
+            "{method}"
+        );
+    }
+    assert!(
+        world.log.is_empty(),
+        "nothing was read for them: {:?}",
+        world.log
+    );
     // Nobody signed in.
     assert!(world
-        .call("", "inbox", psio::to_pssz(&()))
+        .call("", "check", psio::to_pssz(&()))
         .unwrap_err()
         .contains("sign in"));
 }

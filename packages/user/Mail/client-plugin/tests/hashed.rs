@@ -47,7 +47,10 @@ fn a_letter_from_a_hashed_account_is_in_the_inbox_under_its_name() {
             (letter.id.as_str(), HASHED, receiver),
             "a person reads the sender's name, not its number"
         );
-        assert_eq!(found.body, "From a long way off.");
+        assert_eq!(
+            world.text(receiver, &found.id).as_deref(),
+            Some("From a long way off.")
+        );
     }
 }
 
@@ -83,11 +86,11 @@ fn a_letter_in_one_accounts_files_that_says_another_wrote_it_is_refused() {
         world.send(says, "bob", "Hi", "as myself", "").unwrap();
         let file = world
             .files
-            .remove(&(says.to_string(), "to/bob".to_string()))
+            .remove(&(says.to_string(), "to/bob/0".to_string()))
             .unwrap();
         world
             .files
-            .insert((stored_in.to_string(), "to/bob".to_string()), file);
+            .insert((stored_in.to_string(), "to/bob/0".to_string()), file);
         world.notices.clear();
         world
             .notices
@@ -112,7 +115,7 @@ fn where_a_letter_was_found_is_said_by_name_or_by_number() {
         from: message.from.clone(),
         to: message.to.clone(),
         subject: message.subject.clone(),
-        body: message.body.clone(),
+        body: world.text(READABLE, &message.id).unwrap(),
         time_ms: message.time_ms,
         in_reply_to: None,
     };
@@ -179,7 +182,9 @@ fn two_hashed_accounts_write_to_each_other() {
 }
 
 /// The file of the hashed account's letters in a sender's files.
-const HASHED_FILE: &str = "to/#lahl5g6q6hxia";
+const HASHED_FOLDER: &str = "to/#lahl5g6q6hxia";
+/// The first part of the letters for the hashed account.
+const HASHED_FILE: &str = "to/#lahl5g6q6hxia/0";
 
 /// The files of `account` in this world, by their paths.
 fn files_of(world: &World, account: &str) -> Vec<String> {
@@ -241,20 +246,23 @@ fn the_letters_sent_are_listed_once_and_a_file_that_is_no_accounts_is_not_read()
     let file = world.files[&("bob".to_string(), HASHED_FILE.to_string())].clone();
     for no_accounts in [HASHED, "_lahl5g6q6hxia"] {
         world.files.insert(
-            ("bob".to_string(), format!("to/{no_accounts}")),
+            ("bob".to_string(), format!("to/{no_accounts}/0")),
             file.clone(),
         );
     }
     world.log.clear();
     assert_eq!(listed(&mut world), both);
-    // (NOT READ: the vault was asked to open the two boxes of the one file, not six.)
-    let asked: Vec<&String> = world
-        .log
-        .iter()
-        .filter(|line| line.starts_with("vault bob "))
-        .collect();
-    assert_eq!(asked.len(), 1, "{:?}", world.log);
-    assert!(asked[0].ends_with(" 2"), "{}", asked[0]);
+    // (NOT READ: nothing under either of those names was listed or fetched. And the two letters of the
+    // account's own folder are on the device since they were stored: the vault is asked about no box.)
+    for no_accounts in [HASHED, "_lahl5g6q6hxia"] {
+        let touched: Vec<&String> = world
+            .log
+            .iter()
+            .filter(|line| line.starts_with("files") && line.contains(&format!("to/{no_accounts}")))
+            .collect();
+        assert!(touched.is_empty(), "{touched:?}");
+    }
+    assert_eq!(common::pen::box_asks(&world, "bob"), 0, "{:?}", world.log);
     for signed_in in [HASHED, HASHED_NUMBER] {
         assert_eq!(world.inbox(signed_in).letters.len(), 2, "{signed_in}");
     }
@@ -295,8 +303,8 @@ fn a_files_name_is_its_accounts_own_text_and_no_two_accounts_have_one_file() {
     assert_eq!(outbox_name(READABLE).as_deref(), Some(READABLE));
     assert_eq!(outbox_name(HASHED).as_deref(), Some(HASHED_NUMBER));
     assert_eq!(outbox_name(HASHED_NUMBER).as_deref(), Some(HASHED_NUMBER));
-    assert_eq!(outbox_path(HASHED).as_deref(), Some(HASHED_FILE));
-    assert_eq!(outbox_path(HASHED_NUMBER).as_deref(), Some(HASHED_FILE));
+    assert_eq!(outbox_path(HASHED).as_deref(), Some(HASHED_FOLDER));
+    assert_eq!(outbox_path(HASHED_NUMBER).as_deref(), Some(HASHED_FOLDER));
     // AN ACCOUNT NAMED AS THE HASHED ONE'S NUMBER READS (the 13 characters are a name too) is another
     // account, and its file is another file.
     let alike = "lahl5g6q6hxia";
@@ -422,7 +430,10 @@ fn an_account_the_host_writes_by_its_number_sends_and_its_own_copy_is_its_own() 
         (inbox.letters[0].id.as_str(), inbox.letters[0].from.as_str()),
         (letter.id.as_str(), HASHED_NUMBER)
     );
-    assert_eq!(inbox.letters[0].body, "From a number.");
+    assert_eq!(
+        world.text("bob", &letter.id).as_deref(),
+        Some("From a number.")
+    );
     // ITS OWN COPY is the account's, under either text: the box is bound to the account's number.
     for signed_in in [HASHED_NUMBER, HASHED] {
         let own = world.sent(signed_in);

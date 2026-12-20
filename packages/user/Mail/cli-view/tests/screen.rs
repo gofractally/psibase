@@ -1,8 +1,44 @@
-//! What the terminal view says, as text, and what each key does.
+//! What the terminal view says, as text, what each key does, and what an
+//! answer of the plugin changes.
+//!
+//! THE PLUGIN'S ANSWERS ARE THE PLUGIN'S OWN BYTES: the files its tests
+//! keep for the page (`ui/src/fixtures/`, written by
+//! `client-plugin/tests/live.rs`: alice wrote "One" to bob in two lines,
+//! one more letter there bob cannot open, read at 00:00 UTC of 1 January
+//! 2024). The view's requests are compared with the requests kept there.
 
-use mail_cli_view::{lines, press, sent_words, when, Effect, Mode, Model, SEND, SUBJECT, TEXT, TO};
-use mail_client_api::{sent, Message};
+use mail_cli_view::{
+    lines, press, queries, reading, sent_words, took_inbox, took_letter, when, Effect, Mode, Model,
+    Row, NOT_LIVE, SEND, SUBJECT, TEXT, TO, UPDATED,
+};
+use mail_client_api::sent;
+use psibase_client_plugin::live::Live;
 use psibase_client_plugin::term::Key;
+
+/// The id the plugin's tests gave the letter "One".
+const ONE: &str = "00001001010101010101010101010101";
+
+fn kept(name: &str) -> Vec<u8> {
+    let file = format!(
+        "{}/../ui/src/fixtures/{name}.bin",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::read(&file).unwrap_or_else(|_| panic!("{file}"))
+}
+
+/// An answer as the plugin sends it: of no block, and not kept current.
+fn says(answer: Vec<u8>) -> Result<Live, String> {
+    Ok(Live {
+        block: 0,
+        pending: false,
+        followed: false,
+        answer,
+    })
+}
+
+fn flat(m: &Model) -> String {
+    lines(m).join("\n")
+}
 
 fn key(code: &str) -> Key {
     Key {
@@ -11,17 +47,13 @@ fn key(code: &str) -> Key {
     }
 }
 
-fn letter(id: &str, from: &str, subject: &str, body: &str, unread: bool) -> Message {
-    Message {
+fn letter(id: &str, from: &str, subject: &str, first_line: &str, unread: bool) -> Row {
+    Row {
         id: id.into(),
         from: from.into(),
-        to: "bob".into(),
         subject: subject.into(),
-        first_line: body.lines().next().unwrap_or("").into(),
-        body: body.into(),
+        first_line: first_line.into(),
         time_ms: 2_000_000_000_000,
-        order_ms: 2_000_000_000_000,
-        in_reply_to: String::new(),
         unread,
     }
 }
@@ -40,11 +72,14 @@ fn a_time_is_said_as_a_day_and_a_minute() {
         when(951_782_400_000 + 23 * 3_600_000 + 59 * 60_000),
         "2000-02-29 23:59"
     );
+    // A LETTER'S TIME IS ITS WRITER'S WORD, any number at all: the greatest there is is said and breaks
+    // nothing. (By hand: 18446744073709551 seconds are 25 minutes past 14 o'clock of their day.)
+    let far = when(u64::MAX);
+    assert!(far.ends_with(" 14:25"), "{far}");
 }
 
 #[test]
 fn the_inbox_a_letter_and_the_empty_states() {
-    let flat = |m: &Model| lines(m).join("\n");
     assert!(flat(&Model::default()).contains("Checking…"));
     let empty = flat(&Model {
         letters: Some(vec![]),
@@ -61,7 +96,7 @@ fn the_inbox_a_letter_and_the_empty_states() {
                 "aa",
                 "alice",
                 "Lunch on Friday",
-                "Shall we meet at noon?\nBring the map.",
+                "Shall we meet at noon?",
                 true,
             ),
             letter("bb", "carol", "", "hello", false),
@@ -94,17 +129,35 @@ fn the_inbox_a_letter_and_the_empty_states() {
     press(&mut m, &key("Up"));
     assert_eq!(m.chosen, 0);
 
-    // OPENING an unread letter says so ONCE; an opened one says nothing.
+    // OPENING an unread letter says so to the plugin; the view itself marks nothing.
+    assert_eq!(reading(&m), None);
     assert_eq!(
         press(&mut m, &key("Enter")),
         Some(Effect::Opened("aa".into()))
     );
     assert_eq!(m.mode, Mode::Read);
-    let read = flat(&m);
-    assert!(read.starts_with("Mail: Lunch on Friday\nFrom alice   2033-05-18 03:33 (UTC)\n\nShall we meet at noon?\nBring the map."), "{read}");
+    assert_eq!(reading(&m).as_deref(), Some("aa"));
+    // Its text is what the plugin says of THAT letter: none before, and never another letter's.
+    assert_eq!(
+        flat(&m),
+        "Mail: Lunch on Friday\nFrom alice   2033-05-18 03:33 (UTC)\n"
+    );
+    m.text = Some(("bb".into(), "hello\nthere".into()));
+    assert_eq!(
+        flat(&m),
+        "Mail: Lunch on Friday\nFrom alice   2033-05-18 03:33 (UTC)\n"
+    );
+    m.text = Some(("aa".into(), "Shall we meet at noon?\nBring the map.".into()));
+    assert_eq!(
+        flat(&m),
+        "Mail: Lunch on Friday\nFrom alice   2033-05-18 03:33 (UTC)\n\nShall we meet at noon?\nBring the map."
+    );
     press(&mut m, &key("Esc"));
-    assert_eq!(m.mode, Mode::List);
-    assert!(!flat(&m).contains(">*"), "it is no longer marked unread");
+    assert_eq!((m.mode, reading(&m)), (Mode::List, None));
+    assert!(flat(&m).contains(">* alice"), "the view marked nothing");
+    // The plugin's next answer says it waits no longer: an opened letter says nothing to the plugin.
+    m.letters.as_mut().unwrap()[0].unread = false;
+    assert!(!flat(&m).contains(">*"));
     assert_eq!(press(&mut m, &key("Enter")), None);
 
     // REPLY: to the writer, "Re:" once, the answered letter named, the cursor in the text.
@@ -135,13 +188,159 @@ fn the_inbox_a_letter_and_the_empty_states() {
         ),
         None
     );
+    // r: THE PLUGIN READS AGAIN, and what is shown stays until it has.
     let mut again = Model {
-        letters: Some(vec![]),
+        letters: Some(vec![letter("aa", "alice", "Lunch", "at noon", true)]),
         said: "x".into(),
         ..Model::default()
     };
-    assert_eq!(press(&mut again, &key("r")), Some(Effect::Load));
-    assert!(again.letters.is_none() && again.said.is_empty());
+    assert_eq!(press(&mut again, &key("r")), Some(Effect::Check));
+    assert!(again.said.is_empty());
+    assert!(flat(&again).contains(">* alice"), "{}", flat(&again));
+}
+
+#[test]
+fn the_views_requests_are_the_bytes_the_plugins_tests_make_for_the_pages_queries() {
+    assert_eq!(
+        queries::inbox::Variables {}.request().unwrap(),
+        kept("inbox.request")
+    );
+    assert_eq!(
+        queries::letter::Variables { id: ONE.into() }
+            .request()
+            .unwrap(),
+        kept("letter.request")
+    );
+}
+
+#[test]
+fn the_inbox_is_what_the_plugin_says_with_the_time_of_its_read_and_the_mark() {
+    let mut m = Model::default();
+    assert!(!flat(&m).contains(NOT_LIVE));
+    took_inbox(&mut m, says(kept("inbox.answer")));
+    assert_eq!(
+        flat(&m),
+        "Mail: Inbox\n  Not live, as of 2024-01-01 00:00 (UTC)\n\n\
+         >* alice              2023-11-14 22:13  One  The first line of One.\n\n  \
+         1 could not be opened."
+    );
+    assert_eq!(
+        m.letters.as_deref(),
+        Some(
+            &[Row {
+                id: ONE.into(),
+                from: "alice".into(),
+                subject: "One".into(),
+                first_line: "The first line of One.".into(),
+                time_ms: 1_700_000_000_000,
+                unread: true,
+            }][..]
+        )
+    );
+    // An answer that says it IS kept current has no mark.
+    took_inbox(
+        &mut m,
+        Ok(Live {
+            block: 0,
+            pending: false,
+            followed: true,
+            answer: kept("inbox.answer"),
+        }),
+    );
+    assert!(!flat(&m).contains(NOT_LIVE), "{}", flat(&m));
+}
+
+#[test]
+fn a_letters_text_is_the_plugins_answer_for_it_and_an_answer_without_it_changes_nothing() {
+    let mut m = Model::default();
+    took_inbox(&mut m, says(kept("inbox.answer")));
+    press(&mut m, &key("Enter"));
+    took_letter(&mut m, ONE, says(kept("letter.answer")));
+    assert_eq!(
+        flat(&m),
+        "Mail: One\nFrom alice   2023-11-14 22:13 (UTC)\n\nThe first line of One.\nIts second line."
+    );
+    // No such letter, an answer that is none, a query that ended: the text stays.
+    took_letter(&mut m, ONE, says(kept("letter.none.answer")));
+    took_letter(&mut m, ONE, says(vec![9, 9, 9]));
+    took_letter(&mut m, ONE, Err("the query ended".into()));
+    assert_eq!(
+        m.text,
+        Some((
+            ONE.to_string(),
+            "The first line of One.\nIts second line.".to_string()
+        ))
+    );
+}
+
+#[test]
+fn an_answer_that_could_not_be_said_leaves_what_is_shown_and_says_why() {
+    // With nothing shown yet: no letters, and the reason, in the plugin's words.
+    for (answer, why) in [
+        (says(kept("inbox.nobody.answer")), "not-signed-in"),
+        (says(kept("inbox.locked.answer")), "vault-locked"),
+        // (Refused, as the plugin frames it: the byte 1 and the reason.)
+        (says(b"\x01too many are open".to_vec()), "too many are open"),
+        // (Other definitions: the byte 2. And the letter's answer is no answer of this query.)
+        (says(vec![2]), UPDATED),
+        (says(vec![9, 9, 9]), "the answer is not a pql response"),
+        (Err("the query ended".to_string()), "the query ended"),
+    ] {
+        let mut m = Model::default();
+        took_inbox(&mut m, answer);
+        assert_eq!(
+            flat(&m),
+            format!("Mail: Inbox\n\n  No letters yet. Press c to write one.\n\n  Your letters could not be read: {why}")
+        );
+    }
+    // With letters shown: they stay, with the time of their read, and the reason is said.
+    let mut m = Model::default();
+    took_inbox(&mut m, says(kept("inbox.answer")));
+    let before = flat(&m);
+    took_inbox(&mut m, Err("the query ended".into()));
+    assert_eq!(
+        flat(&m),
+        format!("{before}\n\n  Your letters could not be read: the query ended")
+    );
+}
+
+#[test]
+fn the_letter_chosen_stays_the_chosen_one_when_the_inbox_is_said_again() {
+    let two = |m: &mut Model| {
+        m.letters = Some(vec![
+            letter("zz", "carol", "Newer", "x", true),
+            letter(ONE, "alice", "One", "y", true),
+        ]);
+    };
+    // In the list, the second of two is chosen; the plugin's answer has it first: it is still the chosen one.
+    let mut m = Model::default();
+    two(&mut m);
+    m.chosen = 1;
+    took_inbox(&mut m, says(kept("inbox.answer")));
+    assert_eq!(m.chosen, 0);
+    // The chosen letter is gone from the answer: in the list, the choice stays within the list.
+    let mut m = Model::default();
+    two(&mut m);
+    m.letters.as_mut().unwrap().swap(0, 1);
+    m.chosen = 1;
+    took_inbox(&mut m, says(kept("inbox.answer")));
+    assert_eq!(m.chosen, 0);
+    assert!(flat(&m).contains(">* alice"), "{}", flat(&m));
+    // OPEN, and the plugin's answer has it at another place: it is still the one open and watched.
+    let mut m = Model::default();
+    two(&mut m);
+    m.chosen = 1;
+    m.mode = Mode::Read;
+    took_inbox(&mut m, says(kept("inbox.answer")));
+    assert_eq!(reading(&m), Some(ONE.to_string()));
+    assert!(flat(&m).starts_with("Mail: One\n"), "{}", flat(&m));
+    // OPEN and gone: the screen says so, no other letter is shown in its place, and none is watched.
+    let mut m = Model::default();
+    two(&mut m);
+    m.mode = Mode::Read;
+    took_inbox(&mut m, says(kept("inbox.answer")));
+    assert_eq!(flat(&m), "Mail\n\n  That letter is gone.");
+    assert_eq!(reading(&m), None);
 }
 
 #[test]

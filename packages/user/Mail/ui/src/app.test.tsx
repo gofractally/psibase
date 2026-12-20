@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 //
-// The page itself over the plugin mocked at its API (test/fake-plugin.ts):
-// what each screen draws from the plugin's answers, and what a press
-// becomes as a call of the plugin.
+// The page itself over the plugin mocked at the page's contract
+// (test/fake-plugin.ts, which holds what it last read as the plugin does):
+// what each screen draws from what its watches are answered, what a press
+// becomes as a call of the plugin, and WHEN the plugin is told to read.
 import fs from "node:fs";
 import path from "node:path";
 import { act } from "react";
@@ -12,15 +13,20 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { WORDS_A_MANAGER_READS } from "../../../CommonApi/common/packages/common-lib/src/quiet-field";
 import { FakePlugin, NOON, id, letter } from "@/test/fake-plugin";
 
-import { App, CHECK_MS, TO_WORDS } from "./app";
+import { App, TO_WORDS } from "./app";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let host: HTMLElement;
 let root: Root;
 let plugin: FakePlugin;
-/** The periodic work the page asked for: (ms, work), and whether it was stopped. */
-let periodic: { ms: number; work: () => unknown; stopped: boolean }[];
+/** Who the page asked to be told when it is shown again, and whether it stopped listening. */
+let shown: { handler: () => void; stopped: boolean }[];
+/** The page comes to the front again. */
+const comesToFront = async () => {
+    await act(async () => shown.filter((entry) => !entry.stopped).forEach((entry) => entry.handler()));
+    await settle();
+};
 
 const settle = async () => {
     for (let turn = 0; turn < 5; turn++) await act(async () => void (await Promise.resolve()));
@@ -31,9 +37,9 @@ const draw = async (place = "") => {
         root.render(
             <App
                 plugin={plugin}
-                every={(ms, work) => {
-                    const entry = { ms, work, stopped: false };
-                    periodic.push(entry);
+                onShown={(handler) => {
+                    const entry = { handler, stopped: false };
+                    shown.push(entry);
                     return () => void (entry.stopped = true);
                 }}
                 now={() => NOON}
@@ -68,7 +74,7 @@ beforeEach(() => {
     document.body.append(host);
     root = createRoot(host);
     plugin = new FakePlugin();
-    periodic = [];
+    shown = [];
 });
 afterEach(() => {
     act(() => root.unmount());
@@ -90,8 +96,9 @@ describe("the inbox", () => {
         expect(rows[1].hasAttribute("data-unread")).toBe(false);
         expect($(".folder .count")?.textContent).toBe("1");
         expect(view()).toBe("list");
-        // Reading the inbox asked the plugin for the inbox and for nothing that sends.
-        expect(plugin.calls.map((call) => call.method)).toEqual(["inbox"]);
+        // The inbox is watched, and that is all: the page called nothing.
+        expect(plugin.opened).toEqual(["inbox"]);
+        expect(plugin.calls).toEqual([]);
     });
 
     it("says so in plain words when there is nothing, and when some could not be opened", async () => {
@@ -103,28 +110,129 @@ describe("the inbox", () => {
         plugin.unopened = 2;
         await press(button("Check"));
         expect($(".unopened")?.textContent).toBe("2 letters could not be opened on this device.");
-        expect(plugin.count("inbox")).toBe(2);
+        expect(plugin.calls.map((call) => call.method)).toEqual(["check"]);
     });
 
-    it("is read again while the page is shown, by the dock's clock, and that stops with the page", async () => {
+    it("shows a new letter only once the plugin read again: at the front again, at another place in it, at Check", async () => {
         await draw();
-        expect(periodic.map((p) => p.ms)).toEqual([CHECK_MS]);
-        plugin.inboxLetters = [letter(1, "alice", "New", "just in")];
-        await act(async () => void (await periodic[0].work()));
-        expect($$(".row")).toHaveLength(1);
+        expect(shown).toHaveLength(1);
+        const arrives = (n: number) => plugin.inboxLetters.unshift(letter(n, "alice", `Letter ${n}`, "just in"));
+        const rows = () => $$(".row").length;
+        // A letter is written elsewhere. Nothing tells the page, and the page asks nothing by itself.
+        arrives(1);
+        await settle();
+        expect([rows(), plugin.calls.length]).toEqual([0, 0]);
+        // THE PAGE COMES TO THE FRONT: one check, and the letter is there.
+        await comesToFront();
+        expect([rows(), plugin.count("check")]).toEqual([1, 1]);
+        // ANOTHER PLACE IN THE PAGE: the other folder, and back.
+        arrives(2);
+        await press(button("Sent"));
+        expect(plugin.count("check")).toBe(2);
+        arrives(3);
+        await press(host.querySelector(".folder"));
+        expect([rows(), plugin.count("check")]).toEqual([3, 3]);
+        // Back from a letter.
+        await press($(".row"));
+        arrives(4);
+        expect(plugin.count("check")).toBe(3);
+        await press(button("Back"));
+        expect([rows(), plugin.count("check")]).toEqual([4, 4]);
+        // THE PERSON'S PRESS.
+        arrives(5);
+        await press(button("Check"));
+        expect([rows(), plugin.count("check")]).toEqual([5, 5]);
+        // Nothing but checks and the one letter opened was ever called, and with the page gone nothing listens or watches.
+        expect(plugin.calls.map((call) => call.method).filter((method) => method !== "check")).toEqual(["mark_read"]);
         act(() => root.unmount());
-        expect(periodic[0].stopped).toBe(true);
+        expect(shown.map((entry) => entry.stopped)).toEqual([true]);
+        expect(plugin.open()).toEqual([]);
         root = createRoot(host);
     });
 
-    it("keeps what it has and says so plainly when it cannot be read, with how behind Details", async () => {
-        plugin.inboxFails = new Error("the vault is locked in this browser");
+    it("does nothing because time passed: no timer and no period anywhere in the page", () => {
+        for (const file of ["app.tsx", "main.tsx", "live.ts", "lib.ts", "plugin.ts"]) {
+            const source = fs.readFileSync(path.join(__dirname, file), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+            expect(source, file).not.toMatch(/setInterval|setTimeout|requestAnimationFrame|\.every\(|\bevery=|_MS\b/);
+        }
+    });
+
+    it("marks itself not live, with the time of the read that is shown beside the mark", async () => {
+        plugin.inboxLetters = [letter(1, "alice", "Lunch", "at noon")];
+        // (The plugin read at 12:07 UTC by the device's clock; the hour is the device's zone's, the minutes are not.)
+        plugin.clock = NOON + 7 * 60_000;
         await draw();
-        const trouble = $(".trouble")!;
+        expect($('.as-of [data-testid="not-live"]')?.textContent).toBe("Not live");
+        expect($(".as-of time")?.textContent).toMatch(/^as of \d+:07/);
+        // A check at 12:31: the time is that read's.
+        plugin.clock = NOON + 31 * 60_000;
+        await press(button("Check"));
+        expect($(".as-of time")?.textContent).toMatch(/^as of \d+:31/);
+        // The letters sent say their own: read when that folder was first shown.
+        plugin.clock = NOON + 44 * 60_000;
+        await press(button("Sent"));
+        expect($('.as-of [data-testid="not-live"]')?.textContent).toBe("Not live");
+        expect($(".as-of time")?.textContent).toMatch(/^as of \d+:44/);
+    });
+
+    it("says so plainly when it cannot be read, with how behind Details", async () => {
+        plugin.inboxFails = "the vault is locked in this browser";
+        await draw();
+        const trouble = $(".list > .trouble")!;
         expect(trouble.querySelector("p")?.textContent).toBe("Your letters could not be read just now.");
         expect(trouble.querySelector("details summary")?.textContent).toBe("Details");
         expect(trouble.querySelector("details")?.hasAttribute("open")).toBe(false);
         expect(trouble.querySelector("details p")?.textContent).toContain("vault is locked");
+        // Not "opening", not "no letters", and no time of a read there was none of.
+        expect($(".list .empty")).toBeNull();
+        expect($(".as-of time")).toBeNull();
+        // It can be read again: a press, and the letters are there and the trouble is gone.
+        plugin.inboxFails = null;
+        plugin.inboxLetters = [letter(1, "alice", "Lunch", "at noon")];
+        await press(button("Check"));
+        expect($$(".row")).toHaveLength(1);
+        expect($(".trouble")).toBeNull();
+    });
+
+    it("keeps showing what it has when a check fails, and says so beside the time of the read it shows", async () => {
+        plugin.inboxLetters = [letter(1, "alice", "Lunch", "at noon")];
+        plugin.clock = NOON + 7 * 60_000;
+        await draw();
+        plugin.inboxLetters.unshift(letter(2, "carol", "Maps", "bring one"));
+        plugin.inboxFails = "the vault is locked in this browser";
+        plugin.clock = NOON + 31 * 60_000;
+        await press(button("Check"));
+        expect($$(".row .subject").map((row) => row.textContent)).toEqual(["Lunch"]);
+        expect($(".as-of time")?.textContent).toMatch(/^as of \d+:07/);
+        expect($(".as-of .trouble p")?.textContent).toBe("Not checked just now.");
+        expect($(".as-of .trouble details p")?.textContent).toContain("vault is locked");
+        expect($(".list > .trouble")).toBeNull();
+        expect((button("Check") as HTMLButtonElement).disabled).toBe(false);
+        // The next check that reads: the failure is said no longer.
+        plugin.inboxFails = null;
+        await press(button("Check"));
+        expect($$(".row .subject").map((row) => row.textContent)).toEqual(["Maps", "Lunch"]);
+        expect($(".trouble")).toBeNull();
+        expect($(".as-of time")?.textContent).toMatch(/^as of \d+:31/);
+    });
+});
+
+describe("a watch that is over", () => {
+    it("leaves what was shown where it is, and says in plain words that it could not be read", async () => {
+        plugin.inboxLetters = [letter(1, "alice", "Lunch", "at noon")];
+        plugin.sentLetters = [letter(2, "bob", "Maps", "bring one", { to: "carol", unread: false })];
+        await draw();
+        await act(async () => plugin.end("inbox", "the session ended"));
+        expect($$(".row .subject").map((row) => row.textContent)).toEqual(["Lunch"]);
+        expect($(".list > .trouble p")?.textContent).toBe("Your letters could not be read just now.");
+        expect($(".list > .trouble details p")?.textContent).toBe("the session ended");
+        // The letters sent have their own words, and the inbox's trouble is not said over them.
+        await press(button("Sent"));
+        expect($(".list > .trouble")).toBeNull();
+        await act(async () => plugin.end("sent", "too many are open"));
+        expect($$(".row .subject").map((row) => row.textContent)).toEqual(["Maps"]);
+        expect($(".list > .trouble p")?.textContent).toBe("The letters you sent could not be read just now.");
+        expect($(".list > .trouble details p")?.textContent).toBe("too many are open");
     });
 });
 
@@ -144,9 +252,9 @@ describe("a letter", () => {
         expect(body.children).toHaveLength(0);
         expect(page.querySelector("h1")!.children).toHaveLength(0);
         expect(host.querySelector("img, b, i, a")).toBeNull();
-        // Opening: one call that keeps it on the device, and nothing that sends.
-        expect(plugin.calls.map((call) => call.method)).toEqual(["inbox", "mark_read"]);
-        expect(plugin.calls[1].args).toEqual({ id: id(1) });
+        // Opening: one call that keeps it on the device, and nothing that sends. Its text is that letter's own watch.
+        expect(plugin.calls).toEqual([{ method: "mark_read", args: { id: id(1) } }]);
+        expect(plugin.opened).toEqual(["inbox", `letter ${id(1)}`]);
         expect($(".row")?.hasAttribute("data-unread")).toBe(false);
         expect($(".folder .count")).toBeNull();
         // Opening it again asks nothing.
@@ -154,6 +262,25 @@ describe("a letter", () => {
         expect(view()).toBe("list");
         await press($(".row"));
         expect(plugin.count("mark_read")).toBe(1);
+    });
+});
+
+describe("a letter's text", () => {
+    it("is never another letter's: until the plugin has said it, there is none", async () => {
+        plugin.inboxLetters = [letter(1, "alice", "Lunch", "at noon"), letter(2, "carol", "Maps", "bring one")];
+        await draw();
+        await press($$(".row")[0]);
+        expect($(".letter .body")?.textContent).toBe("at noon");
+        await press(button("Back"));
+        // (The second letter's watch is opened and not answered yet.)
+        plugin.late = true;
+        await press($$(".row")[1]);
+        expect($(".letter h1")?.textContent).toBe("Maps");
+        expect($(".letter .body")?.textContent).toBe("");
+        await act(async () => plugin.push());
+        expect($(".letter .body")?.textContent).toBe("bring one");
+        // And the first letter's watch was let go of when it was left.
+        expect(plugin.open()).toEqual(["inbox", `letter ${id(2)}`]);
     });
 });
 
@@ -165,14 +292,13 @@ describe("a letter's own place", () => {
         expect($(".letter")?.getAttribute("data-letter")).toBe(id(2));
         expect($(".letter h1")?.textContent).toBe("Maps");
         // Opened: it is marked read on the device, that one and no other.
-        expect(plugin.calls.map((call) => call.method)).toEqual(["inbox", "mark_read"]);
-        expect(plugin.calls[1].args).toEqual({ id: id(2) });
+        expect(plugin.calls).toEqual([{ method: "mark_read", args: { id: id(2) } }]);
         expect($$(".row").map((row) => row.hasAttribute("data-unread"))).toEqual([true, false]);
-        // Back to the list, and the inbox is read again by the dock's clock: the address does not open it again.
+        // Back to the list, and the inbox is read again when the page is shown again: the address does not open it again.
         await press(button("Back"));
         expect(view()).toBe("list");
-        await act(async () => void (await periodic[0].work()));
-        await settle();
+        await comesToFront();
+        expect(plugin.count("check")).toBe(2);
         expect(view()).toBe("list");
         expect(plugin.count("mark_read")).toBe(1);
     });
@@ -181,7 +307,7 @@ describe("a letter's own place", () => {
         plugin.inboxLetters = [letter(1, "alice", "Lunch", "at noon")];
         await draw(`/l/${id(7)}`);
         expect(view()).toBe("list");
-        expect(plugin.calls.map((call) => call.method)).toEqual(["inbox"]);
+        expect(plugin.calls).toEqual([]);
         expect($$(".row").map((row) => row.hasAttribute("data-unread"))).toEqual([true]);
         expect($(".trouble")).toBeNull();
     });
@@ -241,8 +367,32 @@ describe("writing a letter", () => {
         expect(row.querySelector(".subject")?.textContent).toBe("Lunch");
         await press(row);
         expect($(".letter .meta .who")?.textContent).toBe("To alice");
+        expect($(".letter .body")?.textContent).toBe("Shall we?\nNoon.");
         expect(button("Reply"), "a letter of one's own is not answered").toBeUndefined();
         expect(plugin.count("mark_read")).toBe(0);
+    });
+
+    it("shows a letter that is being sent among the letters sent, marked, until it is stored: by the watch alone", async () => {
+        await draw();
+        await press(button("Sent"));
+        expect($(".list .empty")?.textContent).toContain("You have not sent a letter yet.");
+        await press(button("Compose"));
+        await type($("input.to"), "alice");
+        await type($("input.subject"), "Lunch");
+        await type($("textarea.text"), "Shall we?");
+        plugin.holding = true;
+        const before = plugin.calls.length;
+        await press(button("Send"));
+        // ON ITS WAY: the row is there, marked, with no time of its own yet.
+        expect($$(".row").map((row) => [row.querySelector(".subject")?.textContent, row.hasAttribute("data-pending"), row.querySelector(".when")?.textContent])).toEqual([["Lunch", true, "Sending…"]]);
+        plugin.holding = false;
+        await act(async () => plugin.hold?.());
+        await settle();
+        // STORED: the same letter, not marked, with its time; and the page read nothing for it.
+        const rows = $$(".row");
+        expect(rows.map((row) => [row.querySelector(".subject")?.textContent, row.hasAttribute("data-pending")])).toEqual([["Lunch", false]]);
+        expect(rows[0].querySelector("time.when")?.textContent).toMatch(/\d/);
+        expect(plugin.calls.slice(before).map((call) => call.method)).toEqual(["send"]);
     });
 
     it("a reply goes to the writer and names the letter it answers", async () => {
@@ -318,6 +468,7 @@ describe("who is signed in", () => {
         // Signing in is Home's: no button here, at all.
         expect($$("button")).toHaveLength(0);
         expect(plugin.calls).toEqual([]);
+        expect(plugin.opened).toEqual([]);
         // Another account: what was read is void, and the inbox is read as that account.
         plugin.user = "carol";
         plugin.session = 2;
@@ -325,7 +476,9 @@ describe("who is signed in", () => {
         await act(async () => plugin.tell());
         await settle();
         expect($$(".row")).toHaveLength(1);
-        expect(plugin.count("inbox")).toBe(1);
+        expect(plugin.opened).toEqual(["inbox"]);
+        expect(plugin.open()).toEqual(["inbox"]);
+        expect(plugin.calls).toEqual([]);
     });
 
     it("starts nothing at an address of its own: the page's entry reaches the plugin only as a frame of Home", () => {
@@ -363,5 +516,61 @@ describe("what the person is told", () => {
         // Both schemes, and none forced.
         expect(css).toContain(".dark {");
         expect(css).not.toMatch(/color-scheme:\s*(dark|light)\s*;/);
+    });
+});
+
+// ONE LETTER THAT CANNOT BE DRAWN costs its own row and nothing else (issue 2836). The values are written by
+// hand: a subject that is no text, and a letter's text that is no text, neither of which the page's types allow.
+describe("a letter that cannot be drawn", () => {
+    it("says so in its own row, keeps what the machinery said behind Details, and the other rows stay", async () => {
+        plugin.inboxLetters = [letter(1, "alice", "Lunch on Friday", "noon?"), letter(2, "mallory", null as unknown as string, "x"), letter(3, "dave", "Maps", "the old one")];
+        await draw();
+        let items = $$(".rows > li");
+        expect(items).toHaveLength(3);
+        expect(items[0].querySelector(".row .who")?.textContent).toBe("alice");
+        expect(items[0].querySelector(".row .subject")?.textContent).toBe("Lunch on Friday");
+        expect(items[2].querySelector(".row .who")?.textContent).toBe("dave");
+        expect(items[2].querySelector(".row .subject")?.textContent).toBe("Maps");
+        expect($$(".row")).toHaveLength(2);
+        expect(items[1].querySelector(".row")).toBeNull();
+        expect(items[1].querySelector(".trouble > p")?.textContent).toBe("This letter cannot be shown.");
+        // What the machinery said is kept where a refusal's detail is: that null has no `trim`.
+        expect(items[1].querySelector(".trouble details p")?.textContent).toMatch(/null/);
+        expect(items[1].querySelector(".trouble details p")?.textContent).toMatch(/trim/);
+        // The rest of the page is the page: the folder, its count, and a row that still opens.
+        expect($(".list h2")?.textContent).toBe("Inbox");
+        expect($(".folder .count")?.textContent).toBe("3");
+        // THE NEXT READ says the letter with a subject that is one: its row is drawn, and nothing is left of the refusal.
+        plugin.inboxLetters = [letter(1, "alice", "Lunch on Friday", "noon?"), letter(2, "mallory", "Mended", "x"), letter(3, "dave", "Maps", "the old one")];
+        await press(button("Check"));
+        expect($$(".row").map((row) => row.querySelector(".subject")?.textContent)).toEqual(["Lunch on Friday", "Mended", "Maps"]);
+        expect($(".rows .trouble")).toBeNull();
+        items = $$(".rows > li");
+        await press(items[2].querySelector(".row"));
+        expect(view()).toBe("letter");
+        expect($(".letter h1")?.textContent).toBe("Maps");
+    });
+
+    it("says so where the letter would be read, with the way back, and the list stays", async () => {
+        plugin.inboxLetters = [letter(1, "alice", "Lunch on Friday", "noon?"), { ...letter(2, "mallory", "Open me", "please"), body: {} as unknown as string }];
+        await draw();
+        expect($$(".row")).toHaveLength(2);
+        await press($$(".row")[1]);
+        expect(view()).toBe("letter");
+        expect($(".pane .letter h1")).toBeNull();
+        expect($(".pane .trouble > p")?.textContent).toBe("This letter cannot be shown.");
+        expect($(".pane .trouble details p")?.textContent).toMatch(/Objects are not valid as a React child/);
+        expect($$(".row")).toHaveLength(2);
+        expect($$(".row")[0].querySelector(".who")?.textContent).toBe("alice");
+        // Another letter is read in the same place: one letter's refusal is not the next one's.
+        await press(button("Back"));
+        expect(view()).toBe("list");
+        // And where the list is beside the letter, by a press on another row with no way back taken first.
+        await press($$(".row")[1]);
+        expect($(".pane .trouble > p")?.textContent).toBe("This letter cannot be shown.");
+        await press($$(".row")[0]);
+        expect($(".pane .trouble")).toBeNull();
+        expect($(".pane .letter h1")?.textContent).toBe("Lunch on Friday");
+        expect($(".pane .letter .body")?.textContent).toBe("noon?");
     });
 });

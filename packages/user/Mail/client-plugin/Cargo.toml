@@ -19,6 +19,8 @@ key-roots-client-api = { path = "../../KeyRoots/client-plugin/api", version = "0
 psibase_app_keys = { path = "../../../../rust/psibase_app_keys" }
 # The app's folder in an account's files: Files' plugin interface only.
 ipfs-client-api = { path = "../../Ipfs/client-plugin/api", version = "0.29.0" }
+# What the device keeps of the letters, sealed: the store secret, the sealed rows, the parts rule.
+device-store = { path = "../../DeviceStore", version = "0.29.0" }
 serde_json.workspace = true
 psibase_names = { path = "../../../../rust/psibase_names" }
 

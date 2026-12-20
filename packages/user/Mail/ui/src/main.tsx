@@ -12,7 +12,7 @@ import { createRoot } from "react-dom/client";
 import { account, clientPlugin, dock, onlyInHome } from "@psibase/common-lib";
 
 import { App } from "@/app";
-import type { Events, Methods } from "@/plugin";
+import { livePlugin } from "@/live";
 
 import "./mail.css";
 
@@ -24,10 +24,11 @@ const start = () => {
     // The dock's account, through the dock's one supervisor (as Chat's main.tsx says).
     void account.ready;
     // This page's own app's client plugin: nothing here names a service.
-    const plugin = clientPlugin<Methods, Events>();
+    const plugin = livePlugin(clientPlugin());
     createRoot(document.getElementById("root")!).render(
         <StrictMode>
-            <App plugin={plugin} every={(ms, work) => dock.every(ms, work)} place={window.location.pathname} />
+            {/* (Shown again: the dock's word, never the document's own. See common-lib `dock.onVisibility`.) */}
+            <App plugin={plugin} onShown={(handler) => dock.onVisibility((visible) => visible && handler())} place={window.location.pathname} />
         </StrictMode>,
     );
 };
