@@ -458,7 +458,7 @@ impl<'a> SchemaFetcher for HttpSchemaFetcher<'a> {
             self.client.get(
                 packages::SERVICE
                     .url(self.base_url)?
-                    .join(&format!("/schema?service={service}"))?,
+                    .join(&crate::schema_path(service))?,
             ),
         )
         .await

@@ -599,6 +599,12 @@ impl PrivateApi for PackagesPlugin {
         assert_caller_config_or_self("push_data");
 
         let user = HostAccounts::get_current_user().ok_or(ErrorType::NoLoggedInUser)?;
+        // The person BY NUMBER: an action's sender is a number, and the
+        // text of a hashed account's number (`#...`) is not its name.
+        let user = AccountNumber::from_exact(&user)
+            .ok()
+            .filter(|user| user.value != 0)
+            .ok_or(ErrorType::NoLoggedInUser)?;
         let tx = psio::from_pssz::<Vec<Action>>(&tx).unwrap();
         let mut chunks: Vec<Action> = Vec::new();
         for action in tx {
@@ -627,7 +633,7 @@ impl PrivateApi for PackagesPlugin {
                 SetCode::stage_service_code(&data.service.to_string(), data.id, &data.code)
             } else if action.service == FilesService::SERVICE
                 && action.method == method!("putChunks")
-                && action.sender.to_string() == user
+                && action.sender == user
             {
                 chunks.push(action);
             } else {

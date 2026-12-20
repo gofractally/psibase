@@ -1,0 +1,13 @@
+# The bond pools of the closings `$from` to `$to`: those that took a payment.
+query ($from: Int!, $to: Int!) {
+    pools(from: $from, to: $to) {
+        closing
+        term
+        paid
+        bonds
+        price
+        yearly
+        closesAt
+        maturesAt
+    }
+}

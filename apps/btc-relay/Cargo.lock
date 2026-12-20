@@ -481,10 +481,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "btcrelay-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "btcrelay-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "btcrelay",
+ "btcrelay-client-api",
+ "psibase",
+ "psibase_client_plugin",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "btcrelay-pkg"
 version = "0.29.0"
 dependencies = [
  "btcrelay",
+ "btcrelay-query",
+]
+
+[[package]]
+name = "btcrelay-query"
+version = "0.29.0"
+dependencies = [
+ "btcrelay",
+ "psibase",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2261,6 +2296,14 @@ name = "psibase-rust-workspace-hack"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "824a4a32ab0318fedcd1c101a8d644d157741c9de1cf716a94368e6447a67946"
+
+[[package]]
+name = "psibase_client_plugin"
+version = "0.29.0"
+dependencies = [
+ "paste",
+ "psio",
+]
 
 [[package]]
 name = "psibase_macros"

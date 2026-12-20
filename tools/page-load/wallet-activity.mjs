@@ -28,6 +28,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { rowsOf } from "./names.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -45,6 +46,10 @@ const OUT = opt("out", path.join(HERE, "results"));
 const SHOTS = opt("shots", "/tmp/page-load-activity-shots");
 const ONLY = ["tokens"];
 const USER = SEED.user;
+// The token service's answers name accounts by number, which is not the name
+// where the name is hashed: what they say of the account is read by names.mjs.
+// (USER, as it was typed, is what is asked for, typed into the pages and reported.)
+const MINE = rowsOf(USER);
 const OTHER = SEED.counterparties.automatic[0];
 fs.mkdirSync(SHOTS, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -197,7 +202,7 @@ const verify = {
         if (w.errors) return { error: w.errors[0].message };
         const rows = (name) => w.data[name].edges.map((edge) => edge.node);
         const count = (name, rowsOfIt) => `${rowsOfIt.length}${w.data[name].pageInfo.hasNextPage ? "+" : ""}`;
-        const balances = rows("mine").filter((r) => r.kind === 0 && r.trustee === USER);
+        const balances = rows("mine").filter((r) => MINE.ownBalance(r));
         const WAITS = 1; // the kind of a transfer that waits
         const out = {
             balances: count("mine", balances),
@@ -220,12 +225,9 @@ const verify = {
                 if (!node) continue;
                 out.history.entries++;
                 // Kinds: 0 a balance, 1 a transfer that waits, 2 unissued (a mint leaves it), 3 retired (a burn arrives there), 16 up a trustee's.
-                const left = node.from.trustee === USER || node.from.beneficiary === USER;
-                const came = node.to.trustee === USER || node.to.beneficiary === USER;
-                const dir = left && came ? "between the account's addresses" : left ? "left the account's" : came ? "came to the account's" : "other";
-                const k = `kind ${node.from.kind} to kind ${node.to.kind}, ${dir}`;
+                const k = `kind ${node.from.kind} to kind ${node.to.kind}, ${MINE.direction(node)}`;
                 out.history.byKind[k] = (out.history.byKind[k] || 0) + 1;
-                for (const who of [node.from.trustee, node.from.beneficiary, node.to.trustee, node.to.beneficiary]) if (who && who !== USER) out.history.counterparties.add(who);
+                for (const who of MINE.others(node)) out.history.counterparties.add(who);
                 out.history.tokens.add(node.tokenId);
             }
             if (!h.data.history.pageInfo.hasPreviousPage || !edges.length) break;
