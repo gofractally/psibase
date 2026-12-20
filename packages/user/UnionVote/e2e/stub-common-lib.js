@@ -30,4 +30,13 @@ window.__tell = (name, args, block) => {
     if (Number.isSafeInteger(block) && block > floor) floor = block;
     (heard.get(name) ?? []).forEach((fn) => fn(args, { block }));
 };
-export const clientPlugin = () => ({ on: (name, fn) => void heard.set(name, [...(heard.get(name) ?? []), fn]) });
+// Its calls (`call(method, args)`, arguments by name) are answered by the walk as the plugin would answer the one
+// who is signed in. The host holds the page's read floor for them too, so the floor goes with each.
+export const clientPlugin = () => ({
+    on: (name, fn) => void heard.set(name, [...(heard.get(name) ?? []), fn]),
+    call: async (method, args = {}) => {
+        const reply = await said("/__walk/client", { method, args, user: who, floor });
+        if (reply.error) throw new Error(reply.error);
+        return reply.value;
+    },
+});

@@ -7,7 +7,9 @@
 //! member, who voted) as the text of its number. Whose a vote is, whether
 //! a member is the reader, and whether a union is the one asked about are
 //! therefore said by comparing numbers, and the text of a number is an
-//! account's text like a name is.
+//! account's text like a name is. A view (the union's page, the terminal)
+//! compares no texts: which member the reader is and whether the reader
+//! moved a motion are the plugin's words too (`you`, `you_moved`).
 //!
 //! No node and no broker: a host is played here, with a chain that
 //! answers as `packages/user/UnionVote/query-service` does. Each test
@@ -445,6 +447,81 @@ fn the_unions_of_a_member_are_read_where_one_has_a_name_that_is_hashed() {
     );
 }
 
+/// The fault this catches (gofractally/psibase#2718, the union's page:
+/// `site/main.js`, `site/lib.js`): a view left to find the reader's own
+/// row among the members has only each member's TEXT (the text of its
+/// number) and the name signed in with, and compares the two. For a member
+/// whose name is hashed it finds none: no "you", no votes to vote with,
+/// "you are not a member". Which member the reader is, is the plugin's to
+/// say (`you`), by the accounts' numbers; a view compares no texts.
+#[test]
+fn a_member_is_told_which_of_the_members_it_is() {
+    the_names_are_what_the_tests_take_them_for();
+    let chain = Chain {
+        unions: vec![tradeunion()],
+        ..Chain::default()
+    };
+    // tradeunion's members as the chain lists them: the one whose name
+    // reads back, the one whose name is hashed, the other such.
+    for (reader, row) in [(HASHED, 1), (READABLE, 0), (OTHER_HASHED, 2)] {
+        let mut expected = vec![false; 3];
+        expected[row] = true;
+        sign_in(reader);
+        let read = union(&chain, "tradeunion").unwrap();
+        assert_eq!(
+            read.members.iter().map(|m| m.you).collect::<Vec<_>>(),
+            expected,
+            "{reader}"
+        );
+        // (It is the row the reader's votes are said from.)
+        assert_eq!(read.members[row].votes, read.yours, "{reader}");
+        // The same word where the reader's unions are listed.
+        let listed = unions(&chain).unwrap();
+        assert_eq!(
+            listed[0].members.iter().map(|m| m.you).collect::<Vec<_>>(),
+            expected,
+            "{reader}: in the list of its unions"
+        );
+    }
+}
+
+/// The fault this catches (the same comparison, at a motion's mover; the
+/// page: `site/main.js`, "Withdraw this motion"): the mover's TEXT
+/// compared with the name signed in with, so that a member whose name is
+/// hashed is not offered the withdrawing of its own motion. Whether the
+/// reader moved a motion is the plugin's to say (`you_moved`), by number.
+#[test]
+fn the_mover_of_a_motion_is_told_it_moved_it() {
+    the_names_are_what_the_tests_take_them_for();
+    // (In these tests' chain a union's motion is moved by its first member.)
+    for mover in [HASHED, READABLE] {
+        let rest: Vec<&'static str> = [HASHED, READABLE, OTHER_HASHED]
+            .into_iter()
+            .filter(|member| *member != mover)
+            .collect();
+        let chain = Chain {
+            unions: vec![Kept {
+                account: "tradeunion",
+                members: vec![(mover, 16), (rest[0], 12), (rest[1], 20)],
+                votes: vec![],
+            }],
+            ..Chain::default()
+        };
+        sign_in(mover);
+        let read = union(&chain, "tradeunion").unwrap();
+        // (The mover is said as the chain writes it.)
+        assert_eq!(
+            (read.motions[0].proposer.clone(), read.motions[0].you_moved),
+            (written(mover), true),
+            "{mover}"
+        );
+        assert!(
+            unions(&chain).unwrap()[0].motions[0].you_moved,
+            "{mover}: in the list of its unions"
+        );
+    }
+}
+
 /// The faults this catches: the account left out of a comparison (every
 /// vote, or every member, is the reader's; any union the node answers is
 /// the one asked about); every account whose name is hashed taken for
@@ -467,16 +544,35 @@ fn another_accounts_vote_votes_and_union_are_not_the_readers() {
     sign_in(HASHED);
     let read = union(&chain, "dockers").unwrap();
     assert_eq!((read.yours, read.motions[0].voted.as_str()), (0, ""));
+    // No member is the reader, and the motion (moved by the other account
+    // whose name is hashed) is not the reader's.
+    let marks = |read: &Union| {
+        (
+            read.members.iter().map(|m| m.you).collect::<Vec<_>>(),
+            read.motions[0].you_moved,
+        )
+    };
+    assert_eq!(marks(&read), (vec![false, false], false));
     assert!(unions(&chain).unwrap().is_empty());
+    // A member who did not move it: the other member's row is not its
+    // own, and the motion is not.
+    sign_in(READABLE);
+    let read = union(&chain, "dockers").unwrap();
+    assert_eq!(
+        (read.members[0].you, read.motions[0].you_moved),
+        (false, false)
+    );
     // Nobody is signed in: nobody's votes, nobody's vote; and a member
     // whose text is no account's is not "nobody".
     let answer = chain.answer(&union_query("dockers").unwrap());
     let nobody = read_union("dockers", "", &answer).unwrap();
     assert_eq!((nobody.yours, nobody.motions[0].voted.as_str()), (0, ""));
+    assert_eq!(marks(&nobody), (vec![false, false], false));
     let garbled = answer.replace(&written(OTHER_HASHED), "No Account");
     assert_ne!(garbled, answer);
     let nobody = read_union("dockers", "", &garbled).unwrap();
     assert_eq!((nobody.yours, nobody.motions[0].voted.as_str()), (0, ""));
+    assert_eq!(marks(&nobody), (vec![false, false], false));
     // A union of another account than the one asked about is refused,
     // whichever of the two has a name that is hashed.
     let kept = |account: &'static str| Kept {

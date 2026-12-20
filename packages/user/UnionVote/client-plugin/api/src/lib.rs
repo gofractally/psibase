@@ -17,6 +17,11 @@ pub const SERVICE: &str = "union-vote";
 pub struct Member {
     pub account: String,
     pub votes: u32,
+    /// This member is the signed-in account. (Said by the accounts'
+    /// numbers: `account` is the text of the member's number, which for an
+    /// account whose name does not fit it is not the name signed in with.
+    /// A view takes this word and compares no texts.)
+    pub you: bool,
 }
 
 /// One motion, counted as the union is now.
@@ -40,6 +45,9 @@ pub struct Motion {
     pub seconds_left: u32,
     /// What the signed-in account voted: "yes", "no", or empty.
     pub voted: String,
+    /// The signed-in account is the one that moved it (`proposer`, said by
+    /// the accounts' numbers as `Member::you` is).
+    pub you_moved: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]

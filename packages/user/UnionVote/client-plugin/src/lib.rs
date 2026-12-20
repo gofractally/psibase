@@ -106,7 +106,8 @@ fn list<'a>(row: &'a Value, name: &str) -> Result<&'a Vec<Value>> {
 }
 
 /// A motion as the account `reader` (None: nobody) reads it: whose a
-/// vote is, is said by the member's NUMBER.
+/// vote is, and whether the reader moved it, are said by the accounts'
+/// NUMBERS.
 fn motion_of(row: &Value, reader: Option<u64>) -> Result<Motion> {
     let mut voted = String::new();
     for vote in list(row, "votes")? {
@@ -128,10 +129,16 @@ fn motion_of(row: &Value, reader: Option<u64>) -> Result<Motion> {
             "a state that is none of open, executed, expired, withdrawn",
         ));
     }
+    let (id, title, proposer) = (
+        number(row, "id")?,
+        text(row, "title")?,
+        text(row, "proposer")?,
+    );
     Ok(Motion {
-        id: number(row, "id")?,
-        title: text(row, "title")?,
-        proposer: text(row, "proposer")?,
+        id,
+        title,
+        you_moved: reader.is_some() && account_number(&proposer) == reader,
+        proposer,
         state,
         passed: row["passed"]
             .as_bool()
@@ -148,9 +155,11 @@ fn motion_of(row: &Value, reader: Option<u64>) -> Result<Motion> {
 
 /// The answer to `union_query(account)`, as `user` (empty: nobody) reads it.
 /// Whether the row is the union asked about, which member is the reader
-/// and which vote is the reader's are said by the accounts' NUMBERS
-/// ([`account_number`]); the union is answered under the text it was
-/// asked for by, its members as the chain wrote them.
+/// (`you`, `yours`), which vote is the reader's and whether the reader
+/// moved a motion are said by the accounts' NUMBERS ([`account_number`]);
+/// the union is answered under the text it was asked for by, its members
+/// as the chain wrote them. A view takes these words and compares no
+/// texts: the text of a member is not the name its account signs in with.
 pub fn read_union(account: &str, user: &str, answer: &str) -> Result<Union> {
     let data = data(answer)?;
     let row = &data["union"];
@@ -168,8 +177,10 @@ pub fn read_union(account: &str, user: &str, answer: &str) -> Result<Union> {
     let members = list(row, "members")?
         .iter()
         .map(|m| {
+            let account = text(m, "account")?;
             Ok(Member {
-                account: text(m, "account")?,
+                you: reader.is_some() && account_number(&account) == reader,
+                account,
                 votes: small(m, "votes")?,
             })
         })
