@@ -93,13 +93,16 @@ struct NodeOptions {
     /// whose certificate is signed by an authority of its own.
     #[arg(long, global = true, value_name = "DIR_OR_FILE", env = "PSIBASE_CA")]
     ca: Option<String>,
-    /// Read no earlier than this block: an answer the node gives as of an
-    /// earlier one is asked for once more, when the node says that this
-    /// block is its head. An answer that is earlier again is given as it
-    /// is, and clpsi says that it is. What `clpsi call` prints as "applied
-    /// in block N" for a transaction (where the node named no block: "as
-    /// of block N") is what the next call passes here to read its own
-    /// write: the client asks again; the node holds nothing.
+    /// Read no earlier than this block. The node is told the block and,
+    /// where it can, waits for it before it answers. An answer it gives
+    /// as of an earlier one all the same is asked for once more, when
+    /// the node says that this block is its head; one that is earlier
+    /// again is given as it is, and clpsi says that it is. Nothing waits
+    /// for a block more than 3 ahead of the node's head, nor for longer
+    /// than 3 of the node's blocks: that answer is given as it is too.
+    /// What `clpsi call` prints as "applied in block N" for a transaction
+    /// (where the node named no block: "as of block N") is what the next
+    /// call passes here to read its own write.
     #[arg(long, global = true)]
     at_least_block: Option<u32>,
     /// An operator's allowance: say `x-psibase-local` to a node on this machine

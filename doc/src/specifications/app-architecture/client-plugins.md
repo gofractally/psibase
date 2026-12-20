@@ -905,7 +905,11 @@ transpiling in a browser. The typed interface is the psio schema.
   the header waits for block N itself, for a bounded time, and answers with it. (A query
   this client compiles goes to `/pql`, which no node waits with yet: issue 2791.) Where the
   answer is of an earlier block all the same, the CLIENT asks once more: when the node's
-  event socket has said block N as its head, and on no clock (issue 2776). An app that only
+  event socket has said block N as its head, and on no clock (issue 2776). That wait is
+  bounded in blocks, never in time: an answer more than 3 blocks short of N when it comes
+  (by the socket's head; by the answer's own block where the socket has said none) waits for
+  nothing, and one that waits is given as it is when the socket has said 3 blocks and none
+  was N (3: the blocks beyond which the node itself does not wait for one). An app that only
   reads has the socket opened for this. It costs the node one socket for a terminal that
   ever met an early answer, and its block event on that socket each block from then on; the
   socket closes when the terminal ends, as a subscription's does, and not sooner. An answer

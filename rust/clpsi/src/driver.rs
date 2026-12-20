@@ -868,7 +868,24 @@ pub(crate) struct Says {
     /// It says nothing now: the connection is gone, or the node has no
     /// place for it. (Not so while it is being opened.)
     pub(crate) down: bool,
+    /// How many heads it has said in all, on whichever connection: what
+    /// a wait that is bounded in blocks counts ([`BLOCKS_WAITED`]).
+    pub(crate) blocks: u64,
 }
+
+/// HOW MANY BLOCKS AN EARLY ANSWER WAITS FOR ITS OWN, AT MOST: counted as
+/// the event socket says them, never in time. It is the 3 blocks beyond
+/// which the node itself does not wait for a block (`MAX_AHEAD` in
+/// rust/node/psinode-http/src/parking.rs; this client's library has the
+/// number as `NEAR_BLOCKS`).
+///   - An answer that is further short than this when it comes (by the
+///     socket's head; where the socket has said none, by the answer's
+///     own block) waits for none: it is given as it is, at once.
+///   - One that waits is given as it is when the socket has said this
+///     many blocks and none was its own.
+/// So nobody is left waiting on a node that lags, and nobody is handed
+/// an answer by a clock.
+const BLOCKS_WAITED: u32 = psibase_client_plugin::stamp::NEAR_BLOCKS;
 
 /// What a read is given to wait with, should its answer be of too early
 /// a block ([`Driver::waits`]).
@@ -932,6 +949,10 @@ async fn read_at_least(
 /// none, [`Msg::BlockAwaited`]), and then the node is asked once more.
 ///   - THAT ONE MORE ANSWER IS GIVEN AS IT IS, whatever block it is of.
 ///     Nothing asks a third time: the plugin's next read is a new ask.
+///   - THE WAIT IS BOUNDED IN BLOCKS ([`BLOCKS_WAITED`]): an answer too
+///     far below `at_least` waits for nothing, and one that waits is
+///     given as it is when the socket has said that many blocks and none
+///     was its own. Neither is asked for once more.
 ///   - WHILE THE SOCKET IS DOWN (it could not be opened, its connection
 ///     is gone, the node has no place for it) nothing says a block, so
 ///     nothing is waited for: the answer that came is given as it is, at
@@ -952,17 +973,35 @@ where
 {
     let mut answer = read(at_least).await?;
     if let Some(block) = under(&answer, at_least) {
+        // What the socket had said when this answer came: the blocks it
+        // says from here on are the ones counted.
+        let heard = *waits.says.borrow();
+        // The node's head as far as it is known here: the socket's word,
+        // and where it has said none (on this connection, or there is
+        // no socket yet) the answer's own block.
+        let head = match heard.head {
+            0 => block,
+            head => head,
+        };
+        let near = at_least.saturating_sub(head) <= BLOCKS_WAITED;
         // (Said for whoever looks: a read made for a block was answered
         // as of an earlier one.)
-        crate::dev_log(&format!("{service}: a read for block {at_least} ({why}) was answered as of block {block}: asked once more when the node says that block"));
-        let _ = waits.tx.send(Msg::BlockAwaited);
-        let said = waits
-            .says
-            .wait_for(|says| says.down || says.head >= at_least)
-            .await
-            .is_ok_and(|says| !says.down);
-        if said {
-            answer = read(at_least).await?;
+        let then = match near {
+            true => "asked once more when the node says that block",
+            false => "too far to wait for, given as it is",
+        };
+        crate::dev_log(&format!("{service}: a read for block {at_least} ({why}) was answered as of block {block}, the node's head being block {head}: {then}"));
+        if near {
+            let _ = waits.tx.send(Msg::BlockAwaited);
+            let last = heard.blocks + u64::from(BLOCKS_WAITED);
+            let said = waits
+                .says
+                .wait_for(|says| says.down || says.head >= at_least || says.blocks >= last)
+                .await
+                .is_ok_and(|says| !says.down && says.head >= at_least);
+            if said {
+                answer = read(at_least).await?;
+            }
         }
     }
     if at_least != 0 {
@@ -1163,6 +1202,19 @@ pub enum Answer {
 /// again for a terminal that is there, is asked there.
 pub use psibase_client_plugin::{no_terminal, NO_TERMINAL};
 
+/// What a subscription whose answer was of too early a block waits for
+/// the event socket to say ([`Sub::waits_for`]).
+#[derive(Debug, Clone, Copy)]
+struct Awaited {
+    /// Its block: when the socket says it, or a later one, the
+    /// subscription is asked for once more.
+    block: u32,
+    /// How many heads below that block the socket may still say: with
+    /// the last of them it is asked for once more all the same
+    /// ([`BLOCKS_WAITED`]).
+    heads: u32,
+}
+
 struct Sub {
     call: u64,
     app: String,
@@ -1171,10 +1223,10 @@ struct Sub {
     /// `--at-least-block`), and whether that was done.
     command: Option<events::Command>,
     asked_again: bool,
-    /// The block the event socket is to say before it is asked for that
-    /// once more: its answer was of an earlier one, and the node is not
+    /// What the event socket is to say before it is asked for that once
+    /// more: its answer was of too early a block, and the node is not
     /// subscribed to meanwhile.
-    waits_for: Option<u32>,
+    waits_for: Option<Awaited>,
     /// The block its query was answered at, once it was.
     answered: Option<u32>,
     answered_at: Option<Instant>,
@@ -1293,9 +1345,9 @@ pub struct Terminal {
     /// another terminal's sign-in screen. (Every terminal of this user on
     /// this home lends from the same store, so each has it of its own.)
     pub kept: crate::keep::Kept,
-    /// Read no earlier than this block (`--at-least-block`): an answer of
-    /// an earlier block is asked for once more ([`answer_at_least`]).
-    /// The client asks again; the node holds nothing.
+    /// Read no earlier than this block (`--at-least-block`): the node is
+    /// told the block, and an answer of an earlier one is asked for once
+    /// more, within a bound of blocks ([`answer_at_least`]).
     pub at_least: u32,
     /// Whether a view can be brought to the front here (a screen is
     /// open): otherwise a plugin's `present` is answered "not now".
@@ -2768,9 +2820,11 @@ impl Driver {
                 // For the reads that wait for a block: a connection has
                 // said none yet, and one that is down will say none (a
                 // read does not wait for it).
+                let blocks = self.says.borrow().blocks;
                 self.says.send_replace(Says {
                     head: 0,
                     down: matches!(state, Connection::Reconnecting(_) | Connection::NotLive(_)),
+                    blocks,
                 });
                 if state != Connection::Live {
                     self.head = None;
@@ -2808,17 +2862,27 @@ impl Driver {
                 self.told_of = self.told_of.max(head.block);
                 self.sites_seen = self.sites_seen.max(head.block);
                 self.head = Some(head);
+                let blocks = self.says.borrow().blocks + 1;
                 self.says.send_replace(Says {
                     head: head.block,
                     down: false,
+                    blocks,
                 });
                 // A subscription that waits for this block (its answer was
-                // of an earlier one) is asked for once more.
+                // of an earlier one) is asked for once more. So is one
+                // that the socket has now said [`BLOCKS_WAITED`] heads to
+                // and none was its block: the one more answer is its own
+                // whatever block it is of, and it waits no longer on a
+                // node that lags.
                 let due: Vec<events::Command> = self
                     .subs
                     .values_mut()
-                    .filter(|sub| sub.waits_for.is_some_and(|block| head.block >= block))
                     .filter_map(|sub| {
+                        let awaited = sub.waits_for.as_mut()?;
+                        awaited.heads = awaited.heads.saturating_sub(1);
+                        if head.block < awaited.block && awaited.heads != 0 {
+                            return None;
+                        }
                         sub.waits_for = None;
                         sub.command.clone()
                     })
@@ -2896,7 +2960,15 @@ impl Driver {
                 // is the subscription's whatever block it is of: the node
                 // sends what comes after it, so what the plugin holds
                 // moves on with the chain by itself.
-                if block < floor && !entry.asked_again {
+                // THE WAIT IS BOUNDED IN BLOCKS, as a read's is
+                // ([`BLOCKS_WAITED`]): an answer too far below its block
+                // (by the socket's head; where it has said none, by the
+                // answer's own block) waits for nothing and is given as
+                // it is; and one that waits is asked for once more when
+                // the socket has said that many heads (`Head`, above).
+                let head = self.head.map_or(block, |head| head.block);
+                let near = floor.saturating_sub(head) <= BLOCKS_WAITED;
+                if block < floor && !entry.asked_again && near {
                     if let Some(command) = entry.command.clone() {
                         entry.asked_again = true;
                         if let Some(socket) = &self.socket {
@@ -2908,13 +2980,22 @@ impl Driver {
                             true => {
                                 let _ = self.tx.send(Msg::Subscribe(command));
                             }
-                            false => entry.waits_for = Some(floor),
+                            false => {
+                                entry.waits_for = Some(Awaited {
+                                    block: floor,
+                                    heads: BLOCKS_WAITED,
+                                })
+                            }
                         }
                         return;
                     }
                 }
                 if block < floor {
-                    crate::dev_log(&format!("{}: its subscription for block {floor} was answered as of block {block} once more: given as it is", entry.app));
+                    let how = match entry.asked_again {
+                        true => "once more",
+                        false => "too far below it to wait",
+                    };
+                    crate::dev_log(&format!("{}: its subscription for block {floor} was answered as of block {block}, {how}: given as it is", entry.app));
                 }
                 // The answer to a query this host compiled, as the GraphQL
                 // answer the plugin asked for.
@@ -10484,10 +10565,12 @@ pub(crate) mod tests {
     /// that only reads has none), and ONE socket serves the driver: the
     /// next read that waits and a subscription use the same. What the
     /// socket says is told to who waits: the head of the connection it
-    /// has, and that it is down (not so while it is being opened).
+    /// has, that it is down (not so while it is being opened), and how
+    /// many blocks it has said in all.
     ///
     /// FAULTS CAUGHT: the socket not opened; the head, or that the socket
-    /// is down, not told; a new connection that keeps the old one's head.
+    /// is down, not told; a new connection that keeps the old one's head;
+    /// the blocks not counted, or counted anew with each connection.
     #[test]
     fn a_read_that_waits_for_a_block_has_the_one_event_socket_opened_and_hears_what_it_says() {
         let runtime = never_run();
@@ -10501,26 +10584,165 @@ pub(crate) mod tests {
         assert!(driver.events_socket().same_channel(&socket));
 
         let waits = driver.waits("shop");
-        let says = |head: u32, down: bool| Says { head, down };
-        assert_eq!(*waits.says.borrow(), says(0, false));
+        let says = |head: u32, down: bool, blocks: u64| Says { head, down, blocks };
+        assert_eq!(*waits.says.borrow(), says(0, false, 0));
         let full = events::Event::State(Connection::NotLive(failure(
             kind::NO_PLACE,
             "the node is busy",
         )));
         for (event, said) in [
-            (events::Event::State(Connection::Connecting), says(0, false)),
-            (events::Event::State(Connection::Live), says(0, false)),
-            (the_head_is(76), says(76, false)),
-            (the_head_is(77), says(77, false)),
-            (the_socket_is_lost(), says(0, true)),
-            (events::Event::State(Connection::Live), says(0, false)),
-            (the_head_is(75), says(75, false)),
-            (full, says(0, true)),
+            (
+                events::Event::State(Connection::Connecting),
+                says(0, false, 0),
+            ),
+            (events::Event::State(Connection::Live), says(0, false, 0)),
+            (the_head_is(76), says(76, false, 1)),
+            (the_head_is(77), says(77, false, 2)),
+            (the_socket_is_lost(), says(0, true, 2)),
+            (events::Event::State(Connection::Live), says(0, false, 2)),
+            (the_head_is(75), says(75, false, 3)),
+            (full, says(0, true, 3)),
         ] {
             let what = format!("{event:?}");
             driver.socket_event(event);
             assert_eq!(*waits.says.borrow(), said, "after {what}");
         }
+    }
+
+    /// The loop turns a few times: a task that was woken has run.
+    async fn turns() {
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// THE WAIT IS BOUNDED IN BLOCKS, AND ON NO CLOCK. The node that
+    /// answers is one block short of block 77 and stays there; the
+    /// socket is live, and what it says are the blocks of a node that
+    /// lags: 70, 71, 72. With the THIRD the answer is given as it is: not
+    /// with the second, not later, and not for time that passed. It is
+    /// not asked for once more, and the person is told as for every
+    /// answer given under its block.
+    ///
+    /// FAULTS CAUGHT: the bound one block short, or one block long; the
+    /// bound counted in time; the blocks counted from the socket's first
+    /// and not from the answer.
+    #[tokio::test]
+    async fn an_answer_that_waits_is_given_as_it_is_when_the_socket_has_said_three_blocks_and_none_was_its_own(
+    ) {
+        let (mut driver, _plugin, _home) = a_driver("bound-three", false);
+        driver.socket_event(events::Event::State(Connection::Live));
+        // (A block said before the read does not count for it, and the
+        // connection that is there now has said none.)
+        driver.socket_event(the_head_is(68));
+        driver.socket_event(events::Event::State(Connection::Connecting));
+        driver.socket_event(events::Event::State(Connection::Live));
+        let node = PlayedNode::at(76);
+        let (read, polls) = Polled::of({
+            let (node, waits) = (node.clone(), driver.waits("shop"));
+            async move { answer_at_least("shop", 77, "a test", waits, |block| node.read(block)).await }
+        });
+        let outside = async {
+            let read = tokio::task::spawn_local(read);
+            turns().await;
+            assert_eq!(node.asks.get(), 1, "the read has asked, and waits");
+            for (said, head) in [(1, 70), (2, 71)] {
+                driver.socket_event(the_head_is(head));
+                turns().await;
+                assert!(!read.is_finished(), "given after {said} blocks");
+            }
+            assert!(
+                at_rest(&polls).await,
+                "the read is woken while the socket says nothing"
+            );
+            assert!(!read.is_finished(), "given for the time that passed");
+            driver.socket_event(the_head_is(72));
+            turns().await;
+            assert!(read.is_finished(), "not given with the third block");
+            let answer = read.await.unwrap().unwrap();
+            assert_eq!(
+                (answer.block.unwrap().number, node.asks.get()),
+                (76, 1),
+                "given as it is, and not asked for once more"
+            );
+        };
+        tokio::task::LocalSet::new().run_until(outside).await;
+        assert_eq!(
+            the_reads_told(&mut driver),
+            (1, vec![("shop".to_string(), 77, Some(76))])
+        );
+        let mark = Behind {
+            asked: 77,
+            answered: 76,
+        };
+        assert_eq!(driver.behind.get("shop"), Some(&mark));
+    }
+
+    /// AN ANSWER TOO FAR BELOW ITS BLOCK WAITS FOR NOTHING (a block far
+    /// ahead was asked for, `--at-least-block`; or the node lags): more
+    /// than 3 blocks, by the socket's head, and where the socket has said
+    /// none by the answer's own block. It is given as it is at once, the
+    /// socket is not asked for, the node is not asked once more, and the
+    /// person is told. Exactly 3 below is not too far: that answer
+    /// waits, and is asked for once more with the third block, which is
+    /// its own.
+    ///
+    /// FAULTS CAUGHT: the far answer held; too far at 3 blocks, or only at
+    /// 5; an answer with no socket's word never too far, or always.
+    #[tokio::test]
+    async fn an_early_answer_more_than_three_blocks_short_is_given_as_it_is_at_once() {
+        let mark = |answered: u32| Behind {
+            asked: 77,
+            answered,
+        };
+        // By the socket's head, 4 below (the node that answers is nearer).
+        let (mut driver, _home) = a_driver_that_heard("far-socket", 73);
+        let node = PlayedNode::at(76);
+        let waits = driver.waits("shop");
+        let answer = ended(answer_at_least("shop", 77, "a test", waits, |block| {
+            node.read(block)
+        }))
+        .await;
+        assert_eq!((answer.block.unwrap().number, node.asks.get()), (76, 1));
+        assert_eq!(
+            the_reads_told(&mut driver),
+            (0, vec![("shop".to_string(), 77, Some(76))])
+        );
+        assert_eq!(driver.behind.get("shop"), Some(&mark(76)));
+        // No socket, so no word of it: by the answer's own block, 4 below.
+        let (mut driver, _plugin, _home) = a_driver("far-stamp", false);
+        let node = PlayedNode::at(73);
+        let waits = driver.waits("shop");
+        let answer = ended(answer_at_least("shop", 77, "a test", waits, |block| {
+            node.read(block)
+        }))
+        .await;
+        assert_eq!((answer.block.unwrap().number, node.asks.get()), (73, 1));
+        assert_eq!(
+            the_reads_told(&mut driver),
+            (0, vec![("shop".to_string(), 77, Some(73))])
+        );
+        assert_eq!(driver.behind.get("shop"), Some(&mark(73)));
+        // 3 below: it waits, through two blocks, and the third is its own.
+        let (mut driver, _home) = a_driver_that_heard("far-not", 74);
+        let node = PlayedNode::at(74);
+        let waits = driver.waits("shop");
+        let read = answer_at_least("shop", 77, "a test", waits, |block| node.read(block));
+        let (answer, _) = tokio::join!(ended(read), async {
+            assert_eq!(node.asks.get(), 1);
+            driver.socket_event(the_head_is(75));
+            driver.socket_event(the_head_is(76));
+            turns().await;
+            assert_eq!(node.asks.get(), 1, "asked for a block below its own");
+            node.at.set(77);
+            driver.socket_event(the_head_is(77));
+        });
+        assert_eq!((answer.block.unwrap().number, node.asks.get()), (77, 2));
+        assert_eq!(
+            the_reads_told(&mut driver),
+            (1, vec![("shop".to_string(), 77, Some(77))])
+        );
+        assert!(driver.behind.is_empty());
     }
 
     /// The driver's event socket is the test's from here on: what the
@@ -10697,6 +10919,71 @@ pub(crate) mod tests {
         driver.socket_event(events::Event::State(Connection::Live));
         driver.socket_event(the_head_is(77));
         assert!(sent_on(&mut socket).is_empty());
+    }
+
+    /// A SUBSCRIPTION'S WAIT IS BOUNDED IN BLOCKS TOO. Its answer was of
+    /// block 76 where 77 is due, and the socket, at block 74, says three
+    /// blocks of which none is 77 (75, 76, and 76 again: another
+    /// branch's). With the THIRD the subscription is asked for once more,
+    /// not before and on no clock; that answer is the plugin's, early as
+    /// it is; and nothing is asked after it.
+    ///
+    /// FAULTS CAUGHT: the bound one block short, or one block long.
+    #[test]
+    fn a_subscription_that_waits_is_asked_for_once_more_when_the_socket_has_said_three_blocks() {
+        let runtime = never_run();
+        let _entered = runtime.enter();
+        let (mut driver, plugin, mut socket, _home) = a_subscriber_after_block_77("bound-sub", 74);
+        driver.socket_event(answered_as_of(1, 76));
+        driver.settle();
+        assert_eq!(sent_on(&mut socket), ["unsubscribe 1"]);
+        for (said, head) in [(1, 75), (2, 76)] {
+            driver.socket_event(the_head_is(head));
+            assert!(
+                sent_on(&mut socket).is_empty(),
+                "asked for after {said} blocks"
+            );
+        }
+        driver.socket_event(the_head_is(76));
+        assert_eq!(
+            sent_on(&mut socket),
+            ["subscribe 1"],
+            "with the third block"
+        );
+        driver.socket_event(answered_as_of(1, 76));
+        driver.settle();
+        assert_eq!(updates_of(&plugin), [76], "given as it is");
+        driver.socket_event(the_head_is(76));
+        driver.socket_event(the_head_is(77));
+        assert!(sent_on(&mut socket).is_empty(), "asked a third time");
+    }
+
+    /// A SUBSCRIPTION'S ANSWER TOO FAR BELOW ITS BLOCK IS GIVEN AS IT IS,
+    /// at once: the node is not let go of and nothing waits. Too far is
+    /// more than 3 blocks, by the socket's head, and where the socket has
+    /// said none on its connection by the answer's own block.
+    ///
+    /// FAULTS CAUGHT: the far answer held back; an answer with no word
+    /// of the socket never too far.
+    #[test]
+    fn a_subscription_answered_more_than_three_blocks_short_is_given_that_answer_at_once() {
+        let runtime = never_run();
+        let _entered = runtime.enter();
+        // By the socket's head, 4 below.
+        let (mut driver, plugin, mut socket, _home) = a_subscriber_after_block_77("far-sub", 73);
+        driver.socket_event(answered_as_of(1, 76));
+        driver.settle();
+        assert!(sent_on(&mut socket).is_empty(), "let go of, or asked again");
+        assert_eq!(updates_of(&plugin), [76], "given as it is");
+        // A connection that has said no block: by the answer's own.
+        let (mut driver, plugin, mut socket, _home) =
+            a_subscriber_after_block_77("far-sub-stamp", 76);
+        driver.socket_event(events::Event::State(Connection::Connecting));
+        driver.socket_event(events::Event::State(Connection::Live));
+        driver.socket_event(answered_as_of(1, 73));
+        driver.settle();
+        assert!(sent_on(&mut socket).is_empty(), "let go of, or asked again");
+        assert_eq!(updates_of(&plugin), [73], "given as it is");
     }
 
     // -----------------------------------------------------------------
