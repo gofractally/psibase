@@ -263,27 +263,38 @@ and what `ex` does with it:
   once-more ask after a load (live.md 2.4 as it was), which guarded against an index a block
   behind its query: a state a query is never in. With that ask gone nothing called either
   (not the plugin, the page or the terminal view), so both left `ex+1`, with `TradeTail`, the
-  ring's `after` and `oldest` (`ex_index::tape`), and their tests. `ex+2` STILL WRITES ITS
-  HEAD ROW (the block of the last record taken, 16 bytes rewritten a record): no query reads
-  it now. Taking it out changes `ex+2`'s tables and the figures below; not done here.
+  ring's `after` and `oldest` (`ex_index::tape`), and their tests.
+- GONE WITH THEM, WHAT NOBODY READ (2026-12-19, its own commit):
+  (1) `ex+2`'s HEAD ROW (the block of the last record taken, 16 bytes rewritten a record) and
+  its table: no query read it once `indexBlock` was gone. The people's two tables took the
+  numbers 4 and 5 (the table macro allows no gap).
+  (2) `fee` in the ring's record, and `Trade.fee` in the queries. Searched, in all of this
+  package and outside it: the plugin asked `trades` for `fee` and used it in one place only,
+  the fee sums of the OPEN pool point, which it makes from trades it HEARS (event 3's own
+  `fee`), never from a row of the tape; the shape the plugin gives its views for a trade
+  (`client-plugin/api/src/live.rs`) never had a fee, so the page, its dummy and the terminal
+  view could not show one; the tests that read it held it equal to event 3's.
+  STAYS: event 3's `fee`; the hand-over record's `fee`, from which `ex+2` makes the pool
+  points' fee sums and the taker's own line; `fee` of a person's line (`me.history`).
+  The ring's record went from 42 bytes to 34 and N from 194 to 240 (the next section).
 - NO QUERY SCANS. The tape is ONE row a market, read by its key (the next section). Every
   other list is one seek and a run of rows in key order, and everything is bounded per market.
   Bytes are key plus packed value, measured (the lines `MEASURE` of `tests/src/indexed.rs`):
 
   | Query | Index (key) | Kept per market | Cost of a trade |
   |---|---|---|---|
-  | `trades` | tape (market) | 1 row: a ring of the newest 194 trades | the row put back, 8,177 bytes (key 15 + value 8,162), one record of it changed |
+  | `trades` | tape (market) | 1 row: a ring of the newest 240 trades | the row put back, 8,189 bytes (key 15 + value 8,174), one record of it changed |
   | `candles`, `Market.day` | candles (market, interval, start) | newest 1,440 of each of 6 intervals | 6 rows of 84 bytes rewritten: 504 |
   | `poolPoints` | points (market, interval, start) | newest 1,440 of each of 6 intervals | 6 rows of 76 bytes rewritten: 456 |
   | `Market.last`, `prevClose`, `indexed` | markets (market) | 1 row | 111 bytes rewritten |
-  | (none: `indexBlock` is gone) | head | 1 row for the service | 16 bytes rewritten |
 
-  A trade: 15 rows written, 9,264 bytes; none of them is a new row but the ring at a market's
+  A trade: 14 rows written, 9,260 bytes (16 rows and 9,383 bytes with the taker's own head
+  and line row, "A person's own lines"); none of them is a new row but the ring at a market's
   first trade, and a candle and a point when an interval starts (160 bytes an interval, until
-  its 1,440 are there). A pool change without a trade: 8 rows, 583 bytes. A market at its
-  bounds holds 17,282 rows, 1,390,688 bytes (1.39 MB), whatever is traded. The service's own
-  cost per trade besides: the 74 bytes of the record in the block and one row (the seq counter,
-  list 8).
+  its 1,440 are there). A pool change without a trade: 7 rows, 567 bytes. A market at its
+  bounds holds 17,282 rows, 1,390,700 bytes (1.39 MB), whatever is traded. The service's own
+  cost per trade besides: the 91 bytes of the record in the block (74 before it named its
+  sender, their line and the order) and one row (the seq counter, list 8).
 - `Px` packs to 6 bytes in pssz as a member struct (list 14 says 5: `m` 4 and `x` 1; the sixth
   is the packing's, for a struct inside a struct). The ring's own price (`TapePx`) is a
   fixed-layout record and packs to the 5.
@@ -297,28 +308,27 @@ in 8kb circular buffer in a single row in the DB".
   psio's derives, nothing packed by hand:
 
   ```
-  TapeRow   { market: u32, written: u64, ring: [TapeTrade; 194] }                           8,162 bytes
-  TapeTrade { seq: u64, time: u32, side: u8, base: u64, quote: u64, fee: u64, px: TapePx }     42 bytes
-  TapePx    { m: u32, x: i8 }                                                                    5 bytes
+  TapeRow   { market: u32, written: u64, ring: [TapeTrade; 240] }                 8,174 bytes
+  TapeTrade { seq: u64, time: u32, side: u8, base: u64, quote: u64, px: TapePx }     34 bytes
+  TapePx    { m: u32, x: i8 }                                                          5 bytes
   ```
 
   `TapeTrade` and `TapePx` are fixed-layout records (`definition_will_not_change`: a record's
-  bytes are its fields' and nothing else, 8 + 4 + 1 + 8 + 8 + 8 + 5 = 42), and an array of them
+  bytes are its fields' and nothing else, 8 + 4 + 1 + 8 + 8 + 5 = 34), and an array of them
   is its records one after another. The row is an ordinary table row (an extensible record: a
-  2-byte header, then 4 + 8 + 194 x 42). So the value is 8,162 bytes WHATEVER it holds: the
+  2-byte header, then 4 + 8 + 240 x 34). So the value is 8,174 bytes WHATEVER it holds: the
   size is exact, not a bound, and no test has to search for a worst content. Under its key
-  (15 bytes) the row is 8,177.
-- N = 194 (`tape::TAPE`), the most records for which the packed value is at most 8,192 bytes
-  (`tape::ROW_BOUND`): a 195th would make it 8,204. The seven fields cannot be under 42 bytes
-  as fixed-size fields, and 195 x 42 = 8,190 leaves 2 bytes: 195 would fit only in a row that
-  holds nothing but a 2-byte cursor, with no market (a table's key is taken from its row), no
-  count of trades (which `known` needs) and no header. The plain table row was taken, at the
-  price of that one record.
+  (15 bytes) the row is 8,189.
+- N = 240 (`tape::TAPE`), the most records for which the packed value is at most 8,192 bytes
+  (`tape::ROW_BOUND`): a 241st would make it 8,208. The six fields cannot be under 34 bytes
+  as fixed-size fields, and 241 x 34 = 8,194 is over the bound by itself: no row of any shape
+  holds a 241st. (While a record held the trade's `fee` it was 42 bytes and N was 194, the row
+  8,162: "GONE WITH THEM" above.)
 - THE RING: `written` counts the market's trades ever written, and trade k (from 0) lies in slot
-  `k mod 194`. The row has all its slots from the market's first trade (the unused ones are
+  `k mod 240`. The row has all its slots from the market's first trade (the unused ones are
   zero records), so it never changes size, and a trade's work is the same at the first wrap
   and the thousandth.
-- A TRADE WRITES IN PLACE: `ex+2` reads the row's bytes, overwrites one 42-byte record and the
+- A TRADE WRITES IN PLACE: `ex+2` reads the row's bytes, overwrites one 34-byte record and the
   count through psio's mutable view (`PsszMutView`; pssz-spec section 17: a fixed-size value
   overwritten in place leaves the bytes canonical), and puts the bytes back. No other record is
   unpacked or packed. The row is still put back WHOLE: the service's `kv_put` takes a value, not
@@ -337,22 +347,26 @@ in 8kb circular buffer in a single row in the DB".
   `Trade.levels` in the queries, and the same two fields of the hand-over record (event 3
   keeps both). Nothing else is kept per trade anywhere: candles, points, `last`, `prevClose`,
   `day`, `handed` and `done` are as they were.
-- THE QUERY READS ONE ROW: the market's ring by its key, 8,162 bytes of value under 15 of
+- THE QUERY READS ONE ROW: the market's ring by its key, 8,174 bytes of value under 15 of
   key: no seek and no run.
   `trades(market, last, before)`: the ring's records under `before`, newest first, at most
   `last` and at most 100; a page older than the ring's oldest record is empty.
   (`tradesAfter(market, after)`, with its `known` and `more`, is gone: see "GONE FROM THE
   QUERIES" above.)
 - WHAT FOLLOWED outside the two services: `MockEx` (`mock-backends/src/ex.rs`, the stand-in of
-  the plugin's and the terminal view's tests) keeps 194 (`TAPE_KEPT`, a copy by hand of
-  `tape::TAPE`: no test of this package holds the two equal), a trade row without `poolBase`
-  and `levels`, and the `known` rule it had. The plugin's wire type for a trade never read the
+  the plugin's and the terminal view's tests) keeps 240 (`TAPE_KEPT`, a copy by hand of
+  `tape::TAPE`, held equal by the join, `tests/src/join/wire.rs`; the page's dummy has the
+  same copy, held by `ui/src/hooks-dummy.test.ts`), and a trade row without `fee`, `poolBase`
+  and `levels`. The plugin's wire type for a trade never read the
   two fields. The picture's own 500 (`client-plugin/src/picture.rs`) stays: it is the device's
   bound on what it has heard, which live.md 5 calls its own; only its comment said the node
   keeps as many. The shared vectors and the model hold events, not index rows: unchanged.
-- BEFORE AND AFTER, the tape of 500 rows as built (1def3618d1) and the ring:
+- BEFORE AND AFTER, the tape of 500 rows as built (1def3618d1) and the ring AS IT WAS FIRST
+  BUILT (194 records of 42 bytes, `ex+2`'s head row written, the record without its sender).
+  Now (the table above): 14 rows and 9,260 bytes a trade, the ring's row 8,189, a market at
+  its bounds 1,390,700 bytes, the record 91 bytes.
 
-  | | One row a trade, 500 kept | The ring |
+  | | One row a trade, 500 kept | The ring, as first built |
   |---|---|---|
   | Rows written by a trade | 15 | 15 |
   | Rows removed by a trade, at most | 13 | 12 |
@@ -373,14 +387,15 @@ in 8kb circular buffer in a single row in the DB".
 - THE TESTS (`tests/src/indexed.rs`), each with the planted faults that turn it red
   (`build/runs/faults.py` plants one at a time in `ex+2` or `ex+1` and runs that one test;
   the first four need no chain and run on the service's own functions):
-  - `the_ring_row_is_the_most_records_that_fit_in_8192_bytes`: N one too many (195, "the row is
-    8204 bytes"); N one too few (193, "has room for one more record").
+  - `the_ring_row_is_the_most_records_that_fit_in_8192_bytes`: N one too many (241, "the row is
+    8208 bytes"); N one too few (239, "has room for one more record").
   - `the_ring_holds_exactly_the_newest_trades_in_order` (N - 1, N, N + 1 and 3N + 5 trades): a
     trade written one slot on; the wrap overwriting the newest; the count not raised.
   - `a_page_of_trades_goes_back_across_the_wrap`: the order reversed; `before` taken as "up to
     and with".
   - `the_tape_the_candles_and_the_points_are_what_was_traded` (a chain; every row against event
-    3's own fields): a record's `quote` and `fee` swapped; the block's time left out; the ring
+    3's own fields): a record's `base` and `quote` swapped; a buy's fee left out of its
+    point's sum (the fee is in no record of the ring now); the block's time left out; the ring
     put under another market's key; the ring started again by every trade; `trades` without
     its `before`.
   - `only_the_newest_trades_candles_and_points_are_kept` (a chain; the stored row's bytes after
@@ -416,8 +431,8 @@ in 8kb circular buffer in a single row in the DB".
   not take the request, and then the whole action is refused).
 - So it is made impossible by construction, not caught afterwards:
   1. The work of one record is FIXED: one market row read and, for a trade, the market's ring
-     row (8,162 bytes from its first trade on); where the record carries the sender's line,
-     their head read; at most 17 rows written and 12 removed, every key and value of a fixed
+     row (8,174 bytes from its first trade on); where the record carries the sender's line,
+     their head read; at most 16 rows written and 12 removed, every key and value of a fixed
      size. Nothing a trader chooses adds work: not the levels crossed, not amounts, not the
      market, not the time, not how many trades the ring holds (one record is overwritten where
      it lies), not how many lines the sender has (one row is put where it lies). A record only
@@ -427,9 +442,13 @@ in 8kb circular buffer in a single row in the DB".
   2. The WORST record takes the dearest branch of each, and there are two to measure, because
      a market's first trade cannot have a list of candles to trim:
      (a) a trade that starts a new candle and a new point in all six intervals with all twelve
-     lists full: 15 rows written, 12 removed, the ring written in place;
+     lists full: 14 rows written (16 with the taker's head and line row), 12 removed, the ring
+     written in place;
      (b) a market's FIRST trade, which packs the ring row whole, with its six lists of points
-     full (pool changes only, before): 15 rows written, 6 removed.
+     full (pool changes only, before): 14 rows written (16 likewise), 6 removed.
+     THE FIGURES BELOW ARE OF THE WRITER BEFORE `ex+2`'s head row and the ring's `fee` went
+     (a record then wrote one row more, 16 bytes, and the ring's row was 12 bytes shorter):
+     NOT MEASURED AGAIN since. The two tests at the limit pass with the writer as it is.
      MEASURED by bisection on the stated gas (`build/runs/gas2.txt`, 2026-12-19), with the
      ring, the 91-byte record and the taker's own line (bob takes every trade of the test, so
      in (a) his line goes over his oldest, and (b) is also his first line): (a) recorded at
@@ -542,8 +561,8 @@ in 8kb circular buffer in a single row in the DB".
   722,500, lost at 721,250 (it was 678,750 before the line);
   (b) a market's first trade with its six lists of points full, which is also the taker's first
   line: recorded at 662,890, lost at 662,031 (it was 615,078);
-  (c) a record of kind `PAID` (the market's row, the head, one line row, the service's head
-  row): a person's first line recorded at 100,156, lost at 100,000; every line of a
+  (c) a record of kind `PAID` (the market's row, the head, one line row; when it was
+  measured, `ex+2`'s own head row too, gone since): a person's first line recorded at 100,156, lost at 100,000; every line of a
   person up to one that takes the place of their oldest (149 payouts) recorded at 100,625,
   lost at 100,468.
   The work of a line is the same for a person's first and for every later one (the head read,

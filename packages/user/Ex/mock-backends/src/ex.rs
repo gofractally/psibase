@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, VecDeque};
 pub const SERVICE: &str = "ex";
 /// The trades of a market the index keeps: its ring, one row of at most
 /// 8,192 bytes (`ex_index::tape::TAPE`; actions.md list (16)).
-pub const TAPE_KEPT: usize = 194;
+pub const TAPE_KEPT: usize = 240;
 /// Candles and pool points kept per interval.
 pub const SERIES_KEPT: usize = 1440;
 /// The lines of one account the index keeps (`ex_index::person::LINES`).
@@ -285,6 +285,8 @@ pub fn body(e: &Event, reader: Option<&str>) -> Option<Vec<u8>> {
     Some(body.to_vec())
 }
 
+/// A record of the ring: event 3 without its fee (and without `poolBase`
+/// and `levels`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TradeRow {
     pub seq: u64,
@@ -292,7 +294,6 @@ pub struct TradeRow {
     pub side: u8,
     pub base: u64,
     pub quote: u64,
-    pub fee: u64,
     pub px: Px,
     pub time: u32,
 }
@@ -330,7 +331,8 @@ pub struct MarketIndex {
 }
 
 impl MarketIndex {
-    fn trade(&mut self, t: TradeRow) {
+    /// A trade, and the fee it took (the fee is in the open points' sums and in no record of the ring).
+    fn trade(&mut self, t: TradeRow, fee: u64) {
         self.tape.push_back(t);
         while self.tape.len() > TAPE_KEPT {
             self.tape.pop_front();
@@ -366,8 +368,8 @@ impl MarketIndex {
                 .and_then(|s| s.get_mut(&start))
             {
                 match t.side {
-                    BID => point.fee_quote += t.fee,
-                    _ => point.fee_base += t.fee,
+                    BID => point.fee_quote += fee,
+                    _ => point.fee_base += fee,
                 }
             }
         }
@@ -600,16 +602,18 @@ impl MockEx {
                         seq,
                         ..
                     } => {
-                        self.index.entry(market).or_default().trade(TradeRow {
-                            seq,
-                            market,
-                            side,
-                            base,
-                            quote,
+                        self.index.entry(market).or_default().trade(
+                            TradeRow {
+                                seq,
+                                market,
+                                side,
+                                base,
+                                quote,
+                                px,
+                                time,
+                            },
                             fee,
-                            px,
-                            time,
-                        });
+                        );
                     }
                     Event::PoolChanged {
                         market,
@@ -1154,7 +1158,7 @@ impl MockEx {
 }
 
 fn trade(t: &TradeRow) -> Value {
-    json!({ "seq": t.seq, "market": t.market, "side": side_word(t.side), "base": t.base, "quote": t.quote, "fee": t.fee, "px": px(t.px), "time": t.time })
+    json!({ "seq": t.seq, "market": t.market, "side": side_word(t.side), "base": t.base, "quote": t.quote, "px": px(t.px), "time": t.time })
 }
 
 /// A printed price: two JSON numbers.

@@ -36,10 +36,14 @@ pub const THREAD: u32 = 2;
 ///
 /// MEASURED (build/runs/gas2.txt, by bisection on the two tests named),
 /// with the record of 91 bytes and the sender's own line (`ex+2`: the head
-/// read, one line row put, the head put):
-/// the worst record is recorded at 722,500 gas and lost at 721,250. It is
+/// read, one line row put, the head put), AND BEFORE `ex+2` STOPPED
+/// WRITING A HEAD ROW OF ITS OWN (16 bytes a record) and the ring's record
+/// lost its fee (the ring's row 12 bytes longer): not measured again
+/// since; the two tests pass at the limit with the writer as it is.
+/// The worst record is recorded at 722,500 gas and lost at 721,250. It is
 /// a trade that starts a new candle and a new point in all six intervals
-/// with all twelve lists full: 17 rows written and 12 removed, the ring's
+/// with all twelve lists full: 16 rows written (17 when measured) and 12
+/// removed, the ring's
 /// 8 KB row read and put back with one record changed, the taker's line
 /// over their oldest (the test of the bounds,
 /// `only_the_newest_trades_candles_and_points_are_kept`). The other dear
@@ -62,10 +66,11 @@ pub const GAS: u64 = 1_000_000;
 /// record handed for the sender's line alone (a claim, a cancel or a
 /// `cancelAll` that paid proceeds and changed nothing the index keeps of
 /// the market). Its work is the market's row read and put, the sender's
-/// head read, one line row put, the head put, and the service's head row:
-/// no tape, no candle, no point.
+/// head read, one line row put, the head put: no tape, no candle, no
+/// point.
 ///
-/// MEASURED (build/runs/gas2.txt): a person's first line (their head is
+/// MEASURED (build/runs/gas2.txt, when `ex+2` still wrote a head row of
+/// its own a record; not measured again since): a person's first line (their head is
 /// made) is recorded at 100,156 and lost at 100,000
 /// (`a_payout_alone_writes_a_persons_first_line`); every line of a person
 /// up to one over their oldest (149 payouts) is recorded at 100,625 and

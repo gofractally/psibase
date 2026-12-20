@@ -83,7 +83,7 @@ type M = {
 }; // prettier-ignore
 
 /** The trades of a market the node keeps: its ring (`ex_index::tape::TAPE`; actions.md list (16)). */
-export const TAPE_KEPT = 194;
+export const TAPE_KEPT = 240;
 
 export function makeDummy(options: DummyOptions = {}): Dummy {
     const show = options.show ?? "";

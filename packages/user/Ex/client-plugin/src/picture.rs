@@ -149,13 +149,15 @@ impl Candle {
     }
 }
 
+/// A trade of the tape, as the node's ring and event 3 both say it. (Event
+/// 3's `fee` is no part of it: no view shows a public trade's fee, and the
+/// open pool point takes it from the event as it is heard.)
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Trade {
     pub seq: u64,
     pub side: u8,
     pub base: u64,
     pub quote: u64,
-    pub fee: u64,
     /// The price reached.
     pub px: Px,
     pub time: u32,
@@ -264,7 +266,8 @@ impl MarketP {
     }
 }
 
-fn trade_of(e: &Ev) -> Option<(u32, Trade)> {
+/// Event 3: its market, the trade, and the fee it took.
+fn trade_of(e: &Ev) -> Option<(u32, Trade, u64)> {
     match *e {
         Ev::Traded {
             market,
@@ -283,10 +286,10 @@ fn trade_of(e: &Ev) -> Option<(u32, Trade)> {
                 side,
                 base,
                 quote,
-                fee,
                 px,
                 time,
             },
+            fee,
         )),
         _ => None,
     }
@@ -335,7 +338,7 @@ impl Base {
             }
             Ev::Traded { market, time, .. } => {
                 self.chain_time = self.chain_time.max(*time);
-                let (_, t) = trade_of(e).expect("event 3");
+                let (_, t, _) = trade_of(e).expect("event 3");
                 if let Some(m) = self.markets.get_mut(market) {
                     m.trade(&t);
                 }
@@ -534,13 +537,13 @@ impl Open {
                 self.sides[*side as usize].level(*side, rank, *generation, *r, *s, *acc, *open);
             }
             Ev::Traded { market, .. } if *market == self.market.id => {
-                let (_, trade) = trade_of(e).expect("event 3");
+                let (_, trade, fee) = trade_of(e).expect("event 3");
                 self.chain_time = self.chain_time.max(trade.time);
                 self.tape.insert(trade.seq, trade);
                 while self.tape.len() > TAPE_KEPT {
                     self.tape.pop_first();
                 }
-                self.fold(&trade);
+                self.fold(&trade, fee);
             }
             Ev::ConfigChanged { max_levels } => self.max_levels = *max_levels,
             _ => {}
@@ -549,7 +552,7 @@ impl Open {
 
     /// A trade heard: into everything derived from trades. (An answer holds every trade of its own block and
     /// of the blocks before it, and the events that follow it are of later blocks: each trade comes once.)
-    fn fold(&mut self, t: &Trade) {
+    fn fold(&mut self, t: &Trade, fee: u64) {
         self.market.trade(t);
         for (interval, series) in &mut self.candles {
             let start = t.time - t.time % interval;
@@ -561,8 +564,8 @@ impl Open {
             // The fees of an interval with no pool change are in no point (live.md 5).
             if let Some(point) = series.get_mut(&start) {
                 match t.side {
-                    0 => point.fee_quote = point.fee_quote.saturating_add(t.fee),
-                    _ => point.fee_base = point.fee_base.saturating_add(t.fee),
+                    0 => point.fee_quote = point.fee_quote.saturating_add(fee),
+                    _ => point.fee_base = point.fee_base.saturating_add(fee),
                 }
             }
         }

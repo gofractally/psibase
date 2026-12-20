@@ -517,7 +517,7 @@ the real query service does (a u64 is a plain number; in quotes it is
 refused); an event's type carries the kind bits the node writes
 (`1 << 56`); another
 person's `me` is refused in the service's words; the tape is the index's
-ring (`TAPE_KEPT` = 194, held to `ex_index::tape::TAPE` by a test). Every
+ring (`TAPE_KEPT` = 240, held to `ex_index::tape::TAPE` by a test). Every
 query text of `wire.rs` and every event's bytes are equal on both along a
 seeded stream, `me.transfers` included (both refuse it in the token
 service's words) and the one subscription's text too. In the join the

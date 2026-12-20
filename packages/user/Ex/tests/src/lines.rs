@@ -9,7 +9,7 @@
 
 use super::bench::*;
 use super::direct::world;
-use super::indexed::{at, held, on_the_tape, public};
+use super::indexed::{at, fee_of, held, on_the_tape, public};
 use super::queries::ask;
 use crate::rules::paid_row;
 use crate::OrderInput;
@@ -64,12 +64,13 @@ fn figures(b: &Bench, who: AccountNumber, order: u64) -> (u64, u64) {
 }
 
 /// The line of a trade the sender made as the taker: the trade's event's
-/// own figures, the market's tokens, and the order the placing left.
+/// own figures (its fee too, which the tape does not hold), the market's
+/// tokens, and the order the placing left.
 fn took(t: &Done, n: u64, market: u32, tokens: (u32, u32), order: Option<u64>) -> Value {
     let e = on_the_tape(t);
     json!({
         "n": n, "kind": "TOOK", "time": e["time"], "market": market, "baseToken": tokens.0, "quoteToken": tokens.1,
-        "side": e["side"], "base": e["base"], "quote": e["quote"], "fee": e["fee"], "px": e["px"], "order": order, "seq": e["seq"],
+        "side": e["side"], "base": e["base"], "quote": e["quote"], "fee": fee_of(t), "px": e["px"], "order": order, "seq": e["seq"],
     })
 }
 

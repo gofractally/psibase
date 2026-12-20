@@ -86,17 +86,26 @@ pub(super) fn held(b: &Bench, who: AccountNumber) -> Held {
     held
 }
 
-/// The row `trades` must hold for a trade: event 3's own
-/// fields, but `poolBase` and `levels`.
-pub(super) fn on_the_tape(t: &Done) -> Value {
-    let e = &t
-        .ok()
+/// Event 3 of the action: its fields.
+fn traded(t: &Done) -> &Value {
+    &t.ok()
         .events
         .iter()
         .find(|e| e["name"] == "traded")
-        .expect("a trade")["fields"];
+        .expect("a trade")["fields"]
+}
+
+/// The fee event 3 says the trade took (no record of the tape holds it).
+pub(super) fn fee_of(t: &Done) -> u64 {
+    traded(t)[4].as_str().unwrap().parse().unwrap()
+}
+
+/// The row `trades` must hold for a trade: event 3's own
+/// fields, but `fee`, `poolBase` and `levels`.
+pub(super) fn on_the_tape(t: &Done) -> Value {
+    let e = traded(t);
     let number = |i: usize| -> u64 { e[i].as_str().unwrap().parse().unwrap() };
-    json!({ "seq": number(9), "side": if e[1] == 0 { "BUY" } else { "SELL" }, "base": number(2), "quote": number(3), "fee": number(4), "px": e[7], "time": e[8] })
+    json!({ "seq": number(9), "side": if e[1] == 0 { "BUY" } else { "SELL" }, "base": number(2), "quote": number(3), "px": e[7], "time": e[8] })
 }
 
 /// The next block at `time`; what was indexed before is then read.
@@ -110,7 +119,7 @@ pub(super) fn public(b: &Bench, body: &str) -> Value {
     ask(&b.chain, None, &format!("{{ public {{ {body} }} }}")).unwrap()["public"].clone()
 }
 
-const TRADE: &str = "seq side base quote fee px { m x } time";
+const TRADE: &str = "seq side base quote px { m x } time";
 const CANDLE: &str = "start open { m x } high { m x } low { m x } close { m x } base quote trades";
 const POINT: &str = "start base quote shares feeBase feeQuote";
 
@@ -167,8 +176,8 @@ fn the_tape_the_candles_and_the_points_are_what_was_traded(chain: Chain) -> Resu
     }
 
     let p = public(&b, &format!("market(id: {market}) {{ last {{ m x }} prevClose {{ m x }} day {{ {CANDLE} }} }} trades(market: {market}) {{ {TRADE} }} m1: candles(market: {market}, interval: M1) {{ {CANDLE} }} closed: candles(market: {market}, interval: M1, before: {}) {{ start trades }} d1: candles(market: {market}, interval: D1) {{ {CANDLE} }} poolPoints(market: {market}, interval: M1, last: 2) {{ {POINT} }} before: poolPoints(market: {market}, interval: M1, before: {}) {{ start }}", d + 60, d + 60));
-    // The tape, newest first: each record is event 3's own figures (the
-    // fee is not the quote, so neither can stand for the other).
+    // The tape, newest first: each record is event 3's own figures (but
+    // the fee, which is in the pool points' sums below and in no record).
     assert_eq!(
         p["trades"],
         json!([on_the_tape(&t3), on_the_tape(&t2), on_the_tape(&t1)])
@@ -186,17 +195,10 @@ fn the_tape_the_candles_and_the_points_are_what_was_traded(chain: Chain) -> Resu
         (&t1, "BUY", d + 10),
     ]) {
         assert_eq!(
-            (
-                &row["base"],
-                &row["quote"],
-                &row["fee"],
-                &row["side"],
-                &row["time"]
-            ),
+            (&row["base"], &row["quote"], &row["side"], &row["time"]),
             (
                 &json!(t.u64("base")),
                 &json!(t.u64("quote")),
-                &json!(t.u64("fee")),
                 &json!(side),
                 &json!(time)
             )
@@ -313,7 +315,7 @@ fn the_tape_the_candles_and_the_points_are_what_was_traded(chain: Chain) -> Resu
 /// within its gas: of 1,445 trades a day apart (each starts a new candle
 /// and a new point of every interval, and from the 1,441st each removes
 /// the oldest of all twelve lists; each is written into the ring, which is
-/// full from the 194th) the newest `TAPE` are on the tape, in one row of
+/// full from the 240th) the newest `TAPE` are on the tape, in one row of
 /// at most 8,192 bytes, and the newest 1,440 of each interval have a
 /// candle and a point.
 ///
@@ -475,49 +477,38 @@ fn only_the_newest_trades_candles_and_points_are_kept(chain: Chain) -> Result<()
 
     // What a trade writes, as stored: the rows' own bytes (key + value).
     let newest = start + DAY * TRADES;
-    let sizes =
-        [
-            (
-                "candle",
-                stored(
-                    &b,
-                    <ex_pkg::ex_index::tables::CandleTable as Table<
-                        ex_pkg::ex_index::tables::CandleRow,
-                    >>::TABLE_INDEX,
-                    &(market, DAY, newest),
-                ),
+    let sizes = [
+        (
+            "candle",
+            stored(
+                &b,
+                <ex_pkg::ex_index::tables::CandleTable as Table<
+                    ex_pkg::ex_index::tables::CandleRow,
+                >>::TABLE_INDEX,
+                &(market, DAY, newest),
             ),
-            (
-                "point",
-                stored(
-                    &b,
-                    <ex_pkg::ex_index::tables::PointTable as Table<
-                        ex_pkg::ex_index::tables::PointRow,
-                    >>::TABLE_INDEX,
-                    &(market, DAY, newest),
-                ),
+        ),
+        (
+            "point",
+            stored(
+                &b,
+                <ex_pkg::ex_index::tables::PointTable as Table<
+                    ex_pkg::ex_index::tables::PointRow,
+                >>::TABLE_INDEX,
+                &(market, DAY, newest),
             ),
-            (
-                "market",
-                stored(
-                    &b,
-                    <ex_pkg::ex_index::tables::MarketTable as Table<
-                        ex_pkg::ex_index::tables::MarketRow,
-                    >>::TABLE_INDEX,
-                    &market,
-                ),
+        ),
+        (
+            "market",
+            stored(
+                &b,
+                <ex_pkg::ex_index::tables::MarketTable as Table<
+                    ex_pkg::ex_index::tables::MarketRow,
+                >>::TABLE_INDEX,
+                &market,
             ),
-            (
-                "head",
-                stored(
-                    &b,
-                    <ex_pkg::ex_index::tables::HeadTable as Table<
-                        ex_pkg::ex_index::tables::HeadRow,
-                    >>::TABLE_INDEX,
-                    &(),
-                ),
-            ),
-        ];
+        ),
+    ];
     for (name, row) in sizes {
         let (key, value) = row.unwrap_or_else(|| panic!("no {name} row"));
         println!(
@@ -604,7 +595,6 @@ fn trade(k: u64) -> TapeTrade {
         side: (k % 2) as u8,
         base: 10 * k,
         quote: 1_000 * k,
-        fee: k,
         px: TapePx {
             m: 0x8000_0000 + k as u32,
             x: -7,
@@ -675,10 +665,21 @@ fn a_page_of_trades_goes_back_across_the_wrap() {
     let row = ring(written);
     let first = row.page(None, 100);
     assert_eq!(first, down(written, written - 99));
-    let second = row.page(Some(first[99].seq), 100);
-    assert_eq!(second, down(written - 100, written - n + 1));
-    // Older than the ring's oldest: nothing.
-    assert_eq!(row.page(Some(second.last().unwrap().seq), 100), Vec::new());
+    // Page after page, each from the one before's oldest, down to the ring's oldest and no further.
+    let mut pages = vec![first];
+    loop {
+        let page = row.page(Some(pages.last().unwrap().last().unwrap().seq), 100);
+        if page.is_empty() {
+            break;
+        }
+        pages.push(page);
+    }
+    assert_eq!(
+        pages.iter().map(Vec::len).collect::<Vec<_>>(),
+        [vec![100; TAPE / 100], vec![TAPE % 100]].concat(),
+        "whole pages, then the rest of the ring"
+    );
+    assert_eq!(pages.concat(), down(written, written - n + 1));
     // `before` is a bound, not a record: one over a seq gives that trade first.
     assert_eq!(
         row.page(Some(trade(written - 3).seq + 1), 2),

@@ -161,7 +161,6 @@ mod service {
             side: side_of(t.side),
             base: t.base,
             quote: t.quote,
-            fee: t.fee,
             px: px(t.px.into()),
             time: t.time,
         }
@@ -169,7 +168,7 @@ mod service {
 
     /// A market's tape: the ONE row `ex+2` keeps of it, a ring
     /// (`ex_index::tape`, actions.md list (16)); none before the market's
-    /// first trade. `trades` reads that one row by its key, 8,162 bytes
+    /// first trade. `trades` reads that one row by its key, 8,174 bytes
     /// under 15 of key, and nothing else of the tape.
     fn tape_of(market: u32) -> Option<ex_index::tables::TapeRow> {
         indexed::<_, ex_index::tables::TapeTable>()
@@ -350,7 +349,6 @@ mod service {
         side: Side,
         base: u64,
         quote: u64,
-        fee: u64,
         px: Px,
         time: u32,
     }

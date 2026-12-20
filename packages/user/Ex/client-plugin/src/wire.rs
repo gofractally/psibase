@@ -214,7 +214,7 @@ pub fn event(body: &[u8], service: u64) -> Option<Ev> {
 const MARKET: &str = "id base quote basePrecision feePpm shareToken sidePoolOf pool { base quote feeBase feeQuote shares } last { m x } prevClose { m x } day { start open { m x } high { m x } low { m x } close { m x } base quote } bestBid { m x } bestAsk { m x }";
 const LEVEL: &str =
     "edges { node { price { m x } generation remaining shares acc } } pageInfo { hasNextPage }";
-const TRADE: &str = "seq side base quote fee px { m x } time";
+const TRADE: &str = "seq side base quote px { m x } time";
 const ORDER: &str =
     "id market side kind price { m x } generation shares acc0 remaining claimable open";
 
@@ -564,8 +564,6 @@ struct JTrade {
     base: u64,
     #[serde(deserialize_with = "u64_any")]
     quote: u64,
-    #[serde(deserialize_with = "u64_any")]
-    fee: u64,
     px: JPx,
     time: u32,
 }
@@ -576,7 +574,6 @@ impl JTrade {
             side: self.side,
             base: self.base,
             quote: self.quote,
-            fee: self.fee,
             px: self.px.pair(),
             time: self.time,
         }

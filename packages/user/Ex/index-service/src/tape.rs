@@ -5,17 +5,17 @@
 //! THE LAYOUT, all of it pssz by the derives (nothing is hand-packed):
 //!
 //! ```text
-//! TapeRow   { market: u32, written: u64, ring: [TapeTrade; TAPE] }               2 + 4 + 8 + TAPE * 42
-//! TapeTrade { seq: u64, time: u32, side: u8, base: u64, quote: u64, fee: u64, px: TapePx }   42
-//! TapePx    { m: u32, x: i8 }                                                                  5
+//! TapeRow   { market: u32, written: u64, ring: [TapeTrade; TAPE] }     2 + 4 + 8 + TAPE * 34
+//! TapeTrade { seq: u64, time: u32, side: u8, base: u64, quote: u64, px: TapePx }   34
+//! TapePx    { m: u32, x: i8 }                                                        5
 //! ```
 //!
 //! `TapeTrade` and `TapePx` are fixed-layout records (`definition_will_not_change`):
-//! no header, no offset, the fields one after the other, so a record is 42
+//! no header, no offset, the fields one after the other, so a record is 34
 //! bytes whatever it holds. The row is an ordinary (extensible) record of
 //! three fixed-size fields: a 2-byte header and the fields. Its packed
-//! size is therefore the same for every value: 14 + 42 * TAPE = 8,162
-//! bytes at TAPE = 194, and 195 records would be 8,204. THE ROW HAS ALL
+//! size is therefore the same for every value: 14 + 34 * TAPE = 8,174
+//! bytes at TAPE = 240, and 241 records would be 8,208. THE ROW HAS ALL
 //! ITS SLOTS FROM THE MARKET'S FIRST TRADE; `written` says how many hold a
 //! trade.
 //!
@@ -36,7 +36,7 @@ use crate::tables::{TapeRow, TapeRowPsszAccessors, TapeRowPsszMutAccessors};
 /// The records of a market's ring: the most for which the packed row is at
 /// most [`ROW_BOUND`] bytes (the test `the_ring_row_is_the_most_records_that_fit`
 /// packs the row and holds both halves of that).
-pub const TAPE: usize = 194;
+pub const TAPE: usize = 240;
 /// The owner's bound on the packed row, bytes.
 pub const ROW_BOUND: usize = 8192;
 
@@ -73,8 +73,10 @@ impl From<TapePx> for ex::Px {
 }
 
 /// One trade of the tape: event 3's `seq`, `time`, `side`, `base`,
-/// `quote`, `fee` and `px` (`poolBase` and `levels` are in the event
-/// only). No account: the tape names nobody.
+/// `quote` and `px` (`fee`, `poolBase` and `levels` are in the event
+/// only: no reader of the tape shows a trade's fee, and the pool points'
+/// fee sums are made from the record `ex` hands over). No account: the
+/// tape names nobody.
 #[derive(
     Debug,
     Clone,
@@ -95,7 +97,6 @@ pub struct TapeTrade {
     pub side: u8,
     pub base: u64,
     pub quote: u64,
-    pub fee: u64,
     pub px: TapePx,
 }
 

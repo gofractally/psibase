@@ -8,7 +8,7 @@
 //! `poolPoints`, a market's `last`, `prevClose`, `day`).
 //!
 //! EVERYTHING IS BOUNDED PER MARKET. The tape is ONE row a market, a
-//! ring of its newest 194 trades ([`tape`]; actions.md list (16)): the
+//! ring of its newest 240 trades ([`tape`]; actions.md list (16)): the
 //! queries of it read that one row. Every other list is one seek and a run
 //! of rows in key order (no query filters rows it has read). Bytes are a
 //! row's key plus its packed value, as measured (the lines `MEASURE` of
@@ -16,28 +16,27 @@
 //!
 //! | Table | Key | Kept per market | A trade writes |
 //! |---|---|---|---|
-//! | tape | market | 1 row: the ring, 194 records of 42 bytes | the row, 8,177 bytes (15 + 8,162), one record of it changed; it is made, whole, by the market's first trade |
+//! | tape | market | 1 row: the ring, 240 records of 34 bytes | the row, 8,189 bytes (15 + 8,174), one record of it changed; it is made, whole, by the market's first trade |
 //! | candles | (market, interval, start) | the newest 1,440 of each of 6 intervals | 6 rows of 84 bytes: 504, rewritten in place; a new row only when an interval starts |
 //! | points | (market, interval, start) | the newest 1,440 of each of 6 intervals | 6 rows of 76 bytes: 456, likewise |
 //! | markets | market | 1 | 1 row, 111 bytes, in place |
-//! | head | (one row for the service) | 1 | 16 bytes, in place |
 //! | people | account | (per account) 1 head row for an account that took or was paid ([`person`]) | the SENDER's head where the record carries their line: 36 bytes (19 + 17) |
 //! | lines | (account, slot) | (per account) its newest 148 lines, a row a line | ONE row, the sender's line: 87 bytes (21 + 66); a new row only for an account's first 148 lines |
 //!
-//! A trade: 17 rows written, 9,387 bytes (the taker's head and line row
+//! A trade: 16 rows written, 9,383 bytes (the taker's head and line row
 //! among them: 123), none of them new after the market's first trade but
 //! for the candle and the point of an interval that starts (160 bytes each
 //! interval, until its 1,440 are full) and for the taker's line (their
 //! head once; a line row for each of their first 148 lines). A pool change
-//! without a trade: 8 rows, 583 bytes (the points, the market, the head).
-//! A record handed for the sender's line alone (proceeds paid to them): 4
-//! rows, 250 bytes (the market, the sender's head and line row, the head).
+//! without a trade: 7 rows, 567 bytes (the points, the market). A record
+//! handed for the sender's line alone (proceeds paid to them): 3 rows, 234
+//! bytes (the market, the sender's head and line row).
 //! A market at its bounds holds its ring, 8,640 candles and 8,640 points:
 //! 1.39 MB, whatever is traded. A person holds 123 bytes at one line and
 //! 12,912 at 148, and never more. The record `ex` hands over is 91 bytes
 //! in the block (74 before it named its sender, their line and the order).
 //!
-//! THE WORK OF ONE RECORD IS FIXED: at most 17 rows written and 12 removed,
+//! THE WORK OF ONE RECORD IS FIXED: at most 16 rows written and 12 removed,
 //! each of a fixed size, whatever the record holds, however many trades
 //! the ring holds (a trade overwrites one record of the row where it lies;
 //! none is unpacked) and however many lines the sender has (one row put
@@ -193,34 +192,11 @@ pub mod tables {
         pub prev: Px,
     }
 
-    /// The last block a record of which was indexed.
-    #[table(name = "HeadTable", index = 4)]
-    #[derive(
-        Debug,
-        Clone,
-        PartialEq,
-        Eq,
-        psio::PsszPack,
-        psio::PsszUnpack,
-        psio::PsszView,
-        psio::ToPsszSchema,
-        psio::JsonText,
-        Serialize,
-        Deserialize,
-    )]
-    pub struct HeadRow {
-        pub block: u32,
-    }
-    impl HeadRow {
-        #[primary_key]
-        fn pk(&self) {}
-    }
-
     /// A person's head: how many lines of the account were ever written
     /// ([`crate::person`] has the layout). Written only from a record of
     /// the account's OWN action (`ex::index::Record.sender`), and read by
     /// `ex+1` for that account alone (`me.history`).
-    #[table(name = "PersonTable", index = 5)]
+    #[table(name = "PersonTable", index = 4)]
     #[derive(
         Debug,
         Clone,
@@ -242,7 +218,7 @@ pub mod tables {
 
     /// One line of a person, in the slot of its number
     /// ([`crate::person::slot`]). Written and read as [`PersonRow`] is.
-    #[table(name = "LineTable", index = 6)]
+    #[table(name = "LineTable", index = 5)]
     #[derive(
         Debug,
         Clone,
@@ -332,7 +308,6 @@ pub mod service {
                     side: r.side,
                     base: r.traded_base,
                     quote: r.traded_quote,
-                    fee: r.fee,
                     px: r.px.into(),
                 },
             );
@@ -475,6 +450,5 @@ pub mod service {
         }
         m.records += 1;
         markets.put(&m).unwrap();
-        HeadTable::new().put(&HeadRow { block: blockNum }).unwrap();
     }
 }

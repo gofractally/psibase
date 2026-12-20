@@ -17,7 +17,7 @@ live queries.
 |---|---|---|
 | `ex` | `service` | the actions and the events (rules: `model`, the same code) |
 | `r-ex` (ex+1) | `query-service` | the queries of `ex`, and the app's site served from Files |
-| `ex-index` (ex+2) | `index-service` | the tape (a ring of the newest 194 trades a market), candles, pool points |
+| `ex-index` (ex+2) | `index-service` | the tape (a ring of the newest 240 trades a market), candles, pool points |
 
 The site is the folder `site` of the `ex` account's files (`site-store =
 "files"`):
