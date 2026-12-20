@@ -1030,6 +1030,13 @@ pub fn check_step(
             "K4: {who} market {mk} token {t}: an excess of {amount} did not fit what the pool owes and stayed in the reserve"
         ));
     }
+    // 19 Dec (ruling B's alarm): a cover that is due and cannot be made because the pool can
+    // sell none of the token is a fault of construction, never a quiet wait.
+    if let Some((who, mk, t)) = out.more.dry.first() {
+        return fail(format!(
+            "K4: {who} market {mk} token {t}: a cover was due and nothing could be sold: the pool can sell none of the token"
+        ));
+    }
     let moves = matches!(action, Action::ToMargin { .. } | Action::ToSpot { .. });
     let sets_open = matches!(action, Action::Two(Action2::SetOpen { .. }));
     let sets_params = matches!(action, Action::Two(Action2::SetParams { .. }));

@@ -729,6 +729,10 @@ pub struct More {
     /// 19 Dec (K4): a cover step's excess that did not fit `DUE[t]` or the position's figure
     /// and stayed in the reserve, `(account, market, token, amount)`. The step check fails it.
     pub kept: Vec<(String, u32, usize, u64)>,
+    /// 19 Dec (ruling B's alarm): a cover step that was due and sold nothing because the pool
+    /// can sell none of the token owed (its reserve stands at its floor), `(account, market,
+    /// token)`. The step check fails such a step.
+    pub dry: Vec<(String, u32, usize)>,
     /// K1c (run 5, the 22:30 decision, A): the transfers the clock's K1 sent in this action,
     /// and the cover steps it made (section 6 counts them apart from the action's own row).
     pub clock: (usize, usize),
@@ -832,6 +836,7 @@ pub struct Scratch {
     pub(crate) forgone: Vec<(u32, usize, u64)>,
     pub(crate) unfit: Vec<(u32, usize, u64)>,
     pub(crate) kept: Vec<(String, u32, usize, u64)>,
+    pub(crate) dry: Vec<(String, u32, usize)>,
     /// K2: the weakest position of the side the action's legs take from, as the legs found it.
     pub(crate) k2: Option<crate::debt::K2>,
     /// 2e (L1): `(R, S, SL)` of every generation in the lend index, as the action found it.
@@ -2848,6 +2853,7 @@ impl Run {
             forgone: std::mem::take(&mut self.x2.forgone),
             unfit: std::mem::take(&mut self.x2.unfit),
             kept: std::mem::take(&mut self.x2.kept),
+            dry: std::mem::take(&mut self.x2.dry),
             clock: self.x2.clock_k1,
             out: self.x2.out_k1,
             leaver: self.x2.leaver,

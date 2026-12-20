@@ -4735,9 +4735,10 @@ fn an_excess_that_does_not_fit_stays_in_the_reserve() {
 
 // ---------------------------------------------------------------------------------------
 // THE FAR-LEVEL PLAY (run 5, 19 Dec; the audit's item 2). Everything below is played BY
-// ACTIONS unless a line says BY HAND. EVERY TEST HERE ASSERTS TODAY'S OUTCOME, WHICH IS A
-// FAULT OF THE RULES AS BUILT (a booked loss is a failed test; an action refused by somebody
-// else's order is a stopped market): each is turned when its rule is built.
+// ACTIONS unless a line says BY HAND. The play found booked losses; the coordinator's rulings
+// A, B and D (a cover and the book's levels) are BUILT and held here with their plants. What
+// still ASSERTS A FAULT OF THE RULES AS BUILT says so: the alarm at the pool's floor and
+// finding B stand until the exit slice's rule (ruling C) is built.
 // ---------------------------------------------------------------------------------------
 mod far {
     use ex_model::ledger::{flags, terms};
@@ -4983,90 +4984,128 @@ mod far {
     }
 }
 
-/// TARGET (1), ONE CLOCK STEP (the fast queue; the parameters keep the tie). The pool stands
-/// at its base floor and sells no base; ann, 63,760 base owed against 6,914,660 quote, is
-/// outside her line. THE SAME STATE WITH AND WITHOUT A THIRD PARTY'S ASK:
-///   no ask: `cover` makes two steps that sell nothing; nothing changes ("wait").
-///   an ask of 3,000 atoms at the grid's top: the sale reaches it, no atom can be paid for,
-///     the sale ends `out_of_collateral`, and K6 takes ALL her 6,914,660 quote as dust and
-///     BOOKS her whole debt, 63,760 base.
-///   an ask of 3,000 atoms at 600,000 quote a base atom ((586, 10) = 600,064; the pool's
-///     price is 97.5): she can pay 11 atoms: 11 * 600,064 = 6,600,704, fee 6,601, penalty
-///     6,600; then K6: dust 6,914,660 - 6,600,704 - 6,601 - 6,600 = 300,755, loss 63,749.
-///   an honest ask of 100,000 at 105: 30,304 bought for 30,304 * 105 = 3,181,920, fee 3,182,
-///     penalty 3,181; she owes 33,456 against 3,726,377 and is inside; nothing is booked.
-/// A FAULT OF THE RULES AS BUILT (run 5, 19 Dec): somebody else's resting order turns "wait"
-/// into a booked loss, and nothing bounds the price a cover pays at a level.
+/// RULINGS A AND B OF 19 DEC, THE PROPERTY IN ITS STRONGEST FORM: AN ORDER OF A THIRD PARTY
+/// AT A PRICE WORSE THAN THE POOL'S NEVER CHANGES A COVER STEP. One clock step (the fast
+/// queue; the tie holds): the pool stands at its base floor and sells no base; ann, 63,760
+/// base owed against 6,914,660 quote, is outside her line. `cover` makes two steps that sell
+/// nothing, WHATEVER RESTS ON THE BOOK above the pool's price (97.5): an ask at the grid's
+/// top, at 10,000,000, at 600,064 (eleven atoms of which she could pay) or at 105.
+/// THE ALARM: such a step is not a quiet wait. A cover was due and nothing could be sold
+/// because the pool can sell none of the token: the step check fails it by name (this state
+/// is reached by actions until the exit slice's rule, ruling C, is built).
+/// PLANTED, each red here:
+///   CoverPaysAnyLevel (the pool's own reach taken out): the ask at 600,064 is PAID for 11
+///     atoms, 11 * 600,064 = 6,600,704 with fee 6,601 and penalty 6,600 (nothing booked: the
+///     level she can pay no more of is no level), and the ask at 105 is bought;
+///   LevelEndsCover (the whole reading before 19 Dec): the ask at the grid's top ends the
+///     sale as out of collateral: K6 takes her 6,914,660 quote and books 63,760 base;
+///   DryCoverUnsaid: the alarm is not said and the step check passes the empty steps.
 #[test]
-fn a_far_ask_turns_a_wait_into_a_booked_loss() {
+fn an_order_worse_than_the_pool_never_changes_a_cover() {
     use far::*;
     let base = short_at_the_line(true, |_| {});
-    // No ask.
-    let mut w = base.copy();
-    w.now += 1;
-    let out = w.ok("tak", cover());
-    assert_eq!(out.result, Answer::Number(2));
     let empty = (63_760, 63_760, 0, 0, 0, 0, 0, 0);
-    assert_eq!(
-        out.more.covers.iter().map(leg).collect::<Vec<_>>(),
-        vec![empty, empty]
-    );
-    assert!(out.more.losses.is_empty());
-    assert_eq!(w.stands("ann"), ([0, 6_914_660], [63_760, 0], false));
-    assert_eq!(w.lost(0), 0);
-    // The market takes no trade while she is outside: a sale is accepted with nothing sold.
-    let out = w.ok("tak", take(0, SELL, 1_000));
-    assert_eq!(out.transfers.len(), 0);
-    assert_eq!(out.more.take.map(|t| (t.covers, t.stopped)), Some((2, 2)));
-    // The grid's top, and a price no atom of which she can pay.
-    for (quote, lost) in [(TOP, 63_747), (10_000_000, 63_747)] {
-        let mut w = base.copy();
-        w.ok("mal", ask(3_000, quote, 1));
+    // What the cover does and leaves: the answer, the legs, the alarm, her position, the
+    // pool's reserves, what is lost.
+    let covered = |mut w: W| {
         w.now += 1;
-        let out = w.ok("tak", cover());
-        assert_eq!(out.result, Answer::Number(1));
-        assert_eq!(
+        let before = w.m.clone();
+        let (after, out) = w.would("tak", cover()).expect("the cover");
+        let said = ex_model::check::check_step(&before, "tak", &cover(), &after, &out);
+        w.m = after;
+        (
+            out.result.clone(),
             out.more.covers.iter().map(leg).collect::<Vec<_>>(),
-            vec![(63_760, 100, 0, 0, 0, 0, 6_914_660, 63_760)]
-        );
-        assert_eq!(out.more.losses, vec![(1, 0, 63_760, lost)]);
-        assert_eq!(w.stands("ann"), ([0, 0], [0, 0], true));
-        assert_eq!(w.lost(0), lost);
-        assert_eq!(w.m.markets[&MK].fy, 6_914_660);
+            out.more.dry.clone(),
+            out.more.losses.clone(),
+            w.stands("ann"),
+            w.pool(),
+            w.lost(0),
+            said,
+        )
+    };
+    let alarm = "K4: ann market 1 token 0: a cover was due and nothing could be sold: the pool can sell none of the token";
+    let dry = vec![("ann".to_string(), 1, 0), ("ann".to_string(), 1, 0)];
+    let waits = (
+        Answer::Number(2),
+        vec![empty, empty],
+        dry,
+        vec![],
+        ([0, 6_914_660], [63_760, 0], false),
+        (1_000_000, 97_500_028),
+        0,
+        Err(alarm.to_string()),
+    );
+    assert_eq!(covered(base.copy()), waits);
+    let asks = [
+        (3_000, TOP),
+        (3_000, 10_000_000),
+        (3_000, 600_000),
+        (100_000, 105),
+    ];
+    for (amount, quote) in asks {
+        let mut w = base.copy();
+        w.ok("mal", ask(amount, quote, 1));
+        assert_eq!(covered(w), waits, "an ask of {amount} at {quote}");
     }
-    // A price she can pay eleven atoms of.
-    let mut w = base.copy();
-    w.ok("mal", ask(3_000, 600_000, 1));
-    w.now += 1;
-    let out = w.ok("tak", cover());
+    // PLANTED: the pool's own reach taken out.
+    let planted = |fault: Fault, amount: u64, quote: u64| {
+        let mut w = base.copy();
+        w.m.faults = Faults::one(fault);
+        w.ok("mal", ask(amount, quote, 1));
+        covered(w)
+    };
+    let paid = planted(Fault::CoverPaysAnyLevel, 3_000, 600_000);
     assert_eq!(
-        out.more.covers.iter().map(leg).collect::<Vec<_>>(),
-        vec![(63_760, 100, 11, 6_600_704, 6_601, 6_600, 300_755, 63_749)]
+        (paid.0, paid.1, paid.3, paid.4),
+        (
+            Answer::Number(2),
+            vec![
+                (63_760, 63_760, 11, 6_600_704, 6_601, 6_600, 0, 0),
+                (63_749, 63_749, 0, 0, 0, 0, 0, 0)
+            ],
+            vec![],
+            ([0, 300_755], [63_749, 0], false)
+        )
     );
-    assert_eq!(out.more.losses.len(), 1);
-    assert_eq!(w.stands("ann"), ([0, 0], [0, 0], true));
-    assert_eq!(w.m.markets[&MK].unclaimed[1], 6_600_704);
-    // An honest ask.
-    let mut w = base.copy();
-    w.ok("mal", ask(100_000, 105, 1));
-    w.now += 1;
-    let out = w.ok("tak", cover());
-    assert_eq!(out.result, Answer::Number(1));
+    let bought = planted(Fault::CoverPaysAnyLevel, 100_000, 105);
     assert_eq!(
-        out.more.covers.iter().map(leg).collect::<Vec<_>>(),
-        vec![(63_760, 30_304, 30_304, 3_181_920, 3_182, 3_181, 0, 0)]
+        (bought.1, bought.4),
+        (
+            vec![(63_760, 30_304, 30_304, 3_181_920, 3_182, 3_181, 0, 0)],
+            ([0, 3_726_377], [33_456, 0], true)
+        )
     );
-    assert!(out.more.losses.is_empty());
-    assert_eq!(w.stands("ann"), ([0, 3_726_377], [33_456, 0], true));
+    // With that bound alone taken out, a level of which she can pay nothing is still no level.
+    let top = planted(Fault::CoverPaysAnyLevel, 3_000, TOP);
+    assert_eq!((top.1, top.3, top.4), (waits.1.clone(), vec![], waits.4));
+    // PLANTED: the whole reading before 19 Dec.
+    let booked = planted(Fault::LevelEndsCover, 3_000, TOP);
+    assert_eq!(
+        (booked.1, booked.3, booked.4),
+        (
+            vec![(63_760, 100, 0, 0, 0, 0, 6_914_660, 63_760)],
+            vec![(1, 0, 63_760, 63_747)],
+            ([0, 0], [0, 0], true)
+        )
+    );
+    // PLANTED: the alarm not said.
+    let mut w = base.copy();
+    w.m.faults = Faults::one(Fault::DryCoverUnsaid);
+    let quiet = covered(w);
+    assert_eq!(
+        (quiet.1, quiet.2, quiet.7),
+        (waits.1.clone(), vec![], Ok(()))
+    );
 }
 
-/// THE SAME UNDER THE SERVICE'S RULE (H; `no_booking`, set BY HAND as in the vectors): the
-/// far ask makes the trial see a loss, so no step is made, `cover` is `nothing to cover`, and
-/// a take's K1 says event 19 with a shortfall of the WHOLE debt (63,760) for a position whose
-/// collateral is worth more than it owes; the take trades nothing. Without the ask the steps
-/// are made empty and no event is said. Nothing is taken or booked either way.
+/// THE SAME UNDER THE SERVICE'S RULE (H; `no_booking`, set BY HAND as in the vectors): with
+/// the far ask or without it, a take's K1 makes the same two empty steps, says no event 19,
+/// and the take trades nothing (K1a). PLANTED (LevelEndsCover, the reading before 19 Dec):
+/// the trial sees a loss, no step is made, `cover` is `nothing to cover` and event 19 says a
+/// shortfall of her WHOLE debt for a position whose collateral is worth more than it owes.
 #[test]
-fn under_the_service_rule_a_far_ask_is_a_false_shortfall() {
+fn under_the_service_rule_a_far_ask_says_no_shortfall() {
     use ex_model::stage2::Event2;
     use far::*;
     let mut base = short_at_the_line(true, |_| {});
@@ -5081,47 +5120,54 @@ fn under_the_service_rule_a_far_ask_is_a_false_shortfall() {
             })
             .collect::<Vec<_>>()
     };
+    for far_ask in [false, true] {
+        let mut w = base.copy();
+        if far_ask {
+            w.ok("mal", ask(3_000, TOP, 1));
+        }
+        w.now += 1;
+        assert_eq!(
+            w.would("tak", cover()).map(|(_, out)| out.result),
+            Ok(Answer::Number(2))
+        );
+        let out = w.ok("tak", take(0, SELL, 1_000));
+        assert_eq!(shortfall(&out), Vec::<u64>::new(), "{far_ask}");
+        assert_eq!(out.transfers.len(), 0);
+        assert_eq!(out.more.take.map(|t| (t.covers, t.stopped)), Some((2, 2)));
+        assert_eq!(w.stands("ann"), ([0, 6_914_660], [63_760, 0], false));
+        assert_eq!(w.lost(0), 0);
+    }
     let mut w = base.copy();
-    w.now += 1;
-    let out = w.ok("tak", take(0, SELL, 1_000));
-    assert_eq!(shortfall(&out), Vec::<u64>::new());
-    assert_eq!(out.more.take.map(|t| (t.covers, t.stopped)), Some((2, 2)));
-    let mut w = base.copy();
+    w.m.faults = Faults::one(Fault::LevelEndsCover);
     w.ok("mal", ask(3_000, TOP, 1));
     w.now += 1;
     assert_eq!(
         w.would("tak", cover()).map(|_| ()),
         Err("nothing to cover".to_string())
     );
-    // PLANTED (ShortBooked: the step is made all the same): the cover is made and books.
-    let mut planted = w.copy();
-    planted.m.faults = Faults::one(Fault::ShortBooked);
-    let booked = planted.ok("tak", cover());
-    assert_eq!(booked.more.losses, vec![(1, 0, 63_760, 63_747)]);
     let out = w.ok("tak", take(0, SELL, 1_000));
     assert_eq!(shortfall(&out), vec![63_760]);
-    assert_eq!(out.transfers.len(), 0);
     assert_eq!(out.more.take.map(|t| (t.covers, t.stopped)), Some((0, 2)));
-    assert_eq!(w.stands("ann"), ([0, 6_914_660], [63_760, 0], false));
-    assert_eq!(w.lost(0), 0);
 }
 
-/// TARGET (1) ON THE DEFAULT PARAMETERS, actions only: the same short, the provider's exit
-/// paid at 5% a day, a poke every hour. As the pool thins, K1 covers her at the pool, step
-/// by step, and nothing is booked. After 4,651 pokes the pool stands at its base floor,
-/// x 1,000,000; she owes 36,717 base and holds 4,213,080 quote; the next poke's K1 comes.
-///   WITHOUT a third party's ask: that poke's two cover steps sell nothing; she keeps both.
-///   WITH an ask of 3,000 atoms at the grid's top, resting since before the exit: K6 takes
-///     her 4,213,080 quote as dust and BOOKS 36,717 base.
-/// Up to that poke the two runs are the same. A FAULT OF THE RULES AS BUILT.
+/// THE SAME ON THE DEFAULT PARAMETERS, actions only: the short at the margin limit, the
+/// provider's exit paid at 5% a day, a poke every hour, with and without a third party's ask
+/// of 3,000 atoms at the grid's top resting since before the exit. THE TWO RUNS ARE THE SAME
+/// AT EVERY STEP: 76 cover steps at the pool as it thins, nothing booked, I16 held. After
+/// 4,651 pokes the pool stands at its base floor (x 1,000,000); she owes 36,717 base and
+/// holds 4,213,080 quote, and the next poke's two cover steps sell nothing in both runs.
+/// THE ALARM names that step: the floor is still reached by a provider's exit (the exit
+/// slice's rule, ruling C, is not built). PLANTED (LevelEndsCover): the run with the ask
+/// books 36,717 base there and takes her 4,213,080 quote.
 #[test]
-fn a_far_ask_books_a_loss_on_the_default_parameters() {
+fn a_far_ask_changes_nothing_on_the_default_parameters() {
     use far::*;
     let mut without = short_at_the_line(false, |_| {});
     let mut with = short_at_the_line(false, |w| {
         w.ok("mal", ask(3_000, TOP, 1));
     });
     assert!(ex_model::check2::tied(&with.m));
+    let mut steps = 0;
     for step in 0..4_651 {
         let a = without.poke(3_600).expect("a poke");
         let b = with.poke(3_600).expect("a poke");
@@ -5129,31 +5175,42 @@ fn a_far_ask_books_a_loss_on_the_default_parameters() {
             a.more.losses.is_empty() && b.more.losses.is_empty(),
             "{step}"
         );
+        assert!(b.more.dry.is_empty(), "{step}");
         assert_eq!(a.more.covers, b.more.covers, "{step}");
+        steps += b.more.covers.len();
         ex_model::check2::no_default(&with.m).unwrap_or_else(|t| panic!("{step}: {t}"));
     }
+    assert_eq!(steps, 76);
     // The pool stands at its base floor; the next clock step that charges interest runs K1.
     assert_eq!(without.pool(), with.pool());
     assert_eq!(without.pool().0, 1_000_000);
     assert_eq!(without.stands("ann"), with.stands("ann"));
-    let a = without.poke(3_600).expect("a poke");
-    assert_eq!(
-        a.more.covers.iter().map(leg).collect::<Vec<_>>(),
-        vec![
-            (36_717, 36_717, 0, 0, 0, 0, 0, 0),
-            (36_717, 36_717, 0, 0, 0, 0, 0, 0)
-        ]
-    );
-    assert_eq!(without.stands("ann"), ([0, 4_213_080], [36_717, 0], false));
-    assert_eq!(without.lost(0), 0);
-    let b = with.poke(3_600).expect("a poke");
+    let mut planted = with.copy();
+    planted.m.faults = Faults::one(Fault::LevelEndsCover);
+    let empty = (36_717, 36_717, 0, 0, 0, 0, 0, 0);
+    for w in [&mut without, &mut with] {
+        w.now += 3_600;
+        let before = w.m.clone();
+        let (after, out) = w.would("tak", poke()).expect("a poke");
+        assert_eq!(
+            out.more.covers.iter().map(leg).collect::<Vec<_>>(),
+            vec![empty, empty]
+        );
+        let said = ex_model::check::check_step(&before, "tak", &poke(), &after, &out).unwrap_err();
+        assert_eq!(
+            said,
+            "K4: ann market 1 token 0: a cover was due and nothing could be sold: the pool can sell none of the token"
+        );
+        w.m = after;
+        assert_eq!(w.stands("ann"), ([0, 4_213_080], [36_717, 0], false));
+        assert_eq!(w.lost(0), 0);
+    }
+    let b = planted.poke(3_600).expect("a poke");
     assert_eq!(
         b.more.covers.iter().map(leg).collect::<Vec<_>>(),
         vec![(36_717, 100, 0, 0, 0, 0, 4_213_080, 36_717)]
     );
     assert_eq!(b.more.losses, vec![(1, 0, 36_717, 36_425)]);
-    assert_eq!(with.stands("ann"), ([0, 0], [0, 0], true));
-    assert_eq!(with.lost(0), 36_425);
 }
 
 /// FINDING B OF THE PLAY (no order on the book at all): ONE EXIT SLICE CAN LEAVE A POSITION
@@ -5202,48 +5259,87 @@ fn one_exit_slice_can_leave_a_position_that_cannot_be_covered() {
     assert_eq!(w.stands("ann"), ([0, 0], [0, 0], true));
 }
 
-/// TARGET (2), THE ACCUMULATOR, with ONE THING SET BY HAND: the `acc` of the level a cover
-/// can pay (the ask of 3,000 atoms at 600,064 of `a_far_ask_turns_a_wait_into_a_booked_loss`)
-/// is put one under the top of a u128; the play did not bring it there (see the notes). The
-/// rest is by actions. The cover's fill then answers `overflow` and THE ENGINE PASSES IT UP:
-/// `cover` and a take are refused `overflow`, and from the first clock step that charges
-/// interest (the third hourly poke) EVERY action of the market is refused `overflow`: her own
-/// deposit and payBack, a bystander's deposit, the provider's claim, a take, the asker's
-/// cancel. A FAULT OF THE RULES AS BUILT: a level's figure stops the market.
+/// RULING B'S OTHER SIDE AND RULING D, on a level THE POOL'S PRICE HAS REACHED. By actions:
+/// the short of `short_at_the_line`; mal asks 100,000 base at 99.5; tak buys 60,000 base up
+/// to that price (the pool's leg ends where one more atom would pass 99.5, then 8,852 atoms
+/// of the ask); ann takes out to the margin limit; the provider leaves (the fast queue) and
+/// one clock step leaves the pool at its base floor, x 1,000,000 and y 99,499,896, its price
+/// AT the ask's.
+///   THE LEVEL IS TAKEN: `cover` buys 24,919 atoms of the ask for ceil(24,919 * 99.5) =
+///   2,479,441, fee 2,480, penalty 2,479; she owes 38,841 against 4,430,260 and is inside.
+///   D, with ONE THING SET BY HAND, the level's `acc` one under the top of a u128 (the play
+///   did not bring one there): a fill would not fit, so the level is NO LEVEL for the cover:
+///   the steps sell nothing (the alarm names them: the pool is at its floor) and THE MARKET
+///   GOES ON: pokes that charge interest and a bystander's deposit are taken.
+///   PLANTED (LevelFigureUnasked, the reading before 19 Dec): `cover` is `overflow`, and from
+///   the first clock step that charges interest EVERY action of the market is: the third
+///   hourly poke and a bystander's deposit after it.
 #[test]
-fn a_level_at_the_top_of_its_accumulator_stops_the_market() {
-    use ex_model::stage2::Action2;
+fn a_level_whose_figures_would_not_fit_is_no_level_for_a_cover() {
     use far::*;
-    let mut w = short_at_the_line(true, |_| {});
-    w.ok("mal", ask(3_000, 600_000, 1));
+    let mut w = W::new(6, 4, 5_000_000, 500_000_000, 1000, &PEOPLE);
+    w.fast_queue();
+    w.ok("ann", to_margin(QUOTE, 3_000_000));
+    w.ok("ann", take(1, SELL, 100_000));
+    w.ok("mal", ask(100_000, 199, 2));
+    let reach = Action::Take {
+        market: MK,
+        mode: 0,
+        side: BUY,
+        amount: 60_000,
+        worst_price: Ratio {
+            quote: 199,
+            base: 2,
+        },
+        at_least: 0,
+    };
+    w.ok("tak", reach);
+    assert_eq!(w.pool(), (5_012_548, 498_748_342));
+    w.ok("ann", to_spot(QUOTE, 2_374_817));
+    w.exit_all();
+    w.poke(600).expect("the clock step");
+    assert_eq!(w.pool(), (1_000_000, 99_499_896));
+    assert_eq!(w.stands("ann"), ([0, 6_914_660], [63_760, 0], false));
+    w.now += 1;
+    // The level the pool's price has reached is taken.
+    let before = w.m.clone();
+    let (after, out) = w.would("tak", cover()).expect("the cover");
+    assert_eq!(
+        out.more.covers.iter().map(leg).collect::<Vec<_>>(),
+        vec![(63_760, 24_919, 24_919, 2_479_441, 2_480, 2_479, 0, 0)]
+    );
+    ex_model::check::check_step(&before, "tak", &cover(), &after, &out).expect("no alarm");
     // BY HAND.
     for level in w.m.levels.values_mut() {
         for gen in level.gens.values_mut() {
             gen.acc = u128::MAX - 1;
         }
     }
+    let mut planted = w.copy();
+    planted.m.faults = Faults::one(Fault::LevelFigureUnasked);
+    let empty = (63_760, 63_760, 0, 0, 0, 0, 0, 0);
+    let out = w.ok("tak", cover());
+    assert_eq!(out.result, Answer::Number(2));
+    assert_eq!(
+        out.more.covers.iter().map(leg).collect::<Vec<_>>(),
+        vec![empty, empty]
+    );
+    assert_eq!(out.more.dry.len(), 2);
+    assert_eq!(w.stands("ann"), ([0, 6_914_660], [63_760, 0], false));
+    w.poke(3_600).expect("the market goes on");
+    w.poke(3_600).expect("the market goes on");
+    let charged = w.poke(3_600).expect("the market goes on");
+    assert_eq!(charged.more.covers.len(), 2);
+    w.ok("dave", to_margin(QUOTE, 1_000));
+    // PLANTED.
     let overflow = Err("overflow".to_string());
-    w.now += 1;
-    assert_eq!(w.would("tak", cover()).map(|_| ()), overflow);
-    assert_eq!(w.would("tak", take(0, SELL, 1_000)).map(|_| ()), overflow);
-    // No interest is charged yet: a deposit passes.
-    assert!(w.would("dave", to_margin(QUOTE, 1_000)).is_ok());
-    w.poke(3_600).expect("no interest charged");
-    w.poke(3_600).expect("no interest charged");
-    assert_eq!(w.poke(3_600).map(|_| ()), overflow);
-    let pay_back = Action::Two(Action2::PayBack {
-        market: MK,
-        amount: 1_000,
-        worst_price: ANY_BUY,
-    });
-    for (who, a) in [
-        ("ann", to_margin(QUOTE, 3_000_000)),
-        ("ann", pay_back),
-        ("dave", to_margin(QUOTE, 1_000)),
-        ("lp", Action::Two(Action2::ClaimExit { market: MK })),
-        ("tak", take(0, BUY, 10)),
-        ("mal", Action::Cancel { order: 1 }),
-    ] {
-        assert_eq!(w.would(who, a.clone()).map(|_| ()), overflow, "{who} {a:?}");
-    }
+    planted.now += 1;
+    assert_eq!(planted.would("tak", cover()).map(|_| ()), overflow);
+    planted.poke(3_600).expect("no interest charged");
+    planted.poke(3_600).expect("no interest charged");
+    assert_eq!(planted.poke(3_600).map(|_| ()), overflow);
+    assert_eq!(
+        planted.would("dave", to_margin(QUOTE, 1_000)).map(|_| ()),
+        overflow
+    );
 }

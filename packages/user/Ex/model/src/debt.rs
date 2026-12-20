@@ -668,8 +668,12 @@ struct Sale {
     to_pool: u64,
     fills: Vec<(Price, u64)>,
     last_level: Option<Price>,
-    /// It ended because what is left of the collateral cannot pay for one more atom.
+    /// It ended because what is left of the collateral cannot pay for one more atom AT THE
+    /// POOL (19 Dec, ruling A: never because of a level's price).
     out_of_collateral: bool,
+    /// 19 Dec (ruling B's alarm): a cover's sale ended with need left at a pool that can sell
+    /// none of the token (the reserve stands at its floor).
+    dry: bool,
     /// Rule 9's `stopped`.
     stopped: u8,
 }
@@ -1532,6 +1536,9 @@ impl Run {
         if o.bounded {
             self.k2_start(mk, !sell);
         }
+        // 19 Dec (rulings A and D): a level at which a cover can trade nothing is NO LEVEL:
+        // from there the sale goes on as on an empty book.
+        let mut no_levels = false;
         loop {
             let need = target - s.raised.min(target);
             if need == 0 {
@@ -1541,7 +1548,11 @@ impl Run {
                 s.stopped = 1;
                 break;
             }
-            let found = self.m.best(mk, book);
+            let found = if no_levels {
+                None
+            } else {
+                self.m.best(mk, book)
+            };
             if let (true, Some((key, g))) = (sell, found) {
                 if !can_buy(self.m.levels[&key].gens[&g].r, Price::from_rank(key.2)) {
                     self.close(key, g)?;
@@ -1743,14 +1754,54 @@ impl Run {
                     }
                 }
             }
+            // 19 Dec (ruling B's alarm): whether the pool, asked alone (no level, no
+            // collateral), can sell nothing of the token: its reserve stands at its floor.
+            let pool_sells_none = |need: u64| {
+                if sell {
+                    let room = u64::MAX - x;
+                    let reach = largest(room, |dx| sell_proceeds(x, y, dx, f) < need)
+                        .saturating_add(1)
+                        .min(room);
+                    sell_proceeds(x, y, sell_pool_leg(x, y, reach, &[], f, |_, _| true), f) == 0
+                } else {
+                    buy_pool_leg(x, y, need, bp, &[], f, |_, _| true) == 0
+                }
+            };
             // The level leg; a round that makes no leg ends the sale.
             let Some((key, g)) = level else {
                 if passed_over {
                     even_ends(&mut s);
                 }
+                s.dry = o.cover && pool_sells_none(need);
                 break;
             };
             let p = Price::from_rank(key.2);
+            // 19 Dec (ruling B, "the pool's own reach"): A COVER TAKES A LEVEL ONLY WHEN THE
+            // POOL'S LEG HAS REACHED ITS PRICE: the pool leg the level's price alone allows
+            // (the floor and the collateral set aside) trades nothing more. Where the pool
+            // can sell no more of the token before that, the sale ends there as on an empty
+            // book: an order of a third party at a price worse than the pool's never changes
+            // a cover step.
+            // PLANTED (CoverPaysAnyLevel): this bound alone taken out: any level, at any price
+            // (a level of which nothing can be paid is still no level).
+            // PLANTED (LevelEndsCover): the WHOLE reading before 19 Dec: any level, and one of
+            // which nothing can be paid ends the sale as out of collateral.
+            if o.cover && !f.has(Fault::CoverPaysAnyLevel) && !f.has(Fault::LevelEndsCover) {
+                let reached = if sell {
+                    let room = u64::MAX - x;
+                    let reach = largest(room, |dx| sell_proceeds(x, y, dx, f) < need)
+                        .saturating_add(1)
+                        .min(room);
+                    let by_price = largest(reach, |dx| sell_within(x, y, dx, Bound::Price(p), f));
+                    sell_proceeds(x, y, by_price, f) == 0
+                } else {
+                    !buy_within(x, y, 1, Bound::Price(p), f)
+                };
+                if !reached {
+                    s.dry = pool_sells_none(need);
+                    break;
+                }
+            }
             let gen = self.m.levels[&key].gens[&g].clone();
             // `free`: what the level and the need allow; `d`: what the collateral can pay of it.
             let (free, d) = if sell {
@@ -1776,7 +1827,37 @@ impl Run {
                     d
                 }
             };
-            if d == 0 || raises(d) == 0 {
+            let nothing = d == 0 || raises(d) == 0;
+            // 19 Dec (ruling D, under C4c: never a refusal inside the clock step or K1): a
+            // level whose accumulator, or any figure the fill feeds, would pass its type is a
+            // level at which the cover can trade nothing.
+            // PLANTED (LevelFigureUnasked): not asked; the fill answers `overflow`, and with
+            // it every action of the market whose K1 comes to that level.
+            let unfit = o.cover && !nothing && !f.has(Fault::LevelFigureUnasked) && {
+                let gives = if sell { Some(d) } else { quote_ceil(d, p) };
+                let m = &self.m.markets[&mk];
+                let (pot, unclaimed) = if sell {
+                    (m.fx, m.unclaimed[0])
+                } else {
+                    (m.fy, m.unclaimed[1])
+                };
+                !gives.is_some_and(|gives| {
+                    gen.acc.checked_add(acc_step(gives, gen.s)).is_some()
+                        && gen.due.checked_add(gives).is_some()
+                        && unclaimed.checked_add(gives).is_some()
+                        && pot.checked_add(fee(gives, ppm)).is_some()
+                })
+            };
+            if nothing || unfit {
+                // 19 Dec (ruling A): A LEVEL AT WHICH THE COVER CAN TRADE NOTHING IS NO LEVEL:
+                // the sale goes on as on an empty book (the pool alone, or its end). K6 is
+                // never entered because of a level's price.
+                // PLANTED (LevelEndsCover): the reading before 19 Dec: such a level ends the
+                // sale as OUT OF COLLATERAL, and K6 takes all that is left and books the rest.
+                if o.cover && (unfit || !f.has(Fault::LevelEndsCover)) {
+                    no_levels = true;
+                    continue;
+                }
                 if raises(free) > 0 {
                     s.out_of_collateral = true;
                 }
@@ -2036,6 +2117,14 @@ impl Run {
         if worst.is_some() && s.sold == 0 && !s.out_of_collateral && p.held[c] > 0 {
             // (The candidate.) Nothing could be sold within the worst price: the step waits.
             return Ok(false);
+        }
+        // 19 Dec (ruling B's ALARM, like `unfit` and `kept`): a cover was DUE and nothing
+        // could be sold because the pool can sell none of the token. "Wait" here is not a
+        // quiet branch: a due cover that cannot be made is a fault of construction; `dry`
+        // names it for the step check, which fails such a step.
+        // PLANTED (DryCoverUnsaid): not said.
+        if s.dry && s.sold == 0 && !f.has(Fault::DryCoverUnsaid) {
+            self.x2.dry.push((who.to_string(), mk, t));
         }
         let slow_moved = if self.m.s2.cover_worst == CoverWorst::Plain {
             // (The candidate's third shape.) The cover does not carry the average.

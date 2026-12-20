@@ -5322,6 +5322,89 @@ B1, a slice is the largest after which I16 still holds; B2, rule 21 bounds a clo
 slice against the cushion. For the accumulator: a level whose fill would not fit is no level
 for a cover (C4c's spirit: the clock step never refuses).
 
+### 19 Dec: a cover and the book's levels (the coordinator's rulings A, B and D on the play); the alarm at a pool that can sell nothing
+
+The play above went to the coordinator, who ruled the same day: both booked losses are faults
+of the model, not branches to keep. THIS PIECE BUILDS THE THREE RULINGS ABOUT LEVELS AND THE
+ALARM; the exit slice (his ruling C, which makes the floor unreachable) is the next piece, so
+the floor is still reached by a provider's exit here and the alarm names it.
+
+**B, "the pool's own reach" (his S2(a)): a cover's level leg takes a level only when the
+pool's leg has reached its price.** In the sale of a cover step (`src/debt.rs`, `sale`), when
+the round's pool leg trades nothing, the best level is taken only if the pool leg that the
+level's price ALONE allows (the floor and the collateral set aside) trades nothing more: a
+buy: one more base atom at the pool would pass the level's price; a sell: the most the pool
+takes before its price is under the bid's raises nothing. Otherwise the pool cannot sell for
+another reason, and the sale ends there as on an empty book. So: AN ORDER OF A THIRD PARTY AT
+A PRICE WORSE THAN THE POOL'S NEVER CHANGES A COVER STEP. Away from the floor nothing changes:
+a level was always reached that way (229 vectors, none moved).
+
+**A (his S1): a level at which the cover can trade nothing is NO LEVEL.** Where the level IS
+reached and not one atom can be paid for (or what can be sold raises under one quote atom),
+the sale goes on as on an empty book: the pool alone, or its end. `out_of_collateral` is set
+only at the pool: what is left pays for nothing, or sells for nothing, at the pool's own
+price. K6 is never entered because of a level's price.
+
+**D: a level whose figures would not take the fill is no level for a cover** (under C4c:
+never a refusal inside the clock step or K1). Before a cover's fill the sale asks whether the
+generation's accumulator, its `due`, the market's `unclaimed` and the fee pot take it; if one
+would pass its type the level is no level. A TAKER'S own take at such a level stays
+`overflow` (the sender's own action). Whether play can bring an accumulator there at a price a
+real position pays is NOT SHOWN REACHABLE (the play's section: it needs fills of about 2^62
+atoms each).
+
+**THE ALARM (`More::dry`, like `unfit` and `kept`): a cover that was due and sold nothing
+because the pool can sell none of the token fails the step in `check2::check_step`, by name**
+("K4: <account> market <m> token <t>: a cover was due and nothing could be sold: the pool can
+sell none of the token"). "Wait" there is not a quiet branch: a due cover that cannot be made
+is a fault of construction. The engine still makes the empty step (nothing is refused); the
+checker names it. THE DOOR IS THE FLOOR ALONE (the coordinator's question F): the lent-out
+state does not open it by itself: a cover's pool leg is not asked 9b's second bound
+(`Band::NONE` for a cover) and what it buys repays inside the POOL row without passing through
+any row (`src/debt.rs`, `cover_step`: "what was raised repays as M2"); what stops a cover's
+pool leg is only the reserve's floor, so the door is exactly `SD[t] > R[t] - floor`. By
+reading; the floor case is the played one. NOT DECIDED BY THE WORDS, and read the smallest
+way: the alarm is said of a step that SOLD NOTHING (the ruling's words); a step that sold part
+and then met the floor is not named, the next one is. Shapes: as built; every step that ends
+short at the floor.
+
+WHO REACHES THE ALARM TODAY: WHO REACHES THE ALARM (asked by the coordinator before it was made to fail): nobody but the play. With the alarm failing the step, all 229 vectors check (0 failed, none re-pinned) and the whole suite passes (184 tests, logged; the tests marked `ignore`, the long ones, were not run): no vector, no by-hand world and no stream of the suite has a cover that was due at a pool that can sell none of the token. The states that reach it are the play's own two, BOTH BY ACTIONS AND BOTH TIED (rule 21 accepts their parameters): the fast queue's one clock step (`tests/hand2.rs`, `an_order_worse_than_the_pool_never_changes_a_cover`) and the default parameters after 4,651 hourly pokes (`a_far_ask_changes_nothing_on_the_default_parameters`). They assert the alarm by name until ruling C's slice makes the floor unreachable beside debt.
+
+**The tests** (tests/hand2.rs, the block "THE FAR-LEVEL PLAY"; the pinned tests of the play
+turned over):
+- `an_order_worse_than_the_pool_never_changes_a_cover` (the property, one clock step): the
+  cover's answer, legs, the position, the pool and `LOST` are the same with no ask and with an
+  ask at the grid's top, at 10,000,000, at 600,064 and at 105; the step check names the alarm.
+- `a_far_ask_changes_nothing_on_the_default_parameters`: 4,651 hourly pokes of a whole exit,
+  with and without the far ask: the same cover legs at every step (76 in all), nothing booked,
+  I16 held; then the floor, the same two empty steps, the alarm.
+- `under_the_service_rule_a_far_ask_says_no_shortfall`: under rule H no event 19 either way.
+- `a_level_whose_figures_would_not_fit_is_no_level_for_a_cover`: by actions a level the pool's
+  price HAS reached (an ask at 99.5, a take up to it) is taken (24,919 atoms for 2,479,441);
+  with its accumulator set BY HAND at the top the market goes on.
+- `one_exit_slice_can_leave_a_position_that_cannot_be_covered`: UNCHANGED, still a fault of
+  the rules as built (finding B: ruling C's piece turns it).
+
+| fault (no family: held by these typed tests) | red |
+|---|---|
+| `CoverPaysAnyLevel` (the pool's own reach taken out alone) | the ask at 600,064 is paid 6,600,704 for 11 atoms; the ask at 105 is bought; the ask at the top still changes nothing |
+| `LevelEndsCover` (the whole reading before 19 Dec) | the ask at the top: K6 takes 6,914,660 and books 63,760 (one step); 4,213,080 and 36,717 on the default parameters; under rule H event 19 with her whole debt and `nothing to cover` |
+| `LevelFigureUnasked` | the accumulator at its top: `cover` is `overflow`, and every action after the first clock step that charges |
+| `DryCoverUnsaid` | `dry` is empty and the step check passes the empty steps |
+
+The fault set holds 512; 274 are used. `LevelEndsCover` alone is "the reading before": with
+the pool's own reach in force, ruling A's line is met only at a level the pool's price HAS
+reached of which nothing can be paid, which no play of mine makes; so that plant takes both
+out, and `CoverPaysAnyLevel` shows A still standing when B is gone.
+
+**K1a at the floor, a known narrowing (the coordinator's G: no build).** While the weakest is
+outside and the pool can sell none of the token owed, K1a ends every trade before its first
+leg, also a sale of that very token INTO the pool, which is the trade that would help: in the
+play a spot sale of 1,000 base is accepted with nothing sold (`stopped` 2, two empty cover
+steps before it). What brings such a market back is the owed token brought by its owner
+(`toMargin`, `payBack`) or a level at the pool's price. Ruling C is to make the state
+unreachable by an exit.
+
 ### For the service builder and the page builder: the list (declared shapes as run 5 leaves them)
 
 No list under this name stood before 19 Dec (the notes said "for the service builder" rule by
@@ -5557,6 +5640,40 @@ place. Each line names where the contract states it; the contract's dated line d
     (d) Stage 1: at the grid's top a take can leave an order whose earned figure does not fit
     a u64 (`claim` and `cancel` then abort for that order): a finding for stage 1's builder,
     with the coordinator; not pinned in this branch.
+    A2c 2026-12-19 (run 5), later still: (a) and (b) ARE RULED AND BUILT IN THE MODEL: item 25.
+25. **A COVER AND THE BOOK'S LEVELS** (the coordinator's rulings A, B and D of 19 Dec; the
+    contract: actions-2.md at K4, the dated line "A COVER TAKES A LEVEL ONLY WHEN THE POOL'S
+    LEG HAS REACHED ITS PRICE", and at K6; the model: `src/debt.rs`, `sale`, the level leg).
+    No declared shape changes: no action, result, event or row. What a build of the service
+    does in the sale of a COVER step (K1, K1b, K1c, `cover`, rule 16b's covers; NOT rule 9's
+    takes and NOT `payBack`'s own sale, which keep their limits):
+    - B: when the round's pool leg traded nothing, take the best level ONLY IF the pool's own
+      price has reached it: a buy: buying one more base atom at the pool would leave the
+      pool's price over the level's (TS's bound `quote_floor(X - 1, P) >= Y + dy` fails); a
+      sell: the largest `dx` the pool takes before its price is under the bid's raises 0.
+      Else the sale ENDS there (as on an empty book).
+    - A: at a level so reached of which not one atom can be traded (what is left does not pay
+      one atom with its fee; or all that can be sold raises under one quote atom): treat the
+      book as EMPTY for the rest of this sale (the pool alone, then the end). Never mark the
+      sale as out of collateral there. Out of collateral (K6's other arm; under rule H the
+      trial's "cannot be covered in full") is only: what is left pays or sells for nothing AT
+      THE POOL.
+    - D: before a cover's fill at a level, test the adds the fill makes (the generation's
+      accumulator, its `due`, `unclaimed`, the fee pot); if one would pass its type, the level
+      is no level (as A). Do not abort. A taker's own take there still aborts (`overflow`).
+    - UNDER RULE H TODAY, WITHOUT THESE, THE SERVICE SENDS A FALSE EVENT 19: a third party's
+      ask far above the pool's price, met by a cover whose pool leg cannot sell, makes the
+      trial read "the sale of all its collateral would not pay its debt" and event 19 says
+      the position's WHOLE debt as the shortfall, for a position worth more than it owes
+      (`under_the_service_rule_a_far_ask_says_no_shortfall`, its plant `LevelEndsCover`).
+      With B that level is not looked at: no event.
+    - THE ALARM is the model's (`More::dry`, the step check): a cover that was due and sold
+      nothing because the pool can sell none of the token. It is not a text or an event of
+      the service; a test of the service that meets such a step has found a state to report.
+      Until the exit slice's rule (the coordinator's ruling C, the next piece) a provider's
+      whole exit beside standing debt reaches it.
+    - LATER, with ruling C (not built): the exit slice is cut to the largest after which I16
+      still holds, and the reserve is read above its floor; its lines will stand at C5.
 24. **LEFT FOR THE NEXT BUILDER, SECOND: STOP CODE 5** (the coordinator, 19 Dec: "YES, a stop
     code of its own (5, the pool has none of this token unlent) so a page can tell it from the
     band; `stopped` 3 keeps the band alone ... with its vector re-pinned (`band-reserve-lent` and
