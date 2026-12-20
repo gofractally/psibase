@@ -209,8 +209,6 @@ pub enum Msg {
     /// A plugin's call that waited to learn how its service takes a
     /// query ([`crate::pql`]): that is known now.
     DoorKnown(HostCall),
-    /// The modules that are no longer what their app has: (service, file).
-    Modules(Vec<(String, String)>),
     /// What asking for `app`'s client plugin file again came to
     /// ([`Driver::entered`]). `seen`: the highest block the node had told
     /// of when it was asked (`Driver::sites_seen`); `forks`: how often the
@@ -1137,10 +1135,10 @@ pub struct Terminal {
     /// until the terminal acts on them.
     pub presentations: VecDeque<Presentation>,
     pub dismissed: VecDeque<Presentation>,
-    /// Apps whose client plugin was started again because it changed
-    /// (`true`), or whose view is to be (`false`): until the terminal
-    /// acts on it (each terminal starts its own view again).
-    pub restarted: VecDeque<(String, bool)>,
+    /// Apps whose client plugin was started again because it changed:
+    /// until the terminal acts on it (each terminal starts its own view
+    /// of the app again).
+    pub restarted: VecDeque<String>,
     /// The network no longer takes this client's key for the signed-in
     /// account (it was replaced): until the terminal acts on it.
     pub key_replaced: bool,
@@ -1226,12 +1224,6 @@ pub struct Driver {
     /// By app: how many of its subscriptions in a row came to nothing, and
     /// when the last did. See [`retry_after`].
     failed_subs: HashMap<String, (u32, Instant)>,
-    /// How often the running modules are compared with what their apps
-    /// have now (`CLPSI_MODULE_CHECK_MS`; default a minute), when that was
-    /// last done, and whether it is being done.
-    module_check: Duration,
-    last_module_check: Instant,
-    checking_modules: bool,
     /// The network no longer takes this client's key for the signed-in
     /// account (it was replaced): every terminal there is was told
     /// (`Terminal::key_replaced`), and one that comes later is.
@@ -1988,15 +1980,6 @@ impl Driver {
             subs: HashMap::new(),
             next_sub: 0,
             failed_subs: HashMap::new(),
-            module_check: Duration::from_millis(
-                std::env::var("CLPSI_MODULE_CHECK_MS")
-                    .ok()
-                    .and_then(|ms| ms.parse().ok())
-                    .unwrap_or(60_000u64)
-                    .max(200),
-            ),
-            last_module_check: Instant::now(),
-            checking_modules: false,
             key_was_replaced: false,
             second_view: false,
             broker_lock: None,
@@ -2355,23 +2338,6 @@ impl Driver {
     /// timeout), at most `limit`, and handles it. `false`: the time passed.
     pub async fn step(&mut self, limit: Duration) -> bool {
         self.settle();
-        // From time to time: is each running module still what its app
-        // has? Asked on a thread of its own; the answer comes as a message.
-        if !self.checking_modules && self.last_module_check.elapsed() >= self.module_check {
-            self.checking_modules = true;
-            let (apps, tx) = (self.apps.clone(), self.tx.clone());
-            std::thread::spawn(move || {
-                let _ = tx.send(Msg::Modules(apps.changed()));
-            });
-        }
-        let limit = match self.checking_modules {
-            true => limit,
-            false => limit.min(
-                self.module_check
-                    .saturating_sub(self.last_module_check.elapsed())
-                    + Duration::from_millis(1),
-            ),
-        };
         let now = self.now();
         // (With a question open the next deadline is not known here: a
         // wait moves with the question, an expiry does not. Every caller's
@@ -2524,13 +2490,6 @@ impl Driver {
                 }
             }
             Msg::Socket(event) => self.socket_event(event),
-            Msg::Modules(changed) => {
-                self.checking_modules = false;
-                self.last_module_check = Instant::now();
-                for (app, file) in changed {
-                    self.module_changed(&app, &file);
-                }
-            }
             Msg::Asked {
                 app,
                 seen,
@@ -3724,36 +3683,17 @@ impl Driver {
         .map_err(|why| anyhow!("{why}"))
     }
 
-    /// A running module is no longer what its app has. A client plugin is
-    /// started again from the new bytes: a new instance, which gets its
-    /// `login` and rebuilds what it holds from the node (linear memory is
-    /// a cache; its persistent tables are the host's and stay). What the
-    /// old instance was asked fails with `instance-ended`; what it had
-    /// asked for is forgotten, and its subscriptions are ended at the
-    /// node. The terminal is told, and starts the app's view again so
-    /// that it reads everything anew. A view that changed is started again
-    /// by the terminal.
-    fn module_changed(&mut self, app: &str, file: &str) {
-        if file != crate::apps::PLUGIN_FILE {
-            crate::dev_log(&format!(
-                "{app}: its view changed on the network: it is started again"
-            ));
-            for terminal in self.terminals.values_mut() {
-                terminal.restarted.push_back((app.to_string(), false));
-            }
-            return;
-        }
-        if !self.broker.has(app) {
-            return;
-        }
-        let started = self.apps.plugin(app).and_then(|code| code.start());
-        self.plugin_started_again(app, started);
-    }
-
-    /// `app`'s client plugin is another on the network, and the new one
-    /// was started (`started`): it takes the place of the instance that
-    /// runs, as [`Driver::module_changed`] says. One that did not start
-    /// changes nothing: what runs keeps running.
+    /// `app`'s client plugin is another file on the network, and a plugin
+    /// was started from it (`started`): a new instance, which takes the
+    /// place of the one that runs. It gets its `login` and rebuilds what
+    /// it holds from the node (linear memory is a cache; its persistent
+    /// tables are the host's and stay). What the old instance was asked
+    /// fails with `instance-ended`; what it had asked for is forgotten,
+    /// and its subscriptions are ended at the node. Every terminal is
+    /// told, and starts its view of the app again so that it reads
+    /// everything anew (the view's file is fetched again there, so a new
+    /// view comes with a new plugin). One that did not start changes
+    /// nothing: what runs keeps running.
     fn plugin_started_again(&mut self, app: &str, started: Result<crate::wasm::Running>) {
         // Another module: what the chain says of the app's package is read again.
         self.broker.forget_allowed_verifiers(app);
@@ -3776,10 +3716,10 @@ impl Driver {
                     }
                 }
                 for terminal in self.terminals.values_mut() {
-                    terminal.restarted.push_back((app.to_string(), true));
+                    terminal.restarted.push_back(app.to_string());
                 }
             }
-            // What runs keeps running; asked again at the next check.
+            // What runs keeps running; the next view that is entered asks.
             Err(error) => crate::dev_log(&format!(
                 "{app}: its client plugin changed, and the new one does not start: {error:#}"
             )),
@@ -9670,7 +9610,7 @@ pub(crate) mod tests {
             [plugin_asked("shop", Some("v1"), 57)]
         );
         assert_ne!(driver.broker.instance_of("shop"), instance);
-        assert_eq!(driver.term(1).restarted, [("shop".to_string(), true)]);
+        assert_eq!(driver.term(1).restarted, ["shop".to_string()]);
         assert_eq!(entering(&mut driver, &sites, "shop"), []);
         node_told(&mut driver, 63, files_say("shop"));
         assert_eq!(
@@ -9842,7 +9782,33 @@ pub(crate) mod tests {
         std::fs::write(&on_disk, file(2)).unwrap();
         assert_eq!(entering(&mut driver, &sites, "shop"), []);
         assert_ne!(driver.broker.instance_of("shop"), instance);
-        assert_eq!(driver.term(1).restarted, [("shop".to_string(), true)]);
+        assert_eq!(driver.term(1).restarted, ["shop".to_string()]);
+    }
+
+    /// NOTHING IS ASKED ON A CLOCK. With nothing marked the node is asked
+    /// nothing, however long the driver runs; and a mark asks nothing
+    /// either until a view is entered. (The check that was made from time
+    /// to time, `$CLPSI_MODULE_CHECK_MS`, is gone.)
+    #[tokio::test]
+    async fn as_time_passes_the_node_is_asked_for_no_file_marked_or_not() {
+        let (mut driver, sites, _home) = shop_runs("site-quiet");
+        hears_from(&mut driver, 30);
+        async fn runs_for(driver: &mut Driver, ms: u64) {
+            let until = Instant::now() + Duration::from_millis(ms);
+            while Instant::now() < until {
+                driver.step(Duration::from_millis(40)).await;
+            }
+        }
+        runs_for(&mut driver, 700).await;
+        assert_eq!(sites.asked(), []);
+        node_told(&mut driver, 57, files_say("shop"));
+        runs_for(&mut driver, 300).await;
+        assert_eq!(sites.asked(), []);
+        // (The mark is there: the entry asks.)
+        assert_eq!(
+            entering(&mut driver, &sites, "shop"),
+            [plugin_asked("shop", Some("v1"), 57)]
+        );
     }
 
     /// ONLY AN ACCOUNT'S SESSION LISTENS FOR CHANGED SITES: a node that

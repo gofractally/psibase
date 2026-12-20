@@ -4,11 +4,12 @@
 //!
 //! A module is fetched at every start (so a start always runs what the
 //! chain has now), and what is fetched is kept under `cache/<sha256>.wasm`,
-//! which only shows what ran. While it runs, clpsi asks from time to time
-//! whether the file is still the one it started ([`Apps::changed`]): the
-//! site's ETag makes that a request with no body when nothing changed
+//! which only shows what ran. A client plugin that runs is asked for again
+//! only when a view is opened or entered and the node may have another
+//! file for it ([`Apps::plugin_again`], `Driver::entered`): the site's
+//! ETag makes that a request with no body when nothing changed
 //! (`If-None-Match`, 304); what is compared in the end is the SHA-256 of
-//! the bytes.
+//! the bytes. Nothing is asked on a clock.
 
 use crate::config::{write_private, Home};
 use crate::node::Node;
@@ -20,9 +21,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use wasmtime::Engine;
 
-/// A module that was started: the hash of its bytes, the tag its site
-/// gave them (none for a file on disk, or a site that gives none), and
-/// the block that answer is known to be of (0: not known).
+/// A client plugin that was started: the hash of its bytes, the tag its
+/// site gave them (none for a file on disk, or a site that gives none),
+/// and the block that answer is known to be of (0: not known).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Running {
     pub hash: [u8; 32],
@@ -123,8 +124,9 @@ pub struct Apps {
     pub site: Arc<dyn Site>,
     pub node: NodeArgs,
     pub home: Home,
-    /// What was started, by (service, file): shared by every copy.
-    pub running: Arc<Mutex<HashMap<(String, String), Running>>>,
+    /// The client plugins that were started, by service: shared by every
+    /// copy.
+    pub running: Arc<Mutex<HashMap<String, Running>>>,
 }
 
 impl Apps {
@@ -187,40 +189,14 @@ impl Apps {
         Ok(answered)
     }
 
-    /// The file's bytes, to be started: what they are is remembered.
-    fn started(&self, service: &str, file: &str) -> Result<Vec<u8>> {
-        let (bytes, etag, as_of) = self.whole(service, file)?;
-        let running = Running {
-            hash: Sha256::digest(&bytes).into(),
-            etag,
-            as_of,
-        };
-        self.running
-            .lock()
-            .unwrap()
-            .insert((service.to_string(), file.to_string()), running);
-        Ok(bytes)
-    }
-
     /// What a client plugin of `service` was started from; none: none was.
     pub fn running(&self, service: &str) -> Option<Running> {
-        self.running
-            .lock()
-            .unwrap()
-            .get(&(service.to_string(), PLUGIN_FILE.to_string()))
-            .cloned()
+        self.running.lock().unwrap().get(service).cloned()
     }
 
     /// The apps a client plugin was started of, by name.
     pub fn with_plugin(&self) -> Vec<String> {
-        let mut apps: Vec<String> = self
-            .running
-            .lock()
-            .unwrap()
-            .keys()
-            .filter(|(_, file)| file == PLUGIN_FILE)
-            .map(|(service, _)| service.clone())
-            .collect();
+        let mut apps: Vec<String> = self.running.lock().unwrap().keys().cloned().collect();
         apps.sort();
         apps
     }
@@ -255,17 +231,14 @@ impl Apps {
     /// `service`'s client plugin runs from the file `running` describes
     /// from now on ([`Again::Other`], started).
     pub fn runs(&self, service: &str, running: Running) {
-        self.running
-            .lock()
-            .unwrap()
-            .insert((service.to_string(), PLUGIN_FILE.to_string()), running);
+        let mut all = self.running.lock().unwrap();
+        all.insert(service.to_string(), running);
     }
 
     /// The file `service`'s client plugin runs from is still the app's as
     /// of `block` (an answer said "the same").
     pub fn same_as_of(&self, service: &str, block: u32) {
-        let key = (service.to_string(), PLUGIN_FILE.to_string());
-        if let Some(running) = self.running.lock().unwrap().get_mut(&key) {
+        if let Some(running) = self.running.lock().unwrap().get_mut(service) {
             running.as_of = running.as_of.max(block);
         }
     }
@@ -276,31 +249,6 @@ impl Apps {
         for running in self.running.lock().unwrap().values_mut() {
             running.as_of = 0;
         }
-    }
-
-    /// The modules that were started and are no longer what their app has
-    /// (its site, or the `--dev` directory): (service, file). It waits for
-    /// the network: call it from a thread of its own. A file that cannot
-    /// be read now is not reported: what runs keeps running.
-    pub fn changed(&self) -> Vec<(String, String)> {
-        let running: Vec<((String, String), Running)> = self
-            .running
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        let mut changed = Vec::new();
-        for ((service, file), was) in running {
-            let answered = self.fetch(&service, &file, was.etag.as_deref(), 0);
-            if let Ok(Some((bytes, _))) = answered.map(|answered| answered.file) {
-                let hash: [u8; 32] = Sha256::digest(&bytes).into();
-                if hash != was.hash {
-                    changed.push((service, file));
-                }
-            }
-        }
-        changed
     }
 
     /// Whether the app has a terminal view (its site serves one, or
@@ -326,9 +274,17 @@ impl Apps {
         if !psibase_broker::valid_app(service) {
             anyhow::bail!("{service:?} is not an account's name");
         }
-        let bytes = self
-            .started(service, PLUGIN_FILE)
+        // (What it is started from is remembered: it is what is asked
+        // about when the file is asked for again.)
+        let (bytes, etag, as_of) = self
+            .whole(service, PLUGIN_FILE)
             .with_context(|| format!("{service} has no client plugin"))?;
+        let running = Running {
+            hash: Sha256::digest(&bytes).into(),
+            etag,
+            as_of,
+        };
+        self.runs(service, running);
         self.plugin_of(service, &bytes)
     }
 
@@ -343,7 +299,7 @@ impl Apps {
             anyhow::bail!("{service:?} is not an account's name");
         }
         let bytes = self
-            .started(service, VIEW_FILE)
+            .bytes(service, VIEW_FILE)
             .with_context(|| format!("{service} has no terminal view"))?;
         Code::load(
             &self.engine,

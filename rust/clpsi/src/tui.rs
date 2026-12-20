@@ -602,10 +602,10 @@ impl App {
             let signin = self.sign_in_screen(driver, driver.accounts(), "").again();
             self.signin = Some(signin);
         }
-        // A module changed on the network. Its plugin was started again by
-        // the driver; the view is started again here, so that it reads
-        // everything anew (and is itself the new one, if it changed).
-        while let Some((app, plugin)) = driver.terminal(self.seat).restarted.pop_front() {
+        // An app's client plugin is another on the network, and was
+        // started again by the driver; the view is started again here, so
+        // that it reads everything anew (and is itself the app's new one).
+        while let Some(app) = driver.terminal(self.seat).restarted.pop_front() {
             if !self.open.iter().any(|open| *open == app) {
                 continue;
             }
@@ -615,10 +615,7 @@ impl App {
                     let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
                     driver.tell_view(self.seat, &app, "resize", psio::to_pssz(&(cols, rows)));
                     driver.settle();
-                    self.notice = format!(
-                        "{app} was updated on the network: {} started again",
-                        if plugin { "it was" } else { "its view was" }
-                    );
+                    self.notice = format!("{app} was updated on the network: it was started again");
                 }
                 Err(error) => {
                     self.notice =

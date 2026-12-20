@@ -35,8 +35,11 @@ tables under `<chain id>/<user>/<service>/`. `$CLPSI_PASSPHRASE` answers the
 vault's question where nobody can be asked; `$CLPSI_LOG` names a file for
 what modules log. A key is P-256 (a PEM file) or secp256k1 (a PEM file, or a
 file holding WIF): the two curves the chain's signature service accepts.
-`$CLPSI_MODULE_CHECK_MS` is how often a running module is compared with what
-its app has now (a minute; a changed one is started again).
+A client plugin that runs is not compared with its app's file on a clock:
+the node tells when an app's site changed, and the plugin's file is asked
+for again (a conditional request) when a view is next opened or entered; a
+changed one is started again, and a view that stays in front keeps the
+plugin it has.
 `$CLPSI_FUEL_APP` names the app whose client plugin is asked, before a
 transaction is signed, to keep the payer's fuel up (default `vserver`, the
 network's resource service; empty: nobody is asked). For tests,
