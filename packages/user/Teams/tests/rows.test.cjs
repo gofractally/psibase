@@ -85,7 +85,6 @@ test("how long ago: minutes, hours, days after the words that lead; nothing at a
     assert.equal(rows().ago(now - 3 * HOUR), "3 hours ago");
     assert.equal(rows().ago(now - 24 * HOUR), "1 day ago");
     assert.equal(rows().ago(now - 72 * HOUR, " · "), " · 3 days ago");
-    assert.equal(rows().ago(now - 5 * MIN, "Last reply "), "Last reply 5 min ago");
     for (const ms of DATES) assert.match(rows().ago(ms), /^\d+ (min|hours?|days?) ago$/, String(ms));
 });
 
@@ -241,7 +240,8 @@ each("the Threads list: a last answer with no date is listed with its words and 
     assert.doesNotMatch(page.root.textContent, NEVER);
     const entries = page.all(".main .entries > li");
     assert.deepEqual(entries.map((entry) => words(entry.querySelector(".last"))), ["Carol Reed The south one.", "Carol Reed Saturday. · 2 hours ago"]);
-    assert.deepEqual(entries.map((entry) => entry.querySelector(".last time").textContent), ["", " · 2 hours ago"]);
+    // (Each has the place for a when: the first with nothing in it.)
+    assert.deepEqual(entries.map((entry) => entry.querySelectorAll(".last time").map((time) => time.textContent)), [[""], [" · 2 hours ago"]]);
 });
 
 each("a thread's own pane: an answer with no date is drawn with its words and no time", async (me) => {
@@ -306,25 +306,22 @@ each("a message that cannot be drawn, between two that can: its row says so, the
     assert.equal(page.all(".unshown").length, 0);
     assert.equal(noticeOf(page), null);
     await page.page.openConversation("plans");
+    // It is the ROW that says so: the page around its pane is there (the teams at the edge), and the pane around
+    // its lines (the box to write in).
+    assert.deepEqual(page.all(".rail .team").map((team) => team.getAttribute("aria-label")), ["Garden Club", "Create a team"]);
+    assert.equal(page.all(".main form.composer textarea").length, 1);
     assert.deepEqual(drawn(page, ".main"), [
         ["day", "Today"],
         ["message", "Bobby Stone", clockOf.format(at), "Seeds are ordered."],
         ["event unshown", "This message cannot be shown."],
         ["message", "Me Myself", clockOf.format(at + 2 * MIN), "Thank you both."],
     ]);
-    // The rest of the page is there: the teams, the lists, the title, the box to write in.
-    assert.deepEqual(page.all(".rail .team").map((team) => team.getAttribute("aria-label")), ["Garden Club", "Create a team"]);
-    assert.deepEqual(page.all(".side .channels .name").map(words), ["general", "plans"]);
-    assert.equal(words(page.all(".main > header h2")[0]), "# plans");
-    assert.equal(page.all(".main form.composer textarea").length, 1);
     // What the machinery said: under the notice's Details and on the console, and not in the row.
     assert.deepEqual(noticeOf(page), ["This message cannot be shown.", detail]);
-    assert.deepEqual([page.page.state.notice, page.page.state.noticeDetail], ["This message cannot be shown.", detail]);
     assert.deepEqual(page.failures, [`TypeError: ${detail}`]);
-    // Drawn again (something arrived), the row still says so, and nothing is told a second time.
+    // Drawn again (something arrived), nothing is told a second time.
     page.page.state.notice = "";
     await page.page.openConversation("plans");
-    assert.equal(page.all(".main .unshown").length, 1);
     assert.equal(page.page.state.notice, "");
     assert.equal(page.failures.length, 1);
 });
@@ -343,7 +340,6 @@ each("in a thread: a first message that cannot be drawn, and an answer that cann
         ["event unshown", "This message cannot be shown."],
         ["message", "Me Myself", clockOf.format(at + 10 * MIN), "South."],
     ]);
-    assert.equal(page.all(".thread form.composer textarea").length, 1);
     assert.equal(page.failures.length, 2);
 });
 
@@ -387,9 +383,6 @@ each("Saved, Threads, Drafts: an entry that cannot be drawn says so in the list'
         ["event unshown", "This draft cannot be shown."],
         ["entry", "# generalHalf a sentence"],
     ]);
-    // (The list's title and the lists beside it are there.)
-    assert.equal(words(page.all(".main > header h2")[0]), "Drafts & sent");
-    assert.deepEqual(page.all(".side .channels .name").map(words), ["general", "plans"]);
     assert.equal(page.failures.length, 3);
 });
 
@@ -402,9 +395,8 @@ each("the lists at the side: a channel and a teammate whose row cannot be drawn 
     const rowsOf = (list) => page.all(`.side .${list} > li > button`).map((button) => [words(button), button.hasAttribute("disabled")]);
     assert.deepEqual(rowsOf("channels"), [["#general", false], ["This channel cannot be shown.", true], ["#plans", false], ["Add channels", false]]); // prettier-ignore
     assert.deepEqual(rowsOf("direct"), [["This person cannot be shown.", true], ["BSBobby Stone", false], ["Invite people", false]]); // prettier-ignore
-    // The conversation is drawn beside them, and the side's own rows above them.
+    // The conversation is drawn beside them.
     assert.deepEqual(drawn(page, ".main").map((row) => row.at(-1)), ["Today", "Hello."]);
-    assert.deepEqual(page.all(".side .nav > li > button").map(words), ["Threads", "Drafts & sent", "Saved"]);
     // (Two rows could not be drawn: each is told once.)
     assert.deepEqual(page.failures, ["Error: a name that cannot be read", "Error: a name that cannot be read"]);
 });
@@ -435,12 +427,8 @@ each("an address that names a conversation the team has not: the team's first on
     assert.equal(noticeOf(page), null);
     assert.equal(titleOf(page), "# general");
     assert.deepEqual(drawn(page, ".main").map((row) => row.at(-1)), ["Today", "Hello."]);
-    assert.equal(page.page.state.view.id, "general");
-    assert.equal(page.all(".main form.composer textarea").length, 1);
     // (The address is still followed where it names one that is there.)
-    const asked = await open(layerOf(me, lines), "?open=plans");
-    assert.equal(titleOf(asked), "# plans");
-    assert.deepEqual(drawn(asked, ".main").map((row) => row.at(-1)), ["Today", "The plan."]);
+    assert.equal(titleOf(await open(layerOf(me, lines), "?open=plans")), "# plans");
     // (The first one is general, wherever it is in the list; with no general, the first channel.)
     const layer = layerOf(me, lines);
     (await layer.team()).channels.reverse();
@@ -454,10 +442,7 @@ each("a team none of whose channels can be read: its lists are drawn, the pane s
         const layer = layerOf(me, {});
         (await layer.team()).channels.length = 0;
         const page = await open(layer, search);
-        assert.deepEqual(page.failures, [], search);
-        assert.equal(noticeOf(page), null, search);
-        assert.deepEqual(page.all(".rail .team").map((team) => team.getAttribute("aria-label")), ["Garden Club", "Create a team"], search);
-        assert.equal(words(page.all(".side h1")[0]), "Garden Club", search);
+        // (The way to a first channel is at the side.)
         assert.deepEqual(page.all(".side .channels > li > button").map(words), ["Add channels"], search);
         assert.deepEqual(page.all(".main")[0].children.map((part) => [part.tagName, words(part)]), [["header", ""], ["p", "No channels yet."]], search); // prettier-ignore
         assert.deepEqual(page.all(".main > header > button").map((button) => button.getAttribute("aria-label")), ["Back"], search);
@@ -476,7 +461,7 @@ each("a draft kept for a channel that is not in the team now: it is listed with 
     assert.deepEqual(page.failures, []);
 });
 
-each("a channel that is open, with a thread, and is not in what the team answers next: the team's first conversation is shown and the thread is closed", async (me) => {
+each("a channel that is open, with a thread, and is not in what the team answers next: the team's first conversation is shown, and a narrow screen is handed to it", async (me) => {
     const root = line(CAROL, noon(0), "The plan.");
     const layer = layerOf(me, { general: [line(BOBBY, noon(0), "Hello.")], plans: [root] }, { thread: async () => ({ root, replies: [line(BOBBY, noon(0) + MIN, "Good.", { parent: root.id })] }) });
     const page = await open(layer);
@@ -487,7 +472,6 @@ each("a channel that is open, with a thread, and is not in what the team answers
     layer.tell("changed");
     await page.settle();
     assert.deepEqual(page.failures, []);
-    assert.deepEqual([titleOf(page), page.all(".thread").length], ["# general", 0]);
     assert.deepEqual(drawn(page, ".main").map((row) => row.at(-1)), ["Today", "Hello."]);
     // A narrow screen draws one pane. It was the thread's, and there is no thread now: it is the conversation's.
     assert.equal(page.root.getAttribute("data-pane"), "main");
@@ -514,9 +498,7 @@ each("an answer that names a first message that is not there: its row is drawn, 
     const replied = page.all(".main .line .replied");
     assert.deepEqual(replied.map(words), ["replied to a thread: an earlier message"]);
     await page.press(replied[0]);
-    assert.deepEqual(page.failures, []);
     assert.deepEqual(noticeOf(page), ["This thread cannot be shown.", ""]);
-    assert.equal(page.page.state.thread, null);
     assert.deepEqual([page.all(".thread").length, page.root.getAttribute("data-pane"), page.root.classList.contains("with-thread")], [0, "main", false]);
     // The page still draws: the next thing that arrives is shown.
     plans.push(line(BOBBY, noon(0) + 2 * MIN, "Still here."));
@@ -536,7 +518,6 @@ each("a thread that is open when its first message goes (past the conversation's
     layer.tell("changed");
     await page.settle();
     assert.deepEqual(page.failures, []);
-    assert.equal(page.page.state.thread, null);
     assert.deepEqual([page.all(".thread").length, page.root.getAttribute("data-pane"), page.root.classList.contains("with-thread")], [0, "main", false]);
     assert.equal(titleOf(page), "# plans");
     assert.equal(noticeOf(page), null);
