@@ -23,9 +23,12 @@ use tokens_core::{kind, terms};
 
 const VIEW: &str = "tokens/view";
 
-/// Where a press on a notice goes: the wallet's Activity, which lists
-/// what waits for the person above everything else.
-const PLACE: &str = "/history";
+/// Where a press on the notice of the waiting transfer `number` goes: that
+/// transfer's own place in the wallet's page (its route `waiting/:id`,
+/// ui/src/lib/waiting-place.ts), the number in decimal digits.
+fn place(number: u64) -> String {
+    format!("/waiting/{number}")
+}
 const WAITS: &str = "Waiting for you to accept";
 
 /// The time of a block, in seconds: the high half of a transfer's number.
@@ -223,7 +226,7 @@ fn notice(number: u64, title: &str) -> Notice {
         id: number,
         title: title.to_string(),
         text: WAITS.to_string(),
-        path: PLACE.to_string(),
+        path: place(number),
         at: (number >> 32) as u32,
     }
 }
@@ -236,7 +239,8 @@ fn badge_of(count: u32, notices: Vec<Notice>) -> Badge {
 /// account SENT (2 for 1); what a keeper holds for the account counted
 /// (2 for 1); the count is the sum of the amounts (25000 for 1); the
 /// notices oldest first; the memo in a notice's text; `at` from the
-/// device's clock.
+/// device's clock; every notice with one path (the list's, or the newest
+/// transfer's place).
 #[test]
 fn the_count_is_the_transfers_that_wait_for_the_account_to_accept_each_with_a_notice_newest_first()
 {
@@ -294,6 +298,22 @@ fn the_count_is_the_transfers_that_wait_for_the_account_to_accept_each_with_a_no
     );
     assert_eq!(said(&out), [two_wait.clone()]);
     assert_eq!(asked(901), Ok(two_wait.clone()));
+    // EACH NOTICE LEADS TO ITS OWN TRANSFER: a place inside the wallet's
+    // own address, by the form's rule, and no two the same.
+    assert_eq!(
+        two_wait
+            .notices
+            .iter()
+            .map(|n| n.path.as_str())
+            .collect::<Vec<_>>(),
+        [
+            format!("/waiting/{second}").as_str(),
+            format!("/waiting/{first}").as_str()
+        ]
+    );
+    for notice in &two_wait.notices {
+        assert!(badge::path_allowed(&notice.path), "{}", notice.path);
+    }
     // (The times are the blocks' own, from the transfers' numbers.)
     assert_eq!(
         two_wait.notices.iter().map(|n| n.at).collect::<Vec<_>>(),
@@ -551,4 +571,63 @@ fn a_transfer_the_issuer_froze_still_counts_and_says_that_it_is_frozen() {
             }]
         )]
     );
+}
+
+/// WHAT A PAGE IS HANDED, kept for the page's own test against the
+/// library's stand-in for Home (ui/src/lib/badge-home.test.ts): the answer
+/// to `badge` while two transfers wait, and what `badge_changed` carries
+/// when a third arrives, each as the supervisor writes a plugin's value for
+/// a page (I-JSON: a 64-bit number past 2^53 - 1 as its digits in text).
+/// The file is held to what the plugin says now; `PSIO_WRITE_FIXTURES=1`
+/// writes it again.
+///
+/// FAULT SEEN RED: every notice with the path of the newest transfer (the
+/// file is then not what the plugin says).
+#[test]
+fn what_a_page_is_handed_of_the_badge_is_kept_for_the_pages_test() {
+    let subscription = alice_with_nothing_waiting();
+    let (alice, bob, carol, dave) = (
+        account("alice"),
+        account("bob"),
+        account("carol"),
+        account("dave"),
+    );
+    let (first, second, third) = (seq(DAY + 10, 1), seq(DAY + 70, 1), seq(DAY + 130, 4));
+    block(
+        subscription,
+        41,
+        vec![
+            waits(bob, alice, first, 25000, "rent for May"),
+            waits(carol, alice, second, 1, ""),
+        ],
+    );
+    let answer = asked(900).unwrap();
+    let out = block(
+        subscription,
+        42,
+        vec![waits(dave, alice, third, 120000, "")],
+    );
+    let changed = said(&out);
+    assert_eq!(changed.len(), 1, "{changed:?}");
+    let text = format!(
+        "{{\"account\":\"alice\",\"answer\":{},\"changed\":{{\"badge\":{}}}}}\n",
+        psio::json::encode::<psio::IJson, Badge>(&answer),
+        psio::json::encode::<psio::IJson, Badge>(&changed[0]),
+    );
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../ui/src/fixtures/badge.json");
+    if std::env::var_os("PSIO_WRITE_FIXTURES").is_some() {
+        std::fs::write(file, &text).unwrap();
+    }
+    assert_eq!(
+        std::fs::read_to_string(file)
+            .expect("ui/src/fixtures/badge.json (PSIO_WRITE_FIXTURES=1 writes it)"),
+        text,
+        "what a page is handed of the badge changed: write the file again and run the page's tests"
+    );
+    // (What the file holds, said once more here: the page's test reads it.)
+    assert_eq!((answer.count, changed[0].count), (2, 3));
+    for notice in answer.notices.iter().chain(&changed[0].notices) {
+        assert_eq!(notice.path, place(notice.id));
+        assert!(badge::path_allowed(&notice.path), "{}", notice.path);
+    }
 }

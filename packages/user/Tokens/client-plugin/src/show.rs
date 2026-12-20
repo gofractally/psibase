@@ -1170,10 +1170,19 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
 // ---------------------------------------------------------------------
 // The badge
 
-/// WHERE A PRESS ON A NOTICE OF THE WALLET'S BADGE GOES: Activity, which
-/// lists what waits for the person above everything else, of every token
-/// (the page's `WaitingForYou`).
-pub const BADGE_PLACE: &str = "/history";
+/// WHERE A PRESS ON A NOTICE OF THE WALLET'S BADGE GOES: the place of the
+/// notice's own transfer in the wallet's page, [`badge_place`]. This is
+/// what every such place begins with (the page's route `waiting/:id`,
+/// ui/src/lib/waiting-place.ts: keep the two the same).
+pub const BADGE_PLACE: &str = "/waiting/";
+
+/// THE PLACE OF THE WAITING TRANSFER `tag` IN THE WALLET'S PAGE: its
+/// number in decimal digits, as the page holds a tag. The page shows that
+/// one transfer there with what can be done about it, does nothing by
+/// being opened, and says so where the transfer no longer waits.
+pub fn badge_place(tag: u64) -> String {
+    format!("{BADGE_PLACE}{tag}")
+}
 
 /// THE TRANSFERS OF `waiting` THAT WAIT FOR `me` TO ACCEPT THEM: those
 /// `me` is the receiver of (the account whose acceptance is what is
@@ -1205,6 +1214,7 @@ pub fn waiting_for<'a>(
 ///   apps' notices, and says only what the wallet itself words.
 /// - `id` is the transfer's number (its tag), `at` the seconds of the
 ///   block it was sent in (the number's high half): both from the chain.
+/// - `path` is the transfer's own place in the page ([`badge_place`]).
 ///
 /// `token_name`: how a token is called ([`name_of`]).
 pub fn badge(
@@ -1227,7 +1237,7 @@ pub fn badge(
                 "Waiting for you to accept"
             }
             .to_string(),
-            path: BADGE_PLACE.to_string(),
+            path: badge_place(transfer.tag),
             at: tokens_core::log::seconds(transfer.tag),
         }),
     )
