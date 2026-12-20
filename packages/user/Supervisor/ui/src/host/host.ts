@@ -345,7 +345,7 @@ export type HostDeps = {
      * failed (supervisor.ts `hostSubmit`; background.ts `leftThisBrowser`).
      */
     submit(request: SubmitRequest): Promise<Submitted>;
-    socket: Omit<EventSocketDeps, "token" | "setTimeout">;
+    socket: Omit<EventSocketDeps, "token" | "setTimeout" | "now">;
     tables: TableStore;
     /** The user's list of outside hosts (outside-store.ts). */
     outsideStore: OutsideStore;
@@ -611,9 +611,23 @@ export class ClientHost {
 
     // ----------------------------------------------------------- pages
 
+    /**
+     * A PERSON'S MOMENT, as far as this host sees one: a page connected (`attach`: a navigation; `page`), a page
+     * called its app's plugin (`call`: an action) or opened a live query on it (`live`: a view was built, or its
+     * "Try again" pressed). A plugin's own call (`hostCall`) is none, whatever it asks. The event socket is told:
+     * where the node said it has no place for this host (1013), it is asked again THEN, and no timer asks it
+     * (events.ts `moment`): at once for a page that connected, which has nothing to show yet; for the others, which
+     * would only ask again what was asked, not within the socket's floor. This host cannot see a press: a page that
+     * calls of its own accord is taken for one, and the floor bounds what that can cause.
+     */
+    private moment(page = false) {
+        this.socket?.moment(page);
+    }
+
     /** A page of `channel.app` is there: its plugin is started if it is not. */
     attach(channel: Channel) {
         this.channels.add(channel);
+        this.moment(true);
         // A new page view has no floor: it takes the node's head from its first answer (floor.ts).
         if (!this.floors.has(channel)) this.floors.set(channel, 0);
         this.serve(channel);
@@ -746,6 +760,7 @@ export class ClientHost {
         const fail = (code: HostErrorCode, message: string) =>
             channel.send({ kind: "reply", id, ok: false, source: "host", code, message });
         if (beside !== undefined && !isBeside(beside)) return fail("bad-arguments", `the byte values of a call are bytes, at most ${CALL_BYTES_MAX} of them together (8 MiB)`);
+        this.moment();
         void this.plugin(channel.app).then(
             (there) => {
                 if (this.ended) return fail("session-ended", "the session ended");
@@ -817,6 +832,7 @@ export class ClientHost {
         if ((mine?.size ?? 0) >= MAX_LIVE_PER_PAGE) return end(`too many live queries are open on this page (${MAX_LIVE_PER_PAGE}): stop one first`);
         if (!mine) this.lives.set(channel, (mine = new Map()));
         mine.set(id, undefined);
+        this.moment();
         /** Whether the page still wants it: not stopped, and not gone, while its plugin was started. */
         const wanted = () => this.lives.get(channel) === mine && mine!.has(id) && mine!.get(id) === undefined;
         const fail = (message: string) => {
@@ -2369,7 +2385,7 @@ export class ClientHost {
 
     private events(): EventSocket {
         return (this.socket ??= createEventSocket(
-            { ...this.deps.socket, token: this.deps.token, setTimeout: this.deps.setTimeout },
+            { ...this.deps.socket, token: this.deps.token, setTimeout: this.deps.setTimeout, now: () => this.deps.now() },
             {
                 state: (state) => {
                     // The socket was lost and is being made again: the name is asked again by whoever asks next.
