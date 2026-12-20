@@ -368,6 +368,13 @@ fn the_notify_mark_is_kept_only_on_a_ui_event_with_named_readers(
     Wrapper::push(&chain)
         .moved_notify(7, alice, bob, 5, 4)
         .get()?;
+    // A step there is not is refused by the SDK before anything is
+    // emitted (the C++ test service is held to the same words).
+    for soon in [16, 255] {
+        Wrapper::push(&chain)
+            .moved_notify(7, alice, bob, 5, soon)
+            .match_error("a UI event's how-soon step is 0 to 15")?;
+    }
     chain.start_block();
     let events: Vec<(u32, UnpackedEvent)> = chain
         .take_events()

@@ -58,12 +58,9 @@ pub struct EmittedEvent {
 pub mod ui_event {
     use psibase::AccountNumber;
 
-    /// `eventKindShift`
-    pub const EVENT_KIND_SHIFT: u32 = 56;
-    /// `eventTypeBits`
-    pub const EVENT_TYPE_BITS: u64 = (1 << EVENT_KIND_SHIFT) - 1;
-    /// `numEventKinds`
-    pub const NUM_EVENT_KINDS: u32 = 2;
+    /// `eventKindShift`, `eventTypeBits`, `numEventKinds`: the node's own
+    /// (one count of kinds, held there against the notify mark's bits).
+    pub use psinode_native::ui_events::{EVENT_KIND_SHIFT, EVENT_TYPE_BITS, NUM_EVENT_KINDS};
 
     #[allow(non_snake_case)]
     #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack)]

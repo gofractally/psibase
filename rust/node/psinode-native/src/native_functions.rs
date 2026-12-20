@@ -33,8 +33,8 @@ use std::rc::{Rc, Weak};
 const WASI_ERRNO_INVAL: i32 = 28;
 const WASI_ERRNO_NOSYS: i32 = 52;
 
-/// C++ `numEventKinds` (`UiEvent.hpp:39`).
-pub const NUM_EVENT_KINDS: u32 = 2;
+/// C++ `numEventKinds` (`UiEvent.hpp`): the one in `ui_events`.
+pub use crate::ui_events::NUM_EVENT_KINDS;
 /// C++ `EventKind::ui`: the one kind a service can emit while the
 /// transaction is aborting.
 pub const EVENT_KIND_UI: u32 = 0;
