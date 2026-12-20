@@ -381,3 +381,22 @@ fn who_a_letter_is_for_is_an_account_under_either_text_and_never_its_writer() {
         );
     }
 }
+
+#[test]
+fn the_notice_names_the_receiver_by_number_under_either_text() {
+    let number = AccountNumber::from_text(HASHED).unwrap().value;
+    assert_eq!(
+        mail_client_plugin::notify_action(HASHED).unwrap(),
+        psio::to_pssz(&(number,))
+    );
+    assert_eq!(
+        mail_client_plugin::notify_action(HASHED_NUMBER).unwrap(),
+        psio::to_pssz(&(number,))
+    );
+    for nobody in ["Bob", "bob+1", "#", ""] {
+        assert!(
+            mail_client_plugin::notify_action(nobody).is_err(),
+            "{nobody:?}"
+        );
+    }
+}
