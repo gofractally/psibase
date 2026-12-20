@@ -460,6 +460,8 @@ impl Node {
                 }),
                 host_config: Some(Box::new(move || host_config.set(true))),
                 shutdown: Some(Box::new(move || shutdown.set(true))),
+                // (nothing acts on the MarkedOutletRow yet)
+                marked_outlet: None,
                 // C++ `node.chain().onSocketOpen(service.get_connector())`
                 socket_open: Some(Box::new({
                     let node = node.this.clone();

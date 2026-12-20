@@ -39,7 +39,7 @@
 //! the bytes. So an event is packed once and emitted; a service does not
 //! gather events to emit them together.
 
-use crate::AccountNumber;
+use crate::{AccountNumber, BlockNum, Checksum256};
 use psio::pssz::schema_ir::{AnyType, SchemaBuilder};
 
 /// The low 56 bits of an event's type: which of the service's events it
@@ -117,6 +117,61 @@ pub const fn ui_event_soon(r#type: u64) -> Option<u8> {
     } else {
         None
     }
+}
+
+/// One UI event that carries the notify mark, as the node hands it to
+/// the node-local service `x-notify` once its block is irreversible
+/// (gofractally/psibase#2856): what the event's readers' own sockets were
+/// sent, and who the readers are.
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct MarkedEvent {
+    /// The service that emitted it (the node writes it)
+    pub service: AccountNumber,
+    /// Its type as a subscriber is sent it: the one event bit, the UI
+    /// kind's bit, and the notify mark with its how-soon step
+    /// ([`ui_event_soon`])
+    pub r#type: u64,
+    /// The accounts the service named. A marked event always names its
+    /// readers: nothing done with it may reach anybody else.
+    pub readers: Vec<AccountNumber>,
+    /// Its data
+    pub data: Vec<u8>,
+}
+
+/// The marked events of one irreversible block, in the order they were
+/// emitted: the argument of `x-notify::marked`. A block with none is not
+/// handed over.
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct MarkedBlock {
+    pub block: BlockNum,
+    pub id: Checksum256,
+    /// The block's time, microseconds since the epoch
+    pub time: i64,
+    pub events: Vec<MarkedEvent>,
 }
 
 /// One UI event of a service, as its `UiEventsSchema` lists it.

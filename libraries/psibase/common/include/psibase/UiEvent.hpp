@@ -236,6 +236,42 @@ namespace psibase
                    attr(body, max<maxUiEventBodySize>))
    };
 
+   /// A UI event that carries the notify mark, as the node hands it to the
+   /// node-local service x-notify once its block is irreversible
+   /// (gofractally/psibase#2856; Rust `psibase::MarkedEvent`): what was
+   /// sent, and who the readers are.
+   struct MarkedEvent
+   {
+      /// The service that emitted it (the node writes it)
+      AccountNumber service;
+      /// Its type as a subscriber is sent it: the one event bit, the UI
+      /// kind's bit, and the notify mark with its how-soon step
+      /// (eventSoon)
+      std::uint64_t type = 0;
+      /// The accounts the service named. A marked event always names its
+      /// readers: nothing done with it may reach anybody else.
+      std::vector<AccountNumber> readers;
+      /// Its data
+      std::vector<char> data;
+      PSIO_REFLECT(MarkedEvent, service, type, readers, data)
+   };
+
+   /// The marked events of one irreversible block, in the order they were
+   /// emitted: the argument of x-notify's action `marked` (Rust
+   /// `psibase::MarkedBlock`). A block with none is not handed over. Only
+   /// the Rust node hands them over (the C++ node has no outlet,
+   /// gofractally/psibase#2857); the type is here so that a service in
+   /// either language reads what it is given.
+   struct MarkedBlock
+   {
+      std::uint32_t block = 0;
+      Checksum256   id    = {};
+      /// The block's time, microseconds since the epoch
+      std::int64_t             time = 0;
+      std::vector<MarkedEvent> events;
+      PSIO_REFLECT(MarkedBlock, block, id, time, events)
+   };
+
    /// The node's own event: a block became the head. It is an ordinary
    /// public UI event, in the name of the transaction service with the
    /// event bit `blockEventBit`, the last of its block: subscribing to it
