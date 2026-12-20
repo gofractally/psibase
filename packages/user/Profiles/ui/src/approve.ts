@@ -8,7 +8,9 @@ import { accountNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { type ClientPluginState, account } from "@psibase/common-lib";
 
 import type { Asking, Live } from "./hooks";
-import { plugin, watchRequest } from "./plugin-live";
+import { livePlugin, watchRequest } from "./plugin-live";
+
+const plugin = livePlugin();
 
 const query = new URLSearchParams(window.location.search);
 /** The request's id, in the form of one; anything else is no request. */
