@@ -3,7 +3,7 @@
 use crate::AccountNumber;
 use anyhow::anyhow;
 use percent_encoding::percent_decode;
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::de::DeserializeOwned;
 use std::borrow::Cow;
 use std::collections::HashMap;
 

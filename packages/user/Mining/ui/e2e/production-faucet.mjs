@@ -135,22 +135,26 @@ await step(p, `${name}'s wallet, opened from the dock, shows the invite's gift o
     return `yours ${shown.yours}, held for you ${shown.held}`;
 });
 
-await step(p, "Mining is in the store's list on the person's landing page under the dock's name, and the person adds it to their apps", async () => {
+await step(p, "Mining is in the store's list behind the App Store's icon on the person's home screen under the dock's name, and the person adds it to their apps", async () => {
     // (The faults: Mining not in the Production set, or not listed by its package, so that nobody can add it; a
     // listing under a name the dock does not use.)
     await page.click("#net");
     await page.waitForSelector("#panel-net.open", { timeout: T });
     await page.locator('#panel-net.open [data-do="desktop"]:visible').first().click({ timeout: T });
     await page.waitForSelector("#desktop:not([hidden])", { timeout: T });
+    // (Said, not held here: the icons of a new person's home screen before they add anything. Home's own walk holds it.)
+    await page.waitForSelector("#track .slot", { timeout: T });
+    const mine = await page.evaluate(() => [...document.querySelectorAll("#track .slot .name")].map((name) => name.textContent));
+    // (The store's list is behind the App Store's icon.)
+    await page.locator('#track .slot[data-key="appstore"] .launch').click({ timeout: T });
+    await page.waitForSelector("#store-screen:not([hidden])", { timeout: T });
     const row = page.locator('#store [data-store-app="mining"]').first();
     await row.waitFor({ timeout: T });
     const words = (await row.innerText()).replace(/\s+/g, " ").trim();
     check(/\bMining\b/.test(words), `the store's row for mining says: ${words}`);
-    // (Said, not held here: what "Your apps" has for a new person before they add anything. Home's own walk holds it.)
-    const mine = await page.evaluate(() => [...document.querySelectorAll("#tiles [data-open] b")].map((b) => b.textContent));
     await page.locator('#store [data-add="mining"]').first().click({ timeout: T });
     await page.waitForFunction(() => window.__home?.store.apps.includes("mining"), null, { timeout: 90000 });
-    return `${words.slice(0, 120)}; "Your apps" before: ${mine.join(", ")}`;
+    return `${words.slice(0, 120)}; the home screen before: ${mine.join(", ")}`;
 });
 
 let mining;

@@ -448,7 +448,7 @@ fn keep_for_app(
 fn an_apps_server_answers_one_file_of_its_own_folder_in_a_persons_files_and_no_other_apps(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
-    let (alice, bob) = people(&chain);
+    let (alice, _) = people(&chain);
     let app = account!("site-app");
     let other = account!("other");
     let a = Wrapper::push_from(&chain, alice);

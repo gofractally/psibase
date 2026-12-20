@@ -19,7 +19,7 @@ const SEQUENCED_LIFETIME_BLOCKS: u32 = 120;
 /// The expired rows of AppliedTrx a transaction removes at most
 const MAX_EXPIRED_REMOVED: usize = 2;
 /// The most accounts an event names (psibase/UiEvent.hpp)
-const MAX_UI_EVENT_AUDIENCE: usize = 64;
+pub const MAX_UI_EVENT_AUDIENCE: usize = 64;
 const NO_BLOCK: &str = "transaction references non-existing block";
 
 pub fn check(condition: bool, message: &str) {
@@ -416,7 +416,9 @@ pub fn run_as_count(
     }
 }
 
-// The accounts the transaction being processed is applied as, and its id
+// The senders of the top-level actions of the transaction being processed,
+// one entry per action in action order (an account as often as it sent),
+// and the transaction's id
 static mut APPLIED_SENDERS: Vec<AccountNumber> = Vec::new();
 static mut APPLIED_ID: Checksum256 = [0; 32];
 
@@ -790,10 +792,7 @@ pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
         APPLIED_ID = id;
         APPLIED_SENDERS.clear();
         for act in &trx.actions {
-            if act.sender.value != 0
-                && APPLIED_SENDERS.len() < MAX_UI_EVENT_AUDIENCE
-                && !APPLIED_SENDERS.contains(&act.sender)
-            {
+            if act.sender.value != 0 {
                 APPLIED_SENDERS.push(act.sender);
             }
         }

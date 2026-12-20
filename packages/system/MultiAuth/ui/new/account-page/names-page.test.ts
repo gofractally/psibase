@@ -12,6 +12,9 @@
 //   - what waits for them is listed as waiting for them, and says by name whom it would add;
 //   - the proposal's own page offers them Approve and Reject, and says by name whom it would add;
 //   - their approval is said as soon as the service has it;
+//   - their last approval is followed by the account's own send, asked of the plugin with the account's NAME; and
+//     where the account is out of fuel the offer says the account and the person by name, and "Pay from" is the
+//     person's own send;
 //   - the People tab knows which row is theirs;
 //   - the address the host is given for an action of the account opens the account's page.
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -162,6 +165,36 @@ describe("the page of an account, for a person, whose names do not fit their num
         await settle();
         expect(sent).toEqual([{ method: "approve", params: [7n] }]);
         expect(q("#said")?.textContent).toContain("Approved. 2 of 3 have approved.");
+    });
+
+    it("takes their last approval, then asks for the account's send by the account's name; where the account is out of fuel the offer says both by name, and \"Pay from\" is the person's own send", async () => {
+        const last = { approved: [...(held().approved as any[]), { member: "carol", when: "2026-12-14T03:15:00" }], can_still_approve: [ME], approvals: "2" };
+        now = held(last);
+        // (The service's own plugin's error for an account that cannot pay: its mark, as a failed call carries it.)
+        const broke = Object.assign(new Error(`out-of-fuel: ${ACCOUNT} is out of fuel`), { name: "PluginError", pluginId: { service: "auth-multi", plugin: "plugin" } });
+        world.functionCall = async (call) => {
+            if (call.method === "describe") return structuredClone(DESCRIBED);
+            sent.push({ method: call.method, params: call.params });
+            if (call.method === "approve") now = held({ approved: [...last.approved, { member: ME, when: "2026-12-14T04:15:00" }], can_still_approve: [], approvals: "3", complete: true });
+            if (call.method === "sendPreApproved") throw broke;
+            if (call.method === "payAndSend") now = null;
+            return undefined;
+        };
+        await show("waiting/7");
+        expect(texts(`[data-do="approve"]`)).toEqual(["Approve and send"]);
+        q(`[data-do="approve"]`)!.click();
+        await settle();
+        expect(sent).toEqual([
+            { method: "approve", params: [7n] },
+            { method: "sendPreApproved", params: [ACCOUNT, 7n] },
+        ]);
+        expect(texts("#offer .sheet h3, #offer .sheet p")).toEqual([`@${ACCOUNT} is out of fuel`, "Approved. 3 of 3 have approved. Not sent.", `Pay for sending it from @${ME}, including the space it uses?`]);
+        expect(texts("#offer .sheet button")).toEqual(["Not now", `Pay from ${ME}`]);
+        expect(page().textContent).not.toContain("#");
+        q(`#offer [data-do="pay"]`)!.click();
+        await settle();
+        expect(sent.slice(2)).toEqual([{ method: "payAndSend", params: [7n] }]);
+        expect(q("#said")?.textContent).toBe(`Sent. Paid from @${ME}.`);
     });
 
     it("knows which of the people is the person", async () => {
