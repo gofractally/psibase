@@ -48,9 +48,11 @@ test("the kinds are the runtime's own list", () => {
 // ---- the data layer, on a library that records ----
 const layer = readFileSync(join(__dirname, "../site/js/data.js"), "utf8");
 const run = async ({ top, hello, answer, page }) => {
-    const asked = { plugins: 0, calls: [], replaced: [], presented: 0, every: 0, frames: 0 };
+    // (`said`: each call with what it was given. `kept`: every name the device's own store was asked for or given.
+    // `shown`: whether the page is shown to the person, and `visibility`: who the layer asked to be told when that changes.)
+    const asked = { plugins: 0, calls: [], said: [], replaced: [], presented: 0, every: 0, frames: 0, kept: [], shown: true, visibility: [] };
     const plugin = {
-        call: async (method, args) => (asked.calls.push(method), answer ? answer(method, args) : {}),
+        call: async (method, args) => (asked.calls.push(method), asked.said.push([method, JSON.parse(JSON.stringify(args || {}))]), answer ? answer(method, args) : {}),
         on() {},
         onSession() {},
     };
@@ -61,6 +63,8 @@ const run = async ({ top, hello, answer, page }) => {
             ready: Promise.resolve(hello),
             peer: { onMessage() {}, present: async () => void asked.presented++, isPresent: async () => false, send: async () => {} },
             every: () => void asked.every++,
+            visible: () => asked.shown,
+            onVisibility: (handler) => void asked.visibility.push(handler),
         },
         onlyInHome: () => (top ? (asked.replaced.push("to Home"), true) : false),
         quietField: (input) => input,
@@ -70,7 +74,7 @@ const run = async ({ top, hello, answer, page }) => {
         window,
         __library: library,
         location: { pathname: "/", search: "?open=dev", hash: "#x", replace: (to) => asked.replaced.push(to) },
-        localStorage: { getItem: () => null, setItem() {}, removeItem() {}, length: 0, key: () => null },
+        localStorage: { getItem: (name) => (asked.kept.push(name), null), setItem: (name) => void asked.kept.push(name), removeItem: (name) => void asked.kept.push(name), length: 0, key: () => null },
         // (`page`: the page's own element, `#app`, and the browser's frames, for a test that holds what waits for a picture.)
         document: { createElement: () => (asked.frames++, {}), ...(page ? { getElementById: (id) => (id === "app" ? page.app : null) } : {}) },
         ...(page ? { requestAnimationFrame: page.frame } : {}),
@@ -167,4 +171,109 @@ test("a team is answered without its names, which are asked for only after the p
     assert.deepEqual((await soon(data.team("t1"))).people.map((p) => p.name), ["alice", "bob"]);
     await pass(5);
     assert.deepEqual([asked.calls.filter((method) => method === "names").length, told], [3, ["t1"]]);
+});
+
+// ---- how far the person has read: the plugin's, and nowhere else ----
+const fractally = { id: "t1", name: "Fractally", people: [{ account: "alice-4821", name: "alice-4821" }, { account: "bobby-7302", name: "bobby-7302" }], channels: [{ id: "general", name: "general", about: "" }, { id: "dev", name: "dev", about: "" }], direct: ["bobby-7302"], unread_from: [] };
+const line = (id, author) => ({ id, author, at_ms: 1_800_000_000_000, text: id, edited: false, mentions: [], pictures: [], reactions: [], parent: "", also: false, saved: false, thread_count: 0, thread_last_ms: 0, thread_people: [], history_days: null });
+const teamsPlugin = (more) => (method, args) => {
+    const said = more && more(method, args);
+    if (said !== undefined) return said;
+    if (method === "session") return { account: "alice-4821", name: "alice-4821" };
+    if (method === "team") return fractally;
+    if (method === "unread") return [{ conversation: "dev", count: 3 }, { conversation: "@bobby-7302", count: 1 }];
+    if (method === "lines") return args.conversation === "dev" ? [line("m1", "bobby-7302"), line("m2", "alice-4821"), line("m3", "bobby-7302")] : [];
+    if (method === "names") return false;
+    return [];
+};
+
+test("how many messages wait in each conversation is the plugin's count: asked once for the team, and nothing of it is kept on the device", async () => {
+    const { asked, data } = await run({ top: false, hello: { account: "alice-4821", supervisor: true }, answer: teamsPlugin() });
+    await data.session();
+    const team = await data.team("t1");
+    assert.deepEqual(team.channels.map((c) => [c.id, c.unread]), [["general", 0], ["dev", 3]]);
+    assert.deepEqual(team.direct.map((d) => [d.id, d.unread]), [["@bobby-7302", 1]]);
+    assert.deepEqual(asked.said.filter(([method]) => method === "unread" || method === "lines"), [["unread", { team: "t1" }]]);
+    await data.lines("t1", "dev");
+    // (What was typed and not sent is the one thing the page keeps: `teams-draft/...`.)
+    assert.deepEqual(asked.kept.filter((name) => !name.startsWith("teams-draft/")), []);
+});
+
+test("the count of a team is not held up by a count that fails: its conversations are listed with none", async () => {
+    const { data } = await run({ top: false, hello: { account: "alice-4821", supervisor: true }, answer: teamsPlugin((method) => (method === "unread" ? Promise.reject(new Error("host: not now")) : undefined)) });
+    await data.session();
+    assert.deepEqual((await data.team("t1")).channels.map((c) => [c.id, c.unread]), [["general", 0], ["dev", 0]]);
+});
+
+test("a conversation on screen is said to be seen as far as its newest line, before its lines are answered; a page that is not shown says nothing", async () => {
+    let read = null;
+    const answer = teamsPlugin((method) => (method === "mark_read" ? new Promise((resolve, reject) => (read = { resolve, reject })) : undefined));
+    const { asked, data } = await run({ top: false, hello: { account: "alice-4821", supervisor: true }, answer });
+    await data.session();
+    const turn = () => new Promise((resolve) => setImmediate(resolve));
+    // SHOWN: the newest line the page is given, whoever wrote it. The lines are not answered before the plugin
+    // has taken it (the lists that follow count from it).
+    let answered = null;
+    void data.lines("t1", "dev").then((lines) => (answered = Array.from(lines, (l) => l.id)));
+    await turn();
+    assert.deepEqual(asked.said.filter(([method]) => method === "mark_read"), [["mark_read", { team: "t1", conversation: "dev", line: "m3" }]]);
+    assert.equal(answered, null);
+    read.resolve(true);
+    await turn();
+    assert.deepEqual(answered, ["m1", "m2", "m3"]);
+    // The plugin could not take it: the lines are answered all the same.
+    answered = null;
+    void data.lines("t1", "dev").then((lines) => (answered = Array.from(lines, (l) => l.id)));
+    await turn();
+    read.reject(new Error("host: not now"));
+    await turn();
+    assert.deepEqual(answered, ["m1", "m2", "m3"]);
+    // A conversation with nothing in it: nothing was seen.
+    assert.equal((await data.lines("t1", "general")).length, 0);
+    // NOT SHOWN (behind another app, or the tab is not in front): the lines are read, and nobody has seen them.
+    asked.shown = false;
+    assert.equal((await data.lines("t1", "dev")).length, 3);
+    assert.equal(asked.said.filter(([method]) => method === "mark_read").length, 2);
+});
+
+test("shown to the person again, the page is told to read what is on screen again", async () => {
+    const { asked, data } = await run({ top: false, hello: { account: "alice-4821", supervisor: true }, answer: teamsPlugin() });
+    const told = [];
+    data.on("changed", (detail) => told.push(detail.team));
+    await data.session();
+    assert.equal(asked.visibility.length, 1);
+    const [shownAgain] = asked.visibility;
+    // (No team is on screen yet: there is nothing to read again.)
+    shownAgain(true);
+    assert.deepEqual(told, []);
+    await data.team("t1");
+    shownAgain(false);
+    assert.deepEqual(told, []);
+    shownAgain(true);
+    assert.deepEqual(told, ["t1"]);
+});
+
+// ---- a conversation's own place in the page ----
+test("the page opens at the team and the conversation its address names, and never at a conversation of another team", () => {
+    const teams = [{ id: "aa", name: "Garden" }, { id: "bb", name: "Orchard" }];
+    const rows = [
+        ["", { team: "aa", open: "" }],
+        ["?open=dev", { team: "aa", open: "dev" }],
+        ["?team=bb&open=plans", { team: "bb", open: "plans" }],
+        ["?team=bb&open=@bobby-7302", { team: "bb", open: "@bobby-7302" }],
+        ["?team=bb", { team: "bb", open: "" }],
+        // A team the person is not in: their first team, and not the conversation that was asked for in the other.
+        ["?team=cc&open=plans", { team: "aa", open: "" }],
+    ];
+    for (const [search, at] of rows) assert.deepEqual(ways.place(search, teams), at, search);
+    assert.deepEqual(ways.place("?team=aa&open=plans", []), { team: "", open: "" });
+});
+
+test("a team opens in the conversation asked for where it has it, else in general, else in its first channel", () => {
+    const team = { channels: [{ id: "dev", name: "dev" }, { id: "general", name: "general" }], direct: [{ id: "@bobby-7302" }] };
+    assert.equal(ways.opens(team, "dev"), "dev");
+    assert.equal(ways.opens(team, "@bobby-7302"), "@bobby-7302");
+    for (const asked of ["", undefined, "plans", "@carol-5503"]) assert.equal(ways.opens(team, asked), "general", String(asked));
+    assert.equal(ways.opens({ channels: [{ id: "dev", name: "dev" }], direct: [] }, ""), "dev");
+    assert.equal(ways.opens({ channels: [], direct: [] }, "dev"), "");
 });

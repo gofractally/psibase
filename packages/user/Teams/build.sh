@@ -75,9 +75,12 @@ test)
     rust_cache
     # (For this computer, not for wasm: the workspace's own default is the chain's target.)
     (cd .. && cargo test --offline --target "$(rustc -vV | sed -n 's/^host: //p')" -p teams-client-api -p teams-client-plugin -p teams-cli-view)
-    # What typing into a field with a form makes of it (site/js/typed.js); where the page is and what a refusal
-    # says (site/js/ways.js); what the pages and the package say of themselves (tests/site.test.cjs).
-    node --test tests/typed.test.cjs tests/ways.test.cjs tests/site.test.cjs
+    # What typing into a field with a form makes of it (site/js/typed.js); where the page is, what a refusal
+    # says, what the page tells the plugin of the person's reading and where it opens (site/js/ways.js,
+    # site/js/data.js); what the pages and the package say of themselves (tests/site.test.cjs); and what Home
+    # shows of the app's badge, from what the plugin was played to say (tests/badge.test.mjs: the pages'
+    # library is TypeScript, which node reads from 22.18 on).
+    node --test tests/typed.test.cjs tests/ways.test.cjs tests/site.test.cjs tests/badge.test.mjs
     ;;
 *)
     echo "usage: ./build.sh preview | preview-check | test" >&2

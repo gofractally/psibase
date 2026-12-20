@@ -739,12 +739,16 @@
         }
         draw();
     };
-    const openTeam = async (id) => {
+    // `conversation`: the one the address asks for (js/ways.js `place`); where the team has no such one, and
+    // without it, the team opens in its first channel. Nothing else is opened on the way: what is opened is read.
+    const openTeam = async (id, conversation) => {
         state.team = await data.team(id);
         state.thread = null;
         state.view = null;
-        const first = state.team.channels.find((c) => c.name === "general") || state.team.channels[0];
-        await openConversation(first.id, true);
+        const first = window.TeamsWays.opens(state.team, conversation);
+        const asked = !!conversation && first === conversation;
+        await openConversation(first, !asked);
+        return asked;
     };
     const openConversation = async (id, quiet) => {
         state.view = { kind: "conversation", id };
@@ -810,11 +814,10 @@
         }
         if (!state.teams.length) return draw(), createTeam();
         pane("side");
-        await openTeam(state.teams[0].id);
-        // What the address asks for (the mock's pictures use it): ?open=<conversation>&thread=<n>&show=<dialog>
-        const ask = new URLSearchParams(location.search);
-        if (ask.get("open")) await openConversation(ask.get("open"));
-        else pane(window.matchMedia("(max-width: 700px)").matches ? "side" : "main");
+        // What the address asks for: a conversation's own place, ?team=<id>&open=<conversation> (a notice of the
+        // app's icon leads there; js/ways.js `place`). (The mock's pictures use ?open=<conversation> alone.)
+        const ask = window.TeamsWays.place(location.search, state.teams);
+        if (!(await openTeam(ask.team, ask.open))) pane(window.matchMedia("(max-width: 700px)").matches ? "side" : "main");
     })();
     window.TeamsPage = { state, openConversation, openThread, openList, createTeam, createChannel, invitePeople, joinTeam };
 })();
