@@ -170,11 +170,17 @@ body[data-width="narrow"] .choice small { font-size: 15px; }
 .star { flex: none; width: 32px; height: 32px; border: 0; border-radius: 8px; background: none; color: var(--dim); font-size: 16px; line-height: 1; }
 .star[aria-pressed="true"] { color: var(--warn); }
 .star:hover { background: var(--hi); }
+/* THE OPEN APPS (net-panel.ts): an app's row and, at its end, its close. The close is always drawn: a phone has no hover. */
+.open-row { display: flex; align-items: center; }
+.open-row .item { flex: 1; }
+.close { flex: none; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--dim); font-size: 18px; line-height: 1; }
+.close:hover { background: var(--hi); color: var(--text); }
+.close:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
 /* The fuel section: one link. */
 .fuel-row { display: block; }
 .fuel-row .line { display: flex; justify-content: space-between; gap: 8px; }
 .fuel-row .fuel { margin-top: 6px; }
-/* The favourites as a grid (a phone). */
+/* The open apps as a grid (a phone). */
 .grid { display: none; }
 
 body[data-width="narrow"] .item { min-height: 44px; padding: 6px 10px; }
@@ -186,12 +192,18 @@ body[data-width="narrow"] .head { font-size: 13px; min-height: 44px; padding-lef
 body[data-width="narrow"] .link { font-size: 15px; text-transform: none; letter-spacing: 0; color: var(--acc); min-height: 44px; min-width: 44px; padding: 0 10px; }
 body[data-width="narrow"] .star { width: 44px; height: 44px; font-size: 20px; }
 body[data-width="narrow"] .said { padding: 4px 10px 10px; font-size: 15px; }
-body[data-width="narrow"] .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px 4px; padding: 4px; }
-body[data-width="narrow"] .cell { display: grid; justify-items: center; align-content: start; gap: 5px; min-height: 84px; min-width: 44px; padding: 6px 2px; border: 0; border-radius: 12px; background: none; color: var(--dim); font-size: 12px; line-height: 1.2; text-decoration: none; }
-body[data-width="narrow"] .cell.on { color: var(--text); }
+/* (Three across: a cell is wide enough for its close to stand in its corner, 44 x 44, clear of most of the icon.) */
+body[data-width="narrow"] .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px 4px; padding: 4px; }
+body[data-width="narrow"] .cell { display: grid; justify-items: center; align-content: start; gap: 5px; width: 100%; min-height: 92px; min-width: 44px; padding: 14px 2px 6px; border: 0; border-radius: 12px; background: none; color: var(--dim); font-size: 12px; line-height: 1.2; text-decoration: none; }
+body[data-width="narrow"] .cell.on { background: var(--hi); color: var(--text); }
 body[data-width="narrow"] .cell .mark { width: 56px; height: 56px; border-radius: 14px; font-size: 22px; }
 body[data-width="narrow"] .cell span:last-child { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 body[data-width="narrow"] .rows { display: none; }
+/* A cell's close: the whole corner takes the press, and what is drawn in it is a small round ×. */
+body[data-width="narrow"] .open-cell { position: relative; min-width: 0; }
+body[data-width="narrow"] .close { width: 44px; height: 44px; font-size: 22px; }
+body[data-width="narrow"] .open-cell .close { position: absolute; top: 0; right: 0; border-radius: 12px; background: none; }
+body[data-width="narrow"] .open-cell .close span { display: grid; place-items: center; width: 22px; height: 22px; padding: 0 0 1px; border: 1px solid var(--line); border-radius: 50%; background: var(--bar); color: var(--text); font-size: 15px; line-height: 1; box-shadow: 0 1px 5px rgba(0, 0, 0, .28); }
 
 /* ---- the stage ----
    As large as the window less the bar (and, on a phone, less the strip the device keeps at the bottom: an app's

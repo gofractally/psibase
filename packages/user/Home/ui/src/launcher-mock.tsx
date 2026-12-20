@@ -2,7 +2,13 @@
 // the sample of hooks-dummy.ts made a little larger (enough apps for two pages and a folder). What the page around
 // the launcher does here is what Home's page does with the live hooks: hands it the person's apps as they are
 // watched, opens what is pressed, asks the store to add and remove, and keeps the layout when the person is done
-// arranging (here: on this device only). The bar is a picture; the strip at the foot is the mock's own.
+// arranging (here: on this device only). The strip at the foot is the mock's own.
+//
+// THE NETWORK'S BUTTON OPENS HOME'S OWN PANEL (net-panel.ts): THE OPEN APPS, the one most recently in front first, each
+// with its close, as Home's page draws and keeps them (open-apps.ts). An app is open here from the first press on it
+// until its close: its page is a stand-in of the mock's own that stays as it was left while another app is in front
+// ("Next page" turns it), and a close takes it away, so that the app opens at its first page again. What the mock
+// holds of each open app is noted on the page (`data-open`). The account's button is a picture: it opens nothing.
 //
 // ACTING IN THE BACKGROUND is here too, as Home will have it: the question's sheet (background.tsx) over the stage,
 // and the switches (background-settings.ts) in Home's own settings frame (settings.ts), section "Apps". The dummy
@@ -18,7 +24,13 @@
 // (`data-missed`, `data-told`).
 //
 // THE STATES A FRAGMENT OF THE ADDRESS OPENS (each is the same however the page was left before):
-//   #plain                 the launcher as a new person meets it: nothing kept
+//   (none)                 the sample: a folder, two pages, and three apps open behind Home
+//   #plain                 the launcher as a new person meets it: nothing kept, no app open
+//   #starred               a person who had starred apps before the home screen could be arranged, and never arranged
+//                          it: their starred apps first, in their starred order (starred.ts); no app open
+//   #starred-arranged      the same person once they arranged it: their layout rules, and the two apps they got since
+//                          stand at its end in the store's order, whatever was starred
+//                          (these three are read when the page is loaded, not when the fragment changes)
 //   #ask                   an app asks
 //   #ask-long              an app with a long name asks, with the longest reason an app can give
 //   #ask-two               two apps ask, one after the other
@@ -67,15 +79,22 @@ import { dummy } from "./hooks-dummy";
 import * as L from "./launcher-layout";
 import "./launcher-mock.css";
 import { type LauncherApp, mountLauncher } from "./launcher-mount";
+import { NET_CLOSE, netPanel } from "./net-panel";
+import { type Books, openApps } from "./open-apps";
+import { pressHold } from "./press-hold";
 import { settingsView } from "./settings";
 import { shownFor } from "./settings-core";
 import { sheetTurns } from "./sheet-turns";
 import { mountNotices, mountSigned } from "./signed";
 import { type SignedSwitches, signedSwitches } from "./signed-core";
 import { SIGNED_AGAIN, SIGNED_DO, signedBeside, signedRows } from "./signed-settings";
+import { seeded } from "./starred";
 import { STORE_APP, type StoreCard } from "./store";
+import { websiteRow } from "./website";
 
 const hooks = dummy.hooks;
+/** `#starred-arranged` in the address (read when the page is loaded): a person who arranged their home screen, had starred apps before, and got two apps since. */
+const ARRANGED_SINCE = location.hash === "#starred-arranged";
 const $ = <E extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as E;
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, ...kids: (Node | string)[]) => {
     const made = document.createElement(tag);
@@ -166,9 +185,18 @@ const ACT_WORDS: Record<string, string> = {
     teams: "Kept you in the call",
 };
 const ACT_FUEL = "40000";
+/** The network, as the bar's picture names it; and where its website would be. */
+const NETWORK = "Psibase";
+const SITE = { protocol: "https:", host: "home.psibase.example" };
+/** The apps that are open behind Home when the sample is first shown, the one most recently in front first. */
+const OPEN_AT_START = ["mail", "forum", "tokens"];
+/** What the person had starred before (the old setting, in the order they starred), in the states that say so; and the apps they got since they arranged their home screen, in the store's order. */
+const STARS = ["psitube", "activity", "forum"];
+const GOT_SINCE = ["names", "polls"];
+const STARS_ARRANGED = ["polls", ...STARS];
 const seed = () => {
     for (const one of MORE) if (!dummy.data.listing.some((c) => c.account === one.account)) dummy.data.listing.push(one);
-    dummy.data.mine = L.appsOf(START);
+    dummy.data.mine = [...L.appsOf(START), ...(ARRANGED_SINCE ? GOT_SINCE : [])];
     dummy.data.background = ASKED();
     dummy.said("myApps");
     dummy.said("apps");
@@ -178,8 +206,10 @@ const seed = () => {
 // ---------------------------------------------------------------------------------------------------------
 // WHAT IS KEPT. In Home the layout is the person's setting; here, this browser's store.
 const KEPT = "home.launcher.mock.v1";
-/** `#plain` in the address: as a new person meets it, with no layout kept (every app on one page, in the store's order). */
-const PLAIN = location.hash === "#plain";
+/** `#plain` in the address: as a new person meets it, with no layout kept (every app on one page, in the store's order). `#starred`: the same, for a person who had starred apps before. */
+const PLAIN = location.hash === "#plain" || location.hash === "#starred";
+/** The stars of before, as the person's settings would still hold them (starred.ts): only in the two states that say so. */
+const starred: readonly string[] | undefined = location.hash === "#starred" ? STARS : ARRANGED_SINCE ? STARS_ARRANGED : undefined;
 const read = (): L.Layout | undefined => {
     try {
         const stored: unknown = JSON.parse(localStorage.getItem(KEPT) ?? "null");
@@ -198,6 +228,8 @@ let listed: StoreCard[] = [];
 /** What the stage shows: the launcher, the store's list, Settings, or an open app (its account). */
 let view = "home";
 const OWN = ["home", "store", "settings"];
+/** The app in front; undefined: one of Home's own pages. */
+const front = () => (OWN.includes(view) ? undefined : view);
 /** The section of Settings the address or the person chose ("": none yet). */
 let section = "";
 /** A sheet of the dock's own is up (which of the two): what is under it takes no press and no key. */
@@ -214,6 +246,102 @@ let turn = 0;
 
 const launcher = mountLauncher($("launcher-root"));
 const nameOf = (app: string) => apps.find((one) => one.app === app)?.name ?? listed.find((c) => c.account === app)?.name ?? OTHER_NAMES[app] ?? app;
+const lineOf = (app: string) => apps.find((one) => one.app === app)?.about ?? listed.find((c) => c.account === app)?.line ?? "";
+
+// ---------------------------------------------------------------------------------------------------------
+// THE OPEN APPS, held as Home's page holds them (open-apps.ts `Books`): for each a frame, and what the dock keeps of a
+// page beside it. A frame here is the mock's stand-in for an app's page: which page it is at, and a press that turns it.
+const books: Books<HTMLElement, { path: string }> = { frames: new Map(), titles: new Map(), heights: new Map(), greeted: new Map(), silent: new Set(), slots: new Map(), left: new Set() };
+const PAGE_TALL = 600;
+const pageOf = (frame: HTMLElement) => Number(frame.dataset.page);
+const turnTo = (frame: HTMLElement, page: number) => {
+    const app = frame.dataset.frame ?? "";
+    frame.dataset.page = String(page);
+    frame.replaceChildren(el("p", { class: "mock-page" }, `Page ${page}`), el("button", { class: "press quiet mock-next", type: "button" }, "Next page"));
+    // (What a page says of itself, as an app's page says it to the dock.)
+    books.titles.set(app, `Page ${page}`);
+    books.heights.set(app, PAGE_TALL * page);
+};
+/** The app's page is loaded: a new frame, at its first page. */
+const load = (app: string) => {
+    const frame = el("section", { class: "mock-frame", "data-frame": app });
+    books.frames.set(app, frame);
+    books.slots.set(app, { path: "/" });
+    books.greeted.set(app, 1);
+    turnTo(frame, 1);
+    $("mock-frames").append(frame);
+};
+const open = openApps<HTMLElement, { path: string }>({
+    books,
+    // (A page of the mock's has nothing open through the dock, and nothing of the mock's is on top of the stage for an app.)
+    forget: () => undefined,
+    front,
+    onTop: () => undefined,
+    unkept: () => undefined,
+    home: () => home(),
+    draw: () => draw(),
+});
+/** The app is brought to the front: loaded if it is not open, as it was left if it is. */
+const show = (app: string) => {
+    if (app === STORE_APP) view = "store";
+    else {
+        if (!books.frames.has(app)) load(app);
+        view = app;
+    }
+    draw();
+};
+/** The apps that are open when the sample is first shown (and again after "Reset"): loaded behind Home. */
+const openAtStart = () => {
+    for (const app of [...books.frames.keys()]) open.drop(app);
+    open.clear();
+    if (PLAIN || ARRANGED_SINCE) return;
+    for (const app of OPEN_AT_START) load(app);
+    for (const app of [...OPEN_AT_START].reverse()) open.seen(app);
+};
+
+// ---------------------------------------------------------------------------------------------------------
+// THE NETWORK'S PANEL (net-panel.ts), opened by the bar's first button and drawn as Home's page draws it: not under a
+// press that is on its way inside it (press-hold.ts).
+let panelUp = false;
+const fillPanel = () => {
+    if (!panelUp) return;
+    const holder = el(
+        "div",
+        {},
+        ...netPanel(el, mark, {
+            narrow: document.body.dataset.width === "narrow",
+            first: [],
+            open: open.list().map((app) => ({ app, name: nameOf(app), about: lineOf(app) })),
+            front: front(),
+            website: websiteRow(NETWORK, SITE),
+        }),
+    );
+    const section = $("panel-net");
+    if (section.dataset.html === holder.innerHTML) return;
+    section.dataset.html = holder.innerHTML;
+    section.replaceChildren(...holder.childNodes);
+};
+const panelHold = pressHold($("panel-net"), window, fillPanel);
+const drawPanel = () => {
+    const section = $("panel-net");
+    section.classList.toggle("open", panelUp);
+    section.toggleAttribute("inert", !panelUp);
+    if (panelUp) document.body.dataset.panel = "net";
+    else delete document.body.dataset.panel;
+    document.getElementById("net")?.setAttribute("aria-expanded", String(panelUp));
+    if (panelUp) panelHold.draw();
+};
+const openPanel = () => {
+    panelUp = true;
+    drawPanel();
+};
+const closePanel = () => {
+    if (!panelUp) return;
+    const within = $("panel-net").contains(document.activeElement);
+    panelUp = false;
+    drawPanel();
+    if (within) $("net").focus({ preventScroll: true });
+};
 /** An app as Home's own sentences name it: its account first (arrive.ts `namedApp`). */
 const named = (app: string) => namedApp(app, nameOf(app));
 
@@ -330,7 +458,7 @@ const fillTop = () => {
         return bar;
     };
     $("top").replaceChildren(
-        el("div", { class: "l" }, el("button", { id: "net", class: "btn", type: "button", "aria-label": "Psibase: your apps" }, el("span", { class: "mark plain", "aria-hidden": "true" }, "⌂"), el("b", {}, "Psibase"), el("span", { class: "caret", "aria-hidden": "true" }, "▾"))),
+        el("div", { class: "l" }, el("button", { id: "net", class: "btn", type: "button", "aria-label": `${NETWORK}: your apps`, "aria-haspopup": "true", "aria-expanded": String(panelUp), "aria-controls": "panel-net" }, el("span", { class: "mark plain", "aria-hidden": "true" }, "⌂"), el("b", {}, NETWORK), el("span", { class: "caret", "aria-hidden": "true" }, "▾"))),
         el("span", { class: "slash", "aria-hidden": "true" }, "/"),
         el("div", { id: "here" }),
         el("span", { class: "grow" }),
@@ -381,6 +509,20 @@ const draw = () => {
     $("mock-app").hidden = OWN.includes(view);
     $("here").replaceChildren(...(view === "home" ? HERE_HOME() : view === "settings" ? HERE_SETTINGS() : [mark(view === "store" ? STORE_APP : view, nameOf(view === "store" ? STORE_APP : view)), el("b", {}, nameOf(view === "store" ? STORE_APP : view))]));
     if (!OWN.includes(view)) $("mock-app-body").replaceChildren(mark(view, nameOf(view)), el("h1", {}, nameOf(view)));
+    // (Of the open apps' pages the one in front is shown; each is as it was left. And the panel says which are open.)
+    open.seen(front());
+    for (const [app, frame] of books.frames) frame.classList.toggle("on", app === view);
+    document.documentElement.dataset.open = JSON.stringify({
+        list: open.list(),
+        front: front() ?? null,
+        frames: [...document.querySelectorAll<HTMLElement>("#mock-frames .mock-frame")].map((frame) => frame.dataset.frame),
+        pages: Object.fromEntries([...books.frames].map(([app, frame]) => [app, pageOf(frame)])),
+        titles: Object.fromEntries(books.titles),
+        heights: Object.fromEntries(books.heights),
+        greeted: [...books.greeted.keys()],
+        slots: [...books.slots.keys()],
+    });
+    drawPanel();
     $("mock-net").setAttribute("aria-pressed", String(net));
     $("mock-settings").setAttribute("aria-pressed", String(view === "settings"));
     $<HTMLButtonElement>("mock-ask").disabled = !nextAsker();
@@ -403,22 +545,19 @@ const draw = () => {
             named,
             capacity: () => (dummy.data.fuel.enabled ? dummy.data.fuel.capacity : undefined),
             // (A press on the notice of a transaction this browser did not send opens the app that may read the record.)
-            open: (app) => {
-                view = app === STORE_APP ? "store" : app;
-                draw();
-            },
+            open: (app) => show(app),
         },
     );
     launcher.draw(`${dummy.data.account} ${turn}`, {
-        apps,
+        // (Never arranged, by a person who had starred apps before: those first. starred.ts.)
+        apps: seeded(apps, { ...(kept ? { launcher: kept } : {}), ...(starred ? { favourites: starred } : {}) }),
         kept,
         store: STORE_APP,
         offer: net,
         shown: view === "home",
-        hasKeys: () => view === "home" && !asking,
+        hasKeys: () => view === "home" && !asking && !panelUp,
         onOpen: (app) => {
-            view = app === STORE_APP ? "store" : app;
-            draw();
+            show(app);
             $(view === "store" ? "store-back" : "mock-app-back").focus({ preventScroll: true });
         },
         // (The store's word takes a moment, as it does on a network: the icon is seen to leave before it comes.)
@@ -442,6 +581,40 @@ const home = () => {
 };
 document.addEventListener("click", (event) => {
     const target = event.target as Element;
+    // THE NETWORK'S BUTTON AND ITS PANEL. A close takes the app's frame away and the panel stays; a row brings its app
+    // to the front; a press anywhere else than in the panel closes it.
+    if (target.closest("#net")) return panelUp ? closePanel() : openPanel();
+    const inPanel = target.closest("#panel-net");
+    if (!inPanel && panelUp) closePanel();
+    const closes = inPanel ? target.closest<HTMLElement>(`[${NET_CLOSE}]`) : null;
+    if (closes) {
+        // (The keyboard stays in the list: on the close that took this one's place, or on what stands first.)
+        const at = [...$("panel-net").querySelectorAll(`[${NET_CLOSE}]`)].indexOf(closes);
+        open.close(closes.getAttribute(NET_CLOSE) ?? "");
+        if (event.detail === 0) {
+            const left = $("panel-net").querySelectorAll<HTMLElement>(`[${NET_CLOSE}]`);
+            (left[Math.min(at, left.length - 1)] ?? $("panel-net").querySelector<HTMLElement>("button, a"))?.focus({ preventScroll: true });
+        }
+        return;
+    }
+    const row = inPanel ? target.closest<HTMLElement>("[data-open], [data-do], a") : null;
+    if (row) {
+        // (The mock has no website of the network's to go to: the row is drawn, and leads nowhere.)
+        if (row.tagName === "A") return event.preventDefault();
+        closePanel();
+        if (row.dataset.open) {
+            show(row.dataset.open);
+            return $("mock-app-back").focus({ preventScroll: true });
+        }
+        if (row.dataset.do === "net-store") return show(STORE_APP);
+        return home();
+    }
+    // (An open app's page, the mock's stand-in: "Next page" turns it, and it stays so while the app is open.)
+    const next = target.closest(".mock-next")?.closest<HTMLElement>(".mock-frame");
+    if (next) {
+        turnTo(next, pageOf(next) + 1);
+        return draw();
+    }
     if (target.closest("#store-back, #mock-app-back")) return home();
     const add = target.closest<HTMLElement>("[data-add]");
     if (add?.dataset.add) {
@@ -450,10 +623,9 @@ document.addEventListener("click", (event) => {
         void hooks.addApp(app).then(() => $("store-list").querySelector<HTMLElement>(`[data-open="${app}"]`)?.focus({ preventScroll: true }));
         return;
     }
-    const open = target.closest<HTMLElement>("#store-list [data-open]");
-    if (open?.dataset.open) {
-        view = open.dataset.open;
-        draw();
+    const opens = target.closest<HTMLElement>("#store-list [data-open]");
+    if (opens?.dataset.open) {
+        show(opens.dataset.open);
         return $("mock-app-back").focus({ preventScroll: true });
     }
     if (target.closest("#mock-net")) {
@@ -505,10 +677,12 @@ document.addEventListener("click", (event) => {
         keeps = 0;
         net = true;
         turn++;
+        openAtStart();
         home();
     }
 });
 document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && panelUp) return closePanel();
     if (event.key === "Escape" && view !== "home" && !asking) {
         event.preventDefault();
         home();
@@ -516,6 +690,8 @@ document.addEventListener("keydown", (event) => {
 });
 window.addEventListener("resize", () => {
     document.body.dataset.width = widthClass(window.innerWidth);
+    // (The panel is a list or a grid by the width.)
+    drawPanel();
 });
 
 /** The state the address's fragment names (the list at the top of this file); none of them: the page as it is. */
@@ -609,6 +785,7 @@ window.addEventListener("hashchange", toState);
 
 seed();
 fillTop();
+openAtStart();
 hooks.myApps((now) => {
     if (!now.data) return;
     apps = now.data.map((c) => ({ app: c.account, name: c.name, about: c.line }));
