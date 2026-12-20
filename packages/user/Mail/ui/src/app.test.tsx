@@ -518,3 +518,59 @@ describe("what the person is told", () => {
         expect(css).not.toMatch(/color-scheme:\s*(dark|light)\s*;/);
     });
 });
+
+// ONE LETTER THAT CANNOT BE DRAWN costs its own row and nothing else (issue 2836). The values are written by
+// hand: a subject that is no text, and a letter's text that is no text, neither of which the page's types allow.
+describe("a letter that cannot be drawn", () => {
+    it("says so in its own row, keeps what the machinery said behind Details, and the other rows stay", async () => {
+        plugin.inboxLetters = [letter(1, "alice", "Lunch on Friday", "noon?"), letter(2, "mallory", null as unknown as string, "x"), letter(3, "dave", "Maps", "the old one")];
+        await draw();
+        let items = $$(".rows > li");
+        expect(items).toHaveLength(3);
+        expect(items[0].querySelector(".row .who")?.textContent).toBe("alice");
+        expect(items[0].querySelector(".row .subject")?.textContent).toBe("Lunch on Friday");
+        expect(items[2].querySelector(".row .who")?.textContent).toBe("dave");
+        expect(items[2].querySelector(".row .subject")?.textContent).toBe("Maps");
+        expect($$(".row")).toHaveLength(2);
+        expect(items[1].querySelector(".row")).toBeNull();
+        expect(items[1].querySelector(".trouble > p")?.textContent).toBe("This letter cannot be shown.");
+        // What the machinery said is kept where a refusal's detail is: that null has no `trim`.
+        expect(items[1].querySelector(".trouble details p")?.textContent).toMatch(/null/);
+        expect(items[1].querySelector(".trouble details p")?.textContent).toMatch(/trim/);
+        // The rest of the page is the page: the folder, its count, and a row that still opens.
+        expect($(".list h2")?.textContent).toBe("Inbox");
+        expect($(".folder .count")?.textContent).toBe("3");
+        // THE NEXT READ says the letter with a subject that is one: its row is drawn, and nothing is left of the refusal.
+        plugin.inboxLetters = [letter(1, "alice", "Lunch on Friday", "noon?"), letter(2, "mallory", "Mended", "x"), letter(3, "dave", "Maps", "the old one")];
+        await press(button("Check"));
+        expect($$(".row").map((row) => row.querySelector(".subject")?.textContent)).toEqual(["Lunch on Friday", "Mended", "Maps"]);
+        expect($(".rows .trouble")).toBeNull();
+        items = $$(".rows > li");
+        await press(items[2].querySelector(".row"));
+        expect(view()).toBe("letter");
+        expect($(".letter h1")?.textContent).toBe("Maps");
+    });
+
+    it("says so where the letter would be read, with the way back, and the list stays", async () => {
+        plugin.inboxLetters = [letter(1, "alice", "Lunch on Friday", "noon?"), { ...letter(2, "mallory", "Open me", "please"), body: {} as unknown as string }];
+        await draw();
+        expect($$(".row")).toHaveLength(2);
+        await press($$(".row")[1]);
+        expect(view()).toBe("letter");
+        expect($(".pane .letter h1")).toBeNull();
+        expect($(".pane .trouble > p")?.textContent).toBe("This letter cannot be shown.");
+        expect($(".pane .trouble details p")?.textContent).toMatch(/Objects are not valid as a React child/);
+        expect($$(".row")).toHaveLength(2);
+        expect($$(".row")[0].querySelector(".who")?.textContent).toBe("alice");
+        // Another letter is read in the same place: one letter's refusal is not the next one's.
+        await press(button("Back"));
+        expect(view()).toBe("list");
+        // And where the list is beside the letter, by a press on another row with no way back taken first.
+        await press($$(".row")[1]);
+        expect($(".pane .trouble > p")?.textContent).toBe("This letter cannot be shown.");
+        await press($$(".row")[0]);
+        expect($(".pane .trouble")).toBeNull();
+        expect($(".pane .letter h1")?.textContent).toBe("Lunch on Friday");
+        expect($(".pane .letter .body")?.textContent).toBe("noon?");
+    });
+});

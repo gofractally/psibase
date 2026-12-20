@@ -24,6 +24,7 @@ import type { ClientPluginState } from "@psibase/common-lib";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { Drawn } from "@/drawn";
 import { type Draft, MAX_BODY, MAX_SUBJECT, asOf, cleanTo, emptyDraft, fullTime, letterAt, listTime, replyTo, sentWords, subjectOf, unreadCount, whyNot } from "@/lib";
 import { type Inbox, type MailPlugin, type Row as Listed, SENT, type Sent } from "@/plugin";
 
@@ -51,6 +52,8 @@ type Trouble = { words: string; details: string };
 const troubleOf = (words: string, error: unknown): Trouble => ({ words, details: error instanceof Error ? error.message : String(error) });
 
 const NOT_READ = "Your letters could not be read just now.";
+/** In the place of ONE letter that cannot be drawn (`Drawn`): its row in a list, or where it would be read. */
+const NOT_SHOWN = "This letter cannot be shown.";
 const SENT_NOT_READ = "The letters you sent could not be read just now.";
 
 const TroubleLine = ({ trouble }: { trouble: Trouble }) => (
@@ -329,8 +332,19 @@ const Mailbox = ({ plugin, user, onShown, now, asked }: { plugin: MailPlugin; us
                     </div>
                 ) : (
                     <ul className="rows">
+                        {/* EACH ROW IN A BOUNDARY OF ITS OWN: a letter that cannot be drawn says so in its row, and the others stay. */}
                         {letters.map((letter) => (
-                            <Row key={`${letter.from}.${letter.id}`} letter={letter} folder={folder} open={letter.id === open} now={at} onOpen={() => openLetter(letter)} />
+                            <Drawn
+                                key={`${letter.from}.${letter.id}`}
+                                of={letter}
+                                refused={(details) => (
+                                    <li>
+                                        <TroubleLine trouble={{ words: NOT_SHOWN, details }} />
+                                    </li>
+                                )}
+                            >
+                                <Row letter={letter} folder={folder} open={letter.id === open} now={at} onOpen={() => openLetter(letter)} />
+                            </Drawn>
                         ))}
                     </ul>
                 )}
@@ -340,7 +354,22 @@ const Mailbox = ({ plugin, user, onShown, now, asked }: { plugin: MailPlugin; us
                 {draft ? (
                     <Compose draft={draft} me={user} sending={sending} trouble={sendTrouble} onChange={setDraft} onSend={() => void send()} onDiscard={() => setDraft(null)} />
                 ) : shown ? (
-                    <Letter letter={shown} body={text?.id === shown.id ? text.body : ""} folder={folder} onBack={back} onReply={() => compose(replyTo(shown))} />
+                    <Drawn
+                        key={shown.id}
+                        of={text?.id === shown.id ? text : shown}
+                        refused={(details) => (
+                            <article className="letter">
+                                <header className="bar">
+                                    <button type="button" className="plain back" onClick={back}>
+                                        Back
+                                    </button>
+                                </header>
+                                <TroubleLine trouble={{ words: NOT_SHOWN, details }} />
+                            </article>
+                        )}
+                    >
+                        <Letter letter={shown} body={text?.id === shown.id ? text.body : ""} folder={folder} onBack={back} onReply={() => compose(replyTo(shown))} />
+                    </Drawn>
                 ) : (
                     <p className="empty nothing">Choose a letter to read it.</p>
                 )}
