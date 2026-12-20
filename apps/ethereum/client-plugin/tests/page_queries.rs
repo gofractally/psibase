@@ -1,0 +1,509 @@
+//! The queries this app's own page ships (`site/src/queries/*.graphql`,
+//! prepared when the page is built) and what the plugin answers them: the
+//! request's bytes and the answers of a played session are kept as files
+//! beside the page's tests (`site/src/fixtures/`), which make the same
+//! request bytes with the page's own tools and read these very answers. A
+//! change of the plugin's answers fails here until the files are written
+//! again (`PSIO_WRITE_FIXTURES=1`), and the page's tests then run against
+//! what the plugin now says. Bytes stay bytes from the plugin to the view.
+//!
+//! The session is the one the app's walk makes on a chain
+//! (`tests/walk.sh`): a deposit of 0.01 credited, 0.008 moved out through
+//! batch 0, a second small move out cancelled, then the bridge stopped.
+
+mod live_host;
+
+use ethbridge::ui::{batch_status, status, BridgeUi};
+use live_host::*;
+use psibase_client_plugin::envelope::{ERROR, NEXT};
+use psibase_client_plugin::live::Live;
+use serde_json::{json, Value};
+
+const PUBLIC: &str = include_str!("../../site/src/queries/public.graphql");
+const MINE: &str = include_str!("../../site/src/queries/mine.graphql");
+const BATCH: &str = include_str!("../../site/src/queries/batch.graphql");
+const RELAY: &str = include_str!("../../site/src/queries/relay.graphql");
+
+const TOKEN: u32 = 7;
+const VAULT: &str = "00000000000000000000000000000000000000aa";
+const TO: &str = "ffcf8fdee72ac11b5c542428b35eef5769c409f0";
+/// The call that executes batch 0, as the query service says it (hex).
+const CALL: &str = "8a2e1f6d00ff10";
+
+fn kept(name: &str, bytes: &[u8]) {
+    let file = format!(
+        "{}/../site/src/fixtures/{name}.bin",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    if std::env::var_os("PSIO_WRITE_FIXTURES").is_some() {
+        std::fs::write(&file, bytes).unwrap();
+    }
+    assert_eq!(
+        std::fs::read(&file).unwrap_or_else(|_| panic!("{file} (PSIO_WRITE_FIXTURES=1 writes it)")),
+        bytes,
+        "{name}: what the plugin says changed; write the file again and run the page's tests"
+    );
+}
+
+/// A 64-bit number of an answer: written as a number or as its digits.
+fn n(value: &Value) -> u64 {
+    value
+        .as_u64()
+        .or_else(|| value.as_str().and_then(|digits| digits.parse().ok()))
+        .unwrap_or_else(|| panic!("not a number: {value}"))
+}
+
+/// What the node answers of a bridge that is set up and has taken nothing
+/// yet, for alice who has nothing there; batch 0 as the query service
+/// says it now (`detail`).
+fn node(detail: &str) -> impl Fn(&str) -> Result<String, String> + '_ {
+    move |query| {
+        Ok(if query.contains("bridge {") {
+            format!(
+                r#""bridge":{{"token":{TOKEN},"chainId":1337,"vault":"{VAULT}","paused":false,"feeBps":10,"publisherBps":5000,"withdrawalFee":1000,"batchSize":1,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"reserve":0,"locked":0,"batch":null}},"batches":[]"#,
+                a = "11".repeat(20),
+                b = "22".repeat(20),
+                c = "33".repeat(20),
+            )
+        } else if query.contains(r#"mine(owner: "alice")"#) {
+            r#""mine":{"held":0,"deposits":[],"withdrawals":[]}"#.to_string()
+        } else if query.contains("batch(nonce: 0)") {
+            detail.to_string()
+        } else if query.contains("batch(nonce:") {
+            r#""batch":null"#.to_string()
+        } else {
+            return Err(format!("the test's node has no answer to {query}"));
+        })
+    }
+}
+
+/// Batch 0 as the query service says it: one payment of 0.008 to `TO`.
+fn detail(published: &str, call: &str) -> String {
+    format!(
+        r#""batch":{{"nonce":0,"payments":[{{"address":"{TO}","amount":800000}}],"digest":"{}","published":{published},"call":"{call}"}}"#,
+        "d1".repeat(32)
+    )
+}
+
+fn terms(paused: bool) -> Vec<u8> {
+    event(BridgeUi::Terms {
+        token: TOKEN,
+        chain_id: 1337,
+        vault: text(VAULT),
+        paused,
+        fee_bps: 10,
+        publisher_bps: 5000,
+        withdrawal_fee: 1000,
+        batch_size: 1,
+        treasury: account("treasury"),
+        provider_0: account("sigone"),
+        signer_0: text(&"11".repeat(20)),
+        provider_1: account("sigtwo"),
+        signer_1: text(&"22".repeat(20)),
+        provider_2: account("sigtri"),
+        signer_2: text(&"33".repeat(20)),
+    })
+}
+
+fn totals(reserve: u64, locked: u64, batch: Option<u64>) -> Vec<u8> {
+    event(BridgeUi::Totals {
+        reserve,
+        locked,
+        batch,
+    })
+}
+
+/// Alice's withdrawal `id` of `amount`, as the service says it.
+fn request(id: u64, amount: u64, state: u8, batch: Option<u64>) -> Vec<u8> {
+    event(BridgeUi::Request {
+        owner: account("alice"),
+        id,
+        address: text(TO),
+        amount,
+        fee: 1000,
+        created: 1_700_000_500,
+        status: state,
+        batch,
+    })
+}
+
+fn batch_said(state: u8, gathered: u8, ready: bool, block: &str) -> Vec<u8> {
+    event(BridgeUi::Batch {
+        nonce: 0,
+        status: state,
+        gathered,
+        ready,
+        count: 1,
+        total: 800_000,
+        block: text(block),
+    })
+}
+
+#[test]
+fn the_pages_queries_and_what_the_plugin_answers_them() {
+    start("alice");
+    let (public, mine, batch) = (
+        Prepared::new(PUBLIC),
+        Prepared::new(MINE),
+        Prepared::new(BATCH),
+    );
+    kept("public.request", &public.request("{}"));
+    kept("mine.request", &mine.request("{}"));
+    kept("batch.request", &batch.request(r#"{"nonce":0}"#));
+    let (p, m) = (open(7, public.request("{}")), open(8, mine.request("{}")));
+    let subscription = subscription();
+    let unsigned = detail("[false,false,false]", "");
+    serve_with(&node(&unsigned));
+    // What a query is answered now, whole: no field of it failed.
+    let said = |query: &Prepared, request: u64, name: &str| {
+        let item = items(request).pop().unwrap_or_else(|| panic!("{name}"));
+        let read = query.read(&item.answer);
+        assert_eq!(read["errors"], Value::Null, "{name}: {read}");
+        kept(name, &item.answer);
+        read["data"].clone()
+    };
+
+    // SET UP AND EMPTY: nothing in the vault, nothing held, no rows.
+    let read = said(&public, p, "public.empty.answer");
+    assert_eq!(
+        (n(&read["bridge"]["reserve"]), &read["batches"]),
+        (0, &json!([])),
+        "{read}"
+    );
+    let read = said(&mine, m, "mine.empty.answer");
+    assert_eq!(
+        (
+            read["user"].as_str(),
+            n(&read["mine"]["held"]),
+            &read["mine"]["deposits"],
+            &read["mine"]["withdrawals"]
+        ),
+        (Some("alice"), 0, &json!([]), &json!([])),
+        "{read}"
+    );
+    // (The wallet is kept current and says what is held from here on, so
+    // that nothing of the account's is read again for what the service
+    // says: as on a chain, where the wallet's plugin answers at once.)
+    block(subscription, 40, vec![]);
+    let wallet = wallet_queries()[0].0;
+    wallet_says(wallet, 40, true, TOKEN, "0.00000000");
+    items(m);
+
+    // A DEPOSIT OF 0.01 IS CREDITED: 0.00999 is held (the wallet's word),
+    // and the vault holds 0.01.
+    block(
+        subscription,
+        41,
+        vec![
+            event(BridgeUi::Credited {
+                owner: account("alice"),
+                id: 1,
+                amount: 1_000_000,
+                credited: 999_000,
+                fee: 1000,
+                bounty: 500,
+                publisher: account("publisher"),
+                block: text(&"e4".repeat(32)),
+            }),
+            totals(1_000_000, 0, None),
+        ],
+    );
+    wallet_says(wallet, 41, true, TOKEN, "0.00999000");
+    let read = said(&public, p, "public.answer");
+    assert_eq!(
+        (
+            n(&read["bridge"]["reserve"]),
+            n(&read["bridge"]["withdrawalFee"]),
+            read["bridge"]["signers"][2]["provider"].as_str()
+        ),
+        (1_000_000, 1000, Some("sigtri")),
+        "{read}"
+    );
+    let read = said(&mine, m, "mine.credited.answer");
+    assert_eq!(
+        (
+            n(&read["mine"]["held"]),
+            n(&read["mine"]["deposits"][0]["amount"]),
+            n(&read["mine"]["deposits"][0]["credited"])
+        ),
+        (999_000, 1_000_000, 999_000),
+        "{read}"
+    );
+
+    // 0.008 IS ASKED TO BE MOVED OUT HERE: the row at once, pending.
+    call(
+        20,
+        "withdraw",
+        psio::to_pssz(&(format!("0x{TO}"), 800_000u64)),
+    );
+    let read = said(&mine, m, "mine.pending.answer");
+    let row = &read["mine"]["withdrawals"][0];
+    assert_eq!(
+        (
+            n(&row["id"]),
+            n(&row["status"]),
+            &row["pending"],
+            &row["canCancel"]
+        ),
+        (0, 0, &json!(true), &json!(false)),
+        "{read}"
+    );
+    applied_in(submitted()[0].0, &"ab".repeat(32), 45);
+    // ... and the service says it: it waits for a batch, and can be
+    // cancelled.
+    block(
+        subscription,
+        45,
+        vec![
+            request(1, 800_000, status::QUEUED, None),
+            totals(1_000_000, 801_000, None),
+        ],
+    );
+    wallet_says(wallet, 45, true, TOKEN, "0.00198000");
+    let read = said(&mine, m, "mine.waiting.answer");
+    let row = &read["mine"]["withdrawals"][0];
+    assert_eq!(
+        (
+            n(&read["mine"]["held"]),
+            n(&row["id"]),
+            n(&row["status"]),
+            &row["pending"],
+            &row["canCancel"]
+        ),
+        (198_000, 1, 0, &json!(false), &json!(true)),
+        "{read}"
+    );
+    let read = said(&public, p, "public.waiting.answer");
+    assert_eq!(n(&read["bridge"]["locked"]), 801_000, "{read}");
+
+    // THE BATCH IS MADE: batch 0, not signed yet.
+    block(
+        subscription,
+        46,
+        vec![
+            batch_said(batch_status::OUTSTANDING, 0, false, ""),
+            request(1, 800_000, status::IN_BATCH, Some(0)),
+            totals(1_000_000, 801_000, Some(0)),
+        ],
+    );
+    let read = said(&public, p, "public.batch.answer");
+    assert_eq!(
+        (
+            n(&read["bridge"]["batch"]),
+            n(&read["batches"][0]["gathered"])
+        ),
+        (0, 0),
+        "{read}"
+    );
+    let read = said(&mine, m, "mine.in-batch.answer");
+    let row = &read["mine"]["withdrawals"][0];
+    assert_eq!(
+        (n(&row["status"]), n(&row["batch"]), &row["canCancel"]),
+        (1, 0, &json!(false)),
+        "{read}"
+    );
+    // Its sheet is opened: what it pays, and nobody has signed.
+    let b = open(9, batch.request(r#"{"nonce":0}"#));
+    serve_with(&node(&unsigned));
+    let read = said(&batch, b, "batch.unsigned.answer");
+    assert_eq!(
+        (
+            read["batch"]["payments"][0]["address"].as_str(),
+            n(&read["batch"]["payments"][0]["amount"]),
+            &read["batch"]["published"],
+            read["batch"]["call"].as_str()
+        ),
+        (Some(TO), 800_000, &json!([false, false, false]), Some("")),
+        "{read}"
+    );
+
+    // TWO SIGNATURES ARE GATHERED: the batch's call can be said.
+    head(50);
+    block(
+        subscription,
+        51,
+        vec![batch_said(batch_status::OUTSTANDING, 0b011, true, "")],
+    );
+    serve_with(&node(&detail("[true,true,false]", CALL)));
+    let read = said(&public, p, "public.signed.answer");
+    assert_eq!(n(&read["batches"][0]["gathered"]), 3, "{read}");
+    let read = said(&batch, b, "batch.signed.answer");
+    assert_eq!(
+        (&read["batch"]["published"], read["batch"]["call"].as_str()),
+        (&json!([true, true, false]), Some(CALL)),
+        "{read}"
+    );
+
+    // ITS EXECUTION IS PROVEN: settled, and the withdrawal is paid.
+    head(51);
+    block(
+        subscription,
+        52,
+        vec![
+            batch_said(batch_status::SETTLED, 0b011, true, &"e7".repeat(32)),
+            request(1, 800_000, status::PAID, Some(0)),
+            totals(200_000, 0, None),
+        ],
+    );
+    serve_with(&node(&detail("[true,true,false]", CALL)));
+    let read = said(&public, p, "public.paid.answer");
+    assert_eq!(
+        (
+            n(&read["batches"][0]["status"]),
+            read["batches"][0]["block"].as_str(),
+            &read["bridge"]["batch"]
+        ),
+        (1, Some("e7".repeat(32).as_str()), &json!(null)),
+        "{read}"
+    );
+    let read = said(&mine, m, "mine.paid.answer");
+    assert_eq!(n(&read["mine"]["withdrawals"][0]["status"]), 2, "{read}");
+
+    // A SECOND, SMALL MOVE OUT, AND ITS CANCEL: cancelled at once, pending,
+    // then by the service's word, and what was locked is held again.
+    call(21, "withdraw", psio::to_pssz(&(TO.to_string(), 50_000u64)));
+    applied_in(submitted()[0].0, &"cd".repeat(32), 53);
+    block(
+        subscription,
+        53,
+        vec![
+            request(2, 50_000, status::QUEUED, None),
+            totals(200_000, 51_000, None),
+        ],
+    );
+    wallet_says(wallet, 53, true, TOKEN, "0.00147000");
+    items(m);
+    call(22, "cancel", psio::to_pssz(&(2u64,)));
+    let read = said(&mine, m, "mine.cancelling.answer");
+    let row = &read["mine"]["withdrawals"][0];
+    assert_eq!(
+        (
+            n(&row["id"]),
+            n(&row["status"]),
+            &row["pending"],
+            &row["canCancel"]
+        ),
+        (2, 3, &json!(true), &json!(false)),
+        "{read}"
+    );
+    applied_in(submitted()[0].0, &"ef".repeat(32), 54);
+    block(
+        subscription,
+        54,
+        vec![
+            request(2, 50_000, status::CANCELLED, None),
+            totals(200_000, 0, None),
+        ],
+    );
+    wallet_says(wallet, 54, true, TOKEN, "0.00198000");
+    let read = said(&mine, m, "mine.cancelled.answer");
+    let rows = &read["mine"]["withdrawals"];
+    assert_eq!(
+        (
+            n(&read["mine"]["held"]),
+            n(&rows[0]["status"]),
+            &rows[0]["pending"],
+            n(&rows[1]["status"])
+        ),
+        (198_000, 3, &json!(false), 2),
+        "{read}"
+    );
+
+    assert!(
+        queries().is_empty(),
+        "nothing was read for what the service and the wallet said"
+    );
+
+    // THE BRIDGE IS STOPPED.
+    items(p);
+    block(subscription, 55, vec![terms(true)]);
+    let read = said(&public, p, "public.stopped.answer");
+    assert_eq!(read["bridge"]["paused"], json!(true), "{read}");
+
+    // A batch there is none of.
+    let none = open(10, batch.request(r#"{"nonce":7}"#));
+    serve_with(&node(&unsigned));
+    let read = said(&batch, none, "batch.none.answer");
+    assert_eq!(read["batch"], Value::Null, "{read}");
+
+    // THE RELAY SCREEN: nothing until the relay's app has answered; then
+    // its final block and its headers, the newest first, while the relay's
+    // app is told each change; as it last read them when it is not; a
+    // relay that is stopped; and one whose app stopped answering.
+    let relay = Prepared::new(RELAY);
+    kept("relay.request", &relay.request("{}"));
+    let r = open(11, relay.request("{}"));
+    let read = said(&relay, r, "relay.waiting.answer");
+    assert_eq!(read["relay"], Value::Null, "{read}");
+    let watch = relay_queries()[0].0;
+    relay_says(watch, 56, true, 9010, 11, 13);
+    let read = said(&relay, r, "relay.answer");
+    assert_eq!(
+        (
+            &read["relay"]["current"],
+            n(&read["relay"]["slot"]),
+            n(&read["relay"]["kept"]),
+            n(&read["relay"]["capacity"]),
+            n(&read["relay"]["headers"][0]["number"]),
+            &read["relay"]["paused"]
+        ),
+        (&json!(true), 9010, 3, 32, 13, &json!(false)),
+        "{read}"
+    );
+    relay_says(watch, 57, false, 9010, 11, 13);
+    let read = said(&relay, r, "relay.not-current.answer");
+    assert_eq!(read["relay"]["current"], json!(false), "{read}");
+    let stopped = Live {
+        block: 58,
+        pending: false,
+        followed: true,
+        answer: ethereum_client_plugin::live::relay_answer(true, 9010, 11, 13, true),
+    };
+    reply(watch, NEXT, psio::to_pssz(&stopped));
+    let read = said(&relay, r, "relay.stopped.answer");
+    assert_eq!(
+        (&read["relay"]["paused"], read["relay"]["reason"].as_str()),
+        (&json!(true), Some("stopped for a test")),
+        "{read}"
+    );
+    reply(
+        watch,
+        ERROR,
+        psio::to_pssz(&"the relay's plugin stopped".to_string()),
+    );
+    let item = items(r).pop().expect("the relay's failure");
+    let read = relay.read(&item.answer);
+    assert_eq!(read["data"]["relay"], Value::Null, "{read}");
+    assert!(
+        read["errors"].to_string().contains("stopped answering"),
+        "{read}"
+    );
+    kept("relay.failed.answer", &item.answer);
+
+    // A read the node refuses: the field's failure, in words.
+    start("alice");
+    let failing = open(13, public.request("{}"));
+    serve_with(&|_| Err("the node is not answering".to_string()));
+    let item = items(failing).pop().expect("the failure");
+    let read = public.read(&item.answer);
+    assert!(
+        read["errors"].to_string().contains("not answering"),
+        "{read}"
+    );
+    kept("public.failed.answer", &item.answer);
+
+    // A bridge that is not set up, for a visitor: nobody says a change to
+    // a visitor.
+    start("");
+    let nobody = open(14, public.request("{}"));
+    serve_with(&|_| Ok(r#""bridge":null,"batches":[]"#.to_string()));
+    let item = items(nobody).pop().expect("not set up");
+    assert!(!item.followed);
+    let read = public.read(&item.answer);
+    assert_eq!(
+        (&read["data"]["bridge"], &read["errors"]),
+        (&Value::Null, &Value::Null),
+        "{read}"
+    );
+    kept("public.not-set-up.answer", &item.answer);
+}
