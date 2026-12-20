@@ -413,7 +413,7 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
         const out: Child[] = [title, h("p", { class: "muted" }, account(mine.account))];
 
         const bonds = mine.bonds ?? [];
-        out.push(head("h2", "Bonds", "A bond is a token named for the day it matures. From that day it is redeemed for one psi.", "bonds"));
+        out.push(head("h2", "Bonds", "A bond is a token named for the day it matures. From that day it is redeemed for one psi, sent to your own balance. If your Wallet asks before it lets psi in, the psi waits there until you accept it.", "bonds"));
         if (mine.heldFailed) out.push(h("p", { class: "notice" }, `The Wallet could not say what is held: ${mine.heldFailed}`));
         else if (mine.bonds === null) out.push(h("p", { class: "empty" }, "…"));
         else if (!bonds.length) out.push(h("p", { class: "empty" }, "No bonds yet."));
@@ -493,7 +493,7 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
         if (mine.moreBids || mine.moreBtcBids) out.push(h("p", { class: "muted small" }, "The first 64 are shown. Take those to see the rest."));
 
         const held = (mine.held ?? []).filter((x) => (x.token === cfg.token || (cfg.btc !== 0 && x.token === cfg.btc)) && x.amount > 0n);
-        out.push(head("h2", "Held at psi", "What psi pays you is kept for you at psi until you take it out to your own balance.", "held"));
+        out.push(head("h2", "Held at psi", "Bonds you took and a day's psi are kept for you at psi until you take them out to your own balance. A redeemed bond's psi is not kept here: it is sent to your balance.", "held"));
         if (mine.heldFailed) out.push(h("p", { class: "empty" }, "Not known."));
         else if (mine.held === null) out.push(h("p", { class: "empty" }, "…"));
         else if (!held.length) out.push(h("p", { class: "empty" }, "Nothing."));

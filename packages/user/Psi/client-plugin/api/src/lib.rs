@@ -62,12 +62,16 @@ interface! {
         fn claim(closing: u32, term: u8) -> String;
         /// The bonds of a pool, never taken as tokens, redeemed for psi
         /// at or after their maturity (the service's `redeem(closing,
-        /// term)`). The transaction's id.
+        /// term)`). The psi is sent to the person's own balance by psi:
+        /// it lands there or waits in the wallet, as the person set the
+        /// wallet for psi, and the wallet does not tell this plugin
+        /// which. The transaction's id.
         fn redeem(closing: u32, term: u8) -> String;
         /// `amount` of the bond tokens that matured at the closing
         /// `maturity`, out of what the person holds at psi, redeemed for
-        /// as much psi (the service's `redeemBonds(maturity, amount)`).
-        /// The transaction's id.
+        /// as much psi (the service's `redeemBonds(maturity, amount)`),
+        /// sent to the person's own balance as `redeem`'s is. The
+        /// transaction's id.
         fn redeem_bonds(maturity: u32, amount: u64) -> String;
         /// PAYS `amount` OF BTC INTO TODAY'S POOL: the person's own
         /// transfer into what they hold at psi (asked of the wallet),

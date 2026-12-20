@@ -73,6 +73,8 @@ export const guide = (config: Config | undefined): Part[] => {
                 "A bond can be held or sent like any other token. It pays nothing before its day.",
                 "From that day on, whoever holds a bond at psi redeems it for one psi. A matured bond does not expire, and earns nothing more by waiting. Bonds never taken as tokens are redeemed straight from their pool the same way.",
                 "psi pays a redeemed bond out of its reserves. If the reserves do not cover it, psi issues new psi for the rest.",
+                { head: "Where the psi goes" },
+                "The psi of a redeemed bond is sent straight to your own balance. What happens when it arrives is your Wallet's rule for anything another account sends you. Set to accept psi, it is in your balance at once. Set to ask first, which is how a Wallet starts, the psi waits in your Wallet until you accept it there. Set to reject psi, the bond is not redeemed until you change that.",
                 { head: "When they fall due" },
                 "Supply shows what psi owes on bonds by the day they mature. Bonds that have matured and are not redeemed can be redeemed at any time; the others fall due closing by closing, as far ahead as the longest term, 120 moons.",
             ],
@@ -136,7 +138,8 @@ export const guide = (config: Config | undefined): Part[] => {
             id: "held",
             title: "Held at psi",
             body: [
-                "What psi pays you (bonds taken from a pool, psi for a redeemed bond, a day's psi) is kept for you at psi, in the token service's own ledger, until you take it out to your balance.",
+                "Bonds taken from a pool and a day's psi are kept for you at psi, in the token service's own ledger, until you take them out to your balance.",
+                "The psi of a redeemed bond is not kept at psi: it is sent to your own balance. See Bonds and redeeming them.",
                 "A payment into a pool comes out of your own balance, and the Wallet asks you first: psi cannot take from it otherwise.",
             ],
         },

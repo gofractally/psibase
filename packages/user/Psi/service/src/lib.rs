@@ -513,6 +513,24 @@ pub mod service {
         Address::held(get_service(), account, HELD)
     }
 
+    /// WHERE A REDEEMED BOND'S PSI IS SENT: the redeemer's own balance
+    /// (the owner, 2026-12-20: "when you redeem bonds it should go direct
+    /// to user:user not psi:user then psi:user to user:user"). Psi is the
+    /// sender of that transfer, so what happens to it on arriving is the
+    /// token service's rule for a deposit by another account, as the
+    /// redeemer set it for psi (`tokens.setState`): it LANDS (accept); it
+    /// WAITS at `{psi, redeemer, waiting, the transfer's number}` until the
+    /// redeemer takes it in its wallet (ask, which is how an account
+    /// starts); or it is REFUSED, and the redemption with it (reject).
+    /// Where the reserves cover a part only, the reserves' part and the
+    /// newly issued part are two transfers, and wait as two. One that
+    /// waits and is declined goes back to psi's own balance: `count` adds
+    /// it to the reserves. (Nothing here asks the token service which of
+    /// the three it will be: the redeemer's wallet shows what waits.)
+    fn paid_out(account: AccountNumber) -> Address {
+        Address::own(account)
+    }
+
     /// One movement in the token service, sent by this account.
     fn mv(token: u32, from: Address, to: Address, amount: u64, memo: &str) {
         Tokens::call().transfer(
@@ -800,14 +818,16 @@ pub mod service {
     }
 
     /// REDEEMS THE SENDER'S BONDS OF A POOL THAT WERE NEVER TAKEN AS
-    /// TOKENS, from their maturity on: one psi a bond, into what the
-    /// sender holds at psi; out of the reserves first, the rest newly
-    /// issued.
+    /// TOKENS, from their maturity on: one psi a bond, SENT TO THE
+    /// SENDER'S OWN BALANCE (`paid_out`); out of the reserves first, the
+    /// rest newly issued.
     ///
     /// Emits `Bid` (to the sender; nothing is left), `Maturing` and
     /// `Totals` (public).
     ///
-    /// Refused: "nothing of yours is there"; "that bond has not matured".
+    /// Refused: "nothing of yours is there"; "that bond has not matured";
+    /// the token service's words where the sender's own balance takes
+    /// nothing from psi ("the receiver rejects this token").
     #[action]
     fn redeem(closing: u32, term: u8) {
         let c = config();
@@ -819,7 +839,7 @@ pub mod service {
         bid_gone(&bid);
         if bonds > 0 {
             let mut t = totals();
-            let minted = pay(&c, &mut t, held(sender), bonds, "bonds redeemed");
+            let minted = pay(&c, &mut t, paid_out(sender), bonds, "bonds redeemed");
             t.redeemed = plus(t.redeemed, bonds);
             t.minted_redeem = plus(t.minted_redeem, minted);
             add_maturing(maturity, 0, bonds);
@@ -829,14 +849,15 @@ pub mod service {
 
     /// REDEEMS `amount` OF THE BOND THAT MATURES AT `maturity`, as
     /// tokens the sender holds at psi, from its maturity on: the tokens
-    /// are retired and the sender is paid one psi each, into what it
-    /// holds at psi; out of the reserves first, the rest newly issued.
+    /// are retired and one psi each is SENT TO THE SENDER'S OWN BALANCE
+    /// (`paid_out`); out of the reserves first, the rest newly issued.
     ///
     /// Emits `Maturing` and `Totals` (public).
     ///
     /// Refused: "no such bond"; "that bond has not matured"; "amount must
     /// be more than zero"; the token service's words where the sender
-    /// does not hold that many at psi.
+    /// does not hold that many at psi, or where its own balance takes
+    /// nothing from psi ("the receiver rejects this token").
     #[action]
     fn redeemBonds(maturity: u32, amount: u64) {
         let c = config();
@@ -852,7 +873,7 @@ pub mod service {
             "redeemed",
         );
         let mut t = totals();
-        let minted = pay(&c, &mut t, held(sender), amount, "bonds redeemed");
+        let minted = pay(&c, &mut t, paid_out(sender), amount, "bonds redeemed");
         t.redeemed = plus(t.redeemed, amount);
         t.minted_redeem = plus(t.minted_redeem, minted);
         add_maturing(maturity, 0, amount);

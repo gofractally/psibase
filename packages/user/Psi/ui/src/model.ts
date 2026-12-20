@@ -212,8 +212,10 @@ export const DONE: Record<Ask["do"], string> = {
     bid: "Paid in.",
     bid_btc: "Paid in.",
     claim: "The bonds are yours, as tokens held at psi.",
-    redeem: "Redeemed for psi, held at psi.",
-    redeem_bonds: "Redeemed for psi, held at psi.",
+    // (A redeemed bond's psi is sent to the person's own balance by psi. The Wallet lets it land or has it wait, as
+    // the person set it there, and does not tell psi which: the sentence is true of both.)
+    redeem: "Redeemed: the psi is sent to your balance. If it waits in your Wallet, accept it there.",
+    redeem_bonds: "Redeemed: the psi is sent to your balance. If it waits in your Wallet, accept it there.",
     claim_day: "The day's psi is yours, held at psi.",
     pay_line: "The line was paid what it was due.",
     take_out: "Moved to your balance.",

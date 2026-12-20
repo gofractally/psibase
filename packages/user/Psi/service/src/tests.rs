@@ -588,6 +588,7 @@ fn bonds_are_taken_as_tokens_and_redeemed_one_for_one(
     assert_eq!(err0(t.psi(alice).redeemBonds(1, 0)), BAD_AMOUNT);
     assert!(err0(t.psi(carol).redeemBonds(1, UNIT)).contains("insufficient balance"));
     let issued = t.issued(t.token);
+    let (own_alice, own_bob) = (t.balance(t.token, alice), t.balance(t.token, bob));
     t.said();
     t.psi(alice).redeemBonds(1, 750 * UNIT).get()?;
     let after = Totals {
@@ -612,9 +613,15 @@ fn bonds_are_taken_as_tokens_and_redeemed_one_for_one(
         )
     );
     assert_eq!(said.len(), 2);
+    // THE PSI IS IN ALICE'S OWN BALANCE, in the one action (her wallet lets psi sent by another
+    // land): nothing of it is held at psi, and nothing is left for her to take out.
     assert_eq!(
-        (t.held(bond, alice), t.held(t.token, alice)),
-        (0, 750 * UNIT)
+        (
+            t.held(bond, alice),
+            t.held(t.token, alice),
+            t.balance(t.token, alice) - own_alice
+        ),
+        (0, 0, 750 * UNIT)
     );
     assert_eq!(t.issued(t.token), issued + 350 * UNIT);
     assert_eq!(
@@ -627,7 +634,10 @@ fn bonds_are_taken_as_tokens_and_redeemed_one_for_one(
         (t.totals().redeemed, t.totals().minted_redeem),
         (FOR_SALE, 600 * UNIT)
     );
-    assert_eq!(t.held(t.token, bob), 250 * UNIT);
+    assert_eq!(
+        (t.held(t.token, bob), t.balance(t.token, bob) - own_bob),
+        (0, 250 * UNIT)
+    );
     assert_eq!(t.maturing(0, 127), vec![(1, FOR_SALE, FOR_SALE)]);
     Ok(())
 }
@@ -648,6 +658,7 @@ fn bonds_never_taken_as_tokens_are_redeemed_from_the_pool(
     assert_eq!(err0(t.psi(bob).redeem(0, 3)), NOTHING_THERE);
     t.at(t.cal.time_of(3));
     let issued = t.issued(t.token);
+    let own = t.balance(t.token, alice);
     t.said();
     // All 1,000 bonds of the pool are alice's: paid from the reserves, and nothing is issued.
     t.psi(alice).redeem(0, 3).get()?;
@@ -687,9 +698,14 @@ fn bonds_never_taken_as_tokens_are_redeemed_from_the_pool(
             ),
         ]
     );
+    // Into her own balance, in the one action: nothing of it is held at psi.
     assert_eq!(
-        (t.held(t.token, alice), t.issued(t.token)),
-        (1_000 * UNIT, issued)
+        (
+            t.held(t.token, alice),
+            t.balance(t.token, alice) - own,
+            t.issued(t.token)
+        ),
+        (0, 1_000 * UNIT, issued)
     );
     assert_eq!(err0(t.psi(alice).redeem(0, 3)), NOTHING_THERE);
     // What falls due, closing by closing: bob's pool at the first, still unpaid, and alice's at
@@ -714,6 +730,158 @@ fn bonds_never_taken_as_tokens_are_redeemed_from_the_pool(
         .get_index_pk()
         .get(&3)
         .is_none());
+    Ok(())
+}
+
+/// A REDEEMED BOND'S PSI IS SENT TO THE REDEEMER'S OWN BALANCE (the owner,
+/// 2026-12-20: "when you redeem bonds it should go direct to user:user not
+/// psi:user then psi:user to user:user"), by psi, in the one action. What
+/// happens to it on arriving is the token service's rule for a deposit by
+/// another account, as the receiver set it for psi in its wallet
+/// (`setState`): it lands (1 ACCEPT), it waits under psi until the
+/// receiver takes it (0 ASK, the setting an account starts with), or the
+/// redemption is refused whole (2 REJECT).
+///
+/// THE FAULTS THIS CATCHES: the psi still paid into what the redeemer
+/// holds at psi; a redemption that waits counted as not redeemed, or its
+/// bonds kept; a refused one that took the bonds or counted anything;
+/// psi that was declined lost to the reserves' count.
+#[psibase::test_case(packages("Tokens", "Psi"))]
+fn a_redeemed_bonds_psi_goes_to_the_redeemers_own_balance_as_its_wallet_takes_psi(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let t = started(&chain)?;
+    let (alice, bob) = (account!("alice"), account!("bob"));
+    t.deposit(t.token, alice, 100 * UNIT);
+    t.deposit(t.token, bob, 300 * UNIT);
+    t.psi(alice).bid(1, 100 * UNIT).get()?;
+    t.psi(bob).bid(1, 300 * UNIT).get()?;
+    // 1,000 bonds for 400 psi: a quarter alice's, taken as tokens; bob's stay in the pool.
+    t.at(t.cal.time_of(0) + 1);
+    t.psi(alice).claim(0, 1).get()?;
+    let bond = t
+        .chain
+        .open::<_, BondTable>()
+        .get_index_pk()
+        .get(&1)
+        .expect("the bond's token")
+        .token;
+    t.at(t.cal.time_of(1));
+    let lands = |to: AccountNumber| {
+        t.tok(to)
+            .canReceive(t.token, Address::own(PSI), Address::own(to))
+            .get()
+            .unwrap()
+    };
+    // A TRANSFER THAT WAITS is kept at `{psi, receiver, waiting, its number}`, and the token
+    // service numbers a transfer by its block's time and its place in the block: those of the
+    // block that began at `time`, first to sixteenth, that are there for `to`.
+    let waiting = |to: AccountNumber, time: u64| -> Vec<(u64, u64)> {
+        (0..16)
+            .map(|place| time << 32 | place)
+            .map(|tag| {
+                (
+                    tag,
+                    t.tok(to)
+                        .getEscrow(
+                            t.token,
+                            Address::tagged(PSI, to, tokens::Kind::WAITING, tokens::Tag(tag)),
+                        )
+                        .get()
+                        .unwrap(),
+                )
+            })
+            .filter(|(_, row)| row.exists)
+            .map(|(tag, row)| (tag, row.amount.value))
+            .collect()
+    };
+
+    // BOB'S WALLET ASKS FIRST (the setting an account starts with): his 750 psi wait under psi,
+    // the reserves' 400 and the 350 newly issued as the two transfers they are. The bonds are
+    // redeemed all the same: counted, and gone from the pool.
+    t.tok(bob).setState(t.token, 0).get()?;
+    assert_eq!(lands(bob), 2);
+    let own_bob = t.balance(t.token, bob);
+    let time = t.now();
+    t.psi(bob).redeem(0, 1).get()?;
+    let waits = waiting(bob, time);
+    assert_eq!(
+        waits.iter().map(|(_, amount)| *amount).collect::<Vec<_>>(),
+        vec![400 * UNIT, 350 * UNIT]
+    );
+    assert_eq!(
+        (
+            t.balance(t.token, bob) - own_bob,
+            t.held(t.token, bob),
+            t.bid(bob, 0, 1)
+        ),
+        (0, 0, None)
+    );
+    let totals = t.totals();
+    assert_eq!(
+        (totals.redeemed, totals.minted_redeem, totals.reserves),
+        (750 * UNIT, 350 * UNIT, 0)
+    );
+    // He takes the first in his wallet (his own transfer out of it): it is in his balance. The
+    // second he declines (his own transfer of it back to its sender): it is in psi's own balance
+    // again, beside the reserves, and `count` adds it to them.
+    let out_of = |tag: u64, to: Address, amount: u64| {
+        t.tok(bob)
+            .transfer(
+                t.token,
+                Address::tagged(PSI, bob, tokens::Kind::WAITING, tokens::Tag(tag)),
+                to,
+                amount.into(),
+                memo(),
+                vec![],
+                TransferFlags::NONE,
+                Terms::NONE,
+            )
+            .get()
+    };
+    out_of(waits[0].0, Address::own(bob), waits[0].1)?;
+    out_of(waits[1].0, Address::own(PSI), waits[1].1)?;
+    assert_eq!(waiting(bob, time), Vec::<(u64, u64)>::new());
+    assert_eq!(
+        (
+            t.balance(t.token, bob) - own_bob,
+            t.balance(t.token, PSI),
+            t.totals().reserves
+        ),
+        (400 * UNIT, 350 * UNIT, 0)
+    );
+    t.psi(bob).count().get()?;
+    assert_eq!(t.totals().reserves, 350 * UNIT);
+
+    // ALICE'S WALLET REJECTS PSI: the redemption is refused in the token service's words, and
+    // nothing of it happened: her bonds are hers still, and nothing more is counted as redeemed.
+    t.tok(alice).setState(t.token, 2).get()?;
+    assert_eq!(lands(alice), 0);
+    let refused = err0(t.psi(alice).redeemBonds(1, 250 * UNIT));
+    assert!(
+        refused.contains("the receiver rejects this token"),
+        "{refused}"
+    );
+    assert_eq!(
+        (t.held(bond, alice), t.totals().redeemed),
+        (250 * UNIT, 750 * UNIT)
+    );
+    // Set to let psi in, it lands at once: in her balance, and nothing waits or is held at psi.
+    t.tok(alice).setState(t.token, 1).get()?;
+    assert_eq!(lands(alice), 1);
+    let own_alice = t.balance(t.token, alice);
+    let time = t.now();
+    t.psi(alice).redeemBonds(1, 250 * UNIT).get()?;
+    assert_eq!(waiting(alice, time), Vec::<(u64, u64)>::new());
+    assert_eq!(
+        (
+            t.balance(t.token, alice) - own_alice,
+            t.held(t.token, alice),
+            t.held(bond, alice),
+            t.totals().redeemed
+        ),
+        (250 * UNIT, 0, 0, FOR_SALE)
+    );
     Ok(())
 }
 

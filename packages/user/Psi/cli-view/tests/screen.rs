@@ -935,6 +935,16 @@ fn what_a_payment_can_be_taken_as_follows_the_clock() {
     );
     open.run(asks);
     assert_eq!(open.sent(), vec![("psi", "redeem".to_string())]);
+    // What is said of it is true whether the psi landed or waits (the wallet's to decide, as the
+    // person set it): never that it is held at psi, where a redeemed bond's psi does not go.
+    assert_eq!(
+        open.said(),
+        (
+            "Redeemed: the psi is sent to your balance. If it waits in your Wallet, accept it there."
+                .to_string(),
+            Kind::Good
+        )
+    );
 }
 
 #[test]
