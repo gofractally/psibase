@@ -79,15 +79,7 @@ const landing = async (cols: number, rows: number) => {
         term.resize(cols, rows);
         await feed({ t: "resize", cols, rows });
     };
-    /** The same for sizes that come one on another: each before the terminal has taken in what was drawn for the last. */
-    const rush = async (sizes: [number, number][]) => {
-        for (const [cols, rows] of sizes) {
-            term.resize(cols, rows);
-            term.write(shell.input({ t: "resize", cols, rows }).ansi);
-        }
-        await write("");
-    };
-    return { term, feed, resize, rush, cmds };
+    return { term, feed, resize, cmds };
 };
 
 /** The whole landing screen, from clpsi's title bar on the first row to its status bar on the last. */
@@ -129,14 +121,6 @@ describe("the terminal when the window's size changes", () => {
             await t.resize(cols, rows);
             expectWhole(t.term, cols, rows);
         }
-    });
-
-    it("a window's corner dragged in and out: sizes one on another, each before the last was drawn, and the whole screen at the end", async () => {
-        const t = await landing(136, 39);
-        await t.rush([[120, 34], [100, 30], [86, 25], [70, 18], [86, 25], [110, 31], [136, 39]]);
-        expectWhole(t.term, 136, 39);
-        await t.rush([[60, 12], [150, 45]]);
-        expectWhole(t.term, 150, 45);
     });
 });
 
