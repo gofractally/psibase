@@ -250,8 +250,9 @@ pub struct Debt {
 // ----- the events ------------------------------------------------------------
 
 /// Events 10 and 11. (8 and 9 are part 1's; 12, 14, 16 and 17 stay.) In the
-/// fixed order of one action 11 follows 1 and 10 follows 3:
-/// 0, 16, 8, 12, 1, 11, 2, 4, 3, 10, 14, 5, 6, 17 (part 1 places its 9).
+/// fixed order of one action 11 follows 1 (and part 1's 9, which stands
+/// right after 1) and 10 follows 3:
+/// 0, 16, 8, 12, 1, 9, 11, 2, 4, 3, 10, 14, 5, 6, 17.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum MarginEvent {
     /// 10, to the account only: once for the sender when the action changed

@@ -43,12 +43,14 @@
             "fields": [
               1,
               {
-                "speedPpm": 25000,
+                "speedPpm": 50000,
                 "slowWindow": 600,
                 "exitRatePpm": 160000,
                 "exitDay": 86400,
                 "exitGapCap": 600,
                 "exitGenerationsMax": 8,
+                "surchargeCapPpm": 30000,
+                "deviationFloorPpm": 2500,
                 "openMarginPpm": 1250000,
                 "maintMarginPpm": 55000,
                 "penaltyPpm": 1000,
@@ -69,7 +71,7 @@
           },
           {
             "name": "clockChanged",
-            "fields": [1, "0", 1000]
+            "fields": [1, "0", 1000, "0", "0", "0"]
           },
           {
             "name": "poolChanged",
@@ -291,7 +293,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "0", 1600]
+            "fields": [1, "0", 1600, "0", "0", "0"]
           },
           {
             "name": "queueChanged",
@@ -461,17 +463,19 @@
         }
       },
       {
-        "query": "public { config { defaults { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax } } }",
+        "query": "public { config { defaults { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax } } }",
         "answer": {
           "public": {
             "config": {
               "defaults": {
-                "speedPpm": 25000,
+                "speedPpm": 50000,
                 "slowWindow": 600,
                 "exitRatePpm": 160000,
                 "exitDay": 86400,
                 "exitGapCap": 600,
                 "exitGenerationsMax": 8,
+                "surchargeCapPpm": 30000,
+                "deviationFloorPpm": 2500,
                 "openMarginPpm": 1250000,
                 "maintMarginPpm": 55000,
                 "penaltyPpm": 1000,
@@ -493,17 +497,19 @@
         }
       },
       {
-        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax } } }",
+        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax } } }",
         "answer": {
           "public": {
             "market": {
               "params": {
-                "speedPpm": 25000,
+                "speedPpm": 50000,
                 "slowWindow": 600,
                 "exitRatePpm": 160000,
                 "exitDay": 86400,
                 "exitGapCap": 600,
                 "exitGenerationsMax": 8,
+                "surchargeCapPpm": 30000,
+                "deviationFloorPpm": 2500,
                 "openMarginPpm": 1250000,
                 "maintMarginPpm": 55000,
                 "penaltyPpm": 1000,
@@ -525,12 +531,18 @@
         }
       },
       {
-        "query": "public { market(id: 1) { clock { time slow referenceReserves { base quote } } } }",
+        "query": "public { market(id: 1) { clock { time slow variance sample sum deviation sellLimit buyLimit } } }",
         "answer": {
           "public": {
-            "market": {
-              "clock": { "time": 1600, "slow": "0", "referenceReserves": { "base": "87863195855167", "quote": "87863195855167" } }
-            }
+            "market": { "clock": { "time": 1600, "slow": "0", "variance": "0", "sample": "0", "sum": "0", "deviation": "15490000", "sellLimit": "0", "buyLimit": "0" } }
+          }
+        }
+      },
+      {
+        "query": "public { market(id: 1) { surchargePot { base quote } } }",
+        "answer": {
+          "public": {
+            "market": { "surchargePot": { "base": "0", "quote": "0" } }
           }
         }
       },

@@ -2,7 +2,7 @@
   "v": 1,
   "name": "clock-average",
   "rules": ["C1", "C2", "19", "3"],
-  "note": "C1 and C2. `createMarket` starts the average at the pool's price (event 8: `slow` = lq << 16). Bob's take a second later runs the clock step first: the average is fed the price the LAST action of an earlier block left, which is still the starting price, so `slow` stays and only `time` moves; the take then moves the pool. Carol's take ten seconds later feeds the average the price bob left, before her own trade. A second action in the same block runs no clock step (no event 8). Then `poke` after 1 s, after 600 s (the window) and after a year: the average ends exactly at the pool's price. The reference reserves are in the final answers.",
+  "note": "C1 and C2. `createMarket` starts the average at the pool's price (event 8: `slow` = lq << 16). Bob's take a second later runs the clock step first: the average is fed the price the LAST action of an earlier block left, which is still the starting price, so `slow` stays and only `time` moves; the take then moves the pool. Carol's take ten seconds later feeds the average the price bob left, before her own trade. A second action in the same block runs no clock step (no event 8). Then `poke` after 1 s, after 600 s (the window) and after a year: the average ends exactly at the pool's price. The two reserves at which the pool stops (`sellLimit`, `buyLimit`) are in the final answers.",
   "config": { "max_levels": 32, "min_take": "10000", "open": 2 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -43,12 +43,14 @@
             "fields": [
               1,
               {
-                "speedPpm": 25000,
+                "speedPpm": 50000,
                 "slowWindow": 600,
                 "exitRatePpm": 50000,
                 "exitDay": 86400,
                 "exitGapCap": 600,
                 "exitGenerationsMax": 8,
+                "surchargeCapPpm": 30000,
+                "deviationFloorPpm": 2500,
                 "openMarginPpm": 1250000,
                 "maintMarginPpm": 55000,
                 "penaltyPpm": 1000,
@@ -69,7 +71,7 @@
           },
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1000]
+            "fields": [1, "1870079266324480", 1000, "0", "28535145055", "2853514505500"]
           },
           {
             "name": "poolChanged",
@@ -85,7 +87,7 @@
       "args": { "market": 1, "mode": 0, "side": 0, "amount": "5000000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
       "expect": {
         "refused": null,
-        "result": { "base": "5000000", "quote": "502512563", "fee": "503016", "levels": 0, "stopped": 0 },
+        "result": { "base": "5000000", "quote": "502512563", "fee": "503016", "levels": 0, "stopped": 0, "surcharge": "0" },
         "transfers": [
           { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "503015579", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "5000000", "q": "502512563", "f": "503016", "t": "8589934592" } },
           { "token": 1, "from": "ex.ex.18.1", "to": "ex.bob.16.0", "amount": "5000000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "5000000", "q": "502512563", "t": "8589934592" } }
@@ -93,7 +95,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1001]
+            "fields": [1, "1870079266324480", 1001, "0", "28535145055", "2882049650555"]
           },
           {
             "name": "poolChanged",
@@ -124,7 +126,7 @@
       "args": { "market": 1, "mode": 0, "side": 0, "amount": "3000000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
       "expect": {
         "refused": null,
-        "result": { "base": "3000000", "quote": "303939050", "fee": "304244", "levels": 0, "stopped": 0 },
+        "result": { "base": "3000000", "quote": "303939050", "fee": "304244", "levels": 0, "stopped": 0, "surcharge": "0" },
         "transfers": [
           { "token": 2, "from": "ex.carol.16.0", "to": "ex.ex.18.1", "amount": "304243294", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "3000000", "q": "303939050", "f": "304244", "t": "12884901888" } },
           { "token": 1, "from": "ex.ex.18.1", "to": "ex.carol.16.0", "amount": "3000000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "3000000", "q": "303939050", "t": "12884901888" } }
@@ -132,7 +134,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870146609895071", 1011]
+            "fields": [1, "1870146609895071", 1011, "0", "28535145055", "3168022288165"]
           },
           {
             "name": "poolChanged",
@@ -180,7 +182,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870157370071634", 1012]
+            "fields": [1, "1870157370071634", 1012, "0", "28535145055", "3196656973160"]
           }
         ]
       }
@@ -197,7 +199,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1874233582934201", 1612]
+            "fields": [1, "1874233582934201", 1612, "421253037730184", "28634684995", "3207084719440"]
           }
         ]
       }
@@ -214,7 +216,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1876602715832320", 31537612]
+            "fields": [1, "1876602715832320", 31537612, "0", "28634684995", "3207084719440"]
           }
         ]
       }
@@ -267,12 +269,18 @@
         }
       },
       {
-        "query": "public { market(id: 1) { clock { time slow referenceReserves { base quote } } } }",
+        "query": "public { market(id: 1) { clock { time slow variance sample sum deviation sellLimit buyLimit } } }",
         "answer": {
           "public": {
-            "market": {
-              "clock": { "time": 31537612, "slow": "1876602715832320", "referenceReserves": { "base": "991999999", "quote": "100806451600" } }
-            }
+            "market": { "clock": { "time": 31537612, "slow": "1876602715832320", "variance": "0", "sample": "28634684995", "sum": "3207084719440", "deviation": "15490000", "sellLimit": "1017111253", "buyLimit": "103358242283" } }
+          }
+        }
+      },
+      {
+        "query": "public { market(id: 1) { surchargePot { base quote } } }",
+        "answer": {
+          "public": {
+            "market": { "surchargePot": { "base": "0", "quote": "0" } }
           }
         }
       },

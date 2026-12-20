@@ -250,6 +250,13 @@ pub fn check_step(
     }
     for (id, m2) in &after.s2.markets {
         let Some(b) = before.s2.markets.get(id) else {
+            // Rule 3: a market made by this action has its clock at its pool's own price,
+            // and its running sum as if that price had stood since the sample began.
+            let pool = &after.markets[id];
+            let want = clock::Deviation::at(pool.x, pool.y, m2.time);
+            if m2.slow != clock::slow_at(pool.x, pool.y) || m2.dev != want {
+                return fail(format!("C2: market {id} is made with the average {} and the deviation's figures {:?}; its pool gives {} and {want:?}", m2.slow, m2.dev, clock::slow_at(pool.x, pool.y)));
+            }
             continue;
         };
         if b != m2 && Some(*id) != named {
@@ -276,6 +283,14 @@ pub fn check_step(
         };
         if m2.slow != want {
             return fail(format!("C2: market {id}: the average is {} after a gap of {} s; the pool as the earlier block left it gives {want}", m2.slow, m2.time - b.time));
+        }
+        let want = if m2.time > b.time {
+            b.dev.after(pool.x, pool.y, b.time, m2.time)
+        } else {
+            b.dev
+        };
+        if m2.dev != want {
+            return fail(format!("C2: market {id}: the deviation's figures are {:?} after a gap of {} s; the pool as the earlier block left it gives {want:?}", m2.dev, m2.time - b.time));
         }
         if m2.params != b.params && !sets_params {
             return fail(format!(
@@ -403,15 +418,13 @@ pub fn check_step(
         if !after.s2.is_open(bit::BAND) || speed == 0 {
             continue;
         }
-        let [rb, rq] = clock::ref_reserves(x0, y0, m2.slow);
-        let (price, reference) = (w(y1).mul(w(rb)).mul(w(PPM)), w(x1).mul(w(rq)));
-        let beyond = if leg.buy {
-            price > reference.mul(w(PPM + speed))
-        } else {
-            price < reference.mul(w(PPM - speed.min(PPM)))
-        };
+        // The limit as the leg read it: from the product the pool was priced from when
+        // the leg was made (a slice of the exit queue in the action's clock step sets it
+        // again before any leg) and the average that clock step left.
+        let [sb, sq] = clock::stops(leg.k, m2.slow, speed as u32);
+        let beyond = if leg.buy { y1 > sq } else { x1 > sb };
         if beyond {
-            return fail(format!("I14: a pool leg of market {} ended at ({x1}, {y1}), beyond the band of {speed} ppm around the reference reserves ({rb}, {rq})", leg.market));
+            return fail(format!("I14: a pool leg of market {} ended at ({x1}, {y1}) from ({x0}, {y0}), beyond the limit of {speed} ppm: the base reserve stops at {sb}, the quote reserve at {sq}", leg.market));
         }
     }
     Ok(())

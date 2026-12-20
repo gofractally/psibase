@@ -280,16 +280,21 @@ The same driver exports any run as vectors for a chain driver to replay
 **20 Dec: the old stage 2 margin left the model, and its files left with it.** What `stage2/`
 holds now: the families of 2b (the clock and the band), 2f (the exit queue) and of rules 19 to
 21: `open-bits`, `params`, `clock`, `band`, `exit-queue`, `exit-net`, `exit-claim`, `timeless-2`,
-`events-2`, `bounds`, `proportion-enter`: 40 files. Gone with their rules, and readable at commit
+`events-2`, `bounds`, `proportion-enter`: 41 files. Gone with their rules, and readable at commit
 46ddd102b8: `m-*`, `wall`, `borrow`, `creation`, `repay`, `interest`, `rate`, `line`, `payback`,
 `cover-*`, `hold`, `loss`, `least`, `ahead`, `turn`, `lend-*`, `role`, `threshold`, `notice`,
 `due`, `tie-*`, `shares-2`, `rounding-2`, `open-bits-missing-part` and the `proportion` files
 that needed a position. So in the lines below, whatever speaks of those families, of events 7,
 9, 10, 11, 13, 15, 18 and 19, of `borrowed`, `repaid` and `covers` in a take's result, of
 `me.position`, `me.margin`, of margin rows, of `config.built` and of `config.byHand` describes
-files that are no longer here. As the files stand: `MarginParams` has six fields (`speedPpm`,
-`slowWindow`, `exitRatePpm`, `exitDay`, `exitGapCap`, `exitGenerationsMax`); `clockChanged` is
-`[market, slow, time]`; `openChanged` is `[open, built]`; a take's result gains `stopped` alone;
+files that are no longer here. As the files stand: `MarginParams` has eight fields (`speedPpm`,
+`slowWindow`, `exitRatePpm`, `exitDay`, `exitGapCap`, `exitGenerationsMax`, `surchargeCapPpm`,
+`deviationFloorPpm`); `clockChanged` is `[market, slow, time, variance, sample, sum]` (the last
+three are the deviation's stored figures; the clock's query also answers `deviation`, which is
+computed); `surchargeChanged` (event 9, right after `poolChanged` in an action's order) is
+`[market, base, quote]`, the surcharge pot, which also has its query `surchargePot`; `openChanged`
+is `[open, built]`; a take's result gains `stopped` and `surcharge` (the part of `fee` booked to
+the surcharge pot; nothing fills the pot until the surcharge of part 1 is built);
 everything of margin answers stage 1's `margin not open`. Borrowing, forced closing, interest
 and lending come back in the tested shape (exchange-rules-r4.md), part by part, with their own
 files. The owner's rule for leaving a pool stays as it is: gradual, 5% of the shares a day, pro
@@ -329,7 +334,7 @@ sub-stage is built, then what is not built.
   only that the step was refused.
 - **Rows**: a margin row is `ex.<account>.17.<market>` on terms 37 (0x25), the queue's
   `ex.ex.21.<market>` on 33 (0x21). A deposit `ex` did not make is a `tokens.transfer` step.
-- **Final queries** gain `config { open built }`, `market.clock { time slow referenceReserves }`,
+- **Final queries** gain `config { open built }`, `market.clock { time slow variance sample sum deviation sellLimit buyLimit }`,
   `market.queue`, `me.position`, `me.margin`, `me.exit` with derivation 7's `waiting` and
   `claimable`, and `params` when they are not the defaults. Not in the files:
   `clock.reference`, `bandLow`, `bandHigh`, `queue.perDay`, `audit2`.

@@ -2,7 +2,7 @@
   "v": 1,
   "name": "band-speed-zero",
   "rules": ["9b", "P"],
-  "note": "`speed_ppm` 0 is the band switched off for that market: with BAND open a take moves the pool 10% in one leg (`stopped` 0). (`config.params` sets the defaults a new market copies.)",
+  "note": "`speed_ppm` 0 is the limit switched off for that market: with the protections open a take moves the pool's price 10% in one leg (`stopped` 0), and `sellLimit` and `buyLimit` answer 0. (`config.params` sets the defaults a new market copies.)",
   "config": { "max_levels": 32, "min_take": "10000", "open": 2, "params": { "speedPpm": 0 } },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -49,6 +49,8 @@
                 "exitDay": 86400,
                 "exitGapCap": 600,
                 "exitGenerationsMax": 8,
+                "surchargeCapPpm": 30000,
+                "deviationFloorPpm": 2500,
                 "openMarginPpm": 1250000,
                 "maintMarginPpm": 55000,
                 "penaltyPpm": 1000,
@@ -69,7 +71,7 @@
           },
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1000]
+            "fields": [1, "1870079266324480", 1000, "0", "28535145055", "2853514505500"]
           },
           {
             "name": "poolChanged",
@@ -85,7 +87,7 @@
       "args": { "market": 1, "mode": 0, "side": 0, "amount": "46000000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
       "expect": {
         "refused": null,
-        "result": { "base": "46000000", "quote": "4821802936", "fee": "4826630", "levels": 0, "stopped": 0 },
+        "result": { "base": "46000000", "quote": "4821802936", "fee": "4826630", "levels": 0, "stopped": 0, "surcharge": "0" },
         "transfers": [
           { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "4826629566", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "46000000", "q": "4821802936", "f": "4826630", "t": "8589934592" } },
           { "token": 1, "from": "ex.ex.18.1", "to": "ex.bob.16.0", "amount": "46000000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "46000000", "q": "4821802936", "t": "8589934592" } }
@@ -93,7 +95,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "1870079266324480", 1001]
+            "fields": [1, "1870079266324480", 1001, "0", "28535145055", "2882049650555"]
           },
           {
             "name": "poolChanged",
@@ -164,7 +166,7 @@
         }
       },
       {
-        "query": "public { config { defaults { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax } } }",
+        "query": "public { config { defaults { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax } } }",
         "answer": {
           "public": {
             "config": {
@@ -175,6 +177,8 @@
                 "exitDay": 86400,
                 "exitGapCap": 600,
                 "exitGenerationsMax": 8,
+                "surchargeCapPpm": 30000,
+                "deviationFloorPpm": 2500,
                 "openMarginPpm": 1250000,
                 "maintMarginPpm": 55000,
                 "penaltyPpm": 1000,
@@ -196,7 +200,7 @@
         }
       },
       {
-        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax } } }",
+        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax } } }",
         "answer": {
           "public": {
             "market": {
@@ -207,6 +211,8 @@
                 "exitDay": 86400,
                 "exitGapCap": 600,
                 "exitGenerationsMax": 8,
+                "surchargeCapPpm": 30000,
+                "deviationFloorPpm": 2500,
                 "openMarginPpm": 1250000,
                 "maintMarginPpm": 55000,
                 "penaltyPpm": 1000,
@@ -228,12 +234,18 @@
         }
       },
       {
-        "query": "public { market(id: 1) { clock { time slow referenceReserves { base quote } } } }",
+        "query": "public { market(id: 1) { clock { time slow variance sample sum deviation sellLimit buyLimit } } }",
         "answer": {
           "public": {
-            "market": {
-              "clock": { "time": 1001, "slow": "1870079266324480", "referenceReserves": { "base": "999999999", "quote": "99999999995" } }
-            }
+            "market": { "clock": { "time": 1001, "slow": "1870079266324480", "variance": "0", "sample": "28535145055", "sum": "2882049650555", "deviation": "15490000", "sellLimit": "0", "buyLimit": "0" } }
+          }
+        }
+      },
+      {
+        "query": "public { market(id: 1) { surchargePot { base quote } } }",
+        "answer": {
+          "public": {
+            "market": { "surchargePot": { "base": "0", "quote": "0" } }
           }
         }
       },

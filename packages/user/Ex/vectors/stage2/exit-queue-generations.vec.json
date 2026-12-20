@@ -43,12 +43,14 @@
             "fields": [
               1,
               {
-                "speedPpm": 25000,
+                "speedPpm": 50000,
                 "slowWindow": 600,
                 "exitRatePpm": 50000,
                 "exitDay": 86400,
                 "exitGapCap": 600,
                 "exitGenerationsMax": 8,
+                "surchargeCapPpm": 30000,
+                "deviationFloorPpm": 2500,
                 "openMarginPpm": 1250000,
                 "maintMarginPpm": 55000,
                 "penaltyPpm": 1000,
@@ -69,7 +71,7 @@
           },
           {
             "name": "clockChanged",
-            "fields": [1, "0", 1000]
+            "fields": [1, "0", 1000, "0", "0", "0"]
           },
           {
             "name": "poolChanged",
@@ -287,7 +289,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "0", 1060]
+            "fields": [1, "0", 1060, "0", "0", "0"]
           },
           {
             "name": "queueChanged",
@@ -341,7 +343,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "0", 1067]
+            "fields": [1, "0", 1067, "0", "0", "0"]
           },
           {
             "name": "queueChanged",
@@ -378,7 +380,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "0", 1127]
+            "fields": [1, "0", 1127, "0", "0", "0"]
           },
           {
             "name": "queueChanged",
@@ -551,12 +553,18 @@
         }
       },
       {
-        "query": "public { market(id: 1) { clock { time slow referenceReserves { base quote } } } }",
+        "query": "public { market(id: 1) { clock { time slow variance sample sum deviation sellLimit buyLimit } } }",
         "answer": {
           "public": {
-            "market": {
-              "clock": { "time": 1127, "slow": "0", "referenceReserves": { "base": "4002927014198", "quote": "4002927014198" } }
-            }
+            "market": { "clock": { "time": 1127, "slow": "0", "variance": "0", "sample": "0", "sum": "0", "deviation": "15490000", "sellLimit": "0", "buyLimit": "0" } }
+          }
+        }
+      },
+      {
+        "query": "public { market(id: 1) { surchargePot { base quote } } }",
+        "answer": {
+          "public": {
+            "market": { "surchargePot": { "base": "0", "quote": "0" } }
           }
         }
       },

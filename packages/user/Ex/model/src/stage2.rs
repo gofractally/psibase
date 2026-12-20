@@ -101,9 +101,16 @@ pub struct Market2 {
     /// THE CLOCK: the time of the last clock step, and the average (Q48 log2 price).
     pub time: u32,
     pub slow: i64,
+    /// The deviation's three stored figures (`clock::Deviation`).
+    pub dev: clock::Deviation,
     /// `EXITDUE`, base and quote: what slices have put aside and leavers have not claimed.
     pub exit_due: [u64; 2],
     pub queue: Queue,
+    /// THE SURCHARGE POT `[base, quote]`: what takes far from the average paid over the
+    /// market's fee. It stands beside the fee pots, in the pool's row as they do, and is
+    /// counted in a share's worth with them. (Declared with the clock row; the surcharge
+    /// that fills it is the next piece of part 1, and until then it holds nothing.)
+    pub surcharge: [u64; 2],
 }
 
 /// A person's request to leave a pool.
@@ -169,13 +176,16 @@ impl State {
         Some((waiting, claimable))
     }
 
-    /// C2: the reference reserves `[base, quote]` of a market's pool
-    /// `(x, y)` as the band reads them: the pool's own while the bit BAND
-    /// is closed.
-    pub fn reference_reserves(&self, market: u32, x: u64, y: u64) -> [u64; 2] {
+    /// 9b: the limits `[base, quote]` of a market whose pool is priced from
+    /// the kept product `k`: its base reserve where a sell's pool leg stops,
+    /// its quote reserve where a buy's does. `[0, 0]`: no limit (the bit BAND
+    /// is closed, or `speed_ppm` is 0).
+    pub fn limits(&self, market: u32, k: u128) -> [u64; 2] {
         match self.markets.get(&market) {
-            Some(m2) if self.is_open(bit::BAND) => clock::ref_reserves(x, y, m2.slow),
-            _ => [x, y],
+            Some(m2) if self.is_open(bit::BAND) && m2.params.speed_ppm > 0 => {
+                clock::stops(k, m2.slow, m2.params.speed_ppm)
+            }
+            _ => [0, 0],
         }
     }
 }
@@ -230,7 +240,14 @@ impl Action2 {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Event2 {
     /// 8.
-    ClockChanged { market: u32, slow: i64, time: u32 },
+    ClockChanged {
+        market: u32,
+        slow: i64,
+        time: u32,
+        variance: u128,
+        sample: i64,
+        sum: i128,
+    },
     /// 12.
     QueueChanged {
         market: u32,
@@ -254,6 +271,8 @@ pub enum Event2 {
         shares_in: u64,
         burnt: u64,
     },
+    /// 9: the surcharge pot after an action that changed it.
+    SurchargeChanged { market: u32, base: u64, quote: u64 },
     /// 16; `market = 0`: the defaults.
     ParamsChanged { market: u32, params: MarginParams },
     /// 17.
@@ -270,6 +289,7 @@ impl Event2 {
             Event2::QueueChanged { .. } => 12,
             Event2::ExitChanged { .. } => 14,
             Event2::ParamsChanged { .. } => 16,
+            Event2::SurchargeChanged { .. } => 9,
             Event2::OpenChanged { .. } => 17,
             Event2::Margin(e) => e.number(),
         }
@@ -282,9 +302,11 @@ impl Event2 {
 
 /// The place of an event number in the FIXED order of one action
 /// (actions-2.md section 5), for the events this build sends:
-/// 0, 16, 8, 12, 1, 11, 2, 4, 3, 10, 14, 5, 6, 17.
+/// 0, 16, 8, 12, 1, 9, 11, 2, 4, 3, 10, 14, 5, 6, 17. (9, the surcharge pot, stands
+/// right after 1, the pool it belongs to; 11, a token's debt, after 9; 10, the sender's
+/// position, after 3.)
 pub fn event_place(number: u8) -> usize {
-    const ORDER: [u8; 14] = [0, 16, 8, 12, 1, 11, 2, 4, 3, 10, 14, 5, 6, 17];
+    const ORDER: [u8; 15] = [0, 16, 8, 12, 1, 9, 11, 2, 4, 3, 10, 14, 5, 6, 17];
     ORDER
         .iter()
         .position(|n| *n == number)
@@ -296,6 +318,9 @@ pub fn event_place(number: u8) -> usize {
 pub struct TakeMore {
     /// 0 no; 1 the level limit; 3 the band left pool trade undone.
     pub stopped: u8,
+    /// The part of the take's `fee` that is surcharge, booked to the surcharge pot (0 until
+    /// the surcharge is built: the next piece of part 1).
+    pub surcharge: u64,
 }
 
 /// A pool leg the action made: the pool before and after it (for I14).
@@ -303,6 +328,8 @@ pub struct TakeMore {
 pub struct PoolLeg {
     pub market: u32,
     pub buy: bool,
+    /// The kept product the pool was priced from when the leg was made.
+    pub k: u128,
     pub before: (u64, u64),
     pub after: (u64, u64),
 }
@@ -424,12 +451,19 @@ impl Run {
             (Action::CreateMarket { .. }, Answer::Number(id)) => {
                 // Rule 3 (changed): the defaults, the clock.
                 let (x, y) = (self.m.markets[id].x, self.m.markets[id].y);
+                let mut dev = clock::Deviation::at(x, y, self.time);
+                if self.f().has(Fault::FirstSampleFromNothing) {
+                    // PLANTED: the running sum starts at nothing whenever the market is made.
+                    dev.sum = 0;
+                }
                 let m2 = Market2 {
                     params: self.m.s2.defaults,
                     time: self.time,
                     slow: clock::slow_at(x, y),
+                    dev,
                     exit_due: [0, 0],
                     queue: Queue::default(),
+                    surcharge: [0, 0],
                 };
                 self.m.s2.markets.insert(*id, m2);
                 self.x2.params.push(*id);
@@ -459,6 +493,7 @@ impl Run {
             (Action::Take { .. }, Answer::Take(_)) => {
                 self.x2.take = Some(TakeMore {
                     stopped: self.x2.stopped,
+                    surcharge: 0,
                 });
             }
             _ => {}
@@ -481,20 +516,20 @@ impl Run {
         if !self.is_open(bit::BAND) || m2.params.speed_ppm == 0 {
             return Band::NONE;
         }
-        // The reference reserves, from the pool as it stands before the leg.
-        let rr = if f.has(Fault::RefFromPool) {
-            [x, y]
+        // PLANTED (RefFromPool): measured from the pool's own price, not the average.
+        let slow = if f.has(Fault::RefFromPool) {
+            clock::slow_at(x, y)
         } else {
-            clock::ref_reserves(x, y, m2.slow)
+            m2.slow
+        };
+        // PLANTED (BandTwice): twice as far as the market's parameters say.
+        let speed = if f.has(Fault::BandTwice) {
+            m2.params.speed_ppm.saturating_mul(2)
+        } else {
+            m2.params.speed_ppm
         };
         Band {
-            rr: Some(rr),
-            // PLANTED (BandTwice): twice as wide as the market's parameters say.
-            speed: if f.has(Fault::BandTwice) {
-                m2.params.speed_ppm.saturating_mul(2)
-            } else {
-                m2.params.speed_ppm
-            },
+            stop: Some(clock::stops(self.m.markets[&mk].k, slow, speed)),
         }
     }
 
@@ -504,6 +539,7 @@ impl Run {
         self.x2.pool_legs.push(PoolLeg {
             market: mk,
             buy,
+            k: m.k,
             before: (x, y),
             after: (m.x, m.y),
         });
@@ -569,6 +605,11 @@ impl Run {
             self.x2.late = Some((mk, dt));
         } else {
             m2.slow = clock::slow_after(m2.slow, x, y, m2.params.slow_window, dt);
+        }
+        // The deviation's figures, from the same price over the same gap.
+        // PLANTED (DeviationNotStepped): they stay as they were.
+        if !f.has(Fault::DeviationNotStepped) {
+            m2.dev = m2.dev.after(x, y, now.saturating_sub(dt), now);
         }
         m2.time = now;
         self.x2.clock.push(mk);
@@ -1236,6 +1277,9 @@ impl Run {
                     market: *mk,
                     slow: m2.slow,
                     time: m2.time,
+                    variance: m2.dev.variance,
+                    sample: m2.dev.sample,
+                    sum: m2.dev.sum,
                 });
             }
         }

@@ -43,12 +43,14 @@
             "fields": [
               1,
               {
-                "speedPpm": 25000,
+                "speedPpm": 50000,
                 "slowWindow": 600,
                 "exitRatePpm": 1000000,
                 "exitDay": 1,
                 "exitGapCap": 600,
                 "exitGenerationsMax": 8,
+                "surchargeCapPpm": 30000,
+                "deviationFloorPpm": 2500,
                 "openMarginPpm": 1250000,
                 "maintMarginPpm": 55000,
                 "penaltyPpm": 1000,
@@ -69,7 +71,7 @@
           },
           {
             "name": "clockChanged",
-            "fields": [1, "-643635493011456", 1000]
+            "fields": [1, "-643635493011456", 1000, "0", "-9821098221", "-982109822100"]
           },
           {
             "name": "poolChanged",
@@ -92,7 +94,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "-643635493011456", 1001]
+            "fields": [1, "-643635493011456", 1001, "0", "-9821098221", "-991930920321"]
           },
           {
             "name": "queueChanged",
@@ -117,7 +119,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "-643635493011456", 1002]
+            "fields": [1, "-643635493011456", 1002, "0", "-9821098221", "-1001752018542"]
           },
           {
             "name": "queueChanged",
@@ -142,7 +144,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "-642562767189770", 1003]
+            "fields": [1, "-642562767189770", 1003, "0", "-9821098221", "-1001752018542"]
           },
           {
             "name": "queueChanged",
@@ -167,7 +169,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "-641491829244453", 1004]
+            "fields": [1, "-641491829244453", 1004, "0", "-9821098221", "-1001752018542"]
           },
           {
             "name": "queueChanged",
@@ -192,7 +194,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "-640422676195712", 1005]
+            "fields": [1, "-640422676195712", 1005, "0", "-9821098221", "-1001752018542"]
           }
         ]
       }
@@ -244,17 +246,19 @@
         }
       },
       {
-        "query": "public { config { defaults { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax } } }",
+        "query": "public { config { defaults { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax } } }",
         "answer": {
           "public": {
             "config": {
               "defaults": {
-                "speedPpm": 25000,
+                "speedPpm": 50000,
                 "slowWindow": 600,
                 "exitRatePpm": 1000000,
                 "exitDay": 1,
                 "exitGapCap": 600,
                 "exitGenerationsMax": 8,
+                "surchargeCapPpm": 30000,
+                "deviationFloorPpm": 2500,
                 "openMarginPpm": 1250000,
                 "maintMarginPpm": 55000,
                 "penaltyPpm": 1000,
@@ -276,17 +280,19 @@
         }
       },
       {
-        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax } } }",
+        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax } } }",
         "answer": {
           "public": {
             "market": {
               "params": {
-                "speedPpm": 25000,
+                "speedPpm": 50000,
                 "slowWindow": 600,
                 "exitRatePpm": 1000000,
                 "exitDay": 1,
                 "exitGapCap": 600,
                 "exitGenerationsMax": 8,
+                "surchargeCapPpm": 30000,
+                "deviationFloorPpm": 2500,
                 "openMarginPpm": 1250000,
                 "maintMarginPpm": 55000,
                 "penaltyPpm": 1000,
@@ -308,12 +314,18 @@
         }
       },
       {
-        "query": "public { market(id: 1) { clock { time slow referenceReserves { base quote } } } }",
+        "query": "public { market(id: 1) { clock { time slow variance sample sum deviation sellLimit buyLimit } } }",
         "answer": {
           "public": {
-            "market": {
-              "clock": { "time": 1005, "slow": "-640422676195712", "referenceReserves": { "base": "410", "quote": "410" } }
-            }
+            "market": { "clock": { "time": 1005, "slow": "-640422676195712", "variance": "0", "sample": "-9821098221", "sum": "-1001752018542", "deviation": "15490000", "sellLimit": "0", "buyLimit": "0" } }
+          }
+        }
+      },
+      {
+        "query": "public { market(id: 1) { surchargePot { base quote } } }",
+        "answer": {
+          "public": {
+            "market": { "surchargePot": { "base": "0", "quote": "0" } }
           }
         }
       },

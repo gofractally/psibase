@@ -63,8 +63,10 @@ pub struct Picture2 {
     pub built: u32,
     pub defaults: MarginParams,
     pub params: BTreeMap<u32, MarginParams>,
-    /// `(slow, time)`.
-    pub clock: BTreeMap<u32, (i64, u32)>,
+    /// `(slow, time, the deviation's figures)`.
+    pub clock: BTreeMap<u32, (i64, u32, ex_model::clock::Deviation)>,
+    /// The surcharge pots a market has been said to hold, `[base, quote]`.
+    pub surcharge: BTreeMap<u32, [u64; 2]>,
     /// By (market, generation).
     pub gens: BTreeMap<(u32, u32), Gen>,
     /// By market: `(newest generation, retired, paidAt)`.
@@ -129,6 +131,7 @@ impl Picture2 {
             defaults: s.defaults,
             params: BTreeMap::new(),
             clock: BTreeMap::new(),
+            surcharge: BTreeMap::new(),
             gens: BTreeMap::new(),
             queue: BTreeMap::new(),
             exits: s.exits.clone(),
@@ -143,7 +146,11 @@ impl Picture2 {
         }
         for (id, m2) in &s.markets {
             p.params.insert(*id, m2.params);
-            p.clock.insert(*id, (m2.slow, m2.time));
+            p.clock.insert(*id, (m2.slow, m2.time, m2.dev));
+            // A pot that never held anything was never said.
+            if m2.surcharge != [0, 0] {
+                p.surcharge.insert(*id, m2.surcharge);
+            }
             // A market nobody ever asked to leave has no queue to picture.
             if (m2.queue.qg, m2.queue.retired, m2.queue.paid_at) != (0, 0, 0) {
                 p.queue
@@ -174,8 +181,20 @@ impl Picture2 {
                 Event2::ParamsChanged { market, params } => {
                     self.params.insert(market, params);
                 }
-                Event2::ClockChanged { market, slow, time } => {
-                    self.clock.insert(market, (slow, time));
+                Event2::ClockChanged {
+                    market,
+                    slow,
+                    time,
+                    variance,
+                    sample,
+                    sum,
+                } => {
+                    let dev = ex_model::clock::Deviation {
+                        variance,
+                        sample,
+                        sum,
+                    };
+                    self.clock.insert(market, (slow, time, dev));
                 }
                 Event2::QueueChanged {
                     market,
@@ -231,6 +250,13 @@ impl Picture2 {
                             },
                         );
                     }
+                }
+                Event2::SurchargeChanged {
+                    market,
+                    base,
+                    quote,
+                } => {
+                    self.surcharge.insert(market, [base, quote]);
                 }
                 Event2::OpenChanged { open, built } => (self.open, self.built) = (open, built),
                 Event2::Margin(MarginEvent::DebtChanged {

@@ -392,9 +392,7 @@ fn loans_are_tested(f: Faults) -> Play {
         take(1, SELL, 2_000_000),
         text::BORROW_SMALL,
     )?;
-    // The debt limit. (The protections stop a second sale in the same block
-    // at about 2.7 million: the two would owe about 12.75 million, and 1.1%
-    // of the reserve is 11.1 million.)
+    // The debt limit: 1.1% of the reserve is 11.1 million, under what the two would owe.
     w.params(|p| p.debt_limit_ppm = 11_000);
     w.act("dan", to_margin(QUOTE, 5_000_000_000))?;
     w.no(
@@ -404,7 +402,7 @@ fn loans_are_tested(f: Faults) -> Play {
         text::DEBT_LIMIT,
     )?;
     // A step's capacity: a thousandth of the tested one holds under half a
-    // million at his step, and he would owe 2.7 million there.
+    // million at his step, and he would owe more.
     w.params(|p| {
         p.debt_limit_ppm = 500_000;
         p.step_cap_ppm = 1_000;

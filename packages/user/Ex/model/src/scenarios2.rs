@@ -327,6 +327,7 @@ fn bits_and_params() -> Vec<(String, Value)> {
         &[("slowWindow", 1), ("exitDay", 1), ("exitGenerationsMax", 1)],
         &[("exitGenerationsMax", 32)],
         &[("exitRatePpm", 1_000_000)],
+        &[("surchargeCapPpm", 500_000), ("deviationFloorPpm", 0)],
         &[("speedPpm", 0), ("exitRatePpm", 0), ("exitGapCap", 0)],
     ];
     let bad: &[(&str, u64)] = &[
@@ -335,11 +336,12 @@ fn bits_and_params() -> Vec<(String, Value)> {
         ("exitRatePpm", 1_000_001),
         ("exitGenerationsMax", 0),
         ("exitGenerationsMax", 33),
+        ("surchargeCapPpm", 500_001),
     ];
     let mut v = s2(
         "params-bad-each",
         &["21", "P"],
-        "Rule 21's `bad params`, each condition this build asks one step outside (refused) and at its edge (accepted), on the defaults (market 0): `slow_window` and `exit_day` at least 1; `exit_rate_ppm` at most 1,000,000; `exit_generations_max` from 1 to 32. `speed_ppm` 0 (the band off), a rate of 0 and a gap cap of 0 are taken.",
+        "Rule 21's `bad params`, each condition this build asks one step outside (refused) and at its edge (accepted), on the defaults (market 0): `slow_window` and `exit_day` at least 1; `exit_rate_ppm` at most 1,000,000; `exit_generations_max` from 1 to 32; `surcharge_cap_ppm` at most 500,000. `speed_ppm` 0 (the band off), a rate of 0, a gap cap of 0 and a deviation floor of 0 are taken.",
         0,
     );
     for fields in bad {
@@ -357,7 +359,7 @@ fn bits_and_params() -> Vec<(String, Value)> {
 fn clock_and_band() -> Vec<(String, Value)> {
     let mut out = vec![];
     out.push(
-        s2("clock-average", &["C1", "C2", "19", "3"], "C1 and C2. `createMarket` starts the average at the pool's price (event 8: `slow` = lq << 16). Bob's take a second later runs the clock step first: the average is fed the price the LAST action of an earlier block left, which is still the starting price, so `slow` stays and only `time` moves; the take then moves the pool. Carol's take ten seconds later feeds the average the price bob left, before her own trade. A second action in the same block runs no clock step (no event 8). Then `poke` after 1 s, after 600 s (the window) and after a year: the average ends exactly at the pool's price. The reference reserves are in the final answers.", BAND)
+        s2("clock-average", &["C1", "C2", "19", "3"], "C1 and C2. `createMarket` starts the average at the pool's price (event 8: `slow` = lq << 16). Bob's take a second later runs the clock step first: the average is fed the price the LAST action of an earlier block left, which is still the starting price, so `slow` stays and only `time` moves; the take then moves the pool. Carol's take ten seconds later feeds the average the price bob left, before her own trade. A second action in the same block runs no clock step (no event 8). Then `poke` after 1 s, after 600 s (the window) and after a year: the average ends exactly at the pool's price. The two reserves at which the pool stops (`sellLimit`, `buyLimit`) are in the final answers.", BAND)
             .usual()
             .step("bob", take(1, BUY, 5_000_000, ANY_BUY, 0))
             .wait(10)
@@ -373,8 +375,21 @@ fn clock_and_band() -> Vec<(String, Value)> {
             .done(),
     );
 
+    out.push(
+        s2("clock-first-sample", &["C2", "3"], "THE FIRST SAMPLE OF A MARKET MADE BETWEEN TWO WHOLE SAMPLES, and the deviation's three figures in event 8 (`variance`, `sample`, `sum`). The coordinator's ruling of 20 Dec (not the tested model's, whose clock starts at 0, and not the owner's words; told to the owner): the running sum starts as if the pool had stood at its first price since the sample began. Chain time is cut in samples of 300 s. Alice makes the market at 1,190, ten seconds before the sample's end at 1,200: `sum` is 290 times the price's logarithm 28,535,145,055, that is 8,275,192,065,950; no variance; the last sample is the price. Bob's take at 1,195 runs the clock step first (`sum` 8,417,867,791,225, 295 seconds of the first price) and moves the price. Dave's poke at 1,200 ends the sample: `sample` 28,536,180,366 is the price weighted by the seconds it stood (295 at the first, 5 at the second), the variance 89,322,405,560 is a twelfth of the square of that small change, and one deviation is at its floor, 15,490,000 (0.25% of the price). His poke at 1,500 ends the next sample at the price bob left: `sample` 28,597,263,761, variance 311,013,640,932,265, one deviation 61,091,437 (the final answers; nearly 1% of the price). A build that starts the sum at nothing reads a first sample of 952,206,813, thirty times too low, and one deviation of 27,582,938,241, the price 86 times over, which the variance then loses only a twelfth of each sample.", BAND)
+            .at(1_190)
+            .usual()
+            .wait(5)
+            .step("bob", take(1, BUY, 5_000_000, ANY_BUY, 0))
+            .wait(5)
+            .step("dave", poke(1))
+            .wait(300)
+            .step("dave", poke(1))
+            .done(),
+    );
+
     // The logarithm, the power and the average through what a driver can see.
-    let mut v = s2("clock-gaps", &["C2", "9b"], "`log2_q32`, `pow_q64`, `ema` and `exp2_int` as a service shows them: three markets of very different prices and sizes (100 at precision 4; 140 with a base of precision 0; 0.0000225 with a base of precision 8), each pushed to its band, then the clock stepped over gaps of 1, 2, 3, 7, 59, 60, 61, 599, 600, 601, 3,600, 86,400, 1,000,000 seconds and a year, with a push back to the band in between. Every event 8 pins the average; the final answers pin the reference reserves. (The functions on the paper model's own inputs: vectors/clock-functions.txt, held by the model's tests/clock.rs.)", BAND)
+    let mut v = s2("clock-gaps", &["C2", "9b"], "`log2_q32`, `pow_q64`, `ema` and `exp2_int` as a service shows them: three markets of very different prices and sizes (100 at precision 4; 140 with a base of precision 0; 0.0000225 with a base of precision 8), each pushed to its limit, then the clock stepped over gaps of 1, 2, 3, 7, 59, 60, 61, 599, 600, 601, 3,600, 86,400, 1,000,000 seconds and a year, with a push back to the limit in between. Every event 8 pins the average; the final answers pin the two reserves at which the pool stops (`sellLimit`, `buyLimit`). (The functions on the paper model's own inputs: vectors/clock-functions.txt, held by the model's tests/clock.rs.)", BAND)
         // (Takes under the default least take are part of this script: it plays at 1.)
             .min_take(1)
             .people()
@@ -408,7 +423,7 @@ fn clock_and_band() -> Vec<(String, Value)> {
     out.push(v.done());
 
     out.push(
-        s2("band-edge", &["9b", "I14", "9"], "9b, one atom either side. Markets 1 and 2 are the same pool (fees 1,000 and 1,001 ppm). The largest buy that leaves the pool's price within 2.5% above the reference price (the default band since run 4) is 12,270,403 base. In market 1 a take of exactly that fills whole (`stopped` 0); in market 2 a take of one atom more fills 12,270,403 and returns the atom (`stopped` 3: the band left pool trade undone). A second buy in the same block finds the pool at its band: `nothing done`. Markets 3 and 4 the same for a sell, 2.5% below: 12,739,366 base. A sell from the upper band, toward the average, trades.", BAND)
+        s2("band-edge", &["9b", "I14", "9"], "9b in the tested form, one atom either side. The limit is a RESERVE: a buy stops where the quote reserve reaches the square root of the kept product times the slow average times e^(speedPpm / 10^6), a sell where the base reserve reaches the same with the average turned over; at the default 50,000 the pool's price stops 5.127% over the average and 4.877% under it. For the usual pool at its starting price that is 102,531,376,354 quote and 1,025,313,763 base (`buyLimit`, `sellLimit` in the final answers). Markets 1 and 2 are the same pool (fees 1,000 and 1,001 ppm). The largest buy whose cost leaves the quote reserve at or under the limit is 24,688,797 base (2,531,376,337 quote; one base atom more would cost 2,531,376,442). In market 1 a take of exactly that fills whole and pays its cost (`stopped` 0; the reserve ends 17 atoms under the limit). In market 2 a take of one atom more is cut by the limit: it gets the same 24,688,797 base, pays what takes the quote reserve to the limit exactly, 2,531,376,354, and the atom is returned (`stopped` 3: the limit left pool trade undone). A second buy in the same block finds the pool at its limit: `nothing done`, in market 1 too (one base atom costs more than the 17 quote atoms of room). Markets 3 and 4 the same for a sell: 25,313,763 base takes the base reserve to the limit exactly. A sell from the upper limit, toward the average, trades.", BAND)
             // (Takes under the default least take are part of this script: it plays at 1.)
             .min_take(1)
             .people()
@@ -438,7 +453,7 @@ fn clock_and_band() -> Vec<(String, Value)> {
     );
 
     out.push(
-        s2("band-level-beyond", &["9b", "I14", "9", "6"], "9b bounds the pool leg ONLY. Carol's ask at 106 and dave's bid at 94 lie beyond the band of 2.5%. Bob's buy takes the pool to its band and then fills carol's ask at 106 whole; what is left cannot trade with the pool and is returned (`stopped` 3). In market 2 the same on the sell side through dave's bid. ", BAND)
+        s2("band-level-beyond", &["9b", "I14", "9", "6"], "9b bounds the pool leg ONLY. Carol's ask at 106 and dave's bid at 94 lie beyond the limit (105.127 and 95.123 at the default 50,000). Bob's buy takes the pool to its limit (the quote reserve at 102,531,376,354 exactly) and then fills carol's ask at 106 whole; what is left cannot trade with the pool and is returned (`stopped` 3). In market 2 the same on the sell side through dave's bid. ", BAND)
             .people()
             .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1000))
             .same()
@@ -451,7 +466,7 @@ fn clock_and_band() -> Vec<(String, Value)> {
     );
 
     out.push(
-        s2("band-beyond-toward", &["9b", "I14", "21", "C2"], "A pool beyond its band trades only toward the average. Bob takes the pool to 2.5% above the reference; `ex` then narrows the band to 1% (`speed_ppm` 10,000), which leaves the pool beyond it. A buy does nothing (`nothing done`). A sell trades, toward the average, and is itself bounded 1% below the reference: `stopped` 3. Ten minutes later the average has moved toward the pool and the same sell trades again.", BAND)
+        s2("band-beyond-toward", &["9b", "I14", "21", "C2"], "A pool beyond its limit trades only toward the average. Bob takes the pool to the limit, 5.127% above the average; `ex` then narrows the limit to 1.005% (`speed_ppm` 10,000), which leaves the pool beyond it. A buy does nothing (`nothing done`). A sell trades, toward the average, and is itself stopped where the base reserve reaches the lower limit (1,005,012,254, 0.995% under the average): `stopped` 3. Ten minutes later the average has moved toward the pool and the same sell trades again.", BAND)
             .usual()
             .step("bob", take(1, BUY, 40_000_000, ANY_BUY, 0))
             .same()
@@ -468,7 +483,7 @@ fn clock_and_band() -> Vec<(String, Value)> {
     );
 
     out.push(
-        s2("band-follows-average", &["9b", "C2", "I14"], "The band is measured from the AVERAGE, not from the pool. Bob buys to the band; a second buy in the block is `nothing done`. A minute later the average has moved a tenth of the way toward the pool and a buy trades that much further; after a day it trades a whole band further.", BAND)
+        s2("band-follows-average", &["9b", "C2", "I14"], "The limit is measured from the AVERAGE, not from the pool. Bob buys to the limit; a second buy in the block is `nothing done`. A minute later the average has moved a tenth of the way toward the pool and a buy trades that much further (2,319,283 base); after a day the average is at the pool's price and a buy trades a whole limit further (24,022,000 base).", BAND)
             .usual()
             .step("bob", take(1, BUY, 100_000_000, ANY_BUY, 0))
             .same()
@@ -481,7 +496,7 @@ fn clock_and_band() -> Vec<(String, Value)> {
     );
 
     out.push(
-        s2("band-enter-and-order", &["9b", "4", "6", "I14"], "9b on every pool leg, not only a take's. Bob enters the pool with base alone: the conversion sells base to the pool only as far as the band, the entry takes what proportion that leaves, and the rest of his base is returned. Carol's limit order far above the market buys from the pool to the band and its remainder, which would cross the pool's price, is returned (stage 1's rule for a remainder; the band does not make it rest).", BAND)
+        s2("band-enter-and-order", &["9b", "4", "6", "I14"], "9b on every pool leg, not only a take's. Bob enters the pool with base alone: the conversion sells base to the pool only as far as the limit (25,313,763 base: the base reserve at 1,025,313,763 exactly), the entry takes what proportion that leaves, and the rest of his base is returned. Carol's limit order far above the market buys from the pool to the limit (she pays what takes the quote reserve there, 2,531,376,354) and its remainder, which would cross the pool's price, is returned (stage 1's rule for a remainder; the limit does not make it rest).", BAND)
             .usual()
             .step("bob", enter(1, 400_000_000, 0, 0))
             .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1001))
@@ -490,7 +505,7 @@ fn clock_and_band() -> Vec<(String, Value)> {
     );
 
     out.push(
-        s2("band-speed-zero", &["9b", "P"], "`speed_ppm` 0 is the band switched off for that market: with BAND open a take moves the pool 10% in one leg (`stopped` 0). (`config.params` sets the defaults a new market copies.)", BAND)
+        s2("band-speed-zero", &["9b", "P"], "`speed_ppm` 0 is the limit switched off for that market: with the protections open a take moves the pool's price 10% in one leg (`stopped` 0), and `sellLimit` and `buyLimit` answer 0. (`config.params` sets the defaults a new market copies.)", BAND)
             .defaults(&[("speedPpm", 0)])
             .usual()
             .step("bob", take(1, BUY, 46_000_000, ANY_BUY, 0))
@@ -499,10 +514,11 @@ fn clock_and_band() -> Vec<(String, Value)> {
     out
 }
 
-/// 9b's edge on the usual pool at its starting price (tests/hand2.rs works
-/// both out again with its own arithmetic).
-const BAND_BUY: u64 = 12_270_403;
-const BAND_SELL: u64 = 12_739_366;
+/// 9b's limit on the usual pool at its starting price (tests/hand2.rs works both out again
+/// with its own arithmetic): the quote reserve stops at 102,531,376,354 and the base reserve
+/// at 1,025,313,763.
+const BAND_BUY: u64 = 24_688_797;
+const BAND_SELL: u64 = 25_313_763;
 
 // ----- 2f: the exit queue -------------------------------------------------------------
 
@@ -1073,7 +1089,7 @@ fn proportion_entries() -> Vec<(String, Value)> {
     );
     // (6): the bound of the band, for trade through the pool between a read and the entry.
     out.push(
-        s2("proportion-enter-band-edge", &["4c", "4b", "9b", "C2"], "Rule 4c under stage 2, AT THE BOUND OF THE BAND (the coordinator's point 6; the one case with a bound from the market's parameters): between a read and the entry in ONE BLOCK, other people's trade THROUGH THE POOL moves the pool's price by no more than `(1,000,000 + speedPpm) / (1,000,000 - speedPpm)` (from one edge of the band to the other: 1,025,000 / 975,000), and the fee of that trade in the pot adds no more than `feePpm` of what was paid into the pool over the pool's row (under `feePpm` while less than the whole row is paid in between). ONE BLOCK: (1) alice sells base until the band stops her (the pool at the band's lower edge); (2), (3) erin reads for 1,000,000 base and for 100,000,000 quote; (4) bob buys base until the band stops him (the pool at the upper edge); (5) alice enters from BASE with `atMost` = the read's answer: `too much`; (6) with `atMost` = the read's answer times 1,025,000 / 975,000 times 1,001,000 / 1,000,000, rounded down, and one atom: accepted; what she pays is the read's answer times 1,025,000 / 975,000 and the fee of bob's one crossing (a fortieth of `feePpm`), to the atom of the band's own rounding; (7) from QUOTE with `atMost` = the read's answer: the figure of base FELL: accepted. (The fees of trade through levels are bounded by the book alone.)", BAND)
+        s2("proportion-enter-band-edge", &["4c", "4b", "9b", "C2"], "Rule 4c under stage 2, AT THE BOUND OF THE LIMIT (the coordinator's point 6; the one case with a bound from the market's parameters): between a read and the entry in ONE BLOCK, other people's trade THROUGH THE POOL moves the pool's price by no more than `(1,000,000 + speedPpm) / (1,000,000 - speedPpm)` (the limit's two ends lie e^(speedPpm / 10^6) over and under the average, a ratio of e^(2 * speedPpm / 10^6) between them, which is under that fraction for every speed: at 50,000, 1.10517 under 1,050,000 / 950,000 = 1.10526), and the fee of that trade in the pot adds no more than `feePpm` of what was paid into the pool over the pool's row (under `feePpm` while less than the whole row is paid in between). ONE BLOCK: (1) alice sells base until the limit stops her (the pool at its lower limit); (2), (3) erin reads for 1,000,000 base and for 100,000,000 quote; (4) bob buys base until the limit stops him (the pool at its upper limit); (5) alice enters from BASE with `atMost` = the read's answer: `too much`; (6) with `atMost` = the read's answer times 1,050,000 / 950,000 times 1,001,000 / 1,000,000, rounded down, and one atom: accepted; what she pays is the pool's proportion as bob's one crossing left it (the two limits' ratio, 1.10516, and his fee in the pot, a twentieth of `feePpm`); (7) from QUOTE with `atMost` = the read's answer: the figure of base FELL: accepted. (The fees of trade through levels are bounded by the book alone.)", BAND)
             .usual()
             .step("alice", take(1, SELL, 500_000_000, ANY_SELL, 0))
             .same()
@@ -1082,7 +1098,7 @@ fn proportion_entries() -> Vec<(String, Value)> {
                 let quote = m.in_proportion(1, 1, 1_000_000).expect("the read");
                 let base = m.in_proportion(1, 2, 100_000_000).expect("the read");
                 // The bound: (PPM + speed) / (PPM - speed) * (PPM + fee) / PPM, and the atom.
-                let most = (quote as u128 * 1_025_000 * 1_001_000 / (975_000u128 * 1_000_000)) as u64 + 1;
+                let most = (quote as u128 * 1_050_000 * 1_001_000 / (950_000u128 * 1_000_000)) as u64 + 1;
                 vec![
                     ("erin", proportion(1, 1, 1_000_000)),
                     ("erin", proportion(1, 2, 100_000_000)),

@@ -39,12 +39,14 @@
             "fields": [
               1,
               {
-                "speedPpm": 25000,
+                "speedPpm": 50000,
                 "slowWindow": 600,
                 "exitRatePpm": 50000,
                 "exitDay": 86400,
                 "exitGapCap": 600,
                 "exitGenerationsMax": 8,
+                "surchargeCapPpm": 30000,
+                "deviationFloorPpm": 2500,
                 "openMarginPpm": 1250000,
                 "maintMarginPpm": 55000,
                 "penaltyPpm": 1000,
@@ -65,7 +67,7 @@
           },
           {
             "name": "clockChanged",
-            "fields": [1, "11709383887028224", 1000]
+            "fields": [1, "11709383887028224", 1000, "0", "178671018784", "17867101878400"]
           },
           {
             "name": "poolChanged",
@@ -96,7 +98,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "11709383887028224", 1001]
+            "fields": [1, "11709383887028224", 1001, "0", "178671018784", "18045772897184"]
           },
           {
             "name": "positionChanged",
@@ -121,7 +123,7 @@
       "args": { "market": 1, "mode": 1, "side": 1, "amount": "10000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
       "expect": {
         "refused": null,
-        "result": { "base": "10000", "quote": "33002970297029702", "fee": "11", "levels": 0, "stopped": 0, "borrowed": "10011", "repaid": "0" },
+        "result": { "base": "10000", "quote": "33002970297029702", "fee": "11", "levels": 0, "stopped": 0, "surcharge": "0", "borrowed": "10011", "repaid": "0" },
         "transfers": [
           { "token": 1, "from": "ex.ex.18.1", "to": "ex.bob.17.1", "amount": "10011", "memo": "Margin borrow", "data": { "v": 1, "w": "borrow", "mk": 1 } },
           { "token": 1, "from": "ex.bob.17.1", "to": "ex.ex.18.1", "amount": "10011", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 1, "o": "0", "b": "10000", "q": "33002970297029702", "f": "11", "t": "12884901888" } },
@@ -130,7 +132,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "11709383887028224", 1002]
+            "fields": [1, "11709383887028224", 1002, "0", "178671018784", "18224443915968"]
           },
           {
             "name": "poolChanged",
@@ -185,7 +187,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "11704273044688309", 1602]
+            "fields": [1, "11704273044688309", 1602, "652447369218876", "178547707756", "18211866191112"]
           },
           {
             "name": "debtChanged",
@@ -214,7 +216,7 @@
       "args": { "market": 1, "mode": 1, "side": 0, "amount": "10000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
       "expect": {
         "refused": null,
-        "result": { "base": "10000", "quote": "33002970297029702", "fee": "33036006303334", "levels": 0, "stopped": 0, "borrowed": "33036006303333036", "repaid": "0" },
+        "result": { "base": "10000", "quote": "33002970297029702", "fee": "33036006303334", "levels": 0, "stopped": 0, "surcharge": "0", "borrowed": "33036006303333036", "repaid": "0" },
         "transfers": [
           { "token": 2, "from": "ex.ex.18.1", "to": "ex.carol.17.1", "amount": "33036006303333036", "memo": "Margin borrow", "data": { "v": 1, "w": "borrow", "mk": 1 } },
           { "token": 2, "from": "ex.carol.17.1", "to": "ex.ex.18.1", "amount": "33036006303333036", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "10000", "q": "33002970297029702", "f": "33036006303334", "t": "21474836480" } },
@@ -223,7 +225,7 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "11704268093906323", 1603]
+            "fields": [1, "11704268093906323", 1603, "652447369218876", "178547707756", "18390413898868"]
           },
           {
             "name": "poolChanged",
@@ -315,12 +317,18 @@
         }
       },
       {
-        "query": "public { market(id: 1) { clock { time slow referenceReserves { base quote } } } }",
+        "query": "public { market(id: 1) { clock { time slow variance sample sum deviation sellLimit buyLimit } } }",
         "answer": {
           "public": {
-            "market": {
-              "clock": { "time": 1603, "slow": "11704268093906323", "referenceReserves": { "base": "1006318", "quote": "3312369674604027000" } }
-            }
+            "market": { "clock": { "time": 1603, "slow": "11704268093906323", "variance": "652447369218876", "sample": "178547707756", "sum": "18390413898868", "deviation": "88483718", "sellLimit": "1031792", "buyLimit": "3396218217444279814" } }
+          }
+        }
+      },
+      {
+        "query": "public { market(id: 1) { surchargePot { base quote } } }",
+        "answer": {
+          "public": {
+            "market": { "surchargePot": { "base": "0", "quote": "0" } }
           }
         }
       },

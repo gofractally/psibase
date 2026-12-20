@@ -42,6 +42,11 @@ pub struct MarginParams {
     pub exit_gap_cap: u32,
     /// Rule 18: the most generations of the exit queue that may hold waiting shares at once.
     pub exit_generations_max: u32,
+    /// The most a pool leg pays, the market's fee and the surcharge together (the tested
+    /// model's `cap_ppm`).
+    pub surcharge_cap_ppm: u32,
+    /// The least one deviation is, in millionths of the price (the tested `vol_floor_ppm`).
+    pub deviation_floor_ppm: u32,
     /// Margin, part 2: the fields it appends (src/margin.rs), after part 1's.
     pub pos: crate::margin::PositionParams,
 }
@@ -50,13 +55,16 @@ impl Default for MarginParams {
     /// actions-2.md P, the column "Default".
     fn default() -> MarginParams {
         MarginParams {
-            // Run 4 (the coordinator's (ii)): 2.5% a block. It was 50,000.
-            speed_ppm: 25_000,
+            // The tested 50,000: the pool stops where its price is e^0.05 times the slow
+            // average (5.127% over for a buy, 4.877% under for a sell).
+            speed_ppm: 50_000,
             slow_window: 600,
             exit_rate_ppm: 50_000,
             exit_day: 86_400,
             exit_gap_cap: 600,
             exit_generations_max: 8,
+            surcharge_cap_ppm: 30_000,
+            deviation_floor_ppm: 2_500,
             pos: crate::margin::PositionParams::default(),
         }
     }
@@ -75,6 +83,8 @@ impl MarginParams {
             ("exitDay", self.exit_day as u64),
             ("exitGapCap", self.exit_gap_cap as u64),
             ("exitGenerationsMax", self.exit_generations_max as u64),
+            ("surchargeCapPpm", self.surcharge_cap_ppm as u64),
+            ("deviationFloorPpm", self.deviation_floor_ppm as u64),
         ];
         all.extend(self.pos.fields());
         all
@@ -93,6 +103,8 @@ impl MarginParams {
             "exitDay" => &mut self.exit_day,
             "exitGapCap" => &mut self.exit_gap_cap,
             "exitGenerationsMax" => &mut self.exit_generations_max,
+            "surchargeCapPpm" => &mut self.surcharge_cap_ppm,
+            "deviationFloorPpm" => &mut self.deviation_floor_ppm,
             other => return self.pos.set(other, n),
         };
         *slot = n;
@@ -107,6 +119,7 @@ impl MarginParams {
             && p.exit_day >= 1
             && p.exit_rate_ppm <= million
             && (1..=32).contains(&p.exit_generations_max)
+            && p.surcharge_cap_ppm <= million / 2
             && p.pos.valid()
     }
 }
