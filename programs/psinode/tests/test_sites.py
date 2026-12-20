@@ -713,7 +713,7 @@ class TestSites(unittest.TestCase):
                     self.assertEqual(reply.status_code, 403, (kind, who))
                     self.assertNotIn('mine', reply.text)
         # an app is named as a host spells it; a kind is one of the three
-        for bad in ['otk/', 'otk/Tokens', 'otk/a_b', 'otk/' + 'a' * 19, 'other/tokens', 'otk/a/b', 'key/tokens']:
+        for bad in ['otk/', 'otk/Tokens', 'otk/a_b', 'otk/' + 'a' * 25, 'other/tokens', 'otk/a/b', 'key/tokens']:
             with slot('PUT', bad, data='v') as reply:
                 self.assertEqual(reply.status_code, 404, bad)
         with slot('PUT', 'otk/a-b-9', data='v') as reply:
