@@ -11,6 +11,7 @@ mod common;
 use common::*;
 use psibase_client_plugin::badge::{Badge, Notice};
 use psibase_client_plugin::envelope::HOST;
+use psibase_client_plugin::names::AccountNumber;
 use std::collections::BTreeSet;
 use teams_client_plugin::api::{Line, NewMessage, NewPicture};
 use teams_client_plugin::fold::StoredChannel;
@@ -603,6 +604,44 @@ fn what_a_teammate_wrote_to_the_person_is_found_when_the_page_lists_the_team() {
         assert_eq!(waiting(&me, &team), set(&[(&to(cast.bobby), 1)]));
         let about = notice(&line, cast.bobby, "Are you there?", &team, &to(cast.bobby));
         assert_eq!(raised(&me), [of(1, &[&about])]);
+    });
+}
+
+#[test]
+fn a_teammates_note_is_taken_under_the_text_of_their_number_alone_and_the_persons_own_is_not() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+            ..
+        } = garden(cast);
+        // Whoever carries a note names its sender by their account's number. The text of a number alone is
+        // the name where the number gives it back, and `#` and thirteen characters where it does not: for
+        // such an account that is another text than the name the members' files say.
+        let text_of = |account: &str| AccountNumber::new(number(account)).text();
+        let line = bobby.write(minute(1), &team, &to(cast.me), says("Are you there?"));
+        assert!(me.heard(&text_of(cast.bobby)));
+        let about = notice(&line, cast.bobby, "Are you there?", &team, &to(cast.bobby));
+        assert_eq!(raised(&me), [of(1, &[&about])]);
+
+        // THE PERSON'S OWN NOTE (another page of theirs said it), under either text: not taken, and
+        // nothing is read again.
+        let asked = world.asked();
+        assert!(!me.heard(&text_of(cast.me)));
+        assert!(!me.heard(cast.me));
+        assert_eq!(world.asked_since(asked), Vec::<String>::new());
+        // SOMEBODY WHO IS IN NO TEAM OF THE PERSON'S, and a sender that is no account: not taken, even
+        // where a member's file names somebody a member whose name is no account's either.
+        world.rewrite(cast.bobby, &team, |stored| {
+            stored.members.push("Not An Account".to_string())
+        });
+        me.refresh(&team);
+        let asked = world.asked();
+        assert!(!me.heard(&text_of(DANA)));
+        assert!(!me.heard("Not An Account"));
+        assert_eq!(world.asked_since(asked), Vec::<String>::new());
     });
 }
 

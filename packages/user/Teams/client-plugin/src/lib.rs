@@ -1370,15 +1370,26 @@ impl ApiHandler for Teams {
 
     async fn heard(&self, from: String, bytes: Vec<u8>) -> Result<bool> {
         use psibase_client_plugin::message::Messages;
-        let user = me()?;
-        if from == user || teams_client_api::TeamsWire::open(&bytes).is_err() {
+        me()?;
+        // WHO SENT IT, BY THEIR ACCOUNT'S NUMBER: whoever carries a note names its sender by the number, and
+        // the text of a number alone is not the name the members' files say where the name is a hashed one.
+        // The person's own note (another page of theirs) is not news; text that is no account's is nobody.
+        let Some(sender) = fold::number(&from) else {
+            return Ok(false);
+        };
+        if sender == rt::user_number().value || teams_client_api::TeamsWire::open(&bytes).is_err() {
             return Ok(false);
         }
         // Only the teams this page has read: the sender is known as a member from the members' own files.
         let mut taken = false;
         for team in own().await?.teams {
             let loaded = STATE.with(|s| s.borrow().held.contains_key(&team.id));
-            if !loaded || !members_of(&team).contains(&from) {
+            let member = || {
+                members_of(&team)
+                    .iter()
+                    .any(|member| fold::number(member) == Some(sender))
+            };
+            if !loaded || !member() {
                 continue;
             }
             taken = true;
