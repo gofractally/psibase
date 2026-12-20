@@ -87,9 +87,31 @@ produce `Deposit`.
   `the_sender_of_a_transfer_that_waits_has_its_acceptance_proven_by_ordering_it_on_the_escrow`.
 - Events (section (d)):
   `a_transfer_that_waits_is_two_transfers_with_a_memo_each_linked_by_its_escrow`,
-  `two_transfers_alike_in_everything_in_one_transaction_wait_as_one_and_others_apart`,
+  `two_transfers_alike_in_everything_wait_as_two_rows`,
   `mint_and_burn_are_transfers_and_emit_a_transfers_events` (and `Supply`),
-  `memo_and_data_are_in_no_row`.
+  `memo_and_data_are_in_the_transfers_log_entry_and_in_no_other_row`,
+  `a_trustee_opens_a_row_empty_with_no_order_to_clear`.
+- The numbers and the history log (`core/src/log_tests.rs`; gofractally/psibase#2582):
+  `every_movement_takes_one_number_and_they_only_grow`,
+  `an_action_that_fails_gives_its_numbers_back`,
+  `a_waiting_transfers_tag_is_its_number_and_its_entry_is_there`,
+  `every_party_has_the_entry_once_in_each_of_its_lists`,
+  `the_issuers_list_starts_when_it_is_turned_on_and_stops_when_off`,
+  `set_history_is_the_issuers_and_only_on_a_token_that_sees_all`,
+  `an_expired_entry_goes_with_all_its_index_entries_and_no_other_does`,
+  `each_new_entry_removes_at_most_two_oldest_first`,
+  `clean_log_removes_at_most_n_at_most_64_only_expired_and_says_how_many`,
+  `a_waiting_transfer_outlives_its_entry`,
+  `a_sweep_logs_each_row_that_held_funds`, `a_token_change_is_logged_with_its_value`,
+  `a_day_that_closes_is_a_row_and_old_days_go_two_at_a_close`; the chains of pairs
+  (`terms::LINKS`): `a_linked_rows_transfers_are_a_chain_for_each_pair_newest_first`,
+  `an_unlinked_transfer_touches_no_head`,
+  `a_move_within_one_trustee_is_on_the_chain_of_the_trustee_and_the_person`,
+  `a_head_goes_with_the_record_it_points_at_and_a_walk_ends_at_the_first_missing_record`,
+  and in `rules.rs`
+  `a_linked_row_costs_one_get_and_one_put_for_each_pair_and_an_unlinked_row_none`. That the log replayed
+  gives every balance is held by `MemLedger::check` (`replay`), which the tests of the
+  rules call, while no entry has expired.
 - Totals (section (e)): `the_totals_add_up_over_every_way_funds_move` (60 seeds × 400
   actions; also "only the trustee creates a row" and "a trustee has accepted" after
   every action), `retired_never_pays_out`.
@@ -119,8 +141,11 @@ four tests of the view (`a_view_*`).
 
 - Model == chain: `the_chain_agrees_with_the_model` (see "random sequence" above). It
   compares tokens with their totals and issuer, address rows, offers, holder records,
-  the three display indexes and the UI events. It does not compare merkle events or
-  stored history events. Every issuer in it is a plain account.
+  the three display indexes, the history log with its three indexes, the day rows and
+  the UI events; the answer of every action, a transfer's number among them (the model
+  makes the chain's numbers: the block's seconds and the count in the block); and at the
+  end the chain's log replayed into balances against the address rows. It does not
+  compare merkle events.
 - Reading (who is answered): `reads_for_other_services` (`getBalance`, `getEscrow`,
   `getToken`, `getOffer`; a first payment waits; the claim; `setState` then lands; pjson;
   a tag with kind 0 refused).
@@ -143,10 +168,25 @@ four tests of the view (`a_view_*`).
   (counts the calls to `events::event` in the trace: `PROVE`, the sender's order on a
   waiting escrow, an order on an own balance set and withdrawn, a non-party's `setOrder`
   refused, an unknown flag refused). The content of the merkle event is not asserted.
-- History events and the link of a waiting transfer:
-  `memo_and_data_are_in_no_row_and_a_waiting_transfers_two_events_are_linked`,
+- The log and the link of a waiting transfer:
+  `memo_and_data_are_in_the_log_row_and_in_no_other`,
   `history_keeps_a_waiting_transfers_own_tag_when_it_is_passed_on`,
-  `transfers_in_one_transaction_wait_apart_unless_alike_in_everything`.
+  `transfers_in_one_transaction_wait_apart_also_when_alike_in_everything`.
+- The numbers and the history log on a chain (`service/src/history_tests.rs`):
+  `numbers_grow_within_a_transaction_across_transactions_of_a_block_and_across_blocks`,
+  `the_log_row_and_its_index_entries_are_these_bytes`,
+  `an_entry_older_than_18_months_is_removed_by_the_next_transfer_and_by_clean_log`,
+  `history_is_the_only_writer_of_the_log` (a source test),
+  `a_linked_rows_transfers_are_read_by_counterparty_newest_first_and_cost_this` (the
+  chain read through `transfersIn`, the measured bytes of a link, the head removed at
+  clean-up),
+  `every_party_of_a_move_between_two_escrows_finds_it_in_its_history_in_order`,
+  `history_of_one_token_is_only_that_token_and_pages_by_number_newest_first`,
+  `history_takes_no_filter`,
+  `the_issuer_reads_token_history_only_while_opted_in_and_only_from_then`,
+  `a_non_party_is_refused_a_transfer_by_its_number_and_a_sees_all_issuer_is_not`,
+  `a_waiting_rows_memo_is_read_by_its_tag_and_a_claim_names_the_transfer_that_waited`,
+  `token_days_are_rows_read_by_token_days_and_removed_with_the_record`.
 - History and list queries: `a_new_accounts_history_is_read_from_a_long_table`,
   `one_accounts_activity_is_read_by_its_address`,
   `an_accounts_two_lists_are_read_a_page_at_a_time_in_the_order_of_their_keys`,
@@ -155,7 +195,7 @@ four tests of the view (`a_view_*`).
   `the_disk_a_transfer_uses_is_what_it_was` (bytes written by waits / accepted /
   deposited under an offer / settled / row to row / emptied),
   `the_declared_layout_of_an_address_row_is_this_services`,
-  `the_action_service_uses_no_more_memory_than_it_did` (the memory guard: pages, grow sites, data bytes; the wasm's size is printed, not limited).
+  `the_action_service_uses_no_more_memory_than_it_did` (the memory guard: pages, grow sites; the data bytes and the wasm's size are printed, not limited).
 
 ### 3. Billing on a chain: `packages/system/VirtualServer/service/src/tests/`
 
@@ -327,12 +367,12 @@ Also `ui/src/lib/*.test.ts` and `ui/src/approve/ask.test.ts` (4 files, vitest).
 | The issuer is the creator, for good; no NFT | `the_issuer_is_the_account_that_created_the_token_for_good` | `the_chain_agrees_with_the_model` (`getToken().issuer` after every create), `the_issuer_is_an_account_...` | |
 | issuer-sees-all: fixed at creation; `getBalance` / `getEscrow`; audiences | `whether_the_issuer_sees_all_is_given_at_creation_...` | `the_issuer_is_an_account_...`, `reads_for_other_services` | |
 | Queries `holders`, `tokenHistory`, `address`, `issuedTokens`, `holder` | lists only: `the_tokens_an_account_issues_are_listed_from_their_creation` (`core/src/tests.rs`) | `the_issuer_is_an_account_...` | |
-| Events: history `transferred`, two per waiting transfer, linked by the escrow | `a_transfer_that_waits_is_two_transfers_...`, `memo_and_data_are_in_no_row` | `memo_and_data_..._are_linked`, `history_keeps_a_waiting_transfers_own_tag_...`, `a_new_accounts_history_...`, `one_accounts_activity_...` | |
+| The history log: a transfer's entry under its number, two per waiting transfer, linked by the number | `a_transfer_that_waits_is_two_transfers_...`, `memo_and_data_are_in_the_transfers_log_entry_and_in_no_other_row`, `core/src/log_tests.rs` | `memo_and_data_are_in_the_log_row_and_in_no_other`, `history_keeps_a_waiting_transfers_own_tag_...`, `a_new_accounts_history_...`, `one_accounts_activity_...`, `service/src/history_tests.rs` | |
 | Events: UI `Transferred`, `Supply`, `StateSet`, `OfferSet`, `OrdersSet`, `HolderSet`, `Accepted` | `query_plus_events_is_the_next_query`, `packed_events_...` (`core/src/tests.rs`), and the tests above per event | `the_chain_agrees_with_the_model` (every UI event equals the model's); audiences of `Transferred` and `Accepted` directed in `the_issuer_is_an_account_...` | |
-| Events: merkle `transferred` | `a_merkle_event_is_emitted_...` (count and content) | counted: `a_transfer_is_proven_by_a_merkle_event_...` | its content on chain; verifying a proof |
+| Events: merkle `proven` | `a_merkle_event_is_emitted_...` (count and content) | counted: `a_transfer_is_proven_by_a_merkle_event_...` | its content on chain; verifying a proof |
 | An acceptance is a balance row and a UI event, and no stored history (the stored `accepted` event, its indexes and the query `accepted` are gone) | | `an_acceptance_is_a_balance_row_and_a_ui_event_and_no_stored_history`; `issuer_tests::an_issuers_service_approves_who_holds_its_token` asks `accepted(..)` and is refused | |
 | Totals: sum = issued − retired; unissued = authorized − issued; retired only grows | `the_totals_add_up_over_every_way_funds_move`, `retired_never_pays_out`, `MemLedger::check` in most tests | through the model: `the_chain_agrees_with_the_model` compares each token's totals and every row with the model, and checks the model | a sum taken over the chain's own rows |
-| Model == chain | n/a | `the_chain_agrees_with_the_model` | merkle and history events are not compared; `Deposit` is never generated |
+| Model == chain | n/a | `the_chain_agrees_with_the_model` (rows, the log and its indexes, day rows, UI events, every action's answer and number) | merkle events are not compared; `SetHistory` and `CleanLog` are not in the random sequence |
 | Reads and writes per action | `each_case_reads_and_writes_what_the_design_says`, `no_key_is_read_twice_...` | disk bytes: `the_disk_a_transfer_uses_is_what_it_was`; VS `a_billed_transfer_moves_no_tokens_at_settlement` | gets and puts counted on chain |
 | Billing: fuel deposit | none | VS `metering` and most of `chain.rs`; Gen | |
 | Billing: settlement | none | VS `chain.rs`, `trace_size.rs`, `differential.rs` | |
@@ -343,7 +383,7 @@ Also `ui/src/lib/*.test.ts` and `ui/src/approve/ask.test.ts` (4 files, vitest).
 | Settings by bit value (`setTokenConf`) | `a_setting_is_turned_on_by_its_bit_value_one_or_several_and_never_off` (`core/src/tests.rs`) | `a_setting_is_turned_on_by_its_bit_value_as_create_with_takes_it` | |
 | The interface's named bytes (`Kind`, `TransferFlags`, `Terms`, `Orders`, `TokenSettings`, `Proxies`); the record's 128-bit volumes | none | `the_bytes_of_the_interface_have_names_and_are_one_byte`, `a_volume_above_64_bits_is_one_number_in_the_tokens_record` | |
 | The address: 25 fixed bytes, a 64-bit tag (0 for none), never text; its digits as text | `an_address_is_25_bytes_fixed_and_reads_back`, `a_tag_is_its_number_in_binary_and_its_digits_in_text`, `a_tag_of_a_name_is_the_names_code_and_shows_as_the_name`, `the_key_of_an_address_row_ends_with_the_tag` (`rust/psibase/src/services/tokens.rs`); cursors: `a_cursor_is_the_rows_key_and_reads_back` (`query-service/src/pages.rs`) | `the_declared_layout_of_an_address_row_is_this_services`; an address row is 40 + 40 bytes, billed 117: `the_disk_a_transfer_uses_is_what_it_was` | the size of the by-trustee display index entry (70 bytes by that test's comment) is asserted by no test |
-| The stored `transferred` tag columns are signed numbers with the tag's bits | `a_tag_is_sought_in_the_stored_history_as_the_signed_number_of_its_bits` (`query-service/src/lib.rs`) | `history_keeps_a_waiting_transfers_own_tag_when_it_is_passed_on` | |
+| A transfer's number (`Seq`): 8 bytes, digits as text, its high half the block's time | `rust/psibase/src/services/tokens.rs` (scalar tests) | `numbers_grow_within_a_transaction_across_transactions_of_a_block_and_across_blocks` | |
 | The query schema: named scalars and their text forms; the list forms `addresses`, `tokensStats`, `tokensByName`, `holderStates` | none | `the_schemas_values_have_named_types_and_their_text_forms`, `the_list_forms_answer_in_the_order_asked_and_refuse_what_the_single_form_refuses` | |
 | A tag as a person sees and types it; a sub-account's name is a name's 64-bit code | `a_name_that_is_a_tag_is_the_names_64_bit_code_and_reads_back`, `a_tag_is_shown_as_its_name_or_its_decimal_number_and_typed_back`, `an_address_says_its_tag_as_the_name_it_is_or_as_its_number` (`client-plugin/api/src/lib.rs`); `a_sub_account_is_made_under_its_names_code_as_the_tag_and_what_is_no_name_is_refused_in_words` (`client-plugin/tests/payment.rs`) | none | |
 | Issuer overrides (DESIGNED, NOT BUILT) | none | none | all of it |
@@ -418,7 +458,7 @@ State as of the run of 5 December on this Mac (arm64, wasmtime). "done" names th
 | What a stranger who sweeps is paid, with billing on | `VirtualServer`: `whoever_sweeps_a_cancelled_token_is_not_credited_rows_it_did_not_pay_for` | done: eight address rows freed each time, each 80 bytes with its key (40 + 40) and billed 117; the sweeper is credited nothing (its fuel falls by its transaction's cost, as when it frees nothing), and the freed bytes go to the pool |
 | The model == chain property test with proxied tokens, cancel and sweep (the model's handler on every issuing account, `ti-fuzz`) | `tests::the_chain_agrees_with_the_model` | done: 621 actions succeeded on both, 121 questions put to issuers |
 | A ctest target for Genesis's chain tests | `packages/CMakeLists.txt`: `rs-test-Genesis` | done |
-| A trustee's own query service reads its rows and their stored transfers (#2410) | core `proxies::a_trustees_own_sub_account_reads_what_its_trustee_holds`; chain `issuer_tests::a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers` with the test trustee `ti-hold` and `r-ti-hold` (in TestIssuers) | done |
+| A trustee's own query service reads its rows and its transfers (#2410): `heldBy`, and from the history log `transfersOf` and `transfersIn` (in place of `eventsOf`) | core `proxies::a_trustees_own_sub_account_reads_what_its_trustee_holds`; chain tests in `service/src/issuer_tests.rs` with the test trustee `ti-hold` and `r-ti-hold` (in TestIssuers; its doors `/transfers` and `/transfer`) | done |
 
 Not done, or limited:
 

@@ -17,6 +17,7 @@ psio::pssz_ir::CustomHandlers psibase::psibase_types()
    result.add<Amount>();
    result.add<Volume>();
    result.add<Tag>();
+   result.add<Seq>();
    return result;
 }
 

@@ -212,6 +212,7 @@ import {
     isBytes,
     isClientHostReady,
     isClientPluginMessage,
+    goExpected,
     isLiveItem,
     LIVE_QUERY_MAX_BYTES,
     packBeside,
@@ -484,7 +485,6 @@ const connect = (): ClientPlugin => {
     let proceeding = false;
     /** When a call of this page's was last answered: for a little while after, a `go` back to the asking app is expected. */
     let answeredAt = 0;
-    const GO_AFTER_ANSWER_MS = 10_000;
     const handlers = new Map<string, Set<(args: any, of: ClientPluginEventOf) => void>>();
     const stateHandlers = new Set<(state: ClientPluginState) => void>();
     const sessionHandlers = new Set<(state: ClientPluginState) => void>();
@@ -609,10 +609,12 @@ const connect = (): ClientPlugin => {
             // THE SUPERVISOR SAYS WHERE THIS PAGE GOES NEXT (to another app's approval page after the person
             // pressed, or back to the app that asked after they decided). It came from the supervisor's frame at
             // the supervisor's origin (`onMessage`, above: nothing else is heard). Followed only by a page at
-            // the top of its own host, only while one is expected (this page asked to proceed, or a call of its
-            // own was just answered), and only to an app's host of this network.
+            // the top of its own host, only while one is expected (this page asked to proceed, a call of its own
+            // is still open, or one was just answered: `goExpected`), and only to an app's host of this network.
+            // (`waiting` is this document's own table of calls sent and not answered: another page's calls are
+            // in that page's.)
             if (window.top !== window) return;
-            const expected = proceeding || Date.now() - answeredAt < GO_AFTER_ANSWER_MS;
+            const expected = goExpected({ proceeding, openCalls: waiting.size, answeredAt, now: Date.now() });
             proceeding = false;
             if (!expected || typeof payload.to !== "string") return;
             let to: URL;
