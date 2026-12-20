@@ -844,7 +844,9 @@ impl Bench {
                 p.ds_base,
                 p.ds_quote,
                 p.lend_orders,
-            ) == (0, 0, 0, 0, 0)
+                p.due_base,
+                p.due_quote,
+            ) == (0, 0, 0, 0, 0, 0, 0)
             {
                 faults.push(format!("a position that is all zero has a row: {p:?}"));
             }
@@ -886,6 +888,18 @@ impl Bench {
                     .collect();
                 let shares: u128 = owing.iter().map(|o| o.2).sum();
                 let d = &debts[t];
+                // I19: `DUE[t]` is the sum of what the market's positions are due from the pool, to the atom.
+                let due: u128 = positions
+                    .iter()
+                    .filter(|p| p.market == m.id)
+                    .map(|p| [p.due_base, p.due_quote][t] as u128)
+                    .sum();
+                if due != d.due as u128 {
+                    faults.push(format!(
+                        "I19 market {} token {t}: DUE is {}, the positions are due {due}",
+                        m.id, d.due
+                    ));
+                }
                 if shares != d.ds || (d.ds > 0) != (d.sd > 0) {
                     faults.push(format!(
                         "I7 market {} token {t}: SD {} with DS {}; the positions hold {shares} debt shares",
@@ -1317,14 +1331,26 @@ impl Bench {
                 self.at(m.base, pool_row(EX, m.id)),
                 self.at(m.quote, pool_row(EX, m.id)),
             );
-            // What is lent is not in the row, and the lenders' interest not yet taken is:
-            // `R + F - SD + OWED + EXITDUE` (the service books no loss: no LOST).
+            // What is lent is not in the row; the lenders' interest not yet taken is, and so is what the
+            // pool owes accounts on their position rows:
+            // `R + F - SD + OWED + EXITDUE + DUE` (the service books no loss: no LOST).
             let debts = self.debts(m.id);
-            let (lent, owed) = (debts.clone().map(|d| d.sd), debts.map(|d| d.owed));
-            let says = (p.x + p.fx + due.0 + owed[0], p.y + p.fy + due.1 + owed[1]);
-            if (has_base + lent[0], has_quote + lent[1]) != says {
+            let (lent, owed, owes) = (
+                debts.clone().map(|d| d.sd),
+                debts.clone().map(|d| d.owed),
+                debts.map(|d| d.due),
+            );
+            let says = (
+                p.x as u128 + p.fx as u128 + due.0 as u128 + owed[0] as u128 + owes[0] as u128,
+                p.y as u128 + p.fy as u128 + due.1 as u128 + owed[1] as u128 + owes[1] as u128,
+            );
+            if (
+                has_base as u128 + lent[0] as u128,
+                has_quote as u128 + lent[1] as u128,
+            ) != says
+            {
                 faults.push(format!(
-                    "I1' market {}: POOL holds ({has_base}, {has_quote}) and has lent {lent:?}; the figures say {says:?} (of them OWED to lenders {owed:?})",
+                    "I1' market {}: POOL holds ({has_base}, {has_quote}) and has lent {lent:?}; the figures say {says:?} (of them OWED to lenders {owed:?}, DUE to accounts {owes:?})",
                     m.id
                 ));
             }

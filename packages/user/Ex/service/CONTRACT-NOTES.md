@@ -1332,15 +1332,126 @@ What the two sides did not do together, and what was done (each a commit after t
   stage 1 has them, in stage 1's words. What will still conflict there: stage 1 changed
   `Act::cancel_all` in `rules.rs`, which stage 2 moved to `rules/lend.rs`; this tree's is kept.
 
+## The due figure: rule 24 and I19, the borrow's row test, C4c and K4 (the model's c17d453704, its notes 18 to 22)
+
+The merge of the model at c17d453704 is d500401c4a: a pure merge (119 files of the package: the
+model and 105 shared vectors of stage 2, four of them new), RED by itself for the four `due-*`
+vectors and for every vector that prints event 7, event 10 or the answers `Position` and `DebtPool`.
+The build that follows it makes them green. The text read for it: `actions-2.md` at K4, C4c, 9m step
+3, 7L, rule 24, section 6's row of `claimDue`, I1' and I19, and `service-2.schema`; the coordinator's
+summary and those lines agree.
+
+- DECLARED SHAPES CHANGED. The position row gains `due_base`, `due_quote` and the debt row `due`
+  (u64, each LAST in its row, as the model's note 5 has them); event 7 gains `due`, event 10
+  `dueBase` and `dueQuote`, last; a new action `claimDue(market: u32)`; the transfer data word
+  `due` (the memo reads "Owed by the pool"). Nothing of the client plugin, the terminal view or the
+  page is changed here: whoever decodes events 7 and 10 meets the longer records.
+- AN EXISTING STAGE 2 ROW WITHOUT THE FIELDS DOES NOT READ. The fields are plain u64, not optional.
+  Measured once in a test that is not kept: a position row packed in the shape before (63 bytes)
+  read as the row of this build answers `pssz: required record field missing`; the row of this
+  build (79 bytes) read in the shape before, `pssz: invalid record payload offset`. So this build
+  ASSUMES THAT NO CHAIN HOLDS STAGE 2 ROWS (the coordinator, 19 Dec: none is meant to live yet). A
+  chain of STAGE 1 has no position and no debt row: its upgrade writes the debt rows new, with `due`
+  0, and the upgrade test asks it (below). Should a stage 2 chain ever have to live through this
+  change, the three fields become optional or the rows are written again by an action; neither is
+  built.
+- WHAT THE POOL ROW CANNOT PAY IS OWED, NEVER REFUSED (`lend.rs`: `interest_now`, `row_pays`,
+  `leave_interest`, `owe_interest`; `debt.rs`: `step`, `claim_due`):
+  - a lend order that LEAVES (`cancel`, `cancelAll`): stage 1's part is made; its interest is paid
+    whole where the row holds it AS STAGE 1's PART LEFT THE ROW, else none of it is paid and all of
+    it moves from `OWED[t]` to `DUE[t]` and the owner's `due[t]`, counted in the order's `itaken`.
+    Never `pool is lent out`.
+  - `claim` of a lend order: the row is asked BEFORE stage 1's part; stage 1's part is made
+    whatever the row holds; the interest is paid whole where the row held it, is owed to the owner
+    where this claim REMOVED the order, and STAYS ON THE ORDER where the order stays (a later
+    `claim` or the leaving settles it). `pool is lent out` only for a claim that would do nothing
+    else.
+  - a cover's EXCESS (K4): where the row, with what the levels' payments of this step bring it, does
+    not hold the excess, none of it is sent: it is owed to the covered account and is NOT in
+    `held[t]`. An excess that fits neither `DUE[t]` nor the account's figure is added to the reserve
+    `R[t]` (K4's line; the step is made, nothing is owed for it).
+  - `claimDue`: after `no market` and the clock step with its covers, of the sender's position as
+    that step left it: per token, a figure the row holds WHOLE is paid POOL -> SPOT (`due`), `DUE[t]`
+    falls by it and the figure is 0; a figure the row does not hold waits whole. Nothing due:
+    `nothing to claim`. Something due and neither token paid: `pool is lent out`.
+  - a position row is removed only when ALL its figures are zero, the two due figures among them.
+- THE BORROW ASKS THE ROW FIRST (9m step 3, `Act::take`): a margin take that borrows reads the POOL
+  row's balance of the token it pays with, before the borrow and before any transfer of the take;
+  less than the borrow: `pool is lent out`. (M4 (d) is read after the legs and is not this test.)
+- C4c (`Act::charge`): the four adds of a token's interest (`SD`, the pot, `OWED`, `A`) are asked
+  before any is made; if one would pass its type, nothing of that token's interest is charged,
+  booked or carried in this clock step, and the step and its K1 go on. `charge` no longer answers a
+  refusal: the clock step never refuses for a figure.
+- A TRIAL THAT FAILS IS NOT "NOT INSIDE" (the model's note 6): `try_step` answers the step's
+  refusal, K3's search (`least_cover`) hands it up, and the action is refused in the step's words.
+  An ACTION refused on the copy after the step is, as before, not inside. No state is known in which
+  a trial's step fails.
+- ITEM 20, THE ROW ALARM. The service has no alarm of its own and needs none: on a chain, a transfer
+  the row cannot pay ABORTS THE ACTION IN THE TOKEN SERVICE's WORDS, and the driver is red wherever a
+  vector expects success or a text of `ex`. No test of this sitting met such an abort on the build
+  as it is; the plants that take a row test out (DU6, DU8, DU11, PO1) meet it at once.
+
+### What each action reads more for it (no read grows with what anybody holds)
+
+- `claimDue`, beside its clock step and that step's K1: the sender's ONE position row and, per token
+  of which something is due, ONE balance of the POOL row (at most two); the two debt rows are the
+  clock step's. At most two transfers. No order, no lend figure, no index.
+- a cover step that raised an excess: one balance of the POOL row. A margin take that borrows: one.
+  A lend order's leaving or claim with interest: one, as before (it was `interest_due`'s).
+
+### The tests
+
+- THE MODEL's VECTORS at c17d453704: 229 by its own tool; the four new ones (`due-lender-leaves`,
+  `due-lender-leaves-all`, `due-claim-filled`, `due-cover-excess`) and the two older `pool is lent
+  out` vectors passed on the first build: no answer of the service differed from the model's.
+- THE DRIVER (`tests/src/driver2.rs`, `tests/src/bench.rs`): `claimDue` is played and is held to a
+  clock step; the final answers `Position.due { base quote }` and `DebtPool.due` are read from the
+  rows; I1' counts `DUE[t]` (the POOL row = `R + F + EXITDUE + OWED + DUE`); I19 after every step:
+  `DUE[t]` is the sum of the market's positions' figures; I19's STEP: a transfer `due` is made only
+  in `claimDue`, POOL -> SPOT(sender); a figure falls only in its owner's `claimDue`, to zero, paid
+  to the atom; it rises only for an account covered in that action owing that token, or for the
+  sender of `cancel`, `cancelAll` or `claim` whose lend order offering that token left. I8 counts a
+  covered position's rise of `due[t]` as what the cover raised over the debt.
+- `tests/src/emptied.rs`, `an_emptied_pool_row_does_not_stop_the_market`: the model's typed play of
+  that name on a chain. The state is `due-cover-excess` to its step 22 (the POOL row of the quote
+  token at 12 atoms), thirty days on. The model plays each of its 27 actions on a copy; a chain has
+  no copies, so each goes in a transaction of TWO actions: the action, then `open` of a token that
+  does not exist. The transaction is undone either way; `no token` says the first was accepted, any
+  other text is the first action's own refusal. 22 accepted, 5 refused in a rule's own words (bob's
+  margin take `pool is lent out`, carol's `payBack` `nothing owed`, dave's `claim` `pool is lent
+  out`, dave's `giveNotice` `not needed`, alice's `claimExit` `nothing to claim`), the owner's
+  `setParams` accepted. Then for good: a poke (the cover; 51 owed to carol), her `claimDue` `pool is
+  lent out` (the row holds 12), a repayment of bob's, her `claimDue` paid 51, `nothing to claim`.
+- TWO UNIT TESTS on the recording world (`tests/src/proportion.rs`), for what no vector can see:
+  `claim_due_asks_for_one_position_and_the_rows_that_are_due` (the reads above, and `no market`
+  asking for the market alone) and `claim_due_pays_the_token_the_row_holds_and_lets_the_other_wait`
+  (the model's note 3: each token on its own). THE SECOND IS A STATE WRITTEN BY HAND: an account
+  owed in both tokens with one row short. A person reaches it by lending both tokens out; no vector
+  of the model does, and none is written here (the shared vectors are the model's).
+- THE UPGRADE TEST asks of the market that came from stage 1: both debt rows' `due` 0, the position
+  made after the upgrade due (0, 0), and `claimDue` there `nothing to claim`.
+- OWN VECTORS: the ten of `tests/vectors-b/stage2` reprinted by the model's tool (the new fields of
+  events 7 and 10 and of the two answers, nothing else).
+- THE WHOLE SUITES on the tree of this build (the first machine, 19 Dec, the upgrade from stage 1's
+  ae4dfb06ca package): `ex service` 317 passed in 347.3 s (147 of the 153 stage 2 vectors played,
+  the six not played are the model-only ones as before: four `config.byHand`, `open-bits-missing-part`,
+  `rejected-proxy-rule`; no final query left unasked; no step answered in the token service's words
+  where its vector expects success or a text of `ex`), `ex upgrade` 1 passed in 62.8 s. Both rows of the test log name d500401c4a, the pure
+  merge, because the suites ran on the working tree before it was committed.
+
+### NO REACHABLE STATE (not planted, not counted)
+
+Each is held in the model by a test on a typed state and has no play: C4c's whole-or-nothing (a
+figure within one interest of its type: the model's ClockFigureUnchecked, InterestHalfCharged), K4's
+kept excess (`DUE[t]` within one excess of 2^64: ExcessFitUnasked, ExcessKeptDropped), a trial of
+K3's search whose step fails. The service's lines for them are the model's lines, read side by side;
+no test of the service runs them.
+
 ### NEXT, from the coordinator's messages (19 Dec), each a sitting of its own, nothing of it built
 
-1. NOT TO BUILD HERE, each comes by a later merge of the model's branch: a figure `DUE[t]` and an
-   action `claimDue`; no action refused any more because the POOL row cannot make a payment that is
-   not the action's purpose (`cancel`, `cancelAll`, `claim`); a borrow at step 3 of 9m that asks the
-   row first and refuses `pool is lent out` in the rule's words; a stop code 5 for a pool leg that
-   ends because the token is all lent; interest that does not fit a figure charged whole or not at
-   all; a bound for the read of the sender's orders on borrow's refusal path (`lend::lender_text`,
-   raised with the model's builder by the coordinator).
+1. NOT BUILT, the model has not decided them (its list, items 23 and 24): a stop code 5 for a pool
+   leg that ends because the token is all lent; anything about the far level; a bound for the read
+   of the sender's orders on borrow's refusal path (`lend::lender_text`, left as it is).
 2. Stage 1's own `cancelAll` port and its page's `more` (5c7c2ddbbf): by a later merge; the upgrade
    test's starting package is built again from it then.
 3. Head merged down the stack (stage 1, the model, then this tree), when the coordinator says.

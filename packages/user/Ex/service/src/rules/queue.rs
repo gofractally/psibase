@@ -648,7 +648,7 @@ impl<'a, W_: World> Act<'a, W_> {
         let pool = self.pool_at();
         for (t, token) in [self.m.base, self.m.quote].into_iter().enumerate() {
             if self.w.look(token, &pool).amount < pays[t] {
-                return Err("pool is lent out");
+                return Err(LENT_OUT);
             }
         }
         // The figures. Nobody is paid more than slices put aside for the generation.

@@ -570,6 +570,8 @@ impl World for OnChain {
                     sharesBase: p.ds_base,
                     sharesQuote: p.ds_quote,
                     lendOrders: p.lend_orders,
+                    dueBase: p.due_base,
+                    dueQuote: p.due_quote,
                 };
                 // To the account only: a public event names no account.
                 stream(
@@ -596,6 +598,7 @@ impl World for OnChain {
                     weakC: weak.0,
                     weakS: weak.1,
                     time,
+                    due: d.due,
                 };
                 stream(&Audience::Public, ui::DEBT_CHANGED, &psio::to_pssz(&e));
             }

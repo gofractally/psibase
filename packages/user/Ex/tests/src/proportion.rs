@@ -61,6 +61,15 @@ struct Asked {
     /// Both tokens of every market are owed (so that K1 looks for the
     /// weakest position; there is none).
     owes: bool,
+    /// What the pool owes whoever asks for a position, base and quote
+    /// (rule 24); nothing: nobody has a position row. The market's two
+    /// debt rows say the same (I19: nobody else is owed).
+    due: [u64; 2],
+    /// What a row holds of a token, whichever row is asked (token,
+    /// atoms); a token that is not named: nothing.
+    holds: Vec<(u32, u64)>,
+    /// The transfers sent (token, atoms), beside the log.
+    sent: RefCell<Vec<(u32, u64)>>,
     log: RefCell<Vec<String>>,
 }
 
@@ -111,11 +120,11 @@ impl World for Asked {
     fn put_params(&mut self, _: u32, _: &crate::MarginParams) { self.say("WRITES params") }
     fn clock(&mut self, market: u32) -> Option<ClockRow> { self.say(&format!("clock {market}")); None }
     fn put_clock(&mut self, _: &ClockRow) { self.say("WRITES clock") }
-    fn position(&mut self, _: AccountNumber, _: u32) -> Option<PositionRow> { self.say("position"); None }
+    fn position(&mut self, account: AccountNumber, market: u32) -> Option<PositionRow> { self.say("position"); (self.due != [0, 0]).then(|| PositionRow { account, market, held_base: 0, held_quote: 0, ds_base: 0, ds_quote: 0, lend_orders: 0, due_base: self.due[0], due_quote: self.due[1] }) }
     fn put_position(&mut self, _: &PositionRow) { self.say("WRITES position") }
     fn del_position(&mut self, _: AccountNumber, _: u32) { self.say("WRITES position") }
     fn weak(&mut self, _: u32, _: u8, _: u32) -> Option<PositionRow> { self.say("weak"); None }
-    fn debt(&mut self, market: u32, t: u8) -> Option<DebtRow> { self.say(&format!("debt {market}")); self.owes.then(|| DebtRow { sd: 1_000, ds: 1_000, ..rules::debt::no_debt(market, t) }) }
+    fn debt(&mut self, market: u32, t: u8) -> Option<DebtRow> { self.say(&format!("debt {market}")); let (owed, due) = (if self.owes { 1_000 } else { 0 }, self.due[t as usize]); (self.owes || due != 0).then(|| DebtRow { sd: owed, ds: owed as u128, due, ..rules::debt::no_debt(market, t) }) }
     fn put_debt(&mut self, _: &DebtRow) { self.say("WRITES debt") }
     fn lend_gen(&mut self, _: u32, _: u8, _: u32, _: u32) -> Option<LendGenRow> { self.say("lend_gen"); None }
     fn put_lend_gen(&mut self, _: &LendGenRow) { self.say("WRITES lend_gen") }
@@ -135,8 +144,8 @@ impl World for Asked {
     fn del_exit(&mut self, _: &ExitRow) { self.say("WRITES exit") }
     fn token(&mut self, _: u32) -> Option<TokenInfo> { self.say("token"); None }
     fn accept(&mut self, _: u32) { self.say("WRITES accept") }
-    fn look(&mut self, _: u32, _: &Address) -> Look { self.say("look"); Look::default() }
-    fn transfer(&mut self, _: u32, _: &Address, _: &Address, _: u64, _: u8, _: &Leg) { self.say("SENDS a transfer") }
+    fn look(&mut self, token: u32, _: &Address) -> Look { self.say("look"); Look { amount: self.holds.iter().find(|h| h.0 == token).map_or(0, |h| h.1), ..Look::default() } }
+    fn transfer(&mut self, token: u32, _: &Address, _: &Address, amount: u64, _: u8, _: &Leg) { self.say("SENDS a transfer"); self.sent.borrow_mut().push((token, amount)) }
     fn open_row(&mut self, _: u32, _: &Address, _: u8) { self.say("WRITES a row of the token service") }
     fn new_share_token(&mut self, _: u8) -> u32 { self.say("WRITES a token"); 0 }
     fn mint(&mut self, _: u32, _: u64) { self.say("WRITES mint") }
@@ -194,6 +203,9 @@ fn two_markets() -> Asked {
             pool_of(7, 999_375_586, 100_062_480_414, 0, 62_481, 1_000_000_000),
         ],
         owes: false,
+        due: [0, 0],
+        holds: Vec::new(),
+        sent: RefCell::new(Vec::new()),
         log: RefCell::new(Vec::new()),
     }
 }
@@ -336,14 +348,6 @@ fn the_entry_asks_for_its_clock_and_covers_before_its_figure() {
     }
 }
 
-// ----------------------------------------- the service against the model
-
-/// THE SAME RULE: over pools of any size, with any pots, the service
-/// answers and refuses exactly as the model does, for both tokens, a
-/// token that is not the market's, no amount, one atom, any amount, and
-/// the two amounts at the edge of the u64. (What the answer IS, the model's
-/// own property holds for the model, and the chain's rows below for the
-/// service.)
 /// Rule 7b's BOUND ON WHAT IT READS, which no vector can see (a build
 /// that reads every order of the sender's and keeps 65 answers the same):
 /// beside what every action reads of stage 1, `cancelAll` asks for ONE
@@ -370,6 +374,89 @@ fn cancel_all_asks_for_sixty_four_orders_and_one() {
     }
 }
 
+/// RULE 24's READS (`actions-2.md` section 6, the row of `claimDue`: one
+/// position, the market's two token rows), which no vector can see: after
+/// its clock step `claimDue` asks for the sender's ONE position row, then
+/// for the POOL row's balance of each token of which something IS DUE,
+/// and for nothing else: no order, no lend figure, nothing that grows
+/// with what the sender or anybody holds. Nothing due: the position
+/// alone. (The row holds nothing in this world: `pool is lent out`.)
+#[test]
+fn claim_due_asks_for_one_position_and_the_rows_that_are_due() {
+    let mut world = two_markets();
+    for (due, said, rows) in [
+        ([0, 0], "nothing to claim", 0),
+        ([5, 0], "pool is lent out", 1),
+        ([0, 7], "pool is lent out", 1),
+        ([5, 7], "pool is lent out", 2),
+    ] {
+        world.due = due;
+        for market in [7, 1] {
+            let at = format!("claimDue({market}) with {due:?} due");
+            assert_eq!(rules::two::claim_due(&mut world, market), Err(said), "{at}");
+            let asked = world.asked();
+            let clock = asked
+                .iter()
+                .position(|a| *a == format!("clock {market}"))
+                .unwrap_or_else(|| panic!("{at} is `{said}` before its clock step: {asked:?}"));
+            let position = asked
+                .iter()
+                .position(|a| a == "position")
+                .unwrap_or_else(|| panic!("{at} asked for no position: {asked:?}"));
+            assert!(clock < position, "{at}: {asked:?}");
+            let mut want = vec!["position"];
+            want.resize(1 + rows, "look");
+            assert_eq!(asked[position..], want[..], "{at}: all it asked: {asked:?}");
+        }
+    }
+    world.due = [5, 7];
+    assert_eq!(rules::two::claim_due(&mut world, 9), Err("no market"));
+    assert_eq!(world.asked(), vec!["market 9".to_string()]);
+}
+
+/// RULE 24, EACH TOKEN ON ITS OWN (the model's note 3 of 19 Dec: "one
+/// token paid while the other waits", which no play of the model
+/// reaches): an account owed 5 base and 7 quote of market 7 (tokens 21
+/// and 22; a lender on both sides whose interest neither row held). What
+/// the POOL row holds whole of a token is paid, that token and nothing
+/// of the other; a row an atom short pays nothing of its token; neither:
+/// `pool is lent out`, nothing sent. A STATE WRITTEN BY HAND, not played:
+/// a person reaches it by lending both tokens out, and no vector does.
+#[test]
+fn claim_due_pays_the_token_the_row_holds_and_lets_the_other_wait() {
+    let mut world = two_markets();
+    world.due = [5, 7];
+    for (base, quote, want) in [
+        (5, 6, Ok(vec![(21, 5)])),
+        (4, 7, Ok(vec![(22, 7)])),
+        (5, 7, Ok(vec![(21, 5), (22, 7)])),
+        (1 << 40, 1 << 40, Ok(vec![(21, 5), (22, 7)])),
+        (4, 6, Err("pool is lent out")),
+        (0, 0, Err("pool is lent out")),
+    ] {
+        world.holds = vec![(21, base), (22, quote)];
+        let got = rules::two::claim_due(&mut world, 7).map(|()| world.sent.take());
+        assert_eq!(got, want, "the row holds {base} base and {quote} quote");
+        assert!(
+            world.sent.take().is_empty(),
+            "a refused claim sent a transfer"
+        );
+        let asked = world.asked();
+        let writes = |what: &str| asked.iter().filter(|a| *a == what).count();
+        let paid = want.as_ref().map_or(0, |sent| sent.len());
+        assert_eq!(writes("SENDS a transfer"), paid, "{asked:?}");
+        assert_eq!(writes("WRITES position"), paid.min(1), "{asked:?}");
+    }
+}
+
+// ----------------------------------------- the service against the model
+
+/// THE SAME RULE: over pools of any size, with any pots, the service
+/// answers and refuses exactly as the model does, for both tokens, a
+/// token that is not the market's, no amount, one atom, any amount, and
+/// the two amounts at the edge of the u64. (What the answer IS, the model's
+/// own property holds for the model, and the chain's rows below for the
+/// service.)
 #[test]
 fn the_service_answers_what_the_model_answers() {
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);

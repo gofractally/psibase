@@ -621,10 +621,12 @@ impl<'a, W: World> Act<'a, W> {
     }
 
     /// 7L: L1 on the order's generation, then what interest the order may
-    /// take: `ifix + floor(sl * (gacc - gacc0) / 2^64) - itaken`; an
+    /// take NOW: `ifix + floor(sl * (gacc - gacc0) / 2^64) - itaken`; an
     /// order under notice earns nothing from `giveNotice` on, where its
-    /// accrual was fixed. `pool is lent out` if the POOL row cannot pay it.
-    fn interest_due(&mut self, o: &OrderRow) -> R<u64> {
+    /// accrual was fixed. Whether the POOL row can pay it is another
+    /// question ([`Act::row_pays`]): since the due figure (19 Dec) it
+    /// refuses nothing here.
+    fn interest_now(&mut self, o: &OrderRow) -> R<u64> {
         let Some(lo) = self.lo(o) else {
             return Ok(0);
         };
@@ -643,14 +645,53 @@ impl<'a, W: World> Act<'a, W> {
         let interest = (lo.ifix as u128)
             .saturating_add(accrued)
             .saturating_sub(lo.itaken as u128);
-        let interest = math::narrow(interest).ok_or("fault: interest")?;
-        if interest > 0 {
-            let (token, at) = (self.offered(o.side), self.pool_at());
-            if self.w.look(token, &at).amount < interest {
-                return Err("pool is lent out");
-            }
+        math::narrow(interest).ok_or("fault: interest")
+    }
+
+    /// 7L: whether the POOL row holds `interest` of the token the order
+    /// offers, AS THE ROW STANDS. One read of the row, none for no
+    /// interest. (Whole or wait: no part of an interest is ever paid.)
+    fn row_pays(&mut self, o: &OrderRow, interest: u64) -> bool {
+        if interest == 0 {
+            return true;
         }
-        Ok(interest)
+        let (token, at) = (self.offered(o.side), self.pool_at());
+        self.w.look(token, &at).amount >= interest
+    }
+
+    /// THE DUE FIGURE (rule 24, 19 Dec), 7L for an order that LEAVES
+    /// (`cancel`, `cancelAll`): its interest is paid whole where the POOL
+    /// row holds it; where it does not, none of it is paid and all of it
+    /// is owed to the owner ([`Act::owe_interest`]). Never `pool is lent
+    /// out`: a lender free to leave leaves.
+    fn leave_interest(&mut self, o: &OrderRow, interest: u64) -> R<()> {
+        if interest == 0 {
+            return Ok(());
+        }
+        if self.row_pays(o, interest) {
+            return self.pay_interest(o, interest);
+        }
+        self.owe_interest(o, interest)
+    }
+
+    /// THE DUE FIGURE: `interest` of an order that left moves from `OWED`
+    /// to what the pool owes its owner: `OWED -= i`, `DUE += i`, the
+    /// owner's `due[t] += i`; NO transfer. The order has taken it
+    /// (`itaken`): nothing more of it comes from the order. Where a figure
+    /// does not fit, the action is `overflow`: the sender's own action,
+    /// nobody else is stopped.
+    fn owe_interest(&mut self, o: &OrderRow, interest: u64) -> R<()> {
+        let t = fig::lent_token(o.side);
+        let mut lo = self.lo(o).ok_or("fault: lend order")?;
+        lo.itaken = add(lo.itaken, interest)?;
+        self.put_lo(o, lo);
+        let d = &mut self.debt[t];
+        d.owed = d.owed.checked_sub(interest).ok_or("fault: owed")?;
+        d.due = add(d.due, interest)?;
+        let mut p = self.pos(o.owner);
+        p.due[t] = add(p.due[t], interest)?;
+        self.put_pos(o.owner, p);
+        Ok(())
     }
 
     /// 7L: the interest POOL -> SPOT(owner), ONE transfer (`"interest"`,
@@ -720,26 +761,43 @@ impl<'a, W: World> Act<'a, W> {
     }
 
     /// An order that leaves: its interest is worked out, stage 1 removes
-    /// and pays it, the interest is paid LAST, and a lend order leaves
-    /// the count.
+    /// and pays it, the interest is paid LAST where the POOL row holds it
+    /// and is owed to the owner where it does not (the row is asked as
+    /// stage 1's part left it), and a lend order leaves the count.
     fn take_out(&mut self, o: &OrderRow) -> R<()> {
-        let interest = self.interest_due(o)?;
+        let interest = self.interest_now(o)?;
         self.remove(o.clone())?;
-        self.pay_interest(o, interest)?;
+        self.leave_interest(o, interest)?;
         self.lend_gone(o)
     }
 
     /// Rule 8 with 7L: `claim` also pays an order of kind LEND its
     /// interest; `nothing done` only when stage 1's part pays and removes
     /// nothing AND no interest is due.
+    ///
+    /// THE DUE FIGURE (19 Dec): stage 1's part is made WHATEVER THE POOL
+    /// ROW HOLDS (the proceeds are the owner's and are in the PAID row; an
+    /// order of a closed generation is removed). The interest is paid
+    /// whole where the row holds it, as the row stood before stage 1's
+    /// part; else it waits: owed to the owner where this claim removed
+    /// the order, LEFT ON THE ORDER where the order stays (a later `claim`
+    /// or the leaving settles it). `pool is lent out` only for a claim
+    /// that would do nothing else.
     pub(super) fn claim_one(&mut self, o: OrderRow) -> R<()> {
-        let interest = self.interest_due(&o)?;
-        let removed = match self.claim(o.clone()) {
-            Ok(removed) => removed,
-            Err(text) if text == NOTHING && interest > 0 => false,
+        let interest = self.interest_now(&o)?;
+        let pays = self.row_pays(&o, interest);
+        let (did, removed) = match self.claim(o.clone()) {
+            Ok(removed) => (true, removed),
+            Err(text) if text == NOTHING && interest > 0 => (false, false),
             Err(text) => return Err(text),
         };
-        self.pay_interest(&o, interest)?;
+        if pays {
+            self.pay_interest(&o, interest)?;
+        } else if !did {
+            return Err(LENT_OUT);
+        } else if removed {
+            self.owe_interest(&o, interest)?;
+        }
         if removed {
             self.lend_gone(&o)?;
         }

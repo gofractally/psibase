@@ -157,6 +157,8 @@ pub fn taken2(chain: &Chain) -> Vec<(u32, u8, Value)> {
                         s(e.sharesBase),
                         s(e.sharesQuote),
                         json!(e.lendOrders),
+                        s(e.dueBase),
+                        s(e.dueQuote),
                     ],
                 )
             }
@@ -245,6 +247,7 @@ pub fn taken2(chain: &Chain) -> Vec<(u32, u8, Value)> {
                         s(e.weakC),
                         s(e.weakS),
                         json!(e.time),
+                        s(e.due),
                     ],
                 )
             }

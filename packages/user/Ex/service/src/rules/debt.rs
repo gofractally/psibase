@@ -48,6 +48,7 @@ pub fn no_debt(market: u32, t: u8) -> DebtRow {
         a: 0,
         lin: 0,
         earn_edge: 0,
+        due: 0,
     }
 }
 
@@ -179,8 +180,8 @@ struct Seen {
     inside: bool,
     /// It owes nothing or is of size.
     sized: bool,
-    /// The step, if it was made.
-    step: Option<Step>,
+    /// The step.
+    step: Step,
 }
 
 impl<'a, W: World> Act<'a, W> {
@@ -240,6 +241,7 @@ impl<'a, W: World> Act<'a, W> {
                 r.lin,
                 r.owed,
                 r.earn_edge,
+                r.due,
             )
         };
         for t in 0..2 {
@@ -423,6 +425,46 @@ impl<'a, W: World> Act<'a, W> {
             let (from, to) = (self.pool_at(), margin_row(self.ex, self.sender, self.m.id));
             send(self.w, token, &from, &to, b, TERMS_MARGIN, &leg);
         }
+        Ok(())
+    }
+
+    /// RULE 24, `claimDue`, after `no market` and the clock step with its
+    /// covers: of the sender's position AS THE CLOCK STEP LEFT IT (a cover
+    /// of the sender in that step adds to what is claimed), per token:
+    /// a figure the POOL row holds WHOLE is paid POOL -> SPOT (`"due"`),
+    /// `DUE[t]` falls by it and the figure is 0; one the row does not hold
+    /// WAITS, never a part. Nothing due: `nothing to claim`. Something due
+    /// and neither token paid: `pool is lent out`. At most two transfers.
+    /// It reads the sender's position row and, per token that is due, the
+    /// POOL row: nothing that grows with what anybody holds.
+    pub(super) fn claim_due(&mut self) -> R<()> {
+        let sender = self.sender;
+        let mut p = self.pos(sender);
+        if p.due == [0, 0] {
+            return Err("nothing to claim");
+        }
+        let pool = self.pool_at();
+        let leg = Leg {
+            w: "due",
+            mk: self.m.id,
+            ..Default::default()
+        };
+        let mut paid = false;
+        for (t, token) in [self.m.base, self.m.quote].into_iter().enumerate() {
+            let due = p.due[t];
+            if due == 0 || self.w.look(token, &pool).amount < due {
+                continue;
+            }
+            let d = &mut self.debt[t];
+            d.due = d.due.checked_sub(due).ok_or("fault: pool due")?;
+            p.due[t] = 0;
+            pay_person(self.w, token, &pool, sender, due, &leg);
+            paid = true;
+        }
+        if !paid {
+            return Err(LENT_OUT);
+        }
+        self.put_pos(sender, p);
         Ok(())
     }
 
@@ -671,7 +713,10 @@ impl<'a, W: World> Act<'a, W> {
     /// pot of its token, then the rate's steps while BORROW is open.
     /// Answers whether interest was DUE (C4's figure over 0, also where
     /// the bound cut it to nothing): K1 follows such a step (K1c).
-    pub(super) fn charge(&mut self, dt: u32, borrow_since: u32) -> R<bool> {
+    ///
+    /// IT NEVER REFUSES (C4c, 19 Dec: "the clock step never refuses for a
+    /// figure that does not fit"): its answer is no `R`.
+    pub(super) fn charge(&mut self, dt: u32, borrow_since: u32) -> bool {
         let borrow = self.open & part::BORROW != 0;
         let (now, par) = (self.now, self.params);
         let reserves = [self.p.x, self.p.y];
@@ -696,24 +741,38 @@ impl<'a, W: World> Act<'a, W> {
         for t in 0..2 {
             let i = charged[t];
             if i > 0 {
-                if let Some(sd) = self.debt[t].sd.checked_add(i) {
-                    // C4, THE LENDERS' PART `IL` of the interest, by `LIN`
-                    // and `SD` as the step found them: it raises `A`, the
-                    // interest per lendable atom that earns (Q64), and
-                    // `OWED`; the rest goes to the fee pot.
+                // C4, THE LENDERS' PART `IL` of the interest, by `LIN` and
+                // `SD` as the step found them: it raises `A`, the interest
+                // per lendable atom that earns (Q64), and `OWED`; the rest
+                // goes to the fee pot.
+                let d = &self.debt[t];
+                let il = fig::lenders_part(i, par.equityCutPpm, d.lin, d.sd);
+                let per = if il > 0 {
+                    ((il as u128) << 64) / d.lin as u128
+                } else {
+                    0
+                };
+                let pot = [self.p.fx, self.p.fy][t];
+                // C4c, WHOLE OR NOT AT ALL: all four adds are asked before
+                // any is made. If one would pass its type (`SD`, the pot,
+                // `OWED`, `A`), nothing of this token's interest is charged
+                // in this clock step and nothing of it is booked or carried;
+                // the step and its K1 go on, and the other token is judged
+                // on its own. Never a part: debt charged and the pot not
+                // credited would break I1'.
+                if let (Some(sd), Some(pot), Some(owed), Some(a)) = (
+                    d.sd.checked_add(i),
+                    pot.checked_add(i - il),
+                    d.owed.checked_add(il),
+                    d.a.checked_add(per),
+                ) {
                     let d = &mut self.debt[t];
-                    let il = fig::lenders_part(i, par.equityCutPpm, d.lin, d.sd);
-                    d.sd = sd;
-                    if il > 0 {
-                        d.a = d.a.saturating_add(((il as u128) << 64) / d.lin as u128);
-                        d.owed = d.owed.saturating_add(il);
-                    }
-                    let pot = if t == 0 {
-                        &mut self.p.fx
+                    (d.sd, d.owed, d.a) = (sd, owed, a);
+                    if t == 0 {
+                        self.p.fx = pot;
                     } else {
-                        &mut self.p.fy
-                    };
-                    *pot = add(*pot, i - il)?;
+                        self.p.fy = pot;
+                    }
                 }
             }
             if borrow {
@@ -729,7 +788,7 @@ impl<'a, W: World> Act<'a, W> {
                 );
             }
         }
-        Ok(wanted != [0, 0])
+        wanted != [0, 0]
     }
 
     // ----- K1 ---------------------------------------------------------------------
@@ -905,11 +964,12 @@ impl<'a, W: World> Act<'a, W> {
             Ahead::Leaving(o, sl) => Some((o, sl)),
             _ => None,
         };
-        let target = self.least_cover(who, t, d, least, to_pot, action.as_ref(), leaving);
-        if let Some(step) = self.try_step(who, t, target, to_pot, None, None).step {
-            if step.cannot {
+        let target = self.least_cover(who, t, d, least, to_pot, action.as_ref(), leaving)?;
+        // (A trial of the step that fails: the step itself then says so.)
+        if let Ok(seen) = self.try_step(who, t, target, to_pot, None, None) {
+            if seen.step.cannot {
                 if !self.shorts.iter().any(|s| s.0 == t) {
-                    self.shorts.push((t, step.loss));
+                    self.shorts.push((t, seen.step.loss));
                 }
                 return Ok(false);
             }
@@ -921,8 +981,13 @@ impl<'a, W: World> Act<'a, W> {
     /// A TRIAL OF ONE COVER STEP of `target` on a copy of the state as it
     /// stands, then (K1b) of the action whose legs follow it; what it
     /// leaves of the position (`leaving`, rule C: inside its line also
-    /// WITHOUT the lend order that is to leave). A step or an action
-    /// that is refused there: not inside.
+    /// WITHOUT the lend order that is to leave).
+    ///
+    /// A STEP THAT FAILS THERE IS NOT "not inside" (K4's line of 19 Dec):
+    /// its refusal is answered, and K3's search hands it up as the
+    /// action's. (No trial fails for its excess any more, and none is
+    /// known to fail.) An ACTION that is refused on the copy after the
+    /// step is, as before: not inside.
     fn try_step(
         &mut self,
         who: AccountNumber,
@@ -931,22 +996,22 @@ impl<'a, W: World> Act<'a, W> {
         to_pot: bool,
         ahead: Option<&Tried>,
         leaving: Option<(&OrderRow, u128)>,
-    ) -> Seen {
+    ) -> R<Seen> {
         let market = self.m.id;
         let mut copy = self.copy();
-        let tried = |w: &mut Trial| -> R<Seen> {
-            let (step, touched) = {
-                let mut act = Act::new(w, market)?;
-                act.trial = true;
-                // A step is no action: the lend rows stay as it leaves them.
-                act.keep_lend = true;
-                act.covering = Some(who);
-                let p = act.pos(who);
-                let step = act.step(who, t, p, target, to_pot)?;
-                let touched = act.lend_keys();
-                act.done()?;
-                (step, touched)
-            };
+        let (step, touched) = {
+            let mut act = Act::new(&mut copy, market)?;
+            act.trial = true;
+            // A step is no action: the lend rows stay as it leaves them.
+            act.keep_lend = true;
+            act.covering = Some(who);
+            let p = act.pos(who);
+            let step = act.step(who, t, p, target, to_pot)?;
+            let touched = act.lend_keys();
+            act.done()?;
+            (step, touched)
+        };
+        let after = |w: &mut Trial| -> R<(bool, bool)> {
             if let Some(action) = ahead {
                 action.run(w)?;
                 super::lend::end_closed(w, market, &touched);
@@ -956,16 +1021,13 @@ impl<'a, W: World> Act<'a, W> {
             let inside = after.ds[t] == 0
                 || (end.inside(&after)
                     && leaving.is_none_or(|(o, sl)| end.inside_without(&after, o, sl)));
-            Ok(Seen {
-                inside,
-                sized: end.of_size(&after),
-                step: Some(step),
-            })
+            Ok((inside, end.of_size(&after)))
         };
-        tried(&mut copy).unwrap_or(Seen {
-            inside: false,
-            sized: true,
-            step: None,
+        let (inside, sized) = after(&mut copy).unwrap_or((false, true));
+        Ok(Seen {
+            inside,
+            sized,
+            step,
         })
     }
 
@@ -981,6 +1043,7 @@ impl<'a, W: World> Act<'a, W> {
     /// least tried amount that passed, the whole debt if none did. And a
     /// step that would leave the position owing and under the least
     /// position takes the whole debt. At most 64 trials after the first.
+    /// A trial whose STEP fails refuses the action, in the step's words.
     fn least_cover(
         &mut self,
         who: AccountNumber,
@@ -990,10 +1053,10 @@ impl<'a, W: World> Act<'a, W> {
         to_pot: bool,
         ahead: Option<&Tried>,
         leaving: Option<(&OrderRow, u128)>,
-    ) -> u64 {
+    ) -> R<u64> {
         let fit = |target: u64| if d - target < least { d } else { target };
         let (mut lo, mut hi) = (least.min(d), d);
-        let first = self.try_step(who, t, fit(lo), to_pot, ahead, leaving);
+        let first = self.try_step(who, t, fit(lo), to_pot, ahead, leaving)?;
         // The amount, and whether the trial that passed with it left the
         // position of size (no amount passed: the whole debt).
         let (target, sized) = if first.inside {
@@ -1002,7 +1065,7 @@ impl<'a, W: World> Act<'a, W> {
             let mut sized = true;
             while hi - lo > 1 {
                 let mid = lo + (hi - lo) / 2;
-                let seen = self.try_step(who, t, fit(mid), to_pot, ahead, leaving);
+                let seen = self.try_step(who, t, fit(mid), to_pot, ahead, leaving)?;
                 if seen.inside {
                     hi = mid;
                     sized = seen.sized;
@@ -1012,11 +1075,7 @@ impl<'a, W: World> Act<'a, W> {
             }
             (fit(hi), sized)
         };
-        if target < d && !sized {
-            d
-        } else {
-            target
-        }
+        Ok(if target < d && !sized { d } else { target })
     }
 
     /// K4's sale, and rule 15's: the collateral of a position owing the
@@ -1334,7 +1393,44 @@ impl<'a, W: World> Act<'a, W> {
         let repaid = s.raised.min(d);
         self.repay(t, &mut p.ds[t], repaid, false)?;
         let excess = s.raised - repaid;
-        p.held[t] = add(p.held[t], excess)?;
+        let (pool, paid) = (self.pool_at(), self.paid_at());
+        // THE DUE FIGURE (K4, 19 Dec: "no action fails because the POOL
+        // row cannot make a payment that is not the action's purpose"):
+        // the excess is paid POOL -> MARGIN as before where the row holds
+        // it AS IT STANDS WHEN THAT TRANSFER IS MADE (the levels' payments
+        // of this step have entered it); where it does not, NONE of it is
+        // sent: it is owed to the covered account (`due[t]`, `DUE[t]`) and
+        // is not in `held[t]`. Whole or owed, never in part. One read of
+        // the row, only for a step that raised an excess.
+        let owed = excess > 0 && {
+            let comes: u128 = s.fills.iter().map(|(_, out)| *out as u128).sum();
+            self.w.look(tokens[t], &pool).amount as u128 + comes < excess as u128
+        };
+        if owed {
+            // K4 with C4c's ruling (never a refusal inside K1): AN EXCESS
+            // THAT DOES NOT FIT `DUE[t]` OR THE POSITION'S FIGURE STAYS IN
+            // THE RESERVE `R[t]` IT WAS RAISED FROM. The step is made, the
+            // debt is repaid whole, nothing is owed for it. THE ONE PLACE
+            // AN ACCOUNT GOES WITHOUT ATOMS THAT WERE ITS OWN: one excess
+            // (under what one atom of its collateral fetches), and only
+            // with the row short of it and `DUE` of the token within one
+            // excess of 2^64. No play at a real supply reaches it.
+            match (
+                p.due[t].checked_add(excess),
+                self.debt[t].due.checked_add(excess),
+            ) {
+                (Some(mine), Some(all)) => {
+                    p.due[t] = mine;
+                    self.debt[t].due = all;
+                }
+                _ => {
+                    let reserve = if t == 0 { &mut self.p.x } else { &mut self.p.y };
+                    *reserve = add(*reserve, excess)?;
+                }
+            }
+        } else {
+            p.held[t] = add(p.held[t], excess)?;
+        }
         p.held[c] -= s.sold + s.fee;
         // K5.
         let due = math::mul_div_floor64(s.sold, par.penaltyPpm as u64, PPM) as u64;
@@ -1366,7 +1462,6 @@ impl<'a, W: World> Act<'a, W> {
             bq: Some((s.base, s.quote)),
             ..Default::default()
         };
-        let (pool, paid) = (self.pool_at(), self.paid_at());
         for (price, out) in &s.fills {
             let from = self.level(book, price.rank());
             let leg = Leg {
@@ -1400,8 +1495,10 @@ impl<'a, W: World> Act<'a, W> {
         debit_margin(
             self.w, who, id, tokens[c], &pool, to_pool, TERMS_POOL, &with_fee, covered,
         )?;
-        let me = margin_row(self.ex, who, id);
-        send(self.w, tokens[t], &pool, &me, excess, TERMS_MARGIN, &cover);
+        if !owed {
+            let me = margin_row(self.ex, who, id);
+            send(self.w, tokens[t], &pool, &me, excess, TERMS_MARGIN, &cover);
+        }
         // K5's reward: out of the covered row to the sender's spot row.
         let to = spot(self.ex, self.sender);
         let leg = Leg {

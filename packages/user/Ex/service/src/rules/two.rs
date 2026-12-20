@@ -146,6 +146,15 @@ pub fn poke<W: World>(w: &mut W, market: u32) -> R<()> {
     Act::new(w, market)?.done()
 }
 
+/// Rule 24, `claimDue`. Anybody, for itself; no bit of `open` closes it
+/// (a payment owed is never closed). `no market`; C1 with the clock's K1;
+/// `nothing to claim`; `pool is lent out` ([`Act::claim_due`]).
+pub fn claim_due<W: World>(w: &mut W, market: u32) -> R<()> {
+    let mut act = Act::new(w, market)?;
+    act.claim_due()?;
+    act.done()
+}
+
 /// Rule 20. `bits` is the new value of `open` as a whole. `not owner`;
 /// `not built` (a bit this build does not have); `missing part` (a needed
 /// part absent from `bits`, and equally a never-cleared part that `bits`

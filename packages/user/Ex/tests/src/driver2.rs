@@ -102,7 +102,7 @@ const TEXTS2: &[&str] = &[
 
 /// How a step's result is read from its trace.
 #[derive(Clone, Copy, PartialEq)]
-enum Out {
+pub(super) enum Out {
     Nothing,
     Number,
     /// A u64: the read's answer (rule 4b).
@@ -117,10 +117,15 @@ enum Out {
 /// One transaction of one action, numbered for its sender so that the
 /// same action can be sent again in the same block.
 pub(super) fn push(chain: &Chain, action: Action) -> TransactionTrace {
-    let sender = action.sender;
+    push_all(chain, vec![action])
+}
+
+/// One transaction of several actions, numbered for the sender of its first.
+pub(super) fn push_all(chain: &Chain, actions: Vec<Action>) -> TransactionTrace {
+    let sender = actions[0].sender;
     let mut trx = Transaction {
         tapos: Default::default(),
-        actions: vec![action],
+        actions,
         claims: vec![],
     };
     chain.fill_tapos_sequenced(&mut trx, chain.next_sequence(sender));
@@ -188,7 +193,12 @@ pub fn needs(vector: &Value, built: u32) -> u32 {
 
 /// A step of the vector as the transactions that make it (all but the
 /// last prepare it and may fail) and how its result is read.
-fn actions_of(run: &Run, sender: AccountNumber, action: &str, args: &Value) -> (Vec<Action>, Out) {
+pub(super) fn actions_of(
+    run: &Run,
+    sender: AccountNumber,
+    action: &str,
+    args: &Value,
+) -> (Vec<Action>, Out) {
     let tk = |name: &str| run.token(arg(args, name));
     let market = || arg(args, "market") as u32;
     let ex = crate::Wrapper::pack_from(sender);
@@ -300,6 +310,7 @@ fn actions_of(run: &Run, sender: AccountNumber, action: &str, args: &Value) -> (
         "cover" => one(ex.cover(market(), arg(args, "max") as u32), Out::Number),
         "claimExit" => one(ex.claimExit(market()), Out::Nothing),
         "cancelExit" => one(ex.cancelExit(market()), Out::Nothing),
+        "claimDue" => one(ex.claimDue(market()), Out::Nothing),
         "giveNotice" => one(ex.giveNotice(arg(args, "order")), Out::Nothing),
         "endNotice" => one(ex.endNotice(arg(args, "order")), Out::Nothing),
         // "reject": strangers' deposits into the sender's own balance fail.
@@ -361,6 +372,7 @@ const STEPS_CLOCK: &[&str] = &[
     "cover",
     "claimExit",
     "cancelExit",
+    "claimDue",
 ];
 /// The actions that run M1 for their sender (I9: equality after them).
 const COUNTS: &[&str] = &["toMargin", "toSpot", "withdrawMargin", "credit", "payBack"];
@@ -856,7 +868,9 @@ fn audit_step(
                                 left.ds_base,
                                 left.ds_quote,
                                 left.lend_orders,
-                            ) == (0, 0, 0, 0, 0)
+                                left.due_base,
+                                left.due_quote,
+                            ) == (0, 0, 0, 0, 0, 0, 0)
                         }
                     }
             });
@@ -922,6 +936,8 @@ fn audit_step(
         "exitPool" if config.open & part::QUEUE != 0 => Some(1),
         "claimExit" => Some(3),
         "cancelExit" => Some(4),
+        // Rule 24: one payment a token.
+        "claimDue" => Some(2),
         _ => None,
     };
     if let Some(most) = most.filter(|most| its_own > *most) {
@@ -1099,6 +1115,20 @@ fn audit_step(
                         word(s) == "cover" && s.token == tokens[1 - t] && is(&s.to, KIND_POOL)
                     })
                     .count() as u64;
+                // (An excess the row could not pay is owed, not sent: K4, the due figure.)
+                let over = over
+                    + positions
+                        .iter()
+                        .filter(|p| p.market == m.id && covered(&margin_row(EX, p.account, m.id)))
+                        .map(|p| {
+                            let had = was
+                                .positions
+                                .iter()
+                                .find(|h| h.account == p.account && h.market == p.market)
+                                .map_or(0, |h| [h.due_base, h.due_quote][t]);
+                            [p.due_base, p.due_quote][t].saturating_sub(had)
+                        })
+                        .sum::<u64>();
                 let most = d0.sd.saturating_sub(r0) + interest + over + 2 * made;
                 if d1.sd - r1 > most {
                     faults.push(format!(
@@ -1203,6 +1233,97 @@ fn audit_step(
                         lo.id, m.id
                     ));
                 }
+            }
+        }
+    }
+    // I19's STEP (rule 24), by the rows and the transfers: what an account is due from the pool moves only by
+    // its rules. A payment `due` is made by `claimDue` alone, POOL(the market named) -> SPOT(sender). A figure
+    // FALLS only in its owner's `claimDue`, to nothing, by a payment of exactly what it was. A figure RISES
+    // only for an account a cover step of this action covered, in the token it owed; or for the sender of a
+    // `cancel`, `cancelAll` or `claim` that took a lend order of its own off the book, in the token that
+    // order offered. (The amounts are the vector's: events 7 and 10 say them.)
+    for s in sent.iter().filter(|s| word(s) == "due") {
+        if !(action == "claimDue"
+            && is(&s.from, KIND_POOL)
+            && Some(s.from.tag.0 as u32) == named
+            && s.to == spot(EX, sender))
+        {
+            faults.push(format!(
+                "I19: a payment `due` in {action} of {sender}: {} -> {}",
+                address_text(&s.from),
+                address_text(&s.to)
+            ));
+        }
+    }
+    let orders_now = b.orders();
+    let mut due_keys: Vec<(AccountNumber, u32)> = was
+        .positions
+        .iter()
+        .chain(&positions)
+        .filter(|p| (p.due_base, p.due_quote) != (0, 0))
+        .map(|p| (p.account, p.market))
+        .collect();
+    if action == "claimDue" {
+        due_keys.extend(named.map(|id| (sender, id)));
+    }
+    due_keys.sort_by_key(|k| (k.0.value, k.1));
+    due_keys.dedup();
+    for (a, id) in due_keys {
+        let Some((m, _)) = was.pools.iter().find(|(m, _)| m.id == id) else {
+            continue;
+        };
+        let figure = |rows: &[PositionRow]| {
+            rows.iter()
+                .find(|p| p.account == a && p.market == id)
+                .map_or([0, 0], |p| [p.due_base, p.due_quote])
+        };
+        let (had, has) = (figure(&was.positions), figure(&positions));
+        let owed_shares = shares_of(&was.positions, a, id);
+        for (t, token) in [m.base, m.quote].into_iter().enumerate() {
+            let paid: u64 = sent
+                .iter()
+                .filter(|s| word(s) == "due" && s.token == token && s.to == spot(EX, a))
+                .map(|s| s.amount)
+                .sum();
+            if has[t] < had[t] {
+                let own = action == "claimDue" && a == sender && named == Some(id);
+                if !own || has[t] != 0 || paid != had[t] {
+                    faults.push(format!(
+                        "I19: {a} market {id} token {t}: due from the pool fell {} -> {} (paid {paid}) in {action} of {sender}: it falls only in its owner's `claimDue`, whole",
+                        had[t], has[t]
+                    ));
+                }
+                continue;
+            }
+            if paid != 0 {
+                faults.push(format!(
+                    "I19: {a} was paid {paid} of token {t} of market {id} as due and its figure did not fall"
+                ));
+            }
+            if has[t] == had[t] {
+                continue;
+            }
+            let by_cover = covered(&margin_row(EX, a, id)) && owed_shares[t] > 0;
+            let side = if t == 1 {
+                crate::math::BID
+            } else {
+                crate::math::ASK
+            };
+            let by_leaving = ["cancel", "cancelAll", "claim"].contains(&action)
+                && a == sender
+                && named == Some(id)
+                && was.orders.iter().any(|o| {
+                    o.owner == a
+                        && o.market == id
+                        && o.kind == 2
+                        && o.side == side
+                        && !orders_now.iter().any(|n| n.id == o.id)
+                });
+            if !by_cover && !by_leaving {
+                faults.push(format!(
+                    "I19: {a} market {id} token {t}: due from the pool rose {} -> {} in {action} of {sender}, who was neither covered owing it nor left with a lend order offering it",
+                    had[t], has[t]
+                ));
             }
         }
     }
@@ -1348,6 +1469,16 @@ fn defaults_by_hand(b: &mut Bench, params: MarginParams) {
 }
 
 fn played(chain: Chain, vector: &Value) -> Result<Tally, String> {
+    let (mut run, mut tally) = stepped(chain, vector)?;
+    ended(&mut run, &mut tally, vector)?;
+    Ok(tally)
+}
+
+/// A vector's setup and its STEPS, each compared and audited; not its
+/// end. It leaves the chain as the last step's block left it, finished,
+/// with blocks started by hand only (`in_block`): a test that goes on
+/// from a vector's state starts its own block ([`super::emptied`]).
+pub(super) fn stepped(chain: Chain, vector: &Value) -> Result<(Run, Tally), String> {
     let mut run = setup(chain, vector)?;
     let config = &vector["config"];
     // Before step 0: the defaults new markets start with, then the parts.
@@ -1600,8 +1731,11 @@ fn played(chain: Chain, vector: &Value) -> Result<Tally, String> {
         }
         at += group.len();
     }
+    Ok((run, tally))
+}
 
-    // THE END: the rows and the answers. Blocks start by themselves again.
+/// A vector's END: the rows and the answers. Blocks start by themselves again.
+fn ended(run: &mut Run, tally: &mut Tally, vector: &Value) -> Result<(), String> {
     run.b.in_block = false;
     run.b.chain.set_auto_block_start(true);
     run.b.chain.start_block();
@@ -1653,7 +1787,7 @@ fn played(chain: Chain, vector: &Value) -> Result<Tally, String> {
         .unwrap_or(&[])
     {
         let query = q["query"].as_str().unwrap();
-        let got = match stored(&run, query) {
+        let got = match stored(run, query) {
             Some(Ok(got)) => got,
             Some(Err(why)) => return Err(format!("final: the query {query}: {why}")),
             None if stage2(query) => {
@@ -1674,7 +1808,7 @@ fn played(chain: Chain, vector: &Value) -> Result<Tally, String> {
             ));
         }
     }
-    Ok(tally)
+    Ok(())
 }
 
 /// Whether a final query is one only stage 2's query service answers.
@@ -1770,7 +1904,7 @@ fn stored(run: &Run, query: &str) -> Option<Result<Value, String>> {
                 json!({
                     "token": run.named([m.base, m.quote][t]), "debt": d.sd.to_string(), "shares": d.ds.to_string(), "ratePpm": d.rate,
                     "stepped": unshift(d.stepped), "noticeUntil": unshift(d.notice_until), "acc": d.a.to_string(), "lendIn": d.lin.to_string(),
-                    "owed": d.owed.to_string(), "lost": "0", "earning": earning, "weakest": weakest
+                    "owed": d.owed.to_string(), "lost": "0", "earning": earning, "weakest": weakest, "due": d.due.to_string()
                 })
             }).collect();
             return Some(Ok(json!({ "public": { "market": { "debt": rows } } })));
@@ -1856,9 +1990,9 @@ fn stored(run: &Run, query: &str) -> Option<Result<Value, String>> {
         number_after(query, "(market: "),
     ) {
         if query.contains("position(market:")
-            && query.contains("{ held { base quote } debtShares lendOrders }")
+            && query.contains("{ held { base quote } debtShares lendOrders due { base quote } }")
         {
-            let position = b.position(user, id).map(|p| json!({ "held": { "base": p.held_base, "quote": p.held_quote }, "debtShares": [p.ds_base.to_string(), p.ds_quote.to_string()], "lendOrders": p.lend_orders }));
+            let position = b.position(user, id).map(|p| json!({ "held": { "base": p.held_base, "quote": p.held_quote }, "debtShares": [p.ds_base.to_string(), p.ds_quote.to_string()], "lendOrders": p.lend_orders, "due": { "base": p.due_base.to_string(), "quote": p.due_quote.to_string() } }));
             return Some(Ok(json!({ "me": { "position": position } })));
         }
         if query.contains("{ margin(market:") {

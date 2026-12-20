@@ -412,6 +412,20 @@ fn a_stage_1_chain_upgrades_and_its_markets_start_at_their_first_clock_step() ->
         b.position(bob, m1).map(|p| (p.held_base, p.held_quote)),
         Some((0, 1_000_000))
     );
+    // Rule 24 on the upgraded market: the rows stage 2 wrote there (what is owed of its two tokens, at its
+    // first clock step; bob's position) hold nothing due from the pool, and the new action is the code's.
+    assert_eq!(
+        (
+            b.debts(m1).map(|d| d.due),
+            b.position(bob, m1).map(|p| (p.due_base, p.due_quote))
+        ),
+        ([0, 0], Some((0, 0)))
+    );
+    assert_eq!(
+        refusal(&w.claimDue(m1).trace).as_deref(),
+        Some("nothing to claim"),
+        "claimDue on the upgraded market"
+    );
     b.sound();
     assert_eq!(b.audit2(), Vec::<String>::new());
 

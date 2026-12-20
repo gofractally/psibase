@@ -58,6 +58,10 @@ pub const MARGIN: &str = "margin not open";
 pub const BORROWING: &str = "borrowing not open";
 /// A closed part other than MARGIN, BORROW and LEND (`actions-2.md` section 4).
 pub const NOT_OPEN: &str = "not open";
+/// The POOL row does not hold a payment that is the action's purpose:
+/// a `claim` of a lend order with nothing else to do (rule 8), `claimExit`
+/// (18b), `claimDue` (rule 24), a margin take's borrow (9m step 3).
+pub const LENT_OUT: &str = "pool is lent out";
 
 /// The kinds of `ex`'s rows in the token service, and their terms.
 pub const KIND_SPOT: u8 = 16;
@@ -178,6 +182,7 @@ impl Leg {
             "cover" => "Margin cover",
             "reward" => "Cover reward",
             "interest" => "Lending interest",
+            "due" => "Owed by the pool",
             _ => "",
         }
     }
@@ -712,12 +717,15 @@ pub struct TakeOut {
 
 /// A POSITION's figures (`actions-2.md` section 2), base then quote:
 /// what `ex` has counted of the two margin rows, the debt shares, the
-/// account's lendable orders. All zero: no row.
+/// account's lendable orders, and what the pool owes the account (`due`,
+/// rule 24: neither collateral nor set against a debt). All zero: no row;
+/// so a row that holds nothing but a due figure stays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Position {
     pub held: [u64; 2],
     pub ds: [u128; 2],
     pub lend_orders: u16,
+    pub due: [u64; 2],
 }
 
 impl Position {
@@ -726,6 +734,7 @@ impl Position {
             held: [r.held_base, r.held_quote],
             ds: [r.ds_base, r.ds_quote],
             lend_orders: r.lend_orders,
+            due: [r.due_base, r.due_quote],
         })
     }
     fn row(&self, account: AccountNumber, market: u32) -> PositionRow {
@@ -737,6 +746,8 @@ impl Position {
             ds_base: self.ds[0],
             ds_quote: self.ds[1],
             lend_orders: self.lend_orders,
+            due_base: self.due[0],
+            due_quote: self.due[1],
         }
     }
 }
@@ -1028,7 +1039,7 @@ impl<'a, W: World> Act<'a, W> {
             }
         };
         // For each token C4, then C3.
-        let due = self.charge(dt, config.borrow_since)?;
+        let due = self.charge(dt, config.borrow_since);
         self.w.put_clock(&self.clock);
         self.stepped = true;
         // C5: the exit queue's slice of this clock step (18s). Figures
@@ -1830,6 +1841,17 @@ impl<'a, W: World> Act<'a, W> {
                     return Err(self.lender_text());
                 }
                 borrowed = pay - p.held[pays];
+                // THE BORROW ASKS THE ROW FIRST (9m step 3, 19 Dec): the
+                // borrow is the take's means, and the POOL row holds it or
+                // the take is `pool is lent out`. (M4 (d) is read after
+                // the legs and counts what the take's own pool legs pay
+                // in: it is not the row's test.) Asked before the
+                // borrow's transfer; no transfer of the take has left the
+                // row. One read, only for a take that borrows.
+                let (token, at) = ([self.m.base, self.m.quote][pays], self.pool_at());
+                if self.w.look(token, &at).amount < borrowed {
+                    return Err(LENT_OUT);
+                }
                 self.borrow(pays, &mut p, borrowed)?;
             }
             if !self.dry {

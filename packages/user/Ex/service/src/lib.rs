@@ -281,7 +281,9 @@ pub mod ui {
     /// 7: what is owed of one token of a market, once per token whose
     /// figures or whose weakest position changed. `earnM = 0`: nobody
     /// earns (2e). `weakC`, `weakS`: the collateral and the debt shares of
-    /// the weakest position owing the token; both 0: none. No account.
+    /// the weakest position owing the token; both 0: none. `due` (the
+    /// last field, 19 Dec): `DUE[t]`, what the pool owes accounts on
+    /// their position rows (rule 24). No account.
     #[derive(
         Debug,
         Clone,
@@ -310,6 +312,7 @@ pub mod ui {
         pub weakC: u64,
         pub weakS: u128,
         pub time: u32,
+        pub due: u64,
     }
 
     /// 9: the lend figures of one generation of a level, once per
@@ -467,7 +470,9 @@ pub mod ui {
     }
 
     /// 10, to the account only: its margin account of a market as `ex`
-    /// counts it. All zero: no row.
+    /// counts it. `dueBase`, `dueQuote` (the last two fields, 19 Dec):
+    /// what the pool owes the account and could not pay when it fell
+    /// due (rule 24). All zero: no row.
     #[derive(
         Debug,
         Clone,
@@ -488,6 +493,8 @@ pub mod ui {
         pub sharesBase: u128,
         pub sharesQuote: u128,
         pub lendOrders: u16,
+        pub dueBase: u64,
+        pub dueQuote: u64,
     }
 
     /// 16: a market's parameters (market 0: the defaults new markets start with).
@@ -1097,8 +1104,14 @@ pub mod tables {
     /// counted it (M1). `held_*`: of the two MARGIN rows (I9: a row holds
     /// at least this). `ds_*`: debt shares; `lend_orders`: the account's
     /// lendable orders in the market (both 0 in a build without 2c, 2e).
-    /// A position that is all zero has no row. The key is the one index:
-    /// one person's position of a market, and one person's positions.
+    /// `due_*` (19 Dec, rule 24 and I19): DUE FROM THE POOL, what the
+    /// POOL row owes the account and could not pay when it fell due (the
+    /// interest of a lend order that left, a cover step's excess). It is
+    /// neither collateral nor set against a debt: no line, no test and no
+    /// repayment reads it; only `claimDue` lowers it, whole. A position
+    /// that is all zero has no row, so a row that holds nothing but such
+    /// a figure STAYS. The key is the one index: one person's position of
+    /// a market, and one person's positions.
     #[table(name = "PositionTable", index = 12)]
     #[derive(
         Debug,
@@ -1120,6 +1133,8 @@ pub mod tables {
         pub ds_base: u128,
         pub ds_quote: u128,
         pub lend_orders: u16,
+        pub due_base: u64,
+        pub due_quote: u64,
     }
     impl PositionRow {
         #[primary_key]
@@ -1152,6 +1167,8 @@ pub mod tables {
     /// last step (C3). The four figures of lend orders (`notice_until`,
     /// `owed`, `a`, `lin`, `earn_edge`) are 2e's: 0 in a build without it,
     /// and in the row so that event 7 and the row have one shape.
+    /// `due` (19 Dec, I19): `DUE[t]`, the sum of the positions' figures
+    /// of this token; the POOL row holds it beside the rest (I1').
     /// (`EXITDUE` is the queue row's; `LOST` is not kept: the service
     /// books no loss.) A market made before this build has no rows until
     /// its first clock step.
@@ -1181,6 +1198,7 @@ pub mod tables {
         pub a: u128,
         pub lin: u64,
         pub earn_edge: u32,
+        pub due: u64,
     }
     impl DebtRow {
         #[primary_key]
@@ -1763,5 +1781,16 @@ pub mod service {
     #[action]
     fn cancelExit(market: u32) {
         done(rules::queue::claim_exit(&mut OnChain::new(), market, true))
+    }
+
+    /// Rule 24. Anybody, for itself; no bit of `open` closes it. Pays
+    /// the sender what the pool owes it on its position row of the
+    /// market (the interest of its lend orders that left, a cover step's
+    /// excess: what the POOL row could not pay when it fell due), each
+    /// token WHOLE or not at all: `nothing to claim` when nothing is
+    /// due, `pool is lent out` when the row holds neither figure.
+    #[action]
+    fn claimDue(market: u32) {
+        done(two::claim_due(&mut OnChain::new(), market))
     }
 }
