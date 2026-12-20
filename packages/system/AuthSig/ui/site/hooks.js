@@ -9,7 +9,8 @@
 // is true. A hook goes real only when the service's builders name a commit that makes it real. Then, in this file:
 //   reads     ask `auth-multi+1` in pql (POST /pql; never the text query: packed bytes stay packed);
 //   actions   are pushed through the person's plugin path; `sendPreApproved` as an UNSIGNED transaction whose only
-//             action's sender is the account;
+//             action's sender is the account, which pays for it (`payAndSend`: the same send as the person's own
+//             transaction, for an account that cannot pay);
 //   SAMPLE    becomes false (or false per hook: `SAMPLE_HOOKS`).
 //
 // (Sign-in & security is not here. It is real today, against auth-sig: see security-data.js.)
@@ -77,7 +78,7 @@
  * @property {number} approvals
  * @property {boolean} complete      The needed approvals are there: it can be sent.
  * @property {StepView[]} steps      Drives the ladder.
- * @property {Account} sentAs        The account the send is charged to.
+ * @property {Account} sentAs        The account its actions are sent as.
  * @property {ActionView[]} actions
  */
 /**
@@ -133,7 +134,7 @@
  */
 /**
  * @typedef {object} Hooks
- * @property {(role: Account, person: Account) => Promise<Level>} mayAct
+ * @property {(role: Account, person: Account) => Promise<Level>} mayAct   The person's level in the account now: who may propose is given "Send now" for what it has approved.
  * @property {(account: Account) => Promise<RecordView>} record
  * @property {(person: Account) => Promise<ProposalView[]>} awaiting      Open proposals the person can approve, across accounts.
  * @property {(account: Account) => Promise<ProposalView[]>} proposalsOf
@@ -147,7 +148,11 @@
  * @property {(account: Account, record: NewRecord, reason: string) => Promise<number>} proposeSetRecord  The action `propose(account, [setRecord(account, …record)], reason, none)`: saving the People tab. The proposal's number.
  * @property {(account: Account, invites: { account: Account, level: Level }[], reason: string) => Promise<number>} proposeInviteMembers  The action `propose(account, [inviteMembers(account, invites)], reason, none)`: people added on the People tab. Each is a member once they accept. The proposal's number.
  * @property {(id: number) => Promise<boolean>} approve                   The person's own send. True: complete.
- * @property {(id: number) => Promise<void>} sendPreApproved              A second send, unsigned, charged to the account.
+ * @property {(id: number) => Promise<{ sent: true } | { sent: false, outOfFuel: Account }>} sendPreApproved
+ *   THE ACCOUNT'S OWN SEND of a proposal that has its approvals: a second send, unsigned, charged to the account.
+ *   `sent`: it was sent. Not sent, with `outOfFuel`: the account (named) cannot pay for it, and nothing was sent;
+ *   the page then offers that the person pays. Any other refusal is thrown.
+ * @property {(id: number) => Promise<void>} payAndSend                   The same send as the PERSON'S own transaction, which the person pays for, the space it uses included (the page's offer says so): only after they pressed the offer for an account that is out of fuel. A member who may propose or approve may (`mayAct`).
  * @property {(id: number, reason: string) => Promise<void>} reject
  * @property {(id: number) => Promise<void>} withdraw
  * @property {(fn: (event: RecordEvent) => void) => () => void} onEvent   The service's events 0 to 6. Returns the function that stops it.
@@ -238,7 +243,8 @@ export const hooks = {
     proposeSetRecord: (account, record, reason) => ok(54),
     proposeInviteMembers: (account, invites, reason) => ok(55),
     approve: (id) => ok(true),
-    sendPreApproved: (id) => ok(void closedHere.add(id)),
+    sendPreApproved: (id) => ok((closedHere.add(id), { sent: true })),
+    payAndSend: (id) => ok(void closedHere.add(id)),
     reject: (id, reason) => ok(void closedHere.add(id)),
     withdraw: (id) => ok(void closedHere.add(id)),
     onEvent: (fn) => () => {},
