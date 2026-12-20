@@ -40,9 +40,11 @@
 //
 //   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> PSIBASE=<the psibase command line> CHAIN_DIR=<the chain's
 //   directory> [WALK_BROWSER=webkit] [VIEW=1280x800] [SHOTS=<dir>] [PLAYWRIGHT_CORE=<dir>] [CHROME=<executable>]
-//   WALK_BLOCK=<a file the batch's proxy reads: the hosts it refuses, a line each; "*": all> and, WebKit:
+//       node with-proxy.mjs live.mjs <https-port>
+// ./with-proxy.mjs brings up the walks' proxy (./walk-proxy.mjs) for the run, stops it when the walk has ended, and
+// sets what the walk reads of it:
+//   WALK_BLOCK=<the file the proxy reads: the hosts it refuses, a line each; "*": all> and, WebKit:
 //   WALK_PROXY=http://127.0.0.1:<port>; Chromium: WALK_RELAYS="*=<port>,appstore.<host>=<port>" (the proxy's relays)
-//       node live.mjs <https-port>
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -123,9 +125,10 @@ const step = async (label, fn) => {
 
 // ------------------------------------------------------------------ the browser
 // (THE WALK CAN TAKE THE NETWORK, OR ONE APP'S HOST, AWAY FROM THE BROWSER: a line in WALK_BLOCK. WebKit goes through
-// the batch's proxy, which is told each name. Chromium uses no proxy (through one it asks for its maker's hosts): it
-// is told the chain's names itself, as ports of this machine where the batch's relays pass each connection to the
-// node as it is, the one app's host by a port of its own (WALK_RELAYS), and no other name is any address.)
+// the walks' proxy (./walk-proxy.mjs), which is told each name. Chromium uses no proxy (through one it asks for its
+// maker's hosts): it is told the chain's names itself, as ports of this machine where the proxy's relays pass each
+// connection to the node as it is, the one app's host by a port of its own (WALK_RELAYS), and no other name is any
+// address.)
 check(BLOCK, "WALK_BLOCK is not set");
 fs.writeFileSync(BLOCK, "");
 if (ENGINE === "webkit") {

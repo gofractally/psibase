@@ -50,6 +50,8 @@
 //   [WALK_PROXY=http://127.0.0.1:<port>: in WebKit, a proxy that takes the chain's names to the node, where no name
 //   server is asked; Chromium is launched knowing the chain's names as this machine and no other name at all]
 //       node figures.mjs <https-port>
+// With that proxy brought up for the run, and stopped after it (./with-proxy.mjs, which sets WALK_PROXY in WebKit):
+//       node with-proxy.mjs figures.mjs <https-port>
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
