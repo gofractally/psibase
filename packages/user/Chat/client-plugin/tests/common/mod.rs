@@ -423,6 +423,9 @@ pub struct Host {
     sleepers: Vec<(u64, u64)>,
     /// How many of `events` a test has taken (`take_events`).
     taken: usize,
+    /// THIS ACCOUNT SIGNS IN while the plugin waits for the next row it asked the store for (the
+    /// host's `login` comes before that row).
+    pub sign_in_at_read: Option<String>,
 }
 
 /// A sleep this long is a timer.
@@ -454,10 +457,19 @@ impl Host {
             next: 10,
             sleepers: Vec::new(),
             taken: 0,
+            sign_in_at_read: None,
         };
         broker::login(plugin, user, "chat", CHAIN_ID);
         host.serve(None);
         host
+    }
+
+    /// Another account is signed in to this instance: the broker's `login` again, to a module that
+    /// holds what the account before it opened. (No host does so today: one user per instance.)
+    pub fn sign_in(&mut self, user: &str) {
+        self.user = user.to_string();
+        broker::login(plugin, user, "chat", CHAIN_ID);
+        self.serve(None);
     }
 
     fn submit(&mut self, request: u64, actions: Vec<Action>) {
@@ -574,6 +586,10 @@ impl Host {
                 let body = match envelope.method.as_str() {
                     "table_get" => {
                         let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
+                        if let Some(other) = self.sign_in_at_read.take() {
+                            self.user = other.clone();
+                            broker::login(plugin, &other, "chat", CHAIN_ID);
+                        }
                         psio::to_pssz(&self.store.get(&a.table, &a.key))
                     }
                     "table_range" => {
