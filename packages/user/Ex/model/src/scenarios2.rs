@@ -180,6 +180,7 @@ fn bits_and_params() -> Vec<(String, Value)> {
         &[("slowWindow", 1), ("exitDay", 1), ("exitGenerationsMax", 1)],
         &[("exitGenerationsMax", 32)],
         &[("exitRatePpm", 1_000_000)],
+        &[("surchargeCapPpm", 500_000), ("deviationFloorPpm", 0)],
         &[("speedPpm", 0), ("exitRatePpm", 0), ("exitGapCap", 0)],
     ];
     let bad: &[(&str, u64)] = &[
@@ -188,11 +189,12 @@ fn bits_and_params() -> Vec<(String, Value)> {
         ("exitRatePpm", 1_000_001),
         ("exitGenerationsMax", 0),
         ("exitGenerationsMax", 33),
+        ("surchargeCapPpm", 500_001),
     ];
     let mut v = s2(
         "params-bad-each",
         &["21", "P"],
-        "Rule 21's `bad params`, each condition this build asks one step outside (refused) and at its edge (accepted), on the defaults (market 0): `slow_window` and `exit_day` at least 1; `exit_rate_ppm` at most 1,000,000; `exit_generations_max` from 1 to 32. `speed_ppm` 0 (the band off), a rate of 0 and a gap cap of 0 are taken.",
+        "Rule 21's `bad params`, each condition this build asks one step outside (refused) and at its edge (accepted), on the defaults (market 0): `slow_window` and `exit_day` at least 1; `exit_rate_ppm` at most 1,000,000; `exit_generations_max` from 1 to 32; `surcharge_cap_ppm` at most 500,000. `speed_ppm` 0 (the band off), a rate of 0, a gap cap of 0 and a deviation floor of 0 are taken.",
         0,
     );
     for fields in bad {
@@ -223,6 +225,19 @@ fn clock_and_band() -> Vec<(String, Value)> {
             .wait(31_536_000)
             .step("dave", poke(1))
             .step("dave", poke(9))
+            .done(),
+    );
+
+    out.push(
+        s2("clock-first-sample", &["C2", "3"], "THE FIRST SAMPLE OF A MARKET MADE BETWEEN TWO WHOLE SAMPLES, and the deviation's three figures in event 8 (`variance`, `sample`, `sum`). The coordinator's ruling of 20 Dec (not the tested model's, whose clock starts at 0, and not the owner's words; told to the owner): the running sum starts as if the pool had stood at its first price since the sample began. Chain time is cut in samples of 300 s. Alice makes the market at 1,190, ten seconds before the sample's end at 1,200: `sum` is 290 times the price's logarithm 28,535,145,055, that is 8,275,192,065,950; no variance; the last sample is the price. Bob's take at 1,195 runs the clock step first (`sum` 8,417,867,791,225, 295 seconds of the first price) and moves the price. Dave's poke at 1,200 ends the sample: `sample` 28,536,180,366 is the price weighted by the seconds it stood (295 at the first, 5 at the second), the variance 89,322,405,560 is a twelfth of the square of that small change, and one deviation is at its floor, 15,490,000 (0.25% of the price). His poke at 1,500 ends the next sample at the price bob left: `sample` 28,597,263,761, variance 311,013,640,932,265, one deviation 61,091,437 (the final answers; nearly 1% of the price). A build that starts the sum at nothing reads a first sample of 952,206,813, thirty times too low, and one deviation of 27,582,938,241, the price 86 times over, which the variance then loses only a twelfth of each sample.", BAND)
+            .at(1_190)
+            .usual()
+            .wait(5)
+            .step("bob", take(1, BUY, 5_000_000, ANY_BUY, 0))
+            .wait(5)
+            .step("dave", poke(1))
+            .wait(300)
+            .step("dave", poke(1))
             .done(),
     );
 

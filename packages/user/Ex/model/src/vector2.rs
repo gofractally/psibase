@@ -127,9 +127,17 @@ pub fn action_json(a: &Action2) -> (&'static str, Value) {
 
 pub fn event2(e: &Event2) -> Value {
     let (name, fields) = match e {
-        Event2::ClockChanged { market, slow, time } => {
-            ("clockChanged", json!([market, s(slow), time]))
-        }
+        Event2::ClockChanged {
+            market,
+            slow,
+            time,
+            variance,
+            sample,
+            sum,
+        } => (
+            "clockChanged",
+            json!([market, s(slow), time, s(variance), s(sample), s(sum)]),
+        ),
         Event2::QueueChanged {
             market,
             generation,
@@ -183,6 +191,11 @@ pub fn event2(e: &Event2) -> Value {
         Event2::ParamsChanged { market, params } => {
             ("paramsChanged", json!([market, params_json(params)]))
         }
+        Event2::SurchargeChanged {
+            market,
+            base,
+            quote,
+        } => ("surchargeChanged", json!([market, s(base), s(quote)])),
         Event2::OpenChanged { open, built } => ("openChanged", json!([open, built])),
     };
     json!({ "name": name, "fields": fields })
@@ -216,6 +229,7 @@ pub fn events(out: &Outcome, one: impl Fn(&Event) -> Value) -> Vec<Value> {
 pub fn take_more(out: &Outcome, result: &mut Value) {
     if let (Some(t), Some(o)) = (out.more.take, result.as_object_mut()) {
         o.insert("stopped".into(), json!(t.stopped));
+        o.insert("surcharge".into(), s(t.surcharge));
     }
 }
 
@@ -240,8 +254,12 @@ pub fn finals(m: &Model, queries: &mut Vec<Value>) {
         }
         let rr = st.reference_reserves(*id, mk.x, mk.y);
         queries.push(json!({
-            "query": format!("public {{ market(id: {id}) {{ clock {{ time slow referenceReserves {{ base quote }} }} }} }}"),
-            "answer": { "public": { "market": { "clock": { "time": m2.time, "slow": s(m2.slow), "referenceReserves": { "base": s(rr[0]), "quote": s(rr[1]) } } } } }
+            "query": format!("public {{ market(id: {id}) {{ clock {{ time slow variance sample sum deviation referenceReserves {{ base quote }} }} }} }}"),
+            "answer": { "public": { "market": { "clock": { "time": m2.time, "slow": s(m2.slow), "variance": s(m2.dev.variance), "sample": s(m2.dev.sample), "sum": s(m2.dev.sum), "deviation": s(m2.dev.one(m2.params.deviation_floor_ppm)), "referenceReserves": { "base": s(rr[0]), "quote": s(rr[1]) } } } } }
+        }));
+        queries.push(json!({
+            "query": format!("public {{ market(id: {id}) {{ surchargePot {{ base quote }} }} }}"),
+            "answer": { "public": { "market": { "surchargePot": { "base": s(m2.surcharge[0]), "quote": s(m2.surcharge[1]) } } } }
         }));
         let q = &m2.queue;
         let live: Vec<Value> = q.live().iter().map(|(g, _)| {

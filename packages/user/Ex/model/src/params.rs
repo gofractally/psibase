@@ -41,6 +41,11 @@ pub struct MarginParams {
     pub exit_gap_cap: u32,
     /// Rule 18: the most generations of the exit queue that may hold waiting shares at once.
     pub exit_generations_max: u32,
+    /// The most a pool leg pays, the market's fee and the surcharge together (the tested
+    /// model's `cap_ppm`).
+    pub surcharge_cap_ppm: u32,
+    /// The least one deviation is, in millionths of the price (the tested `vol_floor_ppm`).
+    pub deviation_floor_ppm: u32,
 }
 
 impl Default for MarginParams {
@@ -54,6 +59,8 @@ impl Default for MarginParams {
             exit_day: 86_400,
             exit_gap_cap: 600,
             exit_generations_max: 8,
+            surcharge_cap_ppm: 30_000,
+            deviation_floor_ppm: 2_500,
         }
     }
 }
@@ -63,7 +70,7 @@ pub type Field = (&'static str, u64);
 
 impl MarginParams {
     /// Every field in the schema's order.
-    pub fn fields(&self) -> [Field; 6] {
+    pub fn fields(&self) -> [Field; 8] {
         [
             ("speedPpm", self.speed_ppm as u64),
             ("slowWindow", self.slow_window as u64),
@@ -71,6 +78,8 @@ impl MarginParams {
             ("exitDay", self.exit_day as u64),
             ("exitGapCap", self.exit_gap_cap as u64),
             ("exitGenerationsMax", self.exit_generations_max as u64),
+            ("surchargeCapPpm", self.surcharge_cap_ppm as u64),
+            ("deviationFloorPpm", self.deviation_floor_ppm as u64),
         ]
     }
 
@@ -87,6 +96,8 @@ impl MarginParams {
             "exitDay" => &mut self.exit_day,
             "exitGapCap" => &mut self.exit_gap_cap,
             "exitGenerationsMax" => &mut self.exit_generations_max,
+            "surchargeCapPpm" => &mut self.surcharge_cap_ppm,
+            "deviationFloorPpm" => &mut self.deviation_floor_ppm,
             _ => return false,
         };
         *slot = n;
@@ -101,5 +112,6 @@ impl MarginParams {
             && p.exit_day >= 1
             && p.exit_rate_ppm <= million
             && (1..=32).contains(&p.exit_generations_max)
+            && p.surcharge_cap_ppm <= million / 2
     }
 }

@@ -228,7 +228,9 @@ fn planted(rng: &mut Rng) -> Model {
                 params,
                 time: TIME,
                 slow: slow_at(market.x, market.y),
+                dev: ex_model::clock::Deviation::at(market.x, market.y, TIME),
                 exit_due: [0, 0],
+                surcharge: [0, 0],
                 queue: Queue::default(),
             },
         );

@@ -1079,3 +1079,57 @@ fn the_clock_step_of_an_emptied_pool_refuses() {
         assert_eq!(answer, Err("overflow".to_string()), "base emptied: {base}");
     }
 }
+
+/// THE FIRST SAMPLE OF A MARKET MADE BETWEEN TWO WHOLE SAMPLES (the coordinator's ruling of
+/// 20 Dec): the running sum starts as if the pool had stood at its first price since the
+/// sample began. `clock-first-sample`: the market is made at 1,190, ten seconds before the
+/// sample's end; a take at 1,195; a poke at 1,200 ends the sample. The sample is the price
+/// weighted by the seconds it stood, the variance that of the small change, the deviation
+/// at its floor of 0.25%.
+/// PLANTED (FirstSampleFromNothing): the sum starts at nothing: a first sample thirty times
+/// too low, and one deviation many times the price. The step check says so where the market
+/// is made.
+#[test]
+fn a_market_made_between_two_samples_counts_the_time_gone() {
+    let figures = |faults| {
+        let m = at("clock-first-sample", 3, faults);
+        let m2 = &m.s2.markets[&1];
+        (
+            m2.dev.sample,
+            m2.dev.variance,
+            m2.dev.one(m2.params.deviation_floor_ppm),
+        )
+    };
+    assert_eq!(
+        figures(Faults::NONE),
+        (28_536_180_366, 89_322_405_560, 15_490_000)
+    );
+    let planted = Faults::one(Fault::FirstSampleFromNothing);
+    // 952,206,813 is a thirtieth of the price's logarithm; one deviation of 27,582,938,241
+    // is 6.4 doublings, the price 86 times over.
+    assert_eq!(
+        figures(planted),
+        (952_206_813, 63_401_540_171_832_170_866, 27_582_938_241)
+    );
+    assert_eq!(checked("clock-first-sample", 0, Faults::NONE), Ok(Ok(())));
+    assert_eq!(
+        checked("clock-first-sample", 0, planted),
+        Ok(Err("C2: market 1 is made with the average 1870079266324480 and the deviation's figures Deviation { variance: 0, sample: 28535145055, sum: 0 }; its pool gives 1870079266324480 and Deviation { variance: 0, sample: 28535145055, sum: 8275192065950 }".to_string()))
+    );
+}
+
+/// C2: the clock step moves the deviation's three figures with the average, from the same
+/// price over the same gap; the step check works them again from the state before.
+/// PLANTED (DeviationNotStepped): they stay as they were.
+#[test]
+fn the_clock_step_moves_the_deviation() {
+    let planted = Faults::one(Fault::DeviationNotStepped);
+    assert_eq!(checked("clock-first-sample", 3, Faults::NONE), Ok(Ok(())));
+    let said = checked("clock-first-sample", 3, planted)
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        said.starts_with("C2: market 1: the deviation's figures are Deviation { variance: 89322405560, sample: 28536180366, sum: 0 } after a gap of 300 s"),
+        "{said}"
+    );
+}

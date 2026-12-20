@@ -87,6 +87,8 @@ faults! {
     SetMaxLevelsAnySender = "take-limit", "setMaxLevels by anybody";
     // The least take (point 6, (b)).
     LeastTakeNotChecked = "take-least", "a take that hands over less than the least is taken";
+    FirstSampleFromNothing = "clock", "a market made between two whole samples starts its running sum at nothing: its first sample is far too low and its deviation huge for hours";
+    DeviationNotStepped = "clock", "the clock step moves the average and leaves the deviation's three figures as they were";
     LeastTakeOffByOne = "take-least", "a take that hands over exactly the least is refused";
     LeastTakeWrongSide = "take-least", "the least take measured on what the taker receives, not on what he hands over";
     LeastTakeNoTokenBound = "take-least", "the least take not held to one whole token of the token paid with";
