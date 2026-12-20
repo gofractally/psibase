@@ -1,3 +1,5 @@
+import type { Undecided } from "@psibase/common-lib/messaging";
+
 import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 // ONE SUPERVISOR FOR EVERY APP, held by the dock (gofractally/psibase#2444).
 //
@@ -192,6 +194,8 @@ export type PageId = number;
 /** How long the frame is waited for on a send in a role: a signature may be asked of the person in between. */
 const ROLES_WAIT_MS = 120_000;
 export type Asked = { app: string; request: string; asker: PageId; askerApp: string; channel: string };
+/** HOW a question ended with nothing decided, in the dock's word to the supervisor (the page library's four: question-ends.ts says which is said when). */
+export type { Undecided };
 
 export interface Carrier {
     /** A message from the page `page` (a frame the dock made for `app`). `true`: it was one of the supervisor's requests. */
@@ -200,8 +204,11 @@ export interface Carrier {
     back(data: unknown): void;
     /** The page is gone: its channels are closed, and what was shown for its calls is over. */
     gone(page: PageId): void;
-    /** The person closed the approval page for `asked` without deciding. */
-    undecided(asked: Asked): void;
+    /**
+     * The question `asked` ended with nothing decided, and `how`: the supervisor is told on the channel of the page
+     * that asked, and hands that page the word with its call's failure. Only the word: nothing else is added here.
+     */
+    undecided(asked: Asked, how: Undecided): void;
     /**
      * A SEND IN A ROLE WAS ANSWERED BY THE DOCK'S OWN WINDOW (main.ts, "sends in a role"): the call of the asking
      * page that waits on this request is answered with THAT, in place of the supervisor's "undecided" refusal:
@@ -1324,8 +1331,8 @@ export const carrier = (deps: {
         roleAnswer(asked, answer) {
             if (channels.has(asked.channel)) roleAnswers.set(asked.channel, answer);
         },
-        undecided(asked) {
-            if (channels.has(asked.channel)) deps.post({ type: REQUEST, channel: asked.channel, action: "undecided", app: asked.app, request: asked.request });
+        undecided(asked, how) {
+            if (channels.has(asked.channel)) deps.post({ type: REQUEST, channel: asked.channel, action: "undecided", app: asked.app, request: asked.request, how });
         },
     };
 };

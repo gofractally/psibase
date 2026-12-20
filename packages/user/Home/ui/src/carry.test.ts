@@ -150,12 +150,15 @@ describe("another app's plugin needs the person's decision", () => {
         carry.back(back("bridge:3:c1", { kind: "dock-present", app: "tokens", request: "abc" }));
         carry.back(back("bridge:3:c1", { kind: "dock-dismiss", app: "tokens", request: "abc" }));
         expect(dismissed).toEqual(["tokens abc"]);
-        carry.undecided(presented[0]);
-        expect(posted.at(-1)).toEqual({ type: REQUEST, channel: "bridge:3:c1", action: "undecided", app: "tokens", request: "abc" });
+        // HOW it ended goes with it, as the dock said it: the word and nothing else beside the request.
+        for (const how of ["closed", "busy", "blocked", "cannot-show"] as const) {
+            carry.undecided(presented[0], how);
+            expect(posted.at(-1), how).toEqual({ type: REQUEST, channel: "bridge:3:c1", action: "undecided", app: "tokens", request: "abc", how });
+        }
         // The asking page is gone: nothing is said for it.
         carry.gone(3);
         const before = posted.length;
-        carry.undecided(presented[0]);
+        carry.undecided(presented[0], "closed");
         expect(posted).toHaveLength(before);
     });
 });
