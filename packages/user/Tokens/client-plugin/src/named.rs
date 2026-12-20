@@ -28,16 +28,17 @@
 
 use crate::api;
 use crate::names;
+use psibase_client_plugin::names::kept;
 
 /// THE NAME WRITTEN FOR AN ACCOUNT IN A LIVE ANSWER, from the text a
-/// record holds it as: [`names::written`]. A spelling is itself; the
+/// record holds it as: `kept::written_held`. A spelling is itself; the
 /// user's own account is the answer's `user`; any other hashed account is
 /// its spelling where the host gave one, else the `#` text of its number,
 /// noted as wanted (the live read asks for all that were wanted together
 /// and names the same values again: `live::evaluate`). An account the
 /// host has no spelling for stays its `#` text.
 pub fn write(account: &str) -> String {
-    names::written(account)
+    kept::written_held(account)
 }
 
 /// A value a live query is answered from: its accounts can be written by

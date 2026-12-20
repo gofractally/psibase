@@ -93,7 +93,6 @@ use crate::api::live_schema::MAX_TOKENS;
 use crate::api::{self, ApiHandler};
 use crate::callers;
 use crate::named::Named;
-use crate::names;
 use crate::plugin::{self, AsOf, Tokens};
 use crate::state;
 use psibase_client_plugin::live::Live;
@@ -1013,7 +1012,7 @@ pub async fn evaluate(query: &[u8], asker: Asker, held: &mut Held) -> Result<Liv
         // rows and of reads; then the same values are named again. Where
         // the host fails that call, the reads fail with its words: an
         // answer is not given with accounts it could have named.
-        let named = names::worded_now(|| {
+        let named = pcp::names::kept::worded_now(|| {
             taken
                 .iter()
                 .map(|(_, _, worded)| worded())
