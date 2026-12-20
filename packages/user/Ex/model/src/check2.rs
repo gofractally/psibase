@@ -125,10 +125,9 @@ pub fn no_default(m: &Model) -> Result<(), String> {
 /// (`held_as_written`, the worlds and the streams): it names the step that leaves a position
 /// short, not the poke after it. No rule of its own promises it; a state that fails it is a
 /// finding.
-/// (19 Dec, ruling C (alpha): I16, at the average, asks `z` at or over the reserve's floor.
-/// At the pool as it stands the floor is asked by its own line, `sells_what_is_lent`; this
-/// test then reads THE PRICE ALONE: tokens there, is the collateral enough at the pool's
-/// price.)
+/// (19 Dec, the ruling on the play at the bound: I16 reads THE PRICE ALONE at both readings:
+/// `z > 0`, is the collateral enough at that price. Whether the pool holds the tokens above
+/// its floor is asked at the pool as it stands by its own line, `sells_what_is_lent`.)
 pub fn no_default_at(m: &Model, as_it_stands: bool) -> Result<(), String> {
     each_owing(m, as_it_stands, &mut |o: Owing| {
         if o.short() == 0 {
@@ -167,16 +166,13 @@ struct Owing<'a> {
     kr: W,
     ff0: u64,
     rr: u64,
-    /// The floor of the pool's reserve of `t` (19 Dec, ruling C (alpha)): I16 asks `z` at
-    /// or over it.
+    /// The floor of the pool's reserve of `t`: read by the line `sells_what_is_lent`.
     floor: u64,
     /// `B`: the counted sizes of the levels of W it reaches.
     b: u128,
     /// What the pool lacks of `t` to cover every debt of it and stay at its floor:
     /// `SD[t] + floor[t] - RR[t] - B`, 0 when the tokens are there.
     lack: u128,
-    /// The reserves are the pool's as it stands (else: at the average).
-    stands: bool,
 }
 
 impl Owing<'_> {
@@ -185,10 +181,10 @@ impl Owing<'_> {
     fn short(&self) -> u64 {
         let (c, d, z) = (w(self.c), w(self.d), w(self.z));
         let cost = self.kr.mul(w(self.ff0));
-        if self.z == 0 || (!self.stands && self.z < self.floor as u128) {
-            // With every debt of the token covered the pool would stand under its floor
-            // (I16, at the average). At the pool AS IT STANDS the floor is asked by its own
-            // line, `sells_what_is_lent`, and this test reads the price alone.
+        if self.z == 0 {
+            // (19 Dec, the ruling on the play at the bound: the floor is read at neither
+            // reading here. Whether the pool holds the tokens above its floor is asked at
+            // the pool AS IT STANDS by its own line, `sells_what_is_lent`.)
             return self.d;
         }
         if c.mul(z).mul(z).mul(w(PPM)) >= d.mul(cost) {
@@ -426,7 +422,6 @@ fn each_owing(
                     b,
                     lack: (sd as u128 + crate::debt::floor_of(mk.bp, t) as u128)
                         .saturating_sub(have),
-                    stands: as_it_stands,
                 })?;
             }
         }
@@ -602,12 +597,12 @@ fn can_pay(at: &Model, id: u32, t: usize, p: &crate::stage2::Position, extra: u6
         .map(|(_, _, size)| size as u128)
         .sum();
     let z = (rr[t] as u128 + b).saturating_sub(sd as u128);
-    // (19 Dec, ruling C (alpha): `z` at or over the reserve's floor. And the coordinator's
-    // ruling on the stream's finding, point 3: the tokens are there at the pool AS IT STANDS,
+    // (19 Dec: at the average `z > 0`, the price alone: the floor left the average's reading
+    // with the ruling on the play at the bound. The coordinator's ruling on the stream's
+    // finding, point 3, stands: the tokens are there at the pool AS IT STANDS,
     // `R[t] + B >= SD[t] + extra + floor[t]`.)
     let floor = crate::debt::floor_of(mk.bp, t) as u128;
     z > 0
-        && z >= floor
         && [mk.x, mk.y][t] as u128 + b >= sd as u128 + floor
         && w(c).mul(w(z)).mul(w(z)).mul(w(PPM)) >= w(d).mul(kr).mul(w(ff0))
 }

@@ -5183,15 +5183,15 @@ fn an_order_worse_than_the_pool_never_changes_a_cover() {
             ([0, 300_755], [63_749, 0], false)
         )
     );
-    // (RE-PINNED WITH RULING C, READING (alpha): under the plant the step bought 30,304, the
-    // least that brought her inside `z > 0`; beside the pool at its floor its target is the
-    // whole debt, and the planted step buys all 63,760 at 105, worse than the pool's price.)
+    // (RE-PINNED AGAIN, 19 Dec, the floor out of the average's reading: under the plant the
+    // step buys 30,304 at 105, worse than the pool's price: the least that brings her inside
+    // `z > 0`. Under reading (alpha), for some hours: all 63,760 for 6,694,800.)
     let bought = planted(Fault::CoverPaysAnyLevel, 100_000, 105);
     assert_eq!(
         (bought.1, bought.4),
         (
-            vec![(63_760, 63_760, 63_760, 6_694_800, 6_695, 6_694, 0, 0)],
-            ([0, 206_471], [0, 0], true)
+            vec![(63_760, 30_304, 30_304, 3_181_920, 3_182, 3_181, 0, 0)],
+            ([0, 3_726_377], [33_456, 0], true)
         )
     );
     // With that bound alone taken out, a level of which she can pay nothing is still no level.
@@ -5272,16 +5272,19 @@ fn under_the_service_rule_a_far_ask_says_no_shortfall() {
 /// limit, the provider's exit paid at 5% a day, a poke every hour for 5,200 hours, with and
 /// without a third party's ask of 3,000 atoms at the grid's top resting since before the exit.
 /// THE TWO RUNS ARE THE SAME AT EVERY STEP: 449 cover steps, every one sells at the pool, no
-/// step is dry, nothing is booked, and the checker's I16 (floor-aware, at the average and at
-/// the pool as it stands) holds after every poke. The slices stop where the base reserve
+/// step is dry, nothing is booked, and the checker's I16 (at the average and at the pool as
+/// it stands) holds after every poke. The slices stop where the base reserve
 /// above its floor is twice what is lent; each cover lets the next slice go on; THE POOL
 /// REACHES ITS FLOOR (x 1,000,000) ONLY WHEN NOTHING OF THE TOKEN IS LENT: she then owes
 /// nothing and holds 70,276 quote.
 /// PLANTED, each red here:
 ///   DebtLimitOfReserve alone (the limit of the whole reserve): the slices stop only at
-///     I16's `z >= floor`: the pool stands 36,871 over its floor beside 36,870 owed.
-///   LineFloorUnread with it (THE FLOOR NOT READ): the checker's I16 fails while the queue
-///     is paid on, and the pool comes to its floor with 35,972 base still owed.
+///     the slice's own test at the pool as it stands (`z >= floor` there): the pool stands
+///     36,870 over its floor beside 36,870 owed.
+///   LineFloorUnread with it (THE FLOOR NOT READ at the pool as it stands either): the step
+///     check fails by the line's name at poke 4,521 (the pool 189 short of what is lent
+///     above its floor) while the queue is paid on, and the pool comes to its floor with
+///     35,972 base still owed.
 ///   `before_ruling_c` (all four: the rules before the ruling): the play's run again: 76
 ///     cover steps in 4,651 pokes, the pool at its floor with 36,717 owed, and the next
 ///     poke's two cover steps sell nothing: THE ALARM, by name.
@@ -5315,10 +5318,15 @@ fn a_whole_exit_on_the_default_parameters_reaches_the_floor_only_with_nothing_le
         no_default(&with.m).unwrap_or_else(|t| panic!("{step}: {t}"));
         no_default_at(&with.m, true).unwrap_or_else(|t| panic!("{step}: {t}"));
         limit_only.poke(3_600).expect("a poke");
-        floor_unread.poke(3_600).expect("a poke");
+        let was = floor_unread.m.clone();
+        floor_unread.now += 3_600;
+        let (after, out) = floor_unread.would("tak", poke()).expect("a poke");
         if unread_failed.is_none() {
-            unread_failed = no_default(&floor_unread.m).err();
+            unread_failed = ex_model::check::check_step(&was, "tak", &poke(), &after, &out)
+                .err()
+                .map(|t| (step, t));
         }
+        floor_unread.m = after;
         if step < 4_651 {
             let c = before.poke(3_600).expect("a poke");
             assert!(c.more.dry.is_empty(), "{step}");
@@ -5332,14 +5340,20 @@ fn a_whole_exit_on_the_default_parameters_reaches_the_floor_only_with_nothing_le
     assert_eq!(with.stands("ann"), ([0, 70_276], [0, 0], true));
     assert_eq!((with.lost(0), with.lost(1)), (0, 0));
     // PLANTED: the limit of the whole reserve.
-    assert_eq!(limit_only.pool(), (1_036_871, 104_358_975));
+    // (RE-PINNED 19 Dec, the floor out of the average's reading: one atom closer; under
+    // reading (alpha) the average, an atom under the pool, stopped it at 1,036,871.)
+    assert_eq!(limit_only.pool(), (1_036_870, 104_358_874));
     assert_eq!(
         limit_only.stands("ann"),
         ([0, 4_220_216], [36_870, 0], true)
     );
     // PLANTED: the floor not read.
-    let said = unread_failed.expect("I16 fails where the floor is not read");
-    assert!(said.contains("I16, no default: ann owes"), "{said}");
+    let (at, said) = unread_failed.expect("the step check fails where the floor is not read");
+    assert_eq!(at, 4_521);
+    assert!(
+        said.starts_with("the pool can sell what is lent: market 1 token 0: the pool holds 1036681 with a floor of 1000000, ann owes of it and reaches levels of 0, and to cover every debt of the token the pool lacks 189 above its floor"),
+        "{said}"
+    );
     assert_eq!(floor_unread.pool(), (1_000_000, 100_830_225));
     assert_eq!(
         floor_unread.stands("ann"),
@@ -5494,13 +5508,13 @@ fn a_level_whose_figures_would_not_fit_is_no_level_for_a_cover() {
     // The level the pool's price has reached is taken.
     let before = w.m.clone();
     let (after, out) = w.would("tak", cover()).expect("the cover");
-    // RE-PINNED WITH RULING C, READING (alpha): the step's target was 24,919 (the least that
-    // brought her inside `z > 0`); beside a pool AT ITS FLOOR no smaller amount than the whole
-    // debt brings her inside (`z` under the floor while anything of the token is lent), so
-    // the target is all 63,760, bought of the level the pool's price has reached.
+    // RE-PINNED AGAIN, 19 Dec (the ruling on the play at the bound: the floor left the
+    // average's reading): the step's target is 24,919 again, the least that brings her
+    // inside `z > 0`. (Under ruling C's reading (alpha), for some hours: all 63,760, for
+    // 6,344,120 quote, fee 6,345, penalty 6,344.)
     assert_eq!(
         out.more.covers.iter().map(leg).collect::<Vec<_>>(),
-        vec![(63_760, 63_760, 63_760, 6_344_120, 6_345, 6_344, 0, 0)]
+        vec![(63_760, 24_919, 24_919, 2_479_441, 2_480, 2_479, 0, 0)]
     );
     ex_model::check::check_step(&before, "tak", &cover(), &after, &out).expect("no alarm");
     // BY HAND.
@@ -5900,30 +5914,51 @@ mod leaving {
     }
 }
 
-/// RULING C, READING (alpha): M3 AND I16 ASK `z >= floor[t]`, where `z = RR[t] + B - SD[t]` is
-/// what the pool is left of the token when every debt of it is covered. The edge, on the
-/// line of the play's market (base floor 1,000,000; 63,760 base lent) with a position as
-/// rich as can be: `z` at the floor is inside, one atom under is outside, whatever it holds.
-/// And at the play's floor state (made under the rules before the ruling) a position holding
-/// 2^40 quote against the 63,760 is OUTSIDE its line: the pool could not make its cover.
-/// PLANTED (LineFloorUnread, `z > 0`): it is inside.
+/// THE FLOOR IS READ AT THE POOL AS IT STANDS, NOT AT THE AVERAGE (19 Dec, the ruling on the
+/// play at the bound; ruling C's reading (alpha), `z >= floor[t]` in M3 and I16, stood for
+/// some hours and is turned over here). `z = RR[t] + B - SD[t]` is what the pool is left of
+/// the token when every debt of it is covered. On the line of the play's market (base floor
+/// 1,000,000; 63,760 base lent) with a position as rich as can be: M3 (`inside`) asks
+/// `z > 0` and the price, so one atom under the floor is inside; the slice's test at the
+/// pool as it stands (`inside_at_pool`) asks the floor: at it inside, one atom under not.
+/// And at the play's floor state (made under the rules before ruling C) a position holding
+/// 2^40 quote against the 63,760 is INSIDE its line: nothing in its collateral is short.
+/// PLANTED (LineFloorAtAverage, reading (alpha)): one atom under the floor is outside, and
+/// so is the rich position. PLANTED (LineFloorUnread): the test at the pool as it stands
+/// reads no floor.
 #[test]
-fn a_pool_left_under_its_floor_by_the_covers_puts_a_position_outside() {
+fn the_floor_is_read_at_the_pool_as_it_stands_not_at_the_average() {
     use far::*;
     let w = short_at_the_line(true, |_| {});
     let mut line = w.m.line(MK, 0);
     assert_eq!((line.floor, line.sd), (1_000_000, 63_760));
     line.rr = line.sd + line.floor;
-    assert!(line.inside(1 << 60, 1, 0));
+    assert!(line.inside(1 << 60, 1, 0) && line.inside_at_pool(1 << 60, 1, 0));
     line.rr -= 1;
-    assert!(!line.inside(1 << 60, 1, 0));
+    assert!(
+        line.inside(1 << 60, 1, 0),
+        "the average's reading: the price alone"
+    );
+    assert!(
+        !line.inside_at_pool(1 << 60, 1, 0),
+        "the pool as it stands: the tokens too"
+    );
+    line.rr = line.sd;
+    assert!(!line.inside(1 << 60, 1, 0), "nothing left: no price");
     let mut rich = w.position("ann");
     rich.held[1] = 1 << 40;
-    assert!(!w.m.inside_position(MK, &rich));
+    assert!(w.m.inside_position(MK, &rich));
     let mut planted = w.copy();
+    planted.m.faults = Faults::one(Fault::LineFloorAtAverage);
+    assert!(!planted.m.inside_position(MK, &rich));
+    let mut alpha = planted.m.line(MK, 0);
+    alpha.rr = alpha.sd + alpha.floor - 1;
+    assert!(!alpha.inside(1 << 60, 1, 0));
     planted.m.faults = Faults::one(Fault::LineFloorUnread);
-    assert!(planted.m.inside_position(MK, &rich));
-    assert_eq!(planted.m.line(MK, 0).floor, 0);
+    let mut unread = planted.m.line(MK, 0);
+    assert_eq!(unread.floor, 0);
+    unread.rr = unread.sd + 1;
+    assert!(unread.inside_at_pool(1 << 60, 1, 0));
 }
 
 /// RULING C (3), THE DEBT LIMIT'S ONE READING AT C3: "at its limit" reads the reserve above
@@ -6021,8 +6056,14 @@ fn a_whole_exit_beside_standing_debt_in_streams() {
             "the pool can sell what is lent",
             "a cover was due and nothing could be sold",
         );
-        let trade = plant.has(Fault::LegReadsWholeReserve);
-        assert!(said.contains(if trade { line } else { alarm }), "{said}");
+        let expected = if plant.has(Fault::LegReadsWholeReserve) {
+            line
+        } else if plant.has(Fault::InterestPastSellable) {
+            "I7: market 1 token 0: SD went from"
+        } else {
+            alarm
+        };
+        assert!(said.contains(expected), "{said}");
     }
     // THE TWIN HAS TEETH: under the rules before 19 Dec (the level that ends a cover, and
     // the slice as it was) the far orders change a step, in the first seed that reaches one.
@@ -6031,4 +6072,125 @@ fn a_whole_exit_beside_standing_debt_in_streams() {
     let before = far::before_ruling_c().with(Fault::LevelEndsCover);
     let said = leaving::stream(1, false, true, 400, before, false).unwrap_err();
     assert!(said.contains("THE FAR ORDERS CHANGED A STEP"), "{said}");
+}
+
+/// 19 DEC, THE RULING ON THE PLAY AT THE BOUND (found by the stage 2 service's builder in the
+/// model at 6a8cdcacec): A POOL AT ITS BOUND PUTS NOBODY OUTSIDE. P1: a position is covered
+/// only for a reason in ITS OWN collateral at the worst price. P2: whether the pool holds the
+/// tokens is asked at the pool as it stands. The floor left the average's reading (M3, K3,
+/// M4 (b), C4b's test at the average, I16); it stays in what is read at the pool as it stands.
+/// THE PLAY, by actions only (the vector `line-pool-at-bound`; the far play's market, the
+/// fast queue): ann brings 3,000,000 quote and sells 10,400 base on margin (owes 10,411,
+/// holds 4,037,841 quote, 3.8 times her debt); the provider asks for all its shares; the
+/// poke's slice stops at 1,020,822 base; tak buys 20,000 base and the leg ends at
+/// 1,010,411 = floor + what is lent (`stopped` 3); pokes an hour later, thirty days later
+/// and ten minutes after that: NOBODY IS COVERED and ann is inside her line with all she
+/// held. (The interest of base is under an atom at the first two and is carried; the atom
+/// that comes due at the third is forgone by C4b's tokens test: the pool could not sell it.)
+/// PLANTED (LineFloorAtAverage: M3 asks `z >= floor` at the average, ruling C's reading
+/// (alpha) as first built): the average's reserve reads one atom under the pool's, `z` is
+/// one atom under the floor, ann is outside whatever she holds, and the poke after the
+/// thirty days covers her WHOLE: 1,069,276 quote sold for the 10,411, fee 1,070, penalty
+/// 1,069, reward 534 to the poker; the pool stands at exactly its floor.
+/// PLANTED (LineFloorUnread: the floor not read where the tokens are asked at the pool as it
+/// stands): the third poke charges the atom, 10,412 lent beside 10,411 the pool can sell,
+/// and the step check names it (I7, which works C4b's bound again).
+#[test]
+fn a_pool_at_its_bound_puts_nobody_outside() {
+    use far::*;
+    // The play; each poke is checked as a step. Answers ann's position and the cover legs
+    // of each of the three pokes after the buy, and what the step check said of each.
+    type Poked = (
+        ([u64; 2], [u64; 2], bool),
+        Vec<(u64, u64, u64, u64, u64, u64, u64, u64)>,
+        Result<(), String>,
+        Vec<(u32, usize, u64)>,
+    );
+    let play = |faults: Faults| -> (W, Vec<Poked>) {
+        let mut w = W::new(6, 4, 5_000_000, 500_000_000, 1000, &PEOPLE);
+        w.fast_queue();
+        w.m.faults = faults;
+        w.ok("ann", to_margin(QUOTE, 3_000_000));
+        let more = w
+            .ok("ann", take(1, SELL, 10_400))
+            .more
+            .take
+            .expect("a margin take");
+        assert_eq!((more.borrowed, more.stopped), (10_411, 0));
+        assert_eq!(w.stands("ann"), ([0, 4_037_841], [10_411, 0], true));
+        w.exit_all();
+        w.poke(600).expect("the slice");
+        assert_eq!(w.pool(), (1_020_822, 101_658_850));
+        let more = w.ok("tak", take(0, BUY, 20_000)).more.take.expect("a take");
+        assert_eq!(more.stopped, 3);
+        assert_eq!(w.pool(), (1_010_411, 102_706_316), "floor + what is lent");
+        let mut pokes = vec![];
+        for secs in [3_600, 30 * 86_400, 600] {
+            let before = w.m.clone();
+            w.now += secs;
+            let (after, out) = w.would("tak", poke()).expect("a poke");
+            let said = ex_model::check::check_step(&before, "tak", &poke(), &after, &out);
+            w.m = after;
+            pokes.push((
+                w.stands("ann"),
+                out.more.covers.iter().map(leg).collect(),
+                said,
+                out.more.forgone.clone(),
+            ));
+        }
+        (w, pokes)
+    };
+    let (w, pokes) = play(Faults::NONE);
+    let untouched = (([0, 4_037_841], [10_411, 0], true), vec![], Ok(()));
+    for poke in &pokes {
+        assert_eq!((poke.0, poke.1.clone(), poke.2.clone()), untouched);
+    }
+    // The interest: under an atom at the hour's poke and at the thirty days' (carried); the
+    // atom that comes due at the poke after is FORGONE: the pool could not sell it.
+    let forgone: Vec<_> = pokes.iter().map(|p| p.3.clone()).collect();
+    assert_eq!(forgone, vec![vec![], vec![], vec![(MK, 0, 1)]]);
+    assert_eq!(w.pool(), (1_010_411, 102_706_316));
+    assert_eq!(
+        w.m.s2.markets[&MK].debt[0].sd, 10_411,
+        "no interest of base was charged"
+    );
+    assert_eq!(
+        w.would("tak", cover()).map(|_| ()),
+        Err("nothing to cover".to_string())
+    );
+    // The average has caught up and reads one atom under the pool's own reserve.
+    assert_eq!(
+        w.m.s2.reference_reserves(MK, 1_010_411, 102_706_316),
+        [1_010_410, 102_706_315]
+    );
+
+    let (w, pokes) = play(Faults::one(Fault::LineFloorAtAverage));
+    assert_eq!(pokes[0].0, ([0, 4_037_841], [10_411, 0], true));
+    assert_eq!(
+        pokes[1].0,
+        ([0, 4_037_841], [10_411, 0], false),
+        "outside, whatever she holds"
+    );
+    assert_eq!(pokes[2].0, ([0, 2_966_426], [0, 0], true));
+    assert_eq!(
+        pokes[2].1,
+        vec![(10_411, 10_411, 10_411, 1_069_276, 1_070, 1_069, 0, 0)]
+    );
+    assert_eq!(w.pool().0, 1_000_000, "the pool at exactly its floor");
+    assert_eq!(
+        4_037_841 - 2_966_426,
+        1_069_276 + 1_070 + 1_069,
+        "what it cost her"
+    );
+
+    let (w, pokes) = play(Faults::one(Fault::LineFloorUnread));
+    assert_eq!(
+        w.m.s2.markets[&MK].debt[0].sd, 10_412,
+        "the interest was charged"
+    );
+    let said = pokes[2].2.clone().expect_err("the poke that charged it");
+    assert!(
+        said.starts_with("I7: market 1 token 0: SD went from 10411 to 10412; interest 0"),
+        "{said}"
+    );
 }

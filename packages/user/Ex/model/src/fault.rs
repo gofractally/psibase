@@ -325,7 +325,8 @@ faults! {
     DryCoverUnsaid = "", "a cover step that was due and sold nothing at a pool that can sell none of the token is not said (`dry`): the step check passes it";
     LegReadsWholeReserve = "band", "a trade's pool leg pays out a token down to what is lent of it, `R[t] >= SD[t]` (the reading before 19 Dec): it may leave the pool less above its floor than is lent, so that a cover of all of it cannot be made";
     SliceUnaskedI16 = "", "the exit slice's cut does not ask whether the weakest positions can still be covered in full (the rule before 19 Dec's ruling C): one slice may thin the pool past what a cover can buy";
-    LineFloorUnread = "", "M3 and I16 read `z > 0` (before 19 Dec's ruling C): a pool left under its floor by the covers of every debt counts as able to make them";
+    LineFloorUnread = "line", "the floor is not read where the tokens are asked at the pool as it stands (C4b's tokens test, the slice's test there): a clock step's interest is charged down to `R + B = SD`, under what the pool can sell";
+    LineFloorAtAverage = "line", "M3 asks `z >= floor` at the average too (ruling C's reading (alpha), as first built): at a pool a trade left at `R - floor = SD` every position owing the token is outside its line whatever it holds, and is covered whole";
     DebtLimitOfReserve = "creation", "the debt limit is read of the pool's whole reserve, not of the reserve above its floor (before 19 Dec's ruling C): by 9m's borrow, the slice's cut, C3's `at its limit` and the leaver's-wait trial";
     InterestPastSellable = "", "C4b does not ask whether the tokens are there at the pool as it stands: a clock step's interest may put what is lent over what the pool can sell above its floor";
     ClockK1ChargedOnly = "", "K1c follows only a clock step whose interest was due (before 19 Dec's ruling C): a position the slice's thinning put outside waits for the next step that charges or the next taker";

@@ -5550,6 +5550,8 @@ On top of d32efbc954 (shape (a), its own commit before this one).
 - **Reading (alpha).** M3 and I16 ask `z >= floor[t]`, `z = RR[t] + B - SD[t]` (before:
   `z > 0`). The price stays the true one. `Line.floor`, `Line::inside`; the checker's I16 at
   the average (`Owing::short`), its C4b (`can_pay`).
+  **TURNED OVER THE SAME DAY** (the section "the floor leaves the average's reading" below):
+  the average's reading is `z > 0` again; the floor is read only at the pool as it stands.
 - **K1c (b).** K1 follows a clock step whose slice PAID as it follows one that charged
   interest: once, if both happened; bounded by `covers_per_action` as before.
 - **ONE READING OF THE DEBT LIMIT, `R[t] - floor[t]`** (`debt::sellable`). Every place
@@ -5567,7 +5569,8 @@ of M3's wide products: under 300 line tests, NO READS. Read once before the sear
 weakest position of each token (2 rows) and walk W of each (`edge_walk_max` lend-index
 levels a token: 32 by default, 256 the most rule 21 accepts), so at most 2 + 2 x 256 rows.
 
-**(alpha)'s CONSEQUENCE, ACCEPTED (the coordinator's point 8).** A cover lowers the reserve
+**(alpha)'s CONSEQUENCE, ACCEPTED (the coordinator's point 8)** (NO LONGER SO: the section
+"the floor leaves the average's reading" below; the D test buys 24,919 again). A cover lowers the reserve
 and what is lent together, so it does not raise `z`. Beside a pool at (or near) its floor no
 smaller amount than the whole debt brings a position inside, and the cover step's target is
 ALL IT OWES. The D test's figures (`a_level_whose_figures_would_not_fit_is_no_level_for_a_cover`,
@@ -5808,6 +5811,94 @@ too.
 **Fault -> red.** `ClaimKeepsAcc0` (family `claim`) is theirs and is caught by the table on
 the merged tree, by `tests/hand.rs` and by the stage 1 stream as on their side. Nothing was
 added by the merge itself.
+
+### 19 Dec: the floor leaves the average's reading (the coordinator's ruling on the play at the bound; reading (alpha) of ruling C turned over)
+
+**The play** (found by the stage 2 service's builder in the model at 6a8cdcacec; reproduced
+at 5a5bb3a220 before the mend, `tests/hand2.rs`, under the plant that keeps that reading). By
+actions only, the far play's market (5,000,000 base and 500,000,000 quote, base floor
+1,000,000, the fast queue): ann brings 3,000,000 quote and sells 10,400 base on margin (owes
+10,411, holds 4,037,841 quote, 3.8 times her debt); the provider asks for all its shares; the
+poke's slice stops at 1,020,822 base (the debt limit of what the pool can sell); tak buys
+20,000 base and the leg ends at 1,010,411 = floor + what is lent, `stopped` 3 (shape (a)).
+Thirty days on the average has caught up and `clock::ref_reserves` reads ONE ATOM UNDER the
+pool's own reserves ((1010411, 102706316) -> [1010410, 102706315]). Under reading (alpha)
+M3's `z = RR - SD` was then `floor - 1`: ann was OUTSIDE her line whatever she held, and the
+next poke covered her WHOLE: 1,069,276 quote sold for the 10,411, fee 1,070, penalty 1,069,
+reward 534 to the poker, the pool left at exactly its floor. Anybody could do that to every
+borrower of a token for the price of moving a thin pool to the bound.
+
+**The ruling** (COORDINATOR 2026-12-19, verbatim at M3 in actions-2.md). P1: a position is
+covered only for a reason in ITS OWN collateral at the worst price. P2: whether the pool
+holds the tokens is asked where the tokens are, at the pool as it stands, by the line, exact
+to the atom. The mechanism he expected is CONFIRMED: nothing broke it.
+
+**What is built.**
+- `Line::inside` (M3) asks `z > 0` and `C * z^2 * PPM >= D * KR * FF`. The floor is not read.
+  It is the one test behind M3, K3's least-cover search, M4 (b) and (c), K2 and K2a, L2, the
+  leaver's cover test and C4b's test at the average: all of them follow.
+- `Line::inside_at_pool`: the same with `z >= floor[t]`, for the ONE place the engine reads
+  the line with the pool's reserves as they stand: the slice's own test there
+  (`Model::slice_fits`; its test at the average is `inside`).
+- C4b's tokens test (`interest_bound`: `R[t] + B >= SD[t] + j + floor[t]`), 9b's second
+  bound (a), the slice's floors and its debt limit of `R - floor`, 9m (d): unchanged.
+- The checker: I16 (`Owing::short`) reads `z > 0` and the price at both readings; its C4b
+  (`can_pay`) reads `z > 0` at the average and keeps the tokens test at the pool as it
+  stands; the line `sells_what_is_lent` is unchanged.
+- `clock::ref_reserves` is not changed. No atom is added to any bound.
+
+**The play is a vector and a typed test.** `line-pool-at-bound` (233 vectors; family `line`;
+the provider keeps 100,000 of her 5,000,000 shares there, so that no planted fault takes a
+reserve to nothing: with all her shares asked the plant SliceIgnoresFloor empties the pool
+and the faults table itself stopped on the engine's `log2` of 0; the slice stops at the same
+1,020,822). Carol, in ann's place, is covered by no poke: an hour on, thirty days on, ten
+minutes after that; `cover` is `nothing to cover`. `tests/hand2.rs`,
+`a_pool_at_its_bound_puts_nobody_outside`: the same with ann and all the shares, each poke
+through the step check.
+THE INTEREST IN THE PLAY, as F1 has it: the interest of 10,411 base is under an atom at the
+hour's poke and at the thirty days' (carried); the atom that comes due at the third poke is
+FORGONE by C4b's tokens test (`forgone` = 1 of base): the pool, exactly at its bound, could
+not sell it. What is lent stays 10,411.
+
+**Planted, each red on the vector and in the typed test.**
+- LineFloorAtAverage (new, family `line`; reading (alpha) put back into M3 at the average):
+  at the thirty days' poke ann is outside; the poke after it covers her whole, the figures
+  above, pinned.
+- LineFloorUnread, REWRITTEN (family `line`, before: none): the floor is not read where the
+  engine asks for the tokens at the pool as it stands (C4b's tokens test; the slice's test
+  there). The third poke charges the atom: 10,412 lent beside 10,411 the pool can sell; the
+  step check names it (I7, which works C4b's bound again).
+  What the floor in the slice's test guards BY ITSELF: nothing while the debt limit is 100%
+  or less, since test (2), `SD * 1,000,000 <= debt_limit_ppm * (R' - floor)`, already keeps
+  `R' - floor >= SD`. It binds where (2) is planted off: `a_whole_exit_on_the_default_
+  parameters_...`, DebtLimitOfReserve alone: the slices stop with the pool 36,870 over its
+  floor beside 36,870 owed (under (alpha): 36,871, the average an atom under the pool);
+  with LineFloorUnread beside it the line fails by name at poke 4,521 (189 short).
+
+**The far play of the morning still ends with nothing booked and no dry cover.** Its typed
+tests pass as they stood but for the figures below; `a_whole_exit_beside_standing_debt_in_
+streams` (four flavours, 6 seeds of 400 steps: the step check with the alarm, nothing
+booked, I16 at the average and at the pool as it stands, the twin) passes; the default route
+is unchanged to the atom (449 cover steps over 5,200 hourly pokes, the pool at its floor
+only with nothing lent, ann left 70,276 quote). Nothing made the coordinator's STOP apply.
+
+**What moved, with its figures.**
+- VECTORS: none. (The eight vectors of ruling C moved for the slice's debt limit of the
+  reserve above its floor, which stays; none had moved for (alpha).)
+- THE D TEST (`a_level_whose_figures_would_not_fit_is_no_level_for_a_cover`): the cover's
+  target beside the pool at its floor is 24,919 again (2,479,441 quote, fee 2,480, penalty
+  2,479); under (alpha) it was all 63,760 (6,344,120, fee 6,345, penalty 6,344).
+- `an_order_worse_than_the_pool_never_changes_a_cover`, its planted row (CoverPaysAnyLevel,
+  the ask at 105): 30,304 bought for 3,181,920, she is left owing 33,456 against 3,726,377;
+  under (alpha) 63,760 for 6,694,800. The rows as built did not move.
+- `a_whole_exit_on_the_default_parameters_...`, the two planted rows named above.
+- `a_whole_exit_beside_standing_debt_in_streams`: the plant InterestPastSellable is now met
+  at seed 2, step 98, by I7 ("SD went from 10762 to 10763; interest 0": the checker works
+  C4b's bound again); before, by the alarm of a dry cover at step 77: that cover was one
+  (alpha) made due.
+- `a_pool_left_under_its_floor_by_the_covers_puts_a_position_outside` (the test OF (alpha))
+  is turned over: `the_floor_is_read_at_the_pool_as_it_stands_not_at_the_average`.
+- `tests/adv.rs`, `tests/fuzz2.rs`, `tests/lend.rs`: no pin moved.
 
 ### For the service builder and the page builder: the list (declared shapes as run 5 leaves them)
 

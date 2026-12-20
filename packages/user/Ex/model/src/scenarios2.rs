@@ -1973,6 +1973,36 @@ fn lines() -> Vec<(String, Value)> {
         })
         .done(),
     );
+    out.push(
+        margins(
+            s2("line-pool-at-bound", &["M3", "I16", "9b", "C4", "K1", "18"], "A POOL AT ITS BOUND PUTS NOBODY OUTSIDE (19 Dec, the coordinator's ruling on a play found by the stage 2 service's builder: a position is covered only for a reason in its own collateral at the worst price; whether the pool holds the tokens is asked at the pool as it stands). By actions only. Base has precision 6 (the pool's base floor is 1,000,000 atoms), quote 4; alice's pool holds 5,000,000 base and 500,000,000 quote and its queue pays a whole exit in one clock step. Carol brings 3,000,000 quote and sells 10,400 base on margin: she owes 10,411 base and holds 4,037,841 quote, 3.8 times her debt. Alice asks for 4,900,000 of her 5,000,000 shares; ten minutes on, the poke's slice stops at 1,020,822 base (the debt limit of what the pool can sell). Bob buys 20,000 base: the pool leg ends where the reserve above its floor is exactly what is lent, 1,010,411, `stopped` 3. An hour later a poke; THIRTY DAYS LATER, the average long since at the pool's own price, a poke COVERS NOBODY, nor does the one ten minutes after it, and `cover` is `nothing to cover`: carol's collateral is ample, and the pool one atom short of its floor at the average's reading is no reason in her collateral. (The interest of base is under an atom at the first two pokes; the atom that comes due at the third is not charged: C4b's tokens test, the pool could not sell it: what is lent stays 10,411.) (Planted, the floor read by M3 at the average, ruling C's reading (alpha) as first built: the average's reserve reads one atom under the pool's, so `z` is one atom under the floor, she is outside whatever she holds, and the poke after the thirty days covers her whole: 1,069,276 quote sold for the 10,411, penalty 1,069, reward 534 to the poker. Planted, the floor not read where the tokens are asked at the pool as it stands: the third poke charges the atom, 10,412 lent beside 10,411 the pool can sell.)", DEBT)
+                .token(1, 6)
+                .token(2, 4)
+                .fund("alice", 1, 1 << 50)
+                .fund("alice", 2, 1 << 50)
+                .fund("bob", 1, 1 << 50)
+                .fund("bob", 2, 1 << 50)
+                .fund("carol", 1, 1 << 50)
+                .fund("carol", 2, 1 << 50)
+                .step("alice", create(1, 2, 5_000_000, 500_000_000, 1000))
+                .step("ex", set_params(1, &[("exitRatePpm", 1_000_000), ("exitDay", 600)])),
+            "carol",
+        )
+        .step("carol", to_margin(1, 2, 3_000_000))
+        .step("carol", take_m(1, SELL, 10_400, ANY_SELL, 0))
+        .step("alice", exit(1, 4_900_000, (0, 0)))
+        .wait(600)
+        .step("bob", poke(1))
+        .step("bob", take(1, BUY, 20_000, ANY_BUY, 0))
+        .wait(3_600)
+        .step("bob", poke(1))
+        .wait(2_592_000)
+        .step("bob", poke(1))
+        .wait(600)
+        .step("bob", poke(1))
+        .step("bob", cover(1, 2))
+        .done(),
+    );
     out
 }
 

@@ -149,9 +149,17 @@ pub struct Line {
     pub sd: u64,
     /// `FF = maintenance_margin_ppm + fee_ppm + penalty_ppm`.
     pub ff: u64,
-    /// The floor of the pool's reserve of `t` (19 Dec, ruling C (alpha)).
-    /// PLANTED (LineFloorUnread): 0, the reading before (`z > 0`).
+    /// The floor of the pool's reserve of `t`. READ ONLY WHERE THE TOKENS ARE ASKED AT THE
+    /// POOL AS IT STANDS (`inside_at_pool`, the slice's test there; C4b's tokens test): 19 Dec,
+    /// the coordinator's ruling on the play at the bound: the floor leaves the AVERAGE's
+    /// reading.
+    /// PLANTED (LineFloorUnread): 0: those two ask the tokens down to nothing.
     pub floor: u64,
+    /// PLANTED (LineFloorAtAverage): `inside` asks `z >= floor[t]` too, reading (alpha) of
+    /// ruling C as it was built first: at a pool a trade left at `R - floor = SD`, once the
+    /// average has caught up, EVERY position owing the token is outside its line whatever it
+    /// holds.
+    pub floor_at_average: bool,
     /// PLANTED (LineProduct128): the test's products are kept to 128 bits.
     pub narrow: bool,
 }
@@ -169,17 +177,22 @@ impl Line {
         }
     }
 
-    /// INSIDE with depth `b`: `z = RR[t] + B - SD[t] >= floor[t]` (and over 0) and
+    /// INSIDE with depth `b`: `z = RR[t] + B - SD[t] > 0` and
     /// `C * z^2 * PPM >= D * KR * FF`. Nothing owed: inside.
-    /// 19 Dec, the coordinator's ruling C, reading (alpha): what the pool is left of the
-    /// token when every debt of it is covered must be something the pool can stand at, its
-    /// floor (before: `z > 0`); the price `KR / z^2` stays the true one.
+    /// 19 Dec, the coordinator's ruling on the play at the bound (P1): A POSITION IS COVERED
+    /// ONLY FOR A REASON IN ITS OWN COLLATERAL AT THE WORST PRICE. No count of the pool's
+    /// tokens makes a position with ample collateral "outside": the floor is NOT read here
+    /// (ruling C's reading (alpha), `z >= floor[t]`, stood for some hours; planted as
+    /// LineFloorAtAverage). Whether the pool holds the tokens is asked at the pool as it
+    /// stands, by the rules that can lower them (P2).
     pub fn inside(&self, c: u64, d: u64, b: u128) -> bool {
         if d == 0 {
             return true;
         }
         let have = self.rr as u128 + b;
-        if have <= self.sd as u128 || have - (self.sd as u128) < self.floor as u128 {
+        if have <= self.sd as u128
+            || (self.floor_at_average && have - (self.sd as u128) < self.floor as u128)
+        {
             return false;
         }
         let z = w(have - self.sd as u128);
@@ -192,6 +205,15 @@ impl Line {
             return low(left) >= low(right);
         }
         left >= right
+    }
+
+    /// `inside` WITH THE RESERVES OF THE POOL AS IT STANDS in `rr` and `kr` (the slice's own
+    /// test there, C5): the tokens are asked too, `z >= floor[t]`: with every debt of the
+    /// token covered the pool is left at its floor or above.
+    pub fn inside_at_pool(&self, c: u64, d: u64, b: u128) -> bool {
+        d == 0
+            || ((self.rr as u128 + b).saturating_sub(self.sd as u128) >= self.floor as u128
+                && self.inside(c, d, b))
     }
 }
 
@@ -251,6 +273,7 @@ impl Model {
             } else {
                 floor_of(m.bp, t)
             },
+            floor_at_average: self.faults.has(Fault::LineFloorAtAverage),
             narrow: self.faults.has(Fault::LineProduct128),
         }
     }
@@ -478,14 +501,14 @@ impl Model {
         });
         within
             && cut.weak.iter().all(|(line, c, d, b)| {
-                [self.s2.reference_reserves(mk, x, y), r].iter().all(|rr| {
-                    Line {
-                        rr: rr[line.t],
-                        kr: w(rr[0]).mul(w(rr[1])),
-                        ..line.clone()
-                    }
-                    .inside(*c, *d, *b)
-                })
+                let at = |rr: [u64; 2]| Line {
+                    rr: rr[line.t],
+                    kr: w(rr[0]).mul(w(rr[1])),
+                    ..line.clone()
+                };
+                // At the average: the price. At the pool as it stands: the tokens too.
+                at(self.s2.reference_reserves(mk, x, y)).inside(*c, *d, *b)
+                    && at(r).inside_at_pool(*c, *d, *b)
             })
     }
 
