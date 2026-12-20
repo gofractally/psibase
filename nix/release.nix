@@ -90,6 +90,25 @@ let
   ucc = fetchContentSource "ucc";
   psizam = fetchContentSource "psizam";
 
+  # importNpmLock reads psio's package-lock.json directly, so no extra hash needs pinning.
+  psioJsNodeModules = pkgs.importNpmLock.buildNodeModules {
+    npmRoot = psio + "/js";
+    nodejs = nodejs24;
+  };
+
+
+  # web-apps.cmake runs `${PSIBASE_NPM} ci` in build/psio-js before `npm run build`.
+  # Link the pre-built node_modules instead so the sandbox needs no network and
+  # node_modules/.bin scripts already have patched shebangs.
+  psioNpm = pkgs.writeShellScript "psibase-psio-npm" ''
+    if [ "''${1:-}" = "ci" ]; then
+      rm -rf node_modules
+      ln -s ${psioJsNodeModules}/node_modules node_modules
+      exit 0
+    fi
+    exec ${nodejs24}/bin/npm "$@"
+  '';
+
   # psio fetches simdjson itself (cpp/CMakeLists.txt), at a release and hash it pins.
   simdjson =
     let
@@ -257,6 +276,12 @@ let
       ${lib.concatMapStrings (f: ''
         cp ${f.path} $thirdParty/${f.name}
       '') commonApiFiles}
+
+      # Cargo workspaces and web-apps.cmake read these from external/<name>.
+      ln -sfn ${psio} external/psio
+      ln -sfn ${psitri} external/psitri
+      ln -sfn ${ucc} external/ucc
+      ln -sfn ${psizam} external/psizam
     '';
 
     configurePhase = ''
@@ -285,6 +310,9 @@ let
       export YARN_ENABLE_IMMUTABLE_INSTALLS=1
       export YARN_ENABLE_TELEMETRY=0
       export PSIREBUILD=true
+      export npm_config_offline=true
+      export npm_config_update_notifier=false
+      export npm_config_cache=$TMPDIR/npm-cache
 
       # CMake locks, builds and unpacks in this directory, so it is writable.
       # With its mark, wasm/boost keeps the directory and unpacks the archive.
@@ -309,6 +337,7 @@ let
         -DFETCHCONTENT_SOURCE_DIR_UCC=${ucc} \
         -DFETCHCONTENT_SOURCE_DIR_PSIZAM=${psizam} \
         -DFETCHCONTENT_SOURCE_DIR_SIMDJSON=${simdjson} \
+        -DPSIBASE_NPM=${psioNpm} \
         -DFORCE_COLORED_OUTPUT=OFF
 
       runHook postConfigure

@@ -19,7 +19,7 @@ You do **not** need to pre-install Rust, Node, or other dev tools; `nix develop`
 
 # Prerequisites
 
-- **Nix** (the pkg mgr, not the OS) *with flakes enabled*
+- **Nix 2.27 or newer** (the pkg mgr, not the OS) *with flakes enabled* (2.27+ is required for `self.submodules = true` in `flake.nix`, which applies to both `nix develop` and `nix build`)
 - **direnv** (optional but recommended)
 
 ## Install Nix (Linux)
@@ -125,11 +125,12 @@ The sandbox has no network, so Nix supplies what CMake would download, through t
 
 - `.#wasm-deps` — the archives of the wasm libraries (Botan, secp256k1, BearSSL, blst, zlib, GMP, OpenSSL, SQLite, Boost), copied into a writable directory passed as `-DPSIBASE_WASM_DEPS_DIR`. CMake checks its own hashes, so when CMake gains or bumps a download, add it to the list in `nix/release.nix`.
 - CommonApi's JS (htm, react, react-dom) is placed in `packages/user/CommonApi/common/resources/thirdParty/src`, where CMake uses a file whose hash is right instead of fetching it.
-- psio, psitri, ucc and psizam are fetched at the commits `cmake/PsibaseDependencies.cmake` declares, and simdjson at the release psio pins; each is passed as `-DFETCHCONTENT_SOURCE_DIR_<NAME>`.
+- psio, psitri, ucc and psizam are fetched at the commits `cmake/PsibaseDependencies.cmake` declares, and simdjson at the release psio pins; each is passed as `-DFETCHCONTENT_SOURCE_DIR_<NAME>` and linked into `external/<name>` for Cargo workspaces and `external/psio/js`.
 - The WASI SDK is the flake's `wasi-sdk`, passed as `WASI_SDK_PREFIX`.
 - `.#cargo-vendor` — crates for every `Cargo.lock` in the tree, fetched by the checksums in the lockfiles; crates from git are fetched at the commits the lockfiles name. It needs no hash, and a new or changed `Cargo.lock` is picked up on its own.
 - `.#yarn-cache` — packages for `yarn.lock`, including the Linux x64 and arm64 optional packages so one hash covers both architectures.
-- Submodules come from the flake's `self` (`self.submodules = true`), so run `git submodule update --init --recursive` first.
+- `external/psio/js` — `pkgs.importNpmLock.buildNodeModules` reads `package-lock.json` directly, so no manual hash is needed.
+- Submodules come from the flake's `self` (`self.submodules = true`, requiring Nix 2.27+), so run `git submodule update --init --recursive` first.
 
 `yarn-cache` is a fixed-output derivation. After changing `yarn.lock`, set its `outputHash` to `lib.fakeHash`, build `.#yarn-cache`, and paste in the reported hash.
 
