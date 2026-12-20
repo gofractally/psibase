@@ -56,7 +56,35 @@
         invitee: { example: "alice", label: "Who to invite" },
     };
 
-    const ways = { where, refusal, parts, FIELDS, KEYS, KINDS };
+    /**
+     * A CONVERSATION'S OWN PLACE IN THE PAGE: `/?team=<the team's id>&open=<the conversation>` (a channel's id, or
+     * `@account`). A notice of the app's badge leads there (the plugin's `badge::path_of` writes the same), and the
+     * page opens at it.
+     *   search: the address's query (`location.search`)
+     *   teams:  the person's teams (`[{ id }]`), in the order the page lists them
+     * The answer: `{ team, open }`: the team to open (the one asked for where the person is in it, else their first;
+     * "" where they are in none) and the conversation asked for ("" where none is, or where the team asked for is
+     * not theirs: a conversation of one team is never opened in another).
+     */
+    const place = (search, teams) => {
+        const ask = new URLSearchParams(search);
+        const asked = ask.get("team");
+        const theirs = teams.find((team) => team.id === asked);
+        const team = theirs || teams[0];
+        return { team: team ? team.id : "", open: asked && !theirs ? "" : ask.get("open") || "" };
+    };
+    /**
+     * WHICH CONVERSATION OF A TEAM IS OPENED FIRST: the one asked for where the team has it (`team`: what the data
+     * layer answers, `{ channels: [{ id, name }], direct: [{ id }] }`), else "general", else its first channel.
+     * "": the team has none.
+     */
+    const opens = (team, asked) => {
+        if (asked && [...team.channels, ...team.direct].some((conversation) => conversation.id === asked)) return asked;
+        const first = team.channels.find((channel) => channel.name === "general") || team.channels[0];
+        return first ? first.id : "";
+    };
+
+    const ways = { where, refusal, parts, place, opens, FIELDS, KEYS, KINDS };
     if (typeof module === "object" && module.exports) module.exports = ways;
     else root.TeamsWays = ways;
 })(typeof window === "undefined" ? globalThis : window);

@@ -12,6 +12,7 @@
 //! them in: a set of channels, a set of members, and lines ordered by
 //! (time said, id).
 
+use psibase_client_plugin::names::AccountNumber;
 use psio::{PsszPack, PsszUnpack, ToPsszSchema};
 use std::collections::{BTreeMap, BTreeSet};
 use teams_client_api::{Channel, Found, Line, Picture, Reaction, Thread, MAX_LINES, MAX_MEMBERS};
@@ -395,6 +396,75 @@ pub fn thread(all: &[Line], root: &str) -> Option<Thread> {
         root: all.iter().find(|l| l.id == root)?.clone(),
         replies: all.iter().filter(|l| l.parent == root).cloned().collect(),
     })
+}
+
+// ---- what the person has not viewed ----
+//
+// HOW FAR A CONVERSATION WAS READ is kept FOR EACH AUTHOR: the latest time
+// of a message of theirs that the person viewed ([`Marks`]). A message's
+// time is its author's word and nobody else's, so it is held against that
+// author's own earlier word and nobody else's: a teammate whose clock is
+// behind is not read before they wrote, and one who stamps a message with a
+// year that has not come puts only their own later messages out of sight.
+
+/// How far a conversation was read: an author's account NUMBER -> the
+/// latest time (`at_ms`) of a message of theirs that the person viewed.
+pub type Marks = BTreeMap<u64, u64>;
+
+/// An account's number, from the name its file is kept under.
+pub fn number(account: &str) -> Option<u64> {
+    AccountNumber::from_text(account).map(|number| number.value)
+}
+
+/// Whether a line of [`fold`]'s answer is a MESSAGE THE CONVERSATION ITSELF
+/// SHOWS: no change of the limit, and no answer that is only in its thread.
+pub fn is_message(line: &Line) -> bool {
+    line.history_days.is_none() && (line.parent.is_empty() || line.also)
+}
+
+/// Whether a line names the account `me` (its number) among those it mentions.
+pub fn mentions(line: &Line, me: u64) -> bool {
+    line.mentions.iter().any(|m| number(m) == Some(me))
+}
+
+/// THE MESSAGES OF A CONVERSATION THE PERSON HAS NOT VIEWED, oldest first:
+/// those of [`fold`]'s answer that another account wrote later than what
+/// was read of that author. `me`: the person's account number.
+pub fn unread<'a>(all: &'a [Line], me: u64, marks: &Marks) -> Vec<&'a Line> {
+    all.iter()
+        .filter(|line| is_message(line))
+        .filter(|line| {
+            number(&line.author).is_some_and(|author| {
+                author != me && marks.get(&author).is_none_or(|read| line.at_ms > *read)
+            })
+        })
+        .collect()
+}
+
+/// WHAT VIEWING THE CONVERSATION AS FAR AS `line` (a line's id) READS:
+/// `marks`, and for each other author the latest time of a message of
+/// theirs that stands at or before that line in [`fold`]'s answer. Nothing
+/// that was read is unread again. None: no such line is there.
+pub fn viewed(all: &[Line], line: &str, me: u64, marks: &Marks) -> Option<Marks> {
+    let at = all.iter().position(|l| l.id == line)?;
+    let mut now = marks.clone();
+    for seen in all[..=at].iter().filter(|l| is_message(l)) {
+        if let Some(author) = number(&seen.author).filter(|author| *author != me) {
+            let read = now.entry(author).or_default();
+            *read = (*read).max(seen.at_ms);
+        }
+    }
+    Some(now)
+}
+
+/// Two readings of one conversation as one: for each author the later.
+pub fn both(a: &Marks, b: &Marks) -> Marks {
+    let mut all = a.clone();
+    for (author, at) in b {
+        let read = all.entry(*author).or_default();
+        *read = (*read).max(*at);
+    }
+    all
 }
 
 /// The threads of a conversation that `me` wrote in or is mentioned in.

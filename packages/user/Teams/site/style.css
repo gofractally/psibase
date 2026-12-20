@@ -121,6 +121,12 @@ p {
 #app.with-thread {
     grid-template-columns: 64px 264px minmax(0, 1fr) minmax(320px, 400px);
 }
+/* The sentence of a page that could not start (app.js `#cannot-start`) is no pane: it has the whole place, at any
+   width (a narrow screen draws only the pane in front: below). */
+#app > #cannot-start {
+    display: block;
+    grid-column: 1 / -1;
+}
 .rail {
     background: var(--side-2);
     display: flex;

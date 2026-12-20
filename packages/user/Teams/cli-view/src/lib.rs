@@ -355,7 +355,13 @@ async fn reload(again: bool) {
                 let list = conversations(team);
                 conversation = with(|shown| shown.at.min(list.len().saturating_sub(1)));
                 if let Some((name, _)) = list.get(conversation) {
-                    lines = plugin().lines(id, name.clone()).await?;
+                    lines = plugin().lines(id.clone(), name.clone()).await?;
+                    // (The person is looking at these lines: they are read. The plugin keeps how far.)
+                    if let Some(newest) = lines.last() {
+                        let _ = plugin()
+                            .mark_read(id, name.clone(), newest.id.clone())
+                            .await;
+                    }
                 }
             }
             with(|shown| {
@@ -592,6 +598,11 @@ impl EventsHandler for View {
 
     /// A live note for teammates: a terminal has no introducer to send it by. They read it when they look next.
     async fn tell(&self, _to: Vec<String>, _bytes: Vec<u8>) -> Result<()> {
+        Ok(())
+    }
+
+    /// What waits for the person in the app, for its icon: a terminal view draws none.
+    async fn badge_changed(&self, _badge: pcp::badge::Badge) -> Result<()> {
         Ok(())
     }
 }
