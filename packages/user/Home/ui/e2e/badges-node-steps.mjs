@@ -26,12 +26,24 @@
 //   press(selector, what)    a press in Home's own page; pressed(): how many the person has made
 //   cost(), costs(from)      what the person's browser pushed and asked of the passkey since `from`: { pushes, prompts }
 //   home()                   what Home's page says it holds (window.__home): { account, role, active, badges, apps,
-//                            read, names, off, routes, slots }; null: no page of Home's is up
+//                            read, names, off, written, routes, slots }; null: no page of Home's is up
 //   arrive()                 Home's address with nobody signed in; its words for where the tab is then
+//   firstStay()              { asks, heads } of the first page of Home's, from its load to the next page of Home's
+//                            (null: there was no next)
 //   reloaded(), up()         the browser's reload, to where the new page's own code starts; Home up as the account
 //   reload()                 both
 //   loads()                  how many times a page of Home's was loaded
 //   mark(), asks(from)       a place in the note of the dock's questions; the questions from there on
+//   events(from), states(from)   the events the supervisor's frame told Home's page of from there on ({ app, name,
+//                            at }), and what each host said of itself ({ app, status, session, user, at })
+//   answers(from, app, method)   what the app's plugin answered to each such call of the dock's from there on:
+//                            { ok, said } (the answer's first letters, or why it was refused)
+//   told(from)               everything noted from there on, in the order it came (loads, questions, answers,
+//                            events with their first words, hosts' states)
+//   issue, openLine(what)    the issue a line is OPEN under on head; such a line as it was found: printed in full
+//                            with "OPEN (issue N)", counted apart from what passed and what failed
+//   pageNotes()              everything noted of the page that is up now, its load first: the questions, the events,
+//                            and what each host said of itself ({ kind: "state", app, status, session, at })
 //   sinceLoad()              the questions of the page that is up now
 //   heads()                  how many times Home's own page asked the node for its head (GET /common/tapos/head)
 //   chainTime()              the head's time, in seconds, by a request of the walk's own (not this browser's)
@@ -52,6 +64,9 @@ const rowOf = (app, id) => `#panel-alerts [data-alert-app="${app}"][data-alert-i
 /** The two questions of the common form: Home's own plugin is asked the chain's time, an app's its badge. */
 const TIME = "chain_time";
 const BADGE = "badge";
+const BADGE_CHANGED = "badge_changed";
+/** The event by which Home's own plugin says each later time. */
+const TIME_CHANGED = "chain_time_changed";
 /** Where a device keeps what the person has seen (Home's README, decision 47). */
 const MARKS_KEY = "home.badges.v1";
 /** The one sign Home has for "no network": its tip. */
@@ -139,10 +154,22 @@ export async function signedOut(t) {
     const bell = await bellNow(t);
     check(home.badges.as === null && home.badges.known === false && Object.keys(home.badges.counts).length === 0 && home.badges.unseen === 0 && (!bell || bell.box.width === 0), `1. Home follows nobody's badges and draws no bell (${JSON.stringify(home.badges)}; the bell: ${bell ? Math.round(bell.box.width) : "none"})`);
 }
+/**
+ * 1, AT ITS END: the page that stood with nobody signed in is gone (the tab went on to the sign-up, and a page of
+ * Home's was loaded after it). Whatever it asked while it stood is noted by now: nothing waited for it on a clock.
+ */
+export function leftSignedOut(t) {
+    const stay = t.firstStay();
+    t.need(stay, "no second page of Home's was loaded: what the first asked while it stood cannot be told");
+    const put = stay.asks.filter((one) => isCall(TIME)(one) || isCall(BADGE)(one));
+    t.check(put.length === 0 && stay.heads === 0, `1. for as long as that page stood, until the sign-up took the tab, the dock asked no plugin for the chain's time, no app for a badge${put.length ? ` (NOT ${put.map((one) => `${one.app} ${one.method}`).join(", ")})` : ""}, and the node for no head (${stay.heads})`);
+}
 
 // ---------------------------------------------------------------------------------------------------------
-// 2, 3. SIGNED IN, THE PAGE LOADED ANEW: Home's own plugin is asked the chain's time ONCE, the time is known within a
-// block, and only then each of the account's apps whose switch is on is asked `badge`, ONCE, each as its own view.
+// 2, 3. SIGNED IN, THE PAGE LOADED ANEW: Home's own plugin is asked the chain's time ONCE EACH TIME HOME'S HOST SAYS
+// IT IS LIVE and at nothing else (on a chain the host was found to say "starting, live" twice at a load: so twice), the
+// time is known within a block, and only then each of the account's apps whose switch is on is asked `badge`, ONCE,
+// each as its own view.
 // (That the head is followed by ONE subscription is not to be seen from a page: the supervisor's host keeps its socket
 // in a worker of its own. Home's client plugin's own tests hold that.)
 // ---------------------------------------------------------------------------------------------------------
@@ -154,7 +181,20 @@ export async function askedOnce(t) {
     await t.up();
     const { home, followed, asks, badge } = await askedHere(t);
     const time = asks.filter((one) => one.app === t.dock && isCall(TIME)(one));
-    check(time.length === 1, `2. signed in, Home's own plugin is asked the chain's time once (${time.length} times)`);
+    // (What passed on the dock's own channel, in order, each with its time since the load: said in the check's line.)
+    const notes = t.pageNotes();
+    const own = notes.filter((one) => one.app === t.dock && (one.kind === "state" || one.action === "open" || isCall(TIME)(one)));
+    const said = own.map((one) => `${one.at - notes[0].at} ms ${one.kind === "state" ? `the host says "${one.status}"${one.session === null ? "" : ` (session ${one.session})`}` : one.action === "open" ? "the channel is opened" : `asked ${TIME}`}`);
+    // (ONCE EACH TIME HOME'S HOST SAYS IT IS LIVE, AND AT NOTHING ELSE: each question follows a "live" that came after
+    // the host said something else, and each such "live" is followed by one question.)
+    let [lives, owed, beside, last] = [0, 0, 0, null];
+    for (const one of own) {
+        if (one.kind === "state") {
+            if (one.status === "live" && last !== "live") [lives, owed] = [lives + 1, owed + 1];
+            last = one.status;
+        } else if (isCall(TIME)(one)) owed > 0 ? owed-- : beside++;
+    }
+    check(lives >= 1 && time.length === lives && owed === 0 && beside === 0, `2. signed in, Home's own plugin is asked the chain's time once each time Home's host says it is live, and at nothing else (asked ${time.length} times; the host said "live" ${lives} times; on the dock's own channel: ${said.join("; ")})`);
     check(time.length >= 1 && knownAt - time[0].at <= KNOWN_WITHIN_MS, `2. the time is known within a block of the question (${time.length ? `${knownAt - time[0].at} ms` : "never asked"}; held to ${KNOWN_WITHIN_MS} ms)`);
     check(home.badges.as !== null && t.sameAccount(home.badges.as, t.me), `2. the badges Home follows are the account's own (it says ${home.badges.as})`);
     check(followed.length > 0 && onceEach(badge, followed), `3. each of the account's ${followed.length} apps whose switch is on was asked "${BADGE}" exactly once (${saysTimes(badge)})`);
@@ -222,7 +262,10 @@ export async function ago(t, row) {
     const turned = await comes(t, `the oldest notice of ${name} to say ${next}`, async () => (await agoOf(t, oldest.row)) === next, 100000);
     const then = await t.chainTime();
     const since = timesAsked(t.asks(from.mark), BADGE);
-    check(turned && agoMay(then, oldest.made).includes(next), `5. the oldest notice says "${next}" when the chain is a minute further (it says "${await agoOf(t, oldest.row)}", ${then - oldest.made.to} s after it)`);
+    // (What Home's page was told meanwhile, for whoever reads a failure: the times its own plugin said by itself.)
+    const told = t.events(from.mark).filter((one) => one.app === t.dock && one.name === TIME_CHANGED).length;
+    const hostSaid = t.states(from.mark).filter((one) => one.app === t.dock).map((one) => `"${one.status}"`);
+    check(turned && agoMay(then, oldest.made).includes(next), `5. the oldest notice says "${next}" when the chain is a minute further (it says "${await agoOf(t, oldest.row)}", ${then - oldest.made.to} s after it; meanwhile Home's plugin said a later time to the page ${told} times, and Home's host said of itself: ${hostSaid.join(", ") || "nothing"})`);
     check(t.loads() === from.loads && t.pressed() === from.pressed && Object.keys(since).length === 0 && (await isOpen(t)), `5. by itself, in the list as it stood open: nothing was pressed (${t.pressed() - from.pressed}), nothing loaded again, no app asked again (${saysTimes(since)})`);
     await t.picture("ago");
     return `"${oldest.row.ago}" to "${next}", the device's clock ${Math.round(off / HOUR / 1000)} h ahead`;
@@ -305,6 +348,9 @@ export async function switchedOff(t, row) {
         t.need((await isOn()) === String(!on), `the switch of ${name} is not ${on ? "off" : "on"} in Settings (aria-checked: ${await isOn()})`);
         await t.press(toggle, `Settings, "Badges and alerts": the switch of ${name}`);
         t.need(await comes(t, `the switch of ${name} to be ${on ? "on" : "off"}`, async () => (await isOn()) === String(on)), `the press did not turn the switch of ${name} ${on ? "on" : "off"}`);
+        // (The switch is one of the account's settings: its file is written before the walk goes on, so that what the
+        // write pushes is counted here and not in the step after.)
+        t.need(await comes(t, "the account's settings to be written", async () => (await t.home())?.written === true, 60000), `the account's settings were not written after the switch of ${name} was turned`);
         await t.leaveSettings();
         await t.goHome();
     };
@@ -337,11 +383,43 @@ export async function switchedOff(t, row) {
 
 // ---------------------------------------------------------------------------------------------------------
 // 9. ANOTHER ACCOUNT IN USE: an account the person acts as (`t.role`). In it nothing of the person's own is shown,
-// each of ITS apps is asked once, and what waits for IT is counted; back as the person, the person's own again and
-// nothing of the role's.
+// each of ITS apps is asked as that account, and what waits for IT is counted; back as the person, the person's own
+// again and nothing of the role's.
+// HOW OFTEN AN APP IS ASKED THERE, as it was found on a chain: once at the switch (its host may not have turned to
+// the account yet: such an answer is the person's, and Home drops it), and once for each session of its host after
+// that. So: asked AFTER its host said it runs as that account, and no more often than one more than its host's
+// sessions.
+// WHOSE HALF "one more for the account" IS: Home shows what the app's plugin says. Where the plugin SAID the count (an
+// answer with it, or `badge_changed`) and the icon has none, that is Home's and a failure here. Where the plugin,
+// asked as the account, answers none and says no change, there is nothing Home could show: that line is OPEN under
+// the runner's issue (`t.openLine`, `t.issue`), printed with what the plugin said and counted apart; and where it HOLDS
+// while it is held as open, that is a failure ("no longer open"), so that the mark is taken away the day it is mended.
 // (ANOTHER PERSON SIGNING IN ON THE SAME DEVICE is not walked: walk-lib's sign-up holds that the device has one
 // passkey. The made-up page's walk holds that case.)
 // ---------------------------------------------------------------------------------------------------------
+/** What came on the dock's channel to `app` from `from` on, in the order it came, each with the ms since the first: for whoever reads the run. */
+const channelSaid = (t, from, app) => {
+    const all = t.told(from).filter((one) => one.app === app);
+    const short = (words) => (words.length > 90 ? `${words.slice(0, 90)}…` : words);
+    const one = (said) =>
+        said.kind === "state"
+            ? `its host: "${said.status}" as ${said.user ?? "nobody named"} (session ${said.session ?? "none"})`
+            : said.kind === "ask"
+              ? said.action === "call" ? `asked "${said.method}" (${said.id})` : "the channel is opened" // prettier-ignore
+              : said.kind === "reply"
+                ? `answer (${said.id}): ${said.ok ? short(said.said) : `refused: ${short(said.said)}`}`
+                : `it says "${said.name}"`;
+    const seen = new Set();
+    const once = (said) => {
+        if (said.kind !== "event") return one(said);
+        if (seen.has(`${said.name} ${said.said}`)) return `it says "${said.name}" again, the same`;
+        seen.add(`${said.name} ${said.said}`);
+        return `it says "${said.name}"${said.said ? `: ${said.said}` : ""}`;
+    };
+    return all.map((said) => `${said.at - all[0].at} ms ${once(said)}`).join("; ") || "nothing";
+};
+/** The count an answer to `badge` begins with; null: it says none that can be read. */
+const countSaid = (answer) => (answer.ok ? Number(/^\{"count":(\d+)/.exec(answer.said)?.[1] ?? NaN) : NaN);
 export async function inRole(t, row) {
     const { check, role } = t;
     const name = t.names[row.app] ?? row.app;
@@ -354,14 +432,60 @@ export async function inRole(t, row) {
         return home?.read === true && home.badges.known === true && home.badges.as !== null && t.sameAccount(home.badges.as, role.account);
     });
     await t.goHome();
-    const there = await askedHere(t, mark);
-    check(there.followed.length > 0 && onceEach(there.badge, there.followed), `9. as ${role.account}, each of ITS ${there.followed.length} apps is asked "${BADGE}" once (${saysTimes(there.badge)})`);
+    const followed = followedOf(await t.home());
+    /** Of one app since the switch: how often it was asked, how many sessions its host said, and whether its last question came after its host said it runs as the account. */
+    const askedAs = (app) => {
+        const all = t.told(mark).filter((one) => one.app === app);
+        const states = all.filter((one) => one.kind === "state");
+        const asks = all.filter((one) => one.kind === "ask" && isCall(BADGE)(one));
+        const turned = states.find((one) => one.user !== null && t.sameAccount(one.user, role.account));
+        // (A host that is "starting" on no session yet says 0: that is no session of it.)
+        // (And what its plugin answered to the last of them: for whoever reads the run.)
+        const last = asks.at(-1);
+        const answer = last && all.find((one) => one.kind === "reply" && one.id === last.id && one.at >= last.at);
+        const answered = !answer ? "no answer" : answer.ok ? `answered ${answer.said.slice(0, 60)}` : `refused: ${answer.said.slice(0, 100)}`;
+        return { asks: asks.length, sessions: new Set(states.map((one) => one.session).filter((session) => session)).size, after: !!turned && asks.some((one) => one.at >= turned.at), answered };
+    };
+    await comes(t, `each of the ${followed.length} apps of ${role.account} to be asked "${BADGE}" once its host runs as that account`, async () => followed.every((app) => askedAs(app).after), 30000);
     await iconInFront(t, row, name);
     const bell = await bellCount(t);
     check((await countOf(t, row.app)) === null && (bell === undefined || bell === null), `9. nothing of the person's is shown there: the icon of ${name} has no number (${(await countOf(t, row.app)) ?? "none"}), the bell none (${bell ?? "none"})`);
+    const raisedAt = t.mark();
     await t.raise(row, role.account);
-    check(await comes(t, `the icon of ${name} to say 1`, async () => (await countOf(t, row.app)) === "1"), `9. one more for ${role.account}: the icon of ${name} says 1 (it says ${(await countOf(t, row.app)) ?? "nothing"})`);
-    check(await comes(t, "the bell to say 1", async () => (await bellCount(t)) === "1"), `9. and the bell says 1 (it says ${(await bellCount(t)) ?? "nothing"})`);
+    const came = await comes(t, `the icon of ${name} to say 1`, async () => (await countOf(t, row.app)) === "1");
+    // (How often each app was asked in the account, now that its hosts have had the time to settle.)
+    const times = followed.map((app) => ({ app, ...askedAs(app) }));
+    check(
+        followed.length > 0 && times.every((one) => one.after && one.asks <= one.sessions + 1),
+        `9. as ${role.account}, each of ITS ${followed.length} apps is asked "${BADGE}" once its host runs as that account, and no more often than once at the switch and once for each session of its host (${times.map((one) => `${one.app} ${one.asks}, ${one.sessions} session${one.sessions === 1 ? "" : "s"}${one.after ? "" : ", NOT as the account"}, ${one.answered}`).join("; ")})`,
+    );
+    if (came) {
+        // (The line is held as OPEN on head, by the runner's mark: where it holds, that mark is to be taken away.)
+        check(false, `9. NO LONGER OPEN (issue ${t.issue}): one more for ${role.account} is counted, the icon of ${name} says 1; this walk still holds that line as open`);
+        check(await comes(t, "the bell to say 1", async () => (await bellCount(t)) === "1"), `9. and the bell says 1 (it says ${(await bellCount(t)) ?? "nothing"})`);
+    } else {
+        // (WHOSE HALF. What the app's plugin said to the dock after the raise: a count in an answer, or a change by itself.)
+        const answered = t.answers(raisedAt, row.app, BADGE).some((one) => countSaid(one) >= 1);
+        const changed = t.told(raisedAt).some((one) => one.kind === "event" && one.app === row.app && one.name === BADGE_CHANGED);
+        const said = `on the dock's channel to ${name} since the switch: ${channelSaid(t, mark, row.app)}`;
+        if (answered || changed) check(false, `9. one more for ${role.account}: the icon of ${name} says 1 (it says ${(await countOf(t, row.app)) ?? "nothing"}, though its plugin said the count; Home holds ${JSON.stringify((await t.home())?.badges)}; ${said})`);
+        else {
+            // (The account is left and entered again, so that the app is asked anew now that it waits.)
+            const again = t.mark();
+            await role.leave();
+            await role.enter();
+            await t.goHome();
+            await comes(t, `${name} to be asked "${BADGE}" anew as ${role.account}`, async () => {
+                const all = t.told(again).filter((one) => one.app === row.app);
+                const turned = all.find((one) => one.kind === "state" && one.user !== null && t.sameAccount(one.user, role.account));
+                return !!turned && t.answers(again, row.app, BADGE).length > 0 && all.some((one) => one.kind === "reply" && one.at >= turned.at);
+            });
+            const anew = t.answers(again, row.app, BADGE);
+            const shows = await comes(t, `the icon of ${name} to say 1`, async () => (await countOf(t, row.app)) === "1", 5000);
+            if (shows) check(false, `9. one more for ${role.account} is shown only once the account is entered again: the icon of ${name} says 1 then, and its plugin said no "${BADGE_CHANGED}" when it came (${said})`);
+            else t.openLine(`9. one more for ${role.account}: the icon of ${name} says 1 (it says nothing, and it is not Home's to count: asked as that account, the plugin of ${name} says none and said no "${BADGE_CHANGED}" after it). ${said}. Left and entered again, asked anew, it answered: ${anew.map((one) => (one.ok ? one.said.slice(0, 60) : `refused: ${one.said.slice(0, 60)}`)).join(" | ") || "nothing"}`);
+        }
+    }
     await t.picture("role");
     await role.leave();
     await t.until("Home to follow the person's own badges again", async () => {
@@ -374,7 +498,7 @@ export async function inRole(t, row) {
     const rows = list.rows.filter((one) => one.app === row.app);
     check(rows.length === mine.made, `9. and the list has the person's ${mine.made} notices of ${name}, not the role's (${rows.length})`);
     await closeList(t);
-    return `as ${role.account} and back`;
+    return came ? `as ${role.account} and back` : `as ${role.account} and back; what waits for ${role.account} was not counted (see the lines above)`;
 }
 
 // ---------------------------------------------------------------------------------------------------------
