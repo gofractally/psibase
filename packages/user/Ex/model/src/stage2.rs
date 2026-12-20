@@ -539,6 +539,13 @@ impl Run {
         if now <= m2.time && !again {
             return Ok(());
         }
+        // The average is a logarithm of the two reserves: of an emptied reserve there is
+        // none, and the step is refused as arithmetic that does not hold is. No play of the
+        // rules empties one (stage 1 keeps an atom of each); a build with a fault planted in
+        // stage 1 does (MinPoolIgnored), and the model refuses there, it does not stop.
+        if x == 0 || y == 0 {
+            return no("overflow");
+        }
         let dt = if f.has(Fault::ClockIgnoresGap) {
             1
         } else if again {

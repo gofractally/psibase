@@ -1055,3 +1055,27 @@ fn an_entry_in_proportion_refuses_its_question_before_its_clock_step() {
     assert_eq!(ask(planted, 1, 99, 5), "overflow");
     assert_eq!(ask(planted, 1, 2, 0), "overflow");
 }
+
+/// THE CLOCK STEP OF AN EMPTIED POOL REFUSES; IT DOES NOT STOP THE PROGRAM. The average is
+/// a logarithm of the two reserves, and of an emptied reserve there is none. No play empties
+/// one (stage 1 keeps an atom of each): A STATE BY HAND does, `clock-average` after its two
+/// takes with one reserve put at nothing, and so does a build with stage 1's planted
+/// MinPoolIgnored, which the stress crate plays (`every_planted_fault_is_found_by_its_
+/// strategy`). A second later the clock step is due: the action is refused `overflow`, as
+/// arithmetic that does not hold is. A build without that line stops in the logarithm's own
+/// assertion, and this test is red by it.
+#[test]
+fn the_clock_step_of_an_emptied_pool_refuses() {
+    let poke = Action::Two(ex_model::stage2::Action2::Poke { market: 1 });
+    for base in [true, false] {
+        let mut m = at("clock-average", 3, Faults::NONE);
+        let mk = m.markets.get_mut(&1).unwrap();
+        if base {
+            mk.x = 0;
+        } else {
+            mk.y = 0;
+        }
+        let answer = m.step(1012, "dave", &poke).map(|_| ());
+        assert_eq!(answer, Err("overflow".to_string()), "base emptied: {base}");
+    }
+}
