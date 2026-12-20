@@ -19,6 +19,8 @@
 //     until then is given). It is right whenever the list is drawn: when it opens, and at each new value.
 //   - WHOEVER DRAWS IS TOLD ONLY WHEN WHAT A PERSON IS SHOWN IS ANOTHER (`subscribe`): a block that reveals nothing,
 //     and a value said again as it was, tell nobody.
+//   - WHAT IS NEW at a step of an app's follower is handed on, once (`announce`): the system's notifications are
+//     raised from it (notify-core.ts), and nothing of that is decided here.
 // NO TIMER, NO SECOND ASK: what changes anything here is an app's value, the chain's time, or the person's press.
 // AN ACCOUNT IS COMPARED BY ITS NUMBER, never as text: two spellings of one account are one account.
 import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
@@ -48,6 +50,8 @@ export type BadgesDeps = {
     kept: { read(account: string): Map<string, Marks>; write(account: string, marks: ReadonlyMap<string, Marks>): void };
     /** An app's own origin, as `location.origin` gives one. */
     origin(app: string): string;
+    /** Handed the notices of `app` that are NEW at a step of its follower (its `announced`), newest first, once: for whoever raises the system's notifications (notify-core.ts). */
+    announce?(app: string, notices: readonly BadgeNotice[]): void;
 };
 
 export type Badges = ReturnType<typeof badges>;
@@ -126,6 +130,7 @@ export const badges = (deps: BadgesDeps) => {
             marks.set(app, now);
             keep();
         }
+        if (picture.announced.length) deps.announce?.(app, picture.announced);
         if (another) emit();
     };
 

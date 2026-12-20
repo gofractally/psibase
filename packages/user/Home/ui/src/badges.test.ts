@@ -37,6 +37,7 @@ const world = (options: { user: string; says: Record<string, unknown>; time?: nu
     let says = new Map(Object.entries(options.says));
     let time = options.time;
     const asked: string[] = [];
+    const announced: string[] = [];
     const heard = new Map<string, Set<(args: unknown) => void>>();
     const sessions = new Set<() => void>();
     const watchers = new Set<(now: Live<number>) => void>();
@@ -66,12 +67,15 @@ const world = (options: { user: string; says: Record<string, unknown>; time?: nu
         },
         kept: keptMarks(store, options.chain ?? "chain-a"),
         origin: options.origin ?? ((app) => `https://${app}.example.org`),
+        announce: (app, notices) => void announced.push(`${app} ${notices.map((one) => one.id).join(",")}`),
     };
     return {
         deps,
         store,
         /** Each `badge` that was asked: of which app, in order. */
         asked,
+        /** Each time notices were handed on to be announced: the app, and their ids, newest first. */
+        announced,
         /** The app's plugin says another value (its `badge_changed`, the whole new value). */
         say(app: string, value: unknown) {
             says.set(app, value);
@@ -506,6 +510,31 @@ for (const [kind, draw] of [
                 draws = 0;
                 keeper.follow(null, APPS);
                 expect(draws).toBe(0);
+            });
+        });
+
+        describe("what is handed on to be announced", () => {
+            const MORE = () => ({ count: 4, notices: [notice(50, T - 1), ...(SAYS().wallet1 as { notices: SaidNotice[] }).notices] });
+            it("what was there when the device first looked is not news; what an app says after that is handed on once, under its app", async () => {
+                const { w } = await begun();
+                expect(w.announced).toEqual([]);
+                w.say("wallet1", MORE());
+                expect(w.announced).toEqual(["wallet1 50"]);
+                // (The same value said again, and a block that reveals nothing: nothing is new.)
+                w.say("wallet1", MORE());
+                w.block(T + 30);
+                expect(w.announced).toEqual(["wallet1 50"]);
+            });
+            it("on a device that kept how far an app was shown, what the app says beyond that is handed on at its first answer, the newest first", async () => {
+                const first = await begun({ says: { wallet1: { count: 1, notices: [notice(38, T - 3 * DAY)] } } });
+                const { w } = await begun({ store: first.w.store, says: { wallet1: MORE() } });
+                expect(w.announced).toEqual(["wallet1 50,41"]);
+            });
+            it("an app that is followed no longer hands nothing on", async () => {
+                const { w, keeper } = await begun();
+                keeper.follow(ME, ["talk3"]);
+                w.say("wallet1", MORE());
+                expect(w.announced).toEqual([]);
             });
         });
 
