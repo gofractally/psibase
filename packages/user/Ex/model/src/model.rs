@@ -1301,7 +1301,16 @@ impl Run {
             left: amount,
             ..Legs::default()
         };
-        let hidden = f.has(Fault::TimeMatters) && self.time >= 2_000_000_000;
+        let hidden = (f.has(Fault::TimeMatters) && self.time >= 2_000_000_000)
+            || f.has(Fault::TakeSkipsLevels);
+        // PLANTED (TakeFeeRoundsDown): the fee of every leg rounded down.
+        let leg_fee = move |a: u64| {
+            if f.has(Fault::TakeFeeRoundsDown) {
+                (a as u128 * ppm as u128 / 1_000_000) as u64
+            } else {
+                fee(a, ppm)
+            }
+        };
         while l.left > 0 && l.used < max {
             let found = if hidden { None } else { self.m.best(mk, book) };
             if let (false, Some((key, g))) = (buy, found) {
@@ -1364,7 +1373,7 @@ impl Run {
                             break;
                         }
                         let dy = narrow(buy_cost(x, y, dx, f))?;
-                        let fee = fee(dy, ppm);
+                        let fee = leg_fee(dy);
                         spent += dy as u128 + fee as u128;
                         if spent > funds {
                             return no("insufficient funds");
@@ -1406,7 +1415,7 @@ impl Run {
                             l.k2_cut = true;
                             break;
                         }
-                        let fee = fee(dx, ppm);
+                        let fee = leg_fee(dx);
                         spent += dx as u128 + fee as u128;
                         if spent > funds {
                             return no("insufficient funds");
@@ -1480,7 +1489,7 @@ impl Run {
                 l.k2_cut = true;
                 break;
             }
-            let fee = fee(gives, ppm);
+            let fee = leg_fee(gives);
             spent += gives as u128 + fee as u128;
             if spent > funds {
                 return no("insufficient funds");

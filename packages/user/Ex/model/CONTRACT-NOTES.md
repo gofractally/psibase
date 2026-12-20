@@ -6646,3 +6646,79 @@ WHICH OF TABLE P'S DIFFERING VALUES ARE THE OWNER'S OWN, by P's own Source colum
   is filled by the same part in each payout, `redeem_fifo` false); `position_cap_ppm`,
   `protect_weakest` (D7a, D25; both off here, absent in T). `exit_gap_cap` 600 (D9) is the
   same number as T's `redeem_gap_cap`.
+
+## 19 Dec, 23:05: THE JUDGE: streams with no borrow through this model and the tested one
+
+`model/judge/judge.rs`. One stream of actions (in this model's terms) goes through this model
+and through the tested model T (`Params::r4()`, taken by path, unchanged; nothing is written
+into its folder), and after every step every balance and every fill of the two are compared.
+It is in no manifest of the repo: it is built from a scratch manifest under `model/target/`
+whose text is at the top of the file. A stream holds time, pokes, takes, resting orders, lend
+orders, cancels, pool entry and exit. NO BORROW. Each mapping (people, tokens, time, the price
+grid, orders, takes, makers' payment, shares, the fee pots) is written at the top of the file
+and at the function that makes it.
+
+WHAT AGREES TO THE ATOM (pool of 1,000,000,000 base and 150,000,000,000 quote, fee 0.1%):
+- one take from equal pools, 48 sizes from 10,000 to 1,000,000 base atoms, buys and sells:
+  what moves, what the pool holds after, and each fee by its own rule on the same amount;
+- every person's balances, shares and the pool's base after every step of: 24 pool takes by
+  two people with waits and pokes between; an ask above and a bid below the pool, taken in
+  part by four takes and cancelled; the same with lend orders; two entries in proportion; a
+  request to leave, 600 seconds, a collect, a day, a poke; the creator leaving in part.
+  "Exact" here is after the differences below are added, each checked where it arises.
+- THE GAP CAP of leaving is the same 600 seconds in both: after a day's wait both pools hold
+  1,004,302,205 base atoms (with our planted "a slice paid for the whole gap": 1,003,000,000).
+
+THE DIFFERENCES IT FOUND (each has a test named `finding_...` that holds its stream and its
+figures; mended in neither model):
+1. THE FEE'S BASE. Here the fee is a part of what reaches the pool or the makers, on top,
+   rounded up. There it is the same part of what the taker hands over, inside it. A buy of
+   1,000,000 base atoms from the first pool: fee 150,151 quote atoms here, 150,301 there. A
+   sell of 1,000,000: 1,000 base atoms here, 1,002 there. r4 section 7 says who pays and who
+   gets it, not of which amount.
+2. THE POOL'S ROUNDING. Both round each pool leg in the pool's favour. Here the atom stays
+   (the next leg is priced from the reserves as they stand); there the pool is priced from
+   a product it keeps (set when the pool is made and when shares enter), so the next leg
+   gives it back. After the 24 legs of the pool
+   stream our pool holds 12 quote atoms more. Never fewer.
+3. A PART FILL'S ATOM. A take that fills an order in part pays the order's price rounded up
+   to an atom. There the maker gets that atom. Here a claim pays whole atoms of what the
+   order earned and the rest goes to the pool's fee pot when the level empties (stage 1's
+   rule for a level's dust). In the order stream: 3 atoms.
+4. THE HAND-OVER. Where a pool leg ends before an order, the two can end it one base atom
+   apart (here the price is read from the two reserves the leg leaves; there from one
+   reserve and the product it keeps, `v_lim`). In the order stream the buy that reaches the ask moves
+   832,293 base atoms through the pool in both; the sell that reaches the bid 466,669 here
+   and 466,670 there.
+5. FAR FROM THE AVERAGE T adds a surcharge (r4 section 6); here it is switched off (table P,
+   D4). A buy of 4,000,000 base atoms from the first pool (the price moves 0.8%): surcharge
+   658,501 quote atoms there on top of the fee; a sell of 4,000,000: 4,333 base atoms. The
+   judge stops there. The streams that agree stay within about 0.2% of the average.
+6. THE LEAST LEND ORDER. A lend bid for 1,000,000 base atoms at 149.75 (149,750,000 quote
+   atoms) is taken there (least 10,000 atoms) and refused here (`lend too small`: least a
+   thousandth of the pool's reserve, D20). The judge stops there.
+7. A NEWCOMER AND THE FEE POT. After one buy of 500,000 base atoms, an entry of 5,000,000
+   base atoms pays 750,750,902 quote atoms here and 750,750,526 there for the same shares:
+   here the newcomer pays for his part of the fees already earned (the pot is counted in the
+   proportion), there for his part of the reserves alone. The judge stops there. NOT LOOKED
+   AT YET: who gets T's fees when shares leave.
+8. A LEAVER'S LAST ATOM. Entry of 5,000,000 base atoms, a request to leave with 2,000,000
+   shares, 600 seconds, a collect, a day, a second collect: all agrees up to the second
+   collect, after which the leaver holds one base atom more here. The judge stops there.
+   NOT LOOKED AT YET: which rounding of the two it is.
+
+NOT COMPARED (said so, not hidden): the averages themselves and the speed limit (no stream
+goes near it); more than one order at a price or more than one price a side; an order filled
+whole; a take that is filled in part only; entry and exit after the first difference of 7.
+
+THE PLANTED FAULTS, all in THIS model's `src`, each turning the judge red in a test:
+- a fee rounded the other way: `TakeFeeRoundsDown` (NEW, family take-pool);
+- a level skipped in a take: `TakeSkipsLevels` (NEW, family take-level);
+- the pool's leg one atom off: `PoolBuyRoundsDown`, `PoolSellRoundsUp`;
+- and, for the other assertions: `TakeBuyRoundsDown`, `TakeSellRoundsUp`, `CancelPaysTwice`,
+  `CancelKeepsR`, `EnterProportionSidesSwapped`, `SliceIgnoresGapCap`; for the findings'
+  figures: `DustKept`, `TakeFeeNotTaken`, `LendTooSmallOff`, `ProportionWithoutPot`.
+A standing check "time and pokes alone move nothing" was written and taken out again: no
+planted fault of ours turns it red (time and pokes are in the streams above instead).
+
+The heading of the section before this one says 22:45; the clock said 22:43.

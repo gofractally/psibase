@@ -330,6 +330,8 @@ faults! {
     DebtLimitOfReserve = "creation", "the debt limit is read of the pool's whole reserve, not of the reserve above its floor (before 19 Dec's ruling C): by 9m's borrow, the slice's cut, C3's `at its limit` and the leaver's-wait trial";
     InterestPastSellable = "", "C4b does not ask whether the tokens are there at the pool as it stands: a clock step's interest may put what is lent over what the pool can sell above its floor";
     ClockK1ChargedOnly = "", "K1c follows only a clock step whose interest was due (before 19 Dec's ruling C): a position the slice's thinning put outside waits for the next step that charges or the next taker";
+    TakeFeeRoundsDown = "take-pool", "a take's fee rounded down";
+    TakeSkipsLevels = "take-level", "a take passes over the book's levels and fills from the pool alone";
 }
 
 /// A set of planted faults. Run 5, 19 Dec (the coordinator's "widening the planted-fault
