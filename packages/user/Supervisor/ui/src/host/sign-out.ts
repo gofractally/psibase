@@ -84,7 +84,8 @@
 //     too, as far as this frame can: its cookie is dropped (the cookie is the browser's, whoever's storage this
 //     is). The token is retired only where THIS frame's key store holds it (`endSessionAs`: a key store that
 //     knows nobody at the app has no token to give up); one the sign-in pages' own key store holds is not
-//     retired from here, and their record, which never lists this host, does not lead them to it either.
+//     retired from here. THEY retire it: a sign-in page, as it starts, logs this host out where its key store
+//     has it entered as an account its record marks as signed out (../left-list.ts `endOwn`).
 import { DOCK_APP, originOfApp, serviceFromOrigin, SUPERVISOR_APP } from "./origin";
 
 /** The sign-in pages' record of accounts (sign-in/device.ts). */

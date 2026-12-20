@@ -506,6 +506,10 @@ describe("the chooser's row", () => {
         // And the session of each app taken up so is ended from the page's side: its key store's part where it has a session to call by, and the app's own host's cookie.
         expect(main).toMatch(/const leftElsewhere = window\.top === window \? takeUpLeft\(/);
         expect(main).toMatch(/await endLeft\(leftElsewhere, \{ logout: session \? logoutFor : undefined, drop: async \(app\) => dropHostSession\(await resolveAppOrigin\(app\)\) \}\);/);
+        // And THIS HOST'S OWN, right after those and before anything is decided: on a page of its own, with a session to call the plugins by, by the record's marks and the page's key store; logged out as THIS host, not as the app the page was opened for.
+        expect(main).toMatch(
+            /await endLeft\(leftElsewhere, [^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*if \(session && window\.top === window\)\s*await endOwn\(\{ signedOut: signedOutAccounts, entered: enteredHereAs, logout: \(\) => logoutFor\(SUPERVISOR_APP\) \}\)\.catch\(/,
+        );
     });
 
     it('ANOTHER WAY THAN THE PASSKEY ("Other options" pressed): a row that logs in says so and its press is the secret key; a row that is entered is as it was', () => {

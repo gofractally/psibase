@@ -11,12 +11,16 @@
 //   - THE SUPERVISOR'S OWN HOST has a session too. A sign-in page that brings an account to the browser by its
 //     passkey signs THIS host in as it (sign-in/device.ts `claimByName`, `syncAccounts`: `adoptFromVault("supervisor",
 //     ...)`), one account at a time, and its record of which app is entered as whom does not list it (`bring`).
+//   - A FRAME WHOSE STORAGE THE BROWSER KEEPS APART has a key store of its own and sees no record (`apart`): what
+//     the sign-in pages' key store holds, this host's session among it, is out of its reach. The cookies are the
+//     browser's, one set for both.
 // What is under test is everything between the dock's page asking and those effects, and what a sign-in page then
-// does with what the frame noted for it (../left-list.ts `takeUpLeft`, `endLeft`, as sign-in/main.ts wires them).
+// does with what the frame noted for it and with its own record's marks (../left-list.ts `takeUpLeft`, `endLeft`,
+// `endOwn`, as sign-in/main.ts wires them).
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { endLeft, forgetLeft, noteLeft, noteSignedOut, takeLeft, takeSignedOut, takeUpLeft } from "../left-list";
-import { accountFor, appsEnteredAs, markSignedOut, rememberChoice, signedOutHere } from "../sign-in/device";
+import { endLeft, endOwn, forgetLeft, noteLeft, noteSignedOut, takeLeft, takeSignedOut, takeUpLeft } from "../left-list";
+import { accountFor, appsEnteredAs, markSignedOut, rememberChoice, signedOutAccounts, signedOutHere } from "../sign-in/device";
 import { serviceFromOrigin } from "./origin";
 import { browserDoors, dropHostSession, endSession, endSessionAs, notes, signOutOf } from "./sign-out";
 
@@ -24,20 +28,24 @@ const MINE = "https://supervisor.net.test";
 const originOf = (app: string) => `https://${app}.net.test`;
 const RECORD = "psibase.accounts.v1";
 
-const world = () => {
+/** What two key stores of one browser have in common: the node, the hosts' cookies, the vault's keys. */
+type Same = { live: Map<string, string>; cookies: Map<string, string>; keys: Set<string>; down: Set<string>; count: { made: number } };
+
+/** `same`: ANOTHER KEY STORE of the browser `same` is of, over the same node, cookies and vault. */
+const world = (same?: Same) => {
     /** The node: the tokens it takes, and each account's figures. */
-    const live = new Map<string, string>();
+    const live = same?.live ?? new Map<string, string>();
     const figures: Record<string, string> = { alice: "1,000 AURUM", bob: "7 AURUM", carol: "0 AURUM" };
     /** The browser: each app host's session cookie; the vault's keys; the key store. */
-    const cookies = new Map<string, string>();
-    const keys = new Set<string>();
+    const cookies = same?.cookies ?? new Map<string, string>();
+    const keys = same?.keys ?? new Set<string>();
     const entered = new Map<string, string>();
     const tokens = new Map<string, string>();
     /** The hosts that do not answer (a request to one fails). */
-    const down = new Set<string>();
+    const down = same?.down ?? new Set<string>();
     /** An app at which the key store's part never comes back: where the frame is when its tab is closed. */
     const stuck = { at: undefined as string | undefined };
-    let made = 0;
+    const count = same?.count ?? { made: 0 };
     const logout = (app: string) => {
         const user = entered.get(app);
         if (user) {
@@ -50,6 +58,7 @@ const world = () => {
         entered.delete(app);
     };
     return {
+        same: { live, cookies, keys, down, count } as Same,
         cookies,
         keys,
         entered,
@@ -61,7 +70,7 @@ const world = () => {
             let token = tokens.get(`${account} ${app}`);
             if (!token) {
                 if (!keys.has(account)) throw new Error("No key for this account");
-                token = `token-${++made}`;
+                token = `token-${++count.made}`;
                 live.set(token, account);
             }
             const before = entered.get(app);
@@ -92,7 +101,7 @@ const world = () => {
             }
             let token = tokens.get(`${account} supervisor`);
             if (!token) {
-                token = `token-${++made}`;
+                token = `token-${++count.made}`;
                 live.set(token, account);
             }
             tokens.set(`${account} supervisor`, token);
@@ -157,12 +166,19 @@ const signOut = (w: ReturnType<typeof world>, origin: string) =>
         MINE,
     );
 
-/** A sign-in page starts (sign-in/main.ts `start`): what was noted is taken up into its record, and each such app's session is ended from its side. Answers the apps whose host kept its session. */
-const signInPage = (w: ReturnType<typeof world>) =>
-    endLeft(takeUpLeft({ entered: appsEnteredAs, leave: (app) => rememberChoice(app, undefined), mark: (account) => markSignedOut(account, true) }), {
+/**
+ * A sign-in page starts (sign-in/main.ts `start`), its key store being `w`: what was noted is taken up into its record,
+ * and each such app's session is ended from its side; then this host's own, where its key store still has it as an
+ * account its record marks as signed out. Answers the apps whose host kept its session.
+ */
+const signInPage = async (w: ReturnType<typeof world>) => {
+    const standing = await endLeft(takeUpLeft({ entered: appsEnteredAs, leave: (app) => rememberChoice(app, undefined), mark: (account) => markSignedOut(account, true) }), {
         logout: (app) => w.supervisor.hostSignOut(originOf(app)),
         drop: (app) => dropHostSession(originOf(app)),
     });
+    await endOwn({ signedOut: signedOutAccounts, entered: async () => w.entered.get("supervisor"), logout: () => w.supervisor.hostSignOut(MINE) }).catch(() => undefined);
+    return standing;
+};
 
 describe("after Sign out in Home", () => {
     let w: ReturnType<typeof world>;
@@ -256,6 +272,90 @@ describe("after Sign out in Home", () => {
         expect(takeLeft()).toEqual([]);
         // (Bob's app, which none of this was about, is as it was.)
         expect(w.personal("tokens")).toBe("7 AURUM");
+    });
+
+    /**
+     * THE FRAME UNDER HOME'S PAGE WHERE THE BROWSER KEEPS A FRAMED ORIGIN'S STORAGE APART: a key store of its own, which
+     * the vault's word entered at the dock as alice and which never heard of this host; no record. `page()`: a sign-in
+     * page is opened, which has the record and the key store the sign-in pages always had (`w`).
+     */
+    const apart = () => {
+        const record = window.localStorage.getItem(RECORD)!;
+        const frame = world(w.same);
+        frame.enter("home", "alice");
+        window.localStorage.removeItem(RECORD);
+        return {
+            frame,
+            page: () => {
+                window.localStorage.setItem(RECORD, record);
+                return signInPage(w);
+            },
+        };
+    };
+
+    it("THE FRAME'S KEY STORE IS NOT THE SIGN-IN PAGES' (kept apart): the frame has this host drop its cookie and cannot give up a token it does not hold; THE NEXT SIGN-IN PAGE GIVES IT UP, and from then the node takes nothing of the account that left", async () => {
+        const held = w.tokenAt("supervisor");
+        const { frame, page } = apart();
+        expect(await signOut(frame, originOf("home"))).toBe(true);
+        expect(w.personal("supervisor")).toBe("sign-in required");
+        // (As far as the frame reaches: the token is in the sign-in pages' key store, and the node takes it still.)
+        expect(w.whose(held)).toBe("alice");
+        expect(w.tokens.get("alice supervisor")).toBe(held);
+        expect(await page()).toEqual([]);
+        expect(w.whose(held)).toBeUndefined();
+        expect(w.tokens.has("alice supervisor")).toBe(false);
+        expect(w.entered.has("supervisor")).toBe(false);
+        expect(w.nodeTakes("alice")).toBe(false);
+        // (Bob, whom none of this was about, is as he was.)
+        expect(w.personal("tokens")).toBe("7 AURUM");
+        expect(w.nodeTakes("bob")).toBe(true);
+    });
+
+    it("KEPT APART, AND THE SIGN-IN PAGES' KEY STORE HAS THIS HOST AS ANOTHER ACCOUNT (the one brought last): the sign-in page leaves that account's token and its entry as they are", async () => {
+        w.bring("bob");
+        const held = w.tokenAt("supervisor");
+        const { frame, page } = apart();
+        expect(await signOut(frame, originOf("home"))).toBe(true);
+        // (The frame, which cannot tell whose this host's cookie is, had it dropped: nobody is signed in MORE by that.)
+        expect(w.cookies.has("supervisor")).toBe(false);
+        expect(await page()).toEqual([]);
+        expect(signedOutHere("alice")).toBe(true);
+        expect(w.entered.get("supervisor")).toBe("bob");
+        expect(w.tokens.get("bob supervisor")).toBe(held);
+        expect(w.whose(held)).toBe("bob");
+    });
+
+    it("AN ACCOUNT THE RECORD MARKS AS SIGNED OUT, WITH NOTHING NOTED (it signed out before this host's session was ended with it): the next sign-in page ends this host's session, by the mark and its key store alone", async () => {
+        const held = w.tokenAt("supervisor");
+        markSignedOut("alice", true);
+        expect(await signInPage(w)).toEqual([]);
+        expect(w.personal("supervisor")).toBe("sign-in required");
+        expect(w.cookies.has("supervisor")).toBe(false);
+        expect(w.whose(held)).toBeUndefined();
+        expect(w.tokens.has("alice supervisor")).toBe(false);
+        expect(w.entered.has("supervisor")).toBe(false);
+    });
+
+    it("NOBODY IS MARKED: a sign-in page leaves this host's session as it is", async () => {
+        const held = w.tokenAt("supervisor");
+        expect(await signInPage(w)).toEqual([]);
+        expect(w.personal("supervisor")).toBe("1,000 AURUM");
+        expect(w.tokenAt("supervisor")).toBe(held);
+        expect(w.entered.get("supervisor")).toBe("alice");
+    });
+
+    it("THIS HOST DOES NOT ANSWER THE SIGN-IN PAGE: nothing is forgotten, and the next sign-in page ends it (no note is needed: the mark and the key store say it again)", async () => {
+        markSignedOut("alice", true);
+        w.down.add("supervisor");
+        expect(await signInPage(w)).toEqual([]);
+        expect(w.entered.get("supervisor")).toBe("alice");
+        expect(w.cookies.has("supervisor")).toBe(true);
+        expect(takeLeft()).toEqual([]);
+        w.down.delete("supervisor");
+        expect(await signInPage(w)).toEqual([]);
+        expect(w.entered.has("supervisor")).toBe(false);
+        expect(w.tokens.has("alice supervisor")).toBe(false);
+        expect(w.cookies.has("supervisor")).toBe(false);
     });
 
     it("A SECOND PERSON WHO THEN SIGNS IN IS SHOWN NONE OF THE FIRST PERSON'S FIGURES: not at an app the first one had open, under Home or at its own address, and no sign-in page enters one as the first again", async () => {
