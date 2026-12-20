@@ -1157,7 +1157,8 @@ fn what_is_held_follows_the_wallets_word_and_is_read_when_the_wallet_falls_silen
 /// never again (two signatures gathered and the call still empty on the
 /// open view); the call said from something read for it instead of from
 /// what the plugin holds; a deposit asked about again though the service
-/// said it was credited.
+/// said it was credited; a query of more than is held answered without
+/// the rest, or by asking again for what is held too.
 #[test]
 fn a_batchs_detail_is_read_when_shown_and_again_when_the_service_says_the_batch_and_its_call_is_said_from_what_is_held(
 ) {
@@ -1295,6 +1296,19 @@ fn a_batchs_detail_is_read_when_shown_and_again_when_the_service_says_the_batch_
     let said = credited.read(&last(c).expect("said").answer);
     assert_eq!(said["data"]["credited"], json!([true, true]), "{said}");
     assert!(queries().is_empty(), "the service said it: nothing is read");
+    // WHAT IS NOT HELD IS ASKED OF THE QUERY SERVICE, and that alone: of
+    // three deposits two are held (one read, one the service said), so
+    // the one read is about the third, and the answer joins the three.
+    let more = open(15, credited.request(r#"{"ids": [1, 3, 4]}"#));
+    let asked = serve_with(&node);
+    assert_eq!(asked.len(), 1, "one read, of what is not held: {asked:?}");
+    assert!(asked[0].contains("credited(ids: [4])"), "{asked:?}");
+    let said = credited.read(&last(more).expect("with the one read").answer);
+    assert_eq!(
+        said["data"]["credited"],
+        json!([true, true, false]),
+        "{said}"
+    );
     let many: Vec<u64> = (1..=33).collect();
     let too_many = open(12, credited.request(&json!({ "ids": many }).to_string()));
     let said = credited.read(&last(too_many).expect("refused").answer);
