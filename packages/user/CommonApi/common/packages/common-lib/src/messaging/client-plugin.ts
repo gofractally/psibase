@@ -468,3 +468,18 @@ export const buildClientPluginMessage = (
     payload: ClientPluginPayload,
 ): ClientPluginMessage => ({ type: CLIENT_PLUGIN_MESSAGE, channel, payload });
 
+/** How long after a call of the page's own was answered a `go` is still taken as that call's. */
+export const GO_AFTER_ANSWER_MS = 10_000;
+
+/**
+ * WHETHER A `go` (THE SUPERVISOR'S WORD OF WHERE THIS PAGE GOES NEXT) IS ONE THIS PAGE ASKED FOR. A page that
+ * navigates on a hint has let another app steer the user's wallet: a `go` is followed only when it answers
+ * something THIS page asked. That is: the page asked the supervisor to proceed (`proceeding`); or a call of the
+ * page's OWN is still open (`openCalls`: how many calls THIS document sent and has not been answered: the plugin
+ * says where to go next INSIDE the call that decides, and the supervisor sends that on before the call's own
+ * reply); or a call of the page's own was answered within the last `GO_AFTER_ANSWER_MS`. With none of the three
+ * the `go` is dropped: the window is not made longer.
+ */
+export const goExpected = (page: { proceeding: boolean; openCalls: number; answeredAt: number; now: number }): boolean =>
+    page.proceeding || page.openCalls > 0 || page.now - page.answeredAt < GO_AFTER_ANSWER_MS;
+

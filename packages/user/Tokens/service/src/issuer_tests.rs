@@ -15,7 +15,9 @@
 use crate::tables::tables::*;
 use crate::{Address, OfferKey, Wrapper};
 use psibase::services::token_types::{Precision, Quantity};
-use psibase::services::tokens::{Kind, Orders, Proxies, Tag, Terms, TokenSettings, TransferFlags};
+use psibase::services::tokens::{
+    Kind, Orders, Proxies, Seq, Tag, Terms, TokenSettings, TransferFlags,
+};
 use psibase::*;
 use tokens_core::{kind, terms};
 
@@ -692,8 +694,12 @@ fn a_token_whose_books_are_its_issuers_answers_the_same_calls(
     let history = graphql(
         &chain,
         alice,
-        &format!("history(user: \"alice\", tokenId: {token}, last: 10) {{ edges {{ node {{ a c amount flags by }} }} }}"),
+        &format!(
+            "history(user: \"alice\", tokenId: {token}, last: 10) {{ edges {{ node {{ {} }} }} }}",
+            crate::tests::MOVES
+        ),
     );
+    let history = crate::tests::flat(history);
     let entries: Vec<(String, String, String, u64, String)> = history["data"]["history"]["edges"]
         .as_array()
         .unwrap_or_else(|| panic!("{history}"))
@@ -1798,19 +1804,20 @@ fn a_cancelled_token_moves_no_more_and_is_swept(
 }
 
 /// A TRUSTEE'S OWN QUERY SERVICE READS WHAT ITS TRUSTEE HOLDS, AND ITS
-/// STORED TRANSFERS (gofractally/psibase#2410). A service that holds funds
+/// TRANSFERS (gofractally/psibase#2410, #2582). A service that holds funds
 /// for others (`ti-hold`, an escrow service in small) has a query service
 /// at its sub-account (`ti-hold+1`), which must serve the rows and the
-/// transfers, memo and data included, of every address its parent is the
-/// trustee of. Only an account creates its sub-accounts, so a sender
-/// whose parent is the trustee asks as the trustee: `getEscrow`, and the
-/// query service's `heldBy` and `eventsOf` (which read the display index
-/// and the stored events, so they are called while a query is served:
-/// here by `ti-hold+1` answering an HTTP request). Anybody else is
-/// refused: the same query service asked about another trustee, another
+/// transfers, memo and data included, of every address its parent is a
+/// party of. Only an account creates its sub-accounts, so a sender whose
+/// parent is the party asks as the party: `getEscrow`, and the query
+/// service's `heldBy` (the display index), `transfersOf` (transfers by
+/// their numbers) and `transfersIn` (a range of the party's own list in
+/// the history log, newest first from a number). Here they
+/// are called by `ti-hold+1` answering an HTTP request. Anybody else is
+/// refused: the same query service asked about another party, another
 /// account's sub-account, a plain account, a beneficiary's sub-account.
 #[psibase::test_case(packages("Tokens", "TestIssuers"))]
-fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(
+fn transfers_of_and_transfers_in_answer_a_party_and_its_sub_accounts_only(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
     use psibase::services::accounts::{NewAccountMode, Wrapper as Accounts};
@@ -1901,7 +1908,7 @@ fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(
         Terms::NONE,
     )
     .get()?;
-    // (What `ti-hold` is no trustee of.)
+    // (What `ti-hold` is no party of.)
     a.transfer(
         token,
         Address::own(alice),
@@ -1913,17 +1920,18 @@ fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(
         Terms::NONE,
     )
     .get()?;
-    a.transfer(
-        token,
-        Address::own(alice),
-        Address::own(bob),
-        9.into(),
-        "nobody's".into(),
-        vec![],
-        TransferFlags::NONE,
-        Terms::NONE,
-    )
-    .get()?;
+    let nobodys = a
+        .transfer(
+            token,
+            Address::own(alice),
+            Address::own(bob),
+            9.into(),
+            "nobody's".into(),
+            vec![],
+            TransferFlags::NONE,
+            Terms::NONE,
+        )
+        .get()?;
     chain.finish_block();
 
     // THE ONE READ RULE, as an action: a trustee's sub-account asks as
@@ -2032,94 +2040,118 @@ fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(
     assert_eq!(none["more"], false, "{none}");
     assert_eq!(none["rows"].as_array().unwrap().len(), 0, "{none}");
 
-    // The stored transfers, memo and data intact, oldest first, paged by
-    // the row number; only those of addresses `ti-hold` is the trustee of.
-    let events = |more: &str| {
-        ask(&format!("/events?trustee=ti-hold{more}")).map(|v| v.as_array().unwrap().clone())
-    };
-    let memos = |rows: &[serde_json::Value]| {
-        rows.iter()
+    // A RANGE OF THE PARTY'S OWN TRANSFERS (`transfersIn`): memo and data
+    // intact, both addresses whole, NEWEST FIRST from a number, paged by
+    // the number of the last entry read; only those `ti-hold` is a party
+    // of.
+    let range = |more: &str| ask(&format!("/transfers?trustee=ti-hold{more}"));
+    let memos = |page: &serde_json::Value| {
+        page["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
             .map(|row| row["memo"].as_str().unwrap().to_string())
             .collect::<Vec<_>>()
     };
-    let all = events("&after=0&limit=100").unwrap();
-    assert_eq!(memos(&all), ["for bob", "ticket 7", "more"], "{all:#?}");
-    assert_eq!(all[1]["d"], "carol");
-    // IN THESE ROWS A TAG IS THE STORED COLUMN: its bits as a signed
-    // number (bare, or its digits beyond 2^53), taken back with
-    // `tag_of_stored`. A side with no tag is 0.
-    let stored_tag = |value: &serde_json::Value| {
-        let stored: i64 = match value {
-            serde_json::Value::String(digits) => digits.parse().expect("a stored tag's digits"),
-            other => other.as_i64().expect("a stored tag is a number"),
-        };
-        Tag(r_tokens::tag_of_stored(stored))
-    };
-    assert_eq!(stored_tag(&all[1]["to_tag"]), tag, "{}", all[1]);
-    assert_eq!(stored_tag(&all[1]["from_tag"]), Tag::NONE, "{}", all[1]);
-    let hex: String = data.iter().map(|b| format!("{b:02x}")).collect();
-    let stored = all[1]["data"].as_str().map(str::to_ascii_lowercase);
-    assert_eq!(
-        stored.as_deref(),
-        Some(hex.as_str()),
-        "the data comes back as it was sent: {}",
-        all[1]
+    let seq = |row: &serde_json::Value| -> u64 { row["seq"].as_str().unwrap().parse().unwrap() };
+    let all = range("&limit=100").unwrap();
+    assert_eq!(memos(&all), ["more", "ticket 7", "for bob"], "{all:#}");
+    assert_eq!(all["more"], false, "{all}");
+    let rows = all["transfers"].as_array().unwrap().clone();
+    // (`numbers`: oldest first, as they were made.)
+    let numbers: Vec<u64> = rows.iter().rev().map(seq).collect();
+    assert!(
+        numbers.windows(2).all(|pair| pair[0] < pair[1]),
+        "{numbers:?}"
     );
-    let page = events("&after=0&limit=1").unwrap();
-    assert_eq!(memos(&page), ["for bob"]);
-    let number = |row: &serde_json::Value| {
-        let n = if row["ROWID"].is_null() {
-            &row["rowid"]
-        } else {
-            &row["ROWID"]
-        };
-        n.as_u64()
-            .or_else(|| n.as_str().and_then(|n| n.parse().ok()))
-            .unwrap_or_else(|| panic!("a row number: {row}"))
-    };
+    assert_eq!(all["last"].as_str(), Some(numbers[0].to_string().as_str()));
+    // Both addresses, with kind and tag (a tag above 2^63 exactly).
     assert_eq!(
-        memos(&events(&format!("&after={}&limit=100", number(&page[0]))).unwrap()),
-        ["ticket 7", "more"]
+        rows[1]["from"],
+        serde_json::json!({"trustee": "alice", "beneficiary": "alice", "kind": 0, "tag": "0"}),
+        "{}",
+        rows[1]
     );
-    // One token, one kind, one tag.
     assert_eq!(
-        memos(
-            &events(&format!(
-                "&after=0&token={token}&kind={}&tag={}",
-                k + 1,
-                tag.0
-            ))
-            .unwrap()
+        rows[1]["to"],
+        serde_json::json!({"trustee": "ti-hold", "beneficiary": "carol", "kind": k + 1, "tag": tag.0.to_string()}),
+        "{}",
+        rows[1]
+    );
+    assert_eq!(
+        (
+            rows[1]["amount"].as_u64(),
+            rows[1]["by"].as_str(),
+            rows[1]["token"].as_u64()
         ),
-        ["ticket 7"]
-    );
-    // The same ticket with no token named: not from the index, the kind
-    // and the tag filtered (written into the condition as numbers).
-    assert_eq!(
-        memos(&events(&format!("&after=0&kind={}&tag={}", k + 1, tag.0)).unwrap()),
-        ["ticket 7"]
-    );
-    // A tag of 0 is the side with no tag.
-    assert_eq!(
-        memos(&events(&format!("&after=0&token={token}&kind={k}&tag=0")).unwrap()),
-        ["for bob", "more"]
+        (Some(12), Some("alice"), Some(token as u64))
     );
     assert_eq!(
-        memos(&events(&format!("&after=0&token={token}&kind={k}")).unwrap()),
-        ["for bob", "more"]
+        crate::tests::bytes_of(&rows[1]["data"]),
+        data,
+        "the data comes back as it was sent: {}",
+        rows[1]
+    );
+    // A page of one is the newest, and the next goes on before it.
+    let page = range("&limit=1").unwrap();
+    assert_eq!(memos(&page), ["more"]);
+    assert_eq!(page["more"], true, "{page}");
+    let last = page["last"].as_str().unwrap();
+    assert_eq!(last, numbers[2].to_string());
+    assert_eq!(
+        memos(&range(&format!("&before={last}&limit=100")).unwrap()),
+        ["ticket 7", "for bob"]
     );
     assert_eq!(
-        events(&format!("&after=0&token={}", token + 1))
-            .unwrap()
-            .len(),
-        0
+        memos(&range(&format!("&before={}&limit=100", numbers[0])).unwrap()),
+        Vec::<String>::new()
+    );
+    // One token (read from the index of that token).
+    assert_eq!(
+        memos(&range(&format!("&token={token}")).unwrap()),
+        ["more", "ticket 7", "for bob"]
+    );
+    assert_eq!(
+        memos(&range(&format!("&token={}", token + 1)).unwrap()),
+        Vec::<String>::new()
+    );
+    // WITH A COUNTERPARTY: the chain of the two accounts. None of these
+    // rows is linked (their terms have not the bit 8), so the pair has no
+    // chain: an empty page, and nothing is gone through in its place.
+    // (The chain itself: `history_tests`.)
+    let page = range("&counterparty=carol").unwrap();
+    assert_eq!(memos(&page), Vec::<String>::new());
+    assert_eq!(
+        (page["more"].as_bool(), page["last"].as_str()),
+        (Some(false), Some("0"))
     );
 
-    // REFUSED: the same query service asked about a trustee that is not
-    // its parent (rows, events, and the one address).
+    // TRANSFERS BY THEIR NUMBERS (`transfersOf`), in the order asked: a
+    // number of a transfer the party is no party of, and a number that is
+    // no entry's, are answered null in place.
+    let by_number = ask(&format!(
+        "/transfer?trustee=ti-hold&seqs={},{},{},12345",
+        numbers[2], nobodys.0, numbers[0]
+    ))
+    .unwrap();
+    let found: Vec<Option<&str>> = by_number
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["memo"].as_str())
+        .collect();
+    assert_eq!(
+        found,
+        [Some("more"), None, Some("for bob"), None],
+        "{by_number}"
+    );
+
+    // REFUSED: the same query service asked about a party that is not
+    // its parent (rows, transfers, and the one address).
     for target in [
         "/held?trustee=escrow&limit=10".to_string(),
-        "/events?trustee=escrow&after=0&limit=10".to_string(),
+        "/transfers?trustee=escrow&limit=10".to_string(),
+        format!("/transfer?trustee=escrow&seqs={}", numbers[0]),
         format!("/escrow?token={token}&trustee=escrow&beneficiary=bob&kind={k}"),
     ] {
         let refused = ask(&target).unwrap_err();
@@ -2130,17 +2162,54 @@ fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(
     }
     // And, called directly: a plain account, another account's
     // sub-account, a beneficiary's sub-account, the beneficiary.
+    const NOT_THE_PARTY: &str =
+        "permission denied: a party's transfers are read by the party and its own sub-accounts";
     for nobody in [sub(other), other, sub(bob), bob] {
         let rows = r_tokens::Wrapper::push_from(&chain, nobody)
             .heldBy(hold, None, 10)
             .get();
         let refused = format!("{:#}", rows.unwrap_err());
         assert!(refused.contains("permission denied"), "{nobody}: {refused}");
-        let events = r_tokens::Wrapper::push_from(&chain, nobody)
-            .eventsOf(hold, None, None, None, 0, 10)
+        let found = r_tokens::Wrapper::push_from(&chain, nobody)
+            .transfersOf(hold, vec![Seq(numbers[0])])
             .get();
-        let refused = format!("{:#}", events.unwrap_err());
-        assert!(refused.contains("permission denied"), "{nobody}: {refused}");
+        let refused = format!("{:#}", found.unwrap_err());
+        assert!(refused.contains(NOT_THE_PARTY), "{nobody}: {refused}");
+        let page = r_tokens::Wrapper::push_from(&chain, nobody)
+            .transfersIn(hold, None, None, Seq::NONE, 10)
+            .get();
+        let refused = format!("{:#}", page.unwrap_err());
+        assert!(refused.contains(NOT_THE_PARTY), "{nobody}: {refused}");
+    }
+    // A PARTY READS ITS OWN, and its sub-account reads as it: bob, of
+    // every transfer that names him, whoever holds for him.
+    for asker in [bob, sub(bob)] {
+        let page = r_tokens::Wrapper::push_from(&chain, asker)
+            .transfersIn(bob, Some(token), None, Seq::NONE, 100)
+            .get()?;
+        let memos: Vec<&str> = page.transfers.iter().map(|t| t.memo.as_str()).collect();
+        assert_eq!(
+            memos,
+            ["nobody's", "escrow's", "more", "for bob"],
+            "{asker}"
+        );
+        assert!(!page.more);
+        assert_eq!(page.last, Seq(numbers[0]));
+        let none = r_tokens::Wrapper::push_from(&chain, asker)
+            .transfersIn(bob, None, Some(alice), Seq::NONE, 10)
+            .get()?;
+        assert!(none.transfers.is_empty() && !none.more, "{asker}");
+        let found = r_tokens::Wrapper::push_from(&chain, asker)
+            .transfersOf(bob, vec![nobodys, Seq(numbers[1])])
+            .get()?;
+        assert_eq!(
+            found
+                .iter()
+                .map(|t| t.as_ref().map(|t| t.amount))
+                .collect::<Vec<_>>(),
+            [Some(9), None],
+            "{asker}"
+        );
     }
     Ok(())
 }
