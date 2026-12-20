@@ -84,6 +84,26 @@ describe("the network's own pages are framed without being in anybody's list (`i
         expect(isNetworksOwn({ listed: false, standing: producers, silent: true })).toBe(false);
         expect(isNetworksOwn({ listed: false, standing: producers, silent: false })).toBe(true);
     });
+    // AN APP A ROW OF THE DOCK'S OWN MENU OFFERS A PAGE OF (`offered`): the store's list does not count for it.
+    it("AN APP THE DOCK'S MENU OFFERS A PAGE OF is framed where the producers speak for it, THOUGH THE STORE LISTS IT", () => {
+        expect(isNetworksOwn({ listed: true, offered: true, standing: producers })).toBe(true);
+        // (One the store does not list was framed already, and still is.)
+        expect(isNetworksOwn({ listed: false, offered: true, standing: producers })).toBe(true);
+    });
+    it("THE ROW ALONE FRAMES NOTHING: not an account of that name the producers do not speak for, not a name no account has", () => {
+        expect(isNetworksOwn({ listed: true, offered: true, standing: { there: true, producers: false } })).toBe(false);
+        expect(isNetworksOwn({ listed: true, offered: true, standing: { there: false, producers: false } })).toBe(false);
+        expect(isNetworksOwn({ listed: true, offered: true, standing: { there: false, producers: true } })).toBe(false);
+    });
+    it("NOR BEFORE THE CHAIN ANSWERED, or where it could not be asked: no answer is never 'it is'", () => {
+        expect(isNetworksOwn({ listed: true, offered: true, standing: undefined })).toBe(false);
+    });
+    it("ANY OTHER APP THE STORE LISTS IS AS IT WAS: offered by no row, the producers speak for it, NOT framed", () => {
+        expect(isNetworksOwn({ listed: true, offered: false, standing: producers })).toBe(false);
+    });
+    it("an offered page that never came up in the dock's frame is not one of the dock's pages either", () => {
+        expect(isNetworksOwn({ listed: true, offered: true, standing: producers, silent: true })).toBe(false);
+    });
 });
 
 // THE RULES, HELD TO THE SOURCE. The dock's page is not loaded in a test (it is the page), so what it does with the
@@ -114,5 +134,23 @@ describe("where Home's own sources open a tab or move the tab", () => {
         // (Handed to a tab: only behind `keepsOwnAddress`, and `ownTab` makes the dock's address of anything that names an app's place.)
         expect(found(/ownTab\(`\$\{originOf\(/)).toEqual(["main.ts: ownTab(`${originOf(app, here)}${path ?? \"/\"}`);"]);
         expect(lines("main.ts").join("\n")).toContain('if (isListed(app) || mayShow(app) || !keepsOwnAddress(app) || (carry && (!storeAskedOf.has(app) || storeAsking.waits(app)))) return show(app, path, true, asker);\nownTab(`${originOf(app, here)}${path ?? "/"}`);');
+    });
+    it("THE NETWORK'S OWN PAGES: each place that asks whether an app is one says whether the dock's menu offers a page of it; and `show` asks the chain BEFORE the store's page of a listed app, and concludes nothing where it could not ask", () => {
+        const main = lines("main.ts").join("\n");
+        // (The rule a frame is made by, `mayShow`; and the frame taken away from a page that never came up, `slotIs`.)
+        expect(main.match(/isNetworksOwn\(\{[^}]*\}\)/g)).toEqual([
+            "isNetworksOwn({ listed: isListed(app), offered: menuOffers(app), standing: standings.get(app), silent: silentOwn.has(app) })",
+            "isNetworksOwn({ listed: isListed(app), offered: menuOffers(app), standing: standings.get(app) })",
+        ]);
+        // (The store's page only where the chain is not asked first: what is asked first goes on to the one piece of code that asks.)
+        expect(main).toContain("const first = asksStandingFirst({ listed: storeKnown.has(app), offered: menuOffers(app), standing: standings.get(app) });\nif (storeKnown.has(app) && !first) {");
+        // (Only an ANSWER is kept as where the account stands; then what `unframedGets` says, which is never a frame.)
+        expect(main).toContain("const wanted = accountAsking.take(app);\nif (said) standings.set(app, said.answer);");
+        expect(main).toContain('const gets = unframedGets({ listed: storeKnown.has(app) }, said?.answer);\nif (gets === "store") return show(app, wanted.path, wanted.push, wanted.asker, wanted.how);\ncarried = undefined;\nstray = { app, path: wanted.path, kind: gets };');
+    });
+    it("A PAGE OF THE NETWORK'S OWN THAT DID NOT COME UP is not said to have left the person's list: what took its frame away says which it was", () => {
+        // (`dropGone`, for the app that was in front: "silent" only while `slotIs` is taking that page's frame away; an app that left the list, "removed".)
+        expect(found(/^show\(front\.app, /)).toEqual(['main.ts: show(front.app, front.path, false, undefined, silentOwn.has(front.app) ? "silent" : "removed");']);
+        expect(lines("main.ts").join("\n")).toContain("silentOwn.add(app);\ndropGone();\nsilentOwn.delete(app);");
     });
 });

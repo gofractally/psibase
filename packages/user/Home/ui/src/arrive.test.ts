@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { knownWho, welcomeShown, ASK_AGAIN_MS, MAX_SHOWN_PATH, askRuling, askedFrom, askedOnce, stillWhereAsked, blockWords, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, waitsForStore, SIGN_CALL, accountControl, helloTo, visitorWords } from "./arrive";
+import { knownWho, welcomeShown, ASK_AGAIN_MS, MAX_SHOWN_PATH, askRuling, askedFrom, askedOnce, asksStandingFirst, unframedGets, stillWhereAsked, blockWords, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, waitsForStore, SIGN_CALL, accountControl, helloTo, visitorWords } from "./arrive";
 
 describe("only an app the person has installed is framed", () => {
     it("frames an app that is in the account's list", () => {
@@ -276,6 +276,13 @@ describe("how the person came to the store's page, said as it was", () => {
         expect(words.said).toBe('@vserver ("Resources") is no longer one of your apps.');
         expect(words.then).toBe("Nothing of it is loaded any more. If you add it again here, it opens at");
     });
+    it("a page of the network's own that did not come up, of an app the store lists: IT WAS NOT IN THE LIST, so never 'no longer'; and nobody's press chose the moment", () => {
+        // THE FAULT THIS HOLDS: the frame taken away, the store's page said the app "is no longer one of your apps".
+        const words = carriedWords({ ...at, how: "silent" });
+        expect(words.said).toBe('@vserver ("Resources") is not one of your apps.');
+        expect(words.then).toBe("Nothing of it has been loaded. If you add it here, it opens at");
+        expect(holdsPresses({ how: "silent" })).toBe(true);
+    });
     it("another app's asking is said as that, however else it is marked", () => {
         expect(carriedWords({ ...at, how: "pressed", asker: { app: "forum", name: "" } }).said).toBe('@forum wants to open @vserver ("Resources"), which is not one of your apps.');
     });
@@ -352,6 +359,41 @@ describe("no app is framed from this device's copy of the list", () => {
     it("the dock's own two wait for nothing", () => {
         expect(waitsForStore("appstore", false)).toBe(false);
         expect(waitsForStore("supervisor", false)).toBe(false);
+    });
+});
+
+describe("whether the chain is asked where an account stands before anything is shown for it (asksStandingFirst)", () => {
+    // (main.ts `show`, for an app the dock may not frame as things are, once the store has said whether it lists it.)
+    it("AN APP THE DOCK'S OWN MENU OFFERS A PAGE OF, which the store lists: ASKED FIRST, not sent to the store's page", () => {
+        // THE FAULT THIS HOLDS: the menu's own row led to the store's page and "Add app" before the page it offered.
+        expect(asksStandingFirst({ listed: true, offered: true, standing: undefined })).toBe(true);
+    });
+    it("ANY OTHER APP THE STORE LISTS: nothing is asked; its page in the store at once, as it was", () => {
+        expect(asksStandingFirst({ listed: true, offered: false, standing: undefined })).toBe(false);
+    });
+    it("ONCE THE CHAIN HAS ANSWERED it is not asked again, whatever it said: what comes through `show` again ends", () => {
+        expect(asksStandingFirst({ listed: true, offered: true, standing: { there: true, producers: true } })).toBe(false);
+        expect(asksStandingFirst({ listed: true, offered: true, standing: { there: true, producers: false } })).toBe(false);
+        expect(asksStandingFirst({ listed: false, offered: false, standing: { there: false, producers: false } })).toBe(false);
+    });
+    it("an account the store does not list is asked about, as before, whether a row offers a page of it or not", () => {
+        expect(asksStandingFirst({ listed: false, offered: false, standing: undefined })).toBe(true);
+        expect(asksStandingFirst({ listed: false, offered: true, standing: undefined })).toBe(true);
+    });
+});
+
+describe("what an account gets that the chain was just asked about and that is still not framed (unframedGets)", () => {
+    it("AN APP THE STORE LISTS, ANSWERED (the producers do not speak for it, or there is no such account): its page in the store, as any listed app", () => {
+        expect(unframedGets({ listed: true }, { there: true })).toBe("store");
+        expect(unframedGets({ listed: true }, { there: false })).toBe("store");
+    });
+    it("COULD NOT BE ASKED CONCLUDES NOTHING, listed or not: the line that says so, not the store's page", () => {
+        expect(unframedGets({ listed: true }, undefined)).toBe("unread");
+        expect(unframedGets({ listed: false }, undefined)).toBe("unread");
+    });
+    it("an account the store does not list has the dock's plain line, by what the chain says there is, as before", () => {
+        expect(unframedGets({ listed: false }, { there: true })).toBe("page");
+        expect(unframedGets({ listed: false }, { there: false })).toBe("none");
     });
 });
 

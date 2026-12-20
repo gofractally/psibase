@@ -1,0 +1,8 @@
+{
+    "name": "psi",
+    "summary": "The network's token: bond auctions, the daily btc pool, its supply, its budget and its terms.",
+    "category": "money",
+    "links": {
+        "source": "https://github.com/gofractally/psibase"
+    }
+}

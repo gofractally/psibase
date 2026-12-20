@@ -193,6 +193,13 @@ export const makeAccountWays = (): MakeWay[] => [
     { way: "make", id: "me-make-owned", label: "＋ New account", app: OWNED_AUTH, path: NEW_ACCOUNT_PATH },
     { way: "make", id: "me-make-shared", label: "＋ New shared account", app: SHARED_AUTH, path: NEW_ACCOUNT_PATH },
 ];
+/**
+ * WHETHER A ROW OF THE DOCK'S OWN MENU OFFERS A PAGE OF `app`: read from the one list (`makeAccountWays`), and no
+ * name is written a second time. It frames nothing by itself. What it changes is in the dock's rule: for such an app
+ * the store's list does not count, and its page is framed where the chain says the producers speak for its account
+ * (arrive.ts `isNetworksOwn`, `offered`), so that a row the dock offers opens its page and not the store's.
+ */
+export const menuOffers = (app: string): boolean => makeAccountWays().some((row) => row.app === app);
 /** The most owners that are followed upward from an account (an app, the network's root, the producers). */
 export const MAX_OWNERS = 4;
 /**
