@@ -13,4 +13,4 @@ export const getSupervisor = () => ({
     functionCall: (call: Parameters<typeof world.functionCall>[0]) => world.functionCall(call),
     preLoadPlugins: (plugins: Parameters<typeof world.preLoadPlugins>[0]) => world.preLoadPlugins(plugins),
 });
-export const clientPlugin = () => ({ call: async () => undefined, on: () => () => {} });
+export const clientPlugin = () => ({ call: (method: string, args: Record<string, unknown> = {}) => world.read(method, args), on: () => () => {} });

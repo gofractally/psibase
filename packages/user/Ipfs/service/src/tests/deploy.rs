@@ -1045,6 +1045,9 @@ fn the_whole_app_folder_is_the_site_pages_are_under_site_and_no_page_answers_for
             ("profile.json", b"bob", core::REPLICATED),
             ("site/index.html", b"<p>bob</p>", core::REPLICATED),
             ("site/profile.json", b"a page", core::REPLICATED),
+            // (Single-page, and EVERY missing path listed as a route whatever its ending: SITES.md, `_routes`.)
+            ("site/_spa", b"", core::REPLICATED),
+            ("site/_routes", b"/\n", core::REPLICATED),
         ],
     );
     assert_eq!(
@@ -1062,6 +1065,18 @@ fn the_whole_app_folder_is_the_site_pages_are_under_site_and_no_page_answers_for
     };
     assert_eq!(bobs("/"), (200, "<p>bob</p>".into()));
     assert_eq!(bobs("/profile.json"), (200, "bob".into()));
+    // A ROUTE THE PAGES LIST (`site/_routes`: every path) is the page, whatever its ending. THE OTHER PARTS STAY
+    // THEIR OWN: what is not there in one of them is not found, and no page is tried for it.
+    assert_eq!(bobs("/any/page.html"), (200, "<p>bob</p>".into()));
+    for target in [
+        "/client/nope.wasm",
+        "/cli/cli.wasm",
+        "/server/service.wasm",
+        "/appstore/nope.md",
+        "/terms-of-service.md",
+    ] {
+        assert_eq!(bobs(target).0, 404, "{target}");
+    }
     assert_eq!(site_events(&chain, bob), vec![pages.digest]);
 
     // A FOLDER WITH NO psibase.json is a site as before: what is in it is what is served.

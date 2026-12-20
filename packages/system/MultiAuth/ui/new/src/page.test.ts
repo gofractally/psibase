@@ -53,7 +53,9 @@ beforeEach(() => document.body.replaceChildren());
 
 describe("what is typed", () => {
     it("is made a name as it is typed, the account's and a person's", async () => {
-        expect(cleanName(SAMPLE_RULE, "Our_Team 12!")).toBe("our-team-1");
+        expect(cleanName(SAMPLE_RULE, "Our_Team 12!")).toBe("our-team-12");
+        // (No more is taken than a name has: 24 characters.)
+        expect(cleanName(SAMPLE_RULE, "Ourteam of the year 2026 and on")).toBe("ourteam-of-the-year-2026");
         expect(cleanPerson(SAMPLE_RULE, "@Bob Smith!")).toBe("bob-smith");
         const page = await open();
         page.type("#name", "Our Team!");
@@ -141,9 +143,9 @@ describe("creating", () => {
         await page.add("bob");
         await page.add("carol");
         await page.press("#create");
-        expect(page.hooks.calls).toEqual(["create our-team-1 [alice bob carol] 2"]);
+        expect(page.hooks.calls).toEqual(["create our-team-12 [alice bob carol] 2"]);
         const row = page.q("#created-row")!;
-        expect(row.dataset.account).toBe("our-team-1");
+        expect(row.dataset.account).toBe("our-team-12");
         expect(page.q("#name")).toBeNull();
         // THE MAKER IS IN IT ALONE; the others are invited, each with the chip, and count for nothing yet.
         expect(row.textContent).toContain("1 of 1");
@@ -152,13 +154,13 @@ describe("creating", () => {
             ["bob", "Invited"],
             ["carol", "Invited"],
         ]);
-        const group = page.q('[data-group="our-team-1"]')!;
+        const group = page.q('[data-group="our-team-12"]')!;
         expect(group.textContent).toContain("1 of 1");
         expect(group.querySelectorAll("[data-invited]").length).toBe(2);
         // Bob accepts elsewhere: in it, no chip, and it needs the 2 that were asked.
-        page.hooks.accepts("our-team-1", "bob");
+        page.hooks.accepts("our-team-12", "bob");
         await settle();
-        for (const shown of [page.q("#created-row")!, page.q('[data-group="our-team-1"]')!]) {
+        for (const shown of [page.q("#created-row")!, page.q('[data-group="our-team-12"]')!]) {
             expect(shown.textContent).toContain("2 of 2");
             expect([...shown.querySelectorAll<HTMLElement>("[data-face]")].map((face) => face.dataset.face)).toEqual(["alice", "bob"]);
             expect([...shown.querySelectorAll<HTMLElement>("[data-invited]")].map((face) => face.dataset.invited)).toEqual(["carol"]);
