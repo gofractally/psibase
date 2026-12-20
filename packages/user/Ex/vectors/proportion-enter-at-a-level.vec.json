@@ -65,7 +65,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["bob", "1", 1, 1, 801, -3, 0, "2000000", "0", "0", 1, true]
+            "fields": ["bob", "1", 1, 1, 801, -3, 0, "2000000", "0", 1, true]
           }
         ]
       }
@@ -208,7 +208,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["bob", "2", 1, 0, 799, -3, 1, "1299", "0", "0", 1, true]
+            "fields": ["bob", "2", 1, 0, 799, -3, 1, "1299", "0", 1, true]
           }
         ]
       }
@@ -233,7 +233,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["dave", "3", 1, 0, 799, -3, 1, "1299", "0", "0", 1, true]
+            "fields": ["dave", "3", 1, 0, 799, -3, 1, "1299", "0", 1, true]
           }
         ]
       }
@@ -258,7 +258,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["bob", "4", 1, 0, 798, -3, 2, "99750", "0", "0", 1, true]
+            "fields": ["bob", "4", 1, 0, 798, -3, 2, "99750", "0", 1, true]
           }
         ]
       }
@@ -322,7 +322,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["dave", "3", 1, 0, 799, -3, 1, "1299", "0", "12", 1, false]
+            "fields": ["dave", "3", 1, 0, 799, -3, 1, "1299", "177509084619991836", 1, false]
           }
         ]
       }
@@ -448,19 +448,19 @@
         }
       },
       {
-        "query": "me(user: \"bob\") { orders { edges { node { id market side kind price { m x } generation shares acc0 taken remaining claimable open } } } }",
+        "query": "me(user: \"bob\") { orders { edges { node { id market side kind price { m x } generation shares acc0 remaining claimable open } } } }",
         "answer": {
           "me": {
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 801, "x": -3 }, "generation": 0, "shares": "2000000", "acc0": "0", "taken": "0", "remaining": "1124414", "claimable": "87668048", "open": true }
+                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 801, "x": -3 }, "generation": 0, "shares": "2000000", "acc0": "0", "remaining": "1124414", "claimable": "87668048", "open": true }
                 },
                 {
-                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 799, "x": -3 }, "generation": 1, "shares": "1299", "acc0": "0", "taken": "0", "remaining": "51", "claimable": "12", "open": false }
+                  "node": { "id": "2", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 799, "x": -3 }, "generation": 1, "shares": "1299", "acc0": "0", "remaining": "51", "claimable": "12", "open": false }
                 },
                 {
-                  "node": { "id": "4", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 798, "x": -3 }, "generation": 2, "shares": "99750", "acc0": "0", "taken": "0", "remaining": "99750", "claimable": "0", "open": true }
+                  "node": { "id": "4", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 798, "x": -3 }, "generation": 2, "shares": "99750", "acc0": "0", "remaining": "99750", "claimable": "0", "open": true }
                 }
               ]
             }

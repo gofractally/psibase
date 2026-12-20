@@ -98,7 +98,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["bob", "1", 1, 1, 512, -39, 0, "4611686018427387904", "0", "0", 1, true]
+            "fields": ["bob", "1", 1, 1, 512, -39, 0, "4611686018427387904", "0", 1, true]
           }
         ]
       }
@@ -163,7 +163,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["dave", "2", 1, 1, 512, -39, 0, "75557863725914323419136", "17179344896", "0", 1, true]
+            "fields": ["dave", "2", 1, 1, 512, -39, 0, "75557863725914323419136", "17179344896", 1, true]
           }
         ]
       }
@@ -188,7 +188,7 @@
           },
           {
             "name": "orderChanged",
-            "fields": ["erin", "3", 1, 1, 512, -39, 0, "75557863725914323419136", "17179344896", "0", 1, true]
+            "fields": ["erin", "3", 1, 1, 512, -39, 0, "75557863725914323419136", "17179344896", 1, true]
           }
         ]
       }
@@ -291,13 +291,13 @@
         }
       },
       {
-        "query": "me(user: \"bob\") { orders { edges { node { id market side kind price { m x } generation shares acc0 taken remaining claimable open } } } }",
+        "query": "me(user: \"bob\") { orders { edges { node { id market side kind price { m x } generation shares acc0 remaining claimable open } } } }",
         "answer": {
           "me": {
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 512, "x": -39 }, "generation": 0, "shares": "4611686018427387904", "acc0": "0", "taken": "0", "remaining": "140737454801919", "claimable": "4294836224", "open": true }
+                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 512, "x": -39 }, "generation": 0, "shares": "4611686018427387904", "acc0": "0", "remaining": "140737454801919", "claimable": "4294836224", "open": true }
                 }
               ]
             }
@@ -305,13 +305,13 @@
         }
       },
       {
-        "query": "me(user: \"dave\") { orders { edges { node { id market side kind price { m x } generation shares acc0 taken remaining claimable open } } } }",
+        "query": "me(user: \"dave\") { orders { edges { node { id market side kind price { m x } generation shares acc0 remaining claimable open } } } }",
         "answer": {
           "me": {
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "2", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 512, "x": -39 }, "generation": 0, "shares": "75557863725914323419136", "acc0": "17179344896", "taken": "0", "remaining": "2305842459474656768", "claimable": "0", "open": true }
+                  "node": { "id": "2", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 512, "x": -39 }, "generation": 0, "shares": "75557863725914323419136", "acc0": "17179344896", "remaining": "2305842459474656768", "claimable": "0", "open": true }
                 }
               ]
             }
@@ -319,13 +319,13 @@
         }
       },
       {
-        "query": "me(user: \"erin\") { orders { edges { node { id market side kind price { m x } generation shares acc0 taken remaining claimable open } } } }",
+        "query": "me(user: \"erin\") { orders { edges { node { id market side kind price { m x } generation shares acc0 remaining claimable open } } } }",
         "answer": {
           "me": {
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "3", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 512, "x": -39 }, "generation": 0, "shares": "75557863725914323419136", "acc0": "17179344896", "taken": "0", "remaining": "2305842459474656768", "claimable": "0", "open": true }
+                  "node": { "id": "3", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 512, "x": -39 }, "generation": 0, "shares": "75557863725914323419136", "acc0": "17179344896", "remaining": "2305842459474656768", "claimable": "0", "open": true }
                 }
               ]
             }

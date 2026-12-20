@@ -77,7 +77,6 @@ pub enum Ev {
         generation: u32,
         s: u128,
         acc0: u128,
-        taken: u64,
         kind: u8,
         open: bool,
     },
@@ -727,18 +726,19 @@ pub struct MyOrder {
     pub x: i8,
     pub generation: u32,
     pub s: u128,
+    /// The level's `acc` when the order joined or was last paid.
     pub acc0: u128,
-    pub taken: u64,
     pub kind: u8,
     pub remaining: u64,
-    /// `floor(s * (acc - acc0) / 2^64)`: claimable is this less `taken`.
+    /// `floor(s * (acc - acc0) / 2^64)`: what it earned since it joined or was last paid, which is
+    /// what it can claim.
     pub earned: u64,
     pub open: bool,
 }
 
 impl MyOrder {
     pub fn claimable(&self) -> u64 {
-        self.earned.saturating_sub(self.taken)
+        self.earned
     }
     fn at(&self) -> (u32, u8, u16, i8, u32) {
         (self.market, self.side, self.m, self.x, self.generation)
@@ -814,7 +814,6 @@ impl Mine {
                 generation,
                 s,
                 acc0,
-                taken,
                 kind,
                 open,
             } if *account == self.user => {
@@ -824,12 +823,21 @@ impl Mine {
                     self.orders.remove(order);
                     return;
                 }
-                match self.orders.get_mut(order).filter(|held| {
-                    held.s == *s && held.acc0 == *acc0 && held.generation == *generation
-                }) {
-                    // The same shares of the same generation: only what was taken changed.
+                match self
+                    .orders
+                    .get_mut(order)
+                    .filter(|held| held.s == *s && held.generation == *generation)
+                {
+                    // The same shares of the same generation: the order was PAID (a claim of an open
+                    // generation, which sends no `levelChanged`). Rule 8's last line: it stands at its
+                    // level's `acc` from then on, so it has earned nothing since; what rests is as held.
                     // (Whether its generation is open is the level's to say.)
-                    Some(held) => held.taken = *taken,
+                    Some(held) => {
+                        if held.acc0 != *acc0 {
+                            held.acc0 = *acc0;
+                            held.earned = 0;
+                        }
+                    }
                     None => {
                         let mut new = MyOrder {
                             id: *order,
@@ -840,7 +848,6 @@ impl Mine {
                             generation: *generation,
                             s: *s,
                             acc0: *acc0,
-                            taken: *taken,
                             kind: *kind,
                             remaining: 0,
                             earned: 0,

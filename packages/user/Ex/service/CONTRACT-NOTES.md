@@ -581,6 +581,100 @@ in 8kb circular buffer in a single row in the DB".
   where the reads are made is in the plugin's notes); that the five public events carry no
   account (a rule for whoever changes `mod ui`, as above).
 
+## Rule 8's last line: an order that is paid stands at its level's figure (2026-12-19)
+
+- THE FAULT (found 2026-12-19 by the stage 2 model's play; stage 1 actions only). `claim` and
+  `cancel` worked out what an order had earned SINCE IT JOINED, `floor(s * (acc - acc0) / 2^64)`,
+  and took off `taken`, what it had been paid so far. That first figure passes a u64 honestly. A
+  take was ACCEPTED after which it did not fit; from then on `claim` and `cancel` of that order
+  were `overflow` for good, and its proceeds and what it still offered could not leave.
+- THE PLAY (vector `claim-past-u64-ask`; base precision 0, quote precision 8; P = the grid's top,
+  (1023, 54) = 18,428,729,675,200,069,632 quote atoms a base atom; fee 100 ppm; the pool 1,000,000
+  and 1,000,000):
+  1. mallory rests an ask of 3 atoms at P: R 3, S 3.
+  2. bob buys 997,953: 997,952 from the pool (down to its floor of 2,048) and ONE atom at the
+     level for P. `acc` = floor(P * 2^64 / 3) = 113,316,686,640,664,078,165,049,551,888,899,375,104.
+  3. mallory claims: P.
+  4. The quote goes back to bob: three transfers of Tokens of 18,428,730,774,711,697,408 (2^40 + P),
+     her spot row to her wallet, her wallet to bob's, bob's wallet to his spot row.
+  5. mallory rests a second ask of 1 atom at P: it joins with floor(1 * 3 / 2) = 1 share: R 3, S 4.
+  6. bob buys 1: ACCEPTED, P more. `acc` = 198,304,201,621,162,136,788,836,715,805,573,906,432.
+     Order 1 (3 shares) has earned P + 3 P / 4 = 1.75 P since it joined: about 3.2 * 10^19, over
+     u64::MAX. Before: `claim(1)` and `cancel(1)` `overflow`; order 2 paid P / 4; 3 P / 4 held for
+     good with order 1's part of the two atoms still resting.
+  NOW: `claim(1)` pays 3 * (P / 4) = 13,821,547,256,400,052,224; `claim(2)` pays P / 4 =
+  4,607,182,418,800,017,408; `cancel(1)` gives back 1 atom (floor(3 * 2 / 4)) and `cancel(2)` the
+  other; nothing stays unclaimed.
+- THE RULE NOW. An order that is PAID (a claim or a cancel) stands at its level's `acc` from then
+  on: its `acc0` is rewritten. What `order_figures` works out is `floor(s * (acc - acc0) / 2^64)`
+  and nothing is taken off: only what the order earned since it joined or was last paid. That is
+  its part of fills still held in the generation's `due`, which Tokens' supply bounds, so it fits
+  a u64: no fill, no claim and no cancel is refused for it. (`order_figures` still answers
+  `overflow` where the figure would not fit; no play reaches it.) A claim that would pay nothing
+  is `nothing done` as before and writes nothing, so the part of an atom an order has earned goes
+  on adding up. An order that LEAVES says the level's `acc` in its last event, paid or not.
+- NOT the two other shapes. Refusing the ASK at placing where the quote of its amount does not
+  fit (as a bid is checked) does not bound the figure: shares are rounded down at a join, so in
+  the play order 1 holds 3 of 4 shares over 3 atoms (2.25 atoms where it had 2). Refusing the
+  FILL where `floor(S * acc / 2^64)` would not fit makes a wall at an ordinary price: that figure
+  is what the generation would have been paid had today's shares stood through every fill, and
+  each join multiplies it (A4 lets a generation be joined while S <= 65,536 * R).
+- `taken` IS GONE from the order row (table 7), from `orderChanged`, from `me.orders` and from the
+  plugin's picture: nothing subtracts it and it would be 0 in every row. Stage 1 has not landed
+  and no chain that is meant to live holds `ex`, so the shape was still free (asked and answered,
+  2026-12-19). BYTES, measured (`MEASURE` lines of `only_an_orders_owner_cancels_or_claims_it`):
+  an order's row is 82 bytes, key 19 + value 63, where the value was 71 (90); `orderChanged` is
+  63 bytes where it was 71. (The old shapes were packed beside the new ones once, for the figure.)
+  `acc0` keeps its name: the level's figure when the order joined or was last paid.
+- WHAT A PERSON SEES is unchanged: `remaining` and `claimable` mean what they meant. No answer
+  says "paid so far" or "sold so far": the row holds no size and no sum. A payout's sum is in its
+  transfer's data and in the person's history line (the record of the action that paid).
+- THE COST. Each payment is rounded down once, so n payments of one order can come to less than
+  one payment would, by under one atom a payment. That dust stays in the generation's `due` and
+  goes to the pot with its last order (E5), as the rounding dust did before. Three vectors moved,
+  by an atom a payment (before -> now):
+  - `claim-partial`: bob's last claim 820 -> 819; the dust to the pot 1 -> 2.
+  - `claim-two-generations`: dave's last claim 250,313 -> 250,312; the dust 1 -> 2.
+  - `adv-claim-races`: carol's claim of step 12: 16,755 -> 16,754; bob's of steps 14, 24 and 28:
+    8,390 -> 8,389, 12,635 -> 12,634, 12,660 -> 12,659; the dust to the pot 2 -> 6.
+  In every other vector only the pins of `acc0` and the missing `taken` changed (49 files).
+- A BID has the mirrored figure in BASE and is mended by the same lines (`order_figures` and the
+  claim are one piece of code for both sides). It passes with ONE order: vector
+  `claim-past-u64-bid`. A bid for 2^64 - 1 base atoms at the grid's bottom, (512, -64), one quote
+  atom for 2^55 base atoms, rests 512 quote atoms. bob sells 487,519,785 through the pool (down to
+  its floor of 2,048 quote) and 2^63 + 2^55 - 1 = 9,259,400,833,873,739,775 into the level for 256
+  of them; mallory claims that base and passes it back by three transfers of Tokens; bob sells
+  2^63 - 1 = 9,223,372,036,854,775,807 more for 255. Since it joined the order has earned
+  2^64 + 2^55 - 2 base. Before: `claim` and `cancel` `overflow`. Now: the claim pays 2^63 - 1 and
+  the cancel gives back the quote atom still resting.
+- TESTS, each with the fault that turns it red:
+  - the model, typed (`model/tests/hand.rs`): `an_ask_that_earned_more_than_a_u64_since_it_joined_is_paid`,
+    `a_bid_that_earned_more_than_a_u64_since_it_joined_is_paid`,
+    `an_order_is_paid_what_it_earned_since_it_was_last_paid`. The planted fault is the model's
+    `ClaimKeepsAcc0` (the order stays where it stood): in the plays the take is accepted all the
+    same, the checker says "claimable does not fit" and `claim` and `cancel` are `overflow`; in
+    `claim-partial` the checker says I3 after the first claim and the second claim is paid the
+    same 482 again. The random stream finds it too (I3). Faults table: 30 vectors fail under it.
+  - the service on the tester, with the real Tokens (the three transfers are real transfers of
+    Tokens): the two plays typed, `tests/src/direct.rs`
+    `an_ask_that_earned_more_than_a_u64_since_it_joined_is_paid` and
+    `a_bid_that_earned_more_than_a_u64_since_it_joined_is_paid`, and as vectors, every transfer
+    and event of them (`vector_claim_past_u64_ask`, `vector_claim_past_u64_bid`), with the 86
+    other vectors. Planted: `acc0` not rewritten -> in each typed play the take is accepted and
+    the claim after it is refused `overflow`; the vectors are red at the first paid claim (the
+    event's `acc0` is 0 where the level's figure is expected: `claim-past-u64-ask` step 3,
+    `claim-partial` step 5).
+  - the plugin (`client-plugin/tests/intents.rs`):
+    `a_paid_order_keeps_what_rests_and_can_claim_only_what_it_earns_after`: a claim of an open
+    generation sends the person's `orderChanged` and no `levelChanged`; the plugin takes it as the
+    same order with nothing earned since. Planted: the figure it held kept -> claimable is not 0
+    after the claim; the paid order taken as a new one -> what rests reads 0.
+- FOR STAGE 2, which is stacked on this: its code meets the change where it builds or matches an
+  order row (`OrderRow { .., acc0, taken }` in the service, `Order { .., acc0, taken }` in the
+  model), where it matches or sends `orderChanged` (`Event::OrderChanged`, eleven fields now), and
+  where it calls `order_figures` (same answer, nothing subtracted). Its own exit rows have the
+  same form (the whole since the exit began, less `taken`): not looked at here.
+
 ## Rule 4b: the read `inProportion` (2026-12-19)
 
 The rule, why its number and its one new text (`not this market's token`) are this tree's, and

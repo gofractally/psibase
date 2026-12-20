@@ -99,7 +99,6 @@ struct OrderChanged {
     generation: u32,
     s: u128,
     acc0: u128,
-    taken: u64,
     kind: u8,
     open: bool,
 }
@@ -219,7 +218,6 @@ fn record(e: &Event) -> (u8, Option<String>, Vec<u8>) {
             generation,
             s,
             acc0,
-            taken,
             kind,
             open,
         } => (
@@ -235,7 +233,6 @@ fn record(e: &Event) -> (u8, Option<String>, Vec<u8>) {
                 generation: *generation,
                 s: *s,
                 acc0: *acc0,
-                taken: *taken,
                 kind: *kind,
                 open: *open,
             }),
@@ -1065,7 +1062,7 @@ impl MockEx {
         let kind = ["STANDARD", "POST_ONLY", "LEND"][o.kind as usize];
         json!({
             "id": id, "market": o.market, "side": side_word(o.side), "kind": kind,
-            "price": price(o.price), "generation": o.g, "shares": o.s.to_string(), "acc0": o.acc0.to_string(), "taken": o.taken,
+            "price": price(o.price), "generation": o.g, "shares": o.s.to_string(), "acc0": o.acc0.to_string(),
             "remaining": remaining, "claimable": claimable.unwrap_or(u64::MAX), "open": gen.open,
         })
     }

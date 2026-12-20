@@ -450,3 +450,27 @@ no leg; the sender's rows fall by `paidIn` and nothing else; the seven planted f
 `EnterProportionLegNotRefused`), `tests/hand.rs` (typed figures; the step check line by line),
 the five `proportion-enter-` vectors. In a vector the action is `enterInProportion` with
 `market`, `token`, `amount`, `atMost`; its result is rule 4's.
+
+## Rule 8's last line: a paid order stands at its level's figure (2026-12-19)
+
+The rule, the play that found the fault, the two shapes not taken and the costs are written once,
+in `service/CONTRACT-NOTES.md` under the same heading. What is the model's own:
+
+- `Order` has no `taken`; `order_figures` answers `floor(s * (acc - acc0) / 2^64)` and nothing is
+  subtracted; `settle` (rules 7 and 8) rewrites `acc0` to the level's `acc` for an order that is
+  paid or that leaves (`paid_up`).
+- THE VECTOR FORMAT: `orderChanged` has eleven fields (`account, order, market, side, m, x,
+  generation, s, acc0, kind, open`), and the `me.orders` query of `final` asks and answers no
+  `taken`. Every vector with an order event is rewritten (52 files and `found/found-tape-1`); in
+  three of them amounts moved by an atom a payment (listed in the service's notes).
+- TWO VECTORS: `claim-past-u64-ask` (the play) and `claim-past-u64-bid` (its mirror for a bid, whose
+  proceeds are base). Both hold three `tokens.transfer` steps: a spot row to its owner's wallet,
+  that wallet to another person's, and that one to its owner's spot row. In the bid's play mallory
+  comes with 2^40 of the base, which the play does not need: the real Tokens refuses a transfer
+  to an account that has not accepted the token (`the account has not accepted this token`), and
+  the driver has an account accept the tokens it is funded with. The model's ledger does not
+  know that refusal.
+- THE PLANTED FAULT: `ClaimKeepsAcc0` (family `claim`): the order stays where it stood. Held by
+  `tests/hand.rs` (three typed tests), by the faults table (30 vectors fail, 6 of its family) and
+  by the random stream (`tests/fuzz.rs`: I3). `adv-claim-races`' bound on the dust is now an atom
+  a payment (11), where it was an atom an order (3).

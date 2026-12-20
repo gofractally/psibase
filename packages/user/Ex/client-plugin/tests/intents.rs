@@ -97,6 +97,63 @@ fn a_makers_remaining_and_claimable_follow_the_public_level_events_of_a_market_t
     );
 }
 
+/// Rule 8's last line (2026-12-19): an order that is PAID stands at its level's figure from then on. A
+/// claim of an open generation sends the person's `orderChanged`, with the figure moved, and no
+/// `levelChanged`: what rests is as held, and nothing can be claimed until the level is paid again.
+#[test]
+fn a_paid_order_keeps_what_rests_and_can_claim_only_what_it_earns_after() {
+    let mut host = two_markets();
+    let orders = host.open(ORDERS);
+    host.act("carol", limit(2, 1, 300_000, 51, 100)).unwrap();
+    let receipt = host.intent("place_limit", ask(2, 500_000, 51, 100));
+    assert_eq!(receipt.state, state::APPLIED);
+    host.block();
+    let id = host.latest(&orders)["orders"][0]["id"].as_u64().unwrap();
+    host.act("bob", take(2, 0, 300_000, 1_000, 1)).unwrap();
+    host.block();
+    let (remaining, earned) = host.chain.model.order_figures(id).unwrap();
+    assert!(
+        remaining > 0 && earned.unwrap() > 0,
+        "the take reached the order: {remaining} left"
+    );
+    host.reads_taken();
+
+    // She claims, in a block that holds nothing else: no level event of it is at hand.
+    let receipt = host.intent("claim", psio::to_pssz(&(id,)));
+    assert_eq!(receipt.state, state::APPLIED);
+    host.block();
+    let paid = host.latest(&orders)["orders"].clone();
+    assert_eq!(
+        (
+            paid[0]["id"].clone(),
+            paid[0]["remaining"].clone(),
+            paid[0]["claimable"].clone(),
+            paid[0]["open"].clone()
+        ),
+        (json!(id), json!(remaining), json!(0), json!(true))
+    );
+
+    // The level is paid again: she can claim her part of THAT, which is less than her part of all that
+    // was paid in since she joined.
+    host.act("bob", take(2, 0, 100_000, 1_000, 1)).unwrap();
+    host.block();
+    let (left, since) = host.chain.model.order_figures(id).unwrap();
+    assert!(
+        left < remaining && since.unwrap() > 0,
+        "the second take reached the order: {left} left"
+    );
+    let after = host.latest(&orders)["orders"].clone();
+    assert_eq!(
+        (after[0]["remaining"].clone(), after[0]["claimable"].clone()),
+        (json!(left), json!(since.unwrap()))
+    );
+    assert_eq!(
+        host.reads_taken(),
+        Vec::<String>::new(),
+        "from the events alone"
+    );
+}
+
 #[test]
 fn an_intent_changes_nothing_in_the_picture_before_the_services_event() {
     let mut host = two_markets();

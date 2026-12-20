@@ -70,6 +70,21 @@ view opening a query (next point).
   event after midnight reaches this plugin; nothing is re-read for it.
 - `orderChanged` with `open = false` means the order is gone; the model and
   the service send its last `s` with it (the text of live.md says `s = 0`).
+- RULE 8's LAST LINE (2026-12-19; `service/CONTRACT-NOTES.md` has the rule and the
+  play): an order that is paid stands at its level's `acc` from then on, and
+  `orderChanged` has no `taken`. The picture keeps `acc0` and what the order
+  earned since (`floor(s * (acc - acc0) / 2^64)`), and THAT is `claimable`:
+  nothing is subtracted. A claim of an open generation sends the person's
+  `orderChanged` with `acc0` moved and no `levelChanged`: the plugin takes it
+  as the SAME order (same shares, same generation), with nothing earned since
+  and what rests as it held it; it does not look for the level's figures of
+  the block (there are none) and reads nothing. The answer to a view is
+  `remaining`, `claimable`, `open` as before; nothing says "paid so far" or
+  "sold so far" (the service's row holds neither). Held by
+  `tests/intents.rs`
+  `a_paid_order_keeps_what_rests_and_can_claim_only_what_it_earns_after`
+  (planted: the earned figure kept -> 62,016 claimable after the claim where
+  it is 0; the paid order taken as a new one -> 0 resting where it is 378,575).
 - A maker's `remaining` and `claimable` come from `levelChanged` of its
   generation (live.md 3), also for a market that is not open. A swept
   generation (R 0, S 0, open false) removes that generation only: the event

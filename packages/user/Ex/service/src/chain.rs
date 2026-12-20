@@ -396,7 +396,6 @@ impl World for OnChain {
                     generation: o.g,
                     s: o.s,
                     acc0: o.acc0,
-                    taken: o.taken,
                     kind: o.kind,
                     open,
                 };

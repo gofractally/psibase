@@ -102,7 +102,6 @@ pub fn taken(chain: &Chain) -> Vec<Value> {
                         json!(e.generation),
                         s(e.s),
                         s(e.acc0),
-                        s(e.taken),
                         json!(e.kind),
                         json!(e.open),
                     ],

@@ -3,6 +3,7 @@
 use super::bench::*;
 use crate::rules::{level_row, paid_row, pool_row};
 use crate::OrderInput;
+use psibase::services::tokens::Address;
 use psibase::*;
 
 /// A market of two precision-4 tokens made by alice, with bob funded.
@@ -62,6 +63,37 @@ fn only_an_orders_owner_cancels_or_claims_it(chain: Chain) -> Result<(), Error> 
         .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
         .id() as u32;
     let (ask, _) = with_orders(&mut b, bob, market);
+    // MEASURE (CONTRACT-NOTES, rule 8): an order's row as the chain holds it, and its event.
+    let key = psio::to_key(&(
+        EX,
+        <crate::tables::OrderTable as Table<crate::tables::OrderRow>>::TABLE_INDEX,
+        0u8,
+        ask,
+    ));
+    let row = b
+        .chain
+        .kv_get_bytes(DbId::Service, &key)
+        .expect("the order's row");
+    let stored: crate::tables::OrderRow = psio::from_pssz(&row).unwrap();
+    let event = psio::to_pssz(&crate::ui::OrderChanged {
+        account: stored.owner,
+        order: stored.id,
+        market,
+        side: stored.side,
+        m: 801,
+        x: -3,
+        generation: stored.g,
+        s: stored.s,
+        acc0: stored.acc0,
+        kind: stored.kind,
+        open: true,
+    });
+    println!(
+        "MEASURE ex order row: key {} + value {} bytes; event orderChanged: {} bytes",
+        key.len(),
+        row.len(),
+        event.len()
+    );
     let before = b.picture();
     assert_eq!(b.cancel(alice, ask).refused.as_deref(), Some("not owner"));
     assert_eq!(b.claim(alice, ask).refused.as_deref(), Some("not owner"));
@@ -616,6 +648,153 @@ fn a_trade_says_the_price_its_final_fill_reached(chain: Chain) -> Result<(), Err
         said(&t),
         serde_json::json!({ "m": reached.m, "x": reached.x })
     );
+    b.sound();
+    Ok(())
+}
+
+/// THE PLAY OF 2026-12-19 (CONTRACT-NOTES, rule 8's last line), typed, with
+/// the real Tokens; the vector `claim-past-u64-ask` holds every transfer and
+/// event of it. An ask at the grid's top, P = (1023, 54) quote atoms a base
+/// atom (precisions 0 and 8), earns more than a u64 holds since it joined,
+/// honestly, and is paid all the same: each payment is what the order earned
+/// since it was last paid.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn an_ask_that_earned_more_than_a_u64_since_it_joined_is_paid(chain: Chain) -> Result<(), Error> {
+    const P: u64 = 1023 << 54;
+    assert_eq!(P, 18_428_729_675_200_069_632);
+    let mut b = Bench::new(chain);
+    let (alice, mallory, bob) = (b.account("alice"), b.account("mallory"), b.account("bob"));
+    let (base, quote) = (b.token(0, true), b.token(8, true));
+    for who in [alice, mallory, bob] {
+        b.fund(who, base, 1 << 40);
+    }
+    b.fund(alice, quote, 1 << 40);
+    b.fund(mallory, quote, 1 << 40);
+    b.fund(bob, quote, 18_440_000_000_000_000_000);
+    let market = b
+        .create_market(alice, base, quote, 1_000_000, 1_000_000, 100)
+        .id() as u32;
+    let ask = |b: &mut Bench, amount: u64| {
+        b.place_limit(
+            mallory,
+            OrderInput {
+                market,
+                mode: 0,
+                side: 1,
+                amount,
+                limit: ratio(P, 1),
+                kind: 0,
+            },
+        )
+        .u64("order")
+    };
+    let first = ask(&mut b, 3);
+    // 997,952 from the pool for 487,281,250, and ONE atom at the level for P.
+    let t = b.take(bob, market, 0, 0, 997_953, ratio(P, 1), 0);
+    assert_eq!(t.u64("quote"), P + 487_281_250);
+    let had = b.spot(mallory, quote);
+    b.claim(mallory, first).ok();
+    assert_eq!(b.spot(mallory, quote) - had, P);
+    // The quote goes back to the buyer: her spot row to her wallet, her wallet to bob's, bob's to his spot row.
+    let all = (1 << 40) + P;
+    for (sender, from, to) in [
+        (
+            mallory,
+            crate::rules::spot(EX, mallory),
+            Address::own(mallory),
+        ),
+        (mallory, Address::own(mallory), Address::own(bob)),
+        (bob, Address::own(bob), crate::rules::spot(EX, bob)),
+    ] {
+        assert_eq!(b.transfer(sender, quote, from, to, all), None);
+    }
+    assert_eq!(b.spot(mallory, quote), 0);
+    // A second ask joins with floor(1 * 3 / 2) = 1 share of 4, and one more atom is sold for P: ACCEPTED.
+    let second = ask(&mut b, 1);
+    assert_eq!(b.take(bob, market, 0, 0, 1, ratio(P, 1), 0).u64("quote"), P);
+    // Since it joined, order 1 has earned P and 3 of 4 shares of P: no u64 holds that.
+    assert!(P as u128 + 3 * (P as u128 / 4) > u64::MAX as u128);
+    b.claim(mallory, first).ok();
+    assert_eq!(b.spot(mallory, quote), 13_821_547_256_400_052_224);
+    b.claim(mallory, second).ok();
+    assert_eq!(b.spot(mallory, quote), P);
+    // Both cancels: the two atoms still resting.
+    let rests = b.spot(mallory, base);
+    b.cancel(mallory, first).ok();
+    b.cancel(mallory, second).ok();
+    assert_eq!(b.spot(mallory, base), rests + 2);
+    assert_eq!(b.at(quote, paid_row(EX, market)), 0);
+    b.sound();
+    Ok(())
+}
+
+/// The same for a BID, whose proceeds are BASE (vector `claim-past-u64-bid`):
+/// a bid for 2^64 - 1 base atoms at the grid's bottom, (512, -64), one quote
+/// atom for 2^55 base atoms. One order is enough.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn a_bid_that_earned_more_than_a_u64_since_it_joined_is_paid(chain: Chain) -> Result<(), Error> {
+    const D1: u64 = (1 << 63) + (1 << 55) - 1;
+    const D2: u64 = (1 << 63) - 1;
+    let bottom = || ratio(1, 1 << 55);
+    let mut b = Bench::new(chain);
+    let (alice, mallory, bob) = (b.account("alice"), b.account("mallory"), b.account("bob"));
+    let (base, quote) = (b.token(0, true), b.token(8, true));
+    for who in [alice, mallory] {
+        b.fund(who, base, 1 << 40);
+        b.fund(who, quote, 1 << 40);
+    }
+    b.fund(bob, base, 9_300_000_000_000_000_000);
+    let market = b
+        .create_market(alice, base, quote, 1_000_000, 1_000_000, 100)
+        .id() as u32;
+    // The bid rests ceil((2^64 - 1) / 2^55) = 512 quote atoms.
+    let had = b.spot(mallory, quote);
+    let order = b
+        .place_limit(
+            mallory,
+            OrderInput {
+                market,
+                mode: 0,
+                side: 0,
+                amount: u64::MAX,
+                limit: bottom(),
+                kind: 0,
+            },
+        )
+        .u64("order");
+    assert_eq!(had - b.spot(mallory, quote), 512);
+    // 487,519,785 through the pool (997,952 quote: down to its floor of 2,048) and D1 into the level for 256.
+    let t = b.take(bob, market, 0, 1, 487_519_785 + D1, bottom(), 0);
+    assert_eq!(
+        (t.u64("base"), t.u64("quote")),
+        (487_519_785 + D1, 997_952 + 256)
+    );
+    let had = b.spot(mallory, base);
+    b.claim(mallory, order).ok();
+    assert_eq!(b.spot(mallory, base) - had, D1);
+    // The base goes back to the seller by three transfers of Tokens.
+    for (sender, from, to) in [
+        (
+            mallory,
+            crate::rules::spot(EX, mallory),
+            Address::own(mallory),
+        ),
+        (mallory, Address::own(mallory), Address::own(bob)),
+        (bob, Address::own(bob), crate::rules::spot(EX, bob)),
+    ] {
+        assert_eq!(b.transfer(sender, base, from, to, D1), None);
+    }
+    // D2 more for 255 quote atoms: ACCEPTED. Since it joined the order has earned D1 + D2: no u64 holds that.
+    assert_eq!(b.take(bob, market, 0, 1, D2, bottom(), 0).u64("quote"), 255);
+    assert!(D1 as u128 + D2 as u128 > u64::MAX as u128);
+    let had = b.spot(mallory, base);
+    b.claim(mallory, order).ok();
+    assert_eq!(b.spot(mallory, base) - had, D2);
+    // The cancel gives back the quote atom still resting.
+    let rests = b.spot(mallory, quote);
+    b.cancel(mallory, order).ok();
+    assert_eq!(b.spot(mallory, quote), rests + 1);
+    assert_eq!(b.at(base, paid_row(EX, market)), 0);
     b.sound();
     Ok(())
 }

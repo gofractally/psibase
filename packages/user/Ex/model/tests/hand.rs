@@ -4,7 +4,7 @@
 //! arithmetic turns these red whatever the vector files say.
 
 mod common;
-use common::{num, refused, result, row, run, state, t, transfers};
+use common::{expect, file, num, refused, result, row, run, state, t, transfers};
 use ex_model::check::{check_invariants, check_state, check_step};
 use ex_model::fault::{Fault, Faults};
 use ex_model::model::{Action, Answer, OrderInput};
@@ -1254,5 +1254,254 @@ fn cancel_all_says_how_many_and_whether_more_remain() {
             );
         }
         assert_eq!(refused(&v, first + answers.len()), "nothing done");
+    }
+}
+
+/// Plays steps `steps` of a vector file on `m` as they come, with whatever
+/// fault `m` has, each one's state CHECKED: what the checker said after
+/// each accepted step (nothing: it holds), or the refusal.
+fn played(
+    m: &mut Model,
+    name: &str,
+    steps: std::ops::RangeInclusive<usize>,
+) -> Vec<Result<Result<(), String>, String>> {
+    let v = file(name);
+    steps
+        .map(|i| {
+            let step = &v["steps"][i];
+            let act =
+                ex_model::vector::action(step["action"].as_str().unwrap(), &step["args"]).unwrap();
+            let time = step["time"].as_u64().unwrap() as u32;
+            let (next, _) = m.step(time, step["sender"].as_str().unwrap(), &act)?;
+            *m = next;
+            Ok(check_state(m))
+        })
+        .collect()
+}
+
+/// RULE 8's LAST LINE (2026-12-19): each payment of an order is what it
+/// earned since it was last paid, rounded down THEN. `claim-partial`: 13
+/// and 14 atoms in one ask generation (27 shares). 10 atoms at 100.125 pay
+/// ceil(1001.25) = 1,002; 17 more pay ceil(1702.125) = 1,703.
+#[test]
+fn an_order_is_paid_what_it_earned_since_it_was_last_paid() {
+    let v = run("claim-partial");
+    // bob, 13 of 27 shares of 1,002: 482.44.
+    assert_eq!(
+        transfers(&v, 5),
+        vec![t("ex.ex.22.1", "ex.bob.16.0", 2, "482")]
+    );
+    // Again at once: he stands at the level's figure, and nothing was paid in since.
+    assert_eq!(refused(&v, 6), "nothing done");
+    // dave, never paid before, 14 of 27 shares of 1,002 + 1,703 = 2,705: 1,402.59.
+    assert_eq!(
+        transfers(&v, 8),
+        vec![t("ex.ex.22.1", "ex.dave.16.0", 2, "1402")]
+    );
+    // bob, 13 of 27 shares of the 1,703 paid in since he was paid: 819.96. (Of all 2,705 it is 1,302.40:
+    // the figure since he joined, less the 482, would be 820.) And the dust, 2,705 - 482 - 1,402 - 819 = 2,
+    // goes to the pot with the last order.
+    assert_eq!(
+        transfers(&v, 9),
+        vec![
+            t("ex.ex.22.1", "ex.bob.16.0", 2, "819"),
+            t("ex.ex.22.1", "ex.ex.18.1", 2, "2")
+        ]
+    );
+    assert_eq!(482 + 1402 + 819 + 2, 1002 + 1703);
+    assert_eq!(row(&v, "ex.ex.22.1", 2), "0");
+
+    // PLANTED: the order stays where it stood. Its next figure holds the fills it was paid for.
+    let mut m = state("claim-partial", 5);
+    m.faults = Faults::one(Fault::ClaimKeepsAcc0);
+    let said = played(&mut m, "claim-partial", 5..=6);
+    // bob's 482 and dave's 519.55 of a due of 520: more than is there.
+    assert!(
+        matches!(&said[0], Ok(Err(why)) if why.starts_with("I3")),
+        "{said:?}"
+    );
+    // And the second claim, `nothing done` by the rule, is paid the 482 again.
+    assert!(said[1].is_ok(), "{said:?}");
+    assert_eq!(
+        m.ledger.balance(&Address::spot("bob"), 2),
+        state("claim-partial", 5)
+            .ledger
+            .balance(&Address::spot("bob"), 2)
+            + 2 * 482
+    );
+}
+
+/// THE PLAY OF 2026-12-19 (found by the stage 2 model; stage 1 actions
+/// only), `claim-past-u64-ask`: an ask at the grid's top earns more than a
+/// u64 holds, honestly, and is paid all the same. P = (1023, 54) =
+/// 18,428,729,675,200,069,632 quote atoms a base atom; precisions 0 and 8.
+#[test]
+fn an_ask_that_earned_more_than_a_u64_since_it_joined_is_paid() {
+    const P: u128 = 1023 << 54;
+    assert_eq!(P, 18_428_729_675_200_069_632);
+    let level = "ex.ex.19.4319478783";
+    let v = run("claim-past-u64-ask");
+    // 1: mallory's ask of 3 atoms rests: R 3, S 3.
+    assert_eq!(transfers(&v, 1), vec![t("ex.mallory.16.0", level, 1, "3")]);
+    // 2: bob buys 997,953: 997,952 from the pool, down to its floor of 2,048, for 487,281,250, and ONE
+    // atom at the level for P. The fee: 100 ppm of the quote, rounded up for each leg.
+    let r = result(&v, 2);
+    assert_eq!(
+        [num(&r["base"]), num(&r["quote"]), num(&r["fee"])],
+        [997_953, P + 487_281_250, 1_842_872_967_520_007 + 48_729]
+    );
+    // 3: all three shares are hers: P.
+    assert_eq!(
+        transfers(&v, 3),
+        vec![t("ex.ex.22.1", "ex.mallory.16.0", 2, &P.to_string())]
+    );
+    // 4 to 6: her spot row to her wallet, her wallet to bob's, bob's wallet to his spot row: 2^40 + P each.
+    assert_eq!((1u128 << 40) + P, 18_428_730_774_711_697_408);
+    for i in 4..=6 {
+        assert!(expect(&v, i)["refused"].is_null(), "step {i}");
+        assert_eq!(
+            v["steps"][i]["args"]["amount"], "18428730774711697408",
+            "step {i}"
+        );
+    }
+    // 7: a second ask of 1 atom joins the generation (R 2, S 3) with floor(1 * 3 / 2) = 1 share: R 3, S 4.
+    let joined = &expect(&v, 7)["events"][0]["fields"];
+    assert_eq!((num(&joined[5]), num(&joined[6])), (3, 4));
+    // 8: the take is ACCEPTED: one atom more for P.
+    let r = result(&v, 8);
+    assert_eq!(
+        [num(&r["base"]), num(&r["quote"]), num(&r["fee"])],
+        [1, P, 1_842_872_967_520_007]
+    );
+    // Since it joined, order 1 has earned P and 3 of 4 shares of P: no u64 holds it.
+    assert!(P + 3 * (P / 4) > u64::MAX as u128);
+    // The checker holds, and what each can claim is what it earned since it was paid (order 2: never).
+    let m = state("claim-past-u64-ask", 9);
+    check_state(&m).unwrap();
+    assert_eq!(
+        (m.order_figures(1), m.order_figures(2)),
+        (
+            Some((1, Some(13_821_547_256_400_052_224))),
+            Some((0, Some(4_607_182_418_800_017_408)))
+        )
+    );
+    assert_eq!(
+        (3 * (P / 4), P / 4),
+        (13_821_547_256_400_052_224, 4_607_182_418_800_017_408)
+    );
+    // 9, 10: both claims are paid.
+    assert_eq!(
+        transfers(&v, 9),
+        vec![t(
+            "ex.ex.22.1",
+            "ex.mallory.16.0",
+            2,
+            "13821547256400052224"
+        )]
+    );
+    assert_eq!(
+        transfers(&v, 10),
+        vec![t("ex.ex.22.1", "ex.mallory.16.0", 2, "4607182418800017408")]
+    );
+    // 11, 12: both cancels: of R = 2 with S = 4 order 1 has floor(3 * 2 / 4) = 1 resting; then order 2 is
+    // alone with the atom that is left.
+    assert_eq!(transfers(&v, 11), vec![t(level, "ex.mallory.16.0", 1, "1")]);
+    assert_eq!(transfers(&v, 12), vec![t(level, "ex.mallory.16.0", 1, "1")]);
+    // Nothing is left unclaimed, and she holds the second P.
+    assert_eq!(row(&v, "ex.ex.22.1", 2), "0");
+    assert_eq!(row(&v, "ex.mallory.16.0", 2), P.to_string());
+
+    // PLANTED: the order stays where it stood when it is paid (the rule before 2026-12-19 in effect: the
+    // figure since it joined). The take of step 8 is accepted all the same; after it the checker's line
+    // is red and `claim` and `cancel` of order 1 are `overflow` for good.
+    let mut m = state("claim-past-u64-ask", 3);
+    m.faults = Faults::one(Fault::ClaimKeepsAcc0);
+    let said = played(&mut m, "claim-past-u64-ask", 3..=8);
+    assert!(said.iter().all(|s| s.is_ok()), "{said:?}");
+    assert_eq!(said[5], Ok(Err("claimable does not fit".to_string())));
+    for act in [Action::Claim { order: 1 }, Action::Cancel { order: 1 }] {
+        assert_eq!(m.step(2000, "mallory", &act).unwrap_err(), "overflow");
+    }
+}
+
+/// The same for a BID, whose proceeds are BASE (`claim-past-u64-bid`): a
+/// bid for 2^64 - 1 base atoms at the grid's bottom, (512, -64), one quote
+/// atom for 2^55 base atoms. No second order is needed.
+#[test]
+fn a_bid_that_earned_more_than_a_u64_since_it_joined_is_paid() {
+    const D1: u128 = (1 << 63) + (1 << 55) - 1;
+    const D2: u128 = (1 << 63) - 1;
+    assert_eq!(
+        (D1, D2),
+        (9_259_400_833_873_739_775, 9_223_372_036_854_775_807)
+    );
+    let level = "ex.ex.19.4294967808";
+    let v = run("claim-past-u64-bid");
+    // 1: the bid rests ceil((2^64 - 1) / 2^55) = 512 quote atoms.
+    assert_eq!(
+        transfers(&v, 1),
+        vec![t("ex.mallory.16.0", level, 2, "512")]
+    );
+    // 2: bob sells 487,519,785 through the pool (997,952 quote: down to its floor of 2,048) and D1 into
+    // the level for floor(D1 / 2^55) = 256 quote atoms.
+    let r = result(&v, 2);
+    assert_eq!(
+        [num(&r["base"]), num(&r["quote"])],
+        [487_519_785 + D1, 997_952 + 256]
+    );
+    assert_eq!(D1 >> 55, 256);
+    let legs = transfers(&v, 2);
+    assert!(
+        legs.contains(&t(level, "ex.bob.16.0", 2, "256")),
+        "{legs:?}"
+    );
+    assert!(
+        legs.contains(&t("ex.bob.16.0", "ex.ex.22.1", 1, &D1.to_string())),
+        "{legs:?}"
+    );
+    // 3: all of it is hers.
+    assert_eq!(
+        transfers(&v, 3),
+        vec![t("ex.ex.22.1", "ex.mallory.16.0", 1, &D1.to_string())]
+    );
+    // 4 to 6: the base goes back to the seller by three transfers of Tokens.
+    for i in 4..=6 {
+        assert!(expect(&v, i)["refused"].is_null(), "step {i}");
+        assert_eq!(v["steps"][i]["args"]["amount"], D1.to_string(), "step {i}");
+    }
+    // 7: the take is ACCEPTED: D2 more for floor(D2 / 2^55) = 255 quote atoms. One quote atom rests.
+    let r = result(&v, 7);
+    assert_eq!([num(&r["base"]), num(&r["quote"])], [D2, 255]);
+    // Since it joined the order has earned D1 + D2 = 2^64 + 2^55 - 2 base: no u64 holds it.
+    assert!(D1 + D2 > u64::MAX as u128);
+    let m = state("claim-past-u64-bid", 8);
+    check_state(&m).unwrap();
+    assert_eq!(m.order_figures(1), Some((1, Some(D2 as u64))));
+    // 8: it is paid what it earned since it was paid; 9: the cancel gives back the quote atom.
+    assert_eq!(
+        transfers(&v, 8),
+        vec![t("ex.ex.22.1", "ex.mallory.16.0", 1, &D2.to_string())]
+    );
+    assert_eq!(transfers(&v, 9), vec![t(level, "ex.mallory.16.0", 2, "1")]);
+    assert_eq!(row(&v, "ex.ex.22.1", 1), "0");
+    // (She came with 2^40 of the base: a person must hold a token to take it to her wallet.)
+    assert_eq!(
+        row(&v, "ex.mallory.16.0", 1),
+        ((1u128 << 40) + D2).to_string()
+    );
+    assert_eq!(
+        row(&v, "ex.mallory.16.0", 2),
+        ((1u128 << 40) - 512 + 1).to_string()
+    );
+
+    // PLANTED, as for the ask: the take of step 7 is accepted, the checker's line is red, and `claim` and
+    // `cancel` of the order are `overflow` for good.
+    let mut m = state("claim-past-u64-bid", 3);
+    m.faults = Faults::one(Fault::ClaimKeepsAcc0);
+    let said = played(&mut m, "claim-past-u64-bid", 3..=7);
+    assert!(said.iter().all(|s| s.is_ok()), "{said:?}");
+    assert_eq!(said[4], Ok(Err("claimable does not fit".to_string())));
+    for act in [Action::Claim { order: 1 }, Action::Cancel { order: 1 }] {
+        assert_eq!(m.step(2000, "mallory", &act).unwrap_err(), "overflow");
     }
 }

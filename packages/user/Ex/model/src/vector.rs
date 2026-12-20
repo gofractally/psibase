@@ -438,7 +438,6 @@ fn event(e: &Event) -> Value {
             generation,
             s: shares,
             acc0,
-            taken,
             kind,
             open,
         } => (
@@ -453,7 +452,6 @@ fn event(e: &Event) -> Value {
                 generation,
                 s(shares),
                 s(acc0),
-                s(taken),
                 kind,
                 open
             ]),
@@ -562,11 +560,11 @@ pub fn finals(m: &Model) -> Value {
                 let (remaining, claimable) = m.order_figures(*id).unwrap();
                 let open = m.levels[&(o.market, o.side, o.price.rank())].gens[&o.g].open;
                 json!({ "node": { "id": s(id), "market": o.market, "side": side_name(o.side), "kind": if o.kind == 0 { "STANDARD" } else { "POST_ONLY" }, "price": price(o.price), "generation": o.g,
-                    "shares": s(o.s), "acc0": s(o.acc0), "taken": s(o.taken), "remaining": s(remaining), "claimable": s(claimable.unwrap_or(u64::MAX)), "open": open } })
+                    "shares": s(o.s), "acc0": s(o.acc0), "remaining": s(remaining), "claimable": s(claimable.unwrap_or(u64::MAX)), "open": open } })
             })
             .collect();
         queries.push(json!({
-            "query": format!("me(user: \"{owner}\") {{ orders {{ edges {{ node {{ id market side kind price {{ m x }} generation shares acc0 taken remaining claimable open }} }} }} }}"),
+            "query": format!("me(user: \"{owner}\") {{ orders {{ edges {{ node {{ id market side kind price {{ m x }} generation shares acc0 remaining claimable open }} }} }} }}"),
             "answer": { "me": { "orders": { "edges": nodes } } }
         }));
     }

@@ -521,13 +521,28 @@ pub fn order_figures(o: &OrderRow, g: &GenRow) -> R<(u64, u64)> {
     } else {
         math::remaining(o.s, g.r0, g.s).min(g.r)
     };
-    let earned = math::earned(o.s, g.acc, o.acc0).ok_or(OVERFLOW)?;
-    let claimable = earned - o.taken;
+    // What it earned since it joined or was last paid ([`paid_up`]).
+    let claimable = math::earned(o.s, g.acc, o.acc0).ok_or(OVERFLOW)?;
     if claimable > g.due {
         // A level never draws on another's proceeds (D 1.4).
         return Err("fault: due");
     }
     Ok((left, claimable))
+}
+
+/// RULE 8's LAST LINE (2026-12-19): an order that was PAID stands at its
+/// level's `acc` from then on. So what [`order_figures`] works out is
+/// only what the order earned since it was last paid: a part of the
+/// generation's `due`, which fits a u64. A figure "since it joined" is
+/// never formed (it passes a u64 honestly: an ask of 3 atoms at the
+/// grid's top earns up to 3 times a u64's worth, and `claim` and `cancel`
+/// of that order were `overflow` for good). There is no "taken so far" to
+/// take off: the row holds none. (A claim that would pay nothing is
+/// `nothing done` and writes nothing, so the part of an atom an order has
+/// earned goes on adding up. An order that leaves says the level's `acc`
+/// in its last event, paid or not.)
+fn paid_up(o: &mut OrderRow, acc: u128) {
+    o.acc0 = acc;
 }
 
 /// ONE ACTION ON ONE MARKET: the market's rows in hand, written once when
@@ -1318,7 +1333,6 @@ impl<'a, W: World> Act<'a, W> {
             g: g.g,
             s: r.shares,
             acc0: g.acc,
-            taken: 0,
         };
         g.r += r.offered;
         g.s += r.shares;
@@ -1458,7 +1472,7 @@ impl<'a, W: World> Act<'a, W> {
             self.paid_out(o.side, claimable)?;
         }
         self.w.del_order(&o);
-        o.taken = add(o.taken, claimable)?;
+        paid_up(&mut o, g.acc);
         self.orders.push((o, false));
         self.settle(g)
     }
@@ -1496,7 +1510,7 @@ impl<'a, W: World> Act<'a, W> {
             self.paid_touched = true;
             self.paid_out(o.side, claimable)?;
         }
-        o.taken = add(o.taken, claimable)?;
+        paid_up(&mut o, g.acc);
         if g.open {
             self.w.put_order(&o);
             self.w.put_gen(&g);

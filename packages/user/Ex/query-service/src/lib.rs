@@ -422,8 +422,8 @@ mod service {
         price: Price,
         generation: i32,
         shares: String,
+        /// The level's figure when the order joined or was last paid.
         acc0: String,
-        taken: u64,
         remaining: u64,
         claimable: u64,
         open: bool,
@@ -667,7 +667,6 @@ mod service {
             generation: o.g as i32,
             shares: o.s.to_string(),
             acc0: o.acc0.to_string(),
-            taken: o.taken,
             remaining,
             claimable,
             open: g.open,

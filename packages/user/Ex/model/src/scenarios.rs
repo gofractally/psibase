@@ -108,6 +108,10 @@ impl V {
 pub fn p(m: u64) -> (u64, u64) {
     (m, 8)
 }
+/// The grid's top, (1023, 54): 18,428,729,675,200,069,632 quote atoms a base atom.
+pub const GRID_TOP: (u64, u64) = (1023 << 54, 1);
+/// The grid's bottom, (512, -64): one quote atom for 2^55 base atoms.
+pub const GRID_BOTTOM: (u64, u64) = (1, 1 << 55);
 pub const ANY_BUY: (u64, u64) = (u64::MAX, 1);
 pub const ANY_SELL: (u64, u64) = (1, u64::MAX);
 pub const BUY: u8 = 0;
@@ -403,6 +407,48 @@ fn book() -> Vec<(String, Value)> {
             .step("carol", take(1, SELL, 5_012, p(799), 5_012))
             .step("carol", take(1, SELL, 5_012, p(799), 0))
             .step("bob", claim(1))
+            .done(),
+        vec("claim-past-u64-ask", &["8", "7", "I3", "TS A5"], "Rule 8's last line (2026-12-19): an order that was PAID stands at its level's `acc`, so what it can claim is what it earned since, never a figure since it joined. An ask of 3 atoms at the grid's top (1023, 54), P = 18,428,729,675,200,069,632 quote atoms a base atom (precisions 0 and 8): one atom is sold for P and claimed; the quote goes back to the buyer by three transfers of Tokens (spot to wallet, wallet to wallet, wallet to spot); a second ask of 1 atom joins with floor(1 * 3 / 2) = 1 share; one more atom is sold for P. Order 1 has then earned 1.75 P since it joined, more than a u64 holds: by the rule before, `claim` and `cancel` of it were `overflow` for good and its proceeds could not leave. It is paid 3 * (P / 4) = 13,821,547,256,400,052,224 and order 2 P / 4 = 4,607,182,418,800,017,408; the cancels give back the atom each still has resting, and nothing stays unclaimed.")
+            .token(1, 0)
+            .token(2, 8)
+            .fund("alice", 1, 1 << 40)
+            .fund("alice", 2, 1 << 40)
+            .fund("mallory", 1, 1 << 40)
+            .fund("mallory", 2, 1 << 40)
+            .fund("bob", 1, 1 << 40)
+            .fund("bob", 2, 18_440_000_000_000_000_000)
+            .step("alice", create(1, 2, 1_000_000, 1_000_000, 100))
+            .step("mallory", limit(1, SELL, 3, GRID_TOP))
+            .step("bob", take(1, BUY, 997_953, GRID_TOP, 0))
+            .step("mallory", claim(1))
+            .step("mallory", move_tokens(2, "ex.mallory.16.0", "mallory.mallory.0.0", 18_428_730_774_711_697_408))
+            .step("mallory", move_tokens(2, "mallory.mallory.0.0", "bob.bob.0.0", 18_428_730_774_711_697_408))
+            .step("bob", move_tokens(2, "bob.bob.0.0", "ex.bob.16.0", 18_428_730_774_711_697_408))
+            .step("mallory", limit(1, SELL, 1, GRID_TOP))
+            .step("bob", take(1, BUY, 1, GRID_TOP, 0))
+            .step("mallory", claim(1))
+            .step("mallory", claim(2))
+            .step("mallory", cancel(1))
+            .step("mallory", cancel(2))
+            .done(),
+        vec("claim-past-u64-bid", &["8", "7", "I3", "TS A5"], "The mirror of `claim-past-u64-ask` for a bid, whose proceeds are BASE: a bid for 2^64 - 1 base atoms at the grid's bottom (512, -64), one quote atom for 2^55 base atoms, rests 512 quote atoms. A sell of 487,519,785 through the pool (down to its floor of 2,048 quote) and of 2^63 + 2^55 - 1 into the level takes 256 of them; the bidder claims that base and passes it back to the seller by three transfers of Tokens; a sell of 2^63 - 1 takes 255 more. The order has then earned 2^64 + 2^55 - 2 base since it joined, more than a u64 holds, with no second order at the level. It is paid the 2^63 - 1 it earned since it was last paid, and the cancel gives back the quote atom still resting.")
+            .token(1, 0)
+            .token(2, 8)
+            .fund("alice", 1, 1 << 40)
+            .fund("alice", 2, 1 << 40)
+            .fund("mallory", 1, 1 << 40)
+            .fund("mallory", 2, 1 << 40)
+            .fund("bob", 1, 9_300_000_000_000_000_000)
+            .step("alice", create(1, 2, 1_000_000, 1_000_000, 100))
+            .step("mallory", limit(1, BUY, u64::MAX, GRID_BOTTOM))
+            .step("bob", take(1, SELL, 487_519_785 + (1 << 63) + (1 << 55) - 1, GRID_BOTTOM, 0))
+            .step("mallory", claim(1))
+            .step("mallory", move_tokens(1, "ex.mallory.16.0", "mallory.mallory.0.0", (1 << 63) + (1 << 55) - 1))
+            .step("mallory", move_tokens(1, "mallory.mallory.0.0", "bob.bob.0.0", (1 << 63) + (1 << 55) - 1))
+            .step("bob", move_tokens(1, "bob.bob.0.0", "ex.bob.16.0", (1 << 63) + (1 << 55) - 1))
+            .step("bob", take(1, SELL, (1 << 63) - 1, GRID_BOTTOM, 0))
+            .step("mallory", claim(1))
+            .step("mallory", cancel(1))
             .done(),
         vec("cancel-plain", &["7", "E4", "E6", "I2"], "Rule 7: `no order`, `not owner`; a cancel with nothing earned (one transfer); a cancel after a part fill (the rest LEVEL -> SPOT, the proceeds PAID -> SPOT); a second cancel finds no order.")
             .usual()
@@ -1270,7 +1316,7 @@ fn adversarial() -> Vec<(String, Value)> {
     );
 
     // Claim races.
-    let mut v = vec("adv-claim-races", &["7", "8", "E5", "I3"], "adv-claim: three makers in one ask generation; fills in pieces with claims, double claims and a cancel between them, across blocks; claims after the generation closed. Nobody is paid more than floor(s * (acc - acc0) / 2^64) - taken, `fault: due` never fires, a second claim is `nothing done`, and the dust ends in the pot.").usual().step("alice", take(1, BUY, 624_414, p(801), 0));
+    let mut v = vec("adv-claim-races", &["7", "8", "E5", "I3"], "adv-claim: three makers in one ask generation; fills in pieces with claims, double claims and a cancel between them, across blocks; claims after the generation closed. Nobody is paid more than floor(s * (acc - acc0) / 2^64) of what the level was paid since the order joined or was last paid (rule 8's last line: each payment is rounded down once), `fault: due` never fires, a second claim is `nothing done`, and the dust ends in the pot.").usual().step("alice", take(1, BUY, 624_414, p(801), 0));
     v = v
         .step("bob", post(1, SELL, 1013, p(801)))
         .step("carol", post(1, SELL, 2027, p(801)))

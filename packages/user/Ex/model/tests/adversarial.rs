@@ -304,7 +304,9 @@ fn claim_races() {
     assert_eq!(net(&v, 17..=17, "carol", 2), 0);
     // Every atom the takers paid went to an order or, at the end, to the pot.
     assert_eq!(out + dust, paid_in);
-    assert!(dust <= 3);
+    // Rule 8's last line: each PAYMENT is rounded down once, so the dust is under an atom a payment
+    // (bob's 7, carol's 3, dave's 1).
+    assert!(dust <= 7 + 3 + 1, "{dust}");
     assert_eq!(row(&v, "ex.ex.22.1", 2), "0");
     // A second claim, and a claim after the order is gone.
     assert_eq!(refused(&v, 7), "nothing done");

@@ -371,8 +371,8 @@ pub mod ui {
         pub x: i8,
         pub generation: u32,
         pub s: u128,
+        /// The level's `acc` when the order joined or was last paid.
         pub acc0: u128,
-        pub taken: u64,
         pub kind: u8,
         pub open: bool,
     }
@@ -652,8 +652,9 @@ pub mod tables {
         pub rank: u32,
         pub g: u32,
         pub s: u128,
+        /// The level's figure (`acc`) when the order joined or was last
+        /// paid: what it can claim is what it earned since then.
         pub acc0: u128,
-        pub taken: u64,
     }
     impl OrderRow {
         #[secondary_key(1)]

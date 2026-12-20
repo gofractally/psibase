@@ -111,7 +111,6 @@ pub struct OrderChanged {
     pub generation: u32,
     pub s: u128,
     pub acc0: u128,
-    pub taken: u64,
     pub kind: u8,
     pub open: bool,
 }
@@ -193,7 +192,6 @@ pub fn event(body: &[u8], service: u64) -> Option<Ev> {
                 generation: e.generation,
                 s: e.s,
                 acc0: e.acc0,
-                taken: e.taken,
                 kind: e.kind,
                 open: e.open,
             }
@@ -217,7 +215,7 @@ const LEVEL: &str =
     "edges { node { price { m x } generation remaining shares acc } } pageInfo { hasNextPage }";
 const TRADE: &str = "seq side base quote fee px { m x } time";
 const ORDER: &str =
-    "id market side kind price { m x } generation shares acc0 taken remaining claimable open";
+    "id market side kind price { m x } generation shares acc0 remaining claimable open";
 
 /// The list's subscription: the configuration and the first page of markets.
 pub fn base_query() -> String {
@@ -590,8 +588,6 @@ struct JOrder {
     #[serde(deserialize_with = "u128_text")]
     acc0: u128,
     #[serde(deserialize_with = "u64_any")]
-    taken: u64,
-    #[serde(deserialize_with = "u64_any")]
     remaining: u64,
     #[serde(deserialize_with = "u64_any")]
     claimable: u64,
@@ -608,10 +604,9 @@ impl JOrder {
             generation: self.generation,
             s: self.shares,
             acc0: self.acc0,
-            taken: self.taken,
             kind: self.kind,
             remaining: self.remaining,
-            earned: self.claimable.saturating_add(self.taken),
+            earned: self.claimable,
             open: self.open,
         }
     }
