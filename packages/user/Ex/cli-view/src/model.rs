@@ -73,6 +73,11 @@ pub const BOUGHT: &str = "Bought";
 pub const SOLD: &str = "Sold";
 pub const PAID_OUT: &str = "Order paid out";
 pub const PAID_OUT_ALL: &str = "Cancelled orders paid out";
+/// One "cancel all" cancels 32 orders at the most: what is said when it is applied, with none of the person's
+/// left open in that market and with some; and the note that stands while one of those is open.
+pub const CANCELLED_ALL: &str = "Orders cancelled";
+pub const CANCELLED_MORE: &str = "Orders cancelled, more are still open";
+pub const MORE_OPEN: &str = "More orders are still open. Press C again.";
 
 /// A line of the history, as the page says it.
 fn line_word(e: &HistoryRow) -> String {
@@ -439,6 +444,8 @@ pub enum Ask {
         at_least: u64,
     },
     Cancel(u64),
+    /// Every order of the person's in one market (32 at the most a call).
+    CancelAll(u32),
     /// The time of a resting order, and whether the app may cancel it then with no key pressed.
     SetExpiry {
         order: u64,
@@ -475,6 +482,7 @@ impl Ask {
         match self {
             Ask::PlaceLimit(_) | Ask::Take { .. } => "Order placed",
             Ask::Cancel(_) => "Order cancelled",
+            Ask::CancelAll(_) => CANCELLED_ALL,
             Ask::SetExpiry { auto: true, .. } => "Cancels at that time",
             Ask::SetExpiry { .. } => "Asks at that time",
             Ask::Claim(_) => "Collected",
@@ -525,6 +533,15 @@ pub struct Model {
     /// missing, or its last read did not come (the plugin's `historyState`). Marked as a picture that is
     /// not live is, with the same key.
     pub history_stale: bool,
+    /// "Cancel all" was pressed on the Orders screen and waits for Enter: the market. Any other key keeps the
+    /// orders.
+    pub asking_all: Option<u32>,
+    /// A "cancel all" was applied and its receipt said that more of the person's orders are still open in that
+    /// market: the market, and the newest order they had there at the press. The note stands while one of
+    /// those is open.
+    pub more: Option<(u32, u64)>,
+    /// The "cancel all" on its way: its market, and the newest order of the person's there at the press.
+    all_sent: Option<(u32, u64)>,
     pub order: OrderForm,
     pub pool: PoolForm,
     pub fund: FundForm,
@@ -646,6 +663,25 @@ impl Model {
             name: None,
             precision: 0,
         })
+    }
+
+    /// More of the person's orders are still open in `market` after a "cancel all" there.
+    fn more_in(&self, market: u32) -> bool {
+        self.more.is_some_and(|(of, up_to)| {
+            of == market
+                && self
+                    .orders
+                    .iter()
+                    .any(|o| o.market == market && o.id <= up_to)
+        })
+    }
+
+    /// The market "cancel all" is offered for: the chosen order's, where the person has more than one order
+    /// or the note of an earlier "cancel all" stands.
+    fn all_of(&self) -> Option<u32> {
+        let market = self.orders.get(self.chosen)?.market;
+        let here = self.orders.iter().filter(|o| o.market == market).count();
+        (here > 1 || self.more_in(market)).then_some(market)
     }
 
     fn row(&self, id: u32) -> Option<&MarketRow> {
@@ -1030,6 +1066,15 @@ impl Model {
         if self.sending {
             return Vec::new();
         }
+        // "CANCEL ALL" IS ASKED FIRST: Enter sends it; any other key keeps the orders and does nothing else.
+        if let Some(market) = self.asking_all.take() {
+            if key != "Enter" {
+                return Vec::new();
+            }
+            let newest = self.orders.iter().filter(|o| o.market == market);
+            self.all_sent = Some((market, newest.map(|o| o.id).max().unwrap_or(0)));
+            return self.ask(Ask::CancelAll(market));
+        }
         let listed = matches!(
             self.screen,
             Screen::Markets | Screen::Orders | Screen::Balances | Screen::History
@@ -1084,6 +1129,13 @@ impl Model {
                     "l" if o.claimable > 0 => self.ask(Ask::Claim(o.id)),
                     _ => Vec::new(),
                 };
+            }
+            (Screen::Orders, "C") => {
+                if let Some(market) = self.all_of() {
+                    self.asking_all = Some(market);
+                    self.message.clear();
+                    self.failed = false;
+                }
             }
             (Screen::Balances, "d" | "w") => {
                 if let Some(b) = self.balances.get(self.chosen) {
@@ -1328,9 +1380,18 @@ impl Model {
     /// word said: the lists follow the plugin's answers.
     pub fn heard(&mut self, heard: Heard) {
         self.sending = false;
+        let all = self.all_sent.take();
         match heard {
             Ok(r) if r.state == state::APPLIED => {
-                self.say(Ok(self.done.to_string()));
+                // (One "cancel all" cancels 32 orders at the most: its receipt says whether more are open.)
+                let left = all.filter(|_| r.more == Some(true));
+                if all.is_some() {
+                    self.more = left;
+                }
+                self.say(Ok(match left {
+                    Some(_) => CANCELLED_MORE.to_string(),
+                    None => self.done.to_string(),
+                }));
                 match self.screen {
                     Screen::Order => {
                         self.order = OrderForm {
@@ -1352,9 +1413,12 @@ impl Model {
     }
 
     pub fn hint(&self) -> &'static str {
+        if self.asking_all.is_some() {
+            return "Enter cancel all · Esc keep them";
+        }
         match self.screen {
             Screen::Markets => "↑↓ choose · Enter open · 1-4 tabs · q leave",
-            Screen::Orders => "↑↓ choose · c cancel · l collect · a at its time · 1-4 tabs · q leave",
+            Screen::Orders => "↑↓ choose · c cancel · C cancel all · l collect · a at its time · 1-4 tabs · q leave",
             Screen::Balances => "↑↓ choose · d deposit · w withdraw · 1-4 tabs · q leave",
             Screen::History => "1-4 tabs · q leave",
             Screen::Market => "b buy · s sell · p pool · Esc markets",
@@ -1535,7 +1599,13 @@ pub fn lines(model: &Model) -> Vec<String> {
                     out.push(format!("    {limit}"));
                 }
             }
-            if let Some(o) = model.orders.get(model.chosen) {
+            // (The question in the place of the keys: while it is asked, Enter is its own and nothing else acts.)
+            if let Some(m) = model.asking_all.and_then(|market| model.row(market)) {
+                out.push(String::new());
+                out.push(format!("  Cancel all your orders in {}?", model.pair(m)));
+                out.push("  Enter   Cancel all".into());
+                out.push("  Esc   Keep them".into());
+            } else if let Some(o) = model.orders.get(model.chosen) {
                 out.push(String::new());
                 out.push(if o.auto == "DUE" {
                     "  Enter   Cancel".into()
@@ -1549,6 +1619,12 @@ pub fn lines(model: &Model) -> Vec<String> {
                 }
                 if o.claimable > 0 {
                     out.push("  l   Collect".into());
+                }
+                if let Some(m) = model.all_of().and_then(|market| model.row(market)) {
+                    if model.more_in(m.id) {
+                        out.push(format!("  {MORE_OPEN}"));
+                    }
+                    out.push(format!("  C   Cancel all {}", model.pair(m)));
                 }
             }
         }

@@ -114,6 +114,7 @@ impl Open {
                     psio::to_pssz(&(market, side, amount, worst_price, at_least)),
                 ),
                 Ask::Cancel(order) => self.rig.intent("cancel", psio::to_pssz(&(order,))),
+                Ask::CancelAll(market) => self.rig.intent("cancel_all", psio::to_pssz(&(market,))),
                 Ask::SetExpiry {
                     order,
                     expires,

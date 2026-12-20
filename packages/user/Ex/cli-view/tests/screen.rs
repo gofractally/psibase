@@ -113,6 +113,7 @@ impl Open {
                     psio::to_pssz(&(market, side, amount, worst_price, at_least)),
                 ),
                 Ask::Cancel(order) => self.intent("cancel", psio::to_pssz(&(order,))),
+                Ask::CancelAll(market) => self.intent("cancel_all", psio::to_pssz(&(market,))),
                 Ask::SetExpiry {
                     order,
                     expires,
@@ -458,6 +459,262 @@ fn an_open_order_is_cancelled_and_what_it_earned_is_collected_from_the_orders_ta
         assert_eq!(open.model.message, "Order cancelled");
         open.block();
     }
+    assert!(open.text().contains("No open orders"), "{}", open.text());
+}
+
+/// How many orders `who` has open in `market`, on the chain.
+fn open_in(open: &Open, who: &str, market: u32) -> usize {
+    let orders = open.host.chain.model.orders.values();
+    orders
+        .filter(|o| o.owner == who && o.market == market)
+        .count()
+}
+
+/// The cursor is put on the first of the person's orders that is in `market`.
+fn choose(open: &mut Open, market: u32) {
+    for _ in 0..open.model.orders.len() {
+        open.press("Up");
+    }
+    for _ in 0..open.model.orders.len() {
+        if open.model.orders[open.model.chosen].market == market {
+            return;
+        }
+        open.press("Down");
+    }
+    panic!("no order in market {market}:\n{}", open.text());
+}
+
+/// The cursor is put on the person's order `id`.
+fn on(open: &mut Open, id: u64) {
+    let at = open.model.orders.iter().position(|o| o.id == id);
+    for _ in 0..open.model.orders.len() {
+        open.press("Up");
+    }
+    for _ in 0..at.expect("the order is listed") {
+        open.press("Down");
+    }
+    assert_eq!(open.model.orders[open.model.chosen].id, id);
+}
+
+/// `key` on the first of her orders in `market`, and the block that follows.
+fn on_market(open: &mut Open, market: u32, key: &str) {
+    choose(open, market);
+    open.press(key);
+    open.block();
+}
+
+/// A market as the view names it.
+fn pair(open: &Open, market: u32) -> String {
+    let m = open.model.markets.iter().find(|m| m.id == market);
+    open.model.pair(m.expect("the market"))
+}
+
+/// alice's view over a chain with a second market (token 1 against token 3).
+fn two_markets() -> Open {
+    let mut host = Host::with_market();
+    let second = Action::CreateMarket {
+        base: BASE,
+        quote: OTHER,
+        base_amount: 10_000_000,
+        quote_amount: 5_000_000,
+        fee_ppm: 1000,
+    };
+    host.act("carol", second).unwrap();
+    host.block();
+    Open::over(host, "alice")
+}
+
+/// "CANCEL ALL" ON THE TERMINAL: key `C` on the Orders screen, for the market of the order chosen, where the
+/// person has more than one order. One letter's case beside `c` must not cancel a market's orders by a slip:
+/// the view ASKS, Enter sends, and any other key keeps the orders and does nothing else.
+#[test]
+fn cancel_all_is_asked_first_and_only_enter_sends_it() {
+    let mut open = two_markets();
+    // Two of hers in market 1, one of hers in market 2, one of bob's in market 1.
+    for _ in 0..2 {
+        open.host
+            .act("alice", limit(1, 0, 1_000, 150, 100))
+            .unwrap();
+    }
+    open.host.act("alice", limit(2, 0, 1_000, 40, 100)).unwrap();
+    open.host.act("bob", limit(1, 0, 1_000, 150, 100)).unwrap();
+    open.block().press("2");
+    assert_eq!(open.model.orders.len(), 3, "{}", open.text());
+    let (first, other) = (pair(&open, 1), pair(&open, 2));
+    let offer = format!("  C   Cancel all {first}");
+    let question = format!("  Cancel all your orders in {first}?");
+
+    // ONE order in a market: not offered, and the key asks nothing.
+    choose(&mut open, 2);
+    assert!(!open.text().contains("C   Cancel all"), "{}", open.text());
+    open.press("C");
+    assert!(!open.text().contains("Cancel all"), "{}", open.text());
+
+    // More than one: offered for THAT market, beside the one order's own keys.
+    choose(&mut open, 1);
+    let shown = lines(&open.model);
+    assert!(shown.contains(&offer), "{}", open.text());
+    assert!(shown.contains(&"  c   Cancel".to_string()));
+    assert!(!open.text().contains(&format!("Cancel all {other}")));
+
+    // THE KEY ASKS. Nothing is sent; the question stands in the place of the keys.
+    open.press("C");
+    let shown = lines(&open.model);
+    let at = shown.iter().position(|l| *l == question);
+    let at = at.unwrap_or_else(|| panic!("not asked:\n{}", open.text()));
+    assert_eq!(
+        &shown[at + 1..at + 3],
+        ["  Enter   Cancel all", "  Esc   Keep them"]
+    );
+    assert!(!shown.contains(&"  c   Cancel".to_string()), "{shown:?}");
+    assert!(!shown.contains(&offer), "{shown:?}");
+    assert_eq!((open.asked, open.sent().len()), (0, 0));
+    assert_eq!(open.model.hint(), "Enter cancel all · Esc keep them");
+
+    // ANY OTHER KEY KEEPS THE ORDERS and does nothing else: Esc does not leave the view, `c` does not cancel
+    // the order chosen, a tab's number does not change the screen.
+    for key in ["Esc", "c", "3", "C"] {
+        if open.model.asking_all.is_none() {
+            open.press("C");
+        }
+        assert!(open.text().contains(&question), "{key}: {}", open.text());
+        open.press(key);
+        assert!(!open.text().contains(&question), "{key}: {}", open.text());
+        assert_eq!(
+            (open.asked, open.sent().len(), open.model.screen),
+            (0, 0, Screen::Orders),
+            "{key}"
+        );
+        assert!(lines(&open.model).contains(&offer), "{key}");
+    }
+    assert_eq!(open_in(&open, "alice", 1), 2);
+    // (Enter with no question up is not a "cancel all" either.)
+    open.press("Enter");
+    assert_eq!((open.asked, open.sent().len()), (0, 0));
+
+    // ENTER SENDS IT: her orders in that market, and only those.
+    open.keys("C Enter");
+    assert_eq!(
+        (open.sent(), open.model.message.as_str(), open.asked),
+        (vec!["cancelAll".to_string()], model::CANCELLED_ALL, 1)
+    );
+    assert_eq!(
+        (
+            open_in(&open, "alice", 1),
+            open_in(&open, "alice", 2),
+            open_in(&open, "bob", 1)
+        ),
+        (0, 1, 1)
+    );
+    open.block();
+    assert_eq!(open.model.orders.len(), 1, "{}", open.text());
+    assert!(!open.text().contains("Cancel all"), "{}", open.text());
+}
+
+/// ONE "CANCEL ALL" CANCELS 32 ORDERS AT THE MOST. Where the plugin's receipt says that more of hers are still
+/// open in that market, the view says so and offers the same key again, for as long as one of the orders she
+/// had there at the press is open.
+#[test]
+fn a_cancel_all_that_leaves_orders_open_says_so_and_the_same_key_takes_the_rest() {
+    // One order of hers in the other market (older than every one below), 33 in market 1.
+    let mut open = two_markets();
+    open.host.act("alice", limit(2, 0, 1_000, 40, 100)).unwrap();
+    for _ in 0..33 {
+        open.host
+            .act("alice", limit(1, 0, 1_000, 150, 100))
+            .unwrap();
+    }
+    open.block().press("2");
+    assert_eq!(open.model.orders.len(), 34);
+    assert!(!open.text().contains(model::MORE_OPEN));
+    choose(&mut open, 1);
+    open.keys("C Enter");
+    assert_eq!(
+        (open.sent(), open.model.message.as_str()),
+        (vec!["cancelAll".to_string()], model::CANCELLED_MORE)
+    );
+    open.block();
+    assert_eq!(
+        (open.model.orders.len(), open_in(&open, "alice", 1)),
+        (2, 1)
+    );
+    // ONE is left there: the note, and under it the key, offered for the one order because the note stands.
+    let offer = format!("  C   Cancel all {}", pair(&open, 1));
+    let note = format!("  {}", model::MORE_OPEN);
+    choose(&mut open, 1);
+    let shown = lines(&open.model);
+    let at = shown.iter().position(|l| *l == note);
+    let at = at.unwrap_or_else(|| panic!("no note:\n{}", open.text()));
+    assert_eq!(shown[at + 1], offer);
+    // (It is that market's: on her order in the other one there is no note and nothing to cancel "all" of.)
+    choose(&mut open, 2);
+    assert!(!open.text().contains("Cancel all"), "{}", open.text());
+    assert!(!open.text().contains(model::MORE_OPEN), "{}", open.text());
+    open.press("C");
+    assert!(open.model.asking_all.is_none());
+    on_market(&mut open, 2, "c");
+    choose(&mut open, 1);
+
+    // ANOTHER ACTION'S RECEIPT SAYS NOTHING OF IT: a newer order of hers, cancelled by its own key, leaves the
+    // note standing (the one she had at the press is still open).
+    assert_eq!(open.model.orders.len(), 1);
+    let old = open.model.orders[0].id;
+    her_order(&mut open, "BUY", 1_000, 150);
+    open.block();
+    assert_eq!(open.model.orders.len(), 2);
+    let newer = open.model.orders.iter().map(|o| o.id).max().unwrap();
+    assert!(newer > old);
+    on(&mut open, newer);
+    assert!(lines(&open.model).contains(&note), "{}", open.text());
+    open.press("c");
+    assert_eq!(open.model.message, "Order cancelled");
+    open.block();
+    assert_eq!(open.model.orders.len(), 1);
+    assert!(lines(&open.model).contains(&note), "{}", open.text());
+
+    // THE NOTE IS OF THE ORDERS SHE HAD AT THE PRESS. An order placed after it does not hold it up: with the
+    // old one gone (cancelled by its own key) the new one is one order, with no note and no "cancel all".
+    her_order(&mut open, "BUY", 1_000, 150);
+    open.block();
+    on(&mut open, old);
+    open.press("c");
+    assert_eq!(open.model.message, "Order cancelled");
+    open.block();
+    assert_eq!(open.model.orders.len(), 1);
+    assert!(open.model.orders[0].id > old);
+    let shown = lines(&open.model);
+    assert!(
+        !shown.contains(&note) && !shown.contains(&offer),
+        "{}",
+        open.text()
+    );
+
+    // THE SAME KEY AGAIN takes the rest, asked as the first was; then nothing is said to be left.
+    let mut open = Open::new();
+    for _ in 0..33 {
+        open.host
+            .act("alice", limit(1, 0, 1_000, 150, 100))
+            .unwrap();
+    }
+    open.block().keys("2 C Enter");
+    open.block();
+    assert!(lines(&open.model).contains(&note), "{}", open.text());
+    open.press("C");
+    assert_eq!(open.sent().len(), 1, "the second press asks too");
+    open.press("Enter");
+    assert_eq!(
+        (open.sent().len(), open.model.message.as_str()),
+        (2, model::CANCELLED_ALL)
+    );
+    // (Said with the receipt: the note does not wait for the list to follow.)
+    assert!(!open.text().contains(model::MORE_OPEN), "{}", open.text());
+    assert_eq!(
+        open.model.orders.len(),
+        1,
+        "the list follows with the block"
+    );
+    open.block();
+    assert_eq!(open_in(&open, "alice", 1), 0);
     assert!(open.text().contains("No open orders"), "{}", open.text());
 }
 
@@ -1691,6 +1948,10 @@ fn the_words_are_the_pages() {
         "Returned",
         "Collected",
         "Order cancelled",
+        model::CANCELLED_ALL,
+        model::CANCELLED_MORE,
+        "More orders are still open. Press Cancel all again.",
+        "Cancel all",
         model::SOLD,
         model::PAID_OUT,
         model::PAID_OUT_ALL,

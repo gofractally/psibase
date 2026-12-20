@@ -965,8 +965,19 @@ goes with the next answer that says none is left (before the list has
 moved: the receipt is ahead of the event), goes when the orders it was
 said of are gone, and an order placed after does not bring it back.
 
-THE TERMINAL VIEW has no cancel-all (its orders screen cancels one order,
-`c`): nothing there names the action, before this change or after.
+THE TERMINAL VIEW (`cli-view/src/model.rs`; added after this note, in its
+own commit): key `C` on the Orders screen, beside `c`, for the market of
+the order chosen; offered from two orders of the person's there, or while
+the note stands. THE KEY ASKS, because one letter's case beside `c` must
+not cancel a market's orders by a slip: "Cancel all your orders in
+<pair>?", Enter sends, any other key keeps them and does nothing else
+(Esc does not leave the view, `c` does not cancel the order chosen). The
+second press asks as the first did. The words when it is applied are the
+page's; the note is "More orders are still open. Press C again.", under
+the page's rule (that market only; it goes with a receipt that says none
+is left, before the list has moved, and when the orders it was said of
+are gone; an order placed after does not bring it back; another action's
+receipt does not take it away).
 
 TESTS. `tests/intents.rs`: 33 orders, then one, then none (with an order
 of the person's in another market and another person's in this one, which
@@ -975,7 +986,11 @@ read. The join (`tests/src/join/fold.rs`,
 `every_intents_bytes_are_accepted_by_the_service_and_do_what_the_intent_means`)
 holds the same two answers on the tester, where the REAL query service
 answers the read. The page: `ui/src/app.test.tsx` (two tests named
-"Cancel all ..."), `hooks-live.test.ts`, `hooks-dummy.test.ts`. Planted
+"Cancel all ..."), `hooks-live.test.ts`, `hooks-dummy.test.ts`. The
+terminal: `cli-view/tests/screen.rs`,
+`cancel_all_is_asked_first_and_only_enter_sends_it` and
+`a_cancel_all_that_leaves_orders_open_says_so_and_the_same_key_takes_the_rest`
+(eighteen planted in the view's model alone, each red and put back). Planted
 in the implementation alone, one at a time, each red and put back: nine
 in the plugin, thirteen in the page, and two on the tester (a query that
 names a field the service has not, which the mock refuses as well, and
