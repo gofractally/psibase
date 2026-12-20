@@ -219,7 +219,7 @@ async fn secrets(key: AppKey, context: &[u8], ephs: &[[u8; 33]]) -> Result<Vec<V
 
 async fn read_ids(user: &str) -> Result<Vec<Vec<u8>>> {
     Ok(Table::<ReadState>::new()
-        .get(&user.to_string())
+        .get(&seen::key(user)?)
         .await?
         .map(|row| row.ids)
         .unwrap_or_default())
@@ -521,7 +521,7 @@ impl ApiHandler for Mail {
         }
         Table::<ReadState>::new()
             .put(&ReadState {
-                user: user.clone(),
+                user: seen::key(&user)?,
                 ids,
             })
             .await?;

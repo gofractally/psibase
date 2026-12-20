@@ -21,7 +21,9 @@ fn list(row: &mut FirstSeen, folder: Folder) -> &mut Vec<Seen> {
 }
 
 /// The row's key: the text of the account's NUMBER, whichever way `user` writes the account.
-fn key(user: &str) -> Result<String> {
+/// The key of an account's rows on the device: the text of its NUMBER,
+/// whichever way the host writes the account.
+pub fn key(user: &str) -> Result<String> {
     letters::account(user)
         .map(|number| number.text())
         .ok_or_else(|| Error::new("not an account"))

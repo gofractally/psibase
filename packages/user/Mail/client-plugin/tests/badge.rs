@@ -793,6 +793,70 @@ fn the_first_seen_times_are_the_accounts_by_its_number_however_the_host_writes_i
     assert_eq!(two_texts, 1, "one cast's reader is written two ways");
 }
 
+/// THE HOST WRITES A HASHED ACCOUNT TWO WAYS (its name; the text of its
+/// number). What was opened under one is opened under the other, and the
+/// badge counts the same letters either way.
+#[test]
+fn a_letter_opened_is_opened_however_the_host_writes_the_account() {
+    use psibase_client_plugin::names::AccountNumber;
+    let (alice, name) = (READABLE, HASHED);
+    let number = AccountNumber::from_text(name).unwrap().text();
+    assert_ne!(number, name);
+    let mut world = World::with(&[alice, name]);
+    world
+        .people
+        .insert(number.clone(), Person::written(name, &number));
+    let (first, second) = (id([0, 0, 0x10], 1), id([0, 0, 0x20], 2));
+    put(
+        &mut world,
+        alice,
+        name,
+        &[
+            letter(alice, name, first.clone(), THEN_MS, "One"),
+            letter(alice, name, second.clone(), THEN_MS + 1, "Two"),
+        ],
+    );
+    // (The node has one file and one notice for the account; this world keeps them by the text asked with.)
+    let file = world.files[&(alice.to_string(), format!("to/{name}"))].clone();
+    world
+        .files
+        .insert((alice.to_string(), format!("to/{number}")), file);
+    world.notices.insert((number.clone(), alice.to_string()));
+    let unread = |inbox: &Inbox| -> Vec<(String, bool)> {
+        let mut all: Vec<(String, bool)> = inbox
+            .letters
+            .iter()
+            .map(|letter| (letter.subject.clone(), letter.unread))
+            .collect();
+        all.sort();
+        all
+    };
+    let both = |one: bool, two: bool| vec![("One".to_string(), one), ("Two".to_string(), two)];
+    // (ONE DEVICE: this world keeps a device's table by the text signed in with; the test carries it over.)
+    let carry = |world: &mut World, from: &str, to: &str| {
+        let table = world.devices[from].clone();
+        world.devices.insert(to.to_string(), table);
+    };
+
+    // Under its NAME: two wait; "One" is opened.
+    assert_eq!(unread(&world.inbox(name)), both(true, true));
+    assert_eq!(badge_again(&mut world, name).count, 2);
+    world
+        .again(name, "mark_read", psio::to_pssz(&(hex(&first),)))
+        .unwrap();
+    // Under its NUMBER: "One" is opened and one waits.
+    carry(&mut world, name, &number);
+    assert_eq!(unread(&world.inbox(&number)), both(false, true));
+    assert_eq!(badge_again(&mut world, &number).count, 1);
+    // "Two" is opened under the NUMBER: under the NAME none waits.
+    world
+        .again(&number, "mark_read", psio::to_pssz(&(hex(&second),)))
+        .unwrap();
+    carry(&mut world, &number, name);
+    assert_eq!(unread(&world.inbox(name)), both(false, false));
+    assert_eq!(badge_again(&mut world, name).count, 0);
+}
+
 #[test]
 fn a_letter_made_here_is_first_seen_when_it_is_made_and_one_of_another_device_when_it_is_read() {
     for c in casts() {

@@ -32,8 +32,11 @@ pub const APP: &str = "mail";
 pub const CHAIN_HEX: &str = "0707070707070707070707070707070707070707070707070707070707070707";
 pub const CHAIN: [u8; 32] = [7u8; 32];
 
+/// An account's number, from its name or from the text of its number.
 pub fn number(name: &str) -> u64 {
-    roots::number_of(name).unwrap()
+    roots::number_of(name)
+        .or_else(|| AccountNumber::from_text(name).map(|account| account.value))
+        .unwrap()
 }
 
 /// A person's vault.
@@ -49,6 +52,15 @@ impl Person {
         Person {
             name: name.to_string(),
             master: keys::Master::derive(&secret, &CHAIN, number(name), 0).unwrap(),
+        }
+    }
+
+    /// THE SAME ACCOUNT WRITTEN ANOTHER WAY (`text`: its number's text, for a name that does not fit its
+    /// number): the vault and the keys of `name`.
+    pub fn written(name: &str, text: &str) -> Person {
+        Person {
+            name: text.to_string(),
+            ..Person::new(name)
         }
     }
 
