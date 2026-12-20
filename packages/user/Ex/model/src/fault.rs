@@ -318,6 +318,10 @@ faults! {
     InterestHalfCharged = "", "interest that does not fit one of the figures it feeds is charged figure by figure, wherever it fits (the debt charged and the pot not credited)";
     ExcessFitUnasked = "", "a cover step's owed excess is added to `DUE` and the position's figure unasked: where it does not fit the cover step answers `overflow`";
     ExcessKeptDropped = "", "an excess that does not fit `DUE` is written nowhere: it does not stay in the reserve it was raised from";
+    LevelEndsCover = "", "the whole reading before 19 Dec: a cover takes any level whatever its price, and a level of which it can pay nothing ends its sale as out of collateral: K6 takes all that is left and books the rest";
+    CoverPaysAnyLevel = "", "the pool's own reach taken out alone: a cover takes a level the pool's price has not reached, at whatever price it names";
+    LevelFigureUnasked = "", "a cover's fill at a level is made without asking whether the level's figures take it: where the accumulator would pass its type the step answers `overflow`";
+    DryCoverUnsaid = "", "a cover step that was due and sold nothing at a pool that can sell none of the token is not said (`dry`): the step check passes it";
 }
 
 /// A set of planted faults. Run 5, 19 Dec (the coordinator's "widening the planted-fault
