@@ -11,10 +11,11 @@
 //   ?stage2=on                                    margin, lending and stops (dummy data)
 //   ?show=position | risk                         (with stage2) something borrowed; near its limit
 //   ?scheme=dark | light                          the person's setting; absent: Auto (the device's)
-//   ?tick=off                                     the market stands still
+//   ?tick=off | <milliseconds>                    the market stands still; or trades at that pace (once a second where
+//                                                 nothing is said; never faster than five times a second)
 //   ?market=1..  ?tab=chart|book|trades|order|account  ?view=price|depth|pool|rate
 import type { Scheme } from "./hooks";
-import { type Show, makeDummy } from "./hooks-dummy";
+import { type Show, makeDummy, pace } from "./hooks-dummy";
 
 const query = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
 const scheme = query.get("scheme");
@@ -26,7 +27,7 @@ export const hooks = makeDummy({
     markets: query.get("markets") === "none" ? "none" : undefined,
     scheme: scheme === "dark" || scheme === "light" ? (scheme as Scheme) : "auto",
     delay: 250,
-    tick: query.get("tick") === "off" ? 0 : 3000,
+    tick: pace(query.get("tick")),
     index: query.get("index") === "behind" ? "behind" : query.get("index") === "failed" ? "failed" : undefined,
 });
 // (For the walk: how often an older page of history was asked for.)

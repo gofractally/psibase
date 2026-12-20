@@ -1,10 +1,10 @@
 // The dummy hooks answer the page as the plugin will: these tests hold the
 // answers the views are built on. Every one goes through the contract
 // (src/hooks.ts) and nothing else.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Balance, Entry, Live, Order, OrderInput, PoolPoint, Quote, Ratio, Stop } from "./hooks";
-import { type Dummy, type DummyOptions, TAPE_KEPT, UNREAD_WORDS, makeDummy } from "./hooks-dummy";
+import { type Dummy, type DummyOptions, TAPE_KEPT, UNREAD_WORDS, makeDummy, pace } from "./hooks-dummy";
 import { HistoryPages, first, rowsOf } from "./lib/history";
 import { enter } from "./lib/pool";
 import { gridRatio, minimumBase, parsePrice, quoteCeil, restsAt } from "./lib/price";
@@ -615,5 +615,24 @@ describe("the contract's shape", () => {
         expect((await held()).amount).toBe(btc.amount - btc.movable / 2n);
         expect((await d.deposit(BTC, 1_000_000n, "MARGIN", 1, false)).state).toBe("APPLIED");
         expect((await held()).amount).toBe(btc.amount - btc.movable / 2n + 1_000_000n);
+    });
+});
+
+describe("the sample market's pace", () => {
+    it("is once a second where the address says nothing, the address's own number otherwise and never under 200 ms; off, it stands still", () => {
+        expect([pace(null), pace(""), pace("off"), pace("500"), pace("3000"), pace("199"), pace("0"), pace("-40"), pace("soon")]).toEqual([1000, 1000, 0, 500, 3000, 200, 200, 200, 1000]);
+    });
+    it("at that pace others trade: after twenty seconds the markets stand as after twenty trades of others, and not as they began", async () => {
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        try {
+            const paced = dummy({ tick: pace(null) }), twin = dummy(), still = dummy(); // prettier-ignore
+            const pools = async (d: Dummy) => (await now(d.markets(100, null))).map((m) => [m.id, m.pool.base, m.pool.quote]);
+            await vi.advanceTimersByTimeAsync(20_000);
+            for (let i = 0; i < 20; i++) twin.tick_once();
+            expect(await pools(paced)).toEqual(await pools(twin));
+            expect(await pools(twin)).not.toEqual(await pools(still));
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });

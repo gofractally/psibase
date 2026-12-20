@@ -87,6 +87,16 @@ type M = {
 /** The trades of a market the node keeps: its ring (`ex_index::tape::TAPE`; actions.md list (16)). */
 export const TAPE_KEPT = 240;
 
+/**
+ * THE PACE OF THE SAMPLE MARKET as the address says it (`?tick=`): milliseconds between two trades by others. Nothing
+ * said: once a second. "off": 0, the market stands still. A number: that many, and never under 200.
+ */
+export const pace = (tick: string | null): number => {
+    if (tick === "off") return 0;
+    const ms = tick === null || tick.trim() === "" ? NaN : Number(tick);
+    return Number.isFinite(ms) ? Math.max(200, Math.floor(ms)) : 1000;
+};
+
 export function makeDummy(options: DummyOptions = {}): Dummy {
     const show = options.show ?? "";
     const stage2 = !!options.stage2;
