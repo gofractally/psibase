@@ -2229,6 +2229,12 @@ impl EventsHandler for View {
         // front, the screens say it.
         Ok(())
     }
+
+    async fn badge_changed(&self, _badge: pcp::badge::Badge) -> Result<()> {
+        // For whoever shows the app's icon; this view's own screens list
+        // what waits (`escrow_changed`).
+        Ok(())
+    }
 }
 
 psibase_client_plugin::export! {

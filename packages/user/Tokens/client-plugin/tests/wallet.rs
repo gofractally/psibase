@@ -156,9 +156,16 @@ fn a_read_before_the_first_answer_waits_for_it() {
         "nothing is answered before the wallet is read"
     );
     let out = answer(subscription, 40);
+    // (The badge's first value, here an empty one, is said with the first
+    // step of the tables: `tests/badge.rs`.)
     assert_eq!(
         events_of(&out),
-        ["token_changed", "balance_changed", "synced"]
+        [
+            "token_changed",
+            "balance_changed",
+            "badge_changed",
+            "synced"
+        ]
     );
     let reply = out
         .iter()
