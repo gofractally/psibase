@@ -378,14 +378,25 @@ const openNifty = async (who, homePage) => {
         const store = homePage.frames().find((f) => hostOf(f) === `appstore.${root}`);
         if (store && (await store.locator("button:has-text('Add app')").isVisible().catch(() => false))) return `the store's page of it, "${await press(store, "button:has-text('Add app')", "the store's page of Nifty")}"`;
     });
-    // (After "Add app" Home opens the place the link named by itself; where it has not in a while, the link is followed again.)
-    for (const end = Date.now() + 15000; !niftyIn(homePage) && Date.now() < end; ) await pause(250);
+    // (After "Add app" Home opens the place the link named by itself. The store's button has been seen to do
+    // nothing when it is pressed in the moment it is drawn: where the store still offers it five seconds on, it is
+    // pressed again, as a person would, and the step's line says how many presses it took.)
+    let presses = how.startsWith("the store") ? 1 : 0;
+    for (let waited = 0; presses && !niftyIn(homePage) && waited < 30000; waited += 250) {
+        await pause(250);
+        if (waited % 5000 !== 4750) continue;
+        const store = homePage.frames().find((f) => hostOf(f) === `appstore.${root}`);
+        if (store && (await store.locator("button:has-text('Add app')").isVisible().catch(() => false))) {
+            await press(store, "button:has-text('Add app')", "the store's page of Nifty");
+            presses += 1;
+        }
+    }
     if (!niftyIn(homePage)) await homePage.goto(`${HOME}/@${APP}/`);
     const view = await until("Nifty in Home's frame", async () => niftyIn(homePage));
     await pageUp(view, who.name);
     const onTheWay = asked(who).slice(before);
     check(onTheWay.length <= 1 && onTheWay.every((a) => a === "get@vault"), `the passkey was asked for on the way: ${onTheWay.join(", ")}`);
-    return { view, said: `${how}; in Home's frame; the passkey was asked for ${onTheWay.length} time(s) on the way${onTheWay.length ? ` (${onTheWay.join(", ")})` : ""}` };
+    return { view, said: `${how}${presses > 1 ? ` (pressed ${presses} times: the first press did nothing)` : ""}; in Home's frame; the passkey was asked for ${onTheWay.length} time(s) on the way${onTheWay.length ? ` (${onTheWay.join(", ")})` : ""}` };
 };
 /** What a page at rest is held to: nothing marked, nothing said, no notice over it. */
 const atRest = (d, whose) => {

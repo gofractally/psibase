@@ -307,11 +307,12 @@ form.give .count.bad {
     text-align: center;
     cursor: pointer;
 }
-/* A finger's width to press, around a small mark. */
+/* A finger's width to press, around a small mark: 44 by 44 (the mark's 16
+   inside its border, and 14 on every side). */
 .info::after {
     content: "";
     position: absolute;
-    inset: -13px;
+    inset: -14px;
 }
 .info:hover,
 .info[aria-expanded="true"] {
