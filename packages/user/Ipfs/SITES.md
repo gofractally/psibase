@@ -192,7 +192,7 @@ file is read: on a node that asks who is asking, a visitor with no session
 is sent to sign in (a page load) or gets `401` (anything else), unless the
 account called `setPublic(true)` on the http service.
 
-## Settings: three files in the folder
+## Settings: files in the folder
 
 A setting is a file in the site folder, so it changes with the site, in
 the one write that changes it, and is part of the version.
@@ -200,11 +200,16 @@ the one write that changes it, and is part of the version.
 | File | Meaning |
 |---|---|
 | `_spa` (any content, may be empty) | single-page mode: a path with no extension in its last name that names nothing is answered with the folder's `index.html` (200). A file's name that names nothing is still 404 |
+| `_routes` | in single-page mode, the paths that are the app's to route WHATEVER THEIR ENDING (gofractally/psibase#2740: the dock's address of an app's place, `/@auth-multi/new.html`, loaded by itself, was "Not found"). One prefix a line, each beginning with `/` (the dock's is the one line `/@`). A path that names no file and BEGINS WITH A LINE is answered with the folder's `index.html` (200). The match is of the characters, as written, against the path as the site has it (`/` and its names, each once, percent-decoded): `/@` is `/@app/new.html`, `/@app/a/b.js` and `/@x.js`; a name is no boundary, so `/docs` is `/docs.html` too, and who means what is under a folder writes its `/` (`/docs/`). A line that is just `/` makes EVERY path of the site that names no file its page: a missing `/assets/x.js` is then `index.html` with 200, which a browser that asked for a script refuses for its type (an error about the MIME type, where it had a 404 before): that is the site's own choice. A file that is there is still the file, under a listed prefix too; a path no line covers is answered as before; the settings' own paths are never routes a line lists, nor is a reserved path (`/common/…` on every host; `/client/…`, `/cli/…`, `/server/…` and the other reserved names of an app folder). **Used whole or not at all**: at most 4096 bytes and 32 lines that are not empty, each a prefix (it begins with `/` and a path of a site can begin with it: no empty name, no `.` or `..`, no control character, at most 16 names of at most 255 bytes), one chunk, stored as it is. A file that is not that lists NOTHING, and the site is answered exactly as one without it: never the good lines, never the first 32, and never a closed site (the safe side is the "Not found" the path had before). The rule and the one reader of the file are `ipfs-core`'s `site_routes`. The tools that build and install a package refuse such a file, with the line and why (`cargo psibase package`, the build's `compress-site`, `psibase install`); they ask the same reader the node uses (`ipfs-core`'s `site_routes`), so what they accept is what the node uses |
 | `_csp` | the Content-Security-Policy of every reply of the site, in place of the default. One line of printable text, at most 4096 bytes, one chunk; `{{root}}` as in `sites`. **A `_csp` that is there and is not that closes the site**: every reply gets `default-src 'none';frame-ancestors 'none';base-uri 'none';form-action 'none';`, as for an unreadable `_csp-paths`. The default applies only where there is no `_csp` |
 | `_csp-paths` | the policies of SINGLE PATHS, where they differ from the site's: a JSON object, path to policy (`{ "/frame.html": "default-src 'none';frame-ancestors {{root}} *.{{root}};" }`). What `sites` calls `setCsp(path, csp)`, as `_csp` is its `setCsp("*", csp)`. A key that ends in `/` is every path under it; any other is that one path. The path is that of the FILE SENT: `/` is `/index.html`, a folder's address its `index.html`, and the page a single-page site sends for a route is `/index.html`. Which applies: the path's own entry, else the longest `…/` entry it is under, else `_csp`, else the default. At most 65,536 bytes, one chunk, stored as it is. **A `_csp-paths` that cannot be read closes the site**: every reply gets `default-src 'none';frame-ancestors 'none';base-uri 'none';form-action 'none';`, rather than a page getting a policy its developer did not choose for it |
 | `_immutable.txt` | the files the site's build named by their content: one path a line, from the site's top, no leading `/` (`assets/index-B7hKq2Lx.js`). A file on the list whose name also has a bundler's shape (under `assets`; before the extension `-` or `.` and eight base64url characters with a digit or a capital) is answered `Cache-Control: max-age=31536000, immutable`: a browser keeps it and does not ask again. Anything else of the site is `no-cache` (kept, asked about each time, 304), except at `?v=<its id>`. One chunk, stored as it is, at most 64 KiB; a list that is not that lists nothing. The shape alone is not taken at its word: a name given by hand can have it (`assets/photo-20240101.jpg`). `packages/vite.shared.ts` writes the list for every page built with it |
 
-None is served as a page of the site.
+None is served as a page of the site. (In single-page mode the path of a
+setting whose name has no ending, `/_spa`, `/_csp`, `/_csp-paths`, names
+nothing and is answered with the single page like any route. `/_routes`,
+where the site has the file, is "Not found" in every mode: the list of the
+routes is not itself one.)
 
 The rule that picks a reply's policy is written once, `ipfs-core`'s
 `site_policy`, and called by `ipfs+1` and by a light client
@@ -215,10 +220,14 @@ provider's.
 Why files and not fields of the account's row: they are found in the row
 of the site folder, which every request reads anyway. `_spa` costs no read;
 `_csp` costs two (its chunk row and its bytes) for a site that has one, and
-none for a site that has none. Fields on the account's row would cost no
-read either, but would not switch with the folder (an app that names
-another folder would keep the old settings), and would add to the one row
-kept per account.
+none for a site that has none. `_routes` costs two as well, AND ONLY ON A
+MISS: it is read when the path named no file, the site is single-page and
+the path's last name has an ending, that is, when the answer would
+otherwise be "Not found". A file that is found, a route without an ending,
+and every request of a site without the file cost what they did. Fields on
+the account's row would cost no read either, but would not switch with the
+folder (an app that names another folder would keep the old settings), and
+would add to the one row kept per account.
 
 What `sites` offered and this does not: switching caching off; a proxy to
 another account's site.
@@ -236,6 +245,7 @@ Rows read from the database by `serveSite`, the site one name deep:
 | the file: its chunk row (which says where its bytes are), its bytes | 2 |
 | `_csp`, where the site has one | 2 |
 | `_csp-paths`, where the site has one | 2 |
+| `_routes`, where the site has one (one chunk of at most 4096 bytes), for a path that names no file and whose last name has an ending, in single-page mode. Found by its name in the site folder's row, read already: no list, no scan | 2 |
 
 | Request | `site` in ipfs | the same in `sites` today |
 |---|---|---|
@@ -281,8 +291,9 @@ An app's own server calling `serve_site` pays only the first table.
   client's own decoder says so): a service that reads a file through
   `serveSite` and passes the header gets the stored bytes and that header
   back, and relies on it (Profiles' avatars do). `_csp`, `_csp-paths`,
-  `_spa` and `_immutable.txt` are stored as they are (the uploaders never
-  compress them; either policy file stored compressed closes the site).
+  `_spa`, `_immutable.txt` and `_routes` are stored as they are (the
+  uploaders never compress them; either policy file stored compressed
+  closes the site, and a `_routes` stored compressed lists nothing).
 - THE PATH OF A FILE IS OF ITS NAMES. `//frame.html`, `/frame.html/` and
   `/%2Fframe.html` all send the file `frame.html`; its policy, its
   caching and a folder's redirect are those of `/frame.html` (`/` and
@@ -310,10 +321,12 @@ An app's own server calling `serve_site` pays only the first table.
 `service/src/tests/site.rs`, on a simulated chain over HTTP: the order
 (registered server, `sites`, the folder, not found); index pages and the
 redirect; types; the tag and 304; that the policy is `sites`' default;
-`_spa` and `_csp`; the switch in one write, with the version on every
-reply; the identity gate with and without `setPublic`; `serve_site` from
-an app's server with a folder it names. `live/site.py`, on a Rust node
-with a real HTTP client and a browser.
+`_spa` and `_csp`; `_routes` (what a line covers and what it does not, a
+file under a listed prefix, the settings' own paths, both sides of each
+cap, one bad line among good ones); the switch in one write, with the
+version on every reply; the identity gate with and without `setPublic`;
+`serve_site` from an app's server with a folder it names. `live/site.py`,
+on a Rust node with a real HTTP client and a browser.
 
 ## A chain that runs the packages of before
 

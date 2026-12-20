@@ -372,6 +372,30 @@ fn reject_csp_paths_naming_nothing(
     Ok(())
 }
 
+/// A `_routes` the node would not use (the paths of a single-page site
+/// that are its app's to route whatever their ending; the file is used
+/// whole or not at all: packages/user/Ipfs/SITES.md), found WHERE THE
+/// PACKAGE IS BUILT: such a package is not produced. The verdict is the
+/// node's own reader's (`psibase::routes_not_used`), so what is packed is
+/// what the node uses. The install refuses it too (psibase `site_plans`).
+fn reject_routes_not_used(
+    files: &[(AccountNumber, String, PathBuf)],
+    in_files: &HashSet<AccountNumber>,
+) -> Result<(), anyhow::Error> {
+    for (account, dest, src) in files {
+        if !in_files.contains(account) || dest.trim_start_matches('/') != "_routes" {
+            continue;
+        }
+        if let Some(why) = psibase::routes_not_used(&std::fs::read(src)?) {
+            return Err(anyhow!(
+                "the _routes of the site of {account} ({}) would give it no routes at all (the node uses the file whole or not at all): {why}.",
+                src.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn reject_duplicate_data_paths(
     files: &[(AccountNumber, String, PathBuf)],
 ) -> Result<(), anyhow::Error> {
@@ -643,6 +667,7 @@ impl<'a> PackageBuilder<'a> {
         }
 
         reject_csp_paths_naming_nothing(&data_files, &in_files)?;
+        reject_routes_not_used(&data_files, &in_files)?;
 
         let meta = Meta {
             name: package_name.to_string(),
@@ -1097,6 +1122,56 @@ mod tests {
         .unwrap();
         std::fs::remove_file(&paths).unwrap();
         std::fs::remove_dir(&dir).unwrap();
+    }
+
+    // A `_routes` the node would not use (over a cap, or with a line that is
+    // no prefix) stops the package being built, and the refusal says the
+    // file, the line and why; one the node uses does not.
+    #[test]
+    fn a_routes_file_the_node_would_not_use_stops_the_build() {
+        // (A folder that goes when the test ends, however it ends.)
+        let top = tempfile::tempdir().unwrap();
+        let dir = top.path();
+        let routes = dir.join("_routes");
+        let app = psibase::account!("app");
+        let other = psibase::account!("other");
+        let files = vec![
+            (app, "/index.html".to_string(), dir.join("unread")),
+            (app, "/_routes".to_string(), routes.clone()),
+        ];
+        let in_files: HashSet<AccountNumber> = [app].into_iter().collect();
+        for good in ["/@\n", "/@\r\n\n/docs/v1.2/\n", ""] {
+            std::fs::write(&routes, good).unwrap();
+            reject_routes_not_used(&files, &in_files).unwrap();
+        }
+        for (bad, why) in [
+            (
+                "/@\nassets\n".to_string(),
+                "line 2 is no prefix: it does not begin with /",
+            ),
+            (
+                format!("/@\n{}", "/f\n".repeat(32)),
+                "line 33 is one prefix more than the 32 it may list",
+            ),
+            (
+                format!("/@\n{}", "/f\n".repeat(31)).repeat(43),
+                "it is 4128 bytes, and at most 4096 are read",
+            ),
+        ] {
+            std::fs::write(&routes, &bad).unwrap();
+            let err = reject_routes_not_used(&files, &in_files)
+                .unwrap_err()
+                .to_string();
+            assert_eq!(
+                err,
+                format!(
+                    "the _routes of the site of app ({}) would give it no routes at all (the node uses the file whole or not at all): {why}.",
+                    routes.display()
+                )
+            );
+        }
+        // A site kept in `sites` (not in Files) is not looked at, nor another account's.
+        reject_routes_not_used(&files, &[other].into_iter().collect()).unwrap();
     }
     use super::*;
 

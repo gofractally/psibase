@@ -10,6 +10,8 @@ use std::cell::Cell;
 pub struct Root {
     /// The signed-in account; empty: nobody.
     pub user: String,
+    /// Its number: what the picture finds the person's own by (0: nobody).
+    pub me: u64,
     /// Whether the answer includes what the chain has not yet said.
     pub pending: Cell<bool>,
 }
@@ -17,6 +19,7 @@ pub struct Root {
 impl Root {
     pub fn new(user: String) -> Root {
         Root {
+            me: crate::names::number_of(&user).unwrap_or(0),
             user,
             pending: Cell::new(false),
         }
@@ -35,7 +38,7 @@ impl Root {
         if self.user.is_empty() {
             return Err(live::NOT_SIGNED_IN.to_string());
         }
-        let (groups, pending) = picture::groups(&self.user);
+        let (groups, pending) = picture::groups(self.me);
         if pending {
             self.pending.set(true);
         }
@@ -51,7 +54,7 @@ impl Root {
         if self.user.is_empty() {
             return Err(live::NOT_SIGNED_IN.to_string());
         }
-        let (invites, pending) = picture::invites(&self.user);
+        let (invites, pending) = picture::invites(self.me);
         if pending {
             self.pending.set(true);
         }
@@ -61,7 +64,7 @@ impl Root {
     /// The names of the shared accounts the signed-in person is making
     /// here that the chain has not yet said. Empty if nobody is signed in.
     fn creating(&self) -> Vec<String> {
-        let names = picture::creating(&self.user);
+        let names = picture::creating(self.me);
         if !names.is_empty() {
             self.pending.set(true);
         }
