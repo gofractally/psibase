@@ -34,7 +34,10 @@
 //      which lets its issuer see all, and rejects B for it; B is shown the
 //      refusal and no way to accept; A turns on choosing its holders and
 //      approves B; B accepts the token with the payment; A lists the
-//      token's holders and its transfers.
+//      token's holders and its transfers (the record of them is kept from
+//      the token's creation); with the record turned off the page says
+//      the token keeps none and offers to keep one, and lists the
+//      transfers made after A does.
 //   8  a FEE token, run by the contract of the example issuer `fee-issuer`
 //      (it takes 1% on top of every transfer): accepted, claimed and sent
 //      from the ORDINARY pages; the accept panel says what the contract
@@ -823,6 +826,11 @@ await step("7.5", "A, who issues a token that lets its issuer see all, lists its
     const holders = part.locator('[data-testid="holder-list"]');
     await holders.locator(`[data-testid="holder-row"][data-account="${B}"]`).getByText("5.00", { exact: true }).waitFor({ timeout: T });
     await holders.locator(`[data-testid="holder-row"][data-account="${A}"]`).getByText("95.00", { exact: true }).waitFor({ timeout: T });
+    // The token was created letting its issuer see all in the wallet,
+    // which made it keep a record of its transfers in the same action:
+    // the record is there, and turning it on is not offered.
+    if (await part.locator('[data-testid="no-record"]').count()) throw new Error("a token created in the wallet to let its issuer see all says it keeps no record of its transfers");
+    if (await part.locator('[data-testid="keep-record"]').count()) throw new Error("turning the record on is offered for a token that keeps one");
     await part.getByRole("button", { name: "Show transfers" }).click();
     const entries = part.locator('[data-testid="token-history-entry"]');
     await entries.first().waitFor({ timeout: T });
@@ -895,6 +903,46 @@ const sendFromToken = async (page, id, to, value, memo) => {
     await toast(page, "Sent");
     await main(page).locator('[data-testid="token-balance"]').waitFor({ timeout: T });
 };
+
+// (Of section 7, here because it sends from the token's own screen.)
+await step("7.6", "a token that lets its issuer see all and keeps no record of its transfers: A's page says so in one sentence and offers one button; a transfer made before A presses it is not listed, one made after is", a, async (page) => {
+    await nav(page, "Issue");
+    const part = ownedCard(page, seen).locator('[data-testid="seen-by-issuer"]');
+    await part.waitFor({ timeout: T });
+    // The wallet's pages only ever turn the record on (creation does, and
+    // the button below): it is turned off here through the wallet's
+    // plugin, as the wallet's own page would ask, which leaves the token
+    // as one created outside the wallet with settings 16 alone.
+    const refused = await page.evaluate(
+        async ([user, tokenId]) => {
+            const lib = await import("/common/common-lib.js");
+            return lib.account.callAs(user, "tokens", "set_history", { token: tokenId, on: false }).then(() => "", (e) => String(e?.message ?? e));
+        },
+        [A, seen],
+    );
+    if (refused) throw new Error(`the record could not be turned off: ${refused}`);
+    // The page hears it from the plugin, with no reload.
+    await part.locator('[data-testid="no-record"]').getByText("This token keeps no record of its transfers yet.", { exact: true }).waitFor({ timeout: 60000 });
+    const keep = part.getByRole("button", { name: "Keep a record from now on", exact: true });
+    await keep.waitFor({ timeout: T });
+    if (await part.getByRole("button", { name: "Show transfers" }).count()) throw new Error("reading the transfers is offered for a token that keeps no record of them");
+    if (await part.locator('[data-testid="token-history"]').count()) throw new Error("transfers are listed for a token that keeps no record of them");
+    if (await part.getByText("could not be read").count()) throw new Error("the page reports a failure where the token keeps no record: " + (await part.innerText()));
+    const without = await snap(a, "no-record");
+    await sendFromToken(page, seen, B, "1", "before the record");
+    await nav(page, "Issue");
+    await keep.click();
+    await toast(page, "A record is kept from now on");
+    await part.locator('[data-testid="no-record"]').waitFor({ state: "detached", timeout: 60000 });
+    await sendFromToken(page, seen, B, "2", "after the record");
+    await nav(page, "Issue");
+    if (await part.locator('[data-testid="no-record"]').count()) throw new Error("the token says again that it keeps no record");
+    await part.getByRole("button", { name: "Show transfers" }).click();
+    const entries = part.locator('[data-testid="token-history-entry"]');
+    await entries.filter({ hasText: "after the record" }).first().waitFor({ timeout: 60000 });
+    if (await entries.filter({ hasText: "before the record" }).count()) throw new Error("a transfer made while no record was kept is listed");
+    return `${without}; ${await snap(a, "record-kept")}`;
+});
 
 const fee = tokenOfIssuer(FEE_ISSUER);
 if (!fee) {

@@ -20,14 +20,17 @@ export type FrontProps = {
     /** undefined: being read. */
     cards: Card[] | undefined;
     more: boolean;
+    /** Why the list could not be read; "": it could. */
     error: string;
+    /** "Try again": the list's query is opened anew. */
+    onRetry?: () => void;
     onCategory: (category: string) => void;
     onSearch: (search: string) => void;
     onMore: () => void;
     onOpen: (account: string) => void;
 };
 
-export const Front = ({ featured, categories, category, search, cards, more, error, onCategory, onSearch, onMore, onOpen }: FrontProps) => (
+export const Front = ({ featured, categories, category, search, cards, more, error, onRetry, onCategory, onSearch, onMore, onOpen }: FrontProps) => (
     <div className="mx-auto w-full max-w-5xl px-4 pb-20 sm:px-6">
         {featured.length > 0 && !search && !category && (
             <div className={cn("grid gap-4 pt-6", featured.length > 1 && "md:grid-cols-2")} data-testid="featured">
@@ -61,8 +64,13 @@ export const Front = ({ featured, categories, category, search, cards, more, err
             </div>
         </div>
         {error ? (
-            <p role="alert" className="text-sm" data-testid="front-error">
-                The apps could not be read: {error}
+            <p role="alert" className="flex flex-wrap items-center gap-3 text-sm" data-testid="front-error">
+                <span>The apps could not be read: {error}</span>
+                {onRetry && (
+                    <Button variant="outline" size="sm" onClick={onRetry} data-testid="try-again">
+                        Try again
+                    </Button>
+                )}
             </p>
         ) : cards === undefined ? (
             <p className="text-muted-foreground text-sm" role="status">

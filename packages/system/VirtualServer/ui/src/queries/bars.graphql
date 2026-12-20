@@ -1,0 +1,3 @@
+query($days: Int!) {
+  bars(days: $days) { time complete spotOpen spotHigh spotLow spotClose surgeOpen surgeHigh surgeLow surgeClose cpuOpen cpuHigh cpuLow cpuClose netOpen netHigh netLow netClose inUse reserved system pool capacity index }
+}
