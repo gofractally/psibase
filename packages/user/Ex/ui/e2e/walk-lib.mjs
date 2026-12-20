@@ -18,6 +18,7 @@ import https from "node:https";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { isHashed } from "../../../Tokens/ui/e2e/names.mjs";
 import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "../../../Supervisor/ui/e2e/first-contact.mjs";
 import { CA, HOST, ONLY_THIS_MACHINE, PORT, PROXY, ROOT, RUN, handOff, originOf } from "./chain-lib.mjs";
@@ -34,8 +35,19 @@ export const SHOTS = path.join(RUN, "shots");
 export const ZONE = "Pacific/Kiritimati";
 export const words = (text) => (text ?? "").replace(/\s+/g, " ").trim();
 const letters = (n) => Array.from({ length: n }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
-/** A free name: four characters or more, with a digit. */
-export const freeName = (prefix) => `${prefix}${letters(4)}${Math.floor(Math.random() * 90) + 10}`;
+/**
+ * A free name: four characters or more, with a digit, and OF THE READABLE KIND (Tokens ui/e2e/names.mjs: an
+ * account's number keeps the name's spelling only where the name's code fits it; of this shape about one name in
+ * eight does not fit and is stored hashed). Drawn until one is readable, so that a run does not differ from the
+ * next by the kind of its people's names. What the pages do for a name that is stored hashed is not walked here.
+ */
+export const freeName = (prefix) => {
+    for (let i = 0; i < 10000; i += 1) {
+        const name = `${prefix}${letters(4)}${Math.floor(Math.random() * 90) + 10}`;
+        if (!isHashed(name)) return name;
+    }
+    throw new Error(`no readable name was found under ${prefix} in 10000 tries`);
+};
 
 const hand = handOff();
 const pw = createRequire(path.join(hand.playwright, "/"))("playwright-core");
@@ -215,6 +227,97 @@ export const hostOf = (page) => {
 export const homeState = (page) => page.evaluate(() => ({ account: window.__home?.account ?? null, active: window.__home?.active ?? null, known: window.__home?.welcomeKnown ?? null })).catch(() => ({}));
 /** The frame of `app` under the dock, or undefined. */
 export const frameOf = (page, app) => page.frames().find((f) => f.parentFrame() === page.mainFrame() && new URL(f.url() || "about:blank").host === `${app}.${ROOT}`);
+
+// ------------------------------------------------------------------ Home's home screen
+// HOME'S OWN PAGE IS A HOME SCREEN: the account's apps are icons there and an app is opened by its icon; the store's
+// list is behind the App Store's icon; the network's menu lists the apps that are OPEN, and "Home".
+/** Whether Home's home screen is what the window shows: the person's icons drawn (not an app, not the store's list). */
+const homeScreenUp = (page) =>
+    page
+        .evaluate(() => {
+            const track = document.querySelector("#launcher-root:not([hidden]) #track");
+            return !!track && track.getClientRects().length > 0 && !!track.querySelector(".slot");
+        })
+        .catch(() => false);
+/**
+ * HOME'S HOME SCREEN IN FRONT, as a person gets there: from the store's list by its "‹ Home"; with an app in front
+ * by the network's menu and its row "Home". Where it is in front already nothing is pressed.
+ */
+export const homeScreen = async (p) => {
+    const { page } = p;
+    if (await homeScreenUp(page)) return;
+    if (await page.locator("#store-screen:not([hidden]) #store-back").isVisible().catch(() => false)) await press(p, page, page, "#store-back", 'the store\'s list: "‹ Home"');
+    else {
+        if (!(await page.locator("#panel-net.open").count())) await press(p, page, page, "#net", "Home's bar: the network's menu");
+        await page.waitForSelector("#panel-net.open", { timeout: T });
+        await press(p, page, page, '#panel-net.open [data-do="desktop"]:visible', 'the network\'s menu: "Home"');
+    }
+    await until("Home's home screen in front", () => homeScreenUp(page));
+};
+/**
+ * AN ICON OF THE HOME SCREEN, pressed where it is drawn (`homeScreen` brings the screen to the front): one that
+ * stands on another page of the screen is reached by that page's dot. An app that has no icon there (not among the
+ * person's apps, or put in a folder: the walk's people arrange nothing) is pressed no other way: the step fails.
+ */
+const pressIcon = async (p, app, what) => {
+    const { page } = p;
+    await homeScreen(p);
+    const at = await until(`an icon of ${app} on Home's home screen`, () =>
+        page.evaluate((app) => {
+            const pager = document.getElementById("pager");
+            const slot = [...document.querySelectorAll("#track .slot")].find((one) => one.dataset.key === app);
+            if (!slot || !pager?.clientWidth) return undefined;
+            const cell = slot.getBoundingClientRect(), box = pager.getBoundingClientRect(); // prettier-ignore
+            return { screen: Math.round((cell.left + cell.width / 2 - box.left + pager.scrollLeft - pager.clientWidth / 2) / pager.clientWidth) };
+        }, app),
+    );
+    const inFront = () => page.evaluate((n) => Math.abs(document.getElementById("pager").scrollLeft - n * document.getElementById("pager").clientWidth) < 0.6, at.screen);
+    if (!(await inFront())) {
+        await press(p, page, page, `#dots .dot[data-n="${at.screen}"]`, `the home screen: the dot of page ${at.screen + 1}`);
+        await until(`page ${at.screen + 1} of the home screen in front`, inFront);
+    }
+    // (The network's menu and the store's list go from over the home screen as they close: a person presses the icon
+    // once it is what the window shows there. Waited for no longer than 5 s: what is over it then, the press says.)
+    await until(
+        `the icon of ${app} is what the window shows`,
+        () =>
+            page.evaluate((app) => {
+                const icon = document.querySelector(`#track .slot[data-key="${app}"] .launch`);
+                if (!icon) return false;
+                const r = icon.getBoundingClientRect();
+                const at = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+                return !!at && (icon === at || icon.contains(at) || at.contains(icon));
+            }, app),
+        5000,
+    ).catch(() => {});
+    await press(p, page, page, `#track .slot[data-key="${app}"] .launch`, what);
+};
+/**
+ * AN APP OF THE PERSON'S, BROUGHT TO THE FRONT AS A PERSON DOES: in front already, nothing is pressed; open, by its
+ * row in the network's menu; else by its icon on the home screen. Its frame, once Home says it is in front.
+ */
+export const openApp = async (p, app) => {
+    const { page } = p;
+    const frame = async () => ((await homeState(page)).active === app ? frameOf(page, app) : undefined);
+    const there = await frame();
+    if (there) return there;
+    if ((await homeScreenUp(page)) || (await page.locator("#store-screen:not([hidden])").isVisible().catch(() => false))) await pressIcon(p, app, `the home screen: the icon of ${app}`);
+    else {
+        if (!(await page.locator("#panel-net.open").count())) await press(p, page, page, "#net", "Home's bar: the network's menu");
+        await page.waitForSelector("#panel-net.open", { timeout: T });
+        const row = page.locator(`#panel-net.open [data-open="${app}"]:visible`).first();
+        if (await row.count()) await press(p, page, page, row, `the network's menu: ${app}`);
+        else await pressIcon(p, app, `the home screen: the icon of ${app}`);
+    }
+    return until(`${app} under the dock`, frame);
+};
+/** THE STORE'S LIST in front: behind the App Store's icon on the home screen. Where it is up already nothing is pressed. */
+export const storeList = async (p) => {
+    const { page } = p;
+    const up = () => page.locator("#store-screen:not([hidden]) #store").isVisible().catch(() => false);
+    if (!(await up())) await pressIcon(p, "appstore", "the home screen: the App Store's icon");
+    await until("the store's list", up);
+};
 
 // ------------------------------------------------------------------ steps
 export const step = async (p, label, fn, { fatal = true } = {}) => {
