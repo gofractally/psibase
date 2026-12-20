@@ -397,9 +397,9 @@ export const signUp = async (p, name) => {
         }
         const v = p.lastOpened && !p.lastOpened.isClosed() ? p.lastOpened : undefined;
         if (!home && v && hostOf(v) === `vault.${ROOT}`) {
-            const title = words(await v.locator("#title").innerText().catch(() => ""));
+            const title = words(await v.locator("#title").innerText({ timeout: 1000 }).catch(() => ""));
             if (title !== "The account was not created" && (await v.locator("#act:not([hidden])").isVisible().catch(() => false))) {
-                const label = words(await v.locator("#act").innerText().catch(() => ""));
+                const label = words(await v.locator("#act").innerText({ timeout: 1000 }).catch(() => ""));
                 // (The vault's window offers its one button where the passkey was asked for before a press: once per screen.)
                 if (`${title}/${label}` !== acted) {
                     acted = `${title}/${label}`;
