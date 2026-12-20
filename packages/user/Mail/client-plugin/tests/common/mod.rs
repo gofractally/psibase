@@ -14,12 +14,15 @@
 
 #![allow(dead_code)]
 
+pub mod pen;
+
 use key_roots_client_api::{self as roots, key_kind, key_state, KeyOf};
 use mail_client_plugin::__dispatcher as plugin;
 use psibase_app_keys as keys;
-use psibase_client_plugin::envelope::{Envelope, HOST, OK};
+use psibase_client_plugin::envelope::{Envelope, CANCEL, HOST, NEXT, OK};
 use psibase_client_plugin::host::api::args;
 use psibase_client_plugin::host::{app_key, AppKey, Applied, DecapItem};
+use psibase_client_plugin::live::Live;
 use psibase_client_plugin::names::AccountNumber;
 use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::store::Store;
@@ -131,6 +134,14 @@ pub struct World {
     pub vault_locked: bool,
     /// Every `badge_changed` the plugin raised to its views, in order: the value.
     pub raised: Vec<psibase_client_plugin::badge::Badge>,
+    /// What the plugin asks is not answered until `release`: it is kept in `kept`.
+    pub hold: bool,
+    pub kept: Vec<Envelope>,
+    next: u64,
+    /// The answers to the requests made of the plugin, until taken.
+    replies: BTreeMap<u64, Result<Vec<u8>, String>>,
+    /// The items of the live queries, until taken.
+    items: BTreeMap<u64, Vec<Live>>,
 }
 
 impl World {
@@ -211,7 +222,7 @@ impl World {
         body: Vec<u8>,
     ) -> Result<Vec<u8>, String> {
         broker::reset();
-        mail_client_plugin::badge::forget();
+        mail_client_plugin::store::forget();
         broker::login(plugin, user, APP, CHAIN_HEX);
         self.serve(user, from, origin, method, body)
     }
@@ -227,15 +238,10 @@ impl World {
         broker::login(plugin, user, APP, CHAIN_HEX);
     }
 
-    fn serve(
-        &mut self,
-        user: &str,
-        from: &str,
-        origin: &str,
-        method: &str,
-        body: Vec<u8>,
-    ) -> Result<Vec<u8>, String> {
-        let request = 5;
+    /// Delivers a request of `from` on a page of `origin` to the module as it stands. Its number.
+    fn deliver(&mut self, from: &str, origin: &str, method: &str, body: Vec<u8>) -> u64 {
+        self.next += 1;
+        let request = self.next + 4;
         rt::deliver(
             Envelope {
                 instance: rt::instance(),
@@ -248,149 +254,257 @@ impl World {
             },
             plugin,
         );
+        request
+    }
+
+    /// Everything the plugin says is taken and everything it asks is answered from the world, `user`
+    /// being the account signed in, until it says nothing more.
+    pub fn pump(&mut self, user: &str) {
         for _ in 0..10_000 {
-            for envelope in broker::sent() {
-                if envelope.in_reply_to == Some(request) {
-                    return if envelope.method == OK {
-                        Ok(envelope.body)
-                    } else {
-                        Err(String::from_utf8_lossy(&envelope.body).to_string())
-                    };
-                }
-                if envelope.in_reply_to.is_none()
-                    && envelope.request == 0
-                    && envelope.to == psibase_client_plugin::envelope::VIEWS
-                    && envelope.method == "badge_changed"
-                {
-                    let (value,): (psibase_client_plugin::badge::Badge,) =
-                        psio::from_pssz(&envelope.body).unwrap();
-                    self.raised.push(value);
-                }
-                if envelope.in_reply_to.is_some() || envelope.request == 0 {
-                    continue;
-                }
-                let id = envelope.request;
-                let body = match (envelope.to.as_str(), envelope.method.as_str()) {
-                    ("key-roots", "key_of") => {
-                        let (account, app): (String, String) =
-                            psio::from_pssz(&envelope.body).unwrap();
-                        assert_eq!(app, APP, "a key in another app was asked for");
-                        psio::to_pssz(&self.key_of(&account))
-                    }
-                    ("ipfs", "app_read") => {
-                        let (path,): (String,) = psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&self.files.get(&(user.to_string(), path)).cloned())
-                    }
-                    ("ipfs", "app_read_of") => {
-                        let (account, path): (String, String) =
-                            psio::from_pssz(&envelope.body).unwrap();
-                        // (Files takes an account as its name or as the text of its number.)
-                        let asked = AccountNumber::from_text(&account).map(|account| account.value);
-                        let found = self
-                            .files
-                            .iter()
-                            .find(|((owner, at), _)| Some(number(owner)) == asked && *at == path)
-                            .map(|(_, bytes)| bytes.clone());
-                        psio::to_pssz(&found)
-                    }
-                    ("ipfs", "app_list") => {
-                        let (path,): (String,) = psio::from_pssz(&envelope.body).unwrap();
-                        let inside = format!("{path}/");
-                        let entries: Vec<ipfs_client_api::apps::AppEntry> = self
-                            .files
-                            .iter()
-                            .filter(|((account, at), _)| account == user && at.starts_with(&inside))
-                            .map(|((_, at), bytes)| ipfs_client_api::apps::AppEntry {
-                                name: at[inside.len()..].to_string(),
-                                kind: "file".into(),
-                                size: bytes.len() as u64,
-                            })
-                            .collect();
-                        psio::to_pssz(&(!entries.is_empty()).then_some(entries))
-                    }
-                    ("ipfs", "app_write") => {
-                        let (path, bytes): (String, Vec<u8>) =
-                            psio::from_pssz(&envelope.body).unwrap();
-                        if let Some(why) = self.fail_write.take() {
-                            broker::reply(
-                                plugin,
-                                id,
-                                psibase_client_plugin::envelope::ERROR,
-                                psio::to_pssz(&why),
-                            );
-                            continue;
-                        }
-                        self.log.push(format!("write {user} {path}"));
-                        self.files.insert((user.to_string(), path), bytes);
-                        Vec::new()
-                    }
-                    (HOST, "query") => {
-                        let a: args::query = psio::from_pssz(&envelope.body).unwrap();
-                        let query = String::from_utf8(a.request.body).unwrap();
-                        psio::to_pssz(&self.answer(user, &query).into_bytes())
-                    }
-                    (HOST, "submit") => {
-                        let a: args::submit = psio::from_pssz(&envelope.body).unwrap();
-                        let mut methods = Vec::new();
-                        for action in &a.actions {
-                            assert_eq!(action.method, "notify", "an action the service has not");
-                            let (to,): (u64,) = psio::from_pssz(&action.data).unwrap();
-                            let to = self
-                                .people
-                                .keys()
-                                .chain(self.keyless.iter())
-                                .find(|name| number(name) == to)
-                                .expect("a notice at an account that is not one")
-                                .clone();
-                            self.notices.insert((to, user.to_string()));
-                            methods.push(action.method.clone());
-                        }
-                        self.log.push(format!("tx {user}: {}", methods.join(" ")));
-                        psio::to_pssz(&Applied {
-                            id: "tx1".into(),
-                            ..Default::default()
-                        })
-                    }
-                    (HOST, "app_pub") => {
-                        let a: args::app_pub = psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&self.people[user].own_key(&a.label).to_vec())
-                    }
-                    (HOST, "app_decap") => {
-                        let a: args::app_decap = psio::from_pssz(&envelope.body).unwrap();
-                        assert!(
-                            !a.items.is_empty(),
-                            "the vault refuses an ask with no items"
-                        );
-                        if self.vault_locked {
-                            broker::reply(
-                                plugin,
-                                id,
-                                psibase_client_plugin::envelope::ERROR,
-                                psio::to_pssz(&"the vault is locked".to_string()),
-                            );
-                            continue;
-                        }
-                        self.log
-                            .push(format!("vault {user} {} {}", a.key.kind, a.items.len()));
-                        psio::to_pssz(&self.people[user].decap(&a.key, &a.items))
-                    }
-                    (HOST, "table_get") => {
-                        let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
-                        let store = self.devices.entry(user.to_string()).or_default();
-                        psio::to_pssz(&store.get(&a.table, &a.key))
-                    }
-                    (HOST, "table_apply") => {
-                        let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
-                        let store = self.devices.entry(user.to_string()).or_default();
-                        psio::to_pssz(&store.apply(&a.writes))
-                    }
-                    (HOST, "subscribe") => continue,
-                    (to, method) => panic!("the plugin asked {to} for {method}"),
-                };
-                broker::reply(plugin, id, OK, body);
+            let out = broker::sent();
+            if out.is_empty() {
+                return;
+            }
+            for envelope in out {
+                self.handle(user, envelope);
             }
         }
-        panic!("no answer to {method}");
+        panic!("the plugin never came to rest");
+    }
+
+    fn handle(&mut self, user: &str, envelope: Envelope) {
+        if let Some(request) = envelope.in_reply_to {
+            if envelope.method == NEXT {
+                self.items
+                    .entry(request)
+                    .or_default()
+                    .push(psio::from_pssz(&envelope.body).unwrap());
+            } else if envelope.method == OK {
+                self.replies.insert(request, Ok(envelope.body));
+            } else {
+                self.replies.insert(
+                    request,
+                    Err(String::from_utf8_lossy(&envelope.body).to_string()),
+                );
+            }
+            return;
+        }
+        if envelope.request == 0
+            && envelope.to == psibase_client_plugin::envelope::VIEWS
+            && envelope.method == "badge_changed"
+        {
+            let (value,): (psibase_client_plugin::badge::Badge,) =
+                psio::from_pssz(&envelope.body).unwrap();
+            self.raised.push(value);
+        }
+        if envelope.request == 0 {
+            return;
+        }
+        // (Held back: the plugin waits for its answer until `release`.)
+        if self.hold {
+            self.kept.push(envelope);
+            return;
+        }
+        let id = envelope.request;
+        let body = match (envelope.to.as_str(), envelope.method.as_str()) {
+            ("key-roots", "key_of") => {
+                let (account, app): (String, String) = psio::from_pssz(&envelope.body).unwrap();
+                assert_eq!(app, APP, "a key in another app was asked for");
+                psio::to_pssz(&self.key_of(&account))
+            }
+            ("ipfs", "app_read") => {
+                let (path,): (String,) = psio::from_pssz(&envelope.body).unwrap();
+                psio::to_pssz(&self.files.get(&(user.to_string(), path)).cloned())
+            }
+            ("ipfs", "app_read_of") => {
+                let (account, path): (String, String) = psio::from_pssz(&envelope.body).unwrap();
+                // (Files takes an account as its name or as the text of its number.)
+                let asked = AccountNumber::from_text(&account).map(|account| account.value);
+                let found = self
+                    .files
+                    .iter()
+                    .find(|((owner, at), _)| Some(number(owner)) == asked && *at == path)
+                    .map(|(_, bytes)| bytes.clone());
+                psio::to_pssz(&found)
+            }
+            ("ipfs", "app_list") => {
+                let (path,): (String,) = psio::from_pssz(&envelope.body).unwrap();
+                let inside = format!("{path}/");
+                let entries: Vec<ipfs_client_api::apps::AppEntry> = self
+                    .files
+                    .iter()
+                    .filter(|((account, at), _)| account == user && at.starts_with(&inside))
+                    .map(|((_, at), bytes)| ipfs_client_api::apps::AppEntry {
+                        name: at[inside.len()..].to_string(),
+                        kind: "file".into(),
+                        size: bytes.len() as u64,
+                    })
+                    .collect();
+                psio::to_pssz(&(!entries.is_empty()).then_some(entries))
+            }
+            ("ipfs", "app_write") => {
+                let (path, bytes): (String, Vec<u8>) = psio::from_pssz(&envelope.body).unwrap();
+                if let Some(why) = self.fail_write.take() {
+                    broker::reply(
+                        plugin,
+                        id,
+                        psibase_client_plugin::envelope::ERROR,
+                        psio::to_pssz(&why),
+                    );
+                    return;
+                }
+                self.log.push(format!("write {user} {path}"));
+                self.files.insert((user.to_string(), path), bytes);
+                Vec::new()
+            }
+            (HOST, "query") => {
+                let a: args::query = psio::from_pssz(&envelope.body).unwrap();
+                let query = String::from_utf8(a.request.body).unwrap();
+                psio::to_pssz(&self.answer(user, &query).into_bytes())
+            }
+            (HOST, "submit") => {
+                let a: args::submit = psio::from_pssz(&envelope.body).unwrap();
+                let mut methods = Vec::new();
+                for action in &a.actions {
+                    assert_eq!(action.method, "notify", "an action the service has not");
+                    let (to,): (u64,) = psio::from_pssz(&action.data).unwrap();
+                    let to = self
+                        .people
+                        .keys()
+                        .chain(self.keyless.iter())
+                        .find(|name| number(name) == to)
+                        .expect("a notice at an account that is not one")
+                        .clone();
+                    self.notices.insert((to, user.to_string()));
+                    methods.push(action.method.clone());
+                }
+                self.log.push(format!("tx {user}: {}", methods.join(" ")));
+                psio::to_pssz(&Applied {
+                    id: "tx1".into(),
+                    ..Default::default()
+                })
+            }
+            (HOST, "app_pub") => {
+                let a: args::app_pub = psio::from_pssz(&envelope.body).unwrap();
+                psio::to_pssz(&self.people[user].own_key(&a.label).to_vec())
+            }
+            (HOST, "app_decap") => {
+                let a: args::app_decap = psio::from_pssz(&envelope.body).unwrap();
+                assert!(
+                    !a.items.is_empty(),
+                    "the vault refuses an ask with no items"
+                );
+                if self.vault_locked {
+                    broker::reply(
+                        plugin,
+                        id,
+                        psibase_client_plugin::envelope::ERROR,
+                        // (As the host says it: the failure's kind, then its words.)
+                        psio::to_pssz(&psibase_client_plugin::failure(
+                            psibase_client_plugin::kind::VAULT_LOCKED,
+                            "the vault is locked",
+                        )),
+                    );
+                    return;
+                }
+                self.log
+                    .push(format!("vault {user} {} {}", a.key.kind, a.items.len()));
+                psio::to_pssz(&self.people[user].decap(&a.key, &a.items))
+            }
+            (HOST, "table_get") => {
+                let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
+                let store = self.devices.entry(user.to_string()).or_default();
+                psio::to_pssz(&store.get(&a.table, &a.key))
+            }
+            (HOST, "table_apply") => {
+                let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
+                let store = self.devices.entry(user.to_string()).or_default();
+                psio::to_pssz(&store.apply(&a.writes))
+            }
+            (HOST, "subscribe") => return,
+            (to, method) => panic!("the plugin asked {to} for {method}"),
+        };
+        broker::reply(plugin, id, OK, body);
+    }
+
+    fn serve(
+        &mut self,
+        user: &str,
+        from: &str,
+        origin: &str,
+        method: &str,
+        body: Vec<u8>,
+    ) -> Result<Vec<u8>, String> {
+        let request = self.deliver(from, origin, method, body);
+        self.pump(user);
+        self.replies
+            .remove(&request)
+            .unwrap_or_else(|| panic!("no answer to {method}"))
+    }
+
+    // ---- what the live tests need: a request that is not answered at once ----
+
+    /// Mail's own view asks `method` of the module as it stands and does not wait for the answer. Its number.
+    pub fn start(&mut self, user: &str, method: &str, body: Vec<u8>) -> u64 {
+        let request = self.deliver("mail/view", APP, method, body);
+        self.pump(user);
+        request
+    }
+
+    /// The answer `request` got, if it got one: its bytes, or the failure's text.
+    pub fn answered(&mut self, user: &str, request: u64) -> Option<Result<Vec<u8>, String>> {
+        self.pump(user);
+        self.replies.remove(&request)
+    }
+
+    /// Mail's own view opens a live query on the module as it stands. Its number.
+    pub fn open(&mut self, user: &str, query: Vec<u8>) -> u64 {
+        self.start(user, "live", psio::to_pssz(&(query,)))
+    }
+
+    /// The items the live query `request` was answered with since last asked.
+    pub fn items(&mut self, user: &str, request: u64) -> Vec<Live> {
+        self.pump(user);
+        self.items.remove(&request).unwrap_or_default()
+    }
+
+    /// The one item that came since last asked.
+    pub fn item(&mut self, user: &str, request: u64) -> Live {
+        let mut items = self.items(user, request);
+        assert_eq!(items.len(), 1, "one answer: {items:?}");
+        items.remove(0)
+    }
+
+    /// The view lets go of the live query `request`: the client says so to the module.
+    pub fn withdraw(&mut self, user: &str, request: u64) {
+        rt::deliver(
+            Envelope {
+                instance: rt::instance(),
+                from: HOST.to_string(),
+                method: CANCEL.to_string(),
+                body: psio::to_pssz(&request),
+                ..Envelope::default()
+            },
+            plugin,
+        );
+        self.pump(user);
+    }
+
+    /// What the plugin asked while `hold` was set is answered now, and what follows of it.
+    pub fn release(&mut self, user: &str) {
+        self.hold = false;
+        for envelope in std::mem::take(&mut self.kept) {
+            self.handle(user, envelope);
+        }
+        self.pump(user);
+    }
+
+    /// A module as new, signed in as `user`: nothing is held, nothing is open.
+    pub fn fresh(&mut self, user: &str) {
+        broker::reset();
+        mail_client_plugin::store::forget();
+        broker::login(plugin, user, APP, CHAIN_HEX);
+        self.pump(user);
     }
 
     /// The same from Mail's own page.
@@ -425,5 +539,45 @@ impl World {
 
     pub fn sent(&mut self, user: &str) -> Vec<mail_client_plugin::api::Message> {
         psio::from_pssz(&self.call(user, "sent", psio::to_pssz(&())).unwrap()).unwrap()
+    }
+}
+
+/// A query prepared against the schema the plugin publishes, as a view
+/// has it when it is built; here, with the compiler at hand.
+pub struct Prepared {
+    schema: psio::graphql::GqlSchema,
+    query: psio::graphql::Query,
+}
+
+impl Prepared {
+    pub fn new(text: &str) -> Prepared {
+        let schema = psio::graphql::GqlSchema::from_bytes(mail_client_plugin::api::live::SCHEMA)
+            .expect("the published schema");
+        let query = psio::graphql::Query::prepare(
+            &schema,
+            text,
+            None,
+            &psio::graphql::Variables::new(),
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{text}: {e:?}"));
+        Prepared { schema, query }
+    }
+
+    /// The request's bytes, with `variables` (JSON).
+    pub fn request(&self, variables: &str) -> Vec<u8> {
+        let values = psio::graphql::variables_from_json(variables).unwrap();
+        self.query.request(&self.schema, &values, None).unwrap()
+    }
+
+    /// What an answer says, as the GraphQL response it is.
+    pub fn read(&self, answer: &[u8]) -> serde_json::Value {
+        serde_json::from_str(
+            &self
+                .query
+                .response_json(&self.schema, None, answer)
+                .unwrap(),
+        )
+        .unwrap()
     }
 }

@@ -58,7 +58,8 @@ pub fn changed() -> Signal {
 }
 
 fn announce() {
-    CHANGED.with(Signal::notify_all);
+    // (Where the module itself is going away there is nobody to tell.)
+    let _ = CHANGED.try_with(Signal::notify_all);
 }
 
 /// What is held of `user`, if anything is.
@@ -146,7 +147,14 @@ struct Reading(String, Which);
 
 impl Drop for Reading {
     fn drop(&mut self) {
-        held(&self.0, |held| *reading(held, self.1) = false);
+        // (Where the module itself is going away, what it held is gone already.)
+        let _ = HELD.try_with(|held| {
+            if let Ok(mut held) = held.try_borrow_mut() {
+                if let Some(held) = held.as_mut().filter(|held| same(&held.user, &self.0)) {
+                    *reading(held, self.1) = false;
+                }
+            }
+        });
         announce();
     }
 }
