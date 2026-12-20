@@ -26,13 +26,16 @@ fn badge_again(world: &mut World, user: &str) -> Badge {
     psio::from_pssz(&world.again(user, "badge", psio::to_pssz(&())).unwrap()).unwrap()
 }
 
-/// The inbox as a view is answered it, by a module started new.
+/// The inbox a module started new reads and holds (a view is answered it row for row: `held_inbox`).
 fn inbox_again_new(world: &mut World, user: &str) -> Inbox {
-    psio::from_pssz(&world.call(user, "inbox", psio::to_pssz(&())).unwrap()).unwrap()
+    world.fresh(user);
+    world.held_inbox(user)
 }
 
+/// The person has the module as it stands read again (`check`): the inbox it then holds.
 fn inbox_again(world: &mut World, user: &str) -> Inbox {
-    psio::from_pssz(&world.again(user, "inbox", psio::to_pssz(&())).unwrap()).unwrap()
+    world.again(user, "check", psio::to_pssz(&())).unwrap();
+    world.held_inbox(user)
 }
 
 fn notice(id: u64, title: &str, text: &str, letter: &[u8], at: u32) -> Notice {
@@ -456,7 +459,7 @@ fn with_the_vault_locked_the_plugin_knows_nothing_and_reads_when_it_is_asked_nex
     world.raised.clear();
     // A view's read that fails changes nothing of what is held, and says nothing.
     world.vault_locked = true;
-    assert!(world.again(c.bob, "inbox", psio::to_pssz(&())).is_err());
+    assert!(world.again(c.bob, "check", psio::to_pssz(&())).is_err());
     assert_eq!(badge_again(&mut world, c.bob).count, 1);
     assert_eq!(world.raised, []);
 }
@@ -551,8 +554,7 @@ fn two_letters_that_would_have_one_id_are_one_notice_and_two_of_the_count_by(c: 
         )]
     );
     // The same from the inbox in either order (the plugin's own lists them one way; nothing rests on it).
-    let inbox: Inbox =
-        psio::from_pssz(&world.again(c.bob, "inbox", psio::to_pssz(&())).unwrap()).unwrap();
+    let inbox = inbox_again(&mut world, c.bob);
     let mut turned = inbox.clone();
     turned.letters.reverse();
     assert_ne!(turned, inbox);
@@ -722,9 +724,7 @@ fn when_a_letter_was_first_seen_is_kept_on_the_device_and_goes_with_the_letter()
         let far = letter(c.alice, c.bob, id([0, 0, 0x20], 2), u64::MAX, "From nowhen");
         let old = letter(c.alice, c.bob, id([0, 0, 0x30], 3), THEN_MS, "Old");
         put(&mut world, c.alice, c.bob, &[far.clone(), old.clone()]);
-        let read = |world: &mut World| -> Inbox {
-            psio::from_pssz(&world.call(c.bob, "inbox", psio::to_pssz(&())).unwrap()).unwrap()
-        };
+        let read = |world: &mut World| -> Inbox { inbox_again_new(world, c.bob) };
         assert_eq!(
             order(&read(&mut world))[0],
             ("From nowhen", u64::MAX, NOW_MS)
@@ -815,7 +815,7 @@ fn a_letter_opened_is_opened_however_the_host_writes_the_account() {
             letter(alice, name, second.clone(), THEN_MS + 1, "Two"),
         ],
     );
-    let unread = |inbox: &Inbox| -> Vec<(String, bool)> {
+    let unread = |inbox: &common::Folder| -> Vec<(String, bool)> {
         let mut all: Vec<(String, bool)> = inbox
             .letters
             .iter()
@@ -848,8 +848,10 @@ fn a_letter_made_here_is_first_seen_when_it_is_made_and_one_of_another_device_wh
     for c in casts() {
         let mut world = World::with(&[c.alice, c.bob]);
         let sent = |world: &mut World| -> Vec<(String, u64, u64)> {
-            let all: Vec<mail_client_plugin::api::Message> =
-                psio::from_pssz(&world.again(c.bob, "sent", psio::to_pssz(&())).unwrap()).unwrap();
+            // (The letters sent are read now: held first, where they were not, and then read again.)
+            world.sent_held(c.bob).unwrap();
+            world.again(c.bob, "check", psio::to_pssz(&())).unwrap();
+            let all = world.held_sent(c.bob);
             all.into_iter()
                 .map(|letter| (letter.subject, letter.time_ms, letter.order_ms))
                 .collect()
@@ -964,7 +966,7 @@ fn what_is_held_of_one_account_is_said_of_no_other() {
             c.bob,
             &[letter(c.alice, c.bob, mine.clone(), THEN_MS, "One")],
         );
-        let inbox = world.inbox(c.bob);
+        let inbox = inbox_again_new(&mut world, c.bob);
         // The inbox of one account, kept: it is that account's badge and nobody else's.
         mail_badge::forget();
         assert_eq!(mail_badge::now(c.bob).unwrap(), Badge::default());

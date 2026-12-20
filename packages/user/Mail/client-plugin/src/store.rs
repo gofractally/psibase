@@ -4,9 +4,8 @@
 //! the badge ([`crate::badge`]) are answered from here.
 //!
 //! - READ when a query that selects a folder is opened and the folder is
-//!   not held, and when a view says so (`check`, and the calls `inbox` and
-//!   `sent`). NOTHING TELLS THE PLUGIN OF A NEW LETTER, and nothing here
-//!   reads because time passed.
+//!   not held, and when a view says so (`check`). NOTHING TELLS THE PLUGIN
+//!   OF A NEW LETTER, and nothing here reads because time passed.
 //! - A READ UNDER WAY IS THE READ: whoever asks for the same folder
 //!   meanwhile waits for it, and no second one is started.
 //! - WHAT THE PERSON DOES HERE changes what is held at once, with no read:

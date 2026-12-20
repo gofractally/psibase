@@ -158,7 +158,7 @@ psibase_client_plugin::table!(FirstSeen as "FirstSeen", persistent, String, |row
 /// The most ids a device remembers as read: past it the oldest are forgotten.
 pub const MAX_READ: usize = 4096;
 
-/// A letter as a view shows it.
+/// A letter as the plugin holds it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Message {
     /// 32 hex digits.
@@ -180,7 +180,7 @@ pub struct Message {
     pub unread: bool,
 }
 
-/// What `inbox` answers.
+/// The inbox as the plugin holds it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Inbox {
     /// The newest first.
@@ -214,12 +214,6 @@ interface! {
     pub trait Api = "mail" {
         fn login(user: String, service: String, chain: String);
 
-        /// The letters written to the signed-in account, opened by its
-        /// vault. Signs nothing and sends nothing.
-        fn inbox() -> Inbox;
-        /// The letters the signed-in account wrote, from its own files,
-        /// the newest first. Signs nothing.
-        fn sent() -> Vec<Message>;
         /// Seals a letter to `to` and stores it. `in_reply_to`: the id of
         /// the letter it answers, or empty. ONLY FROM THIS APP'S OWN VIEW,
         /// on the person's press: the first letter to an account is two

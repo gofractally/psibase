@@ -179,7 +179,7 @@ pub fn read_noticed(answer: &str) -> Result<bool> {
         .ok_or_else(|| bad("noticed is not yes or no"))
 }
 
-/// The most pages of notices one `inbox` asks for (100 senders a page).
+/// The most pages of notices one read of the inbox asks for (100 senders a page).
 pub const MAX_PAGES: usize = 10;
 
 /// Everybody with a notice at the signed-in account.
@@ -368,15 +368,6 @@ impl ApiHandler for Mail {
         Ok(())
     }
 
-    async fn inbox(&self) -> Result<Inbox> {
-        let user = own_view()?;
-        // (A view asked: it is read now. The badge is said from this read.)
-        store::load_inbox(&user, true, true).await?;
-        store::inbox(&user)
-            .map(|inbox| (*inbox).clone())
-            .ok_or_else(|| Error::new("the inbox could not be read"))
-    }
-
     async fn live(&self, query: Vec<u8>) -> Result<Live> {
         if !may_call(&host::origin(), &host::sender(), &host::service()) {
             return Err(Error::new(
@@ -416,14 +407,6 @@ impl ApiHandler for Mail {
             let _ = store::load_inbox(&user, false, false).await;
         }
         pcp_badge::answer(&user, badge::now(&user)?)
-    }
-
-    async fn sent(&self) -> Result<Vec<Message>> {
-        let user = own_view()?;
-        store::load_sent(&user, true).await?;
-        Ok(store::sent(&user)
-            .map(|sent| (*sent).clone())
-            .unwrap_or_default())
     }
 
     async fn send(

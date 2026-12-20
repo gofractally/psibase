@@ -78,9 +78,14 @@ fn a_letter_goes_from_one_account_to_another_and_is_answered() {
             lunch.from.as_str(),
             lunch.to.as_str(),
             lunch.subject.as_str(),
-            lunch.body.as_str()
+            world.text("bob", &first.id).as_deref()
         ),
-        ("alice", "bob", "Lunch on Friday", "Shall we meet at noon?")
+        (
+            "alice",
+            "bob",
+            "Lunch on Friday",
+            Some("Shall we meet at noon?")
+        )
     );
     assert_eq!(lunch.first_line, "Shall we meet at noon?");
     assert!(lunch.unread && lunch.in_reply_to.is_empty() && lunch.time_ms > 0);
@@ -158,9 +163,9 @@ fn a_letter_goes_from_one_account_to_another_and_is_answered() {
         (
             answer.from.as_str(),
             answer.subject.as_str(),
-            answer.body.as_str()
+            world.text("alice", &answer.id).as_deref()
         ),
-        ("bob", "Re: Lunch on Friday", "Noon is good.")
+        ("bob", "Re: Lunch on Friday", Some("Noon is good."))
     );
     assert_eq!(
         answer.in_reply_to, first.id,
@@ -180,9 +185,11 @@ fn a_letter_goes_from_one_account_to_another_and_is_answered() {
     assert!(alice_sent
         .iter()
         .all(|m| m.from == "alice" && m.to == "bob" && !m.unread));
-    assert!(alice_sent
-        .iter()
-        .any(|m| m.id == first.id && m.body == "Shall we meet at noon?"));
+    assert!(alice_sent.iter().any(|m| m.id == first.id));
+    assert_eq!(
+        world.text("alice", &first.id).as_deref(),
+        Some("Shall we meet at noon?")
+    );
     let bob_sent = world.sent("bob");
     assert_eq!(bob_sent.len(), 1);
     assert_eq!(bob_sent[0].in_reply_to, first.id);
@@ -295,8 +302,8 @@ fn only_mails_own_page_reads_or_sends() {
         ("home/view", "home"),
     ] {
         for (user, method, body) in [
-            ("bob", "inbox", psio::to_pssz(&())),
-            ("alice", "sent", psio::to_pssz(&())),
+            ("bob", "check", psio::to_pssz(&())),
+            ("alice", "live", psio::to_pssz(&(Vec::<u8>::new(),))),
             ("alice", "send", send.clone()),
             ("bob", "mark_read", psio::to_pssz(&("ab".repeat(16),))),
         ] {
@@ -314,9 +321,21 @@ fn only_mails_own_page_reads_or_sends() {
         "nothing was asked of anybody for them: {:?}",
         world.log
     );
+    // THE PLUGIN HAS NO CALL THAT ANSWERS A FOLDER: a view has its letters by a live query and no other way.
+    for method in ["inbox", "sent"] {
+        assert!(
+            world.call("bob", method, psio::to_pssz(&())).is_err(),
+            "{method}"
+        );
+    }
+    assert!(
+        world.log.is_empty(),
+        "nothing was read for them: {:?}",
+        world.log
+    );
     // Nobody signed in.
     assert!(world
-        .call("", "inbox", psio::to_pssz(&()))
+        .call("", "check", psio::to_pssz(&()))
         .unwrap_err()
         .contains("sign in"));
 }

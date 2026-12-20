@@ -572,12 +572,162 @@ impl World {
         .map(|bytes| psio::from_pssz(&bytes).unwrap())
     }
 
-    pub fn inbox(&mut self, user: &str) -> mail_client_plugin::api::Inbox {
-        psio::from_pssz(&self.call(user, "inbox", psio::to_pssz(&())).unwrap()).unwrap()
+    // ---- a folder, as a view has it: by a live query ----
+
+    /// ONE ANSWER of the query `text` by the module as it stands, as the GraphQL response it is; the query
+    /// is let go of.
+    pub fn ask(&mut self, user: &str, text: &str, variables: &str) -> serde_json::Value {
+        let query = Prepared::new(text);
+        let open = self.open(user, query.request(variables));
+        let item = self.item(user, open);
+        self.withdraw(user, open);
+        query.read(&item.answer)
     }
 
-    pub fn sent(&mut self, user: &str) -> Vec<mail_client_plugin::api::Message> {
-        psio::from_pssz(&self.call(user, "sent", psio::to_pssz(&())).unwrap()).unwrap()
+    /// The inbox the module as it stands answers a view with, or why it answers none. (A module that holds
+    /// none reads it first.)
+    pub fn inbox_held(&mut self, user: &str) -> Result<Folder, String> {
+        Folder::of(self.ask(user, INBOX, "{}"), "inbox")
+    }
+
+    /// The same of the letters sent.
+    pub fn sent_held(&mut self, user: &str) -> Result<Folder, String> {
+        Folder::of(self.ask(user, SENT, "{}"), "sent")
+    }
+
+    /// The inbox as a view is answered it by a module started new.
+    pub fn inbox(&mut self, user: &str) -> Folder {
+        self.fresh(user);
+        self.inbox_held(user).unwrap()
+    }
+
+    /// The letters sent as a view is answered them by a module started new, the newest first.
+    pub fn sent(&mut self, user: &str) -> Vec<Row> {
+        self.fresh(user);
+        self.sent_held(user).unwrap().letters
+    }
+
+    /// THE PERSON HAS THE MODULE AS IT STANDS READ AGAIN (`check`), and the inbox it then answers a view
+    /// with; or why the read failed.
+    pub fn inbox_checked(&mut self, user: &str) -> Result<Folder, String> {
+        self.again(user, "check", psio::to_pssz(&()))?;
+        self.inbox_held(user)
+    }
+
+    /// THE INBOX THE PLUGIN HOLDS of `user` (what orders its letters and makes its badge is in it, and in no
+    /// answer to a view). A view is answered it row for row: that is held to here, so that no test reads
+    /// what is held past what a view is told.
+    pub fn held_inbox(&mut self, user: &str) -> mail_client_plugin::api::Inbox {
+        let view = self.inbox_held(user).unwrap();
+        let held = (*mail_client_plugin::store::inbox(user).expect("an inbox is held")).clone();
+        assert_eq!(
+            (rows(&held.letters), held.unopened),
+            (view.letters, view.unopened)
+        );
+        held
+    }
+
+    /// The same of the letters sent.
+    pub fn held_sent(&mut self, user: &str) -> Vec<mail_client_plugin::api::Message> {
+        let view = self.sent_held(user).unwrap();
+        let held =
+            (*mail_client_plugin::store::sent(user).expect("the letters sent are held")).clone();
+        assert_eq!(rows(&held), view.letters);
+        held
+    }
+
+    /// The text of the letter `id` (32 hex digits), of the module as it stands; None: it holds no such letter.
+    pub fn text(&mut self, user: &str, id: &str) -> Option<String> {
+        let said = self.ask(user, TEXT, &serde_json::json!({ "id": id }).to_string());
+        said["data"]["letter"]["body"].as_str().map(str::to_string)
+    }
+}
+
+/// Everything a view can ask of a folder.
+const INBOX: &str = "query { inbox { letters { id from to subject firstLine timeMs inReplyTo unread pending } unopened readMs } }";
+const SENT: &str = "query { sent { letters { id from to subject firstLine timeMs inReplyTo unread pending } readMs } }";
+const TEXT: &str = "query($id: String!) { letter(id: $id) { body } }";
+
+/// A letter of a folder as a view is answered it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Row {
+    /// 32 hex digits.
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    pub subject: String,
+    pub first_line: String,
+    pub time_ms: u64,
+    pub in_reply_to: String,
+    pub unread: bool,
+    pub pending: bool,
+}
+
+/// What a view is answered of letters the plugin holds (none of them being sent).
+fn rows(held: &[mail_client_plugin::api::Message]) -> Vec<Row> {
+    held.iter()
+        .map(|letter| Row {
+            id: letter.id.clone(),
+            from: letter.from.clone(),
+            to: letter.to.clone(),
+            subject: letter.subject.clone(),
+            first_line: letter.first_line.clone(),
+            time_ms: letter.time_ms,
+            in_reply_to: letter.in_reply_to.clone(),
+            unread: letter.unread,
+            pending: false,
+        })
+        .collect()
+}
+
+/// A folder as a view is answered it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Folder {
+    /// In the plugin's order.
+    pub letters: Vec<Row>,
+    /// (The inbox only.)
+    pub unopened: u32,
+    pub read_ms: u64,
+}
+
+/// A 64-bit number of a response: a JSON number, or its digits in a string.
+fn said_number(said: &serde_json::Value) -> u64 {
+    said.as_u64()
+        .or_else(|| said.as_str().and_then(|digits| digits.parse().ok()))
+        .unwrap_or_else(|| panic!("not a number: {said}"))
+}
+
+impl Folder {
+    /// The folder `name` of a response, or the response's first error.
+    fn of(said: serde_json::Value, name: &str) -> Result<Folder, String> {
+        let folder = &said["data"][name];
+        if folder.is_null() {
+            return Err(said["errors"][0]["message"]
+                .as_str()
+                .unwrap_or_else(|| panic!("neither the folder nor why: {said}"))
+                .to_string());
+        }
+        let text = |row: &serde_json::Value, field: &str| row[field].as_str().unwrap().to_string();
+        Ok(Folder {
+            letters: folder["letters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| Row {
+                    id: text(row, "id"),
+                    from: text(row, "from"),
+                    to: text(row, "to"),
+                    subject: text(row, "subject"),
+                    first_line: text(row, "firstLine"),
+                    time_ms: said_number(&row["timeMs"]),
+                    in_reply_to: text(row, "inReplyTo"),
+                    unread: row["unread"].as_bool().unwrap(),
+                    pending: row["pending"].as_bool().unwrap(),
+                })
+                .collect(),
+            unopened: folder["unopened"].as_u64().unwrap_or(0) as u32,
+            read_ms: said_number(&folder["readMs"]),
+        })
     }
 }
 

@@ -108,6 +108,22 @@ A reply is a new letter to the writer whose `in_reply_to` is the id of the
 letter answered. Sent reads the account's own files and opens the sender's
 own boxes with the account's own key in this app.
 
+## How a view has its letters
+
+By LIVE QUERIES of the plugin (`live`, prepared against the schema the
+plugin publishes, `client-plugin/api/schema.bin`): `inbox`, `sent` and
+`letter(id)`. The plugin answers from what it holds and answers again
+whenever that changes; a folder that was not read yet is read when a query
+first selects it. There is no call that answers a folder.
+
+NOTHING TELLS THE PLUGIN OF A NEW LETTER (a letter is a write to the
+sender's own files), so every answer says `followed: false` and when it was
+read, and the views say "Not live" with that time. The plugin reads again
+when a view calls `check`: the page when it comes to the front, when a
+folder is chosen, on Back from a letter and on its Check button; the
+terminal view on `r`. No view has a timer. `send` and `mark_read` change
+what is held at once, with no read.
+
 ## Who may call the plugin
 
 Mail's own page and its terminal view. No other app's page or plugin is
@@ -149,6 +165,14 @@ given an account's opened letters or may send one (`may_call`).
 - `client-plugin/tests/flow.rs`: the plugin end to end over a played world:
   one send is one notice and one file; the inbox; a reply; a forged letter;
   an account that cannot be sealed to; who may call.
+- `client-plugin/tests/live.rs`, `schema.rs`: the live queries and the
+  published schema; the bytes the page's and the terminal view's tests read
+  are written there (`ui/src/fixtures/`).
+- `client-plugin/tests/badge.rs`, `hashed.rs`: the badge, when a letter was
+  first seen, the letters opened; accounts whose name does not fit their
+  number. Every one of these reads a folder as a view does, by a live query
+  (`tests/common`: `inbox`, `sent`, `text`), and what the plugin holds only
+  together with what a view is answered (`held_inbox`).
 - `cli-view/tests/driven.rs`: the terminal view driven by keys with the plugin
   played from its own kept bytes: when it opens a query, lets go of one, and
   has the plugin read.

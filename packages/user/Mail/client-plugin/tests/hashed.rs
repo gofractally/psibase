@@ -47,7 +47,10 @@ fn a_letter_from_a_hashed_account_is_in_the_inbox_under_its_name() {
             (letter.id.as_str(), HASHED, receiver),
             "a person reads the sender's name, not its number"
         );
-        assert_eq!(found.body, "From a long way off.");
+        assert_eq!(
+            world.text(receiver, &found.id).as_deref(),
+            Some("From a long way off.")
+        );
     }
 }
 
@@ -112,7 +115,7 @@ fn where_a_letter_was_found_is_said_by_name_or_by_number() {
         from: message.from.clone(),
         to: message.to.clone(),
         subject: message.subject.clone(),
-        body: message.body.clone(),
+        body: world.text(READABLE, &message.id).unwrap(),
         time_ms: message.time_ms,
         in_reply_to: None,
     };
