@@ -151,12 +151,6 @@ fn account_with_separator(name: &str) -> Result<AccountNumber> {
 }
 
 impl Package {
-    fn read(path: &Path) -> Result<Package> {
-        let bytes =
-            std::fs::read(path).map_err(|e| Error::msg(format!("{}: {e}", path.display())))?;
-        Package::parse(&bytes)
-    }
-
     fn parse(bytes: &[u8]) -> Result<Package> {
         let handle = psibase::package_handle(bytes).to_bytes();
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(text)?;

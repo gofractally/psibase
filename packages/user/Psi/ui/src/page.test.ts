@@ -86,10 +86,10 @@ describe("Auctions", () => {
         expect(text(".hero-figure")).toEqual(["in 10m 50s"]);
         expect(rows("table.markets")).toEqual([
             // (The yield is the plugin's figure, written as a percentage: on the played calendar a moon is 1,000 seconds.)
-            ["1 moonmatures 1970-01-01 03:53 UTC", "1,000.0000", "250.0000of 1,000.0000", "0.2500", "1,000,000.00%", "nothing", "Pay in"],
+            ["1 moonmatures 1970-01-01 03:53 UTC", "1,000.0000", "250.0000of 1,000.0000", "0.2500", "≥1,000,000.00%", "nothing", "Pay in"],
             ["3 moonsmatures 1970-01-01 04:26 UTC", "1,000.0000", "0.0000of 1,000.0000", "none yet", "–", "nothing", "Pay in"],
             ["6 moonsmatures 1970-01-01 05:16 UTC", "1,000.0000", "0.0000of 1,000.0000", "none yet", "–", "nothing", "Pay in"],
-            ["12 moonsmatures 1970-01-01 06:56 UTC", "1,000.0000", "400.0000of 1,000.0000", "0.4000", "1,000,000.00%", "100.0000≈ 250.0000 bonds", "Pay in"],
+            ["12 moonsmatures 1970-01-01 06:56 UTC", "1,000.0000", "400.0000of 1,000.0000", "0.4000", "≥1,000,000.00%", "100.0000≈ 250.0000 bonds", "Pay in"],
             ["24 moonsmatures 1970-01-01 10:16 UTC", "1,000.0000", "0.0000of 1,000.0000", "none yet", "–", "nothing", "Pay in"],
             ["60 moonsmatures 1970-01-01 20:16 UTC", "1,000.0000", "999.9000of 1,000.0000", "0.9999", "5.40%", "nothing", "Pay in"],
             ["120 moonsmatures 1970-01-02 12:56 UTC", "1,000.0000", "1,000.0000full", "1.0000", "0.00%", "nothing", "Full"],
@@ -125,8 +125,48 @@ describe("Auctions", () => {
         expect(text(".pool .fact")[1]).toBe("For sale2,100.0000 psi1,400.0000 rolled over");
     });
 
+    // THE FAULTS THIS CATCHES (the owner's pool, 2026-12-19: 10 psi alone in a pool of 260,000 bonds read "Price
+    // 0.0000, Yield a year –"): a price that is something and under the token's smallest unit written as nothing;
+    // the cheapest pool, which earns the most, shown with no yield; the most that is said of a yield written as
+    // if it were the yield. Which case a figure is, is the plugin's word; the page writes it.
+    it("says a price under the smallest unit as less than it, and the most that is said of a yield as at least that", async () => {
+        page = await open();
+        page.say("public", "public.small");
+        page.say("due");
+        page.say("mine");
+        page.say("days", "days.small");
+        page.say("pools", "pools.small");
+        const first = rows("table.markets")[0];
+        expect(first.slice(1, 5)).toEqual(["260,000.0000259,000.0000 rolled over", "10.0000of 260,000.0000", "<0.0001", "≥1,000,000.00%"]);
+        // (A pool nobody paid into has no price, which is not a small one.)
+        expect(rows("table.markets")[1].slice(3, 5)).toEqual(["none yet", "–"]);
+        // 3 of btc's smallest unit for 70,000 psi.
+        expect(text(".pool .fact")[3]).toBe("Price now<0.00000001 btca psi");
+        // 5 psi more: still under the unit, and what it buys is the plugin's figure.
+        button("Pay in", document.querySelectorAll("table.markets tbody tr")[0]).click();
+        type("5");
+        page.say("quote.small");
+        expect(text(".estimate")).toEqual(["As the pool stands: ≈ 86,666.6666 bonds at <0.0001 psi a bond, at least 1,000,000.00% a year."]);
+        button("Close").click();
+        button("Pay in btc").click();
+        type("0.00000002");
+        page.say("btcQuote.small");
+        expect(text(".estimate")).toEqual(["As the pool stands: ≈ 28,000.0000 psi at <0.00000001 btc a psi."]);
+        // History: the pool that sold as cheaply at the closing before, and yesterday's btc.
+        await page.go("#history");
+        const tables = [...document.querySelectorAll("table.rtable")];
+        const cells = (table: Element) => [...table.querySelectorAll("tbody tr")].map((row) => [...row.children].map((cell) => tidy(cell.textContent)));
+        expect(cells(tables[0])[0].slice(0, 2)).toEqual(["1970-01-01 03:20 UTC", "<0.0001≥1,000,000.00% a year"]);
+        expect(cells(tables[1]).map((row) => row[3])).toEqual(["<0.00000001", "<0.00000001"]);
+        // The chart's own words for that closing say the same (its point is drawn at the foot, where such a price is).
+        (document.querySelector("#prices .chart") as HTMLElement).dispatchEvent(new FocusEvent("focus"));
+        const tip = [...document.querySelectorAll("#prices .tip > *")].map((row) => tidy([...row.children].map((part) => part.textContent).join(" ") || row.textContent));
+        expect(tip.slice(1, 3)).toEqual(["<0.0001 psi a bond of 1 moon", "at least 1,000,000.00% a year"]);
+    });
+
     // THE FAULTS THIS CATCHES: the moon drawn from the network's own period (it would differ with every closing
-    // and every opening of the page, and race on a test network); a test network's calendar taken for the moon's.
+    // and every opening of the page, and race on a test network); a test network's calendar taken for the moon's
+    // (the owner, 2026-12-19, read "in 4m 17s" beside the real moon over a small grey line: "test mode?").
     it("draws the moon of the clock alone, and says where the closings are not the moon's", async () => {
         page = await open();
         page.answered();
@@ -136,7 +176,13 @@ describe("Auctions", () => {
         page.say("public", "public.later");
         expect(text(".eyebrow")[0]).toContain("closing 4");
         expect(moon()).toBe(first);
-        expect(text("#test-calendar")).toEqual(["Test calendar: a closing every 16.67 minutes."]);
+        // (The played chain closes every 1,000 seconds and its day is 100: said first in the hero, as a badge, a
+        // short sentence, and an "i" with the rest and the way to the write-up.)
+        expect(document.querySelector(".hero > div")!.firstElementChild!.id).toBe("test-calendar");
+        expect(text("#test-calendar .badge")).toEqual(["Test calendar"]);
+        expect(text("#test-calendar .words")).toEqual(["a closing every 16.67 minutes, not at the full moon"]);
+        expect(text("#test-calendar .info-box span")).toEqual(["A real network closes its bond pools at each full moon. This one was started with a calendar of its own, for testing. A day here is 100 seconds."]);
+        expect(document.querySelector("#test-calendar .info-tip a")!.getAttribute("href")).toBe("#how/auctions");
     });
 
     // THE FAULTS THIS CATCHES: a payment sent with another amount or term than the button said; something that
@@ -159,7 +205,7 @@ describe("Auctions", () => {
         expect([...document.querySelectorAll("button.primary")].every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
         page.say("public", "public.paid", { pending: true });
         page.say("mine", "mine.paid", { pending: true });
-        expect(rows("table.markets")[0].slice(2, 6)).toEqual(["275.0000of 1,000.0000", "0.2750", "1,000,000.00%", "25.0000≈ 90.9090 bonds"]);
+        expect(rows("table.markets")[0].slice(2, 6)).toEqual(["275.0000of 1,000.0000", "0.2750", "≥1,000,000.00%", "25.0000≈ 90.9090 bonds"]);
         expect(text("#pending")).toEqual(["Sent. Not yet confirmed by the chain."]);
         await settled();
         expect(text("#said")).toEqual(["Paid in."]);
@@ -186,16 +232,16 @@ describe("Auctions", () => {
         const first = page.of("quote");
         expect([page.opened.length, text(".estimate"), button("Pay 25.0000 psi").disabled]).toEqual([asked + 1, [""], false]);
         page.say("quote");
-        expect(text(".estimate")).toEqual(["As the pool stands: ≈ 90.9090 bonds at 0.2750 psi a bond, 1,000,000.00% a year."]);
+        expect(text(".estimate")).toEqual(["As the pool stands: ≈ 90.9090 bonds at 0.2750 psi a bond, at least 1,000,000.00% a year."]);
         // Somebody pays into the pool meanwhile: the plugin answers again, and the line says it. What is being
         // typed stays as it is, with the cursor in it.
         page.say("quote", "quote.paid", { pending: true });
-        expect(text(".estimate")).toEqual(["As the pool stands: ≈ 83.3333 bonds at 0.3000 psi a bond, 1,000,000.00% a year."]);
+        expect(text(".estimate")).toEqual(["As the pool stands: ≈ 83.3333 bonds at 0.3000 psi a bond, at least 1,000,000.00% a year."]);
         expect([document.activeElement?.id, (document.getElementById("pay-amount") as HTMLInputElement).value]).toEqual(["pay-amount", "25"]);
         // The page is drawn again, later by its clock (the pools changed): the line stands, and it is the same question.
         page.at(12360);
         page.say("public", "public.paid", { pending: true });
-        expect(text(".estimate")).toEqual(["As the pool stands: ≈ 83.3333 bonds at 0.3000 psi a bond, 1,000,000.00% a year."]);
+        expect(text(".estimate")).toEqual(["As the pool stands: ≈ 83.3333 bonds at 0.3000 psi a bond, at least 1,000,000.00% a year."]);
         expect([first.stopped, page.opened.length]).toEqual([false, asked + 1]);
 
         // Another amount is another question: the first is let go, and its answer does not stand beside this one.
@@ -230,7 +276,7 @@ describe("Auctions", () => {
         button("Pay in", document.querySelectorAll("table.markets tbody tr")[3]).click();
         type("33.3333");
         page.say("quote.odd");
-        expect(text(".estimate")).toEqual(["As the pool stands: ≈ 76.9230 bonds at 0.4333 psi a bond, 1,000,000.00% a year."]);
+        expect(text(".estimate")).toEqual(["As the pool stands: ≈ 76.9230 bonds at 0.4333 psi a bond, at least 1,000,000.00% a year."]);
     });
 
     // THE FAULT THIS CATCHES: the btc panel saying what psi would buy, or the bond pool's figures.
@@ -328,7 +374,7 @@ describe("the clock", () => {
         expect((document.getElementById("pay-amount") as HTMLInputElement).value).toBe("25");
         // Nobody has paid into the fourth closing's pool: the 25 psi buy all its bonds.
         page.say("quote.later");
-        expect(text(".estimate")).toEqual(["As the pool stands: ≈ 1,000.0000 bonds at 0.0250 psi a bond, 1,000,000.00% a year."]);
+        expect(text(".estimate")).toEqual(["As the pool stands: ≈ 1,000.0000 bonds at 0.0250 psi a bond, at least 1,000,000.00% a year."]);
     });
 
     // THE FAULT THIS CATCHES: btc in an open panel still priced by the day that is over.
@@ -441,13 +487,13 @@ describe("History, Supply, Budget and the write-up", () => {
         const tables = [...document.querySelectorAll("table.rtable")];
         expect(text("table.rtable thead")[0]).toBe("Closing1 moon3 moons6 moons12 moons24 moons60 moons120 moons");
         expect([...tables[0].querySelectorAll("tbody tr")].map((row) => [...row.children].map((cell) => tidy(cell.textContent)))).toEqual([
-            ["1970-01-01 03:20 UTC", "0.50001,000,000.00% a year", "–", "–", "–", "–", "0.999069.25% a year", "1.00000.00% a year"],
-            ["1970-01-01 03:03 UTC", "0.20001,000,000.00% a year", "–", "–", "0.30001,000,000.00% a year", "–", "–", "–"],
+            ["1970-01-01 03:20 UTC", "0.5000≥1,000,000.00% a year", "–", "–", "–", "–", "0.999069.25% a year", "1.00000.00% a year"],
+            ["1970-01-01 03:03 UTC", "0.2000≥1,000,000.00% a year", "–", "–", "0.3000≥1,000,000.00% a year", "–", "–", "–"],
         ]);
         // Eight columns want room: the table of every term is in a box of its own, which is moved along where the
         // window has none, and "a year" is never broken in two.
         expect(tables[0].matches(".scroll > table.terms")).toBe(true);
-        expect(tables[0].querySelector(".sub")!.textContent).toBe("1,000,000.00% a\u00a0year");
+        expect(tables[0].querySelector(".sub")!.textContent).toBe("≥1,000,000.00% a\u00a0year");
         expect([...tables[1].querySelectorAll("tbody tr")].map((row) => [...row.children].map((cell) => tidy(cell.textContent)))).toEqual([
             ["1970-01-01 03:25open", "0.00004000", "700.0000", "0.00000005"],
             ["1970-01-01 03:23", "0.00003000", "700.0000", "0.00000004"],
@@ -477,9 +523,9 @@ describe("History, Supply, Budget and the write-up", () => {
         // What a place says is the table's row of that closing, for that term.
         chart().dispatchEvent(new FocusEvent("focus"));
         // (Its own term first; then the other terms that sold at that closing, as the gray lines stand there.)
-        expect(tip()).toEqual(["1970-01-01 03:20 UTC", "0.5000 psi a bond of 1 moon", "1,000,000.00% a year", "500.0000 psi paid in", "0.9990 60 moons", "1.0000 120 moons"]);
+        expect(tip()).toEqual(["1970-01-01 03:20 UTC", "0.5000 psi a bond of 1 moon", "at least 1,000,000.00% a year", "500.0000 psi paid in", "0.9990 60 moons", "1.0000 120 moons"]);
         chart().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
-        expect(tip()).toEqual(["1970-01-01 03:03 UTC", "0.2000 psi a bond of 1 moon", "1,000,000.00% a year", "200.0000 psi paid in", "0.3000 12 moons"]);
+        expect(tip()).toEqual(["1970-01-01 03:03 UTC", "0.2000 psi a bond of 1 moon", "at least 1,000,000.00% a year", "200.0000 psi paid in", "0.3000 12 moons"]);
         chart().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
         expect(tip()[0]).toBe("1970-01-01 03:03 UTC");
 
@@ -496,7 +542,7 @@ describe("History, Supply, Budget and the write-up", () => {
         chart().dispatchEvent(new FocusEvent("focus"));
         expect(tip()).toEqual(["1970-01-01 03:20 UTC", "– nobody paid into the 12 moons pool", "0.5000 1 moon", "0.9990 60 moons", "1.0000 120 moons"]);
         chart().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
-        expect(tip()).toEqual(["1970-01-01 03:03 UTC", "0.3000 psi a bond of 12 moons", "1,000,000.00% a year", "300.0000 psi paid in", "0.2000 1 moon"]);
+        expect(tip()).toEqual(["1970-01-01 03:03 UTC", "0.3000 psi a bond of 12 moons", "at least 1,000,000.00% a year", "300.0000 psi paid in", "0.2000 1 moon"]);
 
         // The plugin answers again (the page is drawn anew): the chart is still about the term picked.
         page.say("pools");

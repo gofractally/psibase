@@ -1,7 +1,7 @@
 #[crate::service(name = "dyn-ld", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 pub mod service {
-    use crate::{self as psibase, AccountNumber};
+    use crate::AccountNumber;
 
     #[derive(
         Debug,

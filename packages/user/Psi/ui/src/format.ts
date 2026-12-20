@@ -52,6 +52,20 @@ const two = (n: number) => String(n).padStart(2, "0");
 /** A yield in hundredths of a percent, as a percentage: `13.23%`. */
 export const percent = (hundredths: bigint): string => `${amount(hundredths, 2)}%`;
 
+/**
+ * A price as its token writes it. One the plugin says is something and under
+ * the token's smallest unit (`tiny`) is said as less than that unit,
+ * `<0.0001`: written as an amount it would read as nothing.
+ */
+export const priceOf = (units: bigint, places: number, tiny: boolean): string => (tiny ? `<${amount(1n, places)}` : amount(units, places));
+
+/**
+ * A yield a year. Where the plugin says its figure is the most it says
+ * (`atLeast`), the bond earns at least that: `≥1,000,000.00%` beside other
+ * figures, `at least 1,000,000.00%` in a sentence (`words`).
+ */
+export const yearlyOf = (hundredths: bigint, atLeast: boolean, words = false): string => `${atLeast ? (words ? "at least " : "≥") : ""}${percent(hundredths)}`;
+
 /** A time as a date and the time of day, UTC: `2026-12-24 01:28`. */
 export const when = (seconds: number | bigint): string => {
     const at = new Date(Number(seconds) * 1000);

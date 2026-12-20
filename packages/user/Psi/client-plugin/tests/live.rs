@@ -339,6 +339,98 @@ fn a_pool_and_a_day_say_their_price_as_they_stand() {
     );
 }
 
+const SMALL: &str = "query($now: UInt64!) { open(at: $now) { pools { term price priceTiny yearly yearlyAtLeast } today { price priceTiny } } }";
+const SMALL_QUOTE: &str = "query($now: UInt64!, $term: Int!, $amount: UInt64!) { quote(at: $now, term: $term, amount: $amount) { fits price priceTiny yearly yearlyAtLeast bonds } }";
+const SMALL_BTC_QUOTE: &str = "query($now: UInt64!, $amount: UInt64!) { quoteBtc(at: $now, amount: $amount) { price priceTiny psi } }";
+const SMALL_PAST: &str = "query($from: Int!, $to: Int!) { pools(from: $from, to: $to) { closing term price priceTiny yearly yearlyAtLeast } }";
+const SMALL_DAYS: &str =
+    "query($from: Int!, $to: Int!) { days(from: $from, to: $to) { day price priceTiny } }";
+
+// THE FAULT THIS CATCHES (the owner's pool, 2026-12-19: 10 psi alone in a pool of 260,000 bonds read "Price 0.0000,
+// Yield a year -"): a price that is something and less than the token's smallest unit said as nothing, and the yield
+// worked out from that rounded price, so that the cheapest pool, which earns the most, had none. The plugin says
+// which case a 0 is (`priceTiny`), works the yield out from what was paid and what is sold, and says where the
+// figure is the most it says (`yearlyAtLeast`): open pools, a payment asked about, past pools, the day's btc.
+#[test]
+fn a_price_under_the_smallest_unit_is_said_as_that_and_its_yield_is_at_least_the_most() {
+    let mut host = Host::start();
+    host.node.pools.extend([
+        // A past pool that sold this cheaply.
+        ((0, 1), (10 * UNIT, 260_000 * UNIT)),
+        // 10 psi for 260,000 bonds: 0.38 of the smallest unit a bond.
+        ((1, 1), (10 * UNIT, 260_000 * UNIT)),
+        // 9.9995 psi for 10 bonds: 0.99995 a bond, which rounds down to 0.9999. For a psi 3,000 seconds later
+        // that is 69.20% a year (from the rounded price it read 186.32%).
+        ((1, 3), (99_995, 10 * UNIT)),
+    ]);
+    // 3 of btc's smallest unit for 70,000 psi, today and yesterday.
+    host.node
+        .days
+        .extend([(104, (3, 70_000 * UNIT)), (105, (3, 70_000 * UNIT))]);
+    let query = Prepared::new(SMALL);
+    let page = host.open_with(&query, r#"{"now": 10500}"#);
+    let open = query.data(&host.shown(page))["open"].clone();
+    assert_eq!(
+        (
+            &open["pools"][0],
+            &open["pools"][1],
+            &open["pools"][2],
+            &open["today"]
+        ),
+        (
+            &json!({ "term": 1, "price": 0, "priceTiny": true, "yearly": 100_000_000, "yearlyAtLeast": true }),
+            &json!({ "term": 3, "price": 9_999, "priceTiny": false, "yearly": 6_920, "yearlyAtLeast": false }),
+            // Nothing paid in: no price, which is not a small one, and no yield.
+            &json!({ "term": 6, "price": 0, "priceTiny": false, "yearly": null, "yearlyAtLeast": false }),
+            &json!({ "price": 0, "priceTiny": true })
+        )
+    );
+    // 5 psi more into the first: 15 for 260,000 bonds is still under the unit; the payment's third of the bonds.
+    let query = Prepared::new(SMALL_QUOTE);
+    let page = host.open_with(
+        &query,
+        &format!(r#"{{"now": 10500, "term": 1, "amount": {}}}"#, 5 * UNIT),
+    );
+    assert_eq!(
+        query.data(&host.shown(page))["quote"],
+        json!({ "fits": true, "price": 0, "priceTiny": true, "yearly": 100_000_000, "yearlyAtLeast": true, "bonds": 260_000 * UNIT / 3 })
+    );
+    // A payment the pool has no room for: no price, and not a small one.
+    let page = host.open_with(
+        &query,
+        &format!(r#"{{"now": 10500, "term": 3, "amount": {}}}"#, UNIT),
+    );
+    assert_eq!(
+        query.data(&host.shown(page))["quote"],
+        json!({ "fits": false, "price": 0, "priceTiny": false, "yearly": null, "yearlyAtLeast": false, "bonds": 0 })
+    );
+    // 2 more of btc's smallest unit into today's pool: 5 for 70,000 psi. And none: no price.
+    let query = Prepared::new(SMALL_BTC_QUOTE);
+    let page = host.open_with(&query, r#"{"now": 10500, "amount": 2}"#);
+    assert_eq!(
+        query.data(&host.shown(page))["quoteBtc"],
+        json!({ "price": 0, "priceTiny": true, "psi": 28_000 * UNIT })
+    );
+    let page = host.open_with(&query, r#"{"now": 10500, "amount": 0}"#);
+    assert_eq!(
+        query.data(&host.shown(page))["quoteBtc"],
+        json!({ "price": 0, "priceTiny": false, "psi": 0 })
+    );
+    // The past pool, and yesterday.
+    let query = Prepared::new(SMALL_PAST);
+    let page = host.open_with(&query, r#"{"from": 0, "to": 0}"#);
+    assert_eq!(
+        query.data(&host.shown(page))["pools"],
+        json!([{ "closing": 0, "term": 1, "price": 0, "priceTiny": true, "yearly": 100_000_000, "yearlyAtLeast": true }])
+    );
+    let query = Prepared::new(SMALL_DAYS);
+    let page = host.open_with(&query, r#"{"from": 104, "to": 104}"#);
+    assert_eq!(
+        query.data(&host.shown(page))["days"],
+        json!([{ "day": 104, "price": 0, "priceTiny": true }])
+    );
+}
+
 const QUOTE: &str = "query($now: UInt64!, $term: Int!, $amount: UInt64!) { quote(at: $now, term: $term, amount: $amount) { closing term amount room fits price yearly bonds } }";
 
 /// What the plugin says a payment of `amount` into the pool of `term` at 10,500 would come to.
@@ -1750,12 +1842,12 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     // 275 psi for 1,000 bonds: 0.275 psi a bond, and 25 of 275 parts of them.
     assert_eq!(
         data["quote"],
-        json!({ "closing": 3, "room": 750 * UNIT, "fits": true, "price": 2_750, "yearly": 100_000_000, "bonds": 909_090 })
+        json!({ "closing": 3, "room": 750 * UNIT, "fits": true, "price": 2_750, "priceTiny": false, "yearly": 100_000_000, "yearlyAtLeast": true, "bonds": 909_090 })
     );
     let (data, _) = said(&mut host, &quote, w, "quote.much.answer");
     assert_eq!(
         data["quote"],
-        json!({ "closing": 3, "room": 750 * UNIT, "fits": false, "price": 0, "yearly": null, "bonds": 0 })
+        json!({ "closing": 3, "room": 750 * UNIT, "fits": false, "price": 0, "priceTiny": false, "yearly": null, "yearlyAtLeast": false, "bonds": 0 })
     );
     // 433.3333 psi for 1,000 bonds: 0.4333 psi a bond said, and 333,333 of 4,333,333 parts of the bonds
     // (the amount over the price said would be 76.9289).
@@ -1763,14 +1855,14 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     let (data, _) = said(&mut host, &quote, o, "quote.odd.answer");
     assert_eq!(
         data["quote"],
-        json!({ "closing": 3, "room": 600 * UNIT, "fits": true, "price": 4_333, "yearly": 100_000_000, "bonds": 769_230 })
+        json!({ "closing": 3, "room": 600 * UNIT, "fits": true, "price": 4_333, "priceTiny": false, "yearly": 100_000_000, "yearlyAtLeast": true, "bonds": 769_230 })
     );
     host.withdraw(o);
     // 0.00404 btc for 700 psi: 577 of btc's smallest a psi, and 400,000 of 404,000 parts of the psi.
     let (data, _) = said(&mut host, &btc_quote, b, "btcQuote.answer");
     assert_eq!(
         data["quoteBtc"],
-        json!({ "day": 123, "price": 577, "psi": 6_930_693 })
+        json!({ "day": 123, "price": 577, "priceTiny": false, "psi": 6_930_693 })
     );
     // (All of it from what the page's other queries had the plugin hold.)
     assert_eq!(host.reads.len(), reads);
@@ -1786,7 +1878,7 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     assert_eq!(
         (&data["quote"], pending),
         (
-            &json!({ "closing": 3, "room": 725 * UNIT, "fits": true, "price": 3_000, "yearly": 100_000_000, "bonds": 833_333 }),
+            &json!({ "closing": 3, "room": 725 * UNIT, "fits": true, "price": 3_000, "priceTiny": false, "yearly": 100_000_000, "yearlyAtLeast": true, "bonds": 833_333 }),
             true
         )
     );
@@ -1817,7 +1909,7 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     let (data, _) = said(&mut host, &quote, q, "quote.later.answer");
     assert_eq!(
         data["quote"],
-        json!({ "closing": 4, "room": 1_000 * UNIT, "fits": true, "price": 250, "yearly": 100_000_000, "bonds": 1_000 * UNIT })
+        json!({ "closing": 4, "room": 1_000 * UNIT, "fits": true, "price": 250, "priceTiny": false, "yearly": 100_000_000, "yearlyAtLeast": true, "bonds": 1_000 * UNIT })
     );
 
     // What falls due, asked of the time the page first meant: 900 bonds have matured and wait; 4,000
@@ -1925,4 +2017,94 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     assert_eq!(host.does("accept", &()), Ok(String::new()));
     let (data, _) = said(&mut host, &mine, m, "mine.accepted.answer");
     assert_eq!(data["me"]["accepted"], json!(true));
+
+    // A SMALL PAYMENT INTO A LARGE POOL (the owner's, 2026-12-19): at the same time on a third chain the pool
+    // of 1 moon sells 260,000 bonds, 250,000 of them rolled over, and holds 10 psi; the same pool sold as cheaply
+    // at closing 2; and today's btc pool and yesterday's hold 3 of btc's smallest unit for 70,000 psi. A price
+    // under the smallest unit, and a yield that is at least the most said.
+    let mut host = Host::start();
+    host.clock(12_350);
+    host.node.pools.extend([
+        ((2, 1), (10 * UNIT, 260_000 * UNIT)),
+        ((3, 1), (10 * UNIT, 260_000 * UNIT)),
+    ]);
+    host.node
+        .days
+        .extend([(122, (3, 70_000 * UNIT)), (123, (3, 70_000 * UNIT))]);
+    // (`pools` is the rolled-over pools above by now: the query of past pools, prepared again.)
+    let past = Prepared::new(include_str!("../../ui/src/queries/pools.graphql"));
+    let five = r#"{"now": 12350, "term": 1, "amount": 50000}"#;
+    let two = r#"{"now": 12350, "amount": 2}"#;
+    kept("quote.small.request", &quote.request(five));
+    kept("btcQuote.small.request", &btc_quote.request(two));
+    let (p, c, t, q, b) = (
+        host.open_with(&public, now),
+        host.open_with(&past, twelve),
+        host.open_with(&days, thirty),
+        host.open_with(&quote, five),
+        host.open_with(&btc_quote, two),
+    );
+    let (data, _) = said(&mut host, &public, p, "public.small.answer");
+    let pool = &data["open"]["pools"][0];
+    assert_eq!(
+        (
+            &pool["paid"],
+            &pool["bonds"],
+            &pool["price"],
+            &pool["priceTiny"],
+            &pool["yearly"],
+            &pool["yearlyAtLeast"]
+        ),
+        (
+            &json!(10 * UNIT),
+            &json!(260_000 * UNIT),
+            &json!(0),
+            &json!(true),
+            &json!(100_000_000),
+            &json!(true)
+        )
+    );
+    assert_eq!(
+        (
+            &data["open"]["today"]["price"],
+            &data["open"]["today"]["priceTiny"]
+        ),
+        (&json!(0), &json!(true))
+    );
+    let (data, _) = said(&mut host, &past, c, "pools.small.answer");
+    assert_eq!(
+        (
+            &data["pools"][0]["closing"],
+            &data["pools"][0]["price"],
+            &data["pools"][0]["priceTiny"],
+            &data["pools"][0]["yearlyAtLeast"]
+        ),
+        (&json!(2), &json!(0), &json!(true), &json!(true))
+    );
+    let (data, _) = said(&mut host, &days, t, "days.small.answer");
+    assert_eq!(data["days"][0]["priceTiny"], json!(true));
+    let (data, _) = said(&mut host, &quote, q, "quote.small.answer");
+    assert_eq!(
+        (
+            &data["quote"]["price"],
+            &data["quote"]["priceTiny"],
+            &data["quote"]["yearlyAtLeast"],
+            &data["quote"]["bonds"]
+        ),
+        (
+            &json!(0),
+            &json!(true),
+            &json!(true),
+            &json!(260_000 * UNIT / 3)
+        )
+    );
+    let (data, _) = said(&mut host, &btc_quote, b, "btcQuote.small.answer");
+    assert_eq!(
+        (
+            &data["quoteBtc"]["price"],
+            &data["quoteBtc"]["priceTiny"],
+            &data["quoteBtc"]["psi"]
+        ),
+        (&json!(0), &json!(true), &json!(28_000 * UNIT))
+    );
 }

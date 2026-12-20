@@ -5,6 +5,7 @@
 // person does shows first as `pending` and then, when `confirm` is called (the network has it), as not; a refusal
 // (`refuse`) takes the pending change away again. Two pages mounted on one dummy are two pages of one account.
 import type { Asking, Decisions, Granted, Live, Mine, PictureBytes, ProfilesHooks, Session } from "./hooks";
+import { pictureAddress } from "./picture-address";
 
 export const NOW = 1_781_000_000;
 export const THIS_NODE = "https://psibase.example";
@@ -146,7 +147,7 @@ export const makeDummy = (options: DummyOptions = {}) => {
             presentHandlers.add(handler);
             return () => void presentHandlers.delete(handler);
         },
-        pictureSrc: (picture, pictureBlock) => `${picture}?v=${pictureBlock}`,
+        pictureSrc: pictureAddress,
         thisNode: () => THIS_NODE,
         links: { home: () => "https://psibase.example/" },
     };
