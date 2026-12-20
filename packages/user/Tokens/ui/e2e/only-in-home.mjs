@@ -7,10 +7,13 @@
 //      (or was never loaded there at all, where the host itself sends the tab on: the step says which it saw);
 //   3. A PHONE'S WIDTH: the Wallet's address with nothing after it ends at Home with the Wallet at its first page,
 //      and nothing is wider than the window;
-//   4. somebody who is NOT signed in types the Wallet's address: no page of the Wallet is drawn for them there;
-//   5. after "Sign out" in Home, the Wallet's own address names nobody (gofractally/psibase#2831's open half, as
+//   4. A LINK FROM THE WALLET TO ANOTHER APP (a payment request of that app's, declined: the page's one link back to
+//      the app's own site): the Wallet's page moves nobody, the press is handed to Home, and Home shows that app at
+//      the place the link names, in the same tab;
+//   5. somebody who is NOT signed in types the Wallet's address: no page of the Wallet is drawn for them there;
+//   6. after "Sign out" in Home, the Wallet's own address names nobody (gofractally/psibase#2831's open half, as
 //      far as the page goes: it does not draw there; the session at the Wallet's host is the host's);
-//   6. nothing was said in error on the page's console.
+//   7. nothing was said in error on the page's console.
 //
 //   PSIBASE_HOST=<the network's name> NODE_EXTRA_CA_CERTS=<ca.pem> node only-in-home.mjs <port>
 //
@@ -153,6 +156,36 @@ await step(p, "A PHONE'S WIDTH: the Wallet's address with nothing after it ends 
     await page.screenshot({ path: `${shots}/phone-typed-settings.png` });
     await page.setViewportSize(DESK);
     return quiet(seen);
+});
+
+// The app that asks to be paid, and is gone back to: one Home shows to everybody (a newcomer's welcome leads to it).
+const OTHER = "profiles";
+await step(p, `A LINK FROM THE WALLET TO ANOTHER APP: ${OTHER} asks to be paid and ${A} declines, which is the page's one link back to ${OTHER}'s own site. The Wallet's page moves nobody: Home shows ${OTHER} at the place the link names, in the same tab`, async () => {
+    const back = `${originOf(OTHER)}/?from=wallet`;
+    await page.goto(`${APP}/invoice?to=${OTHER}&token=1&amount=0.0001&memo=walk&return=${encodeURIComponent(back)}`).catch(() => {});
+    await until("the Wallet's own place", () => (wallet.where() === "home" && wallet.at()?.pathname === "/invoice") || `the Wallet is ${wallet.where() ?? "not shown"} at ${wallet.at()?.href}`);
+    const no = wallet.locator('main [data-testid="invoice-decline"]');
+    await no.waitFor({ timeout: T });
+    // A plain anchor that names no window: what the library hears in a frame and hands to Home.
+    const is = await no.evaluate((el) => ({ tag: el.tagName, href: el.getAttribute("href"), target: el.getAttribute("target") }));
+    check(is.tag === "A" && is.href === `${back}&status=declined` && !is.target, `Decline is ${JSON.stringify(is)}`);
+    const tabs = p.context.pages().length;
+    let left = "";
+    const leaving = (frame) => frame === page.mainFrame() && new URL(frame.url()).host !== `home.${root}` && (left = frame.url());
+    page.on("framenavigated", leaving);
+    await no.click();
+    const other = appIn(page, OTHER, root);
+    await until(`${OTHER} in Home at the place the link names`, () => {
+        const at = other.at();
+        return (other.where() === "home" && at?.pathname === "/" && at.searchParams.get("from") === "wallet" && at.searchParams.get("status") === "declined") || `${OTHER} is ${other.where() ?? "not shown"}${at ? ` at ${at.href}` : ""}; the tab is at ${page.url()}`;
+    });
+    await until("Home's own word of what it shows", async () => (await dockState(page)).active === OTHER || `Home shows ${(await dockState(page)).active}`);
+    page.off("framenavigated", leaving);
+    check(!left, `the tab left Home for ${left}`);
+    check(new URL(page.url()).host === `home.${root}`, `the tab is at ${page.url()}`);
+    check(p.context.pages().length === tabs, `${p.context.pages().length - tabs} tab(s) were opened`);
+    await page.screenshot({ path: `${shots}/link-to-another-app.png` });
+    return `${is.href} → ${page.url()}`;
 });
 
 const v = await person(DESK);
