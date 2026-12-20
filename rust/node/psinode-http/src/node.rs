@@ -333,6 +333,12 @@ pub struct Node {
     run_queue_notified: Rc<Cell<bool>>,
     host_config_changed: Rc<Cell<bool>>,
     shutdown_changed: Rc<Cell<bool>>,
+    /// The row that turns the hand-off of marked events on and off was
+    /// written or removed (`marked.rs`).
+    marked_outlet_changed: Rc<Cell<bool>>,
+    /// The hand-off of marked events to x-notify, once the node serves
+    /// (`marked.rs`).
+    pub(crate) marked: RefCell<Option<Arc<crate::marked::Handoff>>>,
     /// Set when a service asked the node to stop (`x-admin`'s
     /// `/shutdown`).
     pub shutdown: RefCell<Option<ShutdownArgs>>,
@@ -437,10 +443,12 @@ impl Node {
         let run_queue_notified = Rc::new(Cell::new(true));
         let host_config_changed = Rc::new(Cell::new(false));
         let shutdown_changed = Rc::new(Cell::new(false));
+        let marked_outlet_changed = Rc::new(Cell::new(false));
         let callbacks = {
             let run_queue = run_queue_notified.clone();
             let host_config = host_config_changed.clone();
             let shutdown = shutdown_changed.clone();
+            let marked_outlet = marked_outlet_changed.clone();
             move |node: &Node| DatabaseCallbacks {
                 // C++ `node.chain().onChangeNextTransaction(...)`
                 next_transaction: node.config.next_transaction.is_some().then(|| {
@@ -460,8 +468,7 @@ impl Node {
                 }),
                 host_config: Some(Box::new(move || host_config.set(true))),
                 shutdown: Some(Box::new(move || shutdown.set(true))),
-                // (nothing acts on the MarkedOutletRow yet)
-                marked_outlet: None,
+                marked_outlet: Some(Box::new(move || marked_outlet.set(true))),
                 // C++ `node.chain().onSocketOpen(service.get_connector())`
                 socket_open: Some(Box::new({
                     let node = node.this.clone();
@@ -498,6 +505,8 @@ impl Node {
             run_queue_notified,
             host_config_changed,
             shutdown_changed,
+            marked_outlet_changed,
+            marked: RefCell::new(None),
             shutdown: RefCell::new(None),
             stop: Cell::new(false),
             requests: Cell::new(0),
@@ -609,6 +618,8 @@ impl Node {
             run_queue_notified: Rc::new(Cell::new(false)),
             host_config_changed: Rc::new(Cell::new(false)),
             shutdown_changed: Rc::new(Cell::new(false)),
+            marked_outlet_changed: Rc::new(Cell::new(false)),
+            marked: RefCell::new(None),
             shutdown: RefCell::new(None),
             stop: Cell::new(false),
             requests: Cell::new(0),
@@ -651,6 +662,7 @@ impl Node {
             }),
             host_config: flag(DatabaseCallbacks::HOST_CONFIG_FLAG),
             shutdown: flag(DatabaseCallbacks::SHUTDOWN_FLAG),
+            marked_outlet: flag(DatabaseCallbacks::MARKED_OUTLET_FLAG),
             // An outgoing connection is the node thread's: this thread asks
             // for it and waits for the socket's number. (The handles in
             // the closure make a cycle with the handle's own callbacks;
@@ -774,6 +786,9 @@ impl Node {
         }
         if flags & DatabaseCallbacks::SHUTDOWN_FLAG != 0 {
             self.shutdown_changed.set(true);
+        }
+        if flags & DatabaseCallbacks::MARKED_OUTLET_FLAG != 0 {
+            self.marked_outlet_changed.set(true);
         }
         if flags & DatabaseCallbacks::NEXT_TRANSACTION_FLAG != 0 {
             if let Some(next_transaction) = &self.config.next_transaction {
@@ -921,6 +936,9 @@ impl Node {
     /// The rows a service wrote for the node (the `hostConfig` and
     /// `shutdown` callbacks of the database, `main.cpp:1985-2060`).
     fn handle_changes(&self) {
+        if self.marked_outlet_changed.replace(false) {
+            self.apply_marked_outlet();
+        }
         if self.host_config_changed.replace(false) {
             // The node binary owns the configuration file, the loggers and
             // the listeners (`on_host_config`). Here: the one setting this
@@ -1504,6 +1522,7 @@ pub fn attach_block_thread(
         }),
         host_config: flag(DatabaseCallbacks::HOST_CONFIG_FLAG),
         shutdown: flag(DatabaseCallbacks::SHUTDOWN_FLAG),
+        marked_outlet: flag(DatabaseCallbacks::MARKED_OUTLET_FLAG),
         socket_open: Some(Box::new(|_, _| {
             Err(psinode_native::Error::msg(
                 "socketOpen: not available in block execution",

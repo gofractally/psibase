@@ -52,7 +52,9 @@
 //! in the channel is the difference of the two, read by the publisher.
 
 use crate::block_context::EmittedEvent;
-use crate::ui_events::{Dispatcher, PublishedBlock, UiEventHub, UiEventSink, UiSubscription};
+use crate::ui_events::{
+    Dispatcher, MarkedOutlet, PublishedBlock, UiEventHub, UiEventSink, UiSubscription,
+};
 use psibase::{BlockNum, Checksum256};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
@@ -110,6 +112,11 @@ pub enum Item {
     Block(Box<PublishedBlock>, Instant, bool),
     Abandoned(BlockNum),
     HeadIs(BlockNum, Checksum256),
+    /// The node's commit point moved to this block: it is irreversible
+    /// (sent only while the hand-off of marked events is on).
+    Committed(BlockNum, Checksum256),
+    /// The hand-off of marked events is turned on (to this outlet) or off.
+    Outlet(Option<Arc<dyn MarkedOutlet>>),
     Subscribe(Arc<dyn UiEventSink>, UiSubscription),
     Unsubscribe(u64),
     Drain(mpsc::Sender<()>),
@@ -172,6 +179,11 @@ pub struct Publisher {
     /// Whether something was dropped since the last item that was taken.
     /// Touched by the publishing thread only.
     lost: AtomicBool,
+    /// Whether the hand-off of marked events is on: whether the executing
+    /// thread says where its commit point is. Written by the thread that
+    /// turns it on and off (the node's thread for local services), read by
+    /// the executing thread.
+    outlet_on: AtomicBool,
     pub sent: Arc<PublisherCounters>,
     pub subscriptions: Arc<SubscriberCounters>,
     pub taken: Arc<ConsumerProgress>,
@@ -185,6 +197,7 @@ pub fn channel() -> (Publisher, mpsc::Receiver<Item>) {
             tx,
             delivery: AtomicU8::new(Delivery::PerTransaction as u8),
             lost: AtomicBool::new(false),
+            outlet_on: AtomicBool::new(false),
             sent: Arc::new(PublisherCounters::default()),
             subscriptions: Arc::new(SubscriberCounters::default()),
             taken: Arc::new(ConsumerProgress::default()),
@@ -338,6 +351,31 @@ impl Publisher {
     /// The head is this block, however it got there.
     pub fn head_is(&self, block_num: BlockNum, block_id: Checksum256) {
         let _ = self.tx.send(Item::HeadIs(block_num, block_id));
+    }
+
+    /// Turns the hand-off of marked events on or off
+    /// ([`crate::ui_events::Outbox`]). In the channel with the blocks: the
+    /// outbox keeps the blocks after it and none before.
+    pub fn set_outlet(&self, outlet: Option<Arc<dyn MarkedOutlet>>) {
+        self.outlet_on.store(outlet.is_some(), Ordering::Relaxed);
+        let _ = self.tx.send(Item::Outlet(outlet));
+    }
+
+    /// Whether the hand-off of marked events is on.
+    pub fn outlet_on(&self) -> bool {
+        self.outlet_on.load(Ordering::Relaxed)
+    }
+
+    /// The executing thread's commit point moved to this block. With the
+    /// hand-off off: one load, nothing else. Never waits. Not sent while
+    /// the consumer is as far behind as it may be: the next one says as
+    /// much and more (a commit point only rises), and the blocks that are
+    /// dropped meanwhile leave the outbox nothing to release.
+    pub fn committed(&self, block_num: BlockNum, block_id: Checksum256) {
+        if !self.outlet_on() || self.blocks_waiting() >= MAX_BLOCKS_WAITING {
+            return;
+        }
+        let _ = self.tx.send(Item::Committed(block_num, block_id));
     }
 
     fn subscriptions_waiting(&self) -> u64 {
@@ -495,6 +533,8 @@ pub fn run(rx: mpsc::Receiver<Item>, mut dispatcher: Dispatcher, progress: Arc<C
             }
             Some(Item::Abandoned(block_num)) => dispatcher.abandoned(block_num),
             Some(Item::HeadIs(num, id)) => dispatcher.head_is(num, id),
+            Some(Item::Committed(num, id)) => dispatcher.committed(num, id),
+            Some(Item::Outlet(outlet)) => dispatcher.set_outlet(outlet),
             Some(Item::Subscribe(sink, subscription)) => {
                 dispatcher.subscribe(sink, subscription, now);
                 // (the count of sockets first: there is no moment at which
