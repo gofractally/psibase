@@ -397,8 +397,10 @@ const proceed = async (appOrigin: string, said: Promise<unknown>): Promise<void>
             return await new Promise<never>(() => undefined);
         }
         const token = await tokenFor(app, wanted);
+        // (A session with no life left, like one that does not say when it runs out, is no session: nothing is posted
+        // for it, as an arriving account's is not set. arrive.ts.)
         const life = token ? lifeOf(token) : undefined;
-        if (!token || life === undefined) return await toSignIn(true);
+        if (!token || !life) return await toSignIn(true);
         // The node's switch: the form the entering route takes with
         // `mode=switch`, posted from this origin (the browser writes the
         // Origin, and the route takes it from no other) to the app named
@@ -447,8 +449,9 @@ const proceedHere = async (opener: Opener, appOrigin: string, shared: boolean, s
     const statement = request ? await vaultEnterAs(app, wanted, request) : undefined;
     if (!shared && !statement) return await toSignIn();
     const token = await tokenFor(app, wanted);
+    // (No life left is no session here too, as in the same window.)
     const life = token ? lifeOf(token) : undefined;
-    if (!token || life === undefined) return await toSignIn();
+    if (!token || !life) return await toSignIn();
     // The node's switch, as in the same window (`proceed`): from this origin, to the app named, which is the opener's.
     await fetch(`${appOrigin}/common/enter`, {
         method: "POST",
