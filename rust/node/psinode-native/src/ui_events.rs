@@ -97,10 +97,48 @@ pub const fn event_kind_bit(kind: u32) -> u64 {
     1 << (EVENT_KIND_SHIFT + kind)
 }
 
+/// `eventRealKindBits`: the bits of the kinds there are. What is above
+/// them in the top byte is not a kind (the notify mark, below).
+pub const EVENT_REAL_KIND_BITS: u64 = ((1 << NUM_EVENT_KINDS) - 1) << EVENT_KIND_SHIFT;
+
+// The notify mark (`UiEvent.hpp`, gofractally/psibase#2853): what a service
+// may write in the top byte of an event's type, above the kinds.
+//
+// THE PRIVACY RULE: the mark is kept ONLY on a UI event whose audience is
+// named accounts (`EventReaders`). A public event, an event for a key and
+// a history event never carry it, whatever the service wrote. So whatever
+// is done with a marked event later (a wake-up of a person's device) can
+// only ever reach accounts the service named in that event.
+
+/// `eventNotifyBit` (bit 58): this event is worth telling its readers of
+/// when no page of theirs is open.
+pub const EVENT_NOTIFY_BIT: u64 = 1 << 58;
+/// `eventSpareBit` (bit 59): never kept.
+pub const EVENT_SPARE_BIT: u64 = 1 << 59;
+/// `eventSoonShift`, `eventSoonBits` (bits 60 to 63): how soon, one of 16
+/// steps (`eventSoonSeconds`; `psibase::UI_EVENT_SOON_SECONDS`); kept only
+/// with the notify bit.
+pub const EVENT_SOON_SHIFT: u32 = 60;
+pub const EVENT_SOON_BITS: u64 = 0xf << EVENT_SOON_SHIFT;
+/// `eventMarkBits`: everything of the mark.
+pub const EVENT_MARK_BITS: u64 = EVENT_NOTIFY_BIT | EVENT_SOON_BITS;
+
+/// `eventKeptMark`: what the node keeps of the top byte a service wrote in an
+/// event's type: the notify bit and the how-soon step, on a UI event with
+/// named readers that has the notify bit; nothing otherwise.
+pub const fn event_kept_mark(written: u64, kind: u32, named_readers: bool) -> u64 {
+    if kind == 0 && named_readers && written & EVENT_NOTIFY_BIT != 0 {
+        written & EVENT_MARK_BITS
+    } else {
+        0
+    }
+}
+
 /// `eventMatches`: whether a subscription with this mask is sent an event
-/// of this type.
+/// of this type. The kind is tested on the kinds there are: no mask
+/// selects by a bit of the mark.
 pub const fn event_matches(r#type: u64, mask: u64) -> bool {
-    (r#type & mask & EVENT_KIND_BITS) != 0 && (r#type & mask & EVENT_TYPE_BITS) != 0
+    (r#type & mask & EVENT_REAL_KIND_BITS) != 0 && (r#type & mask & EVENT_TYPE_BITS) != 0
 }
 
 // ---------------------------------------------------------------------------
@@ -231,11 +269,14 @@ pub enum Audience {
 
 /// An event the node delivers (C++ `wellFormed`, `copyRun`): its body as
 /// a subscriber is sent it, with the service that emitted it and its kind
-/// written in whatever the service wrote there.
+/// written in whatever the service wrote there. Of the top byte the
+/// service wrote, only the notify mark is kept, and only where the privacy
+/// rule allows it ([`event_kept_mark`]).
 #[derive(Debug, Clone)]
 pub struct CheckedEvent {
     pub service: u64,
-    /// The event bit and the kind bit
+    /// The event bit, the kind bit and, on a UI event with named readers,
+    /// the notify mark
     pub r#type: u64,
     pub audience: Audience,
     /// The packed `UiEventBody`
@@ -250,11 +291,13 @@ pub fn check_event(caller: AccountNumber, kind: u32, event: &[u8]) -> Option<Che
         return None;
     }
     let decoded: UiEvent = psio::from_pssz(event).ok()?;
-    let bit = decoded.body.decode().ok()?.r#type & EVENT_TYPE_BITS;
+    let written = decoded.body.decode().ok()?.r#type;
+    let bit = written & EVENT_TYPE_BITS;
     if bit.count_ones() != 1 {
         return None;
     }
-    let r#type = bit | event_kind_bit(kind);
+    let named = matches!(decoded.audience, EventAudience::EventReaders(_));
+    let r#type = bit | event_kind_bit(kind) | event_kept_mark(written, kind, named);
     // The body: [u16 size of its fixed part][u64 service][u64 type] ...
     let mut body = decoded.body.into_bytes();
     if body.len() < 18 || u16::from_le_bytes([body[0], body[1]]) < 16 {
@@ -1971,6 +2014,138 @@ mod tests {
         assert!(event_matches(UI | 4, UI | 4));
         assert!(!event_matches(UI | 4, HISTORY | 4));
         assert!(!event_matches(UI | 4, UI | 2));
+        // The kind is tested on the kinds there are: a mask cannot select
+        // by a bit of the mark, and a marked event matches as its kind.
+        let marked = UI | EVENT_NOTIFY_BIT | (4 << EVENT_SOON_SHIFT) | 4;
+        assert!(event_matches(marked, UI | 4));
+        assert!(event_matches(marked, EVENT_KIND_BITS | 4));
+        assert!(!event_matches(marked, HISTORY | 4));
+        assert!(!event_matches(marked, EVENT_NOTIFY_BIT | 4));
+        assert!(!event_matches(
+            marked,
+            EVENT_SOON_BITS | EVENT_SPARE_BIT | 4
+        ));
+        assert!(!event_matches(marked, EVENT_MARK_BITS | EVENT_TYPE_BITS));
+    }
+
+    /// The notify mark (gofractally/psibase#2853). The same events, with the
+    /// same types expected, are in the C++ node's test ("the notify mark is
+    /// kept only on a UI event with named readers", `UiEventsTests.cpp`):
+    /// the two nodes are held to one answer.
+    #[test]
+    fn the_notify_mark_is_kept_only_on_a_ui_event_with_named_readers() {
+        let caller = account("tokens");
+        let soon = |step: u64| step << EVENT_SOON_SHIFT;
+        let to_alice = |bits: u64| packed("", bits, "x", Some(&["alice"]), [0; 32]);
+        let type_of = |kind: u32, event: &[u8]| check_event(caller, kind, event).unwrap().r#type;
+        let mut group = [0u8; 32];
+        group[5] = 1;
+
+        // 1. On a PUBLIC UI event: dropped.
+        assert_eq!(
+            type_of(0, &public(1 | EVENT_NOTIFY_BIT | soon(4), "x")),
+            1 | UI
+        );
+        // ... and on an event for a key, and on a history event with
+        // named readers.
+        assert_eq!(
+            type_of(
+                0,
+                &packed("", 1 | EVENT_NOTIFY_BIT | soon(4), "x", None, group)
+            ),
+            1 | UI
+        );
+        assert_eq!(
+            type_of(1, &to_alice(1 | EVENT_NOTIFY_BIT | soon(4))),
+            1 | HISTORY
+        );
+        // 2. On a UI event with named readers: kept, with its how-soon
+        // bits, every step.
+        for step in 0..16u64 {
+            assert_eq!(
+                type_of(0, &to_alice(2 | EVENT_NOTIFY_BIT | soon(step))),
+                2 | UI | EVENT_NOTIFY_BIT | soon(step),
+                "step {step}"
+            );
+        }
+        // 3. The how-soon bits without the notify bit: dropped.
+        assert_eq!(type_of(0, &to_alice(4 | soon(15))), 4 | UI);
+        // 4. The spare bit: dropped, with the notify bit and without.
+        assert_eq!(type_of(0, &to_alice(8 | EVENT_SPARE_BIT)), 8 | UI);
+        assert_eq!(
+            type_of(
+                0,
+                &to_alice(8 | EVENT_SPARE_BIT | EVENT_NOTIFY_BIT | soon(6))
+            ),
+            8 | UI | EVENT_NOTIFY_BIT | soon(6)
+        );
+        // The kind bits a service writes are still not its to choose.
+        assert_eq!(
+            type_of(0, &to_alice(16 | HISTORY | EVENT_NOTIFY_BIT)),
+            16 | UI | EVENT_NOTIFY_BIT
+        );
+        // An unmarked event is as it was.
+        assert_eq!(type_of(0, &to_alice(32)), 32 | UI);
+
+        // What a subscriber is sent: the mark in the type, to the readers
+        // named and to nobody else; a filter is not changed by it.
+        let mut d = dispatcher();
+        let (alice, bob, by_mark) = (sink(1), sink(2), sink(3));
+        let now = Instant::now();
+        d.subscribe(
+            alice.clone(),
+            subscription(vec![filter("tokens", UI | EVENT_TYPE_BITS, "alice", 0, 0)]),
+            now,
+        );
+        d.subscribe(
+            bob.clone(),
+            subscription(vec![filter("tokens", ALL, "bob", 0, 0)]),
+            now,
+        );
+        // A mask of the mark's bits and no kind matches nothing.
+        d.subscribe(
+            by_mark.clone(),
+            subscription(vec![filter(
+                "tokens",
+                EVENT_MARK_BITS | EVENT_SPARE_BIT | EVENT_TYPE_BITS,
+                "alice",
+                0,
+                0,
+            )]),
+            now,
+        );
+        give(
+            &mut d,
+            block(
+                2,
+                vec![
+                    emitted("tokens", 0, to_alice(1 | EVENT_NOTIFY_BIT | soon(4))),
+                    emitted("tokens", 0, public(2 | EVENT_NOTIFY_BIT | soon(4), "p")),
+                    emitted("tokens", 0, to_alice(4)),
+                ],
+            ),
+        );
+        assert_eq!(
+            alice.events(),
+            vec![(
+                2,
+                0,
+                vec![
+                    (
+                        "tokens".to_string(),
+                        1 | UI | EVENT_NOTIFY_BIT | soon(4),
+                        "x".to_string()
+                    ),
+                    ("tokens".to_string(), 2 | UI, "p".to_string()),
+                    ("tokens".to_string(), 4 | UI, "x".to_string()),
+                ]
+            )]
+        );
+        assert_eq!(
+            bob.events(),
+            vec![(2, 0, vec![("tokens".to_string(), 2 | UI, "p".to_string())])]
+        );
+        assert!(by_mark.events().is_empty());
     }
 
     #[test]

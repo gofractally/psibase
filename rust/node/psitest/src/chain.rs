@@ -104,7 +104,9 @@ pub mod ui_event {
     /// delivers is a well-formed `UiEvent` with exactly one type bit, of a
     /// kind there is; the copy that is delivered has the emitting service
     /// and the kind's bit written into its body, and is otherwise the
-    /// service's own bytes.
+    /// service's own bytes. Of the top byte the service wrote, the notify
+    /// mark alone is kept, and only on a UI event with named readers (the
+    /// node's own rule: `psinode_native::ui_events::event_kept_mark`).
     pub fn checked_record(caller: AccountNumber, kind: u32, event: &[u8]) -> Option<Vec<u8>> {
         if psio::validate_pssz::<UiEvent>(event).is_err() {
             return None;
@@ -115,6 +117,8 @@ pub mod ui_event {
         if bit.count_ones() != 1 || kind >= NUM_EVENT_KINDS {
             return None;
         }
+        let named = matches!(decoded.audience, EventAudience::EventReaders(_));
+        let mark = psinode_native::ui_events::event_kept_mark(body.r#type, kind, named);
         // Where the body is: the event starts with the size of its fixed
         // part (two bytes); the offset of each member is counted from the
         // start of that part. The body starts with the size of its own
@@ -131,7 +135,7 @@ pub mod ui_event {
         }
         let mut out = event.to_vec();
         out[body_at + 2..body_at + 10].copy_from_slice(&caller.value.to_le_bytes());
-        let type_and_kind = bit | (1u64 << (EVENT_KIND_SHIFT + kind));
+        let type_and_kind = bit | (1u64 << (EVENT_KIND_SHIFT + kind)) | mark;
         out[body_at + 10..body_at + 18].copy_from_slice(&type_and_kind.to_le_bytes());
         Some(out)
     }
@@ -1087,6 +1091,30 @@ mod tests {
             let ui = checked_record(caller, 0, &packed).unwrap();
             assert_eq!(body_of(&ui).1, (1 << 3) | (1 << 56));
         }
+    }
+
+    /// The notify mark (gofractally/psibase#2853): a chain test is given
+    /// what a subscriber of a node is sent.
+    #[test]
+    fn the_notify_mark_is_kept_only_on_a_ui_event_with_named_readers() {
+        let caller = account("tokens");
+        let alice = [account("alice")];
+        let (ui, history) = (1u64 << 56, 1u64 << 57);
+        let mark = psibase::ui_event_mark(4);
+        assert_eq!(mark, (1 << 58) | (4 << 60));
+        let type_of = |kind: u32, readers: Option<&[AccountNumber]>, written: u64| {
+            let packed = psibase::pack_history_event(readers, written, b"x");
+            body_of(&checked_record(caller, kind, &packed).unwrap()).1
+        };
+        // On a public UI event: dropped. On a history event: dropped.
+        assert_eq!(type_of(0, None, 1 | mark), 1 | ui);
+        assert_eq!(type_of(1, Some(&alice), 1 | mark), 1 | history);
+        // On a UI event with named readers: kept, with its how-soon bits.
+        assert_eq!(type_of(0, Some(&alice), 2 | mark), 2 | ui | mark);
+        // The how-soon bits without the notify bit, and the spare bit:
+        // dropped.
+        assert_eq!(type_of(0, Some(&alice), 4 | (15 << 60)), 4 | ui);
+        assert_eq!(type_of(0, Some(&alice), 8 | (1 << 59)), 8 | ui);
     }
 
     #[test]

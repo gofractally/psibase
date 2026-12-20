@@ -190,6 +190,26 @@ pub fn emit_ui_event(type_bit: u64, audience: &[AccountNumber], data: &[u8]) {
     unsafe { crate::native_raw::emitEvent(KIND_UI, packed.as_ptr(), packed.len() as u32) }
 }
 
+/// Emits a UI event of the calling service with the notify mark (C++
+/// `emitUiEventNotify`): as [`emit_ui_event`], and the node may also tell
+/// the accounts of `audience` of it when no page of theirs is open, within
+/// the time of the step `soon` (0 to 15, `UI_EVENT_SOON_SECONDS`).
+///
+/// Only the accounts named here can be told, and each of them only if
+/// they turned the service's notifications on for a device of theirs: the
+/// mark makes the event eligible and decides nothing else. There is no
+/// marked form of a public event: the node drops the mark from one.
+pub fn emit_ui_event_notify(type_bit: u64, audience: &[AccountNumber], data: &[u8], soon: u8) {
+    if let Some(why) = ui_event_refusal(type_bit, audience.len(), data.len()) {
+        crate::abort_message(why);
+    }
+    if soon > 15 {
+        crate::abort_message("a UI event's how-soon step is 0 to 15");
+    }
+    let packed = pack_history_event(Some(audience), type_bit | crate::ui_event_mark(soon), data);
+    unsafe { crate::native_raw::emitEvent(KIND_UI, packed.as_ptr(), packed.len() as u32) }
+}
+
 /// Emits a UI event that anybody who can reach the node's API is sent
 /// (C++ `emitPublicUiEvent`).
 pub fn emit_public_ui_event(type_bit: u64, data: &[u8]) {
@@ -246,4 +266,45 @@ mod tests {
             "0400040025000100000000000000000000000000000000000000000000000000000000000000001200000000000000000008070605040302011200414243"
         );
     }
+
+    // The notify mark (gofractally/psibase#2853): what a marked emit
+    // packs. The same bytes are expected of the C++ SDK's
+    // `emitUiEventNotify` (UiEventsTests.cpp, "the notify mark is kept
+    // only on a UI event with named readers").
+    #[test]
+    fn a_marked_event_has_the_mark_in_the_top_byte_of_its_type() {
+        assert_eq!(crate::ui_event_mark(0), 1 << 58);
+        assert_eq!(crate::ui_event_mark(4), (1 << 58) | (4 << 60));
+        assert_eq!(crate::ui_event_mark(15), (1 << 58) | (15 << 60));
+        assert_eq!(crate::UI_EVENT_MARK_BITS, 0xf4 << 56);
+        // The step of a type as a subscriber is sent it
+        assert_eq!(crate::ui_event_soon(1 | crate::UI_EVENT_KIND_BIT), None);
+        // (the how-soon bits without the notify bit are not a step)
+        assert_eq!(crate::ui_event_soon(1 | (4 << 60)), None);
+        for step in 0..16u8 {
+            assert_eq!(
+                crate::ui_event_soon(1 | crate::UI_EVENT_KIND_BIT | crate::ui_event_mark(step)),
+                Some(step)
+            );
+        }
+        // The steps only grow, and the last has no time of its own.
+        assert!(crate::UI_EVENT_SOON_SECONDS.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(crate::UI_EVENT_SOON_SECONDS[4], 60);
+        assert_eq!(crate::UI_EVENT_SOON_SECONDS[15], u32::MAX);
+
+        let alice = AccountNumber::new(0x09178f0000000000);
+        assert_eq!(
+            hex(&pack_history_event(
+                Some(&[alice]),
+                (1 << 3) | crate::ui_event_mark(4),
+                b"ABC"
+            )),
+            MARKED_TO_ALICE
+        );
+    }
+    // [fixed part 4][audience at 4][body at 0x11][readers: which 0, one
+    // offset, alice][body: fixed 0x12, service 0, type 0x4400000000000008
+    // (event bit 3, notify, step 4), data at 0x12, "ABC"]
+    const MARKED_TO_ALICE: &str =
+        "040004001100000200020000000000008f17091200000000000000000008000000000000441200414243";
 }
