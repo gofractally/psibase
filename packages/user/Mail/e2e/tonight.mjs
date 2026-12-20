@@ -4,24 +4,38 @@
 // was read and not tried is marked "(READ, NOT TRIED)" below.
 //
 //   A and B (and C, who only reads) each sign up by the host's invite sign-up from Home, each in a browser profile
-//   and with a passkey device of their own. MAIL IS ENTERED BY HOME ONLY (home.<root>/@mail/): it is not one of a
-//   new account's apps, so Home shows the App Store's page for it and its button adds it.
+//   and with a passkey device of their own. MAIL IS OPENED AS A PERSON OPENS AN APP, by its icon on Home's home
+//   screen. It is not one of a new account's apps, so it is added first where a person finds an app: the App
+//   Store's icon on the home screen, the store's list, "Mail" in its search, the row's "Add", and "‹ Home".
 //   1. A adds Mail, presses Compose, writes to B, presses Send. The first send asks ONCE, on Files' page in Home,
 //      whether Mail may keep files for A: Allow. "Sent to B."
 //   2. B adds Mail, sees A's letter in the inbox (who, subject, first line), opens it: the text is the text.
-//      OPENING SIGNS NOTHING: no transaction is pushed and no passkey is asked for.
-//   3. B presses Reply, writes, presses Send (B's own once-only question of Files).
+//   3. B presses Reply, writes, presses Send (B's own once-only question of Files). OPENING SIGNED NOTHING: from the
+//      press on the letter to the reply's page no transaction is pushed and no passkey is asked for.
 //   4. A sees the reply and opens it.
 //   5. C, a third account, asks the file store for exactly what B's browser asked it for to read the letter: what
 //      comes back does not hold the letter's words. And nothing any browser sent or was sent held them.
 //
-// Run for one engine; BOTH SIZES (1280x800, then 390x844) are walked, each in browsers of its own. A press is made
-// on what is drawn in the window; one that needs scrolling to is a RED. The passkey prompts are counted and printed.
-// WebKit is Playwright's WebKit with a software passkey (Vault e2e/soft-passkey.mjs): it is not Safari. Chromium
-// takes the same software passkey. Three invitations of the host's sign-up service per size.
+// A'S NAME IS DRAWN ON PURPOSE, AND BOTH RUNS ARE THE WALK (gofractally/psibase#2718; the names by
+// packages/user/Tokens/ui/e2e/names.mjs, which asks the tree's own account coder). An account's number keeps its name
+// readable only where the name fits it; any other name is HASHED: the chain's rows and the query service's answers
+// say that account as `#` and thirteen letters, never as its name.
+//   - by default A's name is READABLE;
+//   - with HASHED_USER=1 it is HASHED: the same steps. Step 2 (B sees A's letter) is then the test that Mail takes a
+//     sender the chain says by number: before the mend the receiver's whole inbox failed on one such notice ("from
+//     is not an account's name"). Step 4 (A, hashed, sees B's reply) is the receiver's side.
+// B and C are readable in both runs. The walk says the three names and their kinds before anything else.
+// (A hashed A adds Mail through the App Store like anybody: that needs the App Store's own mend of the same fault,
+// gofractally/psibase PR 2800, on the chain; without it the walk stops where A opens Mail.)
 //
-//   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> [WALK_BROWSER=webkit] [VIEW=1280x800] [SHOTS=<dir>]
-//   [PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core>] [CHROME=<Chromium's executable>]
+// Run for one engine; BOTH SIZES (1280x800, then 390x844) are walked, each in browsers of its own. A press is made
+// on what is drawn in the window; one that needs scrolling to is a RED. The presses and the passkey prompts are
+// counted and printed. WebKit is Playwright's WebKit with a software passkey (Vault e2e/soft-passkey.mjs): it is not
+// Safari. Chromium takes the same software passkey. Three invitations of the host's sign-up service per size.
+//
+//   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> [HASHED_USER=1] [WALK_BROWSER=webkit] [VIEW=1280x800]
+//   [SHOTS=<dir>] [PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core>]
+//   [CHROME=<Chromium's executable>]
 //       /opt/homebrew/opt/node@22/bin/node packages/user/Mail/e2e/tonight.mjs <https-port>
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -31,11 +45,12 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
 import { firstContact } from "../../Supervisor/ui/e2e/first-contact.mjs";
+import { hashedName, kindOf, readableName } from "../../Tokens/ui/e2e/names.mjs";
 import { softPasskeys } from "../../Vault/e2e/soft-passkey.mjs";
 
 const port = process.argv[2];
 if (!port || !process.env.PSIBASE_HOST) {
-    console.log("PSIBASE_HOST=<host> PSIBASE_CA=<dir> node tonight.mjs <https-port>");
+    console.log("PSIBASE_HOST=<host> PSIBASE_CA=<dir> [HASHED_USER=1] node tonight.mjs <https-port>");
     process.exit(2);
 }
 // (No size named: each size is walked by a run of its own, one after the other.)
@@ -59,9 +74,13 @@ const originOf = (app) => `https://${app}.${root}`;
 const HOME = originOf("home");
 const words = (text) => (text ?? "").replace(/\s+/g, " ").trim();
 const rand = () => Array.from({ length: 5 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
-// (A free name has a digit in it.)
-const stem = `${rand()}${Math.floor(Math.random() * 90) + 10}`;
+// THE THREE NAMES, EACH OF THE KIND IT IS DRAWN FOR (the header): a letter, this run's two digits (a free name has a
+// digit in it) and six letters, drawn until the name is of the kind asked.
+const HASHED_A = process.env.HASHED_USER === "1";
+const digits = `${Math.floor(Math.random() * 90) + 10}`;
+const NAMES = { A: (HASHED_A ? hashedName : readableName)(`a${digits}`), B: readableName(`b${digits}`), C: readableName(`c${digits}`) };
 const tag = `[${ENGINE} ${VIEW}]`;
+console.log(`${tag} A: ${kindOf(NAMES.A)}, drawn ${HASHED_A ? "hashed on purpose (HASHED_USER=1)" : "readable"}; B: ${kindOf(NAMES.B)}; C: ${kindOf(NAMES.C)}`);
 
 // What is written: words nothing else on the network says, so that finding them anywhere is finding the letter.
 const SUBJECT = `Lunch ${rand()}${rand()}`;
@@ -85,7 +104,7 @@ let browser;
 const promptsOf = (p) => p.soft.asked.map((a) => `${a.op}@${a.rpId.split(".")[0]}${a.ok ? "" : "(refused)"}`);
 const finish = async () => {
     console.log(`${tag} ${passed} ok, ${failed} FAIL, ${reds.length} RED; invitations of the sign-up service used: ${people.filter((p) => p.invited).length}`);
-    for (const p of people) console.log(`${tag} ${p.label} (${p.name}): passkey prompts ${promptsOf(p).length}: ${promptsOf(p).join(", ") || "none"}; transactions pushed: ${p.pushed.length}; questions answered in Home: ${p.questions.map((q) => `"${q}"`).join(" | ") || "none"}`);
+    for (const p of people) console.log(`${tag} ${p.label} (${p.name}): presses ${p.presses}; passkey prompts ${promptsOf(p).length}: ${promptsOf(p).join(", ") || "none"}; transactions pushed: ${p.pushed.length}; questions answered in Home: ${p.questions.map((q) => `"${q}"`).join(" | ") || "none"}`);
     await browser?.close().catch(() => {});
     process.exit(failed || reds.length ? 1 : 0);
 };
@@ -138,7 +157,7 @@ const person = async (label, name) => {
         });
     await firstContact(context, ENGINE);
     const soft = await softPasskeys(context, { prf: true });
-    const p = { label, name, context, soft, page: undefined, opened: undefined, token: undefined, said: [], pushed: [], questions: [], wire: [], fileAsks: [], refused: [], invited: false };
+    const p = { label, name, context, soft, page: undefined, opened: undefined, token: undefined, said: [], pushed: [], questions: [], wire: [], fileAsks: [], refused: [], invited: false, presses: 0 };
     context.on("request", async (r) => {
         let u;
         try {
@@ -201,6 +220,7 @@ const press = async (p, loc, what) => {
     else if (box.height < 43.5 && /^(BUTTON|A)$/.test(await loc.evaluate((el) => el.tagName).catch(() => "")) && /mail\./.test(await loc.evaluate((el) => el.ownerDocument.location.host).catch(() => ""))) red(`SMALLER THAN 44 px: ${what}: "${label}" is ${Math.round(box.height)} px high`);
     // (The click is Playwright's own: it is refused where something else is drawn over the thing.)
     await loc.click({ timeout: T });
+    p.presses += 1;
     return label;
 };
 const hostOf = (page) => {
@@ -274,44 +294,76 @@ const signUp = async (p) => {
     return `in Home as ${p.name}; the passkey was asked for once, to make it`;
 };
 
+/** Whether Home's home screen is what the window shows: Home's own page in front, with the person's icons (not an app's page, not the store's list). */
+const homeScreenUp = (page) =>
+    page
+        .evaluate(() => {
+            const track = document.querySelector("#launcher-root:not([hidden]) #track");
+            return !!track && track.getClientRects().length > 0 && !!track.querySelector(".slot");
+        })
+        .catch(() => false);
 /**
- * Mail, by Home's address for it. Not one of the person's apps yet: the App Store's page, in Home, adds it (one
- * press). A page of Home's welcome in front with its "Not now" is answered so (READ, NOT TRIED: `#skip`, as Home
- * ui/e2e/safari-walk.mjs presses it). Gives Mail's frame, with the mailbox drawn.
+ * HOME'S HOME SCREEN IN FRONT, as a person gets there: from the store's list by its "‹ Home"; with an app's page in
+ * front (a new account arrives at the first page of its welcome) by the network's button, the bar's first, and its
+ * row "Home". Where it is in front already nothing is pressed.
+ */
+const homeScreen = async (p) => {
+    const { page } = p;
+    if (await homeScreenUp(page)) return;
+    if (await page.locator("#store-screen:not([hidden]) #store-back").isVisible().catch(() => false)) await press(p, page.locator("#store-back"), 'the store\'s list: "‹ Home"');
+    else {
+        if (!(await page.locator("#panel-net.open").count())) await press(p, page.locator("#net"), "Home's bar: the network's button");
+        await press(p, page.locator('#panel-net.open [data-do="desktop"]:visible'), 'the network\'s panel: "Home"');
+    }
+    await until("Home's home screen did not come to the front", () => homeScreenUp(page));
+};
+/**
+ * MAIL, ADDED AND OPENED AS A PERSON DOES IT, every press on what Home draws (READ in Home's page, NOT TRIED; the
+ * form is the one Mining ui/e2e/production-faucet.mjs walks for its own app). Mail is not one of a new account's
+ * apps: the App Store's icon on the home screen, the store's list behind it, "Mail" typed in its search, the row's
+ * "Add" (the store's own action, sent as the person: their first transaction; nothing is asked), "‹ Home", and
+ * Mail's icon, which stands on the home screen by then. Gives Mail's frame, with the mailbox drawn.
  */
 const openMail = async (p) => {
-    await p.page.goto(`${HOME}/@mail/`);
-    let added = 0,
-        skipped = 0;
+    const { page } = p;
+    // (What Home shows a new account has settled: the store said the account's apps, and the first page of the
+    // welcome is in front or there is none. Nothing is pressed while Home may still put a page in front by itself.)
+    await until(`Home did not settle as ${p.name} (the store's word of the account's apps, and whether a welcome applies)`, () =>
+        page.evaluate((name) => window.__home?.account === name && window.__home?.store?.read === true && window.__home?.welcomeKnown === "decided", p.name).catch(() => false),
+    );
+    await homeScreen(p);
+    await press(p, page.locator('#track .slot[data-key="appstore"] .launch'), "the home screen: the App Store's icon");
+    await page.locator("#store-screen:not([hidden])").waitFor({ state: "visible", timeout: T });
+    await press(p, page.locator("#store-find"), "the store's list: Search apps");
+    await page.keyboard.type("Mail", { delay: 15 });
+    // (The list has narrowed to what was typed: a row is not pressed while the list it stands in is about to be put anew.)
+    await until(`the store's list did not narrow to "Mail" with Mail's row in it`, () =>
+        page.evaluate(() => {
+            const names = [...document.querySelectorAll("#store-list .store-row b")].map((b) => (b.textContent ?? "").toLowerCase().replace(/\s+/g, ""));
+            return names.length > 0 && names.every((name) => name.startsWith("mail")) && !!document.querySelector('#store-list [data-store-app="mail"]');
+        }),
+    );
+    const row = page.locator('#store-list [data-store-app="mail"]');
+    // (Said in the step's line, not held: what the store's row says of Mail.)
+    const said = words(await row.first().innerText());
+    await press(p, row.locator('[data-add="mail"]'), "the store's row of Mail: Add");
+    // (Added: the row offers "Open" in the place of "Add". The store's word of the account's apps is what puts it there.)
+    await until(`the store's row of Mail did not come to offer "Open" after "Add"`, () => row.locator('a.app-open[data-open="mail"]').first().isVisible().catch(() => false), 90000).catch(async (e) => {
+        throw new Error(`${e.message}; the row reads "${words(await row.first().innerText().catch(() => ""))}", and Home has ${await page.evaluate(() => window.__home?.active ?? "its own page").catch(() => "?")} in front`);
+    });
+    await homeScreen(p);
+    await press(p, page.locator('#track .slot[data-key="mail"] .launch'), "the home screen: Mail's icon");
     const frame = await until(
         `Mail did not come up in Home for ${p.name}`,
         async () => {
             const f = frameOf(p, "mail");
-            return f && (await f.locator(".mail").first().isVisible().catch(() => false)) ? f : undefined;
+            return f && (await page.evaluate(() => window.__home?.active).catch(() => null)) === "mail" && (await f.locator(".mail").first().isVisible().catch(() => false)) ? f : undefined;
         },
         90000,
-        async () => {
-            const add = frameOf(p, "appstore")?.locator('[data-testid="add-app"]');
-            if (add && !added && (await add.isVisible().catch(() => false))) {
-                const said = words(await frameOf(p, "appstore").locator("body").innerText().catch(() => ""));
-                check(/Mail/.test(said), `the App Store's page in Home is not Mail's: "${said.slice(0, 200)}"`);
-                await press(p, add, "the App Store's page for Mail, in Home");
-                added += 1;
-                return;
-            }
-            for (const f of p.page.frames()) {
-                if (f.parentFrame() !== p.page.mainFrame() || f.url().startsWith(originOf("mail")) || f.url().startsWith(originOf("appstore"))) continue;
-                const skip = f.locator("#skip");
-                if (await skip.isVisible().catch(() => false)) {
-                    await press(p, skip, `Home's welcome (${new URL(f.url()).host.split(".")[0]})`).catch(() => {});
-                    skipped += 1;
-                }
-            }
-        },
     );
-    check(new URL(p.page.url()).host === `home.${root}`, `Mail is shown at ${p.page.url()}, not in Home`);
+    check(new URL(page.url()).host === `home.${root}`, `Mail is shown at ${page.url()}, not in Home`);
     check(!(await frame.getByText("Sign in", { exact: true }).count()), "Mail's own page offers a sign-in: signing in is Home's");
-    return { frame, added, skipped };
+    return { frame, row: said };
 };
 
 /** Home's question, in front: answered Allow where it is Files' (may Mail keep files for you?). Whether one was answered. */
@@ -361,35 +413,55 @@ const writeAndSend = async (p, frame, { to, typedTo, subject, body }) => {
     check(after === "list" || (!typedTo && after === "letter"), `after the send Mail shows ${after}`);
     return `transactions pushed by this send: ${p.pushed.length - before.pushed}; questions: ${p.questions.length - before.questions}; passkey prompts: ${promptsOf(p).length - before.prompts}`;
 };
-/** The row of the inbox that is from `from` with `subject`; Mail's own "Check" is pressed while it is not there. */
+/**
+ * The row of the inbox that is from `from` with `subject`. THE PERSON LOOKS ONCE: where the letter is not there yet,
+ * ONE press on Mail's own "Check" (the page also reads again by itself, a minute apart), and then the row is waited
+ * for. WHERE MAIL SAYS IT COULD NOT READ THE LETTERS the step ends there, with Mail's own words and what it keeps
+ * under Details: that is what the person is shown instead of the letter.
+ */
 const rowOf = async (p, frame, from, subject) => {
     const row = frame.locator(".row").filter({ has: frame.locator(".who", { hasText: from }) }).filter({ has: frame.locator(".subject", { hasText: subject }) });
-    await until(`no letter of ${from} "${subject}" in ${p.name}'s inbox: "${words(await frame.locator(".list").first().innerText().catch(() => "")).slice(0, 300)}"`, () => row.first().isVisible().catch(() => false), 90000, async () => {
-        const again = frame.getByRole("button", { name: "Check", exact: true });
-        if (await again.isEnabled().catch(() => false)) await press(p, again, "Mail: Check").catch(() => {});
-        await new Promise((r) => setTimeout(r, 2000));
-    });
+    const there = () => row.first().isVisible().catch(() => false);
+    const listed = async () => words(await frame.locator(".list").first().innerText().catch(() => "")).slice(0, 300);
+    const troubled = async () => {
+        const trouble = frame.locator(".list .trouble").first();
+        if (!(await trouble.isVisible().catch(() => false))) return;
+        const said = words(await trouble.locator("p").first().innerText().catch(() => ""));
+        const details = words(await trouble.locator("details").first().evaluate((d) => d.lastElementChild?.textContent ?? "").catch(() => ""));
+        check(false, `${p.name}'s inbox does not show the letter of ${from}: Mail says "${said}"${details ? ` (under Details: "${details.slice(0, 600)}")` : ""}`);
+    };
+    if (!(await there())) {
+        await troubled();
+        await press(p, frame.getByRole("button", { name: "Check", exact: true }), "Mail: Check");
+    }
+    for (const end = Date.now() + 90000; !(await there()); ) {
+        await troubled();
+        check(Date.now() < end, `no letter of ${from} "${subject}" in ${p.name}'s inbox in 90 s; the list reads "${await listed()}"`);
+        await new Promise((r) => setTimeout(r, 300));
+    }
     return row.first();
 };
 const shot = async (p, name) => shots && (await p.page.screenshot({ path: `${shots}/${ENGINE}-${VIEW}-${name}.png` }).catch(() => {}));
 
 // ------------------------------------------------------------------ the walk
-const A = await person("A", `a${stem}`);
-const B = await person("B", `b${stem}`);
-const C = await person("C", `c${stem}`);
+const A = await person("A", NAMES.A);
+const B = await person("B", NAMES.B);
+const C = await person("C", NAMES.C);
 for (const p of [A, B, C]) await step(`${p.label} signs up by the host's sign-up, from Home`, () => signUp(p));
 
 let mailA, mailB;
-await step("B opens Mail in Home (the App Store's page adds it): an empty inbox, in plain words", async () => {
+/** What B's browser had pushed and been asked when B pressed on the letter: held to again where the next page is drawn. */
+let atOpening;
+await step("B adds Mail from the App Store's list on Home's home screen and opens it by its icon: an empty inbox, in plain words", async () => {
     // (B first: an account takes letters once it has made a transaction of its own, which publishes its keys; the App Store's add is B's.)
     const got = await openMail(B);
     mailB = got.frame;
     const empty = words(await mailB.locator(".list .empty").first().innerText({ timeout: T }));
     check(/No letters yet\./.test(empty), `the empty inbox says "${empty}"`);
     await shot(B, "b-empty");
-    return `added by the App Store's page: ${got.added}; welcome pages answered Not now: ${got.skipped}; "${empty}"`;
+    return `the store's row: "${got.row.slice(0, 120)}"; "${empty}"`;
 });
-await step(`A opens Mail in Home, presses Compose, writes to ${B.name} and presses Send: "Sent to ${B.name}."`, async () => {
+await step(`A adds Mail and opens it by its icon, presses Compose, writes to ${B.name} and presses Send: "Sent to ${B.name}."`, async () => {
     const got = await openMail(A);
     mailA = got.frame;
     await press(A, mailA.getByRole("button", { name: "Compose", exact: true }), "Mail: Compose");
@@ -397,14 +469,14 @@ await step(`A opens Mail in Home, presses Compose, writes to ${B.name} and press
     // (Typed with capitals and a space: nobody is told to fix it.)
     const said = await writeAndSend(A, mailA, { to: B.name, typedTo: ` ${B.name.toUpperCase()}`, subject: SUBJECT, body: BODY });
     await shot(A, "a-sent");
-    return `added by the App Store's page: ${got.added}; ${said}`;
+    return said;
 });
-await step("B sees the letter in the inbox (who, subject, how it begins), opens it and reads it AS TEXT; opening signs nothing", async () => {
+await step("B sees the letter in the inbox (who, subject, how it begins), opens it and reads it AS TEXT", async () => {
     const row = await rowOf(B, mailB, A.name, SUBJECT);
     check(words(await row.locator(".first").innerText()) === BODY.split("\n")[0], `the row begins "${await row.locator(".first").innerText()}"`);
     check(/\d/.test(await row.locator(".when").innerText()), "the row has no time");
     await shot(B, "b-inbox");
-    const before = { prompts: promptsOf(B).length, pushed: B.pushed.length, questions: B.questions.length };
+    atOpening = { prompts: promptsOf(B).length, pushed: B.pushed.length, questions: B.questions.length };
     await press(B, row, "Mail: the letter in the list");
     await mailB.locator(".letter .body").first().waitFor({ state: "visible", timeout: T });
     check((await viewOf(mailB)) === "letter", `Mail shows ${await viewOf(mailB)}`);
@@ -412,14 +484,14 @@ await step("B sees the letter in the inbox (who, subject, how it begins), opens 
     const text = await mailB.locator(".letter .body").first().evaluate((el) => ({ text: el.textContent, elements: el.children.length }));
     check(text.text === BODY && text.elements === 0, `the letter reads ${JSON.stringify(text)}: looked for exactly what was written, as text`);
     check(words(await mailB.locator(".letter h1").first().innerText()) === SUBJECT, "the subject is not the one written");
-    await B.page.waitForTimeout(1500);
-    check(B.pushed.length === before.pushed && promptsOf(B).length === before.prompts && B.questions.length === before.questions && !(await B.page.locator("#ask:not([hidden])").first().isVisible().catch(() => false)), `opening a letter pushed ${B.pushed.length - before.pushed} transaction(s), asked for the passkey ${promptsOf(B).length - before.prompts} time(s), or raised a question`);
     await shot(B, "b-letter");
-    return "exactly what was written, as text; no transaction, no passkey, no question";
+    return "exactly what was written, as text";
 });
-await step(`B presses Reply, writes and presses Send: "Sent to ${A.name}."`, async () => {
+await step(`B presses Reply (OPENING THE LETTER SIGNED NOTHING: from the press on it to the reply's page, no transaction, no passkey, no question), writes and presses Send: "Sent to ${A.name}."`, async () => {
     await press(B, mailB.getByRole("button", { name: "Reply", exact: true }), "Mail: Reply");
     check((await mailB.locator("input.subject").inputValue()) === `Re: ${SUBJECT}`, `the reply's subject reads "${await mailB.locator("input.subject").inputValue()}"`);
+    // (Held to here, where the next page the person asked for is drawn, and not after a wait of a fixed length.)
+    check(B.pushed.length === atOpening.pushed && promptsOf(B).length === atOpening.prompts && B.questions.length === atOpening.questions && !(await B.page.locator("#ask:not([hidden])").first().isVisible().catch(() => false)), `opening a letter pushed ${B.pushed.length - atOpening.pushed} transaction(s), asked for the passkey ${promptsOf(B).length - atOpening.prompts} time(s), or raised a question`);
     return writeAndSend(B, mailB, { to: A.name, body: REPLY });
 });
 await step("A sees the reply in the inbox and reads it", async () => {
