@@ -1038,6 +1038,16 @@ fn twin(
             next_g: 0,
         },
     );
+    // (Since its merge the model keeps a market's stage 2 figures beside it: the defaults, and the clock at the
+    // pool's price, as its own `createMarket` writes them. Nothing of them enters a question asked here.)
+    let figures = ex_model::stage2::Market2 {
+        params: model.s2.defaults,
+        time: 0,
+        slow: ex_model::clock::slow_at(pool.x, pool.y),
+        exit_due: [0, 0],
+        queue: Default::default(),
+    };
+    model.s2.markets.insert(market.id, figures);
     model.next_market = market.id + 1;
     model.max_levels = 32;
     model.at_block(1);
