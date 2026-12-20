@@ -17,6 +17,8 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
+import { addFromLink } from "../../../AppStore/ui/e2e/add-from-link.mjs";
+import { appIn } from "../../../Home/ui/e2e/in-home.mjs";
 import { carryOn } from "../../../Supervisor/ui/e2e/signup-steps.mjs";
 import { FUEL_KIND, findCli } from "../../../Tokens/ui/e2e/chain-cli.mjs";
 
@@ -59,15 +61,27 @@ const listen = (p, page) => {
     page.on("response", (r) => {
         if (r.status() >= 400) problems.push(`[${label}] http ${r.status()} ${r.request().method()} ${r.url().slice(0, 160)}`);
     });
-    // Documents loaded (reloads included); not the router's own moves.
-    page.on("load", () => p.loads++);
 };
+/**
+ * THE ESCROW'S PAGE IS USED IN HOME (gofractally/psibase#2892): its own address typed into a tab ends at
+ * home.<network>/@escrow/<path> with the page in Home's frame. A person's `page` is the tab answering as the
+ * escrow's document while it shows it, in Home's frame or as the tab itself, and as the tab's own document otherwise
+ * (the sign-in pages): ../../../Home/ui/e2e/in-home.mjs `asPage`. `page.tab` is the tab itself.
+ */
+const inEscrow = (tab) => appIn(tab, "escrow", root).asPage();
 const person = async (label) => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 1000 }, colorScheme: "dark" });
-    const page = await context.newPage();
+    const tab = await context.newPage();
+    const page = inEscrow(tab);
     const p = { context, label, page, log: [], loads: 0 };
-    listen(p, page);
-    const cdp = await context.newCDPSession(page);
+    listen(p, tab);
+    // The escrow's documents loaded (reloads included), wherever they are: the tab's own, or Home's frame of the
+    // app. Not the router's own moves. Said by each document as it starts.
+    await context.exposeBinding("__walkLoaded", () => void p.loads++);
+    await context.addInitScript(() => {
+        if (window.location.hostname.startsWith("escrow.") && !window.location.pathname.startsWith("/common/")) window.__walkLoaded?.();
+    });
+    const cdp = await context.newCDPSession(tab);
     await cdp.send("WebAuthn.enable");
     const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
         options: {
@@ -136,13 +150,29 @@ const signUp = async (p, name) => {
     await page.click("#start-providers button >> nth=0");
     // The sign-up service's first page, its provider, the invite's own page, where the name is chosen, the vault's
     // window, where the passkey is made, Home, and on to the escrow site (signup-steps.mjs; gofractally/psibase#2532).
-    const visitor = { context: p.context, page, ...p.device, log: [], visited: [], hasPrf: true, handle: name };
-    await carryOn(visitor, name, { host: `escrow.${root}` });
-    // THE PERSON'S PAGE IS THE VAULT'S WINDOW FROM HERE: it went on to Home and then to the escrow site, and the
+    // (A sign-up ends in Home. The account then types the escrow's own address: the tab ends at Home with the page
+    // open; where the page still draws at its own address the network asks "Continue as <account>" on the way.)
+    const visitor = { context: p.context, page: page.tab, ...p.device, log: [], visited: [], hasPrf: true, handle: name };
+    await carryOn(visitor, name, { host: `home.${root}` });
+    await visitor.invitePage?.close().catch(() => {});
+    // THE PERSON'S PAGE IS THE VAULT'S WINDOW FROM HERE: it went on to Home and then to the escrow's page, and the
     // passkey is on that window's device.
-    p.page = visitor.page;
+    p.page = inEscrow(visitor.page);
     p.device = { cdp: visitor.cdp, authenticatorId: visitor.authenticatorId };
-    listen(p, p.page);
+    listen(p, visitor.page);
+    let continued = false;
+    // (Home opens only an app on the account's dock: where it shows the store's page of the escrow, "Add app".)
+    await appIn(visitor.page, "escrow", root).open("/", {
+        between: addFromLink("escrow", root, {
+            also: async (tab) => {
+                const go = tab.locator(`text=Continue as ${name}`).first();
+                if (!continued && new URL(tab.url()).host.startsWith("supervisor.") && (await go.isVisible().catch(() => false))) {
+                    continued = true;
+                    await go.click().catch(() => {});
+                }
+            },
+        }),
+    });
     await p.page.locator(`[data-testid="whoami"] [data-account="${name}"]`).waitFor({ timeout: 60000 });
 };
 
