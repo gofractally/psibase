@@ -207,8 +207,7 @@ fn signed_in(user: &str) {
         another
     });
     if another {
-        // (Whoever waited for the first read of the account before looks again.)
-        badge::rested();
+        badge::account_changed();
     }
 }
 
@@ -562,6 +561,35 @@ async fn ensure_read(team: &Joined) -> Result<()> {
 
 fn with_held<T>(team: &str, f: impl FnOnce(&Held) -> T) -> T {
     STATE.with(|s| f(s.borrow().held.get(team).unwrap_or(&Held::default())))
+}
+
+/// The ids of a team's channels, from what is held of it.
+fn channels_of(team: &str) -> Vec<String> {
+    with_held(team, |held| {
+        let files: Vec<(&str, &Stored)> = held.files.iter().map(|(a, f)| (a.as_str(), f)).collect();
+        fold::channels(&files)
+            .into_iter()
+            .map(|channel| channel.id)
+            .collect()
+    })
+}
+
+/// The direct conversations of a team that are held, as a view names them
+/// (`@account`). Each is held as its two files, under (whose, to whom): the
+/// teammate is the one of the two who is not the person (`me`: their
+/// account number).
+fn direct_of(me: u64, team: &str) -> Vec<String> {
+    with_held(team, |held| {
+        let peers: BTreeSet<&String> = held
+            .direct
+            .keys()
+            .map(|(from, to)| match fold::number(from) == Some(me) {
+                true => to,
+                false => from,
+            })
+            .collect();
+        peers.into_iter().map(|peer| format!("@{peer}")).collect()
+    })
 }
 
 fn members_of(team: &Joined) -> Vec<String> {
@@ -1250,19 +1278,8 @@ impl ApiHandler for Teams {
         ensure_read(&joined).await?;
         read_directs(&joined).await;
         let me = rt::user_number().value;
-        let mut conversations: Vec<String> = with_held(&team, |held| {
-            let files: Vec<(&str, &Stored)> =
-                held.files.iter().map(|(a, f)| (a.as_str(), f)).collect();
-            fold::channels(&files).into_iter().map(|c| c.id).collect()
-        });
-        conversations.extend(
-            members_of(&joined)
-                .into_iter()
-                .filter(|m| is_account(m) && fold::number(m) != Some(me))
-                .map(|m| format!("@{m}")),
-        );
         let mut all = Vec::new();
-        for conversation in conversations {
+        for conversation in channels_of(&team).into_iter().chain(direct_of(me, &team)) {
             let count = unread_of(&user, &team, &conversation).await?.len() as u32;
             if count > 0 {
                 all.push(Unread {

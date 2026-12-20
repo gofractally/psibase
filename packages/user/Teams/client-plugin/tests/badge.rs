@@ -10,6 +10,7 @@
 mod common;
 use common::*;
 use psibase_client_plugin::badge::{Badge, Notice};
+use psibase_client_plugin::envelope::HOST;
 use std::collections::BTreeSet;
 use teams_client_plugin::api::{Line, NewMessage, NewPicture};
 use teams_client_plugin::fold::StoredChannel;
@@ -220,6 +221,7 @@ fn the_count_is_the_conversations_addressed_to_the_person_and_each_has_one_notic
         // THE PLUGIN IS STARTED: every team is read once, and what waits is said once, whole. The channel
         // where nobody named the person is not one of the count; the one where carol did has a notice about
         // THAT message, not about the newest; the conversation with bobby is one, whatever it holds.
+        let asked = world.asked();
         let me = again(&world, me);
         let in_plans = notice(
             &named,
@@ -245,6 +247,19 @@ fn the_count_is_the_conversations_addressed_to_the_person_and_each_has_one_notic
             set(&[("general", 1), ("plans", 2), (&to(cast.bobby), 2)])
         );
         assert_eq!(raised(&me), []);
+
+        // WHAT WAS ASKED FOR ALL OF THAT, since the plugin started. Of the device: how far the person read,
+        // once for each conversation somebody else wrote in (three: carol wrote nothing to the person
+        // alone), however often the badge and the lists are asked for. Of Files: nothing "from the person
+        // to themselves".
+        let since = world.asked_since(asked);
+        assert_eq!(
+            since.iter().filter(|what| what.starts_with("get")).count(),
+            3,
+            "{since:?}"
+        );
+        let to_self = format!("read {} d/{team}/{}/0", cast.me, cast.me);
+        assert!(!since.contains(&to_self), "{since:?}");
     });
 }
 
@@ -288,6 +303,9 @@ fn what_the_person_viewed_waits_no_more_and_the_device_keeps_how_far_they_read()
         assert!(!me.mark_read(&team, &with_bobby, &second.id));
         assert!(!me.mark_read(&team, &with_bobby, &first.id));
         assert!(!me.mark_read(&team, &with_bobby, &id("00000", 0)));
+        // The person answers, and the view draws as far as their own line: that reads nothing either.
+        let own = me.write(minute(2) + 1, &team, &with_bobby, says("I am in"));
+        assert!(!me.mark_read(&team, &with_bobby, &own.id));
         assert_eq!(raised(&me), []);
         assert_eq!(badge(&me), Badge::default());
 
@@ -533,7 +551,11 @@ fn a_notice_says_who_wrote_by_the_name_they_gave_and_what_they_wrote_in_one_line
 fn the_badge_is_said_when_a_look_at_the_teammates_files_finds_it_another_and_only_then() {
     each(|cast| {
         let Scene {
-            me, bobby, team, ..
+            world,
+            me,
+            bobby,
+            team,
+            ..
         } = garden(cast);
         let with_bobby = to(cast.bobby);
         // NOTHING NEW, the first time the teammates' files are looked at and the second.
@@ -548,10 +570,19 @@ fn the_badge_is_said_when_a_look_at_the_teammates_files_finds_it_another_and_onl
         let about_first = notice(&first, cast.bobby, "Are you there?", &team, &with_bobby);
         assert_eq!(raised(&me), [of(1, &[&about_first])]);
 
-        // Heard again, looked again: the value that was said is not said again.
+        // Heard again, looked again: the value that was said is not said again. One look reads what bobby
+        // wrote to the person once.
         assert!(me.heard(cast.bobby));
+        let asked = world.asked();
         me.refresh(&team);
         assert_eq!(raised(&me), []);
+        let from_bobby = format!("read {} d/{team}/{}/0", cast.bobby, cast.me);
+        let since = world.asked_since(asked);
+        assert_eq!(
+            since.iter().filter(|what| **what == from_bobby).count(),
+            1,
+            "{since:?}"
+        );
 
         // ANOTHER MESSAGE IN THE SAME CONVERSATION: still one conversation, and another notice.
         let second = bobby.write(minute(2), &team, &to(cast.me), says("Hello?"));
@@ -581,13 +612,14 @@ fn a_notices_id_and_time_are_the_messages_own_word_to_the_last_bit() {
         let Scene {
             world, me, team, ..
         } = garden(cast);
-        // A message that says a time no notice can say: later than a notice's seconds hold, and than the
-        // 44 bits its id has for the milliseconds.
+        // A message that says a time no notice can say: later than a notice's seconds hold, and five
+        // milliseconds past the 44 bits its id has for them. Its notice says the last time one can say
+        // (not the five milliseconds that are left when the rest is cut off).
         world.rewrite(cast.bobby, &team, |stored| {
             stored.entries.push(entry(
                 &id("fffff", 1),
                 "general",
-                u64::MAX,
+                (1 << 44) + 5,
                 "The end of time",
                 &[cast.me],
             ));
@@ -598,6 +630,19 @@ fn a_notices_id_and_time_are_the_messages_own_word_to_the_last_bit() {
                 "Seven minutes in",
                 &[cast.me],
             ));
+        });
+        // A message whose id is not what this app gives one (too short to take twenty bits from): the
+        // time it says is all of its notice's id.
+        world.rewrite(cast.carol, &team, |stored| {
+            stored.channels.push(StoredChannel {
+                id: "odd".to_string(),
+                name: "odd".to_string(),
+                about: String::new(),
+                at_ms: minute(1),
+            });
+            stored
+                .entries
+                .push(entry("ab", "odd", minute(5), "An odd one", &[cast.me]));
         });
         let me = again(&world, me);
         let last = Notice {
@@ -614,7 +659,14 @@ fn a_notices_id_and_time_are_the_messages_own_word_to_the_last_bit() {
             path: format!("/?team={team}&open=plans"),
             at: 1_800_000_420,
         };
-        assert_eq!(raised(&me), [of(2, &[&last, &seven])]);
+        let odd = Notice {
+            id: (START_MS + 300_000) << 20,
+            title: format!("{} in Garden", cast.carol),
+            text: "An odd one".to_string(),
+            path: format!("/?team={team}&open=odd"),
+            at: 1_800_000_300,
+        };
+        assert_eq!(raised(&me), [of(3, &[&last, &seven, &odd])]);
     });
 }
 
@@ -698,6 +750,11 @@ fn a_channel_under_a_name_this_app_gives_no_channel_cannot_take_the_badge_away()
                 ));
             });
         }
+        // And it can name anybody a member: for a name that is no account's, nothing is asked of Files.
+        world.rewrite(cast.bobby, &team, |stored| {
+            stored.members.push("Not An Account".to_string())
+        });
+        let asked = world.asked();
         let me = again(&world, me);
         let about = notice(
             &direct,
@@ -708,6 +765,103 @@ fn a_channel_under_a_name_this_app_gives_no_channel_cannot_take_the_badge_away()
         );
         assert_eq!(raised(&me), [of(1, &[&about])]);
         assert_eq!(badge(&me), of(1, &[&about]));
+        let for_no_account: Vec<String> = world
+            .asked_since(asked)
+            .into_iter()
+            .filter(|what| what.contains("Not An Account"))
+            .collect();
+        assert_eq!(for_no_account, Vec::<String>::new());
+    });
+}
+
+#[test]
+fn an_answer_that_is_only_in_its_thread_does_not_wait_and_one_also_sent_to_the_conversation_does() {
+    each(|cast| {
+        let Scene {
+            me, bobby, team, ..
+        } = garden(cast);
+        let root = me.write(minute(1), &team, "general", says("Who has the keys?"));
+        // BOBBY ANSWERS IN THE THREAD, naming the person: the conversation itself does not show that.
+        bobby.write(
+            minute(2),
+            &team,
+            "general",
+            NewMessage {
+                parent: root.id.clone(),
+                ..mentioning("I do", &[cast.me])
+            },
+        );
+        assert!(me.refresh(&team));
+        assert_eq!(raised(&me), []);
+        assert_eq!(waiting(&me, &team), set(&[]));
+
+        // AN ANSWER ALSO SENT TO THE CONVERSATION waits like any message there.
+        let also = bobby.write(
+            minute(3),
+            &team,
+            "general",
+            NewMessage {
+                parent: root.id.clone(),
+                also: true,
+                ..mentioning("They are on the hook", &[cast.me])
+            },
+        );
+        assert!(me.refresh(&team));
+        let about = notice(
+            &also,
+            &format!("{} in Garden", cast.bobby),
+            "They are on the hook",
+            &team,
+            "general",
+        );
+        assert_eq!(raised(&me), [of(1, &[&about])]);
+        assert_eq!(waiting(&me, &team), set(&[("general", 1)]));
+    });
+}
+
+#[test]
+fn a_change_of_how_long_messages_are_kept_is_no_message_and_does_not_wait() {
+    each(|cast| {
+        let Scene {
+            me, bobby, team, ..
+        } = garden(cast);
+        // (In a conversation of two, either may change it: the view draws a line that says so.)
+        bobby.set_history(minute(1), &team, &to(cast.me), 365);
+        assert!(me.heard(cast.bobby));
+        assert_eq!(me.lines(&team, &to(cast.bobby)).len(), 1);
+        assert_eq!(raised(&me), []);
+        assert_eq!(badge(&me), Badge::default());
+        assert_eq!(waiting(&me, &team), set(&[]));
+    });
+}
+
+#[test]
+fn a_team_joined_while_the_plugin_runs_says_what_waits_in_it_when_it_is_first_read() {
+    each(|cast| {
+        let world = World::new();
+        let bobby = world.device(cast.bobby);
+        let team = bobby.create_team("Garden");
+        bobby.invite(&team, cast.me);
+        let named = bobby.write(
+            minute(1),
+            &team,
+            "general",
+            mentioning("Welcome", &[cast.me]),
+        );
+        let me = world.device(cast.me);
+        assert_eq!(raised(&me), [Badge::default()]);
+        assert_eq!(me.join(cast.bobby), team);
+        assert_eq!(raised(&me), []);
+        // The page draws the team it was given: its members' files are read.
+        me.team(&team);
+        let about = notice(
+            &named,
+            &format!("{} in Garden", cast.bobby),
+            "Welcome",
+            &team,
+            "general",
+        );
+        assert_eq!(raised(&me), [of(1, &[&about])]);
     });
 }
 
@@ -890,21 +1044,24 @@ fn what_was_begun_for_the_account_before_is_neither_kept_nor_carried_on_for_the_
         } = garden(cast);
         bobby.write(minute(1), &team, &to(cast.me), says("Are you there?"));
         drop(me);
-        // The plugin is started, and its first question (the person's list of teams) is not answered yet.
-        let device = world.device_with(cast.me, |host| host.park = Some(("ipfs", "app_read")));
-        assert_eq!(raised(&device), []);
+        // The plugin is started, and its first question is not answered yet: the person's list of teams as
+        // it is stored; then that list as their vault opens it.
+        for unanswered in [("ipfs", "app_read"), (HOST, "app_decap")] {
+            let device = world.device_with(cast.me, move |host| host.park = Some(unanswered));
+            assert_eq!(raised(&device), []);
 
-        // DANA IS SIGNED IN: her badge is said at once, whatever still waits for the account before.
-        device.on(|host| host.sign_in(DANA));
-        assert_eq!(raised(&device), [Badge::default()]);
+            // DANA IS SIGNED IN: her badge is said at once, whatever still waits for the account before.
+            device.on(|host| host.sign_in(DANA));
+            assert_eq!(raised(&device), [Badge::default()]);
 
-        // THE ANSWER FOR THE ACCOUNT BEFORE ARRIVES: its teams are not dana's, and none of them is read.
-        let asked = world.asked();
-        device.on(|host| host.release());
-        assert_eq!(device.teams(), []);
-        assert_eq!(world.asked_since(asked), Vec::<String>::new());
-        assert_eq!(raised(&device), []);
-        assert_eq!(badge(&device), Badge::default());
+            // THE ANSWER FOR THE ACCOUNT BEFORE ARRIVES: its teams are not dana's, and none of them is read.
+            let asked = world.asked();
+            device.on(|host| host.release());
+            assert_eq!(device.teams(), []);
+            assert_eq!(world.asked_since(asked), Vec::<String>::new());
+            assert_eq!(raised(&device), []);
+            assert_eq!(badge(&device), Badge::default());
+        }
     });
 }
 

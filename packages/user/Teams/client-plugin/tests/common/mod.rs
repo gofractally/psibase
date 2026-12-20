@@ -515,6 +515,14 @@ impl Peer {
             (team.to_string(), conversation.to_string(), line.to_string()),
         )
     }
+    /// How long a conversation keeps its messages is changed, at the time this device's clock is set to.
+    pub fn set_history(&self, at_ms: u64, team: &str, conversation: &str, days: u32) {
+        self.clock(at_ms);
+        let _: String = self.call(
+            "set_history",
+            (team.to_string(), conversation.to_string(), days),
+        );
+    }
     /// A teammate's open page said "I wrote something": whether the note was taken.
     pub fn heard(&self, from: &str) -> bool {
         use psibase_client_plugin::message::Messages;

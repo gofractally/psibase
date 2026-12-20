@@ -43,8 +43,8 @@
 //! signed in.
 
 use super::{
-    held_names, held_of, is_account, is_channel_name, is_id, own, read_directs, read_team,
-    unread_of, with_held, Stored, STATE,
+    channels_of, direct_of, held_names, held_of, is_channel_name, is_id, own, read_directs,
+    read_team, unread_of, STATE,
 };
 use crate::fold;
 use psibase_client_plugin::badge::{self as form, Badge, Notice};
@@ -89,27 +89,17 @@ fn words_of(line: &Line) -> String {
 }
 
 /// The conversations of a team that can be addressed to the person (`me`:
-/// their account number), from what is held: its channels, and every
-/// teammate whose direct conversation with them is held. Only under a name
-/// this app gives one (a channel's id as `create_channel` takes it, a
-/// teammate's account): the name is in the notice's path, and a member's
-/// file can call a channel anything.
+/// their account number), from what is held: its channels, and the one
+/// with each teammate whose direct conversation with them is held. A
+/// channel only under a name this app gives one (as `create_channel` takes
+/// it): the name is in the notice's path, and a member's file can call a
+/// channel anything.
 fn conversations(me: u64, team: &str) -> Vec<String> {
-    with_held(team, |held| {
-        let files: Vec<(&str, &Stored)> = held.files.iter().map(|(a, f)| (a.as_str(), f)).collect();
-        let channels = fold::channels(&files)
-            .into_iter()
-            .map(|channel| channel.id)
-            .filter(|id| is_channel_name(id));
-        let direct = held
-            .direct
-            .keys()
-            .filter(|(from, to)| {
-                is_account(from) && fold::number(to) == Some(me) && fold::number(from) != Some(me)
-            })
-            .map(|(from, _)| format!("@{from}"));
-        channels.chain(direct).collect()
-    })
+    channels_of(team)
+        .into_iter()
+        .filter(|id| is_channel_name(id))
+        .chain(direct_of(me, team))
+        .collect()
 }
 
 /// THE BADGE AS IT IS NOW, from what is held, and the account it is of.
@@ -125,7 +115,7 @@ pub async fn now() -> Result<(String, Badge)> {
     };
     let mut waiting = 0;
     let mut notices: Vec<Notice> = Vec::new();
-    for team in teams.iter().filter(|team| is_id(&team.id)) {
+    for team in &teams {
         for conversation in conversations(me, &team.id) {
             let direct = conversation.starts_with('@');
             let unread = unread_of(&of, &team.id, &conversation).await?;
@@ -197,20 +187,18 @@ fn set_first(of: &str, first: First) -> bool {
     })
 }
 
-/// No first read is running any more (it ended, or another account was
-/// signed in): whoever waited looks again.
+/// No first read is running any more: whoever waited looks again.
 fn wake() {
     for waker in WAITING.take() {
         waker.wake();
     }
 }
 
-/// Another account was signed in: whoever waited for the first read of the
-/// one before looks again, and a look that was asked for it is not this
-/// account's.
-pub(crate) fn rested() {
+/// Another account was signed in: a look that was asked for the one before
+/// and has not begun is not this account's (its own is asked for next, and
+/// begins at once).
+pub(crate) fn account_changed() {
     DUE.set(false);
-    wake();
 }
 
 /// Ready when no first read is running.
@@ -229,16 +217,15 @@ impl Future for Rested {
 
 /// Everything the badge of the account `of` is made from, read once: every
 /// team the person is in, and in each what every teammate wrote to them.
-/// Once another account is signed in nothing more is read for this one.
+/// Once another account is signed in no team of this one is read any more
+/// (`read_directs` reads for whoever is signed in, from what is held for
+/// them: never for the account before).
 async fn first_read(of: &str) -> Result<()> {
     for team in own().await?.teams {
         if held_of() != of {
             break;
         }
         read_team(&team).await?;
-        if held_of() != of {
-            break;
-        }
         read_directs(&team).await;
     }
     Ok(())
