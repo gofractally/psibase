@@ -6722,3 +6722,153 @@ A standing check "time and pokes alone move nothing" was written and taken out a
 planted fault of ours turns it red (time and pokes are in the streams above instead).
 
 The heading of the section before this one says 22:45; the clock said 22:43.
+
+## 19 Dec, 23:33: THE TESTED SPOT ARITHMETIC, for the stage 1 builder (nothing is built here)
+
+COORDINATOR (19 Dec, "mine, a detail that can be changed"): "our SPOT arithmetic follows the
+tested model T to the atom. Reason: T is the reference, and a judge that has to add
+differences cannot judge margin streams, where one atom flips a threshold. It will be BUILT on
+the stage 1 branch by the stage 1 builder (so it reaches you by merge), from what you write
+now. You change no arithmetic in this tree." And, after the two plays below: "7 and 8 are NOT
+aligned to T. Ours stays." Differences 5 (surcharge, averages) and 6 (least lend order) "come
+with the stage 2 shape after the owner's answer".
+
+The numbers are the judge's findings above. T's lines are of
+`exchange-model/packages/user/Exchange/margin-model/src/model.rs` at `43d171db86`; ours of
+this tree. Words: x and y the pool's base and quote; u and v the pool's reserve of the token
+handed in and of the token paid out; f the fee in parts per million; PPM 1,000,000; p an
+order's price, quote per base, times 2^48; k the product T keeps.
+
+### 1. THE FEE (to align)
+
+- T, `route_dir`'s `split` (:989-997), f = `taker_fee_ppm` (:985). A take is made of parts: a
+  pool leg up to an order's price, an order's level, a pool leg again.
+  A part used whole (the pool leg that reaches an order's price; a level taken whole) of
+  `net` atoms: fee = ceil(net * f / (PPM - f)) (:990).
+  The last part, of what is left `rem`: net = floor(rem * (PPM - f) / PPM); fee = rem - net
+  (:994-995).
+  The fee is of the token handed in, inside what is handed, and is kept outside the pool
+  (`fees[s]`, :1061). Rounding: against the taker, part by part.
+- For a take that names BASE atoms, as ours does: the least a taker can hand for a part's net
+  is net + ceil(net * f / (PPM - f)). So the fee of EVERY part is
+  ceil(net * f / (PPM - f)), net being what reaches the pool or the makers. The judge holds
+  this of T on 48 single takes and on every take of its streams (`fee_inside`).
+- OURS today: ceil(net * f / PPM) on top. `fee` (model/src/math.rs:197; service/src/math.rs:215),
+  called for each leg in `legs` (model/src/model.rs:1376, 1418, 1492 through `leg_fee`;
+  service/src/rules.rs:979) and for the legs of a one-sided entry in `enter`
+  (model.rs:2173-2271, seven sites; rules.rs:1570).
+- Declared shapes: NONE. The answers and events of `take`, `placeLimit` and `enterPool` keep
+  their fields; the fee's number changes.
+- SILENT in T: a one-sided entry (T's entry is in proportion only, :1510). Ours charges its
+  legs as a take's.
+- To check when building: T's form divides by PPM - f; the service's bound on `fee_ppm` must
+  keep f below PPM.
+
+### 2. THE POOL LEG (to align)
+
+- T keeps k. It is x * y when the pool is made (:427), again after shares enter (:1552) and
+  after a payout to leavers (:1807, :1854). A trade does not change it.
+- A leg that hands in `net`: nu = u + net; nv = min(ceil(k / nu), v); the taker gets v - nv
+  (:1014-1022). T's own exact-out form (`buy_exact`, :743-745): to take `d` out, nv = v - d;
+  nu = ceil(k / nv); the taker hands nu - u.
+- In our terms. A buy of dx base: dy = ceil(k / (x - dx)) - y.
+  A sell of dx base: dy = y - min(ceil(k / (x + dx)), y).
+  Rounding: the reserve that is computed is rounded up, the pool's favour. Because k is kept,
+  the atom one leg rounds is given back by the next: after any number of legs y is
+  ceil(k / x).
+- OURS today: `buy_cost` = ceil(y * dx / (x - dx)), `sell_proceeds` = floor(y * dx / (x + dx)),
+  from the reserves as they stand (model/src/math.rs:369, 379; service/src/math.rs:394, 418).
+  Used by `legs`, `buy_pool_leg`, `sell_pool_leg`, `buy_within`, `sell_within`, the legs of
+  `enter`, and stage 2's band.
+- Declared shapes: ONE. The pool's row needs the kept product: `PoolRow`
+  (service/src/lib.rs:469: id, x, y, fx, fy, t, unclaimed_base, unclaimed_quote, next_g,
+  handed) gains a field of 128 bits; the model's `Market` the same; the market figures of
+  every vector gain it, so every vector is reprinted. It cannot be worked out from x and y.
+  It is set by `create_market` (rules.rs:342), `enter` (:1570), `enter_with_no_leg` (:1926)
+  and `exit` (:1941), each after the reserves have their new values, as T does; in stage 2
+  also by each payout to leavers. No action, argument or event changes.
+
+### 3. A PART FILL'S ATOM (to align for a maker alone; not possible for several)
+
+- T, `fill_level` (:711-726): the makers of the level are paid at once, each
+  floor(in * his shares / the level's shares) (:717); what that leaves is booked in
+  `fill_dust` (:725), which no action pays. A maker alone on a level gets all the taker paid
+  for the level's part, the atom of rounding up included.
+- OURS today: the payment goes to the PAID row and raises the generation's `acc`; a claim pays
+  `earned(o.s, g.acc, o.acc0)` in whole atoms (`order_figures`, model.rs:623; rules.rs:518);
+  when the generation's last order goes, `sweep` (model.rs:1132; rules.rs:666) sends what is
+  left of `due` to the pool's fee pot (stage 1's E5).
+- To the atom for a maker ALONE in his generation: the claim or cancel that removes the
+  generation's last order pays him the whole of `due`; nothing is left to sweep. Functions:
+  `settle` (model.rs:1843; rules.rs:719) and `sweep`. Declared shapes: NONE (`GenRow.due` is
+  there). The rule it changes is stage 1's E5 for `due` (the dust of `r` is not touched).
+- With SEVERAL makers in a generation it cannot be to the atom. T pays every maker at every
+  fill (a walk over all of them, :716-720: work without a bound), each rounded down per fill;
+  ours pays by claim. They can be an atom apart per maker per fill, and T's remainder has no
+  owner. The vectors made from T keep to one maker a price.
+
+### 4. THE HAND-OVER (to align)
+
+- T, `v_lim(o, tick)` (:513-517): the pool's reserve of the token the order holds, under
+  which the pool would be dearer than the order:
+  for a bid (it holds quote): isqrt(floor(k * p / 2^48)) + 1;
+  for an ask (it holds base): isqrt(floor(k * 2^48 / p)) + 1.
+  A pool leg ends where that reserve would reach it. Handing in: target = ceil(k / v_lim), at
+  most target - u net (:1005, :1013). Exact out: at most v - v_lim (:743). If v is not above
+  v_lim the order is taken first (:1004, :1031).
+- In our terms. A buy before an ask at p: dx <= x - (isqrt(floor(k * 2^48 / p)) + 1).
+  A sell before a bid at p: dx <= ceil(k / (isqrt(floor(k * p / 2^48)) + 1)) - x.
+- OURS today: the largest dx after which quote_floor(x - dx, p) >= y + dy (a buy) or
+  quote_ceil(x + dx, p) <= y - dy (a sell): `buy_within`, `sell_within` (model/src/math.rs:389,
+  406), `buy_pool_leg`, `sell_pool_leg` (:418, :435; service/src/math.rs:412, 444) and the
+  test `pool_beats_level` in `legs` (model.rs:1334; rules.rs:979).
+- Declared shapes: NONE beyond 2's kept product. The taker's own worst price (`Bound::Ratio`)
+  is ours (T has `min_out` only) and stays.
+- With a surcharge T moves this bound (`v_lim_fee`, :965-974). That comes with 5, not now.
+
+### ENTRY IN PROPORTION, before any fee is earned (agrees today)
+
+T names shares: each token costs ceil(shares * reserve / all shares) (:1519). Ours names
+atoms of one token and takes ceil of the other in proportion. With empty fee pots the judge
+finds the same atoms (two entries). After a fee is earned they differ: that is 7.
+
+### 7. A NEWCOMER AND THE FEES: T'S HOLE. Ours kept, not tested by T.
+
+T books taker fees in `fees` ("relay equity's, kept outside the curve", :380-381). Four lines
+add to it (:1061, :2257, :2414; model/r4.rs:456). No line takes from it; it is otherwise only
+a line of the balance-sheet check (check.rs:30). Entry and payout read the reserves alone
+(:1519, :1773, :1802). The play, on T alone, first pool, fee 0.1%:
+- a taker buys 500,000 base: hands 75,112,632 quote, fee 75,113. `fees` 75,113; reserves
+  999,500,000 and 150,075,037,519;
+- a newcomer adds 5,000,000 shares: pays 4,997,500 base and 750,375,188 quote, his part of
+  the reserves rounded up. `fees` 75,113;
+- he leaves with all of them (15 payouts of 600 seconds): he ends 8 base and 9 quote atoms
+  short of what he paid in, with nothing of the fees. `fees` 75,113;
+- the creator leaves with the 999,999,000 shares he may (38,616 payouts): he gets 999,499,006
+  base and 150,074,886,526 quote. What the exchange still holds: 1,000 and 151,000 for the
+  1,000 locked shares, 2 and 2 atoms of 8's dust, and the 75,113 of fees.
+So in T an owner loses nothing to a newcomer and gains nothing from a taker: who receives the
+fees was never tested. r4 section 7: "all taker fees and surcharges go to relay equity".
+OURS, kept: the pot is counted in what a share is worth (`totals`, model.rs:40;
+`pool_totals`, rules.rs:2007): a newcomer pays for his part of it, a leaver takes his part.
+
+### 8. A LEAVER'S ATOMS: T'S HOLE. Ours kept, not tested by T.
+
+T: a payout to leavers raises an index, rounded down (`rq_pay_in`, :1611-1616); a collect
+pays units * index, rounded down, and sets the leaver's mark to the index (`rq_view`,
+:1566-1586; `rq_settle`, :1601-1609). The fraction is dropped at every collect and stays in
+the queue's holding (`rq.held`) with no owner. The play (the judge's stream: entry of
+5,000,000 base, 2,000,000 shares asked out, 600 seconds, collect, a day, collect):
+- the payouts are the same in both: 348,958 base and 52,343,700 quote, then 348,837 and
+  52,325,550;
+- first collect: both pay 348,957 and 52,343,699;
+- second collect: T pays 348,836 and 52,325,549; ours 348,837 and 52,325,550, the whole
+  payout. `rq.held` is 2 and 2 after it. (In 7's play, two collects: the 2 and 2 atoms are
+  still held when the queue is empty and everyone has left.)
+How many atoms a leaver loses in T depends on how often he collects. OURS, kept: a collect
+rounds down too but what was taken is remembered (`exit_earned`, stage2.rs:63), so a leaver
+is at most one atom short in all, and what a closed round of the queue leaves goes to the fee
+pots.
+
+THE SAME KIND OF ACCOUNT in T, for whoever reads its balance sheet (check.rs:30): `fees`,
+`surcharge`, `fill_dust`, the dust in `rq.held`: booked, and paid by no action.
