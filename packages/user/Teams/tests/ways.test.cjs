@@ -37,12 +37,21 @@ test("a refusal is a sentence, and what the machinery said is kept for Details",
 
 test("the kinds are the runtime's own list", () => {
     const source = readFileSync(join(__dirname, "../../../../rust/psibase_client_plugin/src/lib.rs"), "utf8");
-    const mod = source.slice(source.indexOf("pub mod kind {"));
-    const value = Object.fromEntries([...mod.matchAll(/pub const ([A-Z_]+): &str = "([a-z-]+)";/g)].map((m) => [m[1], m[2]]));
-    const all = mod.slice(mod.indexOf("pub const ALL"), mod.indexOf("];"));
-    const kinds = [...all.matchAll(/^\s+([A-Z_]+),$/gm)].map((m) => value[m[1]]);
-    assert.ok(kinds.length >= 19 && kinds.every(Boolean));
-    assert.deepEqual([...ways.KINDS].sort(), kinds.sort());
+    // The runtime's module of kinds, whole: from its head to the brace that closes it.
+    const from = source.indexOf("pub mod kind {");
+    const mod = source.slice(from, source.indexOf("\n}\n", from));
+    // Every kind the module declares, by its name; and the names its own list (`ALL`) holds.
+    const declared = Object.fromEntries([...mod.matchAll(/pub const ([A-Z_]+): &str = "([^"]*)";/g)].map((m) => [m[1], m[2]]));
+    const list = mod.slice(mod.indexOf("pub const ALL"));
+    const listed = [...list.slice(0, list.indexOf("];")).matchAll(/^\s+([A-Z_]+),$/gm)].map((m) => m[1]);
+    // THE LIST WAS READ WHOLE, AND IT IS THE RUNTIME'S: every name in it is a kind the module declares, and the
+    // module declares no kind beside them but the one a failure travels WITHOUT (a plugin's own sentence has no
+    // kind in front of it; `parts` gives it this name).
+    assert.deepEqual(listed.filter((name) => !(name in declared)), []);
+    assert.deepEqual(Object.keys(declared).filter((name) => !listed.includes(name)), ["PLUGIN"]);
+    assert.equal(ways.parts("a sentence of a plugin's own").kind, declared.PLUGIN);
+    // The page knows exactly those.
+    assert.deepEqual([...ways.KINDS].sort(), listed.map((name) => declared[name]).sort());
 });
 
 // ---- the data layer, on a library that records ----
