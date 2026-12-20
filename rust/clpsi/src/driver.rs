@@ -2204,7 +2204,10 @@ impl Driver {
     /// unlocked. The failure is the node's word, put plainly: there is no
     /// such account, or the key is not that account's.
     pub async fn try_sign_in(&mut self, account: &str, key: &str) -> Result<()> {
-        let user = AccountNumber::from_exact(account)
+        // An account's NAME, as at `clpsi login`: never a number's text.
+        let user = account
+            .parse::<psibase::AccountName>()
+            .map(|name| name.number())
             .map_err(|_| anyhow!("`{account}` is not an account name"))?;
         let mut node = self.node.clone();
         node.token = None;
@@ -5261,6 +5264,22 @@ pub(crate) mod tests {
         assert_eq!(replies.len(), 1, "answered once");
         assert_eq!(replies[0].0, ERROR);
         psio::from_pssz::<String>(&replies[0].1).unwrap()
+    }
+
+    /// The sign-in screen's question to the node is for an account's name,
+    /// as `clpsi login` is: tkbznonku's number's text is refused, and
+    /// neither the vault nor the node is asked.
+    #[tokio::test]
+    async fn the_trial_sign_in_is_for_an_accounts_name_and_not_for_a_numbers_text() {
+        let (mut driver, _plugin, _home) = a_driver("trial-name", false);
+        let refused = driver
+            .try_sign_in("#lahl5g6q6hxia", "k1")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            format!("{refused:#}"),
+            "`#lahl5g6q6hxia` is not an account name"
+        );
     }
 
     #[test]
