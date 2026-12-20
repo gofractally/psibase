@@ -26,14 +26,43 @@ pub fn interest(sd: u64, rate: u32, dt: u32, accrue_max: u32, icarry: u64) -> (u
     (i.to_u64().unwrap_or(u64::MAX), carry.to_u64().unwrap_or(0))
 }
 
+/// THE DEBT LIMIT'S ONE READING (19 Dec, ruling C (3)): what is lent of a
+/// token is measured against WHAT THE POOL CAN SELL of it, its reserve
+/// above its floor: `SD[t] * 1,000,000 <= debt_limit_ppm * (R[t] -
+/// floor[t])`. This is that `R[t] - floor[t]` (0 at or under the floor).
+/// Read alike by 9m's borrow (M4 (d)), the exit slice's cut (C5) and C3's
+/// "at its limit".
+pub fn sellable(r: u64, floor: u64) -> u64 {
+    r.saturating_sub(floor)
+}
+
+/// The floor of the pool's reserve of the token at `t` (0: base, `MINX`
+/// by the base's precision; 1: quote, `MINY`).
+pub fn floor_of(bp: u8, t: usize) -> u64 {
+    if t == 0 {
+        crate::math::minx(bp)
+    } else {
+        crate::math::MINY
+    }
+}
+
 /// C3: one step of the rate. `sd`, `r`: the debt and the pool's reserve
-/// of the token. At the debt limit, or under a notice (2e): up by
-/// `rate_max_up_ppm`. Else by `rate_gain_ppm * (u - target) / target`,
-/// `u = floor(SD * PPM / R)`, signed and toward zero, within
-/// `[-rate_max_down_ppm, rate_max_up_ppm]`. The result within
-/// `[rate_floor_ppm, rate_ceiling_ppm]`.
-pub fn rate_step(rate: u32, sd: u64, r: u64, p: &MarginParams, noticed: bool) -> u32 {
-    let at_limit = sd > 0 && sd as u128 * PPM as u128 >= p.debtLimitPpm as u128 * r as u128;
+/// of the token; `can_sell`: that reserve above its floor ([`sellable`]).
+/// At the debt limit (of what the pool can sell), or under a notice (2e):
+/// up by `rate_max_up_ppm`. Else by `rate_gain_ppm * (u - target) /
+/// target`, `u = floor(SD * PPM / R)` (the utilisation reads the whole
+/// reserve), signed and toward zero, within `[-rate_max_down_ppm,
+/// rate_max_up_ppm]`. The result within `[rate_floor_ppm,
+/// rate_ceiling_ppm]`.
+pub fn rate_step(
+    rate: u32,
+    sd: u64,
+    r: u64,
+    can_sell: u64,
+    p: &MarginParams,
+    noticed: bool,
+) -> u32 {
+    let at_limit = sd > 0 && sd as u128 * PPM as u128 >= p.debtLimitPpm as u128 * can_sell as u128;
     let dev: i128 = if at_limit || noticed {
         p.rateMaxUpPpm as i128
     } else {
@@ -55,6 +84,7 @@ pub fn rate_after(
     now: u32,
     sd: u64,
     r: u64,
+    can_sell: u64,
     notice_until: u32,
     p: &MarginParams,
 ) -> (u32, u32) {
@@ -62,7 +92,7 @@ pub fn rate_after(
     let passed = now.saturating_sub(stepped) / period;
     for _ in 0..passed.min(p.rateStepsMax) {
         let at = stepped + period;
-        rate = rate_step(rate, sd, r, p, at < notice_until);
+        rate = rate_step(rate, sd, r, can_sell, p, at < notice_until);
         stepped = at;
     }
     if passed > p.rateStepsMax {
@@ -144,8 +174,9 @@ pub fn repay_figures(ds: u128, owes: u64, sd: u64, total: u128, r: u64) -> (u128
 }
 
 /// WHAT M3 READS OF A MARKET for a token `t` (0 base, 1 quote): the
-/// reference reserve `RR[t]`, `KR = RR[base] * RR[quote]`, `SD[t]`, and
-/// `FF = maintenance_margin_ppm + fee_ppm + penalty_ppm`.
+/// reference reserve `RR[t]`, `KR = RR[base] * RR[quote]`, `SD[t]`,
+/// `FF = maintenance_margin_ppm + fee_ppm + penalty_ppm`, and the floor
+/// of the pool's reserve of `t` (19 Dec, ruling C, reading (alpha)).
 #[derive(Clone, Copy, Debug)]
 pub struct Line {
     pub t: usize,
@@ -153,18 +184,23 @@ pub struct Line {
     pub kr: W,
     pub sd: u64,
     pub ff: u64,
+    pub floor: u64,
 }
 
 impl Line {
     /// INSIDE with depth `b` (W's counted levels; 0 where nothing is
-    /// lent by orders): `z = RR[t] + B - SD[t] > 0` and
-    /// `C * z^2 * PPM >= D * KR * FF`. Nothing owed: inside.
+    /// lent by orders): `z = RR[t] + B - SD[t] >= floor[t]` (and over 0)
+    /// and `C * z^2 * PPM >= D * KR * FF`. Nothing owed: inside.
+    /// (19 Dec, ruling C, reading (alpha): what the pool is left of the
+    /// token when every debt of it is covered must be something the pool
+    /// can stand at, its floor; before: `z > 0`. The price `KR / z^2`
+    /// stays the true one.)
     pub fn inside(&self, c: u64, d: u64, b: u128) -> bool {
         if d == 0 {
             return true;
         }
         let have = self.rr as u128 + b;
-        if have <= self.sd as u128 {
+        if have <= self.sd as u128 || have - (self.sd as u128) < self.floor as u128 {
             return false;
         }
         let z = w(have - self.sd as u128);
@@ -461,38 +497,45 @@ mod tests {
         for rate in [5_000u32, 50_000, 777_777, 5_000_000] {
             for sd in [0u64, 1, 50_000, 105_573, 499_999, 500_000, 900_000] {
                 for r in [1u64, 1_000_000, 999_983] {
-                    for noticed in [false, true] {
-                        assert_eq!(
-                            rate_step(rate, sd, r, &p, noticed),
-                            model::rate_step(rate, sd, r, &m, noticed),
-                            "rate_step({rate}, {sd}, {r}, {noticed})"
-                        );
-                    }
-                    for (stepped, now) in [
-                        (1_000u32, 1_000u32),
-                        (1_000, 4_599),
-                        (1_000, 4_600),
-                        (1_000, 90_000),
-                        (0, 4_000_000),
-                        (5_000, 1_000),
-                    ] {
-                        assert_eq!(
-                            rate_after(rate, stepped, now, sd, r, 0, &p),
-                            model::rate_after(rate, stepped, now, sd, r, 0, &m),
-                            "rate_after({rate}, {stepped}, {now}, {sd}, {r})"
-                        );
+                    // What the pool can sell: all of the reserve (no floor),
+                    // the reserve above a floor, nothing.
+                    for can in [r, sellable(r, 10_000), sellable(r, 800_000), 0] {
+                        for noticed in [false, true] {
+                            assert_eq!(
+                                rate_step(rate, sd, r, can, &p, noticed),
+                                model::rate_step(rate, sd, r, can, &m, noticed),
+                                "rate_step({rate}, {sd}, {r}, {can}, {noticed})"
+                            );
+                        }
+                        for (stepped, now) in [
+                            (1_000u32, 1_000u32),
+                            (1_000, 4_599),
+                            (1_000, 4_600),
+                            (1_000, 90_000),
+                            (0, 4_000_000),
+                            (5_000, 1_000),
+                        ] {
+                            assert_eq!(
+                                rate_after(rate, stepped, now, sd, r, can, 0, &p),
+                                model::rate_after(rate, stepped, now, sd, r, can, 0, &m),
+                                "rate_after({rate}, {stepped}, {now}, {sd}, {r}, {can})"
+                            );
+                        }
                     }
                 }
             }
         }
         // By hand: an unused pool at the defaults falls 5% a period, to the floor at last.
-        assert_eq!(rate_step(50_000, 0, 1_000_000, &p, false), 47_500);
         assert_eq!(
-            rate_after(50_000, 0, 7_200, 0, 1_000_000, 0, &p),
+            rate_step(50_000, 0, 1_000_000, 1_000_000, &p, false),
+            47_500
+        );
+        assert_eq!(
+            rate_after(50_000, 0, 7_200, 0, 1_000_000, 1_000_000, 0, &p),
             (45_125, 7_200)
         );
         assert_eq!(
-            rate_after(50_000, 0, 7_199, 0, 1_000_000, 0, &p),
+            rate_after(50_000, 0, 7_199, 0, 1_000_000, 1_000_000, 0, &p),
             (47_500, 3_600)
         );
         // AT THE DEBT LIMIT it rises `rate_max_up_ppm` a period WHATEVER THE
@@ -501,8 +544,43 @@ mod tests {
         // formula gives 10,000 * (499,999 - 105,573) / 105,573 = 37,360 ppm.
         let mut g = MarginParams::DEFAULTS;
         g.rateGainPpm = 10_000;
-        assert_eq!(rate_step(50_000, 499_999, 1_000_000, &g, false), 51_868);
-        assert_eq!(rate_step(50_000, 500_000, 1_000_000, &g, false), 52_500);
+        assert_eq!(
+            rate_step(50_000, 499_999, 1_000_000, 1_000_000, &g, false),
+            51_868
+        );
+        assert_eq!(
+            rate_step(50_000, 500_000, 1_000_000, 1_000_000, &g, false),
+            52_500
+        );
+        // 19 Dec, ruling C (3): THE LIMIT IS OF WHAT THE POOL CAN SELL, the
+        // reserve above its floor. With a floor of 10,000 the pool can sell
+        // 990,000 and is at its limit from 495,000 lent; an atom under it
+        // the formula still reads the WHOLE reserve: 10,000 * (494,999 -
+        // 105,573) / 105,573 = 36,886 ppm.
+        let can = sellable(1_000_000, 10_000);
+        assert_eq!(can, 990_000);
+        assert_eq!(sellable(10_000, 10_000), 0);
+        assert_eq!(sellable(9_999, 10_000), 0);
+        assert_eq!(
+            rate_step(50_000, 494_999, 1_000_000, can, &g, false),
+            51_844
+        );
+        assert_eq!(
+            rate_step(50_000, 495_000, 1_000_000, can, &g, false),
+            52_500
+        );
+        // The floors are the model's, for every precision a token may have.
+        for bp in 0..=18u8 {
+            for t in 0..2 {
+                assert_eq!(
+                    floor_of(bp, t),
+                    model::floor_of(bp, t),
+                    "floor_of({bp}, {t})"
+                );
+            }
+        }
+        assert_eq!((floor_of(6, 0), floor_of(6, 1)), (1_000_000, 2_048));
+        assert_eq!(floor_of(2, 0), 2_048);
         // THE BOUND OF A CATCH-UP, on a rate that still moves (no floor, no
         // ceiling reached): two steps allowed, three periods passed: two
         // steps are made and `stepped` is the clock step's time; with two
@@ -510,11 +588,11 @@ mod tests {
         let mut b = MarginParams::DEFAULTS;
         b.rateStepsMax = 2;
         assert_eq!(
-            rate_after(50_000, 0, 10_801, 0, 1_000_000, 0, &b),
+            rate_after(50_000, 0, 10_801, 0, 1_000_000, 1_000_000, 0, &b),
             (45_125, 10_801)
         );
         assert_eq!(
-            rate_after(50_000, 0, 7_201, 0, 1_000_000, 0, &b),
+            rate_after(50_000, 0, 7_201, 0, 1_000_000, 1_000_000, 0, &b),
             (45_125, 7_200)
         );
         // Both, against the model's functions, on rates and debts that
@@ -523,17 +601,19 @@ mod tests {
             let m = model_params(&q);
             for rate in [20_000u32, 50_000, 777_777] {
                 for sd in [0u64, 50_000, 105_573, 300_000, 499_999, 500_000, 900_000] {
-                    assert_eq!(
-                        rate_step(rate, sd, 1_000_000, &q, false),
-                        model::rate_step(rate, sd, 1_000_000, &m, false),
-                        "rate_step({rate}, {sd}) under {q:?}"
-                    );
-                    for now in [7_200u32, 10_800, 10_801, 40_000] {
+                    for can in [1_000_000u64, 990_000] {
                         assert_eq!(
-                            rate_after(rate, 0, now, sd, 1_000_000, 0, &q),
-                            model::rate_after(rate, 0, now, sd, 1_000_000, 0, &m),
-                            "rate_after({rate}, 0, {now}, {sd}) under {q:?}"
+                            rate_step(rate, sd, 1_000_000, can, &q, false),
+                            model::rate_step(rate, sd, 1_000_000, can, &m, false),
+                            "rate_step({rate}, {sd}, {can}) under {q:?}"
                         );
+                        for now in [7_200u32, 10_800, 10_801, 40_000] {
+                            assert_eq!(
+                                rate_after(rate, 0, now, sd, 1_000_000, can, 0, &q),
+                                model::rate_after(rate, 0, now, sd, 1_000_000, can, 0, &m),
+                                "rate_after({rate}, 0, {now}, {sd}, {can}) under {q:?}"
+                            );
+                        }
                     }
                 }
             }
@@ -577,19 +657,21 @@ mod tests {
     /// M3's test, against the model's `Line` over a grid, and by hand at its edge.
     #[test]
     fn the_line_is_the_models_and_has_its_edge_where_the_text_says() {
-        let mine = |rr: u64, kr: W, sd: u64, ff: u64| Line {
+        let mine = |rr: u64, kr: W, sd: u64, ff: u64, floor: u64| Line {
             t: 1,
             rr,
             kr,
             sd,
             ff,
+            floor,
         };
-        let theirs = |rr: u64, kr: W, sd: u64, ff: u64| model::Line {
+        let theirs = |rr: u64, kr: W, sd: u64, ff: u64, floor: u64| model::Line {
             t: 1,
             rr,
             kr,
             sd,
             ff,
+            floor,
             narrow: false,
         };
         for rr in [1u64, 1_000_000, 99_614_567_332, u64::MAX] {
@@ -599,11 +681,13 @@ mod tests {
                     for c in AMOUNTS {
                         for d in AMOUNTS {
                             for b in [0u128, 1, 1 << 70] {
-                                assert_eq!(
-                                    mine(rr, kr, sd, 1_057_000).inside(c, d, b),
-                                    theirs(rr, kr, sd, 1_057_000).inside(c, d, b),
-                                    "inside({c}, {d}, {b}) at rr {rr} other {other} sd {sd}"
-                                );
+                                for floor in [0u64, 1, 2_048, 1_000_000] {
+                                    assert_eq!(
+                                        mine(rr, kr, sd, 1_057_000, floor).inside(c, d, b),
+                                        theirs(rr, kr, sd, 1_057_000, floor).inside(c, d, b),
+                                        "inside({c}, {d}, {b}) at rr {rr} other {other} sd {sd} floor {floor}"
+                                    );
+                                }
                             }
                         }
                     }
@@ -612,15 +696,15 @@ mod tests {
         }
         // By hand: RR 1,000 of each, nothing lent, FF 1,100,000: a debt of
         // 1,000 needs 1,100 of collateral, and 1,099 is outside.
-        let l = mine(1_000, w(1_000_000u64), 0, 1_100_000);
+        let l = mine(1_000, w(1_000_000u64), 0, 1_100_000, 0);
         assert!(l.inside(1_100, 1_000, 0));
         assert!(!l.inside(1_099, 1_000, 0));
         // With half the reserve lent the same debt needs four times as much.
-        let l = mine(1_000, w(1_000_000u64), 500, 1_100_000);
+        let l = mine(1_000, w(1_000_000u64), 500, 1_100_000, 0);
         assert!(l.inside(4_400, 1_000, 0));
         assert!(!l.inside(4_399, 1_000, 0));
         // Everything lent: nobody who owes is inside; nothing owed always is.
-        let l = mine(1_000, w(1_000_000u64), 1_000, 1_100_000);
+        let l = mine(1_000, w(1_000_000u64), 1_000, 1_100_000, 0);
         assert!(!l.inside(u64::MAX, 1, 0));
         assert!(l.inside(0, 0, 0));
     }
@@ -702,6 +786,7 @@ mod tests {
                         kr: w(1u64),
                         sd: 0,
                         ff,
+                        floor: 0,
                     },
                     model::Line {
                         t,
@@ -709,6 +794,7 @@ mod tests {
                         kr: w(1u64),
                         sd: 0,
                         ff,
+                        floor: 0,
                         narrow: false,
                     },
                 );
@@ -748,6 +834,7 @@ mod tests {
             kr: w(1u64),
             sd: 0,
             ff: 1_100_000,
+            floor: 0,
         };
         let at99 = Price::from_rank(rank(792, -3));
         assert!(line(1).reaches(100, 9_000, at99) && !line(1).reaches(100, 9_001, at99));

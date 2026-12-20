@@ -16,6 +16,7 @@ mod events;
 mod far;
 mod indexed;
 mod join;
+mod leaving;
 mod measure2;
 mod people;
 mod proportion;

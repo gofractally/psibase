@@ -443,8 +443,10 @@ fn shares_of(rows: &[PositionRow], account: AccountNumber, market: u32) -> [u128
 /// M3's and I16's reading of a market for the token at place `t`, from
 /// the rows as they stand: the reserves at the average (`stands`: the
 /// pool's own, as they are while the part BAND is closed too), what is
-/// lent, and `ff` (the maintenance margin with the fee and the penalty
-/// for M3; `PPM` with them for I16). The lenders' levels: [`depth_of`].
+/// lent, `ff` (the maintenance margin with the fee and the penalty
+/// for M3; `PPM` with them for I16), and the floor of the pool's reserve
+/// of the token (19 Dec, ruling C, reading (alpha): `z >= floor[t]`).
+/// The lenders' levels: [`depth_of`].
 fn line_of(b: &Bench, m: &MarketRow, t: usize, ff: u64, stands: bool) -> Line {
     let (pool, sd) = (b.pool(m.id), b.debts(m.id)[t].sd);
     let band = b.config2().open & part::BAND != 0;
@@ -458,6 +460,7 @@ fn line_of(b: &Bench, m: &MarketRow, t: usize, ff: u64, stands: bool) -> Line {
         kr: w(rr[0]).mul(w(rr[1])),
         sd,
         ff,
+        floor: ex_model::debt::floor_of(m.bp, t),
         narrow: false,
     }
 }
@@ -578,10 +581,15 @@ fn free_of(b: &Bench, o: &OrderRow, lo: &LendOrderRow) -> bool {
 /// I16, NO DEFAULT (`actions-2.md` I16), for one market: every position
 /// that owes `D > 0` of a token (after M1: by its margin rows as they
 /// stand) with collateral `C` can be covered in full: with
-/// `FF0 = PPM + fee_ppm + penalty_ppm` and `z = RR[t] - SD[t]`, `z > 0`
-/// and `C * z^2 * PPM >= D * KR * FF0`; `z` with the lenders' levels the
-/// position reaches at that `FF0`. Twice: with the reserves at the
-/// average, and with the pool as it stands.
+/// `FF0 = PPM + fee_ppm + penalty_ppm` and `z = RR[t] - SD[t]`, `z >=
+/// floor[t]` and `C * z^2 * PPM >= D * KR * FF0`; `z` with the lenders'
+/// levels the position reaches at that `FF0`. Twice: with the reserves at
+/// the average, and with the pool as it stands. AT THE POOL AS IT STANDS
+/// IT READS THE PRICE ALONE (`z > 0`), as the model's checker does since
+/// 19 Dec: whether the tokens are there above the floor is the checker's
+/// own line "the pool can sell what is lent" (with its allowance for a
+/// cover step's rounding), which this driver does not ask a second time:
+/// every step it plays is compared with the model's checked answer.
 fn no_default(
     b: &Bench,
     m: &MarketRow,
@@ -601,7 +609,15 @@ fn no_default(
                 continue;
             }
             for stands in [false, true] {
-                if !inside_of(b, m, t, ff0, stands, has[1 - t], d) {
+                let mut line = line_of(b, m, t, ff0, stands);
+                if stands {
+                    line.floor = 0;
+                }
+                let depth: u128 = reached_of(b, m, &line, has[1 - t], d)
+                    .iter()
+                    .map(|x| x.2 as u128)
+                    .sum();
+                if !line.inside(has[1 - t], d, depth) {
                     faults.push(format!(
                         "I16, no default: {} owes {d} of token {t} of market {} with collateral {}; covered at {} that does not repay it",
                         p.account,
@@ -630,8 +646,10 @@ fn creation(b: &Bench, m: &MarketRow, t: usize, c: u64, d: u64) -> bool {
     w(c).mul(w(r[t])).mul(w(PPM)) >= w(d).mul(w(r[1 - t])).mul(w(par.creationMarginPpm))
         && line_of(b, m, t, ff, true).inside(c, d, 0)
         && inside_of(b, m, t, ff, false, c, d)
-        // (d) the debt limit; (e) the least debt; (f) the cap on one position, when set.
-        && sd as u128 * PPM as u128 <= par.debtLimitPpm as u128 * r[t] as u128
+        // (d) the debt limit, of the reserve above its floor; (e) the least debt; (f) the cap on one position, when set.
+        && sd as u128 * PPM as u128
+            <= par.debtLimitPpm as u128
+                * ex_model::debt::sellable(r[t], ex_model::debt::floor_of(m.bp, t)) as u128
         && d as u128 * PPM as u128 >= r[t] as u128 * par.minDebtPpm as u128
         && (par.positionCapPpm == 0
             || d as u128 * PPM as u128 <= par.positionCapPpm as u128 * r[t] as u128)
@@ -1139,10 +1157,23 @@ fn audit_step(
             }
         }
         if ["take", "placeLimit", "enterPool"].contains(&action) {
-            // I6: X * Y never falls in a take.
-            if action == "take" && (now.x as u128 * now.y as u128) < pool.x as u128 * pool.y as u128
-            {
-                faults.push(format!("I6 market {}: X * Y fell in a take", m.id));
+            // I6: X * Y never falls in a take. Where the take's clock step paid an exit slice (C5: shares
+            // retired, `t` fell) the product falls by what the slice paid out, and what never falls is the
+            // pool's size a share: the model's checker asks the same two lines (`check.rs`, "share value").
+            if action == "take" {
+                let (t0, t1) = (w(pool.t), w(now.t));
+                if now.t == pool.t {
+                    if (now.x as u128 * now.y as u128) < pool.x as u128 * pool.y as u128 {
+                        faults.push(format!("I6 market {}: X * Y fell in a take", m.id));
+                    }
+                } else if w(now.x).mul(w(now.y)).mul(t0).mul(t0)
+                    < w(pool.x).mul(w(pool.y)).mul(t1).mul(t1)
+                {
+                    faults.push(format!(
+                        "I6 market {}: sqrt(X * Y) a share fell in a take whose clock step paid a slice",
+                        m.id
+                    ));
+                }
             }
             // I14: but a cover's legs are not bounded by the band (K4), and the action's own legs
             // begin where the covers left the pool.
@@ -1479,35 +1510,6 @@ fn played(chain: Chain, vector: &Value) -> Result<Tally, String> {
 /// with blocks started by hand only (`in_block`): a test that goes on
 /// from a vector's state starts its own block ([`super::emptied`]).
 pub(super) fn stepped(chain: Chain, vector: &Value) -> Result<(Run, Tally), String> {
-    stepped_as(chain, vector, None)
-}
-
-/// THE ONE EXCEPTION TO I16's AUDIT, BY NAME AND PER PLAY ([`super::far`]).
-/// A play that stands on a state THE MODEL'S OWN CHECKER FAILS TODAY: a
-/// provider's whole exit beside standing debt leaves the pool at its
-/// floor, and I16 does not hold there until the exit slice's rule (the
-/// coordinator's ruling C of 19 Dec) is built. From the step `from` on,
-/// the driver does not ask I16 of such a play; every other audit and
-/// every comparison stays.
-///
-/// WHOEVER MAKES ONE ASSERTS FIRST that the model's own checked run of
-/// the same vector fails by I16 at exactly `from` (`far::modelled` is the
-/// one place): the day that run passes, the assertion is red and this
-/// switch goes. It must not outlive its reason.
-pub(super) struct I16Off {
-    pub from: usize,
-}
-
-/// [`stepped`] for a play under [`I16Off`].
-pub(super) fn stepped_i16_off(
-    chain: Chain,
-    vector: &Value,
-    off: I16Off,
-) -> Result<(Run, Tally), String> {
-    stepped_as(chain, vector, Some(off))
-}
-
-fn stepped_as(chain: Chain, vector: &Value, off: Option<I16Off>) -> Result<(Run, Tally), String> {
     let mut run = setup(chain, vector)?;
     let config = &vector["config"];
     // Before step 0: the defaults new markets start with, then the parts.
@@ -1659,10 +1661,8 @@ fn stepped_as(chain: Chain, vector: &Value, off: Option<I16Off>) -> Result<(Run,
                 run.names.push((named, made));
             }
             // THE AUDITS, before the outcome is compared: what must hold whatever the vector says.
-            // (I16 is asked of a run that keeps rule 21's tie, but for a play under `I16Off`.)
-            let no_default = tied && off.as_ref().is_none_or(|off| *i < off.from);
             let faults = audit_step(
-                &run.b, &was, sender, action, args, &result, &sent, block_time, no_default,
+                &run.b, &was, sender, action, args, &result, &sent, block_time, tied,
             );
             if !faults.is_empty() {
                 return Err(words(&format!("the audit: {faults:#?}")));

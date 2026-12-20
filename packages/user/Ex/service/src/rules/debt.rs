@@ -170,6 +170,66 @@ fn even_ends(s: &mut Sale) {
     }
 }
 
+/// C5's CUT, what a slice reads once before its search
+/// ([`Act::slice_cut`]) and the test its probes make of it.
+pub(super) struct SliceCut {
+    floors: [u64; 2],
+    /// What is lent of the two tokens, and `debt_limit_ppm`.
+    sd: [u64; 2],
+    limit: u32,
+    /// The part BAND is open, and the clock's average: where the
+    /// reference reserves of a pool are read (C2; a slice does not move
+    /// the average).
+    band: bool,
+    slow: i64,
+    /// The weakest of each token that is owed: its line of "can be
+    /// covered in full", its collateral, its debt and `B`.
+    weak: Vec<(Line, u64, u64, u128)>,
+}
+
+impl SliceCut {
+    /// THE TEST `ok` of a slice that would leave the pool `(x, y)`:
+    /// 1. both reserves at their floors or above;
+    /// 2. the debt limit of each token on what the pool can sell:
+    ///    `SD[t] * 1,000,000 <= debt_limit_ppm * (R'[t] - floor[t])`;
+    /// 3. I16 for the weakest of each token, C4b's own test with `(x, y)`
+    ///    for the pool: once with its reference reserves at the average
+    ///    and once with `(x, y)` as it stands.
+    /// Arithmetic only: under 20 wide products a probe.
+    pub(super) fn fits(&self, x: u64, y: u64) -> bool {
+        let r = [x, y];
+        if r[0] < self.floors[0] || r[1] < self.floors[1] {
+            return false;
+        }
+        let within = (0..2).all(|t| {
+            let can = fig::sellable(r[t], self.floors[t]);
+            self.sd[t] as u128 * PPM as u128 <= self.limit as u128 * can as u128
+        });
+        if !within {
+            return false;
+        }
+        if self.weak.is_empty() {
+            return true;
+        }
+        let average = if self.band {
+            let (b, q) = math::ref_reserves(x, y, self.slow);
+            [b, q]
+        } else {
+            r
+        };
+        self.weak.iter().all(|(line, c, d, b)| {
+            [average, r].iter().all(|rr| {
+                Line {
+                    rr: rr[line.t],
+                    kr: w(rr[0]).mul(w(rr[1])),
+                    ..*line
+                }
+                .inside(*c, *d, *b)
+            })
+        })
+    }
+}
+
 /// What one cover step did, as far as a trial of it is read.
 #[derive(Clone, Copy, Debug)]
 struct Step {
@@ -489,7 +549,9 @@ impl<'a, W: World> Act<'a, W> {
     }
 
     /// M3's reading of the market for the token at `t`: the reference
-    /// reserves from the pool as it stands and the clock's average.
+    /// reserves from the pool as it stands and the clock's average, and
+    /// the floor of the pool's reserve of the token (19 Dec, ruling C,
+    /// reading (alpha): `z >= floor[t]`).
     pub(super) fn line(&self, t: usize) -> Line {
         let rr = self.rr();
         Line {
@@ -500,6 +562,7 @@ impl<'a, W: World> Act<'a, W> {
             ff: self.params.maintenanceMarginPpm as u64
                 + self.m.fee_ppm as u64
                 + self.params.penaltyPpm as u64,
+            floor: fig::floor_of(self.m.bp, t),
         }
     }
 
@@ -520,17 +583,24 @@ impl<'a, W: World> Act<'a, W> {
         true
     }
 
-    /// C4b's test: whether a position owing the token at `t` could be
-    /// covered IN FULL once `extra` more interest of it is charged: M3
-    /// with the maintenance margin read as 1 (`FF0 = 1,000,000 + fee_ppm
-    /// + penalty_ppm`), `SD + extra` for `SD`, and THE EXACT MARGIN:
-    /// `ceil(FF0 / (min_position - 1))` ppm more than that; the levels of
-    /// W it reaches by that line at their counted sizes.
-    fn payable_with(&mut self, t: usize, p: &Position, extra: u64) -> bool {
+    /// C4b's test, THE FIGURES: whether a position owing the token at `t`
+    /// could be covered IN FULL once `extra` more interest of it is
+    /// charged is M3 with the maintenance margin read as 1 (`FF0 =
+    /// 1,000,000 + fee_ppm + penalty_ppm`), `SD + extra` for `SD`, and THE
+    /// EXACT MARGIN: `ceil(FF0 / (min_position - 1))` ppm more than that;
+    /// the levels of W it reaches by that line at their counted sizes.
+    /// Answers that line, the position's collateral and debt, and `B`.
+    /// None: `SD + extra` passes its type. (C4b asks them with the
+    /// interest it is about to charge; C5's cut with none, and with the
+    /// reserves a slice would leave.)
+    fn payable_figures(
+        &mut self,
+        t: usize,
+        p: &Position,
+        extra: u64,
+    ) -> Option<(Line, u64, u64, u128)> {
         let d = &self.debt[t];
-        let Some(sd) = d.sd.checked_add(extra) else {
-            return false;
-        };
+        let sd = d.sd.checked_add(extra)?;
         let (c, owed) = (p.held[1 - t], fig::debt_of(p.ds[t], sd, d.ds));
         let ff0 = PPM + self.m.fee_ppm as u64 + self.params.penaltyPpm as u64;
         let atoms = (self.params.minPosition as u64).max(2) - 1;
@@ -540,7 +610,39 @@ impl<'a, W: World> Act<'a, W> {
             ..self.line(t)
         };
         let b = self.depth(&line, c, owed);
-        line.inside(c, owed, b)
+        Some((line, c, owed, b))
+    }
+
+    /// C5's CUT, WHAT IS READ ONCE before a slice is searched (19 Dec,
+    /// ruling C): the two floors, what is lent of each token, and for the
+    /// weakest position of each token that is owed the figures of "can be
+    /// covered in full" ([`Act::payable_figures`] with no more interest:
+    /// its line, collateral, debt and `B`). None of it changes while a
+    /// slice is searched: a slice moves the two reserves and nothing
+    /// else, and whether a level is reached reads the position and the
+    /// level's price, never a reserve. THE COST: the weakest index's
+    /// first row of each token (2 rows) and walk W of each (at most
+    /// `edge_walk_max` lend levels a token: 32 by default, 256 at rule
+    /// 21's most): at most 2 + 2 * `edge_walk_max` rows, once a slice.
+    pub(super) fn slice_cut(&mut self) -> SliceCut {
+        let mut weak = Vec::with_capacity(2);
+        for t in 0..2 {
+            let Some(row) = self.weakest(t, false) else {
+                continue;
+            };
+            let p = Position::of(Some(row));
+            if let Some(figures) = self.payable_figures(t, &p, 0) {
+                weak.push(figures);
+            }
+        }
+        SliceCut {
+            floors: [fig::floor_of(self.m.bp, 0), fig::floor_of(self.m.bp, 1)],
+            sd: [self.debt[0].sd, self.debt[1].sd],
+            limit: self.params.debtLimitPpm,
+            band: self.open & part::BAND != 0,
+            slow: self.clock.slow,
+            weak,
+        }
     }
 
     /// THE LEAST POSITION: a position that owes a token is OF SIZE when
@@ -586,8 +688,10 @@ impl<'a, W: World> Act<'a, W> {
         if !self.inside(p) {
             return Err(OVER_LIMIT);
         }
-        // (d) The debt limit.
-        if sd as u128 * PPM as u128 > par.debtLimitPpm as u128 * r[t] as u128 {
+        // (d) The debt limit, of what the pool can sell: its reserve
+        // above its floor (19 Dec, ruling C (3)).
+        let can = fig::sellable(r[t], fig::floor_of(self.m.bp, t));
+        if sd as u128 * PPM as u128 > par.debtLimitPpm as u128 * can as u128 {
             return Err("over the debt limit");
         }
         // (e) The least debt.
@@ -683,10 +787,17 @@ impl<'a, W: World> Act<'a, W> {
 
     /// C4b: the most of the interest `i` of the token at `t` that a clock
     /// step charges: no more than leaves `weakest(t)` able to be covered
-    /// in full ([`Act::payable_with`]). All of it if that holds with all
-    /// of it; nothing if it does not hold with nothing; else by halving,
-    /// toward "can be covered". At most 64 trials after the two; one row
-    /// read. Nobody owes the token: all of it.
+    /// in full ([`Act::payable_figures`], at the average) AND THE TOKENS
+    /// THERE AT THE POOL AS IT STANDS (19 Dec, the ruling on the stream's
+    /// finding, point 3): `R[t] + B >= SD[t] + j + floor[t]`, `B` the same
+    /// counted sizes, `R[t]` the pool's reserve before this step's slice.
+    /// (A pool that a trade left at its bound stands under the average's
+    /// reserve of the token: the test at the average alone would let the
+    /// interest put what is lent over what the pool can sell.) All of it
+    /// if both hold with all of it; nothing if they do not hold with
+    /// nothing; else by halving, toward "can be covered". At most 64
+    /// trials after the two; one row read. Nobody owes the token: all of
+    /// it. What is not charged is forgone.
     fn interest_bound(&mut self, t: usize, i: u64) -> u64 {
         if i == 0 {
             return i;
@@ -695,16 +806,23 @@ impl<'a, W: World> Act<'a, W> {
             return i;
         };
         let p = Position::of(Some(row));
-        if self.payable_with(t, &p, i) {
+        let stands = [self.p.x, self.p.y][t] as u128;
+        let mut ok = |j: u64| {
+            self.payable_figures(t, &p, j)
+                .is_some_and(|(line, c, owed, b)| {
+                    line.inside(c, owed, b) && stands + b >= line.sd as u128 + line.floor as u128
+                })
+        };
+        if ok(i) {
             return i;
         }
-        if !self.payable_with(t, &p, 0) {
+        if !ok(0) {
             return 0;
         }
         let (mut lo, mut hi) = (0u64, i);
         while hi - lo > 1 {
             let mid = lo + (hi - lo) / 2;
-            if self.payable_with(t, &p, mid) {
+            if ok(mid) {
                 lo = mid;
             } else {
                 hi = mid;
@@ -727,6 +845,9 @@ impl<'a, W: World> Act<'a, W> {
         let borrow = self.open & part::BORROW != 0;
         let (now, par) = (self.now, self.params);
         let reserves = [self.p.x, self.p.y];
+        // C3's "at its limit" reads the debt limit as 9m does: of what the
+        // pool can sell, its reserve above its floor (19 Dec, ruling C (3)).
+        let can_sell = [0usize, 1].map(|t| fig::sellable(reserves[t], fig::floor_of(self.m.bp, t)));
         let mut wanted = [0u64; 2];
         for t in 0..2 {
             let d = &mut self.debt[t];
@@ -790,6 +911,7 @@ impl<'a, W: World> Act<'a, W> {
                     now,
                     d.sd,
                     reserves[t],
+                    can_sell[t],
                     d.notice_until,
                     &par,
                 );

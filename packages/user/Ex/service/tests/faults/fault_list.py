@@ -143,7 +143,7 @@ FAULTS_2F = [
  ('Q12', 'rule 18b: a generation\'s rounding added to the reserves, not the pot', [(QU, '        self.p.fx = add(self.p.fx, gen.due[0])?;\n        self.p.fy = add(self.p.fy, gen.due[1])?;\n', '        self.p.x = add(self.p.x, gen.due[0])?;\n        self.p.y = add(self.p.y, gen.due[1])?;\n')], 'stage2_exit_'),
  # ---- the model's other planted faults of rule 18
  ('Q13', '18s: the gap is not capped by exit_gap_cap', [(QU, '                let gap = self\n                    .now\n                    .saturating_sub(q.paid_at)\n                    .min(self.params.exitGapCap);\n', '                let gap = self.now.saturating_sub(q.paid_at);\n')], 'stage2_exit_queue_gap_cap'),
- ('Q14', "18s: the slice is not cut to the pool's floors", [(QU, '            xr >= minx\n                && yr >= math::MINY\n                && sd[0] * 1_000_000 <= limit * xr as u128\n', '            let _ = minx;\n            sd[0] * 1_000_000 <= limit * xr as u128\n')], 'stage2_exit_queue_floors'),
+ ('Q14', "18s: the slice is not cut to the pool's floors", [(D, '        if r[0] < self.floors[0] || r[1] < self.floors[1] {\n            return false;\n        }\n        let within = (0..2).all(|t| {\n', '        let within = (0..2).all(|t| {\n')], 'stage2_exit_queue_floors'),
  ('Q15', '18 (f): units not pro rata (2^32 a share in every generation)', [(QU, '        let units = if gen.qs == 0 {\n', '        let units = if true {\n')], 'stage2_exit_'),
  ('Q16', '18b: a swept generation\'s rounding stays in EXITDUE', [(QU, '        q.due_base = q.due_base.checked_sub(gen.due[0]).ok_or(FAULT)?;\n        q.due_quote = q.due_quote.checked_sub(gen.due[1]).ok_or(FAULT)?;\n        self.p.fx = add(self.p.fx, gen.due[0])?;\n        self.p.fy = add(self.p.fy, gen.due[1])?;\n', '        let _ = q;\n')], 'stage2_exit_'),
  ('Q17', '18c: a cancel does not lower QR by the shares it returns', [(QU, '            gen.qr -= returned;\n', '')], 'stage2_exit_claim'),
@@ -213,7 +213,7 @@ FAULTS_2CD = [
  ('BW3', 'M4 (a): the creation margin is not asked', [(D, '        if !fig::worth_creation(c, d, r[t], r[c_t], par.creationMarginPpm) {\n            return Err(OVER_LIMIT);\n        }\n', '')], 'stage2_creation_margin'),
  ('BW4', 'M4 (b): the pool alone is not asked', [(D, '        if !alone.inside(c, d, 0) {\n            return Err(OVER_LIMIT);\n        }\n', '')], 'stage2_creation_pool_alone'),
  ('BW5', 'M4 (c): M3 is not asked of new debt', [(D, '        // (c) M3.\n        if !self.inside(p) {\n            return Err(OVER_LIMIT);\n        }\n', '        // (c) M3.\n')], 'stage2_'),
- ('BW6', 'M4 (d): the debt limit is not asked', [(D, '        if sd as u128 * PPM as u128 > par.debtLimitPpm as u128 * r[t] as u128 {\n            return Err("over the debt limit");\n        }\n', '')], 'stage2_creation_limits'),
+ ('BW6', 'M4 (d): the debt limit is not asked', [(D, '        if sd as u128 * PPM as u128 > par.debtLimitPpm as u128 * can as u128 {\n            return Err("over the debt limit");\n        }\n', '        let _ = (sd, can);\n')], 'stage2_creation_limits'),
  ('BW7', 'M4 (e): the least debt is not asked', [(D, '        if (d as u128) < math::mul_div_ceil64(r[t], par.minDebtPpm as u64, PPM) {\n            return Err("debt too small");\n        }\n', '')], 'stage2_creation_limits'),
  ('BW8', 'M4 (g): the weakest of another account is not protected', [(D, '            && self.weakest_other_inside(t) == Some(false)\n', '            && false\n')], 'stage2_creation_protect_weakest'),
  ('BW9', 'M4 (h): a take opens a position under the least position', [(R, "            // M4 (h): a position that owes after its owner's own take is of size.\n            self.sized(&p)?;\n", "            // M4 (h): a position that owes after its owner's own take is of size.\n")], 'stage2_least_position'),
@@ -263,7 +263,7 @@ FAULTS_2CD = [
  ('K1', "K1 passes over the sender's own position before its take", [(D, '        let n = self.k1_steps(false)?;\n        Ok(n + self.ahead_of_legs()?)\n', '        let n = self.k1_steps(true)?;\n        Ok(n + self.ahead_of_legs()?)\n')], 'stage2_cover_before_own_margin'),
  ('K2', 'K1b: no cover step ahead of the action that causes it', [(D, '        let (n, ends) = self.k1b()?;\n', '        let (n, ends) = (0, false);\n')], 'stage2_ahead_borrow'),
  ('K3', 'K1a: the legs do not end while somebody is outside', [(D, '        self.hold = self.somebody_outside() || ends;\n', '        self.hold = ends && false;\n')], 'stage2_hold_take_ends'),
- ('K4', 'K1c: the clock step makes no cover step', [(R, '        if due {\n            self.k1_steps(false)?;\n        }\n', '')], 'stage2_clock_covers'),
+ ('K4', 'K1c: the clock step makes no cover step', [(R, '        if due || paid > 0 {\n            self.k1_steps(false)?;\n        }\n', '        let _ = (due, paid);\n')], 'stage2_clock_covers'),
  ('K5', 'K1: more cover steps than covers_per_action', [(D, '        while n.saturating_add(done) < most && self.cover_one(pass_own)? {\n', '        while n.saturating_add(done) < most.max(u32::MAX) && self.cover_one(pass_own)? {\n')], 'stage2_'),
  ('K6', 'K1 does not take turns: quote before base, always (the rule before)', [(D, '        if self.clock.cover_turn == 0 {\n', '        if self.clock.cover_turn == 0 && false {\n')], 'stage2_turn_long_short'),
  ('K6b', "K1's turn is not kept: a step leaves it where it was (the audit: K1's turn)", [(D, '            self.clock.cover_turn = next;\n', '')], 'stage2_turn_long_short'),
@@ -276,12 +276,12 @@ FAULTS_2CD = [
  ('K10', 'event 19 is not said', [(R, '            self.w.emit(Event::CoverShort {\n                market: self.m.id,\n                token,\n                short,\n                time: self.now,\n            });\n', '            let _ = (token, short);\n')], 'stage2_hold_cannot_cover'),
  ('K11', "a spot take says only the covers made before its legs, not the clock step's", [(R, '        } else {\n            self.k1_covers\n        };\n', '        } else {\n            l.covers\n        };\n')], 'stage2_'),
  # ---- 9b's second bound; events 7 and 18; S2 with a cover
- ('B11', '9b: a pool leg may pay out what is lent (the audit: I8)', [(R, '        let lent = (self.debt[0].sd, self.debt[1].sd);\n', '        let lent = (0 * self.debt[0].sd, 0 * self.debt[1].sd);\n')], 'stage2_'),
+ ('B11', '9b: a pool leg may pay out what is lent (the audit: I8)', [(R, '        let lent = (above(0), above(1));\n', '        let lent = (0 * above(0), 0 * above(1));\n')], 'stage2_'),
  ('E7a', 'event 7 is not said where only the weakest position changed', [(D, '            if said(&self.debt[t]) != said(&self.debt0[t]) || weak != self.weak0[t] {\n', '            if said(&self.debt[t]) != said(&self.debt0[t]) || (weak != self.weak0[t] && false) {\n')], 'stage2_cover_step_whole'),
  ('E7b', 'event 7 is said for what the division left alone', [(D, '            if said(&self.debt[t]) != said(&self.debt0[t]) || weak != self.weak0[t] {\n', '            if self.debt[t] != self.debt0[t] || weak != self.weak0[t] {\n')], 'stage2_'),
  ('E18', 'event 18 is sent to everybody', [(C, '                stream(\n                    &Audience::of(&[account.value]),\n                    ui::COVERS_FIRST,\n', '                stream(\n                    &Audience::Public,\n                    ui::COVERS_FIRST,\n')], 'stage2_hold_read_answers'),
  ('W3b', "S2: while a cover is being made, ANY account's margin row may be debited", [(R, '    if w.sender() != owner && covered != Some(owner) {\n', '    if w.sender() != owner && covered.is_none() {\n')], 'a_margin_row_is_debited'),
- ('Q14b', '18s: the slice is not cut to the debt limit', [(QU, '                && sd[0] * 1_000_000 <= limit * xr as u128\n                && sd[1] * 1_000_000 <= limit * yr as u128\n', '                && (sd[0] + sd[1] + limit) as u128 * 0 == 0\n')], 'stage2_exit_queue_debt_limit'),
+ ('Q14b', '18s: the slice is not cut to the debt limit', [(D, '        if !within {\n            return false;\n        }\n        if self.weak.is_empty() {\n', '        let _ = within;\n        if self.weak.is_empty() {\n')], 'stage2_exit_queue_debt_limit'),
 ]
 
 # ---- SUB-STAGE 2e (lend orders: C4's lenders' part, C6, W and M3's depth, L1, L2, 6L, 7L, rules 16 and 16b,
@@ -516,7 +516,35 @@ FAULTS_FAR = [
  ('LV6', "ruling D's other half lost: a fill at a level whose accumulator would pass its type is made anyway (a taker's own take there is no longer `overflow`; the state is set by hand)", [(R, '        g.acc = g\n            .acc\n            .checked_add(math::acc_step(paid, g.s))\n            .ok_or(OVERFLOW)?;\n', '        g.acc = g.acc.saturating_add(math::acc_step(paid, g.s));\n')], 'far::a_takers_own_take'),
 ]
 
-FAULTS = FAULTS_2F + FAULTS_2AB + FAULTS_2CD + FAULTS_2E + FAULTS_4C + FAULTS_4 + FAULTS_7B + FAULTS_DUE + FAULTS_FAR
+# ---- SHAPE (a) AND RULING C (the coordinator's rulings of 19 Dec; the model's 6a8cdcacec, its note 27): a pool leg
+# ---- that pays out token t ends where `R[t] - floor[t] = SD[t]`; the exit slice's cut keeps the floors, the debt
+# ---- limit of `R - floor` and I16 for the weakest of each token (at the average and at the pool as it stands); K1
+# ---- follows a clock step whose slice paid; ONE reading of the debt limit, `R - floor` (the borrow, the slice, C3);
+# ---- C4b also asks the tokens at the pool as it stands. The model's plants and where each is here:
+# ---- LegReadsWholeReserve RC1, SliceUnaskedI16 RC2, DebtLimitOfReserve RC5 + RC7 + RC8 (its three places, one
+# ---- each), ClockK1ChargedOnly RC6, InterestPastSellable RC9, SliceIgnoresDebtLimit Q14b (restated).
+# ---- NO PLANT, ON THE COORDINATOR'S WORD: the floor in the line read AT THE AVERAGE (the model's LineFloorUnread,
+# ---- reading (alpha): `z >= floor` in M3, the least cover, C4b's `can`, I16). It leaves the average's reading with
+# ---- the model's next tip; one play follows it meanwhile (`leaving::a_trade_leaves`, its last step).
+FAULTS_C = [
+ ('RC1', "shape (a) out: a take's pool leg ends where `R = SD`, not where `R - floor = SD` (the model's LegReadsWholeReserve)", [(R, '                lent.saturating_add(crate::debt::floor_of(self.m.bp, t))\n', '                lent\n')], 'leaving::a_trade_leaves'),
+ ('RC1v', "shape (a) out, under the model's vectors of a state made by hand (`payBack`'s sale and a take beside a pool at its floor)", [(R, '                lent.saturating_add(crate::debt::floor_of(self.m.bp, t))\n', '                lent\n')], 'stage2_hold_cannot_cover'),
+ ('RC2', "C5: the slice's cut does not ask I16 of the weakest (the model's SliceUnaskedI16)", [(D, '        if self.weak.is_empty() {\n            return true;\n        }\n        let average = if self.band {\n', '        if self.weak.len() < 3 {\n            return true;\n        }\n        let average = if self.band {\n')], 'leaving::an_exit_slice'),
+ ('RC3', "C5: the cut asks I16 with the reserves at the average only, not with the pool as the slice would leave it", [(D, '            [average, r].iter().all(|rr| {\n', '            [average].iter().all(|rr| {\n')], 'leaving::'),
+ ('RC4', "C5: the cut asks I16 with the pool as the slice would leave it only, not with its reserves at the average", [(D, '            [average, r].iter().all(|rr| {\n', '            [r].iter().all(|rr| {\n')], 'leaving::'),
+ ('RC5', "C5: the cut's debt limit reads the whole reserve, not what the pool can sell (the model's DebtLimitOfReserve, at the slice)", [(D, '            let can = fig::sellable(r[t], self.floors[t]);\n', '            let can = r[t];\n')], 'leaving::a_whole_exit'),
+ ('RC6', "K1c (b): K1 follows only a clock step whose interest was due, not one whose slice paid (the model's ClockK1ChargedOnly)", [(R, '        if due || paid > 0 {\n', '        if due || paid > u64::MAX {\n')], 'leaving::an_exit_slice'),
+ ('RC7', "C3: `at its limit` reads the debt limit of the whole reserve (the model's DebtLimitOfReserve, at the rate)", [(D, '                    can_sell[t],\n', '                    reserves[t],\n')], 'leaving::a_whole_exit'),
+ ('RC7u', "C3's figure: `at its limit` of the whole reserve (the figures' own test)", [(FG, '    let at_limit = sd > 0 && sd as u128 * PPM as u128 >= p.debtLimitPpm as u128 * can_sell as u128;\n', '    let at_limit = sd > 0 && sd as u128 * PPM as u128 >= p.debtLimitPpm as u128 * r as u128;\n')], 'the_rate_steps_as_the_models_does'),
+ ('RC7w', "C3's figure: the utilisation reads what the pool can sell (it reads the whole reserve)", [(FG, '        let u = (sd as u128 * PPM as u128 / r.max(1) as u128) as i128;\n', '        let u = (sd as u128 * PPM as u128 / can_sell.max(1) as u128) as i128;\n')], 'the_rate_steps_as_the_models_does'),
+ ('RC8', "9m (d): the borrow's debt limit reads the whole reserve (the model's DebtLimitOfReserve, at the borrow)", [(D, '        let can = fig::sellable(r[t], fig::floor_of(self.m.bp, t));\n        if sd as u128 * PPM as u128 > par.debtLimitPpm as u128 * can as u128 {\n', '        let can = r[t];\n        if sd as u128 * PPM as u128 > par.debtLimitPpm as u128 * can as u128 {\n')], 'stage2_creation_debt_limit_floor'),
+ ('RC9', "C4b: the tokens at the pool as it stands are not asked: interest is charged past what the pool can sell (the model's InterestPastSellable)", [(D, '                    line.inside(c, owed, b) && stands + b >= line.sd as u128 + line.floor as u128\n', '                    line.inside(c, owed, b) && stands + b >= 0 * (line.sd as u128 + line.floor as u128)\n')], 'leaving::a_trade_leaves'),
+ ('RC9f', "C4b: the tokens test without the floor (`R + B >= SD + j`)", [(D, '                    line.inside(c, owed, b) && stands + b >= line.sd as u128 + line.floor as u128\n', '                    line.inside(c, owed, b) && stands + b >= line.sd as u128\n')], 'leaving::a_trade_leaves'),
+ ('RC10', "the quote's floor read as the base's (the figures' own test)", [(FG, '    if t == 0 {\n        crate::math::minx(bp)\n    } else {\n        crate::math::MINY\n    }\n', '    let _ = t;\n    crate::math::minx(bp)\n')], 'the_rate_steps_as_the_models_does'),
+]
+
+FAULTS = (FAULTS_2F + FAULTS_2AB + FAULTS_2CD + FAULTS_2E + FAULTS_4C + FAULTS_4 + FAULTS_7B + FAULTS_DUE + FAULTS_FAR
+          + FAULTS_C)
 
 # NOT FAULTS: changes of the code that no input can tell from the code as it is. They are kept with the reason,
 # so that nobody plants them again and reads a green run as a missing test. faults.py does not run them.

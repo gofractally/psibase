@@ -18,8 +18,12 @@
 //! the clock's kernel is); what the rules make of them is written here,
 //! from the text.
 //!
-//! NOT HERE: 18s's cut to `R[t] >= SD[t]` (what is lent: 2c; nothing is
-//! lent in this build).
+//! THE SLICE'S CUT (C5; 19 Dec, ruling C): a slice is cut to the largest
+//! after which both reserves keep their floors, what is lent keeps
+//! within the debt limit of each reserve above its floor, and the
+//! weakest position of each token can still be covered in full; what it
+//! reads and the test are `rules/debt.rs`'s ([`Act::slice_cut`],
+//! `SliceCut::fits`).
 
 use super::*;
 use ex_model::wide::{w, W};
@@ -356,21 +360,22 @@ impl<'a, W_: World> Act<'a, W_> {
                 }
             }
         };
-        // The most that leaves the reserves at their floors, and what is
-        // lent within the debt limit of each (`SD[t] * 1,000,000 <=
-        // debt_limit_ppm * R[t]`, as a borrow keeps to). What is cut
-        // waits; it is not lost.
+        // THE CUT (19 Dec, ruling C): the most shares `n` after which the
+        // pool it leaves is `ok`: both reserves at their floors or above;
+        // what is lent within the debt limit of each reserve ABOVE ITS
+        // FLOOR (`SD[t] * 1,000,000 <= debt_limit_ppm * (R'[t] -
+        // floor[t])`, as a borrow keeps to); the weakest position of each
+        // token able to be covered in full, at the average and at the pool
+        // as it stands (I16, by C4b's own test). All of `n` if `ok(n)`;
+        // else the largest by halving, nothing if `ok` holds for no share:
+        // at most 1 + 64 probes. What the test needs is read ONCE before
+        // the search ([`Act::slice_cut`]): a probe reads nothing. What is
+        // cut waits and earns; it is not lost.
         let part = |a: u64, k: u64| math::mul_div_floor64(a, k, t) as u64;
-        let minx = math::minx(self.m.bp);
-        let sd = [self.debt[0].sd as u128, self.debt[1].sd as u128];
-        let limit = self.params.debtLimitPpm as u128;
-        n = math::largest(n, |n| {
-            let (xr, yr) = (x - part(x, n), y - part(y, n));
-            xr >= minx
-                && yr >= math::MINY
-                && sd[0] * 1_000_000 <= limit * xr as u128
-                && sd[1] * 1_000_000 <= limit * yr as u128
-        });
+        if n > 0 {
+            let cut = self.slice_cut();
+            n = math::largest(n, |n| cut.fits(x - part(x, n), y - part(y, n)));
+        }
         if n == 0 {
             self.set_queue(q);
             return Ok(0);

@@ -1044,14 +1044,17 @@ impl<'a, W: World> Act<'a, W> {
         self.stepped = true;
         // C5: the exit queue's slice of this clock step (18s). Figures
         // only; the average above was taken from the pool before it.
-        self.slice(None)?;
+        let paid = self.slice(None)?;
         // C6: who earns.
         self.c6();
         // K1c: K1 follows the interest in every clock step in which
-        // interest was DUE, whatever the action. Its steps count toward
-        // the action's `covers_per_action`, and it covers the weakest
-        // whoever owns it: the sender's own position like any other.
-        if due {
+        // interest was DUE, whatever the action, AND EVERY CLOCK STEP WHOSE
+        // SLICE PAID (19 Dec, ruling C, K1c (b): a slice thins the pool and
+        // may leave the weakest outside its line with no interest due);
+        // once, if both happened. Its steps count toward the action's
+        // `covers_per_action`, and it covers the weakest whoever owns it:
+        // the sender's own position like any other.
+        if due || paid > 0 {
             self.k1_steps(false)?;
         }
         Ok(())
@@ -1062,8 +1065,22 @@ impl<'a, W: World> Act<'a, W> {
     /// closed, or `speed_ppm` is 0: nothing.
     fn band(&self) -> Band {
         // 9b's second bound holds whatever is open: a pool leg never pays
-        // out what the pool has lent (I8).
-        let lent = (self.debt[0].sd, self.debt[1].sd);
+        // out what the pool has lent (I8), NOR WHAT THE POOL COULD NOT SELL
+        // TO COVER IT (19 Dec, the ruling on the stream's finding, shape
+        // (a)): a pool leg of a take, of a conversion and of `payBack`'s
+        // sale that pays out token `t` ends where `R[t] - floor[t] =
+        // SD[t]`. All of `SD[t]`, not the part `debt_limit_ppm`. Nothing
+        // lent of `t`: the floor's own rule. (A cover step's sale asks no
+        // band: its pool leg lowers `R[t]` and `SD[t]` together.)
+        let above = |t: usize| {
+            let lent = self.debt[t].sd;
+            if lent == 0 {
+                0
+            } else {
+                lent.saturating_add(crate::debt::floor_of(self.m.bp, t))
+            }
+        };
+        let lent = (above(0), above(1));
         if self.open & part::BAND == 0 || self.params.speedPpm == 0 {
             return Band::NONE.lent(lent);
         }
