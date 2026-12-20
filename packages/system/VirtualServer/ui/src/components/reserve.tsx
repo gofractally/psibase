@@ -2,8 +2,9 @@
 // and what giving it back would pay; or, the other way, what giving an
 // amount back pays now. Every figure is the plugin's quote, an estimate,
 // and is said to be one.
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 
+import { useQuote } from "@/hooks/use-resources";
 import type { Fuel, Holding, Quote, ResourcesPlugin } from "@/lib/plugin";
 import { bytesOf, num, why } from "@/lib/words";
 import { Button } from "@shared/shadcn/ui/button";
@@ -41,36 +42,19 @@ export const Reserve = ({
 }) => {
     const [mode, setMode] = useState<Mode>("reserve");
     const [typed, setTyped] = useState("1");
-    const [quote, setQuote] = useState<Quote | null>(null);
-    const [problem, setProblem] = useState<string | null>(null);
+    /** Why the command was refused, in the plugin's words. */
+    const [refused, setRefused] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
     const [done, setDone] = useState<string | null>(null);
-    const asked = useRef(0);
 
     const bytes = bytesOf(typed);
-    // The holding changes when a command was applied: the quote is asked again.
-    const held = holding ? `${holding.reserved}/${holding.in_use}` : "";
-
-    useEffect(() => {
-        const mine = ++asked.current;
-        if (bytes === null) {
-            setQuote(null);
-            setProblem(typed.trim() ? "An amount is megabytes, as a number: 64, or 0.5." : null);
-            return;
-        }
-        void plugin
-            .call("quote", { bytes })
-            .then((answer) => {
-                if (mine !== asked.current) return;
-                setQuote(answer);
-                setProblem(null);
-            })
-            .catch((error) => {
-                if (mine !== asked.current) return;
-                setQuote(null);
-                setProblem(why(error));
-            });
-    }, [plugin, bytes, typed, user, held]);
+    // THE QUOTE IS A LIVE QUERY for the amount typed: the plugin answers it again when the account's disk or the
+    // network's figures are read again (a command applied), by itself.
+    const answered = useQuote(plugin, bytes, user);
+    const quote: Quote | null = bytes === null ? null : answered.quote;
+    const problem =
+        refused ?? (bytes === null ? (typed.trim() ? "An amount is megabytes, as a number: 64, or 0.5." : null) : answered.problem);
+    const setProblem = setRefused;
 
     const send = async () => {
         if (bytes === null || !quote) return;
@@ -104,6 +88,7 @@ export const Reserve = ({
                             className={`px-3 py-1 text-sm ${mode === m ? "bg-muted font-semibold" : "text-muted-foreground"}`}
                             onClick={() => {
                                 setMode(m);
+                                setRefused(null);
                                 setDone(null);
                             }}
                             data-testid={`mode-${m}`}
@@ -116,7 +101,10 @@ export const Reserve = ({
                     <span className="text-muted-foreground">Amount</span>
                     <Input
                         value={typed}
-                        onChange={(event) => setTyped(event.target.value)}
+                        onChange={(event) => {
+                            setTyped(event.target.value);
+                            setRefused(null);
+                        }}
                         inputMode="decimal"
                         autoComplete="off"
                         className="text-right tabular-nums"

@@ -35,8 +35,6 @@ const balance = (tokenId: number, accepted: boolean) => ({
 const wallet = (pending: Wallet["pending"]): Wallet => ({
     user: "alice",
     block: 1,
-    since: 0,
-    moves: 0,
     tokens: [],
     balances: [balance(1, true), balance(7, true), balance(9, false)],
     pending,

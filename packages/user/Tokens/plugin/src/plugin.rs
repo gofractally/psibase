@@ -367,22 +367,25 @@ impl home::Guest for TokensPlugin {
     }
 }
 
-/// A page of history, as `me` reads it: the answer to `query`, with the
-/// sending memo of every waiting transfer that ended on the page.
-fn activity_page(me: &str, query: String) -> Result<types::ActivityPage, Error> {
-    let raw = logic::history_from_json(&server::post_graphql_get_json(&query)?)?;
+/// A page of history, as `me` reads it: the answer to `query`, of which
+/// `keep` leaves out what the view does not show (the service takes no
+/// filter: a page may show fewer rows than it has), with the sending
+/// memo of every waiting transfer that ended on the page.
+fn activity_page(
+    me: &str,
+    query: String,
+    keep: impl FnOnce(logic::RawHistory) -> logic::RawHistory,
+) -> Result<types::ActivityPage, Error> {
+    let raw = keep(logic::history_from_json(&server::post_graphql_get_json(
+        &query,
+    )?)?);
     let precisions: BTreeMap<u32, u8> = fetch_tokens(&raw.token_ids())?
         .into_iter()
         .map(|(id, info)| (id, info.precision))
         .collect();
-    let mut page = raw.page(me, &precisions)?;
-    // A waiting transfer that ended on this page and was sent before
-    // it: what its sender said is in the sending event, one query for
-    // all of them.
-    let unpaired = page.unpaired();
-    if !unpaired.is_empty() {
-        page.supply_sent_memos(&sent_memos(me, &unpaired));
-    }
+    // (What the sender of a waiting transfer that ended on this page
+    // said comes with the entry that ended it: `waited`.)
+    let page = raw.page(me, &precisions)?;
     Ok(types::ActivityPage {
         items: page
             .items
@@ -1142,6 +1145,7 @@ impl Queries for TokensPlugin {
         activity_page(
             &me,
             logic::token_history_query(&me, token_id, first, &after)?,
+            |raw| raw,
         )
     }
 
@@ -1150,7 +1154,10 @@ impl Queries for TokensPlugin {
         let me = current_user()?;
         activity_page(
             &me,
-            logic::history_query(&me, token_id, first, &after, false)?,
+            logic::history_query(&me, token_id, first, &after)?,
+            // (What the billing service did with the user's own fuel is
+            // left out of the page read.)
+            |raw| raw.without_fuel_use(&me),
         )
     }
 
@@ -1167,7 +1174,10 @@ impl Queries for TokensPlugin {
         let addr = logic::address(&at.trustee, &at.beneficiary, at.kind, at.tag)?;
         activity_page(
             &me,
-            logic::address_history_query(&me, token_id, &addr, first, &after)?,
+            logic::address_history_query(&me, token_id, first, &after)?,
+            // (The user's history of the token, of which the movements
+            // of this one address are kept.)
+            |raw| raw.of_address(&addr),
         )
     }
 
