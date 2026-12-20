@@ -25,7 +25,7 @@ use chat_core::wire::{
     self, Account, Attachment, Body, Create, Members, Name, PictureRef, React, Text, What,
 };
 use chat_core::{conv as ids, Id};
-use engine::{account, changed, hex, id_of, identity, lock, name, state_key, with};
+use engine::{account, changed, hex, id_of, identity, lock, mine, name, state_key, with};
 use psibase_client_plugin::{
     self as pcp, envelope, host, kind, Connection, Edge, Error, Page, PageInfo, Remote, Result,
 };
@@ -543,6 +543,8 @@ impl ApiHandler for Chat {
             core.user = user;
             !std::mem::replace(&mut core.started, true)
         });
+        // (A seed that is open and is another account's than this one is dropped, here and now.)
+        engine::drop_anothers();
         if first {
             pcp::spawn(engine::follow());
         }
@@ -621,6 +623,7 @@ impl ApiHandler for Chat {
 
     async fn publish_keys(&self) -> Result<api::Status> {
         me()?;
+        mine()?;
         let identity = identity()?;
         {
             let _guard = lock().await;
@@ -670,6 +673,7 @@ impl ApiHandler for Chat {
 
     async fn sync(&self) -> Result<u32> {
         me()?;
+        mine()?;
         engine::sync().await
     }
 
@@ -677,6 +681,7 @@ impl ApiHandler for Chat {
 
     async fn conversations(&self, page: Page) -> Result<Connection<api::ConvLine>> {
         me()?;
+        mine()?;
         identity()?;
         let all = with(|core| {
             let mut rows: Vec<&ConvRow> = core.convs.values().collect();
@@ -690,6 +695,7 @@ impl ApiHandler for Chat {
 
     async fn conversation(&self, conv: String) -> Result<api::ConvInfo> {
         me()?;
+        mine()?;
         identity()?;
         let (id, row) = conv_row(&conv)?;
         // THE CONVERSATION IS OPENED: what waits in it for the other account's first chat key is looked at again.
@@ -768,6 +774,7 @@ impl ApiHandler for Chat {
 
     async fn messages(&self, conv: String, page: Page) -> Result<Connection<api::MessageLine>> {
         me()?;
+        mine()?;
         let identity = identity()?;
         let (id, row) = conv_row(&conv)?;
         let (size, forward) = page.size()?;
@@ -838,6 +845,7 @@ impl ApiHandler for Chat {
 
     async fn attachment(&self, conv: String, id: String, index: u32) -> Result<Vec<u8>> {
         me()?;
+        mine()?;
         let identity = identity()?;
         let (conv, row) = conv_row(&conv)?;
         if row.request {
@@ -859,6 +867,7 @@ impl ApiHandler for Chat {
         attachments: Vec<api::OutAttachment>,
     ) -> Result<String> {
         me()?;
+        mine()?;
         let identity = identity()?;
         if text.len() > wire::MAX_TEXT {
             return Err(Error::new(format!(
@@ -968,6 +977,7 @@ impl ApiHandler for Chat {
 
     async fn react(&self, conv: String, target: String, emoji: String, on: bool) -> Result<()> {
         me()?;
+        mine()?;
         let identity = identity()?;
         if emoji.is_empty() || emoji.len() > wire::MAX_EMOJI {
             return Err(Error::new(format!(
@@ -1006,6 +1016,7 @@ impl ApiHandler for Chat {
 
     async fn delete_for_me(&self, conv: String, id: String) -> Result<()> {
         me()?;
+        mine()?;
         let identity = identity()?;
         let id = id_of(&id)?;
         let _guard = lock().await;
@@ -1020,6 +1031,7 @@ impl ApiHandler for Chat {
 
     async fn mark_read(&self, conv: String) -> Result<()> {
         me()?;
+        mine()?;
         let identity = identity()?;
         {
             let _guard = lock().await;
@@ -1083,6 +1095,7 @@ impl ApiHandler for Chat {
 
     async fn seen_at(&self, conv: String, id: String) -> Result<u64> {
         me()?;
+        mine()?;
         identity()?;
         let key = engine::seen_key(&id_of(&conv)?, &id_of(&id)?);
         Ok(with(|core| core.state.as_ref().and_then(|state| state.time(&key))).unwrap_or(0))
@@ -1090,6 +1103,7 @@ impl ApiHandler for Chat {
 
     async fn set_draft(&self, conv: String, text: String) -> Result<()> {
         me()?;
+        mine()?;
         let identity = identity()?;
         if text.len() > wire::MAX_TEXT {
             return Err(Error::new(format!(
@@ -1114,6 +1128,7 @@ impl ApiHandler for Chat {
 
     async fn retry(&self, conv: String, id: String) -> Result<()> {
         me()?;
+        mine()?;
         let identity = identity()?;
         let id = id_of(&id)?;
         {
@@ -1161,6 +1176,7 @@ impl ApiHandler for Chat {
 
     async fn open_dm(&self, account: String) -> Result<String> {
         me()?;
+        mine()?;
         let identity = identity()?;
         let peer = engine::account(&account)?;
         let _guard = lock().await;
@@ -1199,6 +1215,7 @@ impl ApiHandler for Chat {
         picture: Option<api::OutPicture>,
     ) -> Result<String> {
         me()?;
+        mine()?;
         let identity = identity()?;
         if name.is_empty() || name.len() > wire::MAX_GROUP_NAME {
             return Err(Error::new(format!(
@@ -1242,6 +1259,7 @@ impl ApiHandler for Chat {
 
     async fn set_group_picture(&self, conv: String, bytes: Vec<u8>, mime: String) -> Result<()> {
         me()?;
+        mine()?;
         let identity = identity()?;
         let picture = api::OutPicture { mime, bytes };
         let named = picture_ref(&picture)?;
@@ -1264,6 +1282,7 @@ impl ApiHandler for Chat {
 
     async fn remove_group_picture(&self, conv: String) -> Result<()> {
         me()?;
+        mine()?;
         identity()?;
         let id = id_of(&conv)?;
         if with(|core| {
@@ -1278,6 +1297,7 @@ impl ApiHandler for Chat {
 
     async fn group_picture(&self, conv: String) -> Result<api::Picture> {
         me()?;
+        mine()?;
         let identity = identity()?;
         let (conv, row) = conv_row(&conv)?;
         if row.request {
@@ -1299,6 +1319,8 @@ impl ApiHandler for Chat {
     }
 
     async fn add_members(&self, conv: String, members: Vec<String>) -> Result<()> {
+        me()?;
+        mine()?;
         group_op(
             conv,
             What::Add(Members {
@@ -1309,6 +1331,8 @@ impl ApiHandler for Chat {
     }
 
     async fn remove_members(&self, conv: String, members: Vec<String>) -> Result<()> {
+        me()?;
+        mine()?;
         group_op(
             conv,
             What::Remove(Members {
@@ -1319,6 +1343,8 @@ impl ApiHandler for Chat {
     }
 
     async fn rename_group(&self, conv: String, name: String) -> Result<()> {
+        me()?;
+        mine()?;
         if name.is_empty() || name.len() > wire::MAX_GROUP_NAME {
             return Err(Error::new(format!(
                 "a group's name is 1 to {} bytes",
@@ -1329,11 +1355,14 @@ impl ApiHandler for Chat {
     }
 
     async fn leave_group(&self, conv: String) -> Result<()> {
+        me()?;
+        mine()?;
         group_op(conv, What::Leave).await
     }
 
     async fn accept_request(&self, conv: String) -> Result<()> {
         me()?;
+        mine()?;
         let identity = identity()?;
         let _guard = lock().await;
         let (conv, row) = conv_row(&conv)?;
@@ -1349,6 +1378,7 @@ impl ApiHandler for Chat {
 
     async fn decline_request(&self, conv: String) -> Result<()> {
         me()?;
+        mine()?;
         let identity = identity()?;
         let _guard = lock().await;
         let (conv, row) = conv_row(&conv)?;
@@ -1364,6 +1394,7 @@ impl ApiHandler for Chat {
 
     async fn acknowledge_safety(&self, conv: String) -> Result<()> {
         me()?;
+        mine()?;
         let identity = identity()?;
         let _guard = lock().await;
         let (conv, row) = conv_row(&conv)?;
@@ -1383,6 +1414,8 @@ impl ApiHandler for Chat {
     }
 
     async fn people(&self, filter: String) -> Result<Vec<api::Person>> {
+        me()?;
+        mine()?;
         people_of(filter, false).await
     }
 
@@ -1392,6 +1425,8 @@ impl ApiHandler for Chat {
     }
 
     async fn people_in_contacts(&self, filter: String) -> Result<Vec<api::Person>> {
+        me()?;
+        mine()?;
         if filter.trim().is_empty() {
             return Err(Error::new("type a name first"));
         }
@@ -1402,12 +1437,14 @@ impl ApiHandler for Chat {
 
     async fn typing(&self, conv: String, on: bool) -> Result<()> {
         me()?;
+        mine()?;
         identity()?;
         direct::typing(&id_of(&conv)?, on);
         Ok(())
     }
     async fn rtc_local(&self, cid: String, sdp: String) -> Result<()> {
         me()?;
+        mine()?;
         if sdp.len() > wire::MAX_SDP {
             return Err(Error::new(format!(
                 "a description is at most {} bytes",
@@ -1418,10 +1455,12 @@ impl ApiHandler for Chat {
     }
     async fn rtc_open(&self, cid: String, fp_local: Vec<u8>, fp_remote: Vec<u8>) -> Result<()> {
         me()?;
+        mine()?;
         direct::rtc_open(&cid, fp_local, fp_remote).await
     }
     async fn rtc_frame(&self, cid: String, bytes: Vec<u8>) -> Result<()> {
         me()?;
+        mine()?;
         if bytes.len() > wire::MAX_FRAME {
             return Err(Error::new(format!(
                 "a frame is at most {} bytes",
@@ -1432,10 +1471,12 @@ impl ApiHandler for Chat {
     }
     async fn rtc_closed(&self, cid: String) -> Result<()> {
         me()?;
+        mine()?;
         direct::rtc_closed(&cid).await
     }
     async fn rtc_failed(&self, cid: String) -> Result<()> {
         me()?;
+        mine()?;
         direct::rtc_closed(&cid).await
     }
     async fn peer_in(&self, from: String, instance: String, bytes: Vec<u8>) -> Result<()> {
@@ -1444,12 +1485,11 @@ impl ApiHandler for Chat {
     }
     async fn knocks(&self) -> Result<Vec<String>> {
         me()?;
-        Ok(with(|core| {
-            core.knocks.iter().map(|from| engine::name(*from)).collect()
-        }))
+        Ok(engine::knocks_of_me())
     }
     async fn knocks_out(&self) -> Result<Vec<api::PeerOut>> {
         me()?;
+        mine()?;
         // (Locked: nothing is held, so there is nobody to knock at.)
         let Ok(identity) = identity() else {
             return Ok(Vec::new());
@@ -1459,16 +1499,19 @@ impl ApiHandler for Chat {
     }
     async fn knock_sent(&self, to: String) -> Result<()> {
         me()?;
+        mine()?;
         let identity = identity()?;
         let _guard = lock().await;
         engine::knock_sent(&identity, account(&to)?).await
     }
     async fn intro_state(&self, up: bool) -> Result<()> {
         me()?;
+        mine()?;
         direct::intro_state(up).await
     }
     async fn presence(&self, accounts: Vec<api::Presence>) -> Result<()> {
         me()?;
+        mine()?;
         if accounts.len() > api::MAX_PRESENCE {
             return Err(Error::new(format!(
                 "at most {} accounts at a time",
@@ -1487,6 +1530,7 @@ impl ApiHandler for Chat {
     }
     async fn channels(&self) -> Result<Vec<api::Channel>> {
         me()?;
+        mine()?;
         Ok(direct::channels())
     }
 

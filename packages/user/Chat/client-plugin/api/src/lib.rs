@@ -65,6 +65,10 @@ pub const MAX_PRESENCE: usize = 64;
 /// What every method of calls answers today.
 pub const NOT_BUILT: &str = "not built yet";
 
+/// How a method fails while the seed that is open on the device is another
+/// account's than the one signed in (see WHOSE, above the interface).
+pub const LOCKED: &str = "locked";
+
 /// `MessageLine::kind`
 pub mod kind {
     pub const TEXT: &str = "text";
@@ -323,6 +327,17 @@ pub struct CallPeer {
     pub verified: bool,
 }
 
+// WHOSE. A seed is the account's that opened it (`unlock`). When ANOTHER
+// account signs in on the device (the two told apart by their numbers),
+// the seed is dropped there and then: its keys and all that was opened
+// under them leave the plugin, and nothing is sent or taken in under
+// them. To the account signed in, every method that answers or changes
+// an account's chat data fails with `locked` ([`LOCKED`]) until it opens
+// a seed of its own; `status` and `card` are those of a device whose
+// seed is not open; `knocks` are the knocks at that account; `peer_in`
+// notes a knock at it and takes nothing else. The first account, signed
+// in again, opens its seed as at a first use. Where no seed was opened,
+// each method says what it always said.
 interface! {
     pub trait Api = "chat" {
         fn login(user: String, service: String, chain: String);
@@ -456,8 +471,9 @@ interface! {
         /// sealed and signed; acted on only from the user's own account
         /// or one the user knows, after its signature verified).
         fn peer_in(from: String, instance: String, bytes: Vec<u8>);
-        /// The accounts that knocked: "X wants to write to you" and nothing
-        /// else (a knock has no content). Kept until this plugin stops.
+        /// The accounts that knocked at the account that is signed in: "X
+        /// wants to write to you" and nothing else (a knock has no
+        /// content). Kept until this plugin stops.
         fn knocks() -> Vec<String>;
         /// The knocks to send now: one for each account a message is held
         /// for (it has no chat key) that was not knocked at yet. The page
