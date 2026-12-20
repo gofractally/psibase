@@ -1377,3 +1377,33 @@ byte what it was).
   trade made there (by the wallet's word that a balance moved, or her
   orders' event): the same path as a FILL's, held for FILL by section 4's
   tests, not played again for a pool line.
+
+## 17. An answer is its own query's (the page, 2026-12-20)
+
+- MET BY THE WALK ON A NODE (head 9a13cbc66c, the first run of
+  `ui/e2e/ex-walk.mjs` there): the New market sheet, opened a second time,
+  said for a moment what the wallet and the exchange held when it was
+  first opened (1,000,001,000,600 aurum and 5,000 argent, where the first
+  market and a deposit had since left 1,000,000,000,600 and 4,990). A
+  picture taken a moment later shows the right figures: the plugin's
+  answer was never wrong.
+- THE CAUSE was the page's own (`ui/src/lib/use.ts`, `useLive`): the hook
+  kept the last answer of a query it had stopped, and showed it again
+  when the same query was opened again, until the new answer came. The
+  wallet's list of tokens (`walletTokens`) is the one query the page
+  opens and stops by itself (it is asked while the New market sheet is
+  up, and not otherwise); every query of a person is stopped and opened
+  again when they sign out and in.
+- THE MEND: a stopped query has no answer. The hook forgets the answer
+  when it stops the query, and drops what a stopped query hands over
+  late. Until its own answer comes the sheet draws from the Balances
+  rows, which are live. No query, no plugin code and no shape changed.
+- WHY NO TEST SAW IT: the dummy hooks answer at the moment they are
+  asked, so there is no moment between. The new test's source answers
+  when it is told to, as a node does.
+- THE TEST (`ui/src/lib/use.test.tsx`, two cases), red under each of:
+  the hook keeping a stopped query's answer; a stopped query's late
+  answer taken; the answer of a query of another name shown (for one
+  render: the test keeps every render).
+- NOT TESTED in a browser by itself: the node walk's step that met it
+  reads the sheet at once after it opens, and is the check there.

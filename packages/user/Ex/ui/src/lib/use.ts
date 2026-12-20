@@ -6,6 +6,11 @@ import type { Live } from "../hooks";
 /**
  * The newest answer of a live query, held open while the view is shown. `key` names the query and its arguments:
  * when it changes the old query is stopped and the new one opened. `open` null: nothing is asked.
+ *
+ * AN ANSWER IS ITS OWN QUERY'S. A query that was stopped has none: opened again under the same name (a sheet put
+ * away and shown again) it starts with nothing until its own answer comes, and what a stopped query hands over
+ * late is dropped. (A node answers a moment after it is asked: what the query before it last said would be shown
+ * as true in that moment.)
  */
 export function useLive<T>(key: string, open: (() => Live<T>) | null): T | undefined {
     const [state, setState] = useState<{ key: string; value: T } | null>(null);
@@ -15,7 +20,15 @@ export function useLive<T>(key: string, open: (() => Live<T>) | null): T | undef
     useEffect(() => {
         const make = opener.current;
         if (!make) return;
-        return make()((value) => setState({ key, value }));
+        let held = true;
+        const stop = make()((value) => {
+            if (held) setState({ key, value });
+        });
+        return () => {
+            held = false;
+            stop();
+            setState(null);
+        };
     }, [key, asks]);
     // (An answer of the query before this one is not this one's.)
     return asks && state && state.key === key ? state.value : undefined;
