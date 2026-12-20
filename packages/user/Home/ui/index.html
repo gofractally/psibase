@@ -52,6 +52,8 @@
                 <span id="win" hidden></span>
                 <!-- Somebody is trying to reach the account in an app whose page is not open (the introducer): who, and which app. The dock's own word; nothing of what was sent. -->
                 <button id="intro" class="btn" type="button" data-do="intro" aria-haspopup="true" aria-expanded="false" aria-controls="panel-intro" hidden></button>
+                <!-- THE BELL: what the apps the person added would tell them now, each in the one form every app says its badge in (src/alerts-panel.ts). Its number is of the notices not seen on this device. Not there while nothing can be said of any app: nobody signed in, or the chain's time is not known (src/badges-home.ts). -->
+                <button id="alerts" class="btn" type="button" aria-label="Alerts" aria-haspopup="true" aria-expanded="false" aria-controls="panel-alerts" hidden></button>
                 <button id="me" class="btn" type="button" data-do="account" aria-haspopup="true" aria-expanded="false" aria-controls="panel-me"></button>
             </div>
         </header>
@@ -60,6 +62,7 @@
         <section id="panel-net" class="panel" aria-label="Apps of this network"></section>
         <section id="panel-me" class="panel" aria-label="Your account"></section>
         <section id="panel-intro" class="panel" aria-label="Waiting for you"></section>
+        <section id="panel-alerts" class="panel" aria-label="Alerts"></section>
         <main id="stage">
             <!-- THE DOCK'S QUESTION WHEN AN APP ASKS TO SUBMIT TRANSACTIONS IN THE BACKGROUND: a sheet of the dock's own over the stage, the stage's first child (src/background.tsx). -->
             <div id="bg-root"></div>
