@@ -1,0 +1,4 @@
+query($token: Int!, $trustee: String!, $beneficiary: String!, $kind: Int!, $tag: UInt64!, $first: Int!) {
+  user
+  addressHistory(token: $token, trustee: $trustee, beneficiary: $beneficiary, kind: $kind, tag: $tag, first: $first) { edges { cursor node { kind tokenId fromHolder fromOwner toHolder toOwner effect amount memo time fromKind toKind waitingTag sentMemo by } } pageInfo { hasNextPage endCursor } }
+}

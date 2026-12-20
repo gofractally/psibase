@@ -303,7 +303,7 @@ fn metering(chain: psibase::Chain) -> Result<(), psibase::Error> {
 
     // Fuel cannot be taken back out by its owner, nor by whoever paid it in.
     assert_error(
-        Tokens::push_from(&chain, PRODUCER_ACCOUNT).transfer(
+        super::helpers::moved(Tokens::push_from(&chain, PRODUCER_ACCOUNT).transfer(
             token,
             fuel_address(PRODUCER_ACCOUNT, None),
             Address::own(PRODUCER_ACCOUNT),
@@ -312,7 +312,7 @@ fn metering(chain: psibase::Chain) -> Result<(), psibase::Error> {
             vec![],
             psibase::services::tokens::TransferFlags::NONE,
             psibase::services::tokens::Terms::NONE,
-        ),
+        )),
         "",
     );
 
@@ -415,7 +415,8 @@ fn the_systems_writes_are_bytes_nobody_paid_for(
     chain.start_block_after(MicroSeconds::from_ticks(15_000_000));
     let records = super::helpers::records(&chain);
     // (The producer account has fuel, and bob holds the token: the
-    // transfer stores nothing of its own.)
+    // transfer stores nothing of its own BUT ITS ENTRY IN THE TOKEN
+    // SERVICE'S HISTORY LOG, which is the sender's to pay for.)
     let bob = account!("bob");
     let sent = send(&chain, token, PRODUCER_ACCOUNT, bob, 1_0000);
     sent.get()?;
@@ -446,7 +447,7 @@ fn the_systems_writes_are_bytes_nobody_paid_for(
         Vec::<i64>::new()
     );
     assert_eq!(super::helpers::stored_after(&sent.trace), 0);
-    assert_eq!(user, 0);
+    assert_eq!(user, i128::from(super::helpers::TRANSFER_LOG));
     chain.finish_block();
 
     let disk_after = get_disk_state(&chain);
@@ -539,9 +540,11 @@ fn fees_are_owed_at_settlement_and_paid_on_request(
     let before = records(&chain);
     let first = send(&chain, token, alice, bob, 1);
     first.get()?;
+    // (Her escrow is taken by a transfer of the billing service's own,
+    // whose log entry is stored on the system's account too.)
     assert_eq!(
         system_writes(&before, &chain, &first.trace),
-        vec![row_bytes(alice)]
+        vec![row_bytes(alice), super::helpers::TRANSFER_LOG]
     );
     let before = records(&chain);
     let transfer = send(&chain, token, alice, bob, 1);
@@ -588,7 +591,7 @@ fn fees_are_owed_at_settlement_and_paid_on_request(
 
     // The receiver takes part of what was paid, then the rest. Nobody else can.
     let withdraw = |who: AccountNumber, amount: u64| {
-        Tokens::push_from(&chain, who).transfer(
+        super::helpers::moved(Tokens::push_from(&chain, who).transfer(
             token,
             fees_address(FEES),
             Address::own(who),
@@ -597,7 +600,7 @@ fn fees_are_owed_at_settlement_and_paid_on_request(
             vec![],
             psibase::services::tokens::TransferFlags::NONE,
             psibase::services::tokens::Terms::NONE,
-        )
+        ))
     };
     assert_error(withdraw(alice, 1), "");
     withdraw(FEES, 1).get()?;
@@ -665,12 +668,17 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(
     };
     // (What the token service's rows are billed as, in all: the escrow's
     // row is the one that goes when a reserve's escrow is taken whole.)
-    let tokens_rows_bytes = || {
+    // (The address rows are the token service's table 3. A TRANSFER ALSO
+    // WRITES ITS ENTRY IN THE TOKEN SERVICE'S HISTORY LOG, tables 100 to
+    // 104, in the same state: counted apart.)
+    let tokens_table_bytes = |table: u16| {
         super::helpers::rows_bytes(&super::helpers::rows_under(
             &chain,
-            &psio::to_key(&Tokens::SERVICE),
+            &psio::to_key(&(Tokens::SERVICE, table)),
         ))
     };
+    let tokens_rows_bytes = || tokens_table_bytes(3);
+    let tokens_log_bytes = || (100u16..=104).map(tokens_table_bytes).sum::<i64>();
     let mut guess = quote(super::helpers::TRANSACTION_RECORD as u64)?;
     let mut emptied = None;
 
@@ -727,7 +735,7 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(
             .get()?;
         assert!(reserve_row(&chain, alice, "games").is_none());
         top_up(guess)?;
-        let tokens_rows = tokens_rows_bytes();
+        let (tokens_rows, tokens_log) = (tokens_rows_bytes(), tokens_log_bytes());
         let before = super::helpers::records(&chain);
         let billed = Wrapper::push_from(&chain, alice).bill_to_sub("games".to_string());
         if billed.trace.error.is_some() {
@@ -746,12 +754,13 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(
                 system_writes(&before, &chain, &billed.trace),
                 super::helpers::stored_after(&billed.trace),
                 tokens_rows - tokens_rows_bytes(),
+                tokens_log_bytes() - tokens_log,
             ));
             break;
         }
         guess -= left;
     }
-    let (writes, after, escrow_row) =
+    let (writes, after, escrow_row, log_rows) =
         emptied.expect("no transaction took exactly what the reserve held");
     // What the reserve's row of fuel is billed as (it is not there now).
     let credit_row = super::helpers::table_row_bytes::<_, crate::tables::tables::CreditTable>(
@@ -762,8 +771,8 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(
             credit: 0,
         },
     );
-    println!("system writes, reserve used up: {writes:?}, after settlement {after}; the reserve's row is {credit_row} billed bytes, its escrow's row in tokens {escrow_row}");
-    assert!(credit_row > 0 && escrow_row > 0);
+    println!("system writes, reserve used up: {writes:?}, after settlement {after}; the reserve's row is {credit_row} billed bytes, its escrow's row in tokens {escrow_row}, the log rows of the transfer that took it {log_rows}");
+    assert!(credit_row > 0 && escrow_row > 0 && log_rows > 0);
     // Its credit row written and its escrow's row freed by the transfer
     // that took it, both on the system's account while the transaction
     // ran: the net is the difference of the two rows' figures (they were
@@ -772,7 +781,9 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(
     // settlement, which `Transact` tells for the capacity curve after it
     // (gofractally/psibase#2437: it was three notices of a write, +, -
     // and -).
-    assert_eq!(writes, vec![credit_row - escrow_row]);
+    // (And the log rows of that transfer, which the token service writes
+    // in its own state: the system's too, here.)
+    assert_eq!(writes, vec![credit_row - escrow_row + log_rows]);
     assert_eq!(after, -credit_row);
     assert!(
         reserve_row(&chain, alice, "games").is_none(),
@@ -1550,7 +1561,7 @@ fn billing_takes_only_a_token_whose_issuer_gave_up_freezing_and_taking(
             "token is unfreezable",
         );
         assert_error(
-            issuer_as.transfer(
+            super::helpers::moved(issuer_as.transfer(
                 token,
                 address,
                 Address::own(issuer),
@@ -1559,7 +1570,7 @@ fn billing_takes_only_a_token_whose_issuer_gave_up_freezing_and_taking(
                 vec![],
                 psibase::services::tokens::TransferFlags::NONE,
                 psibase::services::tokens::Terms::NONE,
-            ),
+            )),
             "not authorized",
         );
     }
@@ -1724,13 +1735,26 @@ fn whoever_sweeps_a_cancelled_token_is_not_credited_rows_it_did_not_pay_for(
     // block, which is not the same from one block to the next:
     // gofractally/psibase#2509.)
     let tokens_rows = || super::helpers::rows_under(&chain, &psio::to_key(&Tokens::SERVICE));
+    // (THE TOKEN SERVICE LOGS EACH SWEPT ROW THAT HELD FUNDS: an entry of
+    // its history log, in its tables 100 to 104, which the sweeper's
+    // transaction writes and so pays for.)
+    let log_rows = || -> Vec<(Vec<u8>, usize)> {
+        (100u16..=104)
+            .flat_map(|table| {
+                super::helpers::rows_under(&chain, &psio::to_key(&(Tokens::SERVICE, table)))
+            })
+            .collect()
+    };
+    let logged = std::cell::Cell::new(0i64);
     let sweep = |rows: Vec<Address>| {
         let (fuel, before, owed) = (fuel_of(&chain, sweeper).value, tokens_rows(), fees(&chain));
+        let log_before = super::helpers::rows_bytes(&log_rows());
         let swept = Tokens::push_from(&chain, sweeper).sweep(doomed, rows, vec![], vec![], false);
         let user = swept.trace.storage_settled().expect("settled").user;
         swept.get().unwrap();
         let owed = fees(&chain) - owed;
         let after = tokens_rows();
+        logged.set(logged.get() + super::helpers::rows_bytes(&log_rows()) - log_before);
         let gone: Vec<_> = before
             .iter()
             .filter(|row| !after.iter().any(|kept| kept.0 == row.0))
@@ -1807,14 +1831,25 @@ fn whoever_sweeps_a_cancelled_token_is_not_credited_rows_it_did_not_pay_for(
         first < 0 && second < 0,
         "the sweeper was credited tokens: {first}, {second}"
     );
-    // And it holds no reserved disk for it.
+    // And it holds no reserved disk for it: what it paid for is the log
+    // entries of the sixteen funded rows it swept, to the byte (each the
+    // same: a log row and an index row of each kind for the row's two
+    // accounts), and nothing for the rows it freed.
     use crate::tables::tables::DiskAccountTable;
     let held = chain
         .open::<_, DiskAccountTable>()
         .get_index_pk()
         .get(&sweeper)
         .unwrap_or_default();
-    assert_eq!((held.reserved, held.paid, held.cost_basis), (0, 0, 0));
+    println!(
+        "sweeper: the log entries of the swept rows are {} billed bytes; it holds {held:?}",
+        logged.get()
+    );
+    let entry = (psibase::storage_cost(19, 46)
+        + 2 * psibase::storage_cost(27, 0)
+        + 2 * psibase::storage_cost(31, 0)) as i64;
+    assert_eq!(logged.get(), 16 * entry, "sixteen entries of {entry}");
+    assert_eq!((held.reserved, held.cost_basis), (0, 0));
     // Nothing went to the fee receiver for the bytes: they are in the
     // pool, for the accounts that have paid for disk.
     assert!(
@@ -1823,6 +1858,19 @@ fn whoever_sweeps_a_cancelled_token_is_not_credited_rows_it_did_not_pay_for(
     );
     let pool = super::disk::pool(&chain);
     println!("sweeper: the pool holds {} bytes", pool.bytes);
-    assert_eq!(pool.bytes as i64, 2 * eight);
+    // EVERY BYTE THE SWEEPS FREED IS ACCOUNTED FOR ONCE: netted against
+    // what the same transaction wrote (the log entries of the rows it
+    // swept), or in the pool. So what the sweeper holds as paid is its
+    // log entries less what was netted, and the pool has the rest of the
+    // sixteen rows; and it is never in credit for rows it did not pay for.
+    let netted = 2 * eight - pool.bytes as i64;
+    println!(
+        "sweeper: of {} bytes freed, {netted} were netted against the {} it wrote; it holds {} as paid",
+        2 * eight,
+        logged.get(),
+        held.paid
+    );
+    assert!(netted > 0 && netted < 2 * eight, "{netted}");
+    assert_eq!(held.paid as i64, logged.get() - netted);
     Ok(())
 }

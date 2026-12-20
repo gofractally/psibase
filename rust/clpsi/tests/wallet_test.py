@@ -1004,6 +1004,25 @@ def c4_issuer(alice, bob):
     check(theirs['issuer'] == 'bob' and theirs['issuer_sees_all'] is True and theirs['open_to_all'] is False and theirs['label'] == 'bob.club',
           'create_named: bob issues bob.club, which lets its issuer see all and choose its holders')
     check([e['node']['id'] for e in a.call('issued_tokens', PAGE)['edges']] == [token], 'alice issues her own token and not bob\'s')
+
+    # THE RECORD OF EVERY TRANSFER OF IT, kept for its issuer: a token
+    # created to let its issuer see all keeps it from its creation (the
+    # one action), and its issuer turns it off and on (`set_history`).
+    # Where it keeps none, that is an answer (`kept` false) and no failure.
+    check(theirs['keeps_history'] is True, 'create_named: a token that lets its issuer see all keeps a record of its transfers from the start')
+    check(b.call('token_history', {'token': theirs['id'], 'page': {'first': 5}})['kept'] is True,
+          'token_history: the record is kept, and is read')
+    b.drain()
+    b.call('set_history', {'token': theirs['id'], 'on': False})
+    b.wait('issued_changed', 20)
+    check(b.call('token', {'id': theirs['id']})['keeps_history'] is False, 'set_history: off, and the token says so')
+    none = b.call('token_history', {'token': theirs['id'], 'page': {'first': 5}})
+    check(none['kept'] is False and none['rows']['edges'] == [], 'token_history: a token that keeps no record answers that, with no rows: %r' % none)
+    check(a.fails('set_history', {'token': theirs['id'], 'on': True}) is not None, 'set_history is the issuer\'s alone')
+    b.drain()
+    b.call('set_history', {'token': theirs['id'], 'on': True})
+    b.wait('issued_changed', 20)
+    check(b.call('token', {'id': theirs['id']})['keeps_history'] is True, 'set_history: on again')
     check(a.fails('set_flag', {'token': theirs['id'], 'flag': 'unrecallable', 'enabled': True}) is not None,
           'a token\'s settings are its issuer\'s alone')
 

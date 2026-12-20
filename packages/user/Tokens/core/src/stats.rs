@@ -35,6 +35,23 @@ pub struct Stats {
 }
 
 /// What a movement is, for the totals.
+/// A TOKEN'S TOTALS AT THE CLOSE OF A DAY ON WHICH IT MOVED (cumulative):
+/// the value of a day's row (`Ledger::close_day`). A day's own figures
+/// are the difference between two consecutive days' rows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DayTotals {
+    pub transfers: u64,
+    pub volume: u128,
+    pub moves: u64,
+    pub moved: u128,
+    pub holders: u32,
+    pub issued: Amount,
+    pub retired: Amount,
+}
+
+/// How many of a token's expired day rows each newly closed day removes.
+pub const PRUNE_DAYS_PER_CLOSE: u32 = 2;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Counted {
     /// The funds are another account's now.

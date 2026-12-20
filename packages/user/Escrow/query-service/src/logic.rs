@@ -74,7 +74,7 @@ pub fn roles(asker: Account, parties: &Parties) -> Vec<&'static str> {
     roles
 }
 
-/// One stored `transferred` event of the token service.
+/// One transfer of the token service's history log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Transfer {
     pub rowid: u64,
@@ -92,7 +92,13 @@ pub struct Transfer {
 /// One stored `stepped` event of the escrow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stepped {
+    /// The event's row in the stored history: what the read of it is
+    /// paged by, and nothing else.
     pub rowid: u64,
+    /// THE STEP'S PLACE IN HISTORY: the number of the chain's sequence the
+    /// escrow took when it emitted the event. The token service's
+    /// transfers are numbered from the same sequence.
+    pub seq: u64,
     pub token: u32,
     pub parties: Parties,
     pub by: Account,
@@ -114,6 +120,16 @@ fn number(row: &Json, name: &str) -> Result<u64, String> {
     v.as_u64()
         .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
         .or_else(|| v.as_bool().map(u64::from))
+        .ok_or_else(|| format!("{name}: not a number"))
+}
+
+/// A 64-bit number a stored event's column holds as a signed number (a
+/// bare number, or its digits): its bits.
+fn signed(row: &Json, name: &str) -> Result<u64, String> {
+    let v = &row[name];
+    v.as_i64()
+        .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+        .map(|stored| stored as u64)
         .ok_or_else(|| format!("{name}: not a number"))
 }
 
@@ -203,48 +219,27 @@ pub const fn stored(number: u64) -> i64 {
     number as i64
 }
 
-/// A tag column of the token service's stored transfer: the tag's 64
-/// bits as a signed number (0 for no tag), as a number or as its digits.
-fn tag(row: &Json, name: &str) -> Result<u64, String> {
-    let v = &row[name];
-    v.as_i64()
-        .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
-        .map(|stored| stored as u64)
-        .ok_or_else(|| format!("{name}: not a tag"))
-}
-
-fn address(
-    row: &Json,
-    trustee: &str,
-    beneficiary: &str,
-    kind: &str,
-    tag_column: &str,
-) -> Result<Addr, String> {
-    Ok(Addr {
-        trustee: account(row, trustee)?,
-        beneficiary: account(row, beneficiary)?,
-        kind: number(row, kind)? as u8,
-        tag: tag(row, tag_column)?,
-    })
-}
-
-/// The rows of the token service's `eventsOf`: a JSON array.
-pub fn transfers_from_json(json: &str) -> Result<Vec<Transfer>, String> {
-    let rows: Vec<Json> = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    rows.iter()
-        .map(|row| {
-            Ok(Transfer {
-                rowid: rowid(row)?,
-                token: number(row, "token_id")? as u32,
-                from: address(row, "a", "b", "from_kind", "from_tag")?,
-                to: address(row, "c", "d", "to_kind", "to_tag")?,
-                amount: number(row, "amount")?,
-                memo: text(row, "memo")?.to_string(),
-                data: bytes(row, "data")?,
-                by: account(row, "by")?,
-            })
-        })
-        .collect()
+impl Transfer {
+    /// A transfer as the token service's `transfersIn` answers it. Its
+    /// place in history (`rowid`) is its number.
+    pub fn of(t: &r_tokens::TransferRecord) -> Transfer {
+        let addr = |a: &psibase::services::tokens::Address| Addr {
+            trustee: a.trustee.value,
+            beneficiary: a.beneficiary.value,
+            kind: a.kind.0,
+            tag: a.tag.0,
+        };
+        Transfer {
+            rowid: t.seq.0,
+            token: t.token_id,
+            from: addr(&t.from),
+            to: addr(&t.to),
+            amount: t.amount,
+            memo: t.memo.clone(),
+            data: t.data.clone(),
+            by: t.by.value,
+        }
+    }
 }
 
 /// The rows of the escrow's stored `stepped` events: a JSON array.
@@ -254,6 +249,7 @@ pub fn stepped_from_json(json: &str) -> Result<Vec<Stepped>, String> {
         .map(|row| {
             Ok(Stepped {
                 rowid: rowid(row)?,
+                seq: signed(row, "seq")?,
                 token: number(row, "token_id")? as u32,
                 parties: Parties {
                     buyer: account(row, "buyer")?,
@@ -292,6 +288,8 @@ pub enum What {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
+    /// The entry's place in history: its number of the chain's sequence
+    /// (a transfer's `Seq`, a step's `seq`).
     pub rowid: u64,
     pub what: What,
     /// The transfer, for `Paid` and `Moved`.
@@ -340,11 +338,13 @@ pub fn entry_of(escrow: Account, t: Transfer) -> Entry {
     }
 }
 
-/// THE MERGE: both lists in the order of the chain's history events.
+/// THE MERGE: both lists in the order things happened, which is the
+/// order of their numbers: the token service numbers its transfers from
+/// the chain's sequence and the escrow its own events from the same.
 pub fn merge(escrow: Account, transfers: Vec<Transfer>, stepped: Vec<Stepped>) -> Vec<Entry> {
     let mut entries: Vec<Entry> = transfers.into_iter().map(|t| entry_of(escrow, t)).collect();
     entries.extend(stepped.into_iter().map(|s| Entry {
-        rowid: s.rowid,
+        rowid: s.seq,
         what: What::Said(s),
         transfer: None,
     }));

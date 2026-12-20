@@ -394,7 +394,7 @@ impl Chain for Node {
                 may_proxy: 0,
             },
         ))
-        .map(|id| id.unwrap())
+        .map(|done| done.token().unwrap())
     }
     fn mint(&mut self, token: Tid, amount: Amount, memo: &str) -> Result<()> {
         token_err(self.l.push(
@@ -501,6 +501,7 @@ impl Node {
                 },
             )
             .unwrap()
+            .token()
             .unwrap();
         self.l
             .push(

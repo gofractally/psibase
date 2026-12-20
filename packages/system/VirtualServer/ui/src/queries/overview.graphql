@@ -1,0 +1,3 @@
+{
+  overview { billing tokenLabel cpuText cpuUsagePct netText netUsagePct cpu net capacity inUse reserved system pool left capacityText inUseText reservedText systemText poolText leftText allocatedPct spot spotText surge surgeText surgeOn surgePct index indexText indexWindow block }
+}

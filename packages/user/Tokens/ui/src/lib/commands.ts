@@ -188,6 +188,13 @@ export const commands = {
             may_proxy: mayProxy,
         }),
     ),
+    // The record of every transfer of a token whose issuer sees all, kept
+    // for its issuer: turned on (it lists the transfers made from then
+    // on) or off. The issuer's.
+    setHistory: command("set_history", (token: TID, on: boolean) => ({
+        token,
+        on,
+    })),
     // A token's icon: the image's bytes and its type. THE PLUGIN DOES THE
     // STORING: it keeps the image in the account's own files (the Files
     // app, which asks the person once to let the wallet keep files) and
