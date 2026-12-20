@@ -4,6 +4,7 @@
 
 use crate::api::live::{self, Inbox, Letter, Row, Sent};
 use crate::api::Message;
+use std::cell::Cell;
 use std::rc::Rc;
 
 /// A folder as it was read, and when (this device's clock, milliseconds since 1970).
@@ -24,6 +25,10 @@ pub struct Root {
     pub sent: Result<Option<Read<Vec<Message>>>, String>,
     /// The letters the account sent here that are not stored yet, the newest first.
     pub pending: Rc<Vec<Message>>,
+    /// A resolver was asked for a folder that was not read yet: whoever runs
+    /// the query reads it and runs the query again.
+    missed_inbox: Cell<bool>,
+    missed_sent: Cell<bool>,
 }
 
 pub fn row(letter: &Message, pending: bool) -> Row {
@@ -41,6 +46,27 @@ pub fn row(letter: &Message, pending: bool) -> Row {
 }
 
 impl Root {
+    pub fn of(
+        user: &str,
+        inbox: Result<Option<Read<crate::api::Inbox>>, String>,
+        sent: Result<Option<Read<Vec<Message>>>, String>,
+        pending: Rc<Vec<Message>>,
+    ) -> Root {
+        Root {
+            user: user.to_string(),
+            inbox,
+            sent,
+            pending,
+            missed_inbox: Cell::new(false),
+            missed_sent: Cell::new(false),
+        }
+    }
+
+    /// The folders the query asked for that were not read yet: (the inbox, the letters sent).
+    pub fn missed(&self) -> (bool, bool) {
+        (self.missed_inbox.get(), self.missed_sent.get())
+    }
+
     fn signed_in(&self) -> Result<(), String> {
         match self.user.is_empty() {
             true => Err(live::NOT_SIGNED_IN.to_string()),
@@ -60,6 +86,7 @@ impl Root {
     /// a letter now, else with why the read failed.
     fn inbox(&self) -> Result<Option<Inbox>, String> {
         self.signed_in()?;
+        self.missed_inbox.set(matches!(self.inbox, Ok(None)));
         Ok(self.inbox.clone()?.map(|read| Inbox {
             letters: read
                 .what
@@ -77,6 +104,7 @@ impl Root {
     /// they were not read yet. It fails as `inbox` does.
     fn sent(&self) -> Result<Option<Sent>, String> {
         self.signed_in()?;
+        self.missed_sent.set(matches!(self.sent, Ok(None)));
         Ok(self.sent.clone()?.map(|read| Sent {
             letters: self
                 .pending
@@ -99,6 +127,10 @@ impl Root {
             row: row(letter, pending),
             body: letter.body.clone(),
         };
+        // (A letter's own place can be opened first: its text is in the inbox, which is then read.)
+        if matches!(self.inbox, Ok(None)) {
+            self.missed_inbox.set(true);
+        }
         let inbox = self.inbox.as_ref().ok().and_then(Option::as_ref);
         let sent = self.sent.as_ref().ok().and_then(Option::as_ref);
         inbox

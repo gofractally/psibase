@@ -150,6 +150,18 @@ interface! {
         fn send(to: String, subject: String, body: String, in_reply_to: String) -> Sent;
         /// The letter was opened on this device. Kept on the device only.
         fn mark_read(id: String);
+        /// A LIVE QUERY of this app's own view, prepared against the schema
+        /// of [`live`]: answered now and again whenever what it selects
+        /// changes in what the plugin holds. A folder it selects that was
+        /// not read yet is read first. Every answer says `followed: false`:
+        /// nothing tells the plugin of a new letter.
+        fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
+        /// READ AGAIN NOW what the plugin holds, and the inbox in any case:
+        /// the person asked, or Mail's view came to the front. The open
+        /// queries are answered with what was read. While a read is under
+        /// way this waits for it and starts no second one. It fails where
+        /// the inbox could not be read; what was held then stays.
+        fn check();
         /// What waits for the person in Mail, for the app's icon
         /// (`psibase_client_plugin::badge`). `count`: the letters of the
         /// inbox that were opened by the vault and not yet opened by the

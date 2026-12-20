@@ -18,27 +18,21 @@
 //!   Mail's service answers no time), so it leaves no letter out for its
 //!   time and keeps the eight newest by what they say.
 //! - WHAT THE PLUGIN KNOWS is the inbox AS IT WAS LAST READ, kept in
-//!   memory for the account signed in ([`keep`]): read by `inbox` (a view
-//!   asked), and once by `badge` where nothing was read for the account
-//!   yet. NOTHING TELLS THE PLUGIN OF A NEW LETTER (the service has no
+//!   memory for the account signed in ([`crate::store`], the one place the
+//!   live queries are answered from too): read when a view asks, and once
+//!   by `badge` where nothing was read for the account yet. NOTHING TELLS THE PLUGIN OF A NEW LETTER (the service has no
 //!   events, and a later letter of a pair changes only its sender's file),
 //!   and nothing here reads a clock or starts a timer: with Mail closed
 //!   the count stands as of the last read. Nothing read, or not readable:
 //!   0 and no notices.
 //!
 //! THE KEEPER (`badge::say`) is handed the value after each read of the
-//! inbox ([`read`]) and when a letter is opened ([`opened`]).
+//! inbox and when a letter is opened (both in [`crate::store`]).
 
 use crate::api::{Inbox, Message};
-use crate::letters;
-use psibase_client_plugin::badge::{self, Badge, Notice};
+use crate::{letters, store};
+use psibase_client_plugin::badge::{Badge, Notice};
 use psibase_client_plugin::Result;
-use std::cell::RefCell;
-
-thread_local! {
-    /// The inbox as it was last read, and the account it is of.
-    static HELD: RefCell<Option<(String, Inbox)>> = const { RefCell::new(None) };
-}
 
 /// A NOTICE'S ID, FROM THE LETTER ITSELF: the time the letter says in
 /// milliseconds (44 bits: to the year 2527, and a later time is that), then
@@ -84,63 +78,33 @@ pub fn of(inbox: &Inbox) -> Result<Badge> {
 
 /// Whether an inbox of `user` is held.
 pub fn holds(user: &str) -> bool {
-    HELD.with(|held| held.borrow().as_ref().is_some_and(|(of, _)| of == user))
+    store::inbox(user).is_some()
 }
 
 /// The inbox of `user` as it was read now: what the badge is said from
 /// until the next read.
 pub fn keep(user: &str, inbox: &Inbox) {
-    HELD.with(|held| *held.borrow_mut() = Some((user.to_string(), inbox.clone())));
+    store::keep_inbox(user, inbox);
 }
 
 /// THE BADGE OF `user` AS IT IS NOW: of the inbox held for that account;
 /// with none held, what the plugin knows: nothing.
 pub fn now(user: &str) -> Result<Badge> {
-    HELD.with(|held| match held.borrow().as_ref() {
-        Some((of_user, inbox)) if of_user == user => of(inbox),
-        _ => Ok(Badge::default()),
-    })
-}
-
-/// The inbox of `user` was read: it is kept, and the keeper is handed the
-/// badge, which it says to the views only where it is another than the
-/// account was last told.
-pub fn read(user: &str, inbox: &Inbox) -> Result<()> {
-    keep(user, inbox);
-    badge::say(user, &now(user)?);
-    Ok(())
+    match store::inbox(user) {
+        Some(inbox) => of(&inbox),
+        None => Ok(Badge::default()),
+    }
 }
 
 /// `user` opened the letter `id` (32 hex digits) on this device: in the
 /// inbox held it waits no longer, and the keeper is handed the badge. With
 /// no inbox held for the account there is nothing to say.
 pub fn opened(user: &str, id: &str) -> Result<()> {
-    let known = HELD.with(|held| match held.borrow_mut().as_mut() {
-        Some((of_user, inbox)) if of_user == user => {
-            for letter in inbox.letters.iter_mut().filter(|letter| letter.id == id) {
-                letter.unread = false;
-            }
-            true
-        }
-        _ => false,
-    });
-    if known {
-        badge::say(user, &now(user)?);
-    }
-    Ok(())
-}
-
-/// `user` is the account signed in now (empty: nobody): an inbox held of
-/// another account is dropped. Nobody is told anything by this: the badge
-/// of the new account is said when its inbox was read.
-pub fn signed_in(user: &str) {
-    if !holds(user) {
-        HELD.with(|held| *held.borrow_mut() = None);
-    }
+    store::opened(user, id)
 }
 
 /// Nothing is held: a module as new (the tests' played host starts one).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn forget() {
-    HELD.with(|held| *held.borrow_mut() = None);
+    store::forget();
 }

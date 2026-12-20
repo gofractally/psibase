@@ -18,8 +18,12 @@
 //!   ([`letters::is_for`]), since the service says a hashed sender by the
 //!   text of its number and the letter says it by name.
 //! - READ STATE is a table on the device. Opening signs nothing.
-//! - THE BADGE ([`badge`]) is said from the inbox as it was last read,
-//!   which the plugin keeps in memory for the account signed in.
+//! - WHAT IS HELD ([`store`]): the inbox and the letters sent as they were
+//!   last read, in memory, for the account signed in. A view reads them as
+//!   LIVE QUERIES (`live`, the schema of [`api::live`], answered by
+//!   [`query`]); nothing tells the plugin of a new letter, so a view says
+//!   when to read again (`check`).
+//! - THE BADGE ([`badge`]) is said from the inbox held.
 //!
 //! EVERY CALL IS THIS APP'S OWN VIEW'S (the page, the terminal view): what
 //! is answered is the account's opened letters, and no other app's page or
@@ -30,14 +34,17 @@ pub use mail_client_api as api;
 pub mod badge;
 pub mod letters;
 pub mod query;
+pub mod store;
 
 use api::{ApiHandler, Inbox, Message, Outbox, ReadState, Sent, MAX_READ, OWN_COPY, OWN_KEY};
 use ipfs_client_api as files;
 use key_roots_client_api as roots;
 use psibase_client_plugin::badge as pcp_badge;
 use psibase_client_plugin::host::{self, AppKey, DecapItem, MAX_APP_ITEMS};
+use psibase_client_plugin::live::Live;
 use psibase_client_plugin::{envelope, kind, Error, Remote, Result, Table};
 use serde_json::Value;
+use std::cell::Cell;
 
 struct Mail;
 
@@ -217,7 +224,7 @@ async fn read_ids(user: &str) -> Result<Vec<Vec<u8>>> {
 
 /// THE INBOX OF `user`, READ: who left a notice, each one's file for this
 /// account from THEIR files, and what the vault opens of them.
-async fn read_inbox(user: &str) -> Result<Inbox> {
+pub(crate) async fn read_inbox(user: &str) -> Result<Inbox> {
     // WHO LEFT A NOTICE, and each one's file for this account, from THEIR files.
     let mut boxes: Vec<(String, Vec<u8>)> = Vec::new();
     let mut unopened = 0u32;
@@ -269,19 +276,114 @@ async fn read_inbox(user: &str) -> Result<Inbox> {
     })
 }
 
+/// THE LETTERS `user` WROTE, READ: its own files, and what the vault opens of them. The newest first.
+pub(crate) async fn read_sent(user: &str) -> Result<Vec<Message>> {
+    let Some(entries) = files().app_list(api::OUT_FOLDER.to_string()).await? else {
+        return Ok(Vec::new());
+    };
+    let mut boxes: Vec<(String, Vec<u8>)> = Vec::new();
+    for entry in entries.into_iter().filter(|entry| entry.kind == "file") {
+        let Some(bytes) = files().app_read(api::outbox_path(&entry.name)).await? else {
+            continue;
+        };
+        if let Ok(outbox) = psio::from_pssz::<Outbox>(&bytes) {
+            boxes.extend(
+                outbox
+                    .letters
+                    .into_iter()
+                    .map(|sealed| (entry.name.clone(), sealed.own_box)),
+            );
+        }
+    }
+    let parts: Vec<Option<([u8; 33], &[u8])>> = boxes
+        .iter()
+        .map(|(_, sealed)| letters::split(sealed))
+        .collect();
+    let ephs: Vec<[u8; 33]> = parts.iter().flatten().map(|(eph, _)| *eph).collect();
+    let mut answered = secrets(AppKey::plain(OWN_KEY), OWN_COPY, &ephs)
+        .await?
+        .into_iter();
+    let mut found = Vec::new();
+    for ((to, _), part) in boxes.iter().zip(&parts) {
+        let opened = part.and_then(|(_, boxed)| {
+            let secret = answered.next()?;
+            letters::open(&secret, OWN_COPY, boxed)
+        });
+        if let Some(letter) = opened.filter(|letter| letters::is_for(letter, user, to)) {
+            found.push(letters::message(&letter, false));
+        }
+    }
+    Ok(letters::newest_first(found))
+}
+
+/// One answer of a live query: the query run over what is held, after the
+/// folders it selects were read where they were not held. A query that was
+/// just opened reads again what could not be read before.
+async fn evaluate(query: &[u8], opened: &Cell<bool>) -> Result<Live> {
+    let user = host::user();
+    if opened.replace(false) {
+        store::forget_failures(&user);
+    }
+    let limits = psio::graphql::Limits::default();
+    let mut root = store::root(&user);
+    let mut answer = psio::graphql::service::answer(&root, query, &limits);
+    let (inbox, sent) = root.missed();
+    if !user.is_empty() && (inbox || sent) {
+        // (A read that fails is the folder's answer: the query says why. Nothing is asked twice.)
+        if inbox {
+            let _ = store::load_inbox(&user, false, true).await;
+        }
+        if sent {
+            let _ = store::load_sent(&user, false).await;
+        }
+        root = store::root(&user);
+        answer = psio::graphql::service::answer(&root, query, &limits);
+    }
+    Ok(Live {
+        // (A letter is a file, not a row of the chain: no block is its.)
+        block: 0,
+        pending: !root.pending.is_empty(),
+        // (Nothing tells the plugin of a new letter: the answer is as of the last read.)
+        followed: false,
+        answer,
+    })
+}
+
 impl ApiHandler for Mail {
     async fn login(&self, user: String, _service: String, _chain: String) -> Result<()> {
         // (What is held of another account is nobody's to be told now.)
-        badge::signed_in(&user);
+        store::signed_in(&user);
         Ok(())
     }
 
     async fn inbox(&self) -> Result<Inbox> {
         let user = own_view()?;
-        let inbox = read_inbox(&user).await?;
-        // (The badge is said from this read; the event goes out only where the value is another.)
-        badge::read(&user, &inbox)?;
-        Ok(inbox)
+        // (A view asked: it is read now. The badge is said from this read.)
+        store::load_inbox(&user, true, true).await?;
+        store::inbox(&user)
+            .map(|inbox| (*inbox).clone())
+            .ok_or_else(|| Error::new("the inbox could not be read"))
+    }
+
+    async fn live(&self, query: Vec<u8>) -> Result<Live> {
+        if !may_call(&host::origin(), &host::sender(), &host::service()) {
+            return Err(Error::new(
+                "Mail's own page only: an account's letters are read there",
+            ));
+        }
+        let opened = Cell::new(true);
+        let changed = store::changed();
+        psibase_client_plugin::live::serve(&changed, || evaluate(&query, &opened)).await
+    }
+
+    async fn check(&self) -> Result<()> {
+        let user = own_view()?;
+        // WHAT IS HELD IS READ AGAIN, and the inbox in any case. (A read under way is the read.)
+        let inbox = store::load_inbox(&user, true, true).await;
+        if store::sent(&user).is_some() {
+            store::load_sent(&user, true).await?;
+        }
+        inbox
     }
 
     async fn badge(&self) -> Result<pcp_badge::Badge> {
@@ -298,52 +400,18 @@ impl ApiHandler for Mail {
         }
         // ONE READ WHEN IT STARTS FOR AN ACCOUNT: nothing is held of this account yet. Where it cannot be
         // read (the vault is locked, the node does not answer), the plugin knows nothing: 0 and no notices.
-        if !badge::holds(&user) {
-            if let Ok(inbox) = read_inbox(&user).await {
-                badge::keep(&user, &inbox);
-            }
+        if store::inbox(&user).is_none() {
+            let _ = store::load_inbox(&user, false, false).await;
         }
         pcp_badge::answer(&user, badge::now(&user)?)
     }
 
     async fn sent(&self) -> Result<Vec<Message>> {
         let user = own_view()?;
-        let Some(entries) = files().app_list(api::OUT_FOLDER.to_string()).await? else {
-            return Ok(Vec::new());
-        };
-        let mut boxes: Vec<(String, Vec<u8>)> = Vec::new();
-        for entry in entries.into_iter().filter(|entry| entry.kind == "file") {
-            let Some(bytes) = files().app_read(api::outbox_path(&entry.name)).await? else {
-                continue;
-            };
-            if let Ok(outbox) = psio::from_pssz::<Outbox>(&bytes) {
-                boxes.extend(
-                    outbox
-                        .letters
-                        .into_iter()
-                        .map(|sealed| (entry.name.clone(), sealed.own_box)),
-                );
-            }
-        }
-        let parts: Vec<Option<([u8; 33], &[u8])>> = boxes
-            .iter()
-            .map(|(_, sealed)| letters::split(sealed))
-            .collect();
-        let ephs: Vec<[u8; 33]> = parts.iter().flatten().map(|(eph, _)| *eph).collect();
-        let mut answered = secrets(AppKey::plain(OWN_KEY), OWN_COPY, &ephs)
-            .await?
-            .into_iter();
-        let mut found = Vec::new();
-        for ((to, _), part) in boxes.iter().zip(&parts) {
-            let opened = part.and_then(|(_, boxed)| {
-                let secret = answered.next()?;
-                letters::open(&secret, OWN_COPY, boxed)
-            });
-            if let Some(letter) = opened.filter(|letter| letters::is_for(letter, &user, to)) {
-                found.push(letters::message(&letter, false));
-            }
-        }
-        Ok(letters::newest_first(found))
+        store::load_sent(&user, true).await?;
+        Ok(store::sent(&user)
+            .map(|sent| (*sent).clone())
+            .unwrap_or_default())
     }
 
     async fn send(
@@ -405,6 +473,8 @@ impl ApiHandler for Mail {
         let held = files().app_read(path.clone()).await?;
         let file = letters::added(held.as_deref(), sealed).map_err(Error::new)?;
         files().app_write(path, file).await?;
+        // (Where the letters sent are held, it is one of them now: no read.)
+        store::sent_one(&user, letters::message(&letter, false));
         Ok(Sent {
             state: api::sent::SENT,
             id: letters::hex(&id),
@@ -432,11 +502,12 @@ impl ApiHandler for Mail {
             })
             .await?;
         // (The letter no longer waits: the badge is one less.)
-        badge::opened(&user, &letters::hex(&id))
+        store::opened(&user, &letters::hex(&id))
     }
 }
 
 psibase_client_plugin::export! {
+    contract: 2,
     interfaces: [api::api::Tag, api::events::api::Tag],
     tables: [ReadState],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
