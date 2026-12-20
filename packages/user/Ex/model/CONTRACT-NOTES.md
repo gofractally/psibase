@@ -6404,3 +6404,173 @@ r4, P and R do not have, together: the floor (point 1), a cover that ends where 
 to pay every share in ten minutes (point 7). In P's and R's terms the same state is
 `z = 999,000 > 0`: the cover buys the whole 11,411 from the relay, which has no floor, and the
 lender's order far above is never needed. By reading, not by a run of either model.
+
+**19 Dec, 22:25: BACK TO THE TESTED DESIGN, STEP 1: the port map (by reading; NOT COMMITTED; no
+model code).** The owner, first-hand: "I believe R4 is the design that was tested"; "There is
+no need for a minimum reserve because the math should always balance out"; "One position per
+person"; the ratio is "implicitly ... total debt / total collatearl ... not a fixed multiple
+you pick once". The reference is r4 and the model that tested it. `T/` below is
+`/Users/dlarimer/agents/app/exchange-model/packages/user/Exchange/margin-model/src/` at
+43d171db86 (read, never built or changed); plain names are this crate's `src/` at 5dc78b2d37.
+READ of T: `params.rs` 96-507; `model.rs` 70-102, 244-396, 583-612, 706-790, 1254-1485,
+1706-2262, 2300-2358, 2508-2539, 2797-2864; `model/r4.rs` 104-210, 356-654; `check.rs` 13-60
+and its index. NOT READ: `route_dir`, `schedule`, `update_averages`, `nc_*` (the speed limit,
+surcharge, no chase), `do_add_equity`, the `rq_*` queue, `gen.rs`, `sim.rs`, the tests, the two
+redemption reports. Nothing was run.
+
+THE PORT MAP.
+
+| Rule of the shape | The tested model | This model: what holds it, or will | Of this model, what has no place in it |
+|---|---|---|---|
+| 1. Positions on the ladder | `Pos { level, units }` `T/model.rs:305`; `RatioLevel { units, locked, members, ratio }` `:286`; `Debt.levels`, `Debt.pos` `:310`; `join` `:1339`, `leave` `:1325`, `leave_keeping` `:1315`; `locked_at` `T/model/r4.rs:91`, `ratio_of` `:85`; `level_ok` `T/model.rs:1356` (`ratio_stride` 2 on the 1% grid); `max_ratio_levels` 32 ("position: ratio level cap" `:1345`); level capacity `level_cap` `T/model/r4.rs:195`, `cap_ok` `T/model.rs:1360`, `level_cap_ppm` 1,000,000; one debt a market ("the account owes the other token" `:1368`) | `Position { held, ds, .. }` (stage2.rs), `position_of` / `put_position_of` stage2.rs:1737, 1746; `rkey(collateral, ds)` debt.rs:120 is already the ladder's measure (collateral per debt share), `weakest` stage2.rs:345. WILL: a level record per market and token, the position's level | the line per position (`inside_position` debt.rs:365, `inside_less`, `inside_without`); `position_cap_ppm`, `protect_weakest` (no tested counterpart) |
+| 2. No floor | `buy_exact` `T/model.rs:732` (`unwrap_or(1)` `:741`: down to 1 atom), `route` `:778` likewise; the only least-size rule is `min_equity_lock` 1,000 SHARES locked at genesis (`T/params.rs`, "so the relay never empties") | nothing to add | `floor_of` debt.rs:45, `sellable` :40, `Line.floor`, `inside_at_pool` :213, the floor in `band2` stage2.rs:1147, `slice_fits` debt.rs:489, `creation` :622, `limit_fits_less` :436, `clock_step`'s `can_sell` stage2.rs:1260, `can_pay` check2.rs:572; plants `LineFloorUnread`, `LineFloorAtAverage`, `SliceIgnoresFloor`, `DebtLimitOfReserve`, `LegReadsWholeReserve`; vector `line-pool-at-bound` |
+| 3. The one test | `bound_ratio` `T/model.rs:587` (`z <= 0` fails; `shares * ratio * z^2 * PPM >= k * fee_factor * sd`); `fee_factor` `:597` = 1,000,000 + fee 1,000 + penalty 1,000 + margin 55,000; creation `creation_ok` `:601` (`z = res[d] - sd`, the pool alone, at SPOT); maintenance `r4_failing_levels` `T/model/r4.rs:135` (`ref_reserve(d) - sd` plus every lend level the level's ratio reaches, `line_reaches` `:124`, the level's own members' orders left out); `ref_reserve` `:108`, `TriggerRef::AverageWithCovers`. The walk's bound is the book's: `max_price_levels` 64 a side ("post: price level cap" `T/model.rs:1269`) | `Line` debt.rs:142 (`reaches` :172, `inside` :188), `Model::line` :256, `walk_w` :285, `creation` :622, `clock::ref_reserves`; the checker's `no_default_at` check2.rs:131 | `sells_what_is_lent` check2.rs:218; C4b's tokens test in `interest_bound` debt.rs:1504; `inside_at_pool`; 9b's second bound; `creation_margin_ppm` 1,250,000 (T has no such figure: the level's own ratio is the collateral); `edge_walk_max` 32 (T: every lend level, at most 64) |
+| 4. Covers before the action, one batch | `apply_r4` `T/model/r4.rs:604` (the time step, then) `r4_covers` `:519`: the action is tried on a copy, the levels failing after it are covered FIRST from the state as it stood, least cover by `least_fraction` `T/model.rs:2515` (bisection over `DEN` = 2^20, at most 21 trials), `r4_least` `T/model/r4.rs:507` (never under `min_order`), `r4_cover_frac` `:498`, `r4_cover_part` `:406`; else whole levels `cover` `T/model.rs:2196`, `detach` `:2205`, `settle` `:2229` (both tokens' covers crossed at the opening spot, `buy_exact`, the taker fee on top, the penalty to `Market.penalty`, "relay equity's, outside the curve"); at most `2 * max_ratio_levels + 8` = 72 rounds; a cover carries the average (`nc_note`) | `k1b` debt.rs:1181, `cover_one` :1001, `cover_step` :2271, `least_cover` :2148, `sale` :1714; the cover carries the average already (debt.rs:2325, D28) | the steps (`cover_step_ppm`, `covers_per_action`, `cover_max`, `cover_levels_max`), the turn between tokens (`cover_one`), the pressed `Cover` action and `cover_reward_ppm` (T has no such action: a `Poke` carries the time step, and nobody is paid for a cover), `lose` debt.rs:2557 (K6), rulings (1), (2), D as code (`CoverPaysAnyLevel`, `LevelEndsCover`, `LevelFigureUnasked`, `DryCoverUnsaid`) |
+| 5. Interest and the rate | `step` `T/model.rs:2115`: `update_averages`, then `catch_up_gap` `:1970` (the first second at which a level fails with the interest to then, by bisection, `triggered` `:1943`; `accrue` to that second; `r4_gap_cover` `T/model/r4.rs:558`: the least cover that holds to the END of the gap, else the whole level; on with what is left of the gap), then `rate_steps` `:1901` (`rate_step` `:1861`, `catch_up_at` `:1885`, `max_catchup_steps` 512, utilisation against the pool alone `:1898`, at the debt limit a largest step up each period). `accrue` `:2030`: no cap on the seconds; 25% to the pool's owners; the lenders' part `r4_lenders` `T/model/r4.rs:583` to `claims` | `clock_step` stage2.rs:1245, `debt::interest` debt.rs:10, `rate_step` :57, `rate_after` :83, `lenders_part` :22, `lend::c6` lend.rs:347, `threshold` :181 | `accrue_max` 3,600 and the carried figure, the forgone figure, `interest_bound` debt.rs:1504 (C4b, both its halves as built), plants `InterestPastSellable`, `InterestWholeGap`'s reading |
+| 6. Leaving the pool | `slice_due` `T/model.rs:1469` (`redeem_limit_ppm` 50,000 of ALL shares per `redeem_day` 86,400, `redeem_slice` 1 s, `redeem_gap_cap` 600, the fraction carried); `pool_payout` `:1758`, NOT cut (`limit_cuts_redemption: false`, `redeem_keeps_creation: false`); it runs as the `after` of `r4_covers` inside `step` (`:2178`), so that step's covers come first; `CancelRedeem` allowed (`redeem_cancel: true`), a deposit nets (`deposit_nets: true`) | `slice` stage2.rs:1483, `exit2` :2163, `claim_exit` :2349, `exit_slice` debt.rs:1474 | `slice_cut` debt.rs:455, `slice_fits` :489, `exit_leaves` :1373's wait, the leaver's-wait trial; `exit_rate_ppm` and `exit_day` as market settings |
+| 7. Lenders | `PostLend` (`r4_post` `T/model/r4.rs:358`), `Move` (`:374`); the LOCK: a cancel or a move away is refused when any level fails after it (`apply_r4` `:604`, refused at `:612` and `:619`); `r4_edge` `:159`; interest to `claims`, taken by `ClaimInterest` `T/model.rs:2758`. THE TESTED MODEL HAS NO NOTICE (r4's sixth and ninth additions were written after its verdict) | lend.rs (`lend_index` :148, `free_order` :229, `notice2` :690, `notice_ended` :258), `inside_without` debt.rs:374, `leaving_covers` :1276 | nothing named. SILENT in T: what happens at a notice's end (below) |
+| 8. Gone | | | ruling (3) `slice_cut`; (4) the cover after every clock step (`ClockK1ChargedOnly`'s rule); (5) `sellable`; (6) `band2`'s bound above the floor; (10) `interest_bound`; (12)'s `inside_at_pool`; "a repayment never weakens" (`Own` debt.rs:736, `never_weaker` check2.rs:445); the turns; `Position.due`, `claim_due` stage2.rs:1783, `row_pays2` lend.rs:590, `owe_interest2` :619 (see b) |
+
+A AND B IN THE TESTED LOOP (`T/model/r4.rs:519-556`). B holds: the levels covered first are
+every level that fails after the action and existed before it, the sender's own included
+(`:525-530`); nothing leaves the sender out. A holds in this sense: an action is kept only
+from a trial in which no level fails (`:531-537`), so no trade that takes a lend order ends
+with a borrower past the line. TWO PLACES WHERE IT IS NOT BY CONSTRUCTION: after the 72nd
+round the action is run with no further test (`:554`); and the whole-level cover "is never
+refused" (`:552`) but writes off what the market could not supply (`T/model.rs:2259-2262`,
+`loss`), which only the checker names.
+
+a. `Borrow { level }` AND `SetLevel` WHEN THE PERSON STATES AMOUNTS ONLY.
+- In T a position is `(level, units)` and nothing else. Its collateral is not a figure of its
+  own: it is `locked_at(units, level)`, taken from the wallet at `join` and given back whole
+  at `leave`. `Borrow` (`T/model.rs:1363`): the old position leaves, the whole position joins
+  the level named with the old and the new units, the borrowed amount goes to the WALLET,
+  free. `SetLevel` (`:1394`): leave and join with the same units; downward is a withdrawal and
+  asks `creation_ok` and the capacity; upward is always allowed. `Repay` (`:1417`) pays from
+  the wallet and joins the SAME level with fewer units.
+- A position is filed again only by its owner's `Borrow`, `SetLevel`, `Repay`, or stays in a
+  level whose ratio a least cover raised (`RatioLevel.ratio`, `T/model/r4.rs:471`). Interest
+  and the price never file anybody again: units and collateral per unit do not change.
+- With amounts (collateral `C`, units `n`) the level at or under `C / n` locks no more than
+  `C`. CHOICES THE TESTED MODEL DOES NOT MAKE (named, not made):
+  1. What becomes of `C - locked` (under one level's step, 2.01% of the lock). T has only the
+     free wallet for it. Here the margin balance is all collateral (`Position.held`).
+  2. Events that change `C` or `n` here and do not exist in T: a resting margin order filled
+     by a stranger's take, `toMargin` and `toSpot`, a margin take that borrows and sells in
+     one action. In T every filing is the owner's own action or a cover.
+  3. The two refusals that name a level: the 33rd occupied level of a side (`:1345`) and "the
+     level is at its capacity, pick a higher one" (`:1389`). What they become when nobody
+     picks.
+  4. Where the borrowed tokens are. T: in the free wallet, and the line counts only the
+     level's lock. Here they stay in the margin row.
+  5. T refuses a borrow of one token while the account owes the other (`:1368`). `Position`
+     here has a debt figure for each token (`ds: [u128; 2]`); I found no line that refuses
+     owing both (not searched beyond stage2.rs and debt.rs).
+
+b. THE STATE THE OWED FIGURE, `claimDue` AND `pool is lent out` WERE BUILT FOR.
+- T has ONE holding per token for the whole market: `Market.cash` (`T/model.rs:359`, "Tokens
+  the contract holds"). A lend order's funds go into it at `do_post` (`:1285-1286`) and are
+  named `orders` on the balance sheet (`T/check.rs:29-32`). A borrow is paid out of it
+  (`:1380-1381`). "Orders lend first, the relay the remainder" (`:2041`).
+- A lender who is FILLED is paid at once from what the taker or the cover paid (`fill_level`
+  `:711-726`). A lender who LEAVES is refunded from `cash` (`do_cancel` `:1291`), and refused
+  by the lock if a level then fails. A lender's INTEREST is never paid inside another action:
+  it is always a figure, `claims[acct][token]` (`:2098`), taken by its own action
+  `ClaimInterest` (`:2758`).
+- So T cannot reach "the row that should pay is empty" as a row: there are no rows. Its
+  nearest lines are the checker's, asserted after every action of every stream:
+  `cash-not-negative` (`T/check.rs:16`) and `relay-holding`, `res + min(sd, orders) >= sd`
+  (`:36`, EVERY resting order of the token counted at its size, no price). With the balance
+  sheet those two give `cash >= locked + claims + ...`, so a claim, a refund the lock allows
+  and a fill are payable.
+- THE DIFFERENCE IS CUSTODY. Tested: one holding per token per market, the pool's, the
+  orders', the collateral and the unclaimed interest all in it. Here: the POOL row, order
+  rows and margin rows apart (I1'), and what is lent leaves the POOL row only. The owed
+  figure and `pool is lent out` exist because of that split.
+- SILENT in T: no RULE asks `res + orders >= sd`; only the checker does. Whether it follows
+  from the one test at the average while spot is at the speed limit's 5% from it, I did not
+  derive and did not run. The report says S1 held in its streams.
+
+c. NUMBERS OF `Params::r4()` (`T/params.rs:402`, over `daily()` `:425`) THAT DIFFER FROM
+   actions-2.md's TABLE P. Tested first, the table second.
+- speed limit: `speed_ppm` 50,000 / 25,000 (run 4's row; the first row still says 50,000).
+- no chase: `nochase_window` 600 / 0. Surcharge: on (`dir.mode = R4`, `cap_ppm` 30,000,
+  `steps_per_dev` 4, `start_steps` 4, `growth_milli` 1,000, `fast_window` 300, `vol_window`
+  3,600, `vol_sample` 300, `vol_horizon` 3,600, `vol_floor_ppm` 2,500, `vol_twap` true) /
+  `surcharge_cap_ppm` 0.
+- creation: no figure (the same test against the pool alone, at the level's own ratio) /
+  `creation_margin_ppm` 1,250,000.
+- interest of one step: the whole gap / `accrue_max` 3,600.
+- least sizes: `min_order`, `min_borrow`, `min_trade` 10,000 atoms each / `min_debt_ppm` 100
+  and `min_lend_ppm` 1,000 of the reserve, `min_position` 10,000 atoms.
+- ladder: `ratio_stride` 2, `max_ratio_levels` 32, `level_cap_ppm` 1,000,000 (not cumulative)
+  / none; `position_cap_ppm` 0, `protect_weakest` false.
+- walks: `max_price_levels` 64 a side / `edge_walk_max` 32, `earn_step` 4.
+- covers: one batch, `min_cover` true, nobody paid / `cover_step_ppm` 100,000,
+  `covers_per_action` 2, `cover_max` 8, `cover_levels_max` 8, `cover_reward_ppm` 500,000.
+- leaving: `redeem_limit_ppm` 50,000, `redeem_day` 86,400, `redeem_gap_cap` 600,
+  `redeem_slice` 1, fixed / the same three as defaults, but settings of a market (rule 21
+  takes up to 1,000,000 ppm and a day of 1 s); `exit_generations_max` 8.
+- lender leaving: the lock, no figure / `notice_secs` 86,400.
+- debt limit: 500,000 of `res[d]`, order-funded debt counted (`limit_counts_order_debt`) /
+  500,000 of the reserve above its floor.
+- taker fee: `taker_fee_ppm` 1,000 / the market's own, set at creation.
+- least pool: `min_equity_lock` 1,000 shares / stage 1's `MINX`, `MIN_Y`.
+- an amount: at most 2^40 - 1 (`MAX`) / a u64.
+- THE SAME in both: `slow_window` 600; `util_target_ppm` 105,573; `rate_period` 3,600;
+  `rate_gain_ppm` 125,000; the largest step 50,000 (one figure there, up and down here); rate
+  floor, ceiling, start 5,000, 5,000,000, 50,000 a year; 512 rate steps; `equity_cut_ppm`
+  250,000; `penalty_ppm` 1,000; margin 55,000 (1,055,000 here; how the fee and the penalty
+  enter the line here I did not compare with `fee_factor`).
+
+d. THE SAME STREAM THROUGH BOTH, THE TESTED MODEL AS THE JUDGE.
+- It can be built unchanged: its `Cargo.toml` has no dependencies and its own `[workspace]`,
+  so a harness crate of ours can take it by path, offline, into a target folder of ours. Its
+  entry is `Market::genesis` (`T/model.rs:398`) and `apply(&Action)` (`:2797`); it says what
+  happened in `events` (`Event::Batch`: levels, sold, bought, from the pool, from orders, fee,
+  the part covered) and `check::invariants` judges the state.
+- MAPS: time (`NewBlock { dt }`, a block is a second) and `Poke`; entering and leaving the
+  pool (`AddEquity`, `RequestRedeem`, `CancelRedeem`, `ClaimRedeemed`); orders (`Post`,
+  `PostLend`, `Cancel`, `Move`); a take (`Trade { sell, amount, min_out }`); `Repay { ppm }`;
+  `ClaimInterest`.
+- DOES NOT MAP WITHOUT A RULE OF TRANSLATION: every margin action (T's `Borrow { level }` and
+  `SetLevel` against `toMargin`, `toSpot` and margin orders here: the choices of a); the grid
+  (T: a table of ticks, coarser with distance from the average, checked at placement; here
+  one grid everywhere); a lender's leaving (lock there, notice here); a filled order (paid at
+  once there, claimed here: compare after the claims); fees (T keeps fee, surcharge and
+  penalty outside the curve; here stage 1's pot; no surcharge or no chase here); units (T:
+  amounts to 2^40, debt in 2^-32 of an atom, the rate per second at 2^64; here atoms and ppm
+  a year), so figures agree to a stated number of atoms, not bit for bit.
+- NO TESTED ACTION for: the pressed `cover`, `claimDue`, `giveNotice`, `endNotice`,
+  `setParams`, `payBack` by a sale, entering with one token or in proportion.
+- WHAT CAN BE COMPARED: who is covered, how much debt, the batch's sold and bought (its
+  price), the pool's reserves, and each account's total per token (there wallet + orders +
+  lock + claims; here its rows).
+- COST, in parts: a harness crate; a translator from this model's steps to T's actions; a
+  comparer with the dust allowance. BEFORE the port only streams with NO borrow compare (pool,
+  orders, takes, leaving), and they differ by grid, fee and rounding alone. A margin step
+  translates only once the choices of a are made. I give no time for it: nothing was built.
+
+e. WHAT OF THE TESTED DESIGN `ex` CANNOT HOLD AS IT IS, each with the reason.
+1. THE COST OF AN ACTION. `r4_covers` copies the whole market and replays the action: up to
+   72 rounds, each a bisection of up to 21 trials, each trial a batch cover and the action.
+   `catch_up_gap` bisects on the gap's seconds, each probe reading every ratio level against
+   every lend level (32 x 64), for up to `4 * 32 + 8` = 136 rounds, each with its own
+   21-trial least cover that accrues to the gap's end. A service pays for each read.
+2. A COVER TOUCHES EVERY MEMBER. `detach`, `settle` and `r4_cover_part` loop over a level's
+   members (`T/model.rs:2221`, `T/model/r4.rs:429`): each one's units and lock are
+   rewritten and each one's surplus paid in that action. T has no bound on the members of a
+   level. Likewise `fill_level` pays every maker at once (`:716-720`); stage 1 already has
+   the claim for that.
+3. ONE HOLDING AGAINST ROWS (b). "Orders lend first" needs a lend order's tokens to reach the
+   borrower. With each person's funds in that person's own row, a batch that sells a level's
+   collateral takes from every member's row.
+4. THE BORROWED TOKENS (a.4): free in the wallet there.
+5. THE BOOK'S BOUND: T refuses a 65th price level a side, and every walk is bounded by that.
+   Here the book's bound is the service's `max_levels` and the line reads 32.
+6. ONE MARKET, ONE CLOCK: T's time step is the first action of a block for its one market.
+7. AMOUNTS to 2^40 there.
+8. THE NOTICE: not in T at all. SILENT, the play: a lender's order is counted for a level; he
+   gives notice; 24 hours pass and nobody acts for the borrower. r4:256-257 proposes "the
+   positions that still need the order are covered by section 5 (weakest first, minimum
+   cover)" and marks it "NOT decided".
