@@ -81,7 +81,7 @@ pub struct Inbox {
     pub letters: Vec<Row>,
     /// Letters that are there and could not be opened (not sealed to this account's key, changed, or not a letter).
     pub unopened: u32,
-    /// When it was read, by this device's clock: milliseconds since 1970.
+    /// When it was read, by this device's clock: milliseconds since 1970. For showing only: it orders nothing and is no id.
     pub read_ms: u64,
 }
 
@@ -92,6 +92,6 @@ pub struct Inbox {
 pub struct Sent {
     /// The newest first.
     pub letters: Vec<Row>,
-    /// When it was read, by this device's clock: milliseconds since 1970.
+    /// When it was read, by this device's clock: milliseconds since 1970. For showing only: it orders nothing and is no id.
     pub read_ms: u64,
 }

@@ -316,6 +316,40 @@ pub fn sent_one(user: &str, letter: Message) {
     }
 }
 
+/// A LETTER BEING SENT by `user`: among the letters sent it is shown as
+/// pending until this is let go of (stored, refused, or the task that
+/// sends it dropped in the middle).
+#[must_use = "the letter is pending for as long as this is kept"]
+pub struct Pending(String, String);
+
+/// `letter` is being sent by `user`, from now until what this returns is let go of.
+pub fn pending(user: &str, letter: Message) -> Pending {
+    let id = letter.id.clone();
+    of(user, |held| {
+        let mut all = (*held.pending).clone();
+        all.insert(0, letter);
+        held.pending = Rc::new(all);
+    });
+    announce();
+    Pending(user.to_string(), id)
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        // (Where the module itself is going away, what it held is gone already.)
+        let _ = HELD.try_with(|held| {
+            if let Ok(mut held) = held.try_borrow_mut() {
+                if let Some(held) = held.as_mut().filter(|held| same(&held.user, &self.0)) {
+                    let mut all = (*held.pending).clone();
+                    all.retain(|letter| letter.id != self.1);
+                    held.pending = Rc::new(all);
+                }
+            }
+        });
+        announce();
+    }
+}
+
 /// `user` is the account signed in now (empty: nobody): what is held of
 /// another account is dropped, and the open queries are evaluated again.
 /// Nobody is told a badge by this: the new account's is said when its

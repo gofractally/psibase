@@ -333,9 +333,18 @@ fn a_letter_sent_is_among_the_letters_sent_with_no_read() {
         );
         let answer: mail_client_plugin::api::Sent = psio::from_pssz(&answer.unwrap()).unwrap();
         assert_eq!(answer.state, mail_client_plugin::api::sent::SENT);
+        // Told twice: while it was being sent (marked), and stored.
+        let told: Vec<Value> = world
+            .items(c.bob, open)
+            .iter()
+            .map(|item| sent.read(&item.answer)["data"]["sent"]["letters"].clone())
+            .collect();
         assert_eq!(
-            sent.read(&world.item(c.bob, open).answer)["data"]["sent"]["letters"],
-            json!([{"to": c.alice, "subject": "Hello", "pending": false}])
+            told,
+            [
+                json!([{"to": c.alice, "subject": "Hello", "pending": true}]),
+                json!([{"to": c.alice, "subject": "Hello", "pending": false}]),
+            ]
         );
         // The letter was not read back: the vault was never asked to open bob's own copy.
         assert_eq!(own_copy_asks(&world, c.bob), 0);
@@ -452,6 +461,165 @@ fn a_list_carries_a_letters_first_line_and_its_own_query_the_text() {
         assert_eq!(
             text.read(&world.item(c.bob, open).answer)["data"]["letter"]["body"],
             "The first line.\nThe second line."
+        );
+    }
+}
+
+const BOTH: &str = "query { inbox { unopened } sent { letters { subject } } }";
+const SENT_IDS: &str = "query { sent { letters { id pending } } }";
+
+#[test]
+fn a_folder_another_query_read_meanwhile_is_not_read_a_second_time() {
+    for c in casts() {
+        let mut world = bob_with_one(&c);
+        // (bob wrote a letter once: each read of his letters sent asks his vault to open his own copy.)
+        put(
+            &mut world,
+            c.bob,
+            c.carol,
+            &[letter(c.bob, c.carol, id([0, 0, 0x30], 3), THEN_MS, "Mine")],
+        );
+        let (both, sent) = (Prepared::new(BOTH), Prepared::new(SENT));
+        // ONE QUERY selects both folders; the service's answer to its read of the inbox is held back.
+        world.hold = true;
+        world.hold_only = Some("query");
+        let first = world.open(c.bob, both.request("{}"));
+        assert!(world.items(c.bob, first).is_empty());
+        // ANOTHER selects the letters sent, and is answered: they are read, once.
+        let second = world.open(c.bob, sent.request("{}"));
+        assert_eq!(
+            sent.read(&world.item(c.bob, second).answer)["data"]["sent"]["letters"],
+            json!([{"to": c.carol, "subject": "Mine", "pending": false}])
+        );
+        assert_eq!(own_copy_asks(&world, c.bob), 1);
+        // The inbox's read ends. The first query then finds the letters sent held: no second read of them.
+        world.release(c.bob);
+        assert_eq!(
+            both.read(&world.item(c.bob, first).answer),
+            json!({"data": {"inbox": {"unopened": 0}, "sent": {"letters": [{"subject": "Mine"}]}}})
+        );
+        assert_eq!(own_copy_asks(&world, c.bob), 1);
+    }
+}
+
+fn send_hello(c: &Cast) -> Vec<u8> {
+    psio::to_pssz(&(
+        c.alice.to_string(),
+        "Hello".to_string(),
+        "A line.".to_string(),
+        String::new(),
+    ))
+}
+
+#[test]
+fn a_letter_being_sent_is_shown_pending_until_it_is_stored() {
+    for c in casts() {
+        let mut world = bob_with_one(&c);
+        let (inbox, sent, ids, text) = (
+            Prepared::new(INBOX),
+            Prepared::new(SENT),
+            Prepared::new(SENT_IDS),
+            Prepared::new(LETTER),
+        );
+        let list = world.open(c.bob, sent.request("{}"));
+        let with_ids = world.open(c.bob, ids.request("{}"));
+        let other = world.open(c.bob, inbox.request("{}"));
+        for open in [list, with_ids, other] {
+            assert!(!world.item(c.bob, open).pending);
+        }
+        // bob sends; the write of his file is not answered yet.
+        world.hold = true;
+        world.hold_only = Some("app_write");
+        let sending = world.start(c.bob, "send", send_hello(&c));
+        assert!(world.answered(c.bob, sending).is_none());
+        // THE LETTERS SENT show it at once, marked, and the answer says it holds something pending.
+        let item = world.item(c.bob, list);
+        assert!(item.pending);
+        assert_eq!(
+            sent.read(&item.answer)["data"]["sent"]["letters"],
+            json!([{"to": c.alice, "subject": "Hello", "pending": true}])
+        );
+        // Its own query has its text, marked the same.
+        let item = world.item(c.bob, with_ids);
+        let id = ids.read(&item.answer)["data"]["sent"]["letters"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(id.len(), 32);
+        let one_letter = world.open(c.bob, text.request(&json!({"id": id}).to_string()));
+        let item = world.item(c.bob, one_letter);
+        assert!(item.pending);
+        assert_eq!(text.read(&item.answer)["data"]["letter"]["body"], "A line.");
+        // A query that shows none of it is told nothing.
+        assert!(world.items(c.bob, other).is_empty());
+        // STORED: the same letter, no longer marked; nothing was read back for it.
+        world.release(c.bob);
+        let answer: mail_client_plugin::api::Sent =
+            psio::from_pssz(&world.answered(c.bob, sending).unwrap().unwrap()).unwrap();
+        assert_eq!(
+            (answer.state, answer.id),
+            (mail_client_plugin::api::sent::SENT, id)
+        );
+        let item = world.item(c.bob, list);
+        assert!(!item.pending);
+        assert_eq!(
+            sent.read(&item.answer)["data"]["sent"]["letters"],
+            json!([{"to": c.alice, "subject": "Hello", "pending": false}])
+        );
+        assert!(!world.item(c.bob, one_letter).pending);
+        assert_eq!(own_copy_asks(&world, c.bob), 0);
+        assert!(world.items(c.bob, other).is_empty());
+    }
+}
+
+#[test]
+fn a_letter_that_could_not_be_stored_is_gone_from_the_letters_sent() {
+    for c in casts() {
+        let mut world = bob_with_one(&c);
+        let sent = Prepared::new(SENT);
+        let list = world.open(c.bob, sent.request("{}"));
+        world.item(c.bob, list);
+        world.hold = true;
+        world.hold_only = Some("app_write");
+        let sending = world.start(c.bob, "send", send_hello(&c));
+        assert_eq!(
+            sent.read(&world.item(c.bob, list).answer)["data"]["sent"]["letters"],
+            json!([{"to": c.alice, "subject": "Hello", "pending": true}])
+        );
+        // Files refuses the write.
+        world.fail_write = Some("no room".into());
+        world.release(c.bob);
+        let refused = world.answered(c.bob, sending).unwrap().unwrap_err();
+        assert!(refused.contains("no room"), "{refused}");
+        let item = world.item(c.bob, list);
+        assert!(!item.pending);
+        assert_eq!(
+            sent.read(&item.answer)["data"]["sent"]["letters"],
+            json!([])
+        );
+    }
+}
+
+#[test]
+fn a_send_let_go_of_in_the_middle_leaves_nothing_pending() {
+    for c in casts() {
+        let mut world = bob_with_one(&c);
+        let sent = Prepared::new(SENT);
+        let list = world.open(c.bob, sent.request("{}"));
+        world.item(c.bob, list);
+        world.hold = true;
+        world.hold_only = Some("app_write");
+        let sending = world.start(c.bob, "send", send_hello(&c));
+        assert!(world.item(c.bob, list).pending);
+        // The view that sent it goes away before the write was answered; the write is never answered.
+        world.withdraw(c.bob, sending);
+        world.kept.clear();
+        world.hold = false;
+        let item = world.item(c.bob, list);
+        assert!(!item.pending);
+        assert_eq!(
+            sent.read(&item.answer)["data"]["sent"]["letters"],
+            json!([])
         );
     }
 }

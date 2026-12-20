@@ -136,6 +136,8 @@ pub struct World {
     pub raised: Vec<psibase_client_plugin::badge::Badge>,
     /// What the plugin asks is not answered until `release`: it is kept in `kept`.
     pub hold: bool,
+    /// With `hold`: only an ask of this method is held back (none: every ask).
+    pub hold_only: Option<&'static str>,
     pub kept: Vec<Envelope>,
     next: u64,
     /// The answers to the requests made of the plugin, until taken.
@@ -301,7 +303,11 @@ impl World {
             return;
         }
         // (Held back: the plugin waits for its answer until `release`.)
-        if self.hold {
+        if self.hold
+            && self
+                .hold_only
+                .map_or(true, |method| envelope.method == method)
+        {
             self.kept.push(envelope);
             return;
         }

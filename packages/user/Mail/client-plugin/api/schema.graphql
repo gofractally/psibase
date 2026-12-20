@@ -29,7 +29,7 @@ type Inbox {
   letters: [Row!]!
   "Letters that are there and could not be opened (not sealed to this account's key, changed, or not a letter)."
   unopened: Int!
-  "When it was read, by this device's clock: milliseconds since 1970."
+  "When it was read, by this device's clock: milliseconds since 1970. For showing only: it orders nothing and is no id."
   readMs: UInt64!
 }
 
@@ -59,7 +59,7 @@ type Row {
 type Sent {
   "The newest first."
   letters: [Row!]!
-  "When it was read, by this device's clock: milliseconds since 1970."
+  "When it was read, by this device's clock: milliseconds since 1970. For showing only: it orders nothing and is no id."
   readMs: UInt64!
 }
 

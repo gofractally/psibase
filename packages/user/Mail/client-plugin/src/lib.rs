@@ -342,7 +342,8 @@ async fn evaluate(query: &[u8], opened: &Cell<bool>) -> Result<Live> {
     Ok(Live {
         // (A letter is a file, not a row of the chain: no block is its.)
         block: 0,
-        pending: !root.pending.is_empty(),
+        // (Only where the answer itself has a letter that is not stored yet.)
+        pending: root.showed_pending(),
         // (Nothing tells the plugin of a new letter: the answer is as of the last read.)
         followed: false,
         answer,
@@ -461,20 +462,33 @@ impl ApiHandler for Mail {
             &random()?,
         )
         .map_err(Error::new)?;
-        // THE NOTICE FIRST, where the pair has none: if the file then fails, a notice with nothing under it
-        // shows nothing, and the next send finds the notice there. (The other order could store a letter twice.)
-        if !read_noticed(&host::query(noticed_query(&to)).await?)? {
-            let mut transaction = host::transaction();
-            transaction.add("notify", notify_action(&to)?);
-            transaction.submit().await?;
+        // PENDING FROM HERE until it is stored or refused: the open queries show it among the letters sent,
+        // marked. (Let go of where this ends, however it ends.)
+        let message = letters::message(&letter, false);
+        let pending = store::pending(&user, message.clone());
+        let stored: Result<()> = async {
+            // THE NOTICE FIRST, where the pair has none: if the file then fails, a notice with nothing under
+            // it shows nothing, and the next send finds the notice there. (The other order could store a
+            // letter twice.)
+            if !read_noticed(&host::query(noticed_query(&to)).await?)? {
+                let mut transaction = host::transaction();
+                transaction.add("notify", notify_action(&to)?);
+                transaction.submit().await?;
+            }
+            // THE FILE for this receiver, with the letter added: one write.
+            let path = api::outbox_path(&to);
+            let held = files().app_read(path.clone()).await?;
+            let file = letters::added(held.as_deref(), sealed).map_err(Error::new)?;
+            files().app_write(path, file).await
         }
-        // THE FILE for this receiver, with the letter added: one write.
-        let path = api::outbox_path(&to);
-        let held = files().app_read(path.clone()).await?;
-        let file = letters::added(held.as_deref(), sealed).map_err(Error::new)?;
-        files().app_write(path, file).await?;
-        // (Where the letters sent are held, it is one of them now: no read.)
-        store::sent_one(&user, letters::message(&letter, false));
+        .await;
+        // STORED: where the letters sent are held it is one of them now, with no read. REFUSED: it is
+        // gone from them, and the view that sent it is told why by this call's failure.
+        if stored.is_ok() {
+            store::sent_one(&user, message);
+        }
+        drop(pending);
+        stored?;
         Ok(Sent {
             state: api::sent::SENT,
             id: letters::hex(&id),

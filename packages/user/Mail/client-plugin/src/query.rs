@@ -29,6 +29,8 @@ pub struct Root {
     /// the query reads it and runs the query again.
     missed_inbox: Cell<bool>,
     missed_sent: Cell<bool>,
+    /// A resolver answered with a letter that is not stored yet.
+    showed_pending: Cell<bool>,
 }
 
 pub fn row(letter: &Message, pending: bool) -> Row {
@@ -59,12 +61,18 @@ impl Root {
             pending,
             missed_inbox: Cell::new(false),
             missed_sent: Cell::new(false),
+            showed_pending: Cell::new(false),
         }
     }
 
     /// The folders the query asked for that were not read yet: (the inbox, the letters sent).
     pub fn missed(&self) -> (bool, bool) {
         (self.missed_inbox.get(), self.missed_sent.get())
+    }
+
+    /// Whether what the query was answered has a letter that is not stored yet.
+    pub fn showed_pending(&self) -> bool {
+        self.showed_pending.get()
     }
 
     fn signed_in(&self) -> Result<(), String> {
@@ -105,14 +113,17 @@ impl Root {
     fn sent(&self) -> Result<Option<Sent>, String> {
         self.signed_in()?;
         self.missed_sent.set(matches!(self.sent, Ok(None)));
-        Ok(self.sent.clone()?.map(|read| Sent {
-            letters: self
-                .pending
-                .iter()
-                .map(|letter| row(letter, true))
-                .chain(read.what.iter().map(|letter| row(letter, false)))
-                .collect(),
-            read_ms: read.read_ms,
+        Ok(self.sent.clone()?.map(|read| {
+            self.showed_pending.set(!self.pending.is_empty());
+            Sent {
+                letters: self
+                    .pending
+                    .iter()
+                    .map(|letter| row(letter, true))
+                    .chain(read.what.iter().map(|letter| row(letter, false)))
+                    .collect(),
+                read_ms: read.read_ms,
+            }
         }))
     }
 
@@ -140,7 +151,10 @@ impl Root {
                 self.pending
                     .iter()
                     .find(|letter| letter.id == id)
-                    .map(|letter| whole(letter, true))
+                    .map(|letter| {
+                        self.showed_pending.set(true);
+                        whole(letter, true)
+                    })
             })
             .or_else(|| {
                 sent.and_then(|read| read.what.iter().find(|letter| letter.id == id))
