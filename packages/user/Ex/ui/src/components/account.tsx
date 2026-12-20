@@ -11,7 +11,7 @@ import { useLive, useSize } from "../lib/use";
 import { type Pending, expiryWords, pairName, prices, stopWords, tokenLabel, usePage } from "../view";
 import { PoolChart } from "./charts";
 import { RatioBar } from "./form";
-import { MarginPositions, type MarginSheet, OrderLoanRow, cancelRepays, coverCells, marginOf } from "./margin";
+import { MarginPositions, type MarginSheet, OrderLoanRow, Pair, cancelRepays, coverCells, marginOf } from "./margin";
 
 export type AccountTab = "orders" | "positions" | "balances" | "lending" | "history" | "pool";
 const MAX_ORDERS = 256;
@@ -283,7 +283,7 @@ function Balances(props: { market: Market; balances: Balance[]; marginBalances: 
             )}
             <table>
                 <thead>
-                    <tr><th>Token</th><th>{features.stage2 ? "Spot" : "Available"}</th>{features.stage2 && <th id="th-margin">Margin{features.margin && <small>{tokenLabel(props.market.base, page.markets)}/<wbr />{tokenLabel(props.market.quote, page.markets)}</small>}</th>}<th className="hide-n">In orders</th><th className="hide-n">In wallet</th><th /></tr>
+                    <tr><th>Token</th><th>{features.stage2 ? "Spot" : "Available"}</th>{features.stage2 && <th id="th-margin">Margin{features.margin && <small><Pair market={props.market} wrap /></small>}</th>}<th className="hide-n">In orders</th><th className="hide-n">In wallet</th><th /></tr>
                 </thead>
                 <tbody>
                     {props.balances.map((b) => {
@@ -489,7 +489,7 @@ function History(props: { tail: Entry[]; /** The newest rows were answered. */ k
                                 else if (e.what === "FORCED_COVER") {
                                     // (margin: the exchange sold some of the collateral to repay some of the loan)
                                     cls = "warn";
-                                    [amt, fee, under] = coverCells(e, m, page.markets);
+                                    [amt, fee, under] = coverCells(e, m);
                                 }
                                 // THE PERSON'S PRICE is the average of the trade, by the one text function: never the tape's.
                                 if (e.avg) price = px.text(px.ratio(e.avg));

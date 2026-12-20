@@ -40,8 +40,10 @@ export type DummyOptions = {
     /** Turns `stage2` on with it. */
     margin?: MarginShow;
     /**
-     * "long": the two tokens of the margin market go by long handles (12 and 18 characters), so that no width, column
-     * or line of the page is seen to depend on a handle of three letters.
+     * "long": the margin market's two tokens go by names at their limit, so that no width, column or line of the page
+     * is seen to depend on a name of three letters: the base token by a short name of 8 characters (the most a
+     * market's creator may give), the quote token by a long label of the person's own (cut with "…" where a token is
+     * named beside a figure, whole on hover).
      */
     tokens?: "long";
     /** "none": a network on which no market has been made yet (the person has tokens in the wallet, nothing at the exchange). */
@@ -155,8 +157,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     ];
     const tok = (id: TokenId) => tokens.find((t) => t.id === id)!;
     if (options.tokens === "long") {
-        tok(3).name = "bitcoinonpsi";
-        tok(2).name = "usdollarstablecoin";
+        tok(3).name = "btconpsi";
+        tok(2).name = "my dollar savings";
     }
     const unit = (id: TokenId) => 10 ** tok(id).precision;
     const SPEC: Record<number, Spec> = {

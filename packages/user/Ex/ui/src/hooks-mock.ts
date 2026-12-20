@@ -18,8 +18,9 @@
 //                                                 the form; ?v=1: the other way a limit that cannot wait was drawn
 //                                                 (the button offers the take profit; where nothing is said Max
 //                                                 ends at the free part and a line names Take profit)
-//   ?tokens=long                                  the margin market's two tokens go by long handles (12 and 18
-//                                                 characters): for the layout check
+//   ?tokens=long                                  the margin market's two tokens go by names at their limit (a short
+//                                                 name of 8 characters; a long label of the person's own, cut with
+//                                                 "…"): for the layout check
 //   ?scheme=dark | light                          the person's setting; absent: Auto (the device's)
 //   ?tick=off | <milliseconds>                    the market stands still; or trades at that pace (once a second where
 //                                                 nothing is said; never faster than five times a second)

@@ -10,6 +10,10 @@
 .lvl b{font-weight:600;min-width:40px;text-align:right}
 .warnink{color:var(--warn)}
 
+/* a token's name beside a figure: short, cut with "…" if it is long (whole on hover), never broken over two lines */
+.tk{white-space:nowrap}
+/* (ex.css dims every span of a summary: a token's name is part of its figure) */
+.sum .tk{color:inherit}
 /* a loan and what it costs now: the money first (what is owed, what a day of it costs), the rate after */
 .loan{font-weight:550}
 .loan .cost{font-weight:450;color:var(--ink2)}
@@ -26,8 +30,9 @@
 .stat .liq{align-items:flex-start}
 
 /* the form: how the account stands, above the order */
-.mhead{margin:10px 12px 0;padding:6px 10px;border:1px solid var(--line2);border-radius:8px;display:grid;gap:2px;font-size:13px;background:var(--bg)}
-.mhead>div{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:26px}
+.mhead{margin:6px 12px 0;padding:4px 10px;border:1px solid var(--line2);border-radius:8px;display:grid;gap:2px;font-size:13px;background:var(--bg)}
+.mhead>div{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:22px}
+.mhead .mlv{display:inline-flex;align-items:center;gap:8px;min-width:0}
 .mhead>div>span:first-child{color:var(--ink2);white-space:nowrap}
 .mhead .mcoll{display:inline-flex;align-items:center;gap:2px;min-width:0}
 .mhead .mcoll b{font-weight:550;text-align:right}
@@ -37,9 +42,10 @@
 .mhead[data-standing=under]{border-color:color-mix(in srgb,var(--warn) 50%,var(--line))}
 #form .fld>.lrow{display:flex;justify-content:space-between;gap:10px}
 #form .lrow b{color:var(--ink);font-weight:550}
-.tpline{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:2px 12px 0;font-size:13px;color:var(--ink2)}
+.tpline{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:4px 12px 0;min-height:22px;font-size:13px;color:var(--ink2)}
+/* (the press area stays 44 high; the line does not grow with it) */
+.tpline .mini{margin:-11px -8px -11px 0}
 .sum .lvl{color:var(--ink)}
-.mhead .mwarn{justify-content:flex-start}
 #form .sum .lvl .lb{width:56px}
 #form .sum b{text-align:right}
 /* (ex.css dims every span of the summary: what is owed is a figure, its cost the smaller line under it) */
@@ -47,9 +53,13 @@
 #form .sum .loan .cost{font-size:12px}
 .mhead .loan{text-align:right}
 #form[data-mode=margin] .sum>div>span:first-child{white-space:nowrap}
-.mhead .liq{padding:2px 0}
+/* (with its header and the line under Max the margin form is taller than the spot one: its summary is set closer, so the
+   Limit tab with the fold closed is all in a 900 px window) */
+#form[data-mode=margin] .sum{margin-top:6px;padding-top:6px;gap:2px}
+#form[data-mode=margin] .sides{padding-top:8px}
+#form[data-mode=margin] #go{margin-top:9px}
 /* the button says why it is off, or what it offers in place: words, not a short label */
-#go.why,#go.offer{font-size:14px;line-height:1.25;white-space:normal;padding:8px 12px}
+#go.why,#go.offer{font-size:14px;line-height:1.25;white-space:normal;padding:6px 12px}
 #go.why:disabled{color:var(--ink2);font-weight:600}
 
 /* positions: a row for each market in which the person owes */
