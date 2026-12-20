@@ -1,22 +1,27 @@
 import { describe, expect, it } from "vitest";
 
 import { isRoute } from "./desk";
-import { WORD_BYTES, askPage, canonicalOf, goRuling, mayBeFolder, servedAs, withSlash, keysOpens, leftWords, pathAsRead, pathSaid, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf, type Slot } from "./slot";
+import { WORD_BYTES, askPage, asks, canonicalOf, goRuling, mayBeFolder, servedAs, withSlash, keysOpens, leftWords, pathAsRead, pathSaid, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotStill, slotUnanswered, slotWaited, wordOf, type Slot } from "./slot";
 
 const OWN = "https://notes.net.example";
 const OTHER = "https://supervisor.net.example";
 const PATH = "/list?x=1#top";
 
 /**
- * A run of what the dock sees of one frame, made with the word "w" at PATH. `load`; `waited`; `hello:<word>` (at
- * PATH), `hello:<word>:<path>`, `hello` (no word); `other:<word>` (the same from another origin).
+ * A run of what the dock sees of one frame, made with the word "w" at PATH. `load` (the dock's `ask` for the
+ * frame's n-th load is "q<n>": "q2" at the second); `waited`; `hello:<word>` (at PATH), `hello:<word>:<path>`,
+ * `hello` (no word); `other:<word>` (the same from another origin); `still:<ask>:<word>` (at PATH),
+ * `still:<ask>:<word>:<path>`; `otherstill:…` (the same from another origin); `unanswered:<ask>` (that
+ * question's wait ran out).
  */
 const made = (keys?: string) => slotMade("w", PATH, keys);
 const step = (slot: Slot, said: string): Slot => {
-    const [what, word, path] = said.split(":");
-    if (what === "load") return slotLoaded(slot);
+    const [what, word, path, more] = said.split(":");
+    if (what === "load") return slotLoaded(slot, `q${slot.loads + 1}`);
     if (what === "waited") return slotWaited(slot);
     if (what === "ready") return slotKeysReady(slot, OWN, OWN, word);
+    if (what === "unanswered") return slotUnanswered(slot, word);
+    if (what === "still" || what === "otherstill") return slotStill(slot, what === "still" ? OWN : OTHER, OWN, word, path, more ?? PATH);
     return slotHello(slot, what === "hello" ? OWN : OTHER, OWN, word, path ?? PATH);
 };
 const run = (...steps: string[]): Slot => steps.reduce(step, made());
@@ -87,7 +92,7 @@ describe("what a slot may show", () => {
     });
 
     it("takes the path as the browser reads it at the app's origin, on both sides: a path that needs encoding is greeted either way it is written", () => {
-        const spaced = slotLoaded(slotMade("w", pathAsRead(OWN, "/a b/ü?q=c d#é f")));
+        const spaced = slotLoaded(slotMade("w", pathAsRead(OWN, "/a b/ü?q=c d#é f")), "q1");
         expect(spaced.path).toBe("/a%20b/%C3%BC?q=c%20d#%C3%A9%20f");
         // (As the document reads its own address, as the dock was asked for it, and a mix of the two.)
         for (const path of ["/a%20b/%C3%BC?q=c%20d#%C3%A9%20f", "/a b/ü?q=c d#é f", "/a%20b/ü?q=c d#%C3%A9 f", "/a b/x/../ü?q=c d#é f", `${OWN}/a b/ü?q=c d#é f`]) expect(slotHello(spaced, OWN, OWN, "w", path).cover, path).toBeUndefined();
@@ -110,22 +115,149 @@ describe("what a slot may show", () => {
         expect(run("load", "waited", "hello:w").cover).toBeUndefined();
     });
 
-    it("covers the slot AT a second load, kills the word, and nothing lifts it", () => {
-        const gone = run("load", "hello:w", "load");
-        expect(gone.cover).toBe("left");
-        expect(gone.word).toBeUndefined();
-        expect(run("load", "hello:w", "load", "hello:w").cover).toBe("left");
-        expect(run("load", "hello:w", "load", "hello").cover).toBe("left");
-        expect(run("load", "hello:w", "load", "waited").cover).toBe("left");
-        expect(run("load", "hello:w", "load", "load", "hello:w").cover).toBe("left");
-        // (Before the hello too: the document was replaced before it answered.)
+    it("at a second load of a frame whose page had NOT greeted: the word is dead, the slot covered, nothing is asked and nothing lifts it", () => {
+        for (const before of [["load"], ["load", "waited"], ["load", "hello:v"], ["load", "other:w"]]) {
+            const gone = run(...before, "load");
+            expect(gone.cover, before.join()).toBe("left");
+            expect(gone.word, before.join()).toBeUndefined();
+            expect(asks(gone), before.join()).toBeUndefined();
+        }
+        // (The document was replaced before it answered: its hello, and an answer to a question nobody asked, lift nothing.)
         expect(run("load", "load", "hello:w").cover).toBe("left");
-        // (And one that got its hello in before its own load, then moved: covered at the second load.)
-        expect(run("hello:w", "load", "load").cover).toBe("left");
+        expect(run("load", "load", "still:q2:w").cover).toBe("left");
+        expect(run("load", "load", "load", "still:q3:w").cover).toBe("left");
+    });
+
+    describe("a later load of a frame whose page HAD greeted: the dock asks whether it is still there", () => {
+        const shown = run("load", "hello:w");
+        const asked = run("load", "hello:w", "load");
+
+        it("asks nothing at the load the dock started", () => {
+            expect(asks(run())).toBeUndefined();
+            expect(asks(run("load"))).toBeUndefined();
+            expect(asks(shown)).toBeUndefined();
+            expect(asks(run("hello:w", "load"))).toBeUndefined();
+        });
+
+        it("covers the slot AT that load with nothing said, keeps the word alive, and asks with the ask made for that load", () => {
+            expect(asked.cover).toBe("wait");
+            expect(asked.word).toBe("w");
+            expect(asks(asked)).toBe("q2");
+            // (The word of the load is not posted again, nor given to a document that asks for it.)
+            expect(posts(asked)).toBeUndefined();
+            expect(slotAsked(asked, OWN, OWN)).toBeUndefined();
+            // (One that got its hello in before its own load, then is given a later load: asked as well.)
+            expect(run("hello:w", "load", "load").cover).toBe("wait");
+            expect(asks(run("hello:w", "load", "load"))).toBe("q2");
+        });
+
+        it("lifts the cover only for that ask with the living word, at the pathname and query the dock started; the fragment is not compared", () => {
+            const back = step(asked, "still:q2:w");
+            expect(back.cover).toBeUndefined();
+            // (As it was before the load, but for the count of loads: the question is closed, the word lives.)
+            expect(back).toEqual({ ...shown, loads: 2 });
+            for (const path of ["/list?x=1", "/list?x=1#bottom", "/list?x=1#", "/list?x=1#a#b", `${OWN}/list?x=1#x`, "list?x=1#top", "/a/../list?x=1#top"]) expect(slotStill(asked, OWN, OWN, "q2", "w", path).cover, path).toBeUndefined();
+        });
+
+        it("REFUSES that ask and word with another pathname or query, or with no path: the word is dead and the slot covered for good", () => {
+            for (const path of ["/list", "/list?x=2#top", "/list?x=1&y=2#top", "/list/?x=1#top", "/", "/other?x=1#top", "/List?x=1#top", "", `${OTHER}${PATH}`, `//supervisor.net.example${PATH}`]) {
+                const refused = slotStill(asked, OWN, OWN, "q2", "w", path);
+                expect(refused.cover, path).toBe("left");
+                expect(refused.word, path).toBeUndefined();
+                expect(asks(refused), path).toBeUndefined();
+            }
+            for (const path of [undefined, 7, null, [PATH]]) expect(slotStill(asked, OWN, OWN, "q2", "w", path).cover, String(path)).toBe("left");
+            // (And after it the right answer lifts nothing.)
+            expect(run("load", "hello:w", "load", "still:q2:w:/other", "still:q2:w").cover).toBe("left");
+        });
+
+        it("takes the pathname and query as the browser reads them at the app's origin, on both sides", () => {
+            const spaced = slotLoaded(slotHello(slotLoaded(slotMade("w", pathAsRead(OWN, "/a b/ü?q=c d#é f")), "q1"), OWN, OWN, "w", "/a b/ü?q=c d#é f"), "q2");
+            expect(spaced.cover).toBe("wait");
+            for (const path of ["/a%20b/%C3%BC?q=c%20d#%C3%A9%20f", "/a b/ü?q=c d", "/a%20b/ü?q=c d#other"]) expect(slotStill(spaced, OWN, OWN, "q2", "w", path).cover, path).toBeUndefined();
+            for (const path of ["/a%2520b/%C3%BC?q=c%20d", "/a b/u?q=c d", "/a b/ü?q=c%20e"]) expect(slotStill(spaced, OWN, OWN, "q2", "w", path).cover, path).toBe("left");
+        });
+
+        it("is not moved by an answer with another ask, no ask, another word or no word, nor by the right answer from another origin", () => {
+            for (const said of ["still:q1:w", "still:q3:w", "still:w:w", "still::w", "still:q2:v", "still:q2:", "still:q2:q2", "otherstill:q2:w"]) expect(step(asked, said), said).toEqual(asked);
+            for (const ask of [undefined, null, 2, ["q2"]]) expect(slotStill(asked, OWN, OWN, ask, "w", PATH), String(ask)).toEqual(asked);
+            for (const word of [undefined, null, 7, ["w"]]) expect(slotStill(asked, OWN, OWN, "q2", word, PATH), String(word)).toEqual(asked);
+            // (And the right answer after them is still taken.)
+            expect(run("load", "hello:w", "load", "still:q1:w", "still:q2:v", "otherstill:q2:w", "still:q2:w").cover).toBeUndefined();
+        });
+
+        it("an answer to a question nobody asked is nothing: it shows no slot that waits for its hello, and changes none that is shown", () => {
+            // (A page that was given the word and has not greeted cannot get past the hello's path check with a `still`.)
+            for (const ask of [undefined, "q1", "q2", ""]) {
+                expect(slotStill(run("load"), OWN, OWN, ask, "w", PATH), String(ask)).toEqual(run("load"));
+                expect(slotStill(run("load", "waited"), OWN, OWN, ask, "w", PATH), String(ask)).toEqual(run("load", "waited"));
+                expect(slotStill(shown, OWN, OWN, ask, "w", "/other"), String(ask)).toEqual(shown);
+            }
+            // (The answer said again when the question is closed: nothing, whatever path it says.)
+            expect(run("load", "hello:w", "load", "still:q2:w", "still:q2:w:/other").cover).toBeUndefined();
+        });
+
+        it("a hello does not answer the question; the word with another path in it is refused as ever", () => {
+            expect(run("load", "hello:w", "load", "hello:w")).toEqual(asked);
+            expect(run("load", "hello:w", "load", "hello")).toEqual(asked);
+            expect(run("load", "hello:w", "load", "hello:w", "still:q2:w").cover).toBeUndefined();
+            expect(run("load", "hello:w", "load", "hello:w:/other").cover).toBe("left");
+        });
+
+        it("with no answer when the question's wait runs out: the word is dead, the cover says the page left, and nothing lifts it", () => {
+            const gone = run("load", "hello:w", "load", "unanswered:q2");
+            expect(gone.cover).toBe("left");
+            expect(gone.word).toBeUndefined();
+            expect(asks(gone)).toBeUndefined();
+            expect(step(gone, "still:q2:w").cover).toBe("left");
+            expect(step(gone, "hello:w").cover).toBe("left");
+            expect(slotAsked(gone, OWN, OWN)).toBeUndefined();
+            // (And a load after it asks nothing.)
+            expect(asks(step(gone, "load"))).toBeUndefined();
+            expect(step(gone, "load").cover).toBe("left");
+        });
+
+        it("the wait of a question that was answered, or that another took the place of, changes nothing", () => {
+            expect(run("load", "hello:w", "load", "still:q2:w", "unanswered:q2").cover).toBeUndefined();
+            expect(run("load", "hello:w", "load", "load", "unanswered:q2")).toEqual(run("load", "hello:w", "load", "load"));
+            expect(run("load", "hello:w", "unanswered:q2")).toEqual(shown);
+            // (Nor does the wait for the hello, counted from the first load, when it runs out while a question is open.)
+            expect(run("load", "hello:w", "load", "waited")).toEqual(asked);
+        });
+
+        it("another load while the question is open: the old ask is dead and a new one is asked", () => {
+            const again = run("load", "hello:w", "load", "load");
+            expect(again.cover).toBe("wait");
+            expect(asks(again)).toBe("q3");
+            expect(step(again, "still:q2:w")).toEqual(again);
+            expect(step(again, "still:q3:w").cover).toBeUndefined();
+            expect(step(again, "unanswered:q3").cover).toBe("left");
+        });
+
+        it("asks again at each later load of a page that answered", () => {
+            const twice = run("load", "hello:w", "load", "still:q2:w", "load");
+            expect(twice.cover).toBe("wait");
+            expect(asks(twice)).toBe("q3");
+            expect(step(twice, "still:q2:w")).toEqual(twice);
+            expect(step(twice, "still:q3:w:/list?x=1#elsewhere").cover).toBeUndefined();
+        });
+
+        it("KNOWN LIMIT, BY NAME: a SECOND document of the app's own origin that was handed the word and answers with it IS uncovered (the answer proves the origin and an honest page's path, never the document)", () => {
+            // The page that greeted put its word where its next document reads it (storage, the address) and loaded
+            // that document in the frame. The dock is told of a load, and asks. The second document answers from the
+            // same window, at the same origin, with the ask it was posted, the word it was handed, and the path the
+            // dock started (which it says, wherever it is). To the rule that is the answer of the page that greeted:
+            const second = slotStill(asked, OWN, OWN, "q2", "w", PATH);
+            expect(second.cover).toBeUndefined();
+            expect(second).toEqual(step(asked, "still:q2:w"));
+            // WHAT IT COULD NOT DO: answer from another origin, or without the word of the load.
+            expect(slotStill(asked, OTHER, OWN, "q2", "w", PATH).cover).toBe("wait");
+            expect(slotStill(asked, OWN, OWN, "q2", "q2", PATH).cover).toBe("wait");
+        });
     });
 
     describe("Account & keys: the load's word AND the keys-open word", () => {
-        const opened = slotLoaded(made("k"));
+        const opened = slotLoaded(made("k"), "q1");
 
         it("posts only the load's word at the load; keys-open is posted when the hello is TAKEN, once, and to no slot that is not the keys view", () => {
             expect(posts(opened)).toBe("w");
@@ -138,7 +270,7 @@ describe("what a slot may show", () => {
             // (Not again for the hello said again, nor after a later load.)
             const greeted = step(opened, "hello:w");
             expect(keysOpens(greeted, step(greeted, "hello:w"))).toBeUndefined();
-            expect(keysOpens(greeted, slotLoaded(greeted))).toBeUndefined();
+            expect(keysOpens(greeted, slotLoaded(greeted, "q2"))).toBeUndefined();
             // (A slot that is not the keys view: never.)
             expect(keysOpens(run("load"), run("load", "hello:w"))).toBeUndefined();
         });
@@ -165,12 +297,24 @@ describe("what a slot may show", () => {
             expect(run("load", "ready:k", "hello:w").cover).toBeUndefined();
         });
 
-        it("a second load of that frame kills both words", () => {
-            const gone = slotLoaded(step(step(opened, "hello:w"), "ready:k"));
-            expect(gone.cover).toBe("left");
-            expect(step(step(gone, "hello:w"), "ready:k").cover).toBe("left");
-            expect(step(step(slotLoaded(opened), "ready:k"), "hello:w").cover).toBe("left");
-            expect(posts(gone)).toBeUndefined();
+        it("a second load of that frame BEFORE both words are back kills both, and asks nothing", () => {
+            for (const before of [[], ["hello:w"], ["ready:k"], ["hello:w", "ready:w"], ["waited"], ["hello:w", "waited"]]) {
+                const gone = step(before.reduce(step, opened), "load");
+                expect(gone.cover, before.join()).toBe("left");
+                expect(asks(gone), before.join()).toBeUndefined();
+                expect(posts(gone), before.join()).toBeUndefined();
+                expect(step(step(step(gone, "hello:w"), "ready:k"), "still:q2:w").cover, before.join()).toBe("left");
+            }
+        });
+
+        it("once it is shown, a later load asks it as any slot; its hello and keys-ready said again do not answer", () => {
+            const both = step(step(opened, "hello:w"), "ready:k");
+            const asked = step(both, "load");
+            expect(asked.cover).toBe("wait");
+            expect(asks(asked)).toBe("q2");
+            expect(step(step(asked, "hello:w"), "ready:k")).toEqual(asked);
+            expect(step(asked, "still:q2:w")).toEqual({ ...both, loads: 2 });
+            expect(step(asked, "unanswered:q2").cover).toBe("left");
         });
 
         it("the hello with another path refuses the keys view too, whatever keys-ready says after", () => {
@@ -243,7 +387,7 @@ describe("the path the node serves", () => {
 
 describe("the approval window's page", () => {
     const APPROVE = "/approve.html?request=7&user=alice";
-    const up = slotLoaded(slotMade("w", pathAsRead(OWN, APPROVE)));
+    const up = slotLoaded(slotMade("w", pathAsRead(OWN, APPROVE)), "q1");
     const hello = (slot: Slot, word: unknown, path: unknown = APPROVE, origin = OWN) => slotHello(slot, origin, OWN, word, path);
 
     it("is not shown before its hello, nor for a hello with no word, another word, or from another origin", () => {
@@ -265,9 +409,21 @@ describe("the approval window's page", () => {
     it("is gone for the word with another path or none, and at a load of its own, and nothing brings it back", () => {
         for (const path of ["/approve.html", "/approve.html?request=8&user=alice", "/", null, 7]) expect(askPage(hello(up, "w", path)), String(path)).toBe("gone");
         expect(askPage(hello(hello(up, "w", "/"), "w"))).toBe("gone");
-        expect(askPage(slotLoaded(up))).toBe("gone");
-        expect(askPage(slotLoaded(hello(up, "w")))).toBe("gone");
-        expect(askPage(hello(slotLoaded(hello(up, "w")), "w"))).toBe("gone");
+        expect(askPage(slotLoaded(up, "q2"))).toBe("gone");
+        expect(askPage(hello(slotLoaded(up, "q2"), "w"))).toBe("gone");
+    });
+
+    it("at a later load of a page that was shown: not shown while the dock's question is open, shown again for its answer, gone without one", () => {
+        const asked = slotLoaded(hello(up, "w"), "q2");
+        expect(askPage(asked)).toBe("wait");
+        expect(askPage(hello(asked, "w"))).toBe("wait");
+        expect(askPage(slotStill(asked, OWN, OWN, "q1", "w", APPROVE))).toBe("wait");
+        expect(askPage(slotStill(asked, OTHER, OWN, "q2", "w", APPROVE))).toBe("wait");
+        expect(askPage(slotStill(asked, OWN, OWN, "q2", "w", APPROVE))).toBe("shown");
+        expect(askPage(slotStill(asked, OWN, OWN, "q2", "w", "/approve.html?request=7&user=alice#details"))).toBe("shown");
+        expect(askPage(slotStill(asked, OWN, OWN, "q2", "w", "/approve.html?request=8&user=alice"))).toBe("gone");
+        expect(askPage(slotUnanswered(asked, "q2"))).toBe("gone");
+        expect(askPage(hello(slotUnanswered(asked, "q2"), "w"))).toBe("gone");
     });
 });
 
@@ -307,8 +463,12 @@ describe("a page asks to go on", () => {
         expect(ask({ slot: run("hello:w:/other") })).toEqual({ why: "not-your-slot" });
         expect(ask({ slot: run("load") })).toEqual({ why: "not-your-slot" });
         expect(ask({ slot: run("load", "waited") })).toEqual({ why: "not-your-slot" });
-        expect(ask({ slot: run("load", "hello:w", "load") })).toEqual({ why: "not-your-slot" });
+        expect(ask({ slot: run("load", "load") })).toEqual({ why: "not-your-slot" });
         expect(ask({ slot: run("load", "hello:w:/other") })).toEqual({ why: "not-your-slot" });
+        // (While the dock's question to it is open: busy, as a moment later it is shown again, or dead.)
+        expect(ask({ slot: run("load", "hello:w", "load") })).toEqual({ why: "busy" });
+        expect(ask({ slot: run("load", "hello:w", "load", "still:q2:w") })).toEqual({ go: "/next?x=1#y" });
+        expect(ask({ slot: run("load", "hello:w", "load", "unanswered:q2") })).toEqual({ why: "not-your-slot" });
         // (The reasons, in the order they are given: the keys view before anything, a bad path before the slot's state.)
         expect(ask({ keys: true, path: "//x", asking: true })).toEqual({ why: "keys-slot" });
         expect(ask({ path: "//x", asking: true, slot: run("load") })).toEqual({ why: "bad-path" });

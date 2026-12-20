@@ -64,7 +64,7 @@ import { type PressHold, pressHold } from "./press-hold";
 import { settingsView } from "./settings";
 import { type SectionId, settingsAddress, settingsAt, settingsStoreFor, shownFor } from "./settings-core";
 
-import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
+import { type Slot, WORD_BYTES, type Served, askPage, asks, canonicalOf, goRuling, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotStill, slotUnanswered, slotWaited, wordOf } from "./slot";
 import { forgetFragment, keptPlaceOf, placeForRound as roundPlace, takeFragment } from "./kept-fragment";
 import { type Opened, OPENED_BACK, OPENED_CLOSE, backOf, openedAfter, openedStill, openedWords } from "./opened";
 import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, accountWays, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
@@ -285,16 +285,33 @@ let underAsk = false;
 const left = new Set<string>();
 /** A word for one load: random, from the browser. */
 const freshWord = () => wordOf(crypto.getRandomValues(new Uint8Array(WORD_BYTES)));
+/**
+ * The frames that had the keyboard when the dock covered them for its one question to their page (slot.ts `still`):
+ * the keyboard goes back to such a frame with the answer that uncovers it, if nothing else has taken it meanwhile.
+ * (A person typing in a field whose page writes the fragment at every key would otherwise lose the field at the
+ * first key, where the browser reports that move as a load.)
+ */
+const keysBack = new WeakSet<HTMLIFrameElement>();
 /** The rule's word for a frame, put on the frame and the stage. THE ONE PLACE a frame becomes visible or pressable. */
 const slotIs = (app: string, frame: HTMLIFrameElement, slot: Slot) => {
     if (frames.get(app) !== frame) return;
     slots.set(app, slot);
+    const hadKeys = document.activeElement === frame;
     // (Not drawn, dock.css; and `inert`: no press, no key, and the focus leaves a document that had it.)
     if (slot.cover) frame.dataset.waiting = "1";
     else delete frame.dataset.waiting;
     frame.toggleAttribute("inert", !!slot.cover || underAsk);
     // (The keys were in the document that is now covered: they come back to the dock.)
-    if (slot.cover && document.activeElement === frame) frame.blur();
+    if (slot.cover && hadKeys) frame.blur();
+    if (slot.still !== undefined) {
+        if (hadKeys) keysBack.add(frame);
+    } else if (keysBack.delete(frame) && !slot.cover && !underAsk && app === active && (document.activeElement === document.body || document.activeElement === null)) {
+        try {
+            frame.focus({ preventScroll: true });
+        } catch {
+            // A browser that does not let a frame be focused: the person presses in the page.
+        }
+    }
     const was = `${silent.has(app)}${left.has(app)}`;
     if (slot.cover === "silent") silent.add(app);
     else silent.delete(app);
@@ -321,6 +338,17 @@ const slotIs = (app: string, frame: HTMLIFrameElement, slot: Slot) => {
  * app's host to the sign-in page: the frame is then an empty box that says nothing, and this is how the dock knows.
  */
 const HELLO_WAIT_MS = 2500;
+/**
+ * How long the dock's question to a page whose frame loaded again (slot.ts `still`) stays open before the dock says
+ * the page left. The answer needs one turn of the page's own event loop and nothing else: no request, no script to
+ * load (the document that greeted has its library running). Measured 2026-12-19 in Playwright's WebKit and
+ * Chromium, the page idle: the answer was back within 2 ms of the question. A SECOND is some hundreds of times that:
+ * long enough for a page that is in the middle of drawing its new place, short enough that a frame that did leave
+ * is not bare ground with nothing said for longer than a person waits for a word. Too short is the worse fault: an
+ * honest page is then covered with "left for another page", which is the fault the question is there to end; too
+ * long costs only the time before the dock's words come over a frame that is covered either way.
+ */
+const STILL_WAIT_MS = 1000;
 
 /**
  * A TAB OF ITS OWN, AT THE ADDRESS THE DOCK MAKES OF `href` (desk.ts `tabAddress`): an ordinary web address or a host
@@ -458,18 +486,31 @@ const frameFor = (app: string, path: string): HTMLIFrameElement => {
         if (!started) return;
         // EVERY LOAD. At the frame's FIRST the word is posted to the frame's window FOR THE APP'S ORIGIN ONLY: a
         // document of another origin is never handed it. At any later one (the page moved itself, or was loaded
-        // again) nothing is posted: the word is dead and the slot covered at once.
+        // again, or the browser reports a move inside the page's document as a load) the slot is covered at once.
+        // If it was shown, THE DOCK ASKS THE PAGE WHETHER IT IS STILL THERE, with an `ask` made for this load,
+        // FOR THE APP'S ORIGIN ONLY, and the cover lifts for its answer alone (`still`, below); with no answer
+        // in time the word is dead. If it was not shown, nothing is posted and the word is dead at once.
         if (frames.get(app) !== frame) return;
-        const slot = slotLoaded(slots.get(app) ?? made);
+        const slot = slotLoaded(slots.get(app) ?? made, freshWord());
         slotIs(app, frame, slot);
         const word = posts(slot);
-        if (word === undefined) return;
-        frame.contentWindow?.postMessage({ dock: 1, type: "word", word }, own);
-        // (The wait before the dock says anything is counted from the load.)
+        if (word !== undefined) {
+            frame.contentWindow?.postMessage({ dock: 1, type: "word", word }, own);
+            // (The wait before the dock says anything is counted from the load.)
+            setTimeout(() => {
+                const now = slots.get(app);
+                if (now) slotIs(app, frame, slotWaited(now));
+            }, HELLO_WAIT_MS);
+            return;
+        }
+        const ask = asks(slot);
+        if (ask === undefined) return;
+        frame.contentWindow?.postMessage({ dock: 1, type: "still", ask }, own);
+        // (ONE WAIT FOR THAT ONE ANSWER. A question that was answered, or that a later load put another in place of, is not this one: nothing then.)
         setTimeout(() => {
             const now = slots.get(app);
-            if (now) slotIs(app, frame, slotWaited(now));
-        }, HELLO_WAIT_MS);
+            if (now) slotIs(app, frame, slotUnanswered(now, ask));
+        }, STILL_WAIT_MS);
     });
     $("stage").append(frame);
     frames.set(app, frame);
@@ -3400,6 +3441,21 @@ window.addEventListener("message", (event: MessageEvent) => {
             const tall = sheetHeight(m.height);
             if (tall !== undefined) $("ask").style.setProperty("--ask-h", `${tall}px`);
         }
+        if (m.type === "still" && mine) {
+            // (ITS ANSWER TO THE DOCK'S QUESTION after a later load of its frame, slot.ts `slotStill`: shown and
+            // pressed again only for the `ask` that is open, the word of its load and the pathname and query the
+            // dock started. The word with another path: nothing of it is shown again, and the window says so
+            // when the question's wait is over.)
+            const before = askPage(mine.slot);
+            mine.slot = slotStill(mine.slot, event.origin, originOf(app, here), (m as { ask?: unknown }).ask, (m as { word?: unknown }).word, m.path);
+            const state = askPage(mine.slot);
+            if (state === "gone") page.frame.hidden = true;
+            if (before === "wait" && state === "shown") {
+                delete page.frame.dataset.waiting;
+                // (IN A ROLE the description is read and not pressed, as at its hello.)
+                if (!mine.role) page.frame.removeAttribute("inert");
+            }
+        }
         if (m.type === "hello" && mine) {
             // (Greeted only with the word of its load and the path the dock started; the word with another path
             // is refused, and the window says nothing can be answered here.)
@@ -3431,6 +3487,9 @@ window.addEventListener("message", (event: MessageEvent) => {
     // A PAGE THE DOCK DID NOT LOAD (slot.ts `left`: the frame went elsewhere by itself) HAS NO SAY: its place, its
     // title, what it would open are not taken, though the document is of the app's own origin. Only its asking
     // to go on is answered, with the refusal.
+    // (WHILE THE DOCK'S QUESTION TO A PAGE IS OPEN, slot.ts `still`, the slot is covered and not yet `left`: what
+    // the frame's page says is taken as it was up to that load, which the browser reports only after a new
+    // document's scripts have run. What an honest page asked while it moved inside its document is not lost.)
     if (left.has(app) && m.type !== "go") return;
     switch (m.type) {
         case ENTER_ACCOUNT:
@@ -3444,6 +3503,15 @@ window.addEventListener("message", (event: MessageEvent) => {
                 if (slot) slotIs(app, page.frame, slotKeysReady(slot, event.origin, originOf(app, here), (m as { word?: unknown }).word));
             }
             return void keyboardTo(app);
+        case "still": {
+            // THE PAGE ANSWERS THE DOCK'S QUESTION, asked at a later load of its frame (slot.ts `slotStill`): the
+            // cover lifts only for the `ask` of the question that is open, with the word of the load and the
+            // pathname and query the dock started, from this slot's own frame window at the app's own origin
+            // (held above). Anything else is nothing, or the page's refusal.
+            const slot = slots.get(app);
+            if (slot) slotIs(app, page.frame, slotStill(slot, event.origin, originOf(app, here), (m as { ask?: unknown }).ask, (m as { word?: unknown }).word, m.path));
+            return;
+        }
         case "ask-word": {
             // THE PAGE ASKS FOR THE WORD OF ITS LOAD (its library, as it starts; or one that started after the load
             // and never heard the post). Answered to this slot's own frame window, for the app's origin, only while
@@ -4108,14 +4176,29 @@ const ask = (asked: Asked) => {
         );
     };
     frame.addEventListener("load", () => {
-        // (As for an app's frame: the word at the first load, for the owning app's origin. A later load is the
-        // page's own doing: nothing of it is shown, and the window says nothing can be answered here.)
+        // (As for an app's frame: the word at the first load, for the owning app's origin. At a later load
+        // nothing of the page is shown or pressed from that moment. A page that was shown is asked whether it is
+        // still there (`still`, slot.ts), for the owning app's origin, and is shown again for its answer alone;
+        // with no answer in time, or if it was not shown, the window says nothing can be answered here.)
         if (asking !== mine) return;
-        mine.slot = slotLoaded(mine.slot);
+        mine.slot = slotLoaded(mine.slot, freshWord());
         const word = posts(mine.slot);
         if (word !== undefined) return void frame.contentWindow?.postMessage({ dock: 1, type: "word", word }, owner);
-        mine.greeted = false;
-        noPage();
+        const gone = () => {
+            mine.greeted = false;
+            noPage();
+        };
+        const ask = asks(mine.slot);
+        if (ask === undefined) return gone();
+        frame.dataset.waiting = "1";
+        frame.toggleAttribute("inert", true);
+        frame.contentWindow?.postMessage({ dock: 1, type: "still", ask }, owner);
+        window.setTimeout(() => {
+            if (asking !== mine) return;
+            mine.slot = slotUnanswered(mine.slot, ask);
+            // (Unanswered, or answered with another path meanwhile: the dock's own words, in place of the page.)
+            if (askPage(mine.slot) === "gone") gone();
+        }, STILL_WAIT_MS);
     });
     const id = nextPage++;
     pages.set(id, { app: asked.app, frame, asked });
@@ -4138,8 +4221,9 @@ const ask = (asked: Asked) => {
     // and a press the person was already making for that page must not land on this one's button. Until then the
     // page is not given the pointer or the keyboard.
     $("ask").classList.add("hold");
+    // (At the load the dock started, and at no later one: a load the page's own move made is not the window coming up.)
     frame.addEventListener("load", () => {
-        if (asking !== mine) return;
+        if (asking !== mine || mine.slot.loads !== 1) return;
         window.setTimeout(() => {
             if (asking !== mine) return;
             $("ask").classList.remove("hold");
@@ -4920,7 +5004,7 @@ const onDevice = (user: string) => {
     },
     /** Each slot as the rule has it: why it is covered ("" if shown), how often its frame loaded, whether its word lives, the path the dock started. (Never the word.) */
     get slots() {
-        return Object.fromEntries([...slots].map(([app, slot]) => [app, { cover: slot.cover ?? "", loads: slot.loads, worded: slot.word !== undefined, keyed: slot.keys !== undefined, greeted: slot.greeted, path: slot.path }]));
+        return Object.fromEntries([...slots].map(([app, slot]) => [app, { cover: slot.cover ?? "", loads: slot.loads, worded: slot.word !== undefined, keyed: slot.keys !== undefined, greeted: slot.greeted, asked: slot.still !== undefined, path: slot.path }]));
     },
     get others() {
         return {};

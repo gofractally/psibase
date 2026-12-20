@@ -1040,12 +1040,18 @@ await step(p, `A HELLO MUST SAY THE PATH THE DOCK STARTED, AND A LOAD THE DOCK D
     const first = (await f.evaluate(() => JSON.parse(sessionStorage.getItem("walk.words") ?? "[]")))[0];
     const before = await topAt(60, 200);
     check(!before.cover && before.left.length === 0 && before.tag === "IFRAME", `before anything the dock has ${JSON.stringify(before)}`);
+    // (A page that was shown and whose frame then loads again is covered AT ONCE, with nothing said, and is asked
+    // whether it is still there (src/slot.ts, `still`). The dock's words come when that question's wait is over
+    // with no answer: main.ts `STILL_WAIT_MS`, a second.)
+    const STILL_WAIT_MS = 1000;
     const coveredSoon = async (what) => {
         const loadedAt = Date.now();
         let c;
-        for (const end = loadedAt + 600; !(c = await topAt(60, 200)).cover && Date.now() < end; ) await page.waitForTimeout(25);
+        for (const end = loadedAt + 600; (c = await topAt(60, 200)).tag === "IFRAME" && Date.now() < end; ) await page.waitForTimeout(25);
+        check(c.tag !== "IFRAME", `${Date.now() - loadedAt} ms after the frame's load (${what}) the frame of ${SHOP} is still what is on top in its place, and what it holds is ${f.url()}: ${JSON.stringify(c)}; the slot ${JSON.stringify(await slotOf(SHOP))}`);
+        for (const end = loadedAt + STILL_WAIT_MS + 600; !(c = await topAt(60, 200)).cover && Date.now() < end; ) await page.waitForTimeout(25);
         const took = Date.now() - loadedAt;
-        check(c.cover && c.left.includes(SHOP), `${took} ms after the frame's load (${what}) the slot of ${SHOP} is NOT covered, and what it holds is ${f.url()}: ${JSON.stringify(c)}; the slot ${JSON.stringify(await slotOf(SHOP))}`);
+        check(c.cover && c.left.includes(SHOP), `${took} ms after the frame's load (${what}) the slot of ${SHOP} is NOT covered with the dock's words, and what it holds is ${f.url()}: ${JSON.stringify(c)}; the slot ${JSON.stringify(await slotOf(SHOP))}`);
         check(/left for another page/.test(c.note) && !c.note.includes("supervisor") && !/sign/i.test(c.note), `the dock's note says: "${c.note}"`);
         return took;
     };
