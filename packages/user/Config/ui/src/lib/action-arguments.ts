@@ -50,9 +50,17 @@ const handlers: psio.PsszCustomHandlers = {
         toText: (value) => psio.numberToMethod(numberOf(value)),
         fromText: refuse,
     },
-    // A token's name (psio's coder of identifier names, not an account's).
+    // A token's name (psio's coder of identifier names, not an account's);
+    // a number that is no name's code (the text it decodes to does not
+    // encode back to it; 0) as its number, `#<decimal digits>`.
     TokenName: {
-        toText: (value) => psio.numberToName(numberOf(value)),
+        toText: (value) => {
+            const number = numberOf(value);
+            const text = psio.numberToName(number);
+            return number !== 0n && psio.nameToNumber(text) === number
+                ? text
+                : `#${number}`;
+        },
         fromText: refuse,
     },
     // A content id's text; bytes that are none, in hex.
@@ -68,6 +76,8 @@ const handlers: psio.PsszCustomHandlers = {
     Amount: { toText: (value) => numberOf(value).toString(), fromText: refuse },
     Volume: { toText: (value) => numberOf(value).toString(), fromText: refuse },
     Tag: { toText: (value) => numberOf(value).toString(), fromText: refuse },
+    // A transfer's number (every one is above 2^53).
+    Seq: { toText: (value) => numberOf(value).toString(), fromText: refuse },
 };
 
 /** How many of a byte string's bytes are shown. */

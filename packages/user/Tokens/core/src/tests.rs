@@ -8,7 +8,7 @@
 //! invariants (`MemLedger::check`): nothing is made or lost by moving it.
 
 use crate::actions::Action;
-use crate::events::{self, Audience, Event, Kind};
+use crate::events::{self, Audience, Event};
 use crate::ledger::{mine_key, Addr, Ledger, LedgerRead, Slice};
 use crate::model::fuzz::{
     handler, likely_action, random_action, Cast, Rng, EXCHANGE_TERMS, FUEL, FUEL_TERMS, SAVINGS,
@@ -38,6 +38,11 @@ const CAST: Cast = Cast {
     vserver: VSERVER,
     nobody: NOBODY,
     data: &[1, 2, 3],
+    icons: [
+        crate::model::icon_handle(0),
+        crate::model::icon_handle(1),
+        crate::model::icon_handle(2),
+    ],
 };
 
 fn ledger() -> MemLedger {
@@ -61,6 +66,7 @@ fn token(l: &mut MemLedger, owner: Account, amount: Amount) -> Tid {
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     if amount > 0 {
         l.push(
@@ -112,7 +118,7 @@ fn send(
     from: Addr,
     to: Addr,
     amount: Amount,
-) -> crate::Result<Option<Tid>> {
+) -> crate::Result<crate::actions::Done> {
     l.push(
         sender,
         &Action::Transfer {
@@ -225,8 +231,7 @@ fn an_icon_is_a_content_id_the_issuer_sets_replaces_and_removes() {
     assert!(events(&mut l).is_empty());
 
     // Another in its place (a file of several chunks: the other codec).
-    let mut several = icon_handle(2);
-    several[1] = 0x70;
+    let several = crate::model::several_handle(2);
     l.push(ALICE, &set(several)).unwrap();
     assert_eq!(l.icon(t), Some(several));
     assert_eq!(
@@ -247,8 +252,45 @@ fn an_icon_is_a_content_id_the_issuer_sets_replaces_and_removes() {
     );
     assert!(events(&mut l).is_empty());
 
+    // THE FILE IS IN THE CONTENT STORE, AND SMALL (`Ledger::file_size`):
+    // a handle the store has nothing under is refused, and so is a file
+    // of one byte more than an icon may be; one of exactly that many is
+    // taken. Each refusal leaves the icon as it was, with no event.
+    let absent = icon_handle(9);
+    assert_eq!(l.files.get(&absent), None);
+    assert_eq!(l.push(ALICE, &set(absent)), Err(Error::IconNotStored));
+    let large = icon_handle(8);
+    l.files.insert(large, crate::MAX_ICON_BYTES + 1);
+    assert_eq!(l.push(ALICE, &set(large)), Err(Error::IconTooLarge));
+    assert_eq!(l.icon(t), None);
+    assert!(events(&mut l).is_empty());
+    l.files.insert(large, crate::MAX_ICON_BYTES);
+    l.push(ALICE, &set(large)).unwrap();
+    assert_eq!(l.icon(t), Some(large));
+    assert_eq!(crate::MAX_ICON_BYTES, 32_768);
+    assert_eq!(
+        Error::IconNotStored.message(),
+        "the icon's file is not in the file store: store it first"
+    );
+    assert_eq!(
+        Error::IconTooLarge.message(),
+        "an icon's file is at most 32,768 bytes"
+    );
+    // The file is asked for where the icon is set: one that leaves the
+    // store afterwards is still the token's icon (a reader that finds no
+    // image shows none), and setting the same handle again is nothing.
+    l.files.remove(&large);
+    events(&mut l);
+    l.push(ALICE, &set(large)).unwrap();
+    assert!(events(&mut l).is_empty());
+    assert_eq!(l.icon(t), Some(large));
+    // Whoever is not the issuer learns nothing of the store: refused first.
+    assert_eq!(l.push(BOB, &set(absent)), Err(Error::NotOwner));
+    l.push(ALICE, &Action::RemoveIcon { token: t }).unwrap();
+    events(&mut l);
+
     // The icon is no part of the record a transfer reads.
-    l.push(ALICE, &set(icon_handle(3))).unwrap();
+    l.push(ALICE, &set(icon_handle(2))).unwrap();
     let record = l.token(t);
     l.push(ALICE, &Action::RemoveIcon { token: t }).unwrap();
     assert_eq!(l.token(t), record);
@@ -287,6 +329,7 @@ fn a_setting_is_turned_on_by_its_bit_value_one_or_several_and_never_off() {
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     assert_eq!(l.token(started).unwrap().flags, freeze | cancel);
     said(&mut l);
@@ -294,8 +337,15 @@ fn a_setting_is_turned_on_by_its_bit_value_one_or_several_and_never_off() {
     // Refused: no bit; a bit that is no setting (alone, and beside one
     // that is); the setting fixed at creation (alone, and beside one that
     // could be turned on); anybody but the issuer. Nothing changes.
-    for none in [0, 8, 32, 64, 128, 8 | recall] {
+    for none in [0, 32, 64, 128, 32 | recall] {
         assert_eq!(l.push(ALICE, &conf(t, none)), Err(Error::BadFlag), "{none}");
+    }
+    for history in [8, 8 | recall] {
+        assert_eq!(
+            l.push(ALICE, &conf(t, history)),
+            Err(Error::HistoryBySetHistory),
+            "{history}"
+        );
     }
     assert_eq!(Error::BadFlag.message(), "no such setting");
     for fixed in [sees, sees | recall] {
@@ -355,6 +405,7 @@ fn a_setting_is_turned_on_by_its_bit_value_one_or_several_and_never_off() {
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     for right in [recall, freeze, cancel, recall | freeze | cancel] {
         assert_eq!(
@@ -373,6 +424,158 @@ fn a_setting_is_turned_on_by_its_bit_value_one_or_several_and_never_off() {
     l.push(ALICE, &conf(proxied, cancel)).unwrap();
     assert_eq!(l.token(proxied).unwrap().flags, sees | cancel);
     l.check(t);
+}
+
+/// THE EVENTS' NUMBERS, which are part of the interface: 0 to one less
+/// than their count, each event its own, with none left out. (A number
+/// left unused in the middle would be a bit of every subscription's mask
+/// that selects nothing.) Each event reads back under its own number
+/// and under no other.
+#[test]
+fn the_events_are_numbered_0_to_one_less_than_their_count_with_none_left_out() {
+    let addr = own(ALICE);
+    let numbered: [(u8, Event); 17] = [
+        (
+            0,
+            Event::TokenCreated {
+                token: 1,
+                precision: 4,
+                max_issued: 1000,
+                issuer: ALICE,
+                flags: 0,
+            },
+        ),
+        (1, Event::TokenFlagsSet { token: 1, flags: 1 }),
+        (
+            2,
+            Event::Transferred {
+                token: 1,
+                seq: (1_800_000_000 << 32) | 7,
+                from: addr,
+                from_terms: 0,
+                to: own(BOB),
+                to_terms: 0,
+                amount: 5,
+                flags: 0,
+                memo: "m".to_string(),
+                data: vec![1, 2],
+                by: ALICE,
+            },
+        ),
+        (
+            3,
+            Event::Supply {
+                token: 1,
+                issued: 5,
+                retired: 0,
+            },
+        ),
+        (
+            4,
+            Event::IconSet {
+                token: 1,
+                handle: [7; 36],
+            },
+        ),
+        (5, Event::IconRemoved { token: 1 }),
+        (
+            6,
+            Event::OfferSet {
+                trustee: ALICE,
+                token: 1,
+                kind: 16,
+                terms: Some(1),
+            },
+        ),
+        (
+            7,
+            Event::StateSet {
+                account: ALICE,
+                token: 1,
+                state: State::Accept,
+            },
+        ),
+        (
+            8,
+            Event::HolderSet {
+                token: 1,
+                account: BOB,
+                issuer: ALICE,
+                holder: 1,
+            },
+        ),
+        (
+            9,
+            Event::OrdersSet {
+                token: 1,
+                addr,
+                terms: 0,
+                orders: 1,
+            },
+        ),
+        (
+            10,
+            Event::Accepted {
+                token: 1,
+                account: BOB,
+                issuer: ALICE,
+            },
+        ),
+        (
+            11,
+            Event::ProxiesSet {
+                token: 1,
+                proxies: 1,
+                may_proxy: 3,
+            },
+        ),
+        (
+            12,
+            Event::Cancelled {
+                token: 1,
+                deadline: 99,
+            },
+        ),
+        (13, Event::Swept { token: 1, addr }),
+        (14, Event::TokenRemoved { token: 1 }),
+        (
+            15,
+            Event::NameSet {
+                token: 1,
+                name: crate::name::TokenName::parse("gold").unwrap(),
+            },
+        ),
+        (
+            16,
+            Event::DayClosed {
+                token: 1,
+                day: 20_000,
+                transfers: 1,
+                volume: 2,
+                moves: 3,
+                moved: 4,
+                holders: 5,
+                issued: 6,
+                retired: 7,
+            },
+        ),
+    ];
+    // Every number from 0, once, and as many as there are kinds.
+    assert_eq!(numbered.len(), events::EVENT_COUNT as usize);
+    for (at, (number, event)) in numbered.iter().enumerate() {
+        assert_eq!(*number as usize, at);
+        assert_eq!(event.index(), *number, "{event:?}");
+        // It reads back under its own number, and is no event under the
+        // number after the last.
+        assert_eq!(
+            Event::from_data(*number, &event.data()).as_ref(),
+            Some(event)
+        );
+        assert_eq!(Event::from_data(events::EVENT_COUNT, &event.data()), None);
+    }
+    for (number, event) in &numbered {
+        assert_eq!(event.index(), *number, "{event:?}");
+    }
 }
 
 #[test]
@@ -420,6 +623,7 @@ fn packed_events_carry_their_readers_and_read_back() {
     // The largest event fits what a node carries.
     let largest = Event::Transferred {
         token: t,
+        seq: u64::MAX,
         from: Addr::tagged(1, 2, 3, u64::MAX),
         from_terms: u8::MAX,
         to: Addr::tagged(4, 5, 6, u64::MAX),
@@ -882,6 +1086,7 @@ fn the_tokens_an_account_issues_are_listed_from_their_creation() {
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     for account in [CAROL, BOB] {
         l.push(account, &Action::Accept { token: seen }).unwrap();
@@ -963,6 +1168,7 @@ fn run(seed: u64, blocks: u32, counts: &mut std::collections::BTreeMap<String, u
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     l.push(
         CAROL,
@@ -1054,7 +1260,7 @@ fn run(seed: u64, blocks: u32, counts: &mut std::collections::BTreeMap<String, u
                 *counts
                     .entry(name.split([' ', '{']).next().unwrap().to_string())
                     .or_default() += 1;
-                if let Some(id) = done {
+                if let Some(id) = done.token() {
                     if tokens.len() < 7 {
                         tokens.push(id);
                     }
@@ -1094,10 +1300,6 @@ fn run(seed: u64, blocks: u32, counts: &mut std::collections::BTreeMap<String, u
                 }
             }
             assert!(event.data().len() <= events::MAX_EVENT_DATA);
-            assert_eq!(
-                event.kind() == Kind::History,
-                events::HISTORY.contains(&event.index())
-            );
             if let Event::Transferred { flags, .. } = event {
                 if flags & flag::BY_ISSUER != 0 {
                     *counts.entry("by-issuer".to_string()).or_default() += 1;
@@ -1240,6 +1442,54 @@ fn query_plus_events_is_the_next_query() {
         assert!(n >= 300, "funds {way} only {n} times: {counts:?}");
     }
 }
+/// A NAME IS STORED ONLY AS THE EXACT CODE OF ITS TEXT: a number whose
+/// text does not encode back to it is refused by `SetName` and by
+/// `CreateNamed`, nothing is written or emitted, and the token can still
+/// be named.
+#[test]
+fn a_number_that_is_no_names_code_is_not_given_as_a_name() {
+    use crate::name::TokenName;
+    let (mut l, t) = world();
+    let gold = TokenName::parse("gold").unwrap().number();
+    let stray = (1..10_000u64)
+        .map(|n| gold ^ (n << 40))
+        .filter_map(TokenName::from_number)
+        .find(|n| !n.is_code())
+        .expect("some number near a name's is no name's");
+    l.take_events();
+    let last = l.config().last_token;
+    assert_eq!(
+        l.push(
+            ALICE,
+            &Action::SetName {
+                token: t,
+                name: stray
+            }
+        ),
+        Err(Error::BadName)
+    );
+    assert_eq!(
+        l.push(
+            ALICE,
+            &Action::CreateNamed {
+                precision: 2,
+                max_issued: 100,
+                flags: 0,
+                may_proxy: 0,
+                name: stray
+            }
+        ),
+        Err(Error::BadName)
+    );
+    assert_eq!((l.name(t), l.named(ALICE, &stray)), (None, None));
+    assert_eq!(l.config().last_token, last, "no token was made");
+    assert!(l.take_events().is_empty());
+    // Still to be named, with a name's code.
+    let name = TokenName::parse("gold").unwrap();
+    l.push(ALICE, &Action::SetName { token: t, name }).unwrap();
+    assert_eq!(l.name(t), Some(name));
+}
+
 #[test]
 fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
     use crate::actions::SweepItem;
@@ -1390,14 +1640,15 @@ fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
     let before = l.config().last_token;
     assert_eq!(l.push(ALICE, &born(psi)), Err(Error::NameTaken));
     assert_eq!(l.config().last_token, before);
-    let gold = l.push(ALICE, &born(name("gold"))).unwrap().unwrap();
+    let gold = l.push(ALICE, &born(name("gold"))).unwrap().token().unwrap();
     assert_eq!(
         (l.name(gold), l.named(ALICE, &name("gold"))),
         (Some(name("gold")), Some(gold))
     );
 
-    // A cancelled token is not named; swept, its name is the issuer's to
-    // give again.
+    // A cancelled token is not named. A NAME, ONCE GIVEN, IS NEVER GIVEN
+    // AGAIN: also after the token that had it is cancelled and its record
+    // swept, the issuer can give that name to no other token.
     let fourth = token(&mut l, BOB, 0);
     l.push(
         BOB,
@@ -1432,17 +1683,43 @@ fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
         .chain([SweepItem::Record])
         .collect();
     l.push(BOB, &Action::Sweep { token: bobs, items }).unwrap();
-    assert_eq!((l.name(bobs), l.named(BOB, &psi)), (None, None));
+    // The token is gone, and the name stays used: by a later `setName`
+    // and by a token created with its name alike, with nothing written.
+    assert_eq!(l.token(bobs), None);
     let fifth = token(&mut l, BOB, 0);
+    assert_eq!(
+        l.push(
+            BOB,
+            &Action::SetName {
+                token: fifth,
+                name: psi,
+            },
+        ),
+        Err(Error::NameTaken)
+    );
+    assert_eq!(l.name(fifth), None);
+    let before = l.config().last_token;
+    assert_eq!(l.push(BOB, &born(psi)), Err(Error::NameTaken));
+    assert_eq!(l.config().last_token, before);
+    assert_eq!(
+        Error::NameTaken.message(),
+        "the issuer has used this name before"
+    );
+    // The swept token's own number is what the name was given to, for
+    // good; it names no other token.
+    assert_eq!(l.named(BOB, &psi), Some(bobs));
+    // Another name is the issuer's to give, and another issuer's use of
+    // the same name is its own.
     l.push(
         BOB,
         &Action::SetName {
             token: fifth,
-            name: psi,
+            name: name("silver"),
         },
     )
     .unwrap();
-    assert_eq!(l.named(BOB, &psi), Some(fifth));
+    assert_eq!(l.named(BOB, &name("silver")), Some(fifth));
+    assert_eq!(l.named(ALICE, &psi), Some(t));
     l.check(t);
 }
 
@@ -1640,6 +1917,5 @@ fn a_tokens_totals_count_what_changes_hands_and_what_changes_keeper_and_a_day_cl
         Event::from_data(event.index(), &event.data()),
         Some(event.clone())
     );
-    assert_eq!(event.kind(), Kind::History);
     l.check(t);
 }

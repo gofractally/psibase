@@ -1,3 +1,4 @@
+import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 // WHAT THE RELAY APP'S PAGE OF ONE NETWORK AND THE "WHICH NETWORK IS
 // THIS" WINDOW OF ANOTHER SAY TO EACH OTHER. Both sides use this file.
 //
@@ -75,7 +76,7 @@ export const askerOf = (origin: string): { network: string; through: "relay" | "
 export const dockFrom = (data: unknown): string | null => {
     if (typeof data !== "object" || data === null || Array.isArray(data)) return null;
     const m = data as Record<string, unknown>;
-    return m.dock === 1 && m.type === "from" && typeof m.app === "string" && /^[a-z][a-z0-9-]{0,17}$/.test(m.app) && Object.keys(m).length === 3 ? m.app : null;
+    return m.dock === 1 && m.type === "from" && typeof m.app === "string" && appNamePattern.test(m.app) && Object.keys(m).length === 3 ? m.app : null;
 };
 
 /** BYTES AT THE PLUGIN'S DOOR: a page's call is carried as JSON text, where bytes are one hex string. Nothing else uses hex. */

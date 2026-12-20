@@ -1,0 +1,4 @@
+{
+  user
+  fuel { enabled token balance balanceText capacity capacityText thresholdPercent credit creditText waiting waitingText initial initialText least leastText }
+}

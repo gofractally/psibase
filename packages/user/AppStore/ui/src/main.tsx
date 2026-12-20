@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 
 import { clientPlugin } from "@psibase/common-lib";
 
-import type { Events, Methods, StorePlugin } from "@/lib/plugin";
+import type { Methods, StorePlugin } from "@/lib/plugin";
 
 import { ThemeProvider } from "@shared/components/theme-provider";
 import { queryClient } from "@shared/lib/query-client";
@@ -15,7 +15,7 @@ import "./store.css";
 import { App } from "./app";
 
 // This page's own app's client plugin: nothing here names a service.
-const plugin = clientPlugin<Methods, Events>() as unknown as StorePlugin;
+const plugin = clientPlugin<Methods>() as unknown as StorePlugin;
 
 createRoot(document.getElementById("root")!).render(
     <ThemeProvider defaultTheme="system" storageKey="vite-ui-theme">

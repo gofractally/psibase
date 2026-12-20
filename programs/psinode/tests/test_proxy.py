@@ -73,6 +73,35 @@ class TestProxy(unittest.TestCase):
         self.assertRefused(a.get('/hello.txt', 'foo', headers=page_of('supervisor2')))
         self.assertRefused(a.get('/hello.txt', 'foo', headers={'Sec-Fetch-Site': 'same-site', 'Origin': 'https://supervisor.example.com'}))
 
+        # The Origin a request names says the same as the label, where there is no label:
+        # a page of another app, the network's bare name, a form's POST, a preflight
+        def named(label, **more):
+            return {'Origin': origin(label), **more}
+        self.assertRefused(a.get('/hello.txt', 'foo', headers=named('bar')))
+        self.assertRefused(a.post('/graphql', 'foo', headers=named('bar'), json={'query': '{__typename}'}))
+        self.assertRefused(a.request('OPTIONS', '/hello.txt', 'foo', headers=named('bar')))
+        self.assertRefused(a.get('/hello.txt', 'foo', headers={'Origin': '%s://%s%s' % (url.scheme, url.host, port)}))
+        self.assertRefused(a.get('/hello.txt', 'foo', headers=named('supervisor2')))
+        # ... also with a label that says otherwise, and for a GET that says it takes a page
+        self.assertRefused(a.get('/hello.txt', 'foo', headers=named('bar', **{'Sec-Fetch-Site': 'cross-site'})))
+        self.assertRefused(a.get('/', 'foo', headers=named('bar', Accept=NAVIGATE['Accept'])))
+        # The supervisor and the node's own services are let through as with the label
+        self.assertResponse(a.get('/hello.txt', 'foo', headers=named('supervisor')), 'foo hello')
+        self.assertResponse(a.get('/hello.txt', 'foo', headers=named('x-admin')), 'foo hello')
+        # ... and so are the host's own page, another site, and an origin that is none
+        self.assertResponse(a.get('/hello.txt', 'foo', headers=named('foo')), 'foo hello')
+        self.assertResponse(a.get('/hello.txt', 'foo', headers={'Origin': 'https://example.com'}), 'foo hello')
+        self.assertResponse(a.get('/hello.txt', 'foo', headers={'Origin': 'null'}), 'foo hello')
+        # A client that names no origin is asked nothing more: a page load, a Referer without
+        # the browser's label, a POST
+        self.assertResponse(a.get('/', 'foo', headers={'Accept': NAVIGATE['Accept']}), 'foo home')
+        self.assertResponse(a.get('/', 'foo', headers=NAVIGATE), 'foo home')
+        self.assertResponse(a.get('/hello.txt', 'foo', headers={'Referer': origin('bar') + '/some/page'}), 'foo hello')
+        with a.post('/graphql', 'foo', json={'query': '{__typename}'}) as reply:
+            self.assertNotIn(REFUSED, reply.text)
+        # A link from one app to another stays a page navigation with an Origin-less GET
+        self.assertResponse(a.get('/', 'foo', headers={**NAVIGATE, 'Sec-Fetch-Dest': 'document', 'Referer': origin('bar') + '/'}), 'foo home')
+
         # Through its own host, a page asks another service
         self.assertResponse(a.get('/proxy/foo/hello.txt', 'bar'), 'foo hello')
         self.assertResponse(a.get('/proxy/foo/hello.txt', 'bar', headers={'Sec-Fetch-Site': 'same-origin'}), 'foo hello')
@@ -100,8 +129,8 @@ class TestProxy(unittest.TestCase):
         a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
         a.wait(new_block())
 
-        def whoami(api, service='explorer'):
-            with api.get('/common/whoami', service) as reply:
+        def whoami(api, service='explorer', headers={}):
+            with api.get('/common/whoami', service, headers=headers) as reply:
                 reply.raise_for_status()
                 self.assertEqual(reply.headers.get('Cache-Control'), 'no-store')
                 return reply.json()['account']
@@ -131,6 +160,23 @@ class TestProxy(unittest.TestCase):
         # A page of another app does not learn it
         with as_cookie(first).get('/common/whoami', 'explorer', headers={'Sec-Fetch-Site': 'same-site', 'Origin': 'http://evil.example'}) as reply:
             self.assertEqual(reply.status_code, 403)
+        # ... with the browser's label or without it
+        url = urllib3.util.parse_url(a.url)
+        def page_of(label):
+            return '%s://%s.%s%s' % (url.scheme, label, url.host, (':%d' % url.port) if url.port else '')
+        for more in [{}, {'Sec-Fetch-Site': 'same-site'}]:
+            with as_cookie(first).get('/common/whoami', 'explorer', headers={'Origin': page_of(SERVICE), **more}) as reply:
+                self.assertEqual(reply.status_code, 403, more)
+                self.assertIn(REFUSED, reply.text)
+        # A cookie on a request that names another origin is nobody speaking, also where the
+        # request is one that is answered: the supervisor's page, another site's
+        for source in [page_of('supervisor'), 'https://example.com', 'null']:
+            self.assertIsNone(whoami(as_cookie(first), headers={'Origin': source}), source)
+        # The token, which the supervisor attaches itself, is the account from there too
+        self.assertEqual(whoami(as_bearer(second), headers={'Origin': page_of('supervisor')}), 'alice')
+        # The host's own page, and a client that names no origin, are the account by the cookie
+        self.assertEqual(whoami(as_cookie(first), headers={'Origin': page_of('explorer')}), 'alice')
+        self.assertEqual(whoami(as_cookie(first)), 'alice')
 
         # Retiring a token: that token stops, and no other does
         with as_bearer(first).post('/logout', 'transact') as reply:

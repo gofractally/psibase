@@ -5,24 +5,34 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { chooserOther, chooserRow } from "../sign-in/chooser-row";
-import { enteredAsIn, leftIn, notes, signOutOf, vaultLeft } from "./sign-out";
+import { endSessionAs, enteredAsIn, enteredIn, leftIn, notes, signOutOf, vaultLeft } from "./sign-out";
 
 const HOME = "https://home.net.test";
 const TOKENS = "https://tokens.net.test";
 const MINE = "https://supervisor.net.test";
 const RECORD = { current: "alice", accounts: [{ name: "alice", held: true, credentialId: "c1" }, { name: "bob", held: true }], apps: { home: "alice", tokens: "bob" }, other: 1 };
 
-const doors = (record: string | null, said?: string) => {
-    const done = { left: [] as [string, string | undefined][], written: [] as string[], noted: [] as [string, string | undefined][] };
+/** `refused`: the apps whose session cannot be ended. `hangs`: one whose ending never comes back. `order`: what was done, in the order it was. */
+const doors = (record: string | null, said?: string, refused: string[] = [], hangs?: string) => {
+    const done = { ended: [] as [string, string][], settled: [] as string[], left: [] as [string, string | undefined][], written: [] as string[], noted: [] as [string, string | undefined][], arrived: [] as [string, string | undefined][], order: [] as string[] };
     return {
         done,
+        /** The apps whose note stands: noted, and not dropped since. */
+        standing: () => [...new Set(done.noted.map(([app]) => app))].filter((app) => !done.settled.includes(app)),
         doors: {
-            logout: async () => said,
-            left: async (app: string, account?: string) => void done.left.push([app, account]),
+            logout: async () => (done.order.push("logout"), said),
+            end: async (app: string, account: string) => {
+                done.order.push(`end ${app}`);
+                if (app === hangs) await new Promise<never>(() => undefined);
+                if (refused.includes(app)) throw new Error(`the host of ${app} kept its session`);
+                done.ended.push([app, account]);
+            },
+            settled: (app: string) => void done.settled.push(app),
+            left: async (app: string, account?: string) => void (done.order.push("left"), done.left.push([app, account])),
             record: () => record,
-            write: (r: string) => void done.written.push(r),
-            note: (app: string, account?: string) => void done.noted.push([app, account]),
-            arrived: () => undefined,
+            write: (r: string) => void (done.order.push("write"), done.written.push(r)),
+            note: (app: string, account?: string) => void (done.order.push(`note ${app}`), done.noted.push([app, account])),
+            arrived: (app: string, account?: string) => void done.arrived.push([app, account]),
         },
     };
 };
@@ -94,7 +104,7 @@ describe("the dock's sign-out", () => {
 
     it("the supervisor's logout answers who was entered, asked BEFORE the record of it goes (supervisor.ts `hostSignOut`)", () => {
         const source = readFileSync(new URL("../supervisor.ts", import.meta.url), "utf8");
-        const body = source.slice(source.indexOf("hostSignOut(callerOrigin: string)"), source.indexOf("// The client plugin's transaction being signed"));
+        const body = source.slice(source.indexOf("hostSignOut(callerOrigin: string)"), source.indexOf("// For host/sign-out.ts only, AND ONLY FOR THE DOCK'S SIGN-OUT"));
         const who = body.indexOf('getCallArgs("host", "accounts", "api", "get-current-user", [])');
         const out = body.indexOf('getCallArgs("host", "accounts", "active-app", "logout", [])');
         expect(who).toBeGreaterThan(0);
@@ -107,6 +117,201 @@ describe("the dock's sign-out", () => {
             const source = readFileSync(new URL(file, import.meta.url), "utf8");
             expect(source, file).toMatch(/\(app, account\) => vaultLeft\(app, [^\n]*, account\), notes\(noteLeft, noteSignedOut\), forgetArrival\)\)/);
         }
+    });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// THE PERSON'S SIGN-OUT ENDS THAT ACCOUNT'S SESSION AT EVERY APP (host/sign-out.ts, its header).
+const MANY = { current: "alice", accounts: [{ name: "alice", held: true }, { name: "bob", held: true }], apps: { home: "alice", chat: "alice", tokens: "bob", files: "alice", www: "" } };
+
+describe("the dock's sign-out, at every app the account is entered in", () => {
+    it("ENDS THE SESSION AT EACH OTHER APP THE RECORD SAYS IS ENTERED AS THE ACCOUNT THAT LEAVES, once the key is forgotten and the record written; each is noted until it is ended, and the record says so of none of them", async () => {
+        const { done, doors: d, standing } = doors(JSON.stringify(MANY), "alice");
+        expect(await signOutOf(HOME, d, MINE)).toBe(true);
+        expect(done.ended).toEqual([["chat", "alice"], ["files", "alice"]]);
+        expect(done.order).toEqual(["logout", "left", "note chat", "note files", "write", "end chat", "end files"]);
+        expect(JSON.parse(done.written[0]).apps).toEqual({ home: "", chat: "", tokens: "bob", files: "", www: "" });
+        // (Nothing is left noted where all were ended, and the notes of that account's arrivals go with the dock's: arrived-list.ts `forgetArrival`.)
+        expect(done.settled).toEqual(["chat", "files"]);
+        expect(standing()).toEqual([]);
+        expect(done.arrived).toEqual([["home", "alice"]]);
+    });
+
+    it("THE FRAME IS GONE BEFORE IT WAS DONE (the tab closed, the page gone on): the key is forgotten and the record written already, and every app not yet ended is noted for the sign-in pages", async () => {
+        const { done, doors: d, standing } = doors(JSON.stringify(MANY), "alice", [], "files");
+        void signOutOf(HOME, d, MINE);
+        for (let i = 0; i < 20; ++i) await Promise.resolve();
+        // (Where it stopped: `chat` was ended, `files` was being.)
+        expect(done.order.at(-1)).toBe("end files");
+        expect(done.left).toEqual([["home", "alice"]]);
+        expect(JSON.parse(done.written[0]).apps).toEqual({ home: "", chat: "", tokens: "bob", files: "", www: "" });
+        expect(JSON.parse(done.written[0]).accounts[0]).toEqual({ name: "alice", held: true, signedOut: true });
+        expect(standing()).toEqual(["files"]);
+    });
+
+    it("ANOTHER ACCOUNT OF THIS BROWSER IS NOT TOUCHED: its app is not ended, its entry in the record stays, and it is not marked", async () => {
+        const { done, doors: d } = doors(JSON.stringify(MANY), "alice");
+        await signOutOf(HOME, d, MINE);
+        expect(done.ended.map(([app]) => app)).not.toContain("tokens");
+        const record = JSON.parse(done.written[0]);
+        expect(record.apps.tokens).toBe("bob");
+        expect(record.accounts).toEqual([{ name: "alice", held: true, signedOut: true }, { name: "bob", held: true }]);
+    });
+
+    it("ONLY THE DOCK'S PAGE HAS IT DONE: any other app's page, whatever the record says of other apps and whoever the key store says it is, ends its own app's session and no other", async () => {
+        for (const origin of [TOKENS, "https://chat.net.test", "https://www.net.test", "https://supervisor.net.test"]) {
+            for (const said of ["alice", "bob", undefined]) {
+                const { done, doors: d } = doors(JSON.stringify(MANY), said);
+                expect(await signOutOf(origin, d, MINE)).toBe(true);
+                expect(done.ended, `${origin} as ${said}`).toEqual([]);
+                const app = new URL(origin).hostname.split(".")[0];
+                expect(JSON.parse(done.written[0]).apps).toEqual({ ...MANY.apps, [app]: "" });
+                expect(JSON.parse(done.written[0]).accounts).toEqual(MANY.accounts);
+            }
+        }
+        // (Nor a page that only looks like the dock's: another scheme, another network, a name that begins alike.)
+        for (const origin of ["http://home.net.test", "https://home.other.test", "https://home.net.test.evil.example", "https://homes.net.test"]) {
+            const { done, doors: d } = doors(JSON.stringify(MANY), "alice");
+            await signOutOf(origin, d, MINE);
+            expect(done.ended, origin).toEqual([]);
+        }
+    });
+
+    it("THE ACCOUNT IS NEVER A PAGE'S WORD, AND NO OTHER ACCOUNT'S APPS ARE ENDED: it is the one the key store says the dock was entered as, else the record's", async () => {
+        // (The key store says bob was at the dock: bob's apps, not alice's, whatever the record says of the dock.)
+        const bob = doors(JSON.stringify(MANY), "bob");
+        expect(await signOutOf(HOME, bob.doors, MINE)).toBe(true);
+        expect(bob.done.ended).toEqual([["tokens", "bob"]]);
+        expect(JSON.parse(bob.done.written[0]).apps).toEqual({ home: "", chat: "alice", tokens: "", files: "alice", www: "" });
+        // (It names nobody: the record's word for the dock.)
+        const recorded = doors(JSON.stringify(MANY), undefined);
+        await signOutOf(HOME, recorded.doors, MINE);
+        expect(recorded.done.ended).toEqual([["chat", "alice"], ["files", "alice"]]);
+        // (Neither names anybody: nobody's apps are ended.)
+        const nobody = doors(JSON.stringify({ ...MANY, apps: { ...MANY.apps, home: "" } }), undefined);
+        expect(await signOutOf(HOME, nobody.doors, MINE)).toBe(true);
+        expect(nobody.done.ended).toEqual([]);
+        expect(JSON.parse(nobody.done.written[0]).apps).toEqual({ ...MANY.apps, home: "" });
+    });
+
+    it("ONE THAT COULD NOT BE ENDED IS NOT LEFT SILENTLY: the others are ended all the same, the key is forgotten, the record says of none that it is entered as the account, the app stays noted for the sign-in pages, and the answer is NOT DONE", async () => {
+        const { done, doors: d, standing } = doors(JSON.stringify(MANY), "alice", ["chat"]);
+        expect(await signOutOf(HOME, d, MINE)).toBe(false);
+        expect(done.order).toEqual(["logout", "left", "note chat", "note files", "write", "end chat", "end files", "note chat"]);
+        expect(done.ended).toEqual([["files", "alice"]]);
+        expect(done.left).toEqual([["home", "alice"]]);
+        expect(JSON.parse(done.written[0]).apps).toEqual({ home: "", chat: "", tokens: "bob", files: "", www: "" });
+        expect(JSON.parse(done.written[0]).accounts[0]).toEqual({ name: "alice", held: true, signedOut: true });
+        // (The app alone, with no account: the sign-in pages end its session as they do for an app that was left.)
+        expect(done.noted).toEqual([["chat", undefined], ["files", undefined], ["chat", undefined]]);
+        expect(standing()).toEqual(["chat"]);
+        // Every one refused: each stays noted, and it is still not done.
+        const all = doors(JSON.stringify(MANY), "alice", ["chat", "files"]);
+        expect(await signOutOf(HOME, all.doors, MINE)).toBe(false);
+        expect(all.standing()).toEqual(["chat", "files"]);
+        expect(all.done.left).toEqual([["home", "alice"]]);
+    });
+
+    it("THE VAULT DID NOT FORGET THE KEY: not done, and no other app is touched or noted (the sign-out did not happen)", async () => {
+        const { done, doors: d } = doors(JSON.stringify(MANY), "alice");
+        const failing = { ...d, left: (app: string, account?: string) => vaultLeft(app, async () => ({ ok: true, value: { dropped: 0 } }), account) };
+        expect(await signOutOf(HOME, failing, MINE)).toBe(false);
+        expect(done.ended).toEqual([]);
+        expect(done.noted).toEqual([]);
+        expect(done.written).toEqual([]);
+    });
+
+    it("WHERE THE RECORD IS NOT SEEN (kept apart) no app can be named here: none is ended, and the account is noted for the sign-in pages, which leave its apps (left-list.ts `takeUpLeft`)", async () => {
+        const { done, doors: d } = doors(null, "alice");
+        expect(await signOutOf(HOME, d, MINE)).toBe(true);
+        expect(done.ended).toEqual([]);
+        expect(done.noted).toEqual([["home", "alice"]]);
+    });
+
+    it("the record's own word of which apps: entered as that account, not the one asked about, names of an app's form only; none from what is no record", () => {
+        expect(enteredIn(JSON.stringify(MANY), "alice", "home")).toEqual(["chat", "files"]);
+        expect(enteredIn(JSON.stringify(MANY), "alice", "chat")).toEqual(["home", "files"]);
+        expect(enteredIn(JSON.stringify(MANY), "bob", "home")).toEqual(["tokens"]);
+        expect(enteredIn(JSON.stringify(MANY), "carol", "home")).toEqual([]);
+        // (A guest's entry is nobody's: the empty name matches no account.)
+        expect(enteredIn(JSON.stringify(MANY), "", "home")).toEqual([]);
+        expect(enteredIn(JSON.stringify({ apps: { "Not A Name": "alice", "a.b": "alice", "evil.example/x": "alice", ok: "alice", n: 7 } }), "alice", "home")).toEqual(["ok"]);
+        for (const bad of ["", "not json", "[]", "null", "7", JSON.stringify({ apps: ["alice"] }), JSON.stringify({ apps: "alice" })]) expect(enteredIn(bad, "alice", "home")).toEqual([]);
+    });
+
+    it("the record marks as left ONLY the apps of the account that leaves, and only for the dock's sign-out", () => {
+        expect(JSON.parse(leftIn(JSON.stringify(MANY), "home", "alice")!).apps).toEqual({ home: "", chat: "", tokens: "bob", files: "", www: "" });
+        // (An app's own "Log out", no account given: that app and no other.)
+        expect(JSON.parse(leftIn(JSON.stringify(MANY), "chat")!).apps).toEqual({ ...MANY.apps, chat: "" });
+        // (An account that is entered nowhere else: the dock's entry alone.)
+        expect(JSON.parse(leftIn(JSON.stringify(MANY), "home", "carol")!).apps).toEqual({ ...MANY.apps, home: "" });
+    });
+});
+
+describe("ending the account's session at another app (`endSessionAs`)", () => {
+    const world = (was: string | undefined) => {
+        const done = { asked: [] as [string, string][], dropped: [] as string[] };
+        return { done, supervisor: { hostSignOutAs: async (origin: string, account: string) => (done.asked.push([origin, account]), was) }, drop: async (origin: string) => void done.dropped.push(origin) };
+    };
+
+    it("the key store's part for THAT app's origin on this network and THAT account, then the app's host is told to drop its session", async () => {
+        const { done, supervisor, drop } = world("alice");
+        await endSessionAs("chat", "alice", supervisor, drop, MINE);
+        expect(done.asked).toEqual([["https://chat.net.test", "alice"]]);
+        expect(done.dropped).toEqual(["https://chat.net.test"]);
+    });
+
+    // LONG NAMES (gofractally/psibase#2718 item 8): an app's name has up to 24 characters, and its address is made of the name.
+    it("the same for an app whose name is long, at the address of its name", async () => {
+        const { done, supervisor, drop } = world("alice");
+        await endSessionAs("my-long-named-app-2026", "alice", supervisor, drop, MINE);
+        expect(done.asked).toEqual([["https://my-long-named-app-2026.net.test", "alice"]]);
+        expect(done.dropped).toEqual(["https://my-long-named-app-2026.net.test"]);
+    });
+
+    it("the key store knew nobody there (a session another frame made): the host is told to drop it all the same", async () => {
+        const { done, supervisor, drop } = world(undefined);
+        await endSessionAs("chat", "alice", supervisor, drop, MINE);
+        expect(done.dropped).toEqual(["https://chat.net.test"]);
+    });
+
+    it("THE KEY STORE HAS THE APP ENTERED AS ANOTHER ACCOUNT: that session is not this account's, and its host's cookie is not dropped", async () => {
+        const { done, supervisor, drop } = world("bob");
+        await endSessionAs("chat", "alice", supervisor, drop, MINE);
+        expect(done.asked).toEqual([["https://chat.net.test", "alice"]]);
+        expect(done.dropped).toEqual([]);
+    });
+
+    it("rejects where any part was not done, and for what is no app of this network; nothing is asked of a host for those", async () => {
+        const refusing = { hostSignOutAs: async () => Promise.reject(new Error("the key store did not")) };
+        const dropped: string[] = [];
+        await expect(endSessionAs("chat", "alice", refusing, async (origin) => void dropped.push(origin), MINE)).rejects.toThrow(/key store/);
+        expect(dropped).toEqual([]);
+        const { supervisor } = world("alice");
+        await expect(endSessionAs("chat", "alice", supervisor, async () => Promise.reject(new Error("the app's host kept its session (500)")), MINE)).rejects.toThrow(/kept its session/);
+        // (An app's name has up to 24 characters, and no hyphen last: origin.ts `originOfApp`.)
+        for (const bad of ["", "Chat", "chat.evil.example", "evil.example/", "a/b", "chat:8443", "x".repeat(25), "chat-"]) {
+            const { done, supervisor: s, drop } = world("alice");
+            await expect(endSessionAs(bad, "alice", s, drop, MINE), bad).rejects.toThrow(/not an app/);
+            expect(done.asked).toEqual([]);
+            expect(done.dropped).toEqual([]);
+        }
+    });
+
+    it("the supervisor logs the other app out ONLY IF THE KEY STORE HAS IT ENTERED AS THE ACCOUNT NAMED, and takes nothing up first (supervisor.ts `hostSignOutAs`)", () => {
+        const source = readFileSync(new URL("../supervisor.ts", import.meta.url), "utf8");
+        const body = source.slice(source.indexOf("hostSignOutAs(appOrigin: string, account: string)"), source.indexOf("// The client plugin's transaction being signed"));
+        expect(body).toMatch(/this\.setParentOrigination\(appOrigin\);/);
+        expect(body).toMatch(/const user = this\.supervisorCall\(getCallArgs\("host", "accounts", "api", "get-current-user", \[\]\)\);\s*const was = typeof user === "string" && user \? user : undefined;\s*if \(was === account\) this\.supervisorCall\(getCallArgs\("host", "accounts", "active-app", "logout", \[\]\)\);\s*return was;/);
+        expect(body).not.toMatch(/seedFromVault|seedFromDock|login/);
+        // (One logout in it, and that one behind the comparison.)
+        expect(body.match(/"logout"/g)).toHaveLength(1);
+    });
+
+    it("both of the supervisor's frames end the other apps by it, with their own supervisor and nothing a page said (main.ts, host-entry.ts)", () => {
+        // (And drop the note of each app that was ended: left-list.ts `forgetLeft`.)
+        expect(readFileSync(new URL("../main.ts", import.meta.url), "utf8")).toMatch(/\(app, account\) => endSessionAs\(app, account, supervisor as Supervisor\), forgetLeft, \(app, account\) => vaultLeft\(/);
+        expect(readFileSync(new URL("../host-entry.ts", import.meta.url), "utf8")).toMatch(/async \(app, account\) => endSessionAs\(app, account, await legacySupervisor\(\)\), forgetLeft, \(app, account\) => vaultLeft\(/);
     });
 });
 
@@ -127,7 +332,10 @@ describe("the chooser's row", () => {
         expect(main).toMatch(/logIn: async \(account, other = false\) => \{\s*\/\/[^\n]*\n\s*chooseOtherWay\(other\);\s*renderWelcome\(\);\s*\$<HTMLInputElement>\("start-name"\)\.value = account;\s*await signIn\(\);/);
         // The mark is taken away by a log-in that opened the account, and set from the frame's note as the page starts.
         expect(main).toMatch(/setCurrent\(name\);\s*\/\/[^\n]*\n\s*markSignedOut\(name, false\);/);
-        expect(main).toMatch(/for \(const account of takeSignedOut\(\)\) markSignedOut\(account, true\);/);
+        expect(main).toMatch(/takeUpLeft\(\{ entered: appsEnteredAs, leave: \(app\) => rememberChoice\(app, undefined\), mark: \(account\) => markSignedOut\(account, true\) \}\)/);
+        // And the session of each app taken up so is ended from the page's side: its key store's part where it has a session to call by, and the app's own host's cookie.
+        expect(main).toMatch(/const leftElsewhere = window\.top === window \? takeUpLeft\(/);
+        expect(main).toMatch(/await endLeft\(leftElsewhere, \{ logout: session \? logoutFor : undefined, drop: async \(app\) => dropHostSession\(await resolveAppOrigin\(app\)\) \}\);/);
     });
 
     it('ANOTHER WAY THAN THE PASSKEY ("Other options" pressed): a row that logs in says so and its press is the secret key; a row that is entered is as it was', () => {

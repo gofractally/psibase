@@ -10,6 +10,7 @@ import { unitLabel } from "@/lib/words";
 
 import { cn } from "@shared/lib/utils";
 import { Button, type ButtonProps } from "@shared/shadcn/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@shared/shadcn/ui/popover";
 
 /** The network's accent as a filled button: the one primary action of a screen. */
 export const PrimaryButton = ({ className, ...props }: ButtonProps) => (
@@ -177,6 +178,66 @@ export const Segmented = <T extends string>({
         </div>
     );
 };
+
+/**
+ * THE "i": what a heading or a figure means, for whoever asks. A screen
+ * says its key figures and no more; the rest is here, in a few lines, and
+ * the write-up it links to (pages/about.tsx) says it in full.
+ */
+export const InfoNote = ({
+    label,
+    children,
+    more,
+    testId,
+}: {
+    /** What the button is, for a screen reader: "About the bridge". */
+    label: string;
+    children: ReactNode;
+    /** The part of the write-up that says it in full. */
+    more?: string;
+    testId?: string;
+}) => (
+    <Popover>
+        <PopoverTrigger asChild>
+            <button
+                type="button"
+                aria-label={label}
+                data-testid={testId}
+                className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/60 inline-flex size-6 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2"
+            >
+                <Info className="size-4" />
+            </button>
+        </PopoverTrigger>
+        <PopoverContent align="start" className="w-80 max-w-[calc(100vw-2rem)] space-y-2 rounded-2xl text-sm leading-relaxed">
+            <div className="space-y-2">{children}</div>
+            {more && (
+                <Link to={more} className="text-foreground inline-block font-medium underline underline-offset-4">
+                    Read the write-up
+                </Link>
+            )}
+        </PopoverContent>
+    </Popover>
+);
+
+/** The small heading of a part of a screen, with what it is in a few words and its "i". */
+export const PartHeading = ({
+    id,
+    title,
+    lede,
+    info,
+}: {
+    id: string;
+    title: string;
+    lede: ReactNode;
+    info?: ReactNode;
+}) => (
+    <div className="flex items-center gap-1.5">
+        <h2 id={id} className="text-muted-foreground text-xs font-semibold uppercase tracking-wider">
+            {title} <span className="ml-1 font-normal normal-case tracking-normal">{lede}</span>
+        </h2>
+        {info}
+    </div>
+);
 
 /** A message inside a screen: something went wrong, or something to know. */
 export const Notice = ({

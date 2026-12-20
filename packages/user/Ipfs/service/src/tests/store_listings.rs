@@ -63,7 +63,9 @@ fn cards(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
 /// `chat`, `teams`, `mail` and `forum`: the four apps a network made by
 /// Create has from its boot (top-level CMakeLists.txt, ProdDefault), each
 /// listed by its own package's postboot.
-const PRODUCTION: [(&str, &str); 15] = [
+/// `verify-384`: the P-384 key type, listed by a package of its own beside
+/// its verify service's (VerifyP384Listing; gofractally/psibase#2554).
+const PRODUCTION: [(&str, &str); 16] = [
     ("appstore", "App Store"),
     ("auth-multi", "Shared accounts"),
     ("chat", "Chat"),
@@ -78,6 +80,7 @@ const PRODUCTION: [(&str, &str); 15] = [
     ("mining", "Mining"),
     ("teams", "Teams"),
     ("tokens", "Wallet"),
+    ("verify-384", "P-384 keys"),
     ("vserver", "Resources"),
 ];
 
@@ -142,15 +145,107 @@ fn ready<T>(future: impl std::future::Future<Output = T>) -> T {
 // under a name the dock does not use; a script that stops the boot.
 #[test]
 fn a_chain_booted_with_the_production_set_has_its_apps_in_the_store() {
-    assert_eq!(store(&booted("ProdDefault")), cards(&PRODUCTION));
+    let chain = booted("ProdDefault");
+    assert_eq!(store(&chain), cards(&PRODUCTION));
+    // (The key type's card has its signer module behind it.)
+    the_store_serves_the_p384_signer(&chain);
 }
 
 #[test]
 fn a_chain_booted_with_the_development_set_has_its_apps_in_the_store() {
     let mut development = PRODUCTION.to_vec();
-    development.push(("exchange", "Exchange"));
     development.push(("union-vote", "Union Vote"));
-    assert_eq!(store(&booted("DevDefault")), cards(&development));
+    let chain = booted("DevDefault");
+    assert_eq!(store(&chain), cards(&development));
+    the_store_serves_the_p384_signer(&chain);
+}
+
+/// The signer module the build made for `verify-384` (the file the tools
+/// ship).
+const P384_SIGNER: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../system/VerifyP384/signer/dist/signer.wasm"
+));
+
+/// The store's door answers a visitor the module of the P-384 key type,
+/// byte for byte, and its icon. The module only: its vectors are not
+/// served, and the listed folder does not have them.
+fn the_store_serves_the_p384_signer(chain: &Chain) {
+    let store = account!("appstore");
+    let signer = chain
+        .get_auth(store, "/listing/verify-384/signer", "")
+        .unwrap();
+    assert_eq!(
+        (signer.status, signer.contentType.as_str()),
+        (200, "application/wasm")
+    );
+    assert!(
+        &signer.body[..] == P384_SIGNER,
+        "the module served ({} bytes) is not the module built ({} bytes)",
+        signer.body.len(),
+        P384_SIGNER.len()
+    );
+    let vectors = chain
+        .get_auth(store, "/listing/verify-384/signer-vectors", "")
+        .unwrap();
+    assert_eq!(vectors.status, 404);
+    let folder: serde_json::Value = chain
+        .graphql(
+            account!("ipfs"),
+            r#"query { folder(account: "verify-384", path: "/site") { entries { name } } }"#,
+        )
+        .unwrap();
+    let names: Vec<&str> = folder["data"]["folder"]["entries"]
+        .as_array()
+        .unwrap_or_else(|| panic!("verify-384 has no folder `site`: {folder}"))
+        .iter()
+        .map(|entry| entry["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"signer.wasm"), "{names:?}");
+    assert!(
+        !names.iter().any(|name| name.contains("vectors")),
+        "the listing folder of verify-384 has the vectors: {names:?}"
+    );
+    let icon = chain
+        .get_auth(store, "/listing/verify-384/icon", "")
+        .unwrap();
+    assert_eq!(
+        (icon.status, icon.contentType.as_str()),
+        (200, "image/svg+xml")
+    );
+}
+
+/// THE P-384 KEY TYPE'S PACKAGE (VerifyP384Listing) INSTALLED ON A RUNNING
+/// CHAIN that has the verifier and the store (at a boot: the two tests of
+/// the sets, above, where the package's postboot lists it):
+/// listed by the package's postinstall, with the actions `psibase install`
+/// sends.
+#[psibase::test_case(packages("AppStore", "Packages", "SetCode", "AuthDelegate", "VerifyP384"))]
+fn the_p384_listing_installed_on_a_running_chain_is_listed_with_its_signer(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    assert_eq!(store(&chain), cards(&[]));
+    assert_eq!(
+        chain
+            .get_auth(account!("appstore"), "/listing/verify-384/signer", "")?
+            .status,
+        404
+    );
+    let mut listing = package_file("VerifyP384Listing");
+    let mut schemas = SchemaMap::new();
+    package_file("AppStore").get_all_schemas(&mut schemas);
+    let install = plan_with(&chain, &mut listing, None, 1, schemas);
+    for actions in install
+        .uploads
+        .into_iter()
+        .chain(install.structure)
+        .chain(install.main)
+    {
+        send(&chain, actions);
+    }
+    assert_eq!(store(&chain), cards(&[("verify-384", "P-384 keys")]));
+    the_store_serves_the_p384_signer(&chain);
+    Ok(())
 }
 
 /// A package of the build, as its file.

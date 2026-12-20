@@ -283,6 +283,41 @@ fn an_annotated_result_is_in_the_schema_and_is_what_a_caller_reads() {
     assert!(names::result_from_pssz(&psio::to_pssz(&two)).is_err());
 }
 
+mod rpc_names {
+    #[psibase::service(name = "rpc-names", dispatch = false)]
+    pub mod service {
+        #[action]
+        fn r#type() {}
+
+        #[action]
+        fn read_v2() {}
+
+        // The old alphabet substituted q for _ and i for 2.
+        #[action]
+        fn readqvi() {}
+
+        #[event(history)]
+        fn r#move(id: u32) {}
+    }
+}
+
+#[test]
+fn rpc_identifiers_match_their_schema_and_numeric_callers() {
+    use psibase::{method, NamedEvent, ServiceWrapper};
+    use rpc_names::service::{event_structs::history, Wrapper};
+
+    let schema = Wrapper::schema();
+    assert!(schema.actions.contains_key("type"));
+    assert!(schema.history.contains_key("move"));
+    assert_eq!(Wrapper::pack().r#type().method, method!("type"));
+    assert_eq!(history::r#move::name(), method!("move"));
+    assert_eq!(Wrapper::pack().read_v2().method.to_string(), "read_v2");
+    assert_ne!(
+        Wrapper::pack().read_v2().method,
+        Wrapper::pack().readqvi().method
+    );
+}
+
 /// A token's name and a content id through `schema_handlers()`: the JSON
 /// the schema-driven codec writes of a record that holds them is the JSON
 /// the Rust type writes, and reads back to the same bytes. The numbers and
@@ -312,7 +347,7 @@ fn a_token_name_and_a_content_id_are_their_texts_through_a_schema() {
     const NAME: u64 = 13531888208054955;
     const PSSZ: &str = concat!(
         "34",
-        "0092b086d4c58b0a",
+        "000000004ca1ba48",
         "ab0ac83d2e133000",
         "01551220000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
     );
@@ -357,6 +392,45 @@ fn a_token_name_and_a_content_id_are_their_texts_through_a_schema() {
             "by schema: {text}"
         );
     };
+    // A NUMBER THAT IS NO NAME'S CODE is written as its number,
+    // `#<decimal digits>`, never as the text it decodes to, which is
+    // another name's: 1099522116011 decodes to "usd" and is not the code
+    // of "usd" (10488235). 0 is no name either. `#<digits>` is not read:
+    // only a name's text is a value. (The same number and text as the C++
+    // and browser tests.)
+    assert_eq!(psio::compress_name::number_to_name(1099522116011), "usd");
+    assert_eq!(psio::compress_name::name_to_number("usd"), 10488235);
+    for (number, written) in [
+        (1099522116011u64, "#1099522116011"),
+        (0, "#0"),
+        (u64::MAX, "#18446744073709551615"),
+    ] {
+        let stray = Named {
+            issuer: "mybank".parse().unwrap(),
+            name: TokenName::new(number),
+            icon: ContentId::new(handle),
+        };
+        assert_eq!(stray.name.text(), None);
+        let expected = typed.replacen("usd-savings", written, 1);
+        assert_eq!(psio::to_ijson(&stray), expected);
+        assert_eq!(stray.name.to_string(), written);
+        assert_eq!(
+            serde_json::to_string(&stray.name).unwrap(),
+            format!("\"{written}\"")
+        );
+        let (text, _) = dynamic::pssz_to_json_with::<psio::IJson>(
+            &schema,
+            &root,
+            &psio::to_pssz(&stray),
+            &handlers,
+        )
+        .unwrap();
+        assert_eq!(text, expected);
+        with("usd-savings", written);
+    }
+    for bad in ["#10488235", "#", "1099522116011"] {
+        with("usd-savings", bad);
+    }
     for bad in ["USD", "1usd", "usd--savings", "abcdefghijklmnopqrs", ""] {
         with("usd-savings", bad);
     }
@@ -533,5 +607,61 @@ fn an_amount_a_volume_and_a_tag_are_their_digits_in_a_string_through_a_schema() 
         // sometimes a number and sometimes a string.
         let bare = quoted("5").replace(r#""5""#, "5");
         with(&member, &bare);
+    }
+}
+
+/// A TRANSFER'S NUMBER (`Seq`) through a schema: its digits in a string,
+/// as typed code writes it, for a value above 2^63 (which a reader that
+/// took the 8 bytes for a signed number would write as a negative one).
+/// The same value and text as C++ `leaf_types.cpp` ("Seq: its digits in a
+/// string through psibase_types()") and the browser host's `pql.test.ts`.
+///
+/// THE FAULT this keeps out: with no handler for the id `Seq`, the node's
+/// text door writes a bare number where typed code writes a string.
+#[test]
+fn a_seq_is_its_digits_in_a_string_through_a_schema() {
+    use psibase::services::tokens::Seq;
+
+    #[derive(
+        Debug, PartialEq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText,
+    )]
+    struct Numbered {
+        seq: Seq,
+    }
+    let value = Numbered {
+        seq: Seq(0xf000_0000_0000_0007),
+    };
+    let typed = r#"{"seq":"17293822569102704647"}"#;
+    assert_eq!(psio::to_ijson(&value), typed);
+    assert_eq!(psio::from_ijson::<Numbered>(typed).unwrap(), value);
+
+    let (schema, root) = psio::pssz::schema_ir::schema_for::<Numbered>().unwrap();
+    let handlers = psibase::schema_handlers();
+    let bytes = psio::to_pssz(&value);
+    // The record's one header byte, then the number's 8 bytes, low first.
+    assert_eq!(
+        bytes.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+        "0807000000000000f0"
+    );
+    // (The schema the pages' tests hold: `NUMBERED` in pql.test.ts and
+    // action-arguments.test.ts.)
+    assert_eq!(
+        psio::to_ijson(&schema),
+        r#"{"package":{"name":"","version":"","attributes":[]},"interfaces":[],"worlds":[],"uses":[],"types":[{"name":"Numbered","type":{"value":{"Object":{"members":[{"name":"seq","type":{"value":{"Type":{"type":"Seq"}}},"attributes":[]}],"attributes":[]}}},"attributes":[]},{"name":"Seq","type":{"value":{"Custom":{"type":{"value":{"Int":{"bits":64,"isSigned":false}}},"id":"Seq"}}},"attributes":[]}],"ir_version":1}"#
+    );
+    assert_eq!(
+        dynamic::pssz_to_json_with::<psio::IJson>(&schema, &root, &bytes, &handlers)
+            .unwrap()
+            .0,
+        typed
+    );
+    let to_bytes = |text: &str| {
+        dynamic::json_to_pssz_with::<psio::IJson>(&schema, &root, text.as_bytes(), &handlers)
+    };
+    assert_eq!(to_bytes(typed).unwrap(), bytes);
+    // A bare number, a leading zero and nothing are no Seq.
+    for bad in [r#"{"seq":7}"#, r#"{"seq":"07"}"#, r#"{"seq":""}"#] {
+        assert!(psio::from_ijson::<Numbered>(bad).is_err(), "typed: {bad}");
+        assert!(to_bytes(bad).is_err(), "by schema: {bad}");
     }
 }

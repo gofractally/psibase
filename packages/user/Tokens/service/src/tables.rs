@@ -417,7 +417,12 @@ pub mod tables {
     /// Public. A row of its own, so that the record every transfer reads
     /// is no larger for it: `setName` reads and writes it, queries read
     /// it, and no other action touches it. Every member has a fixed
-    /// size, in the row and in both keys.
+    /// size, in the row and in both keys. NEVER REMOVED: a name is
+    /// given once, also where its token is cancelled and its record
+    /// swept, so the row stays (36 bytes with its key, and its
+    /// second-key entry of 32) and the issuer's later `setName` and
+    /// `createNamed` find the name used. A reader of a token by its
+    /// name reads the token's record too.
     #[table(name = "NameTable", index = 10)]
     #[derive(
         Debug,
@@ -473,5 +478,53 @@ pub mod tables {
         /// Everything ever burned: raised by a transfer into the retired
         /// address; never lowered.
         pub retired: u64,
+    }
+
+    /// A TOKEN'S TOTALS AT THE CLOSE OF A DAY ON WHICH IT MOVED
+    /// (cumulative: a day's own figures are the difference between two
+    /// consecutive days' rows). Written once, by the first counted
+    /// movement of a later day, whose transaction pays for the row (92
+    /// bytes); kept for 18 months, as the log is: each day that closes
+    /// removes up to two of the token's rows older than that, and the
+    /// rows go when the token's record is swept. Public.
+    #[table(name = "DayTable", index = 11)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct DayRow {
+        /// The token's number.
+        pub token: u32,
+        /// The day these are the totals at the close of: days since 1
+        /// January 1970.
+        pub day: u16,
+        /// Movements after which the funds were another account's.
+        pub transfers: u64,
+        /// The sum of their amounts.
+        pub volume: u128,
+        /// Movements after which the same account's funds were in
+        /// another's keeping.
+        pub moves: u64,
+        /// The sum of their amounts.
+        pub moved: u128,
+        /// Accounts whose own balance was not zero.
+        pub holders: u32,
+        /// Everything ever minted, at that close.
+        pub issued: u64,
+        /// Everything ever burned, at that close.
+        pub retired: u64,
+    }
+
+    impl DayRow {
+        #[primary_key]
+        fn pk(&self) -> (u32, u16) {
+            (self.token, self.day)
+        }
     }
 }

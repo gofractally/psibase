@@ -1,10 +1,10 @@
 import { z } from "zod";
+import { MAX_ACCOUNT_NAME_LENGTH, MAX_SUBACCOUNT } from "../account-form.ts";
 
 /** Minimum length for network account names (empty names encode to 0). */
 export const MIN_ACCOUNT_NAME_LENGTH = 1;
 export const MIN_FREE_ACCOUNT_NAME_LENGTH = 8;
-export const MAX_ACCOUNT_NAME_LENGTH = 10;
-export const MAX_SUBACCOUNT = 255;
+export { MAX_ACCOUNT_NAME_LENGTH, MAX_SUBACCOUNT };
 
 function baseNameSchema(minLength: number, minMessage: string) {
     return z

@@ -521,6 +521,22 @@ psibase::Transaction setProducers(const psibase::ConsensusData& producers);
 // (MockTransact::setVerify), in the block being built.
 void setVerify(psibase::BlockContext* ctx, std::string_view service, std::string_view wasmFile);
 
+// In hand-scripted elections a..g denote successive slots in the numeric
+// leader schedule. Keep the scope local to those scripts, as in the Rust
+// simulator. Other tests use the actual account spellings.
+struct ScriptedProducers
+{
+   ScriptedProducers();
+   ~ScriptedProducers();
+   ScriptedProducers(const ScriptedProducers&)            = delete;
+   ScriptedProducers& operator=(const ScriptedProducers&) = delete;
+};
+psibase::AccountNumber scriptProducer(std::string_view name);
+inline psibase::AccountNumber scriptProducer(psibase::AccountNumber id)
+{
+   return id;
+}
+
 std::vector<psibase::AccountNumber> makeAccounts(
     const std::vector<std::string_view>& producer_names);
 
@@ -567,7 +583,7 @@ void setup(NodeSet<N>& nodes, const std::vector<std::string_view>& producer_name
 {
    std::vector<psibase::AccountNumber> producers;
    for (auto prod : producer_names)
-      producers.push_back(psibase::AccountNumber{prod});
+      producers.push_back(scriptProducer(prod));
    setup<C>(nodes, producers);
 }
 
@@ -584,12 +600,12 @@ psibase::ConsensusData makeConsensus(std::initializer_list<psibase::AccountNumbe
 
 auto cft(auto... args)
 {
-   return makeConsensus<psibase::CftConsensus>({psibase::AccountNumber(args)...});
+   return makeConsensus<psibase::CftConsensus>({scriptProducer(args)...});
 }
 
 auto bft(auto... args)
 {
-   return makeConsensus<psibase::BftConsensus>({psibase::AccountNumber(args)...});
+   return makeConsensus<psibase::BftConsensus>({scriptProducer(args)...});
 }
 
 struct TestBlock
@@ -655,17 +671,16 @@ ViewChangeMessage             makeViewChange(std::string_view                   
 void runFor(boost::asio::io_context& ctx, psibase::test::mock_clock::duration total_time);
 
 template <typename Node>
-struct SingleNode
+struct SingleNode : private ScriptedProducers
 {
-   SingleNode(const std::vector<psibase::AccountNumber>& producers)
+   SingleNode(const std::vector<psibase::AccountNumber>& producers) { start(producers); }
+   SingleNode(const std::vector<std::string_view>& producers) { start(makeAccounts(producers)); }
+   void start(const std::vector<psibase::AccountNumber>& producers)
    {
       nodes.add(makeAccounts({"a", "main"}));
       nodes.partition(NetworkPartition::all());
       boot<psibase::BftConsensus>(nodes[0], producers);
       runFor(ctx, std::chrono::seconds(1));
-   }
-   SingleNode(const std::vector<std::string_view>& producers) : SingleNode(makeAccounts(producers))
-   {
    }
    boost::asio::io_context ctx;
    NodeSet<Node>           nodes{ctx};

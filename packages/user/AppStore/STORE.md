@@ -33,6 +33,7 @@ todo-1/
 | `appstore/img/icon.svg` | The icon: a full square of hand-written SVG, which the store cuts to its one shape (`ICONS.md`) | 3,072 bytes |
 | `appstore/img/banner.svg` | A wide SVG, shown at the top of the front page when the network features the app | 6,144 bytes |
 | `appstore/img/screenshot-<n>.webp`, `.png` or `.jpg` | Screenshots `1` to `6`: real captures. The first number that is missing ends them | 262,144 bytes each |
+| `signer.wasm` | Only in the listing of a key type (a verify service, gofractally/psibase#2554): the module that makes its keys and signatures | 1 MiB (one chunk of the file store), stored and decompressed |
 
 Everything but `profile.json` may be left out: the card then shows the
 app's first letter for an icon, and the page has no section for what is
@@ -162,7 +163,7 @@ the new site.
 
 Each of the network's own apps keeps its listing in its package
 (`<package>/listing`: `profile.json` and `appstore/`), carried into its
-site, and lists itself this way: Cli, Contacts, Exchange, Favor, Forum,
+site, and lists itself this way: Cli, Contacts, Favor, Forum,
 Invite. Three cannot name AppStore, and for them the call is in the
 AppStore package's own scripts, sent as `tokens`, `ipfs` and `vserver`
 beside the store's own (`service/Cargo.toml`); each still carries its
@@ -191,6 +192,13 @@ words in `listing.md`) is not shown until AppStore is installed again or
 the app's account sends `list`; until then the app is out of the store.
 The six that list themselves do not have this: their own postinstall
 lists the new site in the same install.
+
+A key type lists itself the same way, from a package of its own beside
+its verify service's: VerifyP384Listing gives `verify-384` a site that is
+the listing, with `signer.wasm` at its top, and
+names VerifyP384, Ipfs and AppStore. VerifyP384 names none of them, so a
+chain may have the verifier with no store. `verify-384` serves no pages:
+its site is read through the store's door only.
 
 Profiles has a listing folder and is NOT listed:
 its pages are kept in `sites`, and the store lists an app whose site is
@@ -362,6 +370,15 @@ store is a public app: "A visitor", below):
   a listing that is true, from the listed folder, by the fixed names above
   only. Sent as the picture the name says, with `nosniff` and a sandbox
   policy, so that one opened in a tab of its own runs nothing.
+- `GET /listing/<app>/signer`: a key type's `signer.wasm` (`application/wasm`), by the same door
+  and the same rules: of a listing that is true, the one fixed name at the top of the listed folder
+  and nothing the address names, the same headers, the file's id as the `ETag` (304 to who has it).
+  A file stored compressed is sent decompressed, and only for a 200: who has the file already is
+  answered 304 from its id alone. 404 where the folder has no such file or it is over its bound.
+  The store serves the module only; a loader checks a module against answers it was built or
+  installed with. The module is
+  not readable by another origin's script yet: the door sends no CORS header, so a page of another
+  host can load it and cannot read it.
 
 An app's files are otherwise served only at the app's own host; this door
 is what lets a page of the store show a listing without a session there.
@@ -391,7 +408,7 @@ not by the node:
 |---|---|
 | the page and its files, `/pql-schema` | yes |
 | `categories`, `featured`, `apps`, `app(account)`, `rating`, `reviews`, `preAdded` | yes: the same to everybody |
-| `/listing/<app>/icon`, `/banner`, `/shot/<n>` | yes |
+| `/listing/<app>/icon`, `/banner`, `/shot/<n>`, `/signer` | yes |
 | `myApps`, `myCards` (the asker's apps) | an error, in words: "sign in to see your apps" |
 | `myAppsStamp(account)` (when a named account's list last changed) | an error, in words |
 | `app(account) { mine myReview }`, `myReview(app)` | `false` and none, whoever has the app or reviewed it |
@@ -442,3 +459,40 @@ and no app, so a visitor reaches the store at its own address only; a way
 to it from Home's first screen is Home's to add. The network's own apps are listed by their packages as a
 chain boots ("A package that lists itself"); an app deployed as a folder
 is listed when its account sends `list`, which takes fuel in that account.
+
+## What an open page is told (UI events and live queries)
+
+(gofractally/psibase#2583.) A page of the store reads nothing on a clock and
+nothing again after a command. Each of its views is a LIVE QUERY of the
+store's client plugin (`client-plugin/src/live.rs`; the schema it publishes
+is `client-plugin/api/schema.bin`, as text `schema.graphql`): answered at
+once, and again when what it shows changes. The plugin knows of a change
+from the service's UI EVENTS (`appstore::ui::AppStoreUi`), which the node
+sends to the connections of the accounts each names and keeps nothing of.
+None is emitted by an ordinary transaction: using an app never calls the
+store.
+
+| What a page shows | The action that changes it | The event | To whom | What a page does with it |
+|---|---|---|---|---|
+| Whether the account has an app; its own apps (the dock) | `add`, `remove` | `Mine { account, app, on, added }` (bit 0) | The account | Sets `mine`, the count on every card held, and the account's own apps, with no read (one read of the list where no card of the app is held, or the app is pre-added) |
+| How many accounts added an app | `add`, `remove` | the same event's `added` | The account that added or removed, and nobody else | The account's own page follows; another account's page shows the count as of when it read it |
+| An app's rating; the account's own review | `review`, `removeReview` | `Reviewed { account, app, stars, time, bars }` (bit 1; `stars` 0: removed) | The reviewer and the app's own account | Replaces the rating with `bars`, with no read; reads the review's words (which the event does not carry) where it shows them; takes a removed review out with no read |
+| The catalogue: a card, an app's page | `list`, `listIfReady` (only where the row changed), `unlist`, `refresh` | `Listing { app, listed }` (bit 2) | Everybody | Reads again what shows that app, and the lists; drops it otherwise |
+| The featured apps | `setFeatured` | `FeaturedSet { apps }` (bit 3) | Everybody | Reads the featured cards again |
+| The pre-added apps (the start of every account's apps) | `setPreAdded`, `initPreAdded` (only where the list changed) | `PreAddedSet { apps }` (bit 4) | Everybody | Reads again what it shows |
+
+The three public events are of the catalogue, which anybody reads by the
+store's queries (`apps`, `app`, `featured`, `preAdded`): a listing changes
+once for each deploy of a listed app, and the two lists when the store's
+own account sets them. Who added which app, and who reviewed what when, are
+said only to the accounts concerned.
+
+What no event says: a listing that stopped being true because the app's site
+was replaced by a deploy that was not listed (the file store says that to
+the app's own account only); another account's add (the count on a card);
+another account's review on a page that is neither the reviewer's nor the
+app's. Those show when the page's query is opened anew. Nothing here changes
+by time alone.
+
+A visitor (nobody signed in) is served the catalogue when a view asks for
+it, and follows no event.

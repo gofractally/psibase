@@ -52,8 +52,59 @@
 //                about its actions: there is no host-drawn question, and an
 //                action another app's plugin added WITHOUT its word that
 //                the user allowed it is not signed here.
+//     BACKGROUND `confirm` false, `under` = `p` itself, no `joined`, no
+//                evidence, AND the caller's mark `background` (the host's
+//                word that NO PAGE ASKED for this transaction: `p`'s own
+//                plugin sent it of its own accord by `submit_under`, with
+//                words). Signed only if the person switched "Background
+//                transactions" ON for `p` (`stores.background`, read
+//                now, for `u`); NO FUEL PREFIX (`fuel` 0); every action's
+//                service is `p` (or a service whose FRONT is `p`); `p` is
+//                not on the DENYLIST; the words are plain and short; nothing
+//                is published with it; and ONLY FROM A PAGE THE DOCK
+//                CARRIES (`shell` = the dock, not its terminal page), where
+//                the person is told of it: never from the app's page at its
+//                own address, never from the terminal page. See
+//                SENT IN THE BACKGROUND, below. Without the mark, `under`
+//                = `p` is refused as it always was.
 //   The branches are exclusive on the broker's fields: `under` with
 //   `confirm` true, and `joined` with either, is refused, not resolved.
+//
+// SENT IN THE BACKGROUND (../../../BACKGROUND-SEND.md; the owner's ruling:
+// "the user can authorize an app to do background transactions, off by
+// default"). A transaction no page's open call accounts for was refused
+// whole. Now ONE kind is signed with nobody pressing at that moment: the
+// app's OWN service's actions, built by the app's OWN plugin, for an app
+// whose switch the PERSON turned on. Whose word each part is:
+//   - that no page asked, that a page of `p` is attached now, and which
+//     page stands for it: the host's (host.ts), which sets `background`;
+//   - that `p`'s own plugin built every action: the broker's `under` = `p`
+//     (set for a `submit_under` nobody's view asked for), and the bytes;
+//   - that the person allows it: THIS HOST'S OWN RECORD, the switch. Unlike
+//     a standing permission (WHOSE THE DECISION IS, below) this is not the
+//     plugin's to say: a plugin that sends with no page behind it is
+//     exactly what the person is asked about, so the answer is kept where
+//     no plugin writes (background-store.ts) and read here each time.
+//   - that the person is TOLD of it: every one is told to the dock's top
+//     page when the network has answered (host.ts `toldOf`), so one is
+//     signed only where there is a dock to tell: the page is one the dock
+//     carries (`shell` is the dock's, by the word of whoever read the
+//     page's ORIGIN). From the app's page at its own address it is refused
+//     (`notTold`): telling is a condition of sending.
+// What it never carries: another service's action, a FUEL prefix (below),
+// an account-control service's action, evidence, a joined service, a
+// publication, a question.
+//
+// NO FUEL IN THE BACKGROUND (the owner's rules: "no app drains beyond the
+// user limit", gofractally/psibase#2531, and "unasked signing needs
+// pre-approval"). The switch allows the app's OWN actions. A refill is a
+// transfer of the person's tokens, and nothing buys one while nobody is
+// there: a background transaction runs on the fuel the account has. One the
+// broker put a fuel prefix on (`fuel` > 0: a refill would be needed) is
+// REFUSED whole, in the pinned shape or not, in words the plugin can show
+// (`NEEDS_FUEL`: "it needs fuel: ..."), before the auto-fill setting or the
+// switch is read. This changes when an app has a fuel budget of its own
+// (#2531): the prefix is then held to that budget.
 //
 // WHOSE THE DECISION IS (the owner's ruling). A standing permission is the
 // CLIENT PLUGIN's that keeps it: the plugin of s wrote it down when the
@@ -240,7 +291,10 @@
 // (`checked.evidence`); whoever signs compares the transaction it is about
 // to send with them (`whyNotSigned`): action for action, claim for claim,
 // proof for proof, byte for byte.
+import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
+import { accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import type { OwnKeys } from "./app-keys";
+import { NEEDS_FUEL, WORDS_MAX, notTold, switchOff, wordsFault } from "./background";
 import { failure } from "./failure";
 import { DOCK_APP } from "./origin";
 import { isShell } from "./shell";
@@ -372,6 +426,12 @@ export type Claims = {
      * terminal page has signed at its own address (the named app's own actions, the pinned fuel prefix, nothing else).
      */
     terminal?: boolean;
+    /**
+     * Set only by the host (./host.ts), for a transaction NO PAGE ASKED FOR: the app's own plugin sent it of its
+     * own accord by `submit_under`, and `words` is what it said it is sent under (the plugin's text). With it the
+     * transaction is judged by BACKGROUND and by no other branch. Absent: a page asked.
+     */
+    background?: { words: string };
 };
 
 /**
@@ -403,11 +463,17 @@ export type ConsentStores = {
      * (the suffix, below); a place that has no such reader refuses every publication.
      */
     ownKeys?(user: string, app: string): Promise<OwnKeys | undefined>;
+    /**
+     * Whether `user` has "Background transactions" switched ON for `app` on this device, read NOW
+     * (./background-store.ts): true only for a row that says on. Asked only for a BACKGROUND transaction; a place
+     * that has no such reader sends nothing in the background.
+     */
+    background?(user: string, app: string): Promise<boolean>;
 };
 export type { OwnKeys };
 
 export type Checked = {
-    branch: "own" | "standing" | "joined" | "app-folder" | "app-folder-own";
+    branch: "own" | "standing" | "joined" | "app-folder" | "app-folder-own" | "background";
     /** Exactly what may be signed, in order. */
     actions: PackedAction[];
     /**
@@ -509,8 +575,8 @@ export const denied = (service: string) => ownerOf(service).startsWith(DENIED_PR
 export const JOINABLE_GUARDED: ReadonlySet<string> = new Set(["accounts"]);
 
 /** A psibase account's name in the form an app has (host.ts `validApp`, the broker's `valid_app`). */
-const APP = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
-const isApp = (name: unknown): name is string => typeof name === "string" && name.length <= 10 && APP.test(name) && !name.startsWith("x-");
+const APP = appNamePattern;
+const isApp = (name: unknown): name is string => typeof name === "string" && APP.test(name) && !name.startsWith("x-");
 
 const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
 const no = (why: string): CheckResult => ({ ok: false, why });
@@ -663,6 +729,11 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             if (joined.some((j) => j.service === service)) return no(`${service} is named twice among the joined services`);
             joined.push({ service, how });
         }
+        // BACKGROUND's mark, copied before the first await as the rest is: a mark that is there is words.
+        const marked: unknown = claims.background;
+        if (marked !== undefined && (marked === null || typeof marked !== "object" || typeof (marked as { words?: unknown }).words !== "string"))
+            return no("what a background transaction is sent under is not said");
+        const background = marked === undefined ? undefined : { words: (marked as { words: string }).words };
 
         let actions: PackedAction[];
         try {
@@ -681,6 +752,19 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         const prefix = actions.slice(0, fuel);
         const rest = actions.slice(fuel, actions.length - published);
         const suffix = actions.slice(actions.length - published);
+        // BACKGROUND IS ONE SHAPE of the broker's fields and no other: nobody is to be asked, the page's app's own
+        // plugin built it (`under` is the page's app itself), alone, with no evidence. Said first, in its own
+        // words: a transaction nobody asked for is never judged by a branch that is for a page's. (Its refusals
+        // have no kind of their own: each is a `host` failure, as "no page asked for this transaction" is.)
+        if (background) {
+            if (confirm) return no("a transaction the person would be asked about is not sent in the background");
+            if (joined.length > 0) return no("a transaction several apps' plugins built is not sent in the background");
+            if (evidence.length > 0) return no("a transaction with evidence is not sent in the background");
+            if (under !== page) return no(`only ${page}'s own plugin sends ${page}'s transactions in the background`);
+            // AND IT BUYS NO FUEL: one the broker put a fuel prefix on is refused whole, in the pinned shape or not,
+            // before anything is read for it (the auto-fill setting below, the switch). NO FUEL IN THE BACKGROUND, above.
+            if (fuel > 0) return no(NEEDS_FUEL);
+        }
         if (fuel > 0) {
             const wrong = fuelShape(prefix, sender, await stores.autoFill(user));
             if (wrong) return no(`fuel: ${wrong}`);
@@ -764,6 +848,22 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
                 proof: piece.proof,
             }));
         };
+
+        // BACKGROUND: no page asked; the page's app's own plugin sent it by `submit_under` (SENT IN THE BACKGROUND,
+        // above). Everything that is read from the bytes and the names first; THE SWITCH LAST, read now.
+        if (background) {
+            // (From the terminal page nothing is signed with `under` at all: refused above.)
+            // ONLY FROM A PAGE THE DOCK CARRIES: the dock is where the person is told of it (host.ts `toldOf`).
+            if (!dock) return no(notTold(page));
+            if (denied(page)) return no(`an action of ${page} is sent from its own page with the person there, never in the background`);
+            if (suffix.length > 0) return no("a publication rides a transaction the person is making, never one sent in the background");
+            if (rest.some((a) => ownerNumber(a.service) !== number(page))) return no(`an action of another service is not sent in the background for ${page}`);
+            const words = wordsFault(background.words, WORDS_MAX);
+            if (words) return no(`the words a background transaction is sent under: ${words}`);
+            if (!stores.background || (await stores.background(user, page)) !== true)
+                return no(switchOff(page, user));
+            return { ok: true, checked: { branch: "background", actions, evidence: [] } };
+        }
 
         // JOINED: several apps' plugins built it, and each other app's plugin said the user allowed its actions.
         if (joined.length > 0) {
@@ -949,12 +1049,15 @@ export const sameSigned = (signed: Uint8Array, checked: Checked, made: readonly 
 /** Whether the network bills, and in which token: ONE query of the resource service. */
 export const BILLING_QUERY = "query { getBillingConfig { enabled token } }";
 /**
- * THE FIRST FUEL THE ACCOUNT WAS GIVEN: the oldest movement of the one address the resource service holds the
- * user's fuel at, in the token service's stored history (`first: 1`). The amount is a whole number of the token's
- * smallest unit, in decimal digits. It is what the top-up level is where the user chose none on this device.
+ * THE FIRST FUEL THE ACCOUNT WAS GIVEN: the oldest movement INTO the one address the resource service holds the
+ * user's fuel at, in the token service's history log. The service takes no filter: the account's history of the
+ * billing token is asked OLDEST FIRST, one page of 100 entries, and the first of them that is into that address is
+ * taken (an account whose first fuel is not among its first 100 entries of the token has none here). The amount is
+ * a whole number of the token's smallest unit, in decimal digits. It is what the top-up level is where the user
+ * chose none on this device.
  */
 export const FIRST_FUEL_QUERY = (user: string, token: number) =>
-    `query { history(trustee: "${FUEL_APP}", beneficiary: "${user}", kind: ${KIND_FUEL}, tag: "0", user: "${user}", first: 1, tokenId: ${token}) { edges { node { tokenId c d toKind toTag amount } } } }`;
+    `query { history(user: "${user}", tokenId: ${token}, first: 100) { edges { node { transfer { tokenId to amount } } } } }`;
 
 const U64_MOST = 2n ** 64n - 1n;
 /** An amount in the smallest unit from a string that is ALL DIGITS; anything else is undefined. */
@@ -1019,9 +1122,15 @@ export const readAutoFill = async (
     const history = await asked(WALLET_APP, FIRST_FUEL_QUERY(user, config.token));
     const edges = history?.history?.edges;
     if (!Array.isArray(edges)) return no(COULD_NOT_ASK);
-    const first = edges[0]?.node;
-    const into = first && first.tokenId === config.token && first.c === FUEL_APP && first.d === user && first.toKind === KIND_FUEL && first.toTag === "0";
-    if (!into) return no("the network keeps no first fuel for this account, and no top-up level is chosen on this device: there is nothing to fill to");
+    // (The page is the account's oldest entries of the token: the FIRST of them that is into its fuel.)
+    const intoFuel = (transfer: any): boolean => {
+        const to = transfer?.to;
+        // (Accounts by NUMBER: the service answers one as the text of its number, `#...` for a hashed name; the user is known by its spelling.)
+        const is = (answered: unknown, account: bigint | undefined) => typeof answered === "string" && account !== undefined && accountNumberFromString(answered) === account;
+        return !!transfer && transfer.tokenId === config.token && !!to && is(to.trustee, number(FUEL_APP)) && is(to.beneficiary, number(user)) && to.kind === KIND_FUEL && to.tag === "0";
+    };
+    const first = edges.map((edge: any) => edge?.node?.transfer).find(intoFuel);
+    if (!first) return no("the network keeps no first fuel for this account, and no top-up level is chosen on this device: there is nothing to fill to");
     const capacity = wholeUnits(first.amount);
     if (capacity === undefined) return no("the account's first fuel is not a whole number of the billing token's smallest unit: it is not guessed");
     return { ok: true, setting: { token: config.token, capacity, thresholdPercent: setting.thresholdPercent } };
@@ -1053,6 +1162,8 @@ export type HostTransaction = {
      * page's channel is the view of. Whoever takes it checks that the page's origin is the terminal page's.
      */
     view?: string;
+    /** See `Claims.background`: set by the host for a transaction no page asked for. Absent: a page asked. */
+    background?: { words: string };
 };
 /** `shell`: see `Claims.shell`. */
 export const checkSubmit = async (request: HostTransaction, page: string, user: string, stores: ConsentStores, shell?: string) => {
@@ -1075,6 +1186,7 @@ export const checkSubmit = async (request: HostTransaction, page: string, user: 
             evidence: request.evidence,
             ...(shell !== undefined ? { shell } : {}),
             ...(request.terminal === true ? { terminal: true } : {}),
+            ...(request.background !== undefined ? { background: request.background } : {}),
         },
         stores,
     );

@@ -10,7 +10,7 @@ pub fn process_dispatch_body(
     invoke_struct_args: proc_macro2::TokenStream,
 ) {
     let name = &f.sig.ident;
-    let name_str = name.to_string();
+    let name_str = super::method_name(name);
 
     // The arguments of an action come from outside the service: validated.
     let args_unpacking = if !invoke_struct_args.is_empty() {

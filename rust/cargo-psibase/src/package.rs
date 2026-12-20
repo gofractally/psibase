@@ -52,22 +52,60 @@ pub struct PsibaseMetadata {
 /// A package's accounts: its services' accounts, then the plain accounts
 /// its root crate names (`accounts = [...]`), each an account's exact
 /// name and none twice.
+///
+/// A hashed account's number does not give its name back, so the name of
+/// each hashed plain account is kept in `names`, where the names of the
+/// hashed services are: `meta.json` lists a hashed account by its name
+/// ([`write_meta`]), and whoever installs the package registers the account
+/// under the name read there.
 fn with_extra_accounts(
     services: &[AccountNumber],
     extra: &[String],
+    names: &mut HashMap<AccountNumber, psibase::AccountName>,
 ) -> Result<Vec<AccountNumber>, anyhow::Error> {
     let mut accounts = services.to_vec();
     for name in extra {
-        let account = AccountNumber::from_exact(name)
+        let named: psibase::AccountName = name
+            .parse()
             .map_err(|_| anyhow!("accounts: {name:?} is not an account name"))?;
+        let account = named.number();
         if accounts.contains(&account) {
             return Err(anyhow!(
                 "accounts: {name} is named twice, or is one of the package's services"
             ));
         }
+        if account.is_hashed() {
+            names.insert(account, named);
+        }
         accounts.push(account);
     }
     Ok(accounts)
+}
+
+/// A package's `meta.json`. Where the package has a hashed account, its
+/// accounts and services are listed by NAME (`names`): the loader refuses
+/// the `#...` of a number for one (rust/psibase/src/package.rs, "meta.json
+/// requires the full account name").
+fn write_meta(
+    out: &mut impl Write,
+    meta: &Meta,
+    names: &HashMap<AccountNumber, psibase::AccountName>,
+) -> Result<(), anyhow::Error> {
+    if names.is_empty() {
+        write!(out, "{}", psio::to_ijson(meta))?;
+    } else {
+        let name = |id: AccountNumber| names.get(&id).copied().unwrap_or_else(|| id.into());
+        let mut document = serde_json::to_value(meta)?;
+        let full_names = |ids: &[AccountNumber]| {
+            ids.iter()
+                .map(|&id| name(id).to_string())
+                .collect::<Vec<_>>()
+        };
+        document["accounts"] = json!(full_names(&meta.accounts));
+        document["services"] = json!(full_names(&meta.services));
+        serde_json::to_writer(out, &document)?;
+    }
+    Ok(())
 }
 
 impl PsibaseMetadata {
@@ -372,6 +410,30 @@ fn reject_csp_paths_naming_nothing(
     Ok(())
 }
 
+/// A `_routes` the node would not use (the paths of a single-page site
+/// that are its app's to route whatever their ending; the file is used
+/// whole or not at all: packages/user/Ipfs/SITES.md), found WHERE THE
+/// PACKAGE IS BUILT: such a package is not produced. The verdict is the
+/// node's own reader's (`psibase::routes_not_used`), so what is packed is
+/// what the node uses. The install refuses it too (psibase `site_plans`).
+fn reject_routes_not_used(
+    files: &[(AccountNumber, String, PathBuf)],
+    in_files: &HashSet<AccountNumber>,
+) -> Result<(), anyhow::Error> {
+    for (account, dest, src) in files {
+        if !in_files.contains(account) || dest.trim_start_matches('/') != "_routes" {
+            continue;
+        }
+        if let Some(why) = psibase::routes_not_used(&std::fs::read(src)?) {
+            return Err(anyhow!(
+                "the _routes of the site of {account} ({}) would give it no routes at all (the node uses the file whole or not at all): {why}.",
+                src.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn reject_duplicate_data_paths(
     files: &[(AccountNumber, String, PathBuf)],
 ) -> Result<(), anyhow::Error> {
@@ -542,6 +604,7 @@ impl<'a> PackageBuilder<'a> {
     fn finish(
         self,
         service_wasms: Vec<(AccountNumber, ServiceSchema, PathBuf)>,
+        mut names: HashMap<AccountNumber, psibase::AccountName>,
         // The UI-events document of each service that declares UI events.
         ui_events: Vec<(AccountNumber, PathBuf)>,
         // The schema of the GraphQL queries of each service that declares
@@ -576,7 +639,7 @@ impl<'a> PackageBuilder<'a> {
         };
 
         let services: Vec<_> = service_wasms.iter().map(|p| p.0).collect();
-        let accounts = with_extra_accounts(&services, &extra_accounts)?;
+        let accounts = with_extra_accounts(&services, &extra_accounts, &mut names)?;
 
         let crate_to_account: HashMap<&str, AccountNumber> = service_crates
             .iter()
@@ -642,6 +705,7 @@ impl<'a> PackageBuilder<'a> {
         }
 
         reject_csp_paths_naming_nothing(&data_files, &in_files)?;
+        reject_routes_not_used(&data_files, &in_files)?;
 
         let meta = Meta {
             name: package_name.to_string(),
@@ -678,8 +742,10 @@ impl<'a> PackageBuilder<'a> {
             );
             let options = SimpleFileOptions::DEFAULT;
             out.start_file("meta.json", options)?;
-            write!(out, "{}", psio::to_ijson(&meta))?;
+            let name = |id: AccountNumber| names.get(&id).copied().unwrap_or_else(|| id.into());
+            write_meta(&mut out, &meta, &names)?;
             for (service, info, path) in service_wasms {
+                let service = name(service);
                 out.start_file(
                     format!("service/{}.wasm", service).replace("+", "/"),
                     options,
@@ -694,6 +760,7 @@ impl<'a> PackageBuilder<'a> {
             // Beside each service's schema, the document of its UI events
             // (`psibase::UiEventsSchema`): what a client plugin decodes by.
             for (service, path) in ui_events {
+                let service = name(service);
                 out.start_file(
                     format!("service/{}.ui-events.json", service).replace("+", "/"),
                     options,
@@ -702,6 +769,7 @@ impl<'a> PackageBuilder<'a> {
             }
             // And the schema of its GraphQL queries, as text.
             for (service, path) in queries {
+                let service = name(service);
                 out.start_file(
                     format!("service/{}.query.graphql", service).replace("+", "/"),
                     options,
@@ -709,6 +777,7 @@ impl<'a> PackageBuilder<'a> {
                 std::io::copy(&mut File::open(path)?, &mut out)?;
             }
             for (service, dest, src) in data_files {
+                let full_name = name(service);
                 // `site/`: an account's site, kept in Files. `data/`: in `sites`.
                 if in_files.contains(&service) {
                     // A site in Files is stored compressed where that
@@ -722,18 +791,18 @@ impl<'a> PackageBuilder<'a> {
                     match compress::stored_form(&dest, &bytes, compress::BEST) {
                         Some(compressed) => {
                             out.start_file(
-                                format!("site/{}{}{}", service, dest, BR_ENDING),
+                                format!("site/{}{}{}", full_name, dest, BR_ENDING),
                                 options,
                             )?;
                             out.write_all(&compressed)?;
                         }
                         None => {
-                            out.start_file(format!("site/{}{}", service, dest), options)?;
+                            out.start_file(format!("site/{}{}", full_name, dest), options)?;
                             out.write_all(&bytes)?;
                         }
                     }
                 } else {
-                    out.start_file(format!("data/{}{}", service, dest), options)?;
+                    out.start_file(format!("data/{}{}", full_name, dest), options)?;
                     std::io::copy(&mut File::open(src)?, &mut out)?;
                 }
             }
@@ -941,12 +1010,26 @@ async fn build_packages_together(
     let mut result = Vec::new();
     for ((builder, paths), root) in builders.into_iter().zip(paths).zip(roots) {
         let mut service_wasms = Vec::new();
+        let mut names = HashMap::new();
         let mut ui_events = Vec::new();
         let mut queries = Vec::new();
         for paths in paths {
-            let schema: ServiceSchema =
-                psio::from_ijson(&std::io::read_to_string(File::open(paths.schema)?)?)?;
-            let service = schema.service.clone();
+            let text = std::fs::read_to_string(&paths.schema)?;
+            let schema: ServiceSchema = psio::from_ijson(&text)?;
+            let service = schema.service;
+            if service.is_hashed() {
+                #[derive(Deserialize)]
+                struct Declared {
+                    service: String,
+                }
+                let declared: Declared = serde_json::from_str(&text)?;
+                let name = declared.service.parse::<psibase::AccountName>()?;
+                if name.number() != service
+                    || names.insert(service, name).is_some_and(|old| old != name)
+                {
+                    return Err(anyhow!("conflicting service spellings for {service}"));
+                }
+            }
             if std::fs::metadata(&paths.ui_events)?.len() != 0 {
                 ui_events.push((service, paths.ui_events));
             }
@@ -955,7 +1038,15 @@ async fn build_packages_together(
             }
             service_wasms.push((service, schema, paths.service));
         }
-        result.push(builder.finish(service_wasms, ui_events, queries, args, metadata, root)?)
+        result.push(builder.finish(
+            service_wasms,
+            names,
+            ui_events,
+            queries,
+            args,
+            metadata,
+            root,
+        )?)
     }
     Ok(result)
 }
@@ -974,6 +1065,7 @@ mod tests {
             super::with_extra_accounts(
                 &services,
                 &names.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+                &mut std::collections::HashMap::new(),
             )
         };
         assert_eq!(named(&[]).unwrap(), vec![account!("genesis")]);
@@ -986,9 +1078,64 @@ mod tests {
             &["not an account"],
             &["genesis"],
             &["psi", "psi"],
+            // No name at all, and a number's text, which is no name.
+            &[""],
+            &["#lahl5g6q6hxia"],
         ] {
             assert!(named(refused).is_err(), "{refused:?}");
         }
+    }
+
+    // A plain account whose name is hashed (`tkbznonku`; every name of 24
+    // characters) is in the package BY ITS NAME: what is written here is
+    // what the installer loads (`psibase::PackagedService`), and it makes
+    // the account under the name it reads. Its number's text there
+    // (`#lahl5g6q6hxia`) is refused by the loader: no package at all.
+    #[test]
+    fn a_hashed_plain_account_is_in_the_package_by_its_name() {
+        use psibase::{account, AccountNumber};
+        let services = [account!("genesis")];
+        let long = "abcdefghijklmnopqrstuvwx";
+        let plain = ["tkaghnhqw", "tkbznonku", long, "tkbznonku+3"];
+        let number = |name: &str| AccountNumber::from_exact(name).unwrap();
+        assert!(!number("tkaghnhqw").is_hashed());
+        assert_eq!(number("tkbznonku").to_string(), "#lahl5g6q6hxia");
+        assert!(long.len() == 24 && number(long).is_hashed());
+
+        let mut names = std::collections::HashMap::new();
+        let accounts = super::with_extra_accounts(
+            &services,
+            &plain.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+            &mut names,
+        )
+        .unwrap();
+        let meta = psibase::Meta {
+            name: "Plain".to_string(),
+            version: "1.0.0".to_string(),
+            scope: "network".to_string(),
+            description: "A package with plain accounts".to_string(),
+            depends: Vec::new(),
+            accounts: accounts.clone(),
+            services: services.to_vec(),
+            exports: Vec::new(),
+        };
+        let mut package = zip::write::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        package
+            .start_file("meta.json", zip::write::SimpleFileOptions::DEFAULT)
+            .unwrap();
+        super::write_meta(&mut package, &meta, &names).unwrap();
+        let mut package = package.finish().unwrap();
+        package.set_position(0);
+
+        let loaded = psibase::PackagedService::new(package).unwrap();
+        assert_eq!(loaded.get_accounts(), accounts);
+        assert_eq!(
+            accounts
+                .iter()
+                .map(|account| loaded.account_name(*account).to_string())
+                .collect::<Vec<_>>(),
+            ["genesis", "tkaghnhqw", "tkbznonku", long, "tkbznonku+3"]
+        );
     }
 
     // A folder's files are listed in the order of their names at every
@@ -1057,6 +1204,56 @@ mod tests {
         .unwrap();
         std::fs::remove_file(&paths).unwrap();
         std::fs::remove_dir(&dir).unwrap();
+    }
+
+    // A `_routes` the node would not use (over a cap, or with a line that is
+    // no prefix) stops the package being built, and the refusal says the
+    // file, the line and why; one the node uses does not.
+    #[test]
+    fn a_routes_file_the_node_would_not_use_stops_the_build() {
+        // (A folder that goes when the test ends, however it ends.)
+        let top = tempfile::tempdir().unwrap();
+        let dir = top.path();
+        let routes = dir.join("_routes");
+        let app = psibase::account!("app");
+        let other = psibase::account!("other");
+        let files = vec![
+            (app, "/index.html".to_string(), dir.join("unread")),
+            (app, "/_routes".to_string(), routes.clone()),
+        ];
+        let in_files: HashSet<AccountNumber> = [app].into_iter().collect();
+        for good in ["/@\n", "/@\r\n\n/docs/v1.2/\n", ""] {
+            std::fs::write(&routes, good).unwrap();
+            reject_routes_not_used(&files, &in_files).unwrap();
+        }
+        for (bad, why) in [
+            (
+                "/@\nassets\n".to_string(),
+                "line 2 is no prefix: it does not begin with /",
+            ),
+            (
+                format!("/@\n{}", "/f\n".repeat(32)),
+                "line 33 is one prefix more than the 32 it may list",
+            ),
+            (
+                format!("/@\n{}", "/f\n".repeat(31)).repeat(43),
+                "it is 4128 bytes, and at most 4096 are read",
+            ),
+        ] {
+            std::fs::write(&routes, &bad).unwrap();
+            let err = reject_routes_not_used(&files, &in_files)
+                .unwrap_err()
+                .to_string();
+            assert_eq!(
+                err,
+                format!(
+                    "the _routes of the site of app ({}) would give it no routes at all (the node uses the file whole or not at all): {why}.",
+                    routes.display()
+                )
+            );
+        }
+        // A site kept in `sites` (not in Files) is not looked at, nor another account's.
+        reject_routes_not_used(&files, &[other].into_iter().collect()).unwrap();
     }
     use super::*;
 

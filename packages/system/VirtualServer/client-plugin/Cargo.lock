@@ -3,6 +3,12 @@
 version = 4
 
 [[package]]
+name = "anyhow"
+version = "1.0.105"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -30,6 +36,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "psibase_broker"
+version = "0.29.0"
+dependencies = [
+ "anyhow",
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
 name = "psibase_client_plugin"
 version = "0.29.0"
 dependencies = [
@@ -53,6 +68,16 @@ name = "psio-macros"
 version = "0.1.0"
 dependencies = [
  "proc-macro2",
+ "quote",
+ "syn 1.0.109",
+]
+
+[[package]]
+name = "psio-pql-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "psio",
  "quote",
  "syn 1.0.109",
 ]
@@ -155,8 +180,10 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 name = "vserver-client-plugin"
 version = "0.29.0"
 dependencies = [
+ "psibase_broker",
  "psibase_client_plugin",
  "psio",
+ "psio-pql-macros",
  "serde",
  "serde_json",
  "tokens-client-api",

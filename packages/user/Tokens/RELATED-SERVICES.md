@@ -13,7 +13,7 @@ What stands beside `tokens` today, and what each has to do with it. This file wa
 
 ## What a token needs from other services
 
-Little. The action service calls `accounts` (does an account exist), `transact` (the transaction, for the tag of a transfer that waits) and, for a proxied action, the token's issuer (`service/src/chain.rs`). It calls neither `nft` nor `sites`, and no service has a say over a token but its issuer's.
+Little. The action service calls `accounts` (does an account exist), the content store's query service (the size of an icon's file, where an icon is set), `merkle` (a proven transfer) and, for a proxied action, the token's issuer (`service/src/chain.rs`). It no longer calls `transact` or `events`: a transfer's number, which is also the tag of a transfer that waits, is the chain's sequence (the native `getSequence`), and history is the service's own log. It calls neither `nft` nor `sites`, and no service has a say over a token but its issuer's.
 
 | A token's | Where it is | Who sets it |
 |---|---|---|
@@ -24,7 +24,7 @@ Little. The action service calls `accounts` (does an account exist), `transact` 
 
 ## There is no symbol service
 
-The package `Symbol` is deleted. With it went `tokens.setSymbol`, the event `SymbolSet` (event number 8 is unused now), the `symbol` member of the token's record and its second index, the query `tokenBySymbol`, and the wallet's symbol methods and forms (`symbols`, `symbol_price`, `buy_symbol`, `name_token`, `unname_token`).
+The package `Symbol` is deleted. With it went `tokens.setSymbol`, the event `SymbolSet` (the events after it were renumbered, so that no number is left unused), the `symbol` member of the token's record and its second index, the query `tokenBySymbol`, and the wallet's symbol methods and forms (`symbols`, `symbol_price`, `buy_symbol`, `name_token`, `unname_token`).
 
 What a symbol did is done by the token's name, which costs nothing and needs no other service:
 
@@ -52,9 +52,9 @@ The Genesis package makes a plain account, `psi`, with no code and no key (`acco
 A token's icon is a file in the content store (the Files app, service `ipfs`). `tokens` keeps only its handle and never sees the image.
 
 - The wallet's plugin stores the image in the wallet's folder of the user's own files (`apps/tokens/icons/<token>`, through the Files app's client plugin, `ipfs.apps`: `app_usage`, `app_request` where room was not granted yet, `app_write`), then sends `setIcon(token, handle)`.
-- `tokens` checks only that the 36 bytes are a content id's. It does not ask the store whether the file is there.
+- `tokens` checks that the 36 bytes are a content id's, and asks the store's query service for the file's size in the transaction (`ipfs+1`: `fileSize(handle)`): a handle the store has no file under, or a file over 32 KiB, is refused.
 - A page asks for the image through its own host, at `/proxy/ipfs/ipfs/<content id text>`; anything outside a page reads it from the Files app's host, `https://ipfs.<network>/ipfs/<content id text>`.
-- The file is the issuer's own: if they delete it, the token shows no icon. Nothing in `tokens` keeps it stored. (Before, an icon was a file in `sites` that `tokens` linked on its own site as `/icon/<token>`; that link, the 32 KiB limit and the icon type are gone.)
+- The file is the issuer's own: if they delete it, the token shows no icon. Nothing in `tokens` keeps it stored. (Before, an icon was a file in `sites` that `tokens` linked on its own site as `/icon/<token>`; that link and the icon type are gone; the 32 KiB limit is held on the stored file's size.)
 
 ## The terms service
 
@@ -98,7 +98,7 @@ Packages with Rust code that calls the service, uses its types or calls its clie
 | Genesis | Creates the network's token as `psi`, holds and releases it (above) |
 | Invite | Paying for an invited account |
 | Favor | Its invite tests |
-| Exchange, Escrow | Deposits and withdrawals; holding a deal's funds |
+| Escrow | Holding a deal's funds |
 | Bridge | Tokens between chains: a wrapped token is named `<network>-<home name>` by the bridge, its issuer |
 | Hosts, Mining | Prices and payments in a token |
 | Config, Explorer | Showing the billing token and balances |

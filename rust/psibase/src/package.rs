@@ -8,7 +8,7 @@ use crate::site_files::{remove_site_action, SitePlan};
 use crate::PackageHandle;
 use crate::{
     action_data_from_json, action_handlers_recording, nested_calls, new_account_owned_action,
-    preapprove_action, reg_server, set_code_action, solve_dependencies, version_match,
+    preapprove_action, reg_server, set_code_action, solve_dependencies, version_match, AccountName,
     AccountNumber, Action, AnyPublicKey, Checksum256, CodeRow, GenesisService, MethodNumber,
     NullSchemaFetcher, PackageDisposition, PackageOp, PackagePreference, SchemaFetcher,
     ServiceSchema, ServiceWrapper, Version,
@@ -414,6 +414,9 @@ impl ServiceInfo {
 pub struct PackagedService<R: Read + Seek> {
     archive: zip::read::ZipArchive<R>,
     meta: Meta,
+    /// The on-chain package schema uses numbers. Keep the original spelling
+    /// of each hashed account until the registration actions are packed.
+    names: HashMap<AccountNumber, AccountName>,
     services: Vec<(AccountNumber, usize, ServiceInfo)>,
     data: Vec<(AccountNumber, usize)>,
     /// The files of `site/<account>/`: an account's site, kept in Files.
@@ -688,6 +691,28 @@ impl<R: Read + Seek> PackagedService<R> {
         let meta_contents =
             std::io::read_to_string(archive.by_index(meta_index.ok_or(Error::MissingMeta)?)?)?;
         let meta: Meta = psio::from_ijson(&meta_contents)?;
+        let mut names = HashMap::new();
+        if meta.accounts.iter().any(AccountNumber::is_hashed) {
+            #[derive(Deserialize)]
+            struct Spellings {
+                accounts: Vec<String>,
+            }
+            let spellings: Spellings = serde_json::from_str(&meta_contents)?;
+            if spellings.accounts.len() != meta.accounts.len() {
+                return Err(anyhow!("inconsistent accounts in meta.json"));
+            }
+            for (&id, text) in meta.accounts.iter().zip(&spellings.accounts) {
+                if id.is_hashed() {
+                    let name = text.parse::<AccountName>().with_context(|| {
+                        format!("meta.json requires the full account name for {id}")
+                    })?;
+                    if name.number() != id || names.insert(id, name).is_some_and(|old| old != name)
+                    {
+                        return Err(anyhow!("conflicting account names for {id} in meta.json"));
+                    }
+                }
+            }
+        }
         let mut services = vec![];
         for (account, file) in service_files {
             if !meta.accounts.contains(&account) {
@@ -725,6 +750,7 @@ impl<R: Read + Seek> PackagedService<R> {
         Ok(PackagedService {
             archive: archive,
             meta: meta,
+            names,
             services: services,
             data: data,
             site,
@@ -896,6 +922,25 @@ impl<R: Read + Seek> PackagedService<R> {
                     ))?
                 }
             }
+            if let Some((_, routes)) = files.iter().find(|(path, _)| path == "/_routes") {
+                if let Some(why) = routes_not_used(routes) {
+                    Err(anyhow!(
+                        "{}: the _routes of the site of {} would give it no routes at all (the node uses the file whole or not at all): {}.",
+                        self.meta.name,
+                        account,
+                        why
+                    ))?
+                }
+            }
+            // (Carried compressed, by a tool that did not know the setting:
+            // the node reads the file only as it is stored.)
+            if names.contains(&"/_routes.br") {
+                Err(anyhow!(
+                    "{}: the _routes of the site of {} would give it no routes at all: it is carried compressed (_routes.br), and the node reads it only as it is stored.",
+                    self.meta.name,
+                    account
+                ))?
+            }
         }
         by_account
             .into_iter()
@@ -956,6 +1001,10 @@ impl<R: Read + Seek> PackagedService<R> {
     }
     pub fn get_accounts(&self) -> &[AccountNumber] {
         &self.meta.accounts
+    }
+
+    pub fn account_name(&self, id: AccountNumber) -> AccountName {
+        self.names.get(&id).copied().unwrap_or_else(|| id.into())
     }
     pub fn get_services(&self) -> &[AccountNumber] {
         &self.meta.services
@@ -1092,7 +1141,11 @@ impl<R: Read + Seek> PackagedService<R> {
         if let Some(preapprove) = preapprove_action(sender, account) {
             actions.push(preapprove)
         }
-        actions.push(new_account_owned_action(sender, account, sender));
+        actions.push(new_account_owned_action(
+            sender,
+            self.account_name(account),
+            sender,
+        ));
         Ok(())
     }
 
@@ -2016,6 +2069,21 @@ pub fn csp_path_naming_nothing(paths: &[u8], files: &[&str]) -> Option<String> {
         .cloned()
 }
 
+/// Why the node would use NOTHING of a site's `_routes` (the paths of a
+/// single-page site that are its app's to route whatever their ending:
+/// packages/user/Ipfs/SITES.md, "Settings"), if it would not: over 4096
+/// bytes, more than 32 prefixes, or the first line that is no prefix,
+/// with its number. None: the file is good, and the node uses every line
+/// of it. THE VERDICT IS THE NODE'S OWN READER'S
+/// (`files_format::site_routes::read`, the very source the store's query
+/// service is built from): the file is used whole or not at all there, so
+/// what this accepts is exactly what the node uses.
+pub fn routes_not_used(routes: &[u8]) -> Option<String> {
+    crate::files_format::site_routes::read(routes)
+        .err()
+        .map(|fault| fault.to_string())
+}
+
 /// For every package that is on the chain already, is not part of this
 /// run, and is one the file store's package needs: its record's edge to
 /// the file store is dropped (see where this is called).
@@ -2097,6 +2165,18 @@ mod order_tests {
         accounts: &[&str],
         files: &[&str],
     ) -> PackagedService<std::io::Cursor<Vec<u8>>> {
+        packaged_with(name, depends, accounts, &[], files)
+    }
+
+    /// The same, with `services`: the accounts the package says it
+    /// carries code for.
+    fn packaged_with(
+        name: &str,
+        depends: &[&str],
+        accounts: &[&str],
+        services: &[&str],
+        files: &[&str],
+    ) -> PackagedService<std::io::Cursor<Vec<u8>>> {
         use std::io::Write;
         let accounts: Vec<AccountNumber> = accounts
             .iter()
@@ -2115,7 +2195,10 @@ mod order_tests {
                 })
                 .collect(),
             accounts: accounts.clone(),
-            services: Vec::new(),
+            services: services
+                .iter()
+                .map(|a| AccountNumber::from_str(a).unwrap())
+                .collect(),
             exports: Vec::new(),
         };
         let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -2203,6 +2286,84 @@ mod order_tests {
             error.contains("App: the account app has files for `sites`"),
             "{error}"
         );
+    }
+
+    // A KEY TYPE'S STORE LISTING IS NOT ONE OF THE PACKAGES INSTALLED FIRST.
+    // The verify service's package is (every verifier installed is in the
+    // genesis block). A second package with the same account and no code
+    // (VerifyP384Listing: the account's site and a script) was taken
+    // first too, by its account, and brought the store and the file store
+    // ahead of the required services: the genesis of DevDefault no longer
+    // fitted the request a node takes (413).
+    //
+    // FAULT: `takes_first` asked of the accounts alone: KeyListing comes
+    // before Core here.
+    #[test]
+    fn a_package_with_files_for_a_verifiers_account_and_no_code_is_not_installed_first() {
+        let verifier = crate::KEY_TYPES
+            .into_iter()
+            .flat_map(|t| t.allowed_verifiers().iter().copied())
+            .next()
+            .unwrap()
+            .to_string();
+        let code = format!("service/{verifier}.wasm");
+        let file = format!("site/{verifier}/signer.wasm");
+        let mut all = vec![
+            // (First in the list: the packages are walked in this order.)
+            packaged(
+                "KeyListing",
+                &["KeyType", "Store", "Ipfs"],
+                &[&verifier],
+                &[&file],
+            ),
+            packaged_with(
+                "Store",
+                &["Ipfs"],
+                &["appstore"],
+                &["appstore"],
+                &["service/appstore.wasm"],
+            ),
+        ];
+        all.append(&mut the_two_stores());
+        all.push(packaged_with(
+            "KeyType",
+            &[],
+            &[&verifier],
+            &[&verifier],
+            &[&code],
+        ));
+        all.push(packaged_with(
+            "Core",
+            &[],
+            &["transact", "producers", "setcode"],
+            &["transact", "producers", "setcode"],
+            &[
+                "service/transact.wasm",
+                "service/producers.wasm",
+                "service/setcode.wasm",
+            ],
+        ));
+        let names: Vec<String> = all.iter().map(|p| p.name().to_string()).collect();
+        let ops = all.into_iter().map(PackageOpFull::Install).collect();
+        let order = get_package_order(
+            &ops,
+            &PackageList::new(),
+            &SchemaMap::new(),
+            &EssentialServices::with_key(&None),
+        )
+        .unwrap();
+        let at = |name: &str| order[names.iter().position(|n| n == name).unwrap()];
+        let first = at("Core").max(at("KeyType"));
+        for later in ["KeyListing", "Store", "Ipfs", "Sites"] {
+            assert!(
+                first < at(later),
+                "{later} is installed before a required service or a verifier: {:?}",
+                names
+                    .iter()
+                    .map(|n| (n.as_str(), at(n)))
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 
     // THROUGH THE INSTALLER: a site kept in Files needs the package that
@@ -2594,6 +2755,92 @@ mod order_tests {
         // Not JSON of that shape: the file store's to refuse, not this check's.
         assert_eq!(csp_path_naming_nothing(b"nonsense", &files), None);
     }
+
+    /// A site's `_routes` that the node would not use (it is used whole or
+    /// not at all) is found, with the line and why; one the node uses is
+    /// not. Both sides of each cap, and one bad line among good ones.
+    #[test]
+    fn a_routes_file_the_node_would_not_use_is_found_with_its_line_and_why() {
+        let line = |bytes: usize| format!("/{}\n", "f".repeat(bytes - 2));
+        // 32 prefixes in exactly 4096 bytes: used. So are the dock's one line, and a file of nothing.
+        let full = format!("{}{}/@\n", line(132).repeat(30), line(133));
+        assert_eq!((full.len(), full.lines().count()), (4096, 32));
+        for good in [full.as_str(), "/@\n", "/@\r\n\n/docs/v1.2/\n", ""] {
+            assert_eq!(routes_not_used(good.as_bytes()), None, "{good:?}");
+        }
+        for (bad, why) in [
+            (
+                format!("{}{}/@\n", line(132).repeat(30), line(134)),
+                "it is 4097 bytes, and at most 4096 are read",
+            ),
+            (
+                format!("/@\n{}", "/f\n".repeat(32)),
+                "line 33 is one prefix more than the 32 it may list",
+            ),
+            (
+                "/@\nassets\n/docs/\n".to_string(),
+                "line 2 is no prefix: it does not begin with /",
+            ),
+            (
+                "/@\n\n//docs\n".to_string(),
+                "line 3 is no prefix: a name is 1 to 255 bytes",
+            ),
+        ] {
+            assert_eq!(
+                routes_not_used(bad.as_bytes()).as_deref(),
+                Some(why),
+                "{bad:?}"
+            );
+        }
+    }
+
+    /// The package of a site as an install reads it.
+    fn package_of_a_site(files: &[(&str, &[u8])]) -> PackagedService<std::io::Cursor<Vec<u8>>> {
+        use std::io::Write;
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        out.start_file("meta.json", options).unwrap();
+        out.write_all(br#"{"name":"Dock","version":"1.0.0","scope":"network","description":"","depends":[],"accounts":["dock"],"services":[],"exports":[]}"#)
+            .unwrap();
+        for (name, bytes) in files {
+            out.start_file(format!("site/dock/{name}"), options)
+                .unwrap();
+            out.write_all(bytes).unwrap();
+        }
+        PackagedService::new(std::io::Cursor::new(out.finish().unwrap().into_inner())).unwrap()
+    }
+
+    /// AN INSTALL REFUSES A PACKAGE WHOSE SITE HAS A `_routes` THE NODE
+    /// WOULD NOT USE, and says the package, the site, the line and why
+    /// (the fault: the package is installed, and every address of the site
+    /// that ends like a file is "Not found" with nobody told).
+    #[test]
+    fn an_install_refuses_a_site_whose_routes_the_node_would_not_use() {
+        let page: (&str, &[u8]) = ("index.html", b"<p>the page</p>");
+        let spa: (&str, &[u8]) = ("_spa", b"");
+        // Good, and no such file: the site is planned.
+        for site in [vec![page, spa, ("_routes", &b"/@\n"[..])], vec![page, spa]] {
+            assert_eq!(package_of_a_site(&site).site_plans().unwrap().len(), 1);
+        }
+        let refusal = |site: &[(&str, &[u8])]| match package_of_a_site(site).site_plans() {
+            Ok(_) => "(the site was planned)".to_string(),
+            Err(e) => e.to_string(),
+        };
+        assert_eq!(
+            refusal(&[page, spa, ("_routes", &b"/@\nassets\n"[..])]),
+            "Dock: the _routes of the site of dock would give it no routes at all (the node uses the file whole or not at all): line 2 is no prefix: it does not begin with /."
+        );
+        let long = format!("/@\n{}", "/f\n".repeat(32));
+        assert_eq!(
+            refusal(&[page, ("_routes", long.as_bytes())]),
+            "Dock: the _routes of the site of dock would give it no routes at all (the node uses the file whole or not at all): line 33 is one prefix more than the 32 it may list."
+        );
+        // Carried compressed (a package made by a tool that did not know the setting): the node does not decode it.
+        assert_eq!(
+            refusal(&[page, spa, ("_routes.br", &b"\x0b\x01\x80/@\n\x03"[..])]),
+            "Dock: the _routes of the site of dock would give it no routes at all: it is carried compressed (_routes.br), and the node reads it only as it is stored."
+        );
+    }
 }
 
 fn build_package_order_graph<R: Read + Seek>(
@@ -2834,7 +3081,9 @@ fn get_package_order<R: Read + Seek>(
     for package in packages {
         match package {
             PackageOpFull::Install(package) | PackageOpFull::Replace(_, package) => {
-                if essential_services.intersects(&package.meta().accounts) {
+                if essential_services
+                    .takes_first(&package.meta().accounts, &package.meta().services)
+                {
                     i = topological_sort_impl(
                         package.name(),
                         &graph,
@@ -2961,13 +3210,23 @@ impl EssentialServices {
     pub fn is_empty(&self) -> bool {
         self.remaining.is_empty()
     }
-    pub fn intersects(&self, accounts: &[AccountNumber]) -> bool {
-        for account in accounts {
-            if self.remaining.contains(account) || self.if_present.contains(account) {
-                return true;
-            }
-        }
-        return false;
+    /// Whether a package is one of those installed first: one of its
+    /// `accounts` is a required service's, or it PROVIDES a verifier (one
+    /// of its `services`, the accounts it carries code for, is one).
+    ///
+    /// A package that carries only files and scripts for a verifier's
+    /// account (a key type's entry in the store, beside its verify
+    /// service's package) is not one: taken first, it would bring every
+    /// package it depends on (the store, the file store and theirs) ahead
+    /// of the required services, and so into the request that carries
+    /// the genesis block, which a node bounds.
+    pub fn takes_first(&self, accounts: &[AccountNumber], services: &[AccountNumber]) -> bool {
+        accounts
+            .iter()
+            .any(|account| self.remaining.contains(account))
+            || services
+                .iter()
+                .any(|service| self.if_present.contains(service))
     }
 }
 
@@ -3738,8 +3997,124 @@ pub async fn get_installed_manifest(
 ) -> Result<PackageManifest, anyhow::Error> {
     let url = packages::SERVICE
         .url(base_url)?
-        .join(&format!("/manifest?package={}&owner={}", package, owner))?;
+        .join(&manifest_path(package, owner))?;
     crate::as_json(client.get(url)).await
+}
+
+/// A value as it is written into a URL's query (`?key=value`): every byte
+/// but a letter, a digit and `-`, `.`, `_`, `~` as `%XX`, which is what the
+/// node's reader of a query undoes (libraries/psibase/common/src/Rpc.cpp,
+/// `readQueryItem`). An account goes into a query through this: the `#` of
+/// a hashed account's number begins a URL's FRAGMENT, which is never sent,
+/// so the value would arrive empty.
+pub fn query_value(text: &str) -> String {
+    const WRITTEN_AS_IT_IS: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'.')
+        .remove(b'_')
+        .remove(b'~');
+    percent_encoding::utf8_percent_encode(text, WRITTEN_AS_IT_IS).to_string()
+}
+
+/// Where `packages` serves the schema it holds for `service`.
+pub fn schema_path(service: AccountNumber) -> String {
+    format!("/schema?service={}", query_value(&service.to_string()))
+}
+
+/// Where `packages` serves the manifest of `owner`'s installed package `package`.
+pub fn manifest_path(package: &str, owner: AccountNumber) -> String {
+    format!(
+        "/manifest?package={}&owner={}",
+        query_value(package),
+        query_value(&owner.to_string())
+    )
+}
+
+#[cfg(test)]
+mod query_tests {
+    use super::*;
+
+    /// A query as the C++ services' reader takes it apart
+    /// (libraries/psibase/common/src/Rpc.cpp, `readQueryItem`): items at
+    /// `&`, key and value at the first `=`, `%XX` undone and nothing else.
+    fn read_as_cpp(query: &str) -> Vec<(String, String)> {
+        let plain = |text: &str| {
+            percent_encoding::percent_decode_str(text)
+                .decode_utf8()
+                .unwrap()
+                .into_owned()
+        };
+        query
+            .split('&')
+            .map(|item| {
+                let (key, value) = item.split_once('=').unwrap();
+                (plain(key), plain(value))
+            })
+            .collect()
+    }
+
+    /// The same query as a Rust service's reader takes it apart
+    /// ([`crate::HttpRequest::query`]: form fields, where `+` is a space).
+    fn read_as_rust(path: &str, query: &str) -> Vec<(String, String)> {
+        let request = crate::HttpRequest {
+            target: format!("{path}?{query}").into(),
+            ..Default::default()
+        };
+        let mut items: Vec<(String, String)> = request.query().into_iter().collect();
+        items.sort();
+        items
+    }
+
+    // An account written into the query of a request for a schema or a
+    // manifest reaches the service as the account it is: also a hashed one
+    // (`#...`, which unescaped begins the fragment, and a fragment is not
+    // sent), also a numbered one (`+N`, a space to a reader of form fields).
+    #[test]
+    fn an_account_in_a_query_reaches_the_service_whole() {
+        let base = url::Url::parse("https://packages.psibase.test/").unwrap();
+        let hashed = AccountNumber::from_exact("tkbznonku").unwrap();
+        assert_eq!(hashed.to_string(), "#lahl5g6q6hxia");
+        assert!(!AccountNumber::from_exact("tkaghnhqw").unwrap().is_hashed());
+        for name in [
+            "tkaghnhqw",
+            "tkbznonku",
+            "tkbznonku+3",
+            "abcdefghijklmnopqrstuvwx",
+        ] {
+            let account = AccountNumber::from_exact(name).unwrap();
+            let text = account.to_string();
+
+            let url = base.join(&schema_path(account)).unwrap();
+            assert_eq!((url.path(), url.fragment()), ("/schema", None), "{name}");
+            let query = url.query().unwrap();
+            let sent = vec![("service".to_string(), text.clone())];
+            assert_eq!(read_as_cpp(query), sent, "{name}");
+            assert_eq!(read_as_rust("/schema", query), sent, "{name}");
+
+            // A package's name is text: whatever it holds stays its own.
+            for package in ["Tokens", "a b&owner=x#y+z%41"] {
+                let url = base.join(&manifest_path(package, account)).unwrap();
+                assert_eq!((url.path(), url.fragment()), ("/manifest", None), "{name}");
+                let query = url.query().unwrap();
+                assert_eq!(
+                    read_as_cpp(query),
+                    [
+                        ("package".to_string(), package.to_string()),
+                        ("owner".to_string(), text.clone())
+                    ],
+                    "{name} {package}"
+                );
+                assert_eq!(
+                    read_as_rust("/manifest", query),
+                    [
+                        ("owner".to_string(), text.clone()),
+                        ("package".to_string(), package.to_string())
+                    ],
+                    "{name} {package}"
+                );
+            }
+        }
+    }
 }
 
 /// Where `x-packages` keeps the manifest of the node-local package whose

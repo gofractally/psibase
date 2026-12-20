@@ -268,7 +268,7 @@ Removed: the history event `disk_moved` and its `kind`s.
 | `blockUsageHistory(...)` | `block_summary` events, with the fields above | None |
 | `diskPricing` | The curve's row: `remainingCapacity maxCapacity curveD maxReserve collateral reserved unpaid spotPrice utilizationPct` | None |
 
-THE BARS are kept as the exchange keeps its own. Four resolutions, chosen so
+THE BARS. Four resolutions, chosen so
 that each range a page shows is under 100 bars: 2 hours (a week: 84), 8 hours
 (a month: 90), a day (a quarter: 90), 4 days (a year: 92). The open bar of
 each is objective state, in one row, brought up to date once a block; a bar

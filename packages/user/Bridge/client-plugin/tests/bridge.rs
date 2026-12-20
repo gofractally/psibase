@@ -229,6 +229,10 @@ struct Host {
     pays: Pays,
     /// Every `request_payment` the wallet was sent: (token, amount as asked, the transaction's handle).
     payments_asked: Vec<(u32, String, u64)>,
+    /// A text the wallet's `find_token` refuses, with its words.
+    find_refused: Option<(String, String)>,
+    /// Every text the wallet's `find_token` was asked.
+    finds: Vec<String>,
     balances_asked: usize,
     read_asked: usize,
     // ---- the bridge's query service ----
@@ -344,6 +348,8 @@ impl Host {
             read_fails: None,
             pays: Pays::Covered,
             payments_asked: Vec::new(),
+            find_refused: None,
+            finds: Vec::new(),
             balances_asked: 0,
             read_asked: 0,
             wrapped: Vec::new(),
@@ -741,7 +747,20 @@ impl Host {
         match envelope.method.as_str() {
             "find_token" => {
                 let a: w::find_token = psio::from_pssz(&envelope.body).unwrap();
+                self.finds.push(a.name.clone());
+                if let Some((_, words)) = self
+                    .find_refused
+                    .as_ref()
+                    .filter(|(text, _)| *text == a.name)
+                {
+                    return fail(words);
+                }
                 let name = a.name.trim_start_matches('#').to_lowercase();
+                // (As the wallet labels it: `x.x` is the token called `x`.)
+                let name = match name.split_once('.') {
+                    Some((issuer, own)) if issuer == own => own.to_string(),
+                    _ => name,
+                };
                 (
                     OK,
                     psio::to_pssz(
@@ -2647,6 +2666,18 @@ fn a_device_keeps_at_most_a_hundred_links() {
 }
 
 // ---- receive ----
+
+#[test]
+fn the_bridge_recognizes_the_signed_in_users_hashed_receiver() {
+    let name = "abcdefghijklmnopqrstuvwx";
+    assert!(account(name).is_hashed());
+    let mut host = Host::start_as(name);
+    host.wrapped.push((there(), 3, 12));
+    let body = lock(0xbb, 3, 1000, name, "carol");
+    host.arriving(&there(), 4, &body);
+    let received = host.receive(&there(), 4, &text(&body)).unwrap();
+    assert_eq!(received.text, HELD_12);
+}
 
 #[test]
 fn receiving_ones_own_transfer_is_one_transaction_into_what_the_bridge_holds_and_take_brings_it_home(
@@ -4777,7 +4808,18 @@ fn holdings_are_the_wrapped_tokens_here_and_what_is_locked_for_the_chains_sent_t
 // ---- a page of this chain and a window of the other ----
 
 impl Host {
+    /// `preview`: the body it gives.
     fn preview(&mut self, token: &str, amount: &str, receiver: &str) -> Result<String, String> {
+        self.previewed(token, amount, receiver)
+            .map(|preview| preview.body)
+    }
+    /// `preview`: all of its answer.
+    fn previewed(
+        &mut self,
+        token: &str,
+        amount: &str,
+        receiver: &str,
+    ) -> Result<bridge_client_plugin::api::Preview, String> {
         self.view(
             "preview",
             psio::to_pssz(&(token.to_string(), amount.to_string(), receiver.to_string())),
@@ -4830,6 +4872,136 @@ fn this_chain_is_the_chain_the_plugin_runs_on() {
     let said: String =
         psio::from_pssz(&host.view("this_chain", psio::to_pssz(&())).unwrap()).unwrap();
     assert_eq!(said, here());
+}
+
+/// A typed token is bounded by THE LONGEST LABEL A TOKEN CAN HAVE
+/// (`tokens_core::name::MAX_LABEL`, 33: an account's 10 characters, a
+/// sub-account's "+255", the dot, a name's 18): text up to it is the
+/// wallet's to read, whole; longer text names no token and nobody is
+/// asked.
+#[test]
+fn a_typed_token_is_read_whole_up_to_the_longest_label_and_longer_text_is_no_token() {
+    use bridge_client_plugin::api::About;
+    let longest = "abcdefghij+255.abcdefghijklmnopqr";
+    assert_eq!(longest.len(), tokens_core::name::MAX_LABEL);
+    assert_eq!(tokens_core::name::MAX_LABEL, 33);
+    let mut host = Host::start();
+    host.tokens.push(token(20, longest, true, true));
+    let mut about = |host: &mut Host, token: &str| -> About {
+        psio::from_pssz(
+            &host
+                .view("about", psio::to_pssz(&(token.to_string(),)))
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    // The longest label: asked of the wallet as it is, and found.
+    let found = about(&mut host, &format!(" {longest} "));
+    assert_eq!((found.token, found.token_name.as_str()), (20, longest));
+    assert_eq!(host.finds, [longest]);
+    assert_eq!(host.preview(longest, "1", "bob").map(drop), Ok(()));
+    // One character more: no token, and the wallet is not asked.
+    host.finds.clear();
+    for long in [format!("{longest}s"), "x".repeat(37)] {
+        assert_eq!(about(&mut host, &long), About::default(), "{long}");
+        assert_eq!(
+            host.preview(&long, "1", "bob"),
+            Err(format!("there is no token {long}")),
+        );
+        assert_eq!(
+            host.send(&long, "1", &there(), "bob", 7).map(drop),
+            Err(format!("there is no token {long}")),
+        );
+    }
+    assert!(host.finds.is_empty(), "{:?}", host.finds);
+    host.nothing_signed();
+}
+
+/// ONE READING OF A TYPED TOKEN on the bridge's host: one word is the
+/// bridge's own token of that name where it has one, in `preview`, `send`
+/// and `about` alike, also where an account of that name issued a token
+/// of that name; and what is shown of it is the token's own label.
+#[test]
+fn a_word_typed_is_the_bridges_token_of_that_name_in_preview_send_and_about() {
+    use bridge_client_plugin::api::About;
+    let mut host = Host::start();
+    // The bridge's token `bridge.open-gold` (of the other chain's token 3),
+    // and the token `open-gold` of an account `open-gold`.
+    host.tokens.push(token(14, "bridge.open-gold", true, true));
+    host.tokens.push(token(15, "open-gold", true, true));
+    host.wrapped.push((there(), 3, 14));
+    for typed in ["open-gold", " Open-Gold ", "bridge.open-gold", "14"] {
+        // PREVIEW: the bridge's token goes home as a Return.
+        let preview = host.previewed(typed, "2.50", "bob").unwrap();
+        assert_eq!(
+            logic::body_of(&preview.body).unwrap(),
+            ret(0xbb, 3, 250, "bob", "alice"),
+            "{typed}"
+        );
+        // WHAT IS SHOWN TO CONFIRM is the token's own label and number,
+        // whatever was typed.
+        assert_eq!(
+            (preview.token, preview.token_name.as_str()),
+            (14, "bridge.open-gold"),
+            "{typed}"
+        );
+        // ABOUT.
+        let about: About = psio::from_pssz(
+            &host
+                .view("about", psio::to_pssz(&(typed.to_string(),)))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            (about.token, about.token_name.as_str(), about.bridged),
+            (14, "bridge.open-gold", true),
+            "{typed}"
+        );
+    }
+    // SEND: the wallet is asked to pay in the bridge's token.
+    // The receipt names it by its own label.
+    let receipt = host.send("open-gold", "2.50", &there(), "bob", 7).unwrap();
+    assert_eq!(host.payments_asked.last().unwrap().0, 14);
+    assert_eq!(receipt.token_name, "bridge.open-gold");
+    let receipt = host.send(" Open-Gold ", "1", &there(), "bob", 7).unwrap();
+    assert_eq!(host.payments_asked.last().unwrap().0, 14);
+    assert_eq!(receipt.token_name, "bridge.open-gold");
+    // THE OTHER TOKEN is named with its issuer, or by its number.
+    for typed in ["open-gold.open-gold", "15", "#15"] {
+        let preview = host.previewed(typed, "1", "bob").unwrap();
+        assert_eq!(
+            logic::body_of(&preview.body).unwrap(),
+            lock(0xaa, 15, 100, "bob", "alice"),
+            "{typed}"
+        );
+        assert_eq!(
+            (preview.token, preview.token_name.as_str()),
+            (15, "open-gold"),
+            "{typed}"
+        );
+    }
+    // A NUMBER WRITTEN WITH AN ACCOUNT THAT IS NOT ITS ISSUER: the
+    // wallet's refusal, as it says it, and nothing is read as another
+    // token.
+    host.find_refused = Some((
+        "mallory.#14".to_string(),
+        "mallory.#14 is not a token: token 14 is bridge.open-gold.".to_string(),
+    ));
+    assert_eq!(
+        host.preview("mallory.#14", "1", "bob"),
+        Err("mallory.#14 is not a token: token 14 is bridge.open-gold.".into())
+    );
+    assert_eq!(
+        host.send("mallory.#14", "1", &there(), "bob", 7).map(drop),
+        Err("mallory.#14 is not a token: token 14 is bridge.open-gold.".into())
+    );
+    // A WORD UNDER WHICH THE BRIDGE HAS NO TOKEN is read as the wallet
+    // reads it: the token of that name of the account of that name.
+    let body = host.preview("cfe", "10", "bob").unwrap();
+    assert_eq!(
+        logic::body_of(&body).unwrap(),
+        lock(0xaa, 7, 1000, "bob", "alice")
+    );
 }
 
 #[test]

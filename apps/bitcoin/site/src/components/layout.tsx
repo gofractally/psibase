@@ -1,4 +1,4 @@
-import { ArrowLeftRight, Bitcoin, FlaskConical, Settings, Wallet } from "lucide-react";
+import { ArrowLeftRight, Bitcoin, Blocks, FlaskConical, Settings, Wallet } from "lucide-react";
 import { NavLink, Outlet } from "react-router-dom";
 
 import { ownsTab } from "@psibase/common-lib";
@@ -6,6 +6,7 @@ import { ownsTab } from "@psibase/common-lib";
 import { AccountMenuSlot, steppedOutOfDock } from "@/slots";
 
 import { useBridge } from "@/hooks/use-bridge";
+import { OwnProofsProvider } from "@/hooks/use-own-proofs";
 import { WalletProvider, useWallet } from "@/hooks/use-wallet";
 import { NETWORKS, isNetworkId, networkIdsFor } from "@/lib/bitcoin/networks";
 import { isMock } from "@/lib/keys-select";
@@ -92,8 +93,9 @@ const Shell = () => {
     const { network } = useWallet();
     const unlocked = useUnlocked();
     const ownTab = ownsTab();
-    // The app's three places. Wallet and Bridge are the two parts of the
-    // one first screen (pages/home.tsx); Settings is a screen of its own.
+    // The app's four places, each a screen of its own: a person's own
+    // bitcoin, the token the bridge holds for the account, the Bitcoin
+    // headers this network has, and the settings.
     const places = (
         <nav aria-label="Bitcoin" className="flex items-center gap-1">
             <NavLink to="/" end className={navClass} data-testid="tab-wallet">
@@ -103,6 +105,10 @@ const Shell = () => {
             <NavLink to="/bridge" className={navClass} data-testid="tab-bridge">
                 <ArrowLeftRight className="size-4" />
                 <span className="hidden sm:inline">Bridge</span>
+            </NavLink>
+            <NavLink to="/relay" className={navClass} data-testid="tab-relay">
+                <Blocks className="size-4" />
+                <span className="hidden sm:inline">Relay</span>
             </NavLink>
             <NavLink to="/settings" className={navClass} data-testid="tab-settings">
                 <Settings className="size-4" />
@@ -145,7 +151,7 @@ const Shell = () => {
                 // BAR OF ITS OWN: the dock's one bar names the app and the
                 // account (Supervisor/DOCK-APPS.md, sections 3 and 10). What
                 // the bar held that a person needs is the first line of the
-                // page: the app's three places and which Bitcoin network the
+                // page: the app's four places and which Bitcoin network the
                 // wallet looks at. The account menu is not mounted there.
                 <div
                     className="mx-auto flex w-full max-w-6xl items-center gap-2 px-4 pt-3 lg:px-6"
@@ -178,9 +184,15 @@ const Shell = () => {
     );
 };
 
-/** The shell of every page, holding the one wallet state they all read. */
+/**
+ * The shell of every page, holding the one wallet state they all read, and
+ * what brings the account's own proofs to the bridge whichever screen is
+ * open.
+ */
 export const Layout = () => (
     <WalletProvider>
-        <Shell />
+        <OwnProofsProvider>
+            <Shell />
+        </OwnProofsProvider>
     </WalletProvider>
 );

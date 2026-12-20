@@ -131,8 +131,13 @@ What was chosen where the rule left room, one line each:
    `genesis` service.)
 7. **The name is a row of its own** (`NameTable`: token, issuer, name; second key
    issuer+name; every member of fixed size), not a member of the token's record, so the
-   record every transfer reads is no larger. The name of a cancelled token goes when its
-   record is swept, and is then the issuer's to give again.
+   record every transfer reads is no larger. The name's row is never removed: when a
+   cancelled token's record is swept the name stays used, and the issuer can give it to
+   no other token ("the issuer has used this name before"). Decided by the owner ("name
+   is set and never changed"); it replaced "swept, the name is the issuer's to give
+   again", under which `issuer.name` could come to mean another token. What stays is 68
+   stored bytes (the row, 15 + 21; its second-key entry, 27 + 5), paid for when the
+   name was given.
 8. **A token is typed as it is shown:** `psi`, `mybank.usd-savings`, `alice.#7`, beside
    its number (`7`, `#7`). One word is the token of that name issued by the account of
    that name. Capitals typed are read as small letters. (It replaced `alice.GOLD`,
@@ -219,8 +224,10 @@ is decided is `core/src/stats.rs` (`counted`). What was chosen where that left r
    another account is a transfer. A holder retiring tokens is a transfer (to the issuer's
    retired address). The issuer retiring its own is in no total.
 4. **The day's event carries the totals AT THE CLOSE of the last day on which the token
-   moved**, and is emitted by the first movement of a later day (`dayclosed`: token, day,
-   transfers, volume, moves, moved, holders, issued, retired; cumulative). The day that
+   moved**, and is emitted by the first movement of a later day (`DayClosed`: token, day,
+   transfers, volume, moves, moved, holders, issued, retired; cumulative). The same
+   figures are one row of the service's `DayTable` (it was the stored event `dayclosed`),
+   kept 18 months and paid by the transaction that closes the day. The day that
    is not over has no event: its totals are the record's (`tokenStats`). Not chosen: an
    event at the first movement of a day carrying totals that already include it.
 5. **A movement that only issues or retires is of its day too**: it closes the day
@@ -266,17 +273,12 @@ number. It replaced a tag of 16 bytes written as 32 hex digits.
    letter first, no two hyphens together; capitals typed are lower-cased), and its tag is
    the name's 64-bit code. It replaced a name of up to 16 bytes of any text kept as the
    tag's bytes. A name whose code needs more than 64 bits is refused in words.
-4. **The tag of a transfer that waits is the first 8 bytes of a hash** of the
-   transaction's id and the transfer's particulars (0 made 1). Two waiting transfers of
-   one sender to one receiver in one token collide with odds of 1 in 2^64, and two alike
-   in everything within one transaction share a row. It is to be replaced by the
-   transfer's sequence number (gofractally/psibase#2580), which is not built.
-5. **The stored `transferred` event keeps the two tags as SIGNED 64-bit numbers** with the
-   tag's bits. Why: the history store is read through SQLite, which has no unsigned
-   64-bit number; from 2^63 up an unsigned column reads back rounded and cannot be sought.
-   The query service gives the tag back unsigned; whoever reads the stored rows directly
-   (`eventsOf`) takes it back with `as u64`. Goes away with the stored history's move to
-   tables of the service's own.
+4. **The tag of a transfer that waits is the transfer's own number** (`Seq`, one value of
+   the chain's sequence, gofractally/psibase#2580). It was the first 8 bytes of a hash of
+   the transaction's id and the transfer's particulars. Two transfers alike in everything
+   within one transaction now wait as two rows.
+5. (Closed: the stored `transferred` event and its signed tag columns are gone. History is
+   the service's own log, whose keys and values hold a tag as 8 unsigned bytes.)
 6. **The client API's `Address` is not the 25-byte address.** In `tokens-client-api` it is
    `{trustee: text, beneficiary: text, kind: u8, tag: u64, name: text}`: account names as
    text, and the tag's name beside the tag, for views. The plugin converts. An app that
@@ -295,6 +297,55 @@ number. It replaced a tag of 16 bytes written as 32 hex digits.
     indexes and the query `accepted` are removed; the UI event `Accepted` stays.
 11. **Other services' tags are their own numbers, and one of them is temporary too.** The
     escrow app's tag for a deal is its own count, one more at each opening, from 1, never
-    given twice (`packages/user/Escrow/core/src/lib.rs`, `take_number`). Its source says a
-    later step replaces the count by the chain's transfer sequence number
-    (gofractally/psibase#2580), as for the tag of a transfer that waits here.
+    given twice (`packages/user/Escrow/core/src/lib.rs`, `take_number`). Step 3 did not
+    change that: the escrow app keeps its own count, and only follows the token service's
+    new interface.
+
+## Numbered transfers and the history log (step 3, built 18 December, gofractally/psibase#2582; say if any is wrong)
+
+Every transfer takes one number of the chain's sequence and returns it; the stored history
+events are gone; history is a log in the service's own tables, read by the query service.
+What is built, and what was chosen where the issue left room:
+
+1. **Phase 1: the log is in the main state and the transfer's payer is billed for it.** A
+   transfer between two own balances with no memo and no data writes 5 rows of 211 bytes,
+   billed as 316 (it was 0: the history store is not charged). Alternative, one constant
+   (`INDEX_DB` in `service/src/history.rs`): the three key-only indexes in the write-only
+   database, unbilled, leaving 142 billed. Phase 2 (an index service) is not built.
+2. **Whoever removes an expired entry is credited its bytes**, not whoever paid for it: the
+   next transfer's payer (each new entry removes up to two), or `cleanLog`'s caller.
+   Alternative: none without storing the payer in each entry.
+3. **The issuer's list of its token's transfers (`setHistory`) is read only while it is
+   on.** Entries listed earlier stay until they expire and are read again when it is
+   turned back on. It may be turned on and off at any time, also given at creation, only
+   on a token whose issuer sees all. Alternative: turning it off ends the right to read
+   what was listed for good (needs a stored "on since").
+4. **A non-party asking for a transfer by its number is refused, not answered null**, and
+   one such number refuses the whole list form (`transfers`). Why: a number is guessable.
+   The action for a party's own services (`transfersOf`) answers `None` for it instead.
+5. **The filters of `history` (`address`; `withoutTrustee` with `withoutKind`) have a
+   budget and no index**: one request reads at most 512 of the account's entries, so a
+   page may be short or empty with more to follow. Alternative: drop the filters and let
+   the views filter the pages they have.
+6. **The range read for a party's own services is `transfersIn(party, token_id,
+   counterparty, kind, tag_prefix, after, limit)`**, ascending by number. `token_id` reads
+   an index; `counterparty`, `kind` and `tag_prefix` are applied to the entries read, 512 a
+   call. An index for either would add billed bytes to every transfer (by counterparty: 2
+   rows of 35 bytes for a transfer between two accounts, 316 billed becoming 418; by the
+   party's own kind and tag: one row of 36 bytes for each address that has a kind) and is
+   not built.
+7. **A change to a token is logged under its issuer's account** (and in the token's list
+   while its history is on). No public query lists a token's changes.
+8. **A token's day totals are a table in the main state** (92 bytes a token-day, paid by
+   the transaction that closes the day), kept 18 months like the log.
+9. **A trustee opens a row empty with no proof order to clear**: `setOrder(.., false,
+   terms)`, with terms that keep the row at zero (32); refused without that bit.
+10. **The log's four tables are numbered 100 to 103** and are written raw, not through
+    `#[table]`: the declared tables must be numbered from 0 with no gap, so the numbers 11
+    to 14 of the design could not be left to them (`DayTable` is 11).
+11. **`headBlock` stays in the query schema for now**: the wallet's snapshot queries ask
+    for it. History no longer needs it.
+12. **The UI events are still packed by hand.** The declared, bounded form (a
+    `tokens-events` crate) is designed and not built in this step.
+13. **The memory test no longer limits the action service's data bytes**, and a name is
+    checked on chain to be a text's exact code (the coder's tables are in the service).

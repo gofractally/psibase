@@ -2,6 +2,8 @@
 // psibase#2275, #2334): it works together with a password the vault makes
 // and a password manager keeps. The password is shown, asked for and typed
 // on the vault's page only: the sign-in page has no password field at all.
+// (The password is 64 random bytes as 128 hex characters, and they are this
+// network's root as they are: Vault ui/src/passkey/fallback.ts.)
 //
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node passkey-no-prf.mjs <port>
 //

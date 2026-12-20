@@ -1,0 +1,132 @@
+// The page's two live queries against WHAT THE PLUGIN SAYS: the request bytes the page's prepared queries make are
+// the very bytes the plugin's own tests make from the same text, and the answers read here are bytes the plugin
+// wrote in those tests (src/fixtures, kept by client-plugin/tests/schema.rs). The node's library is answered here.
+import fs from "node:fs";
+import path from "node:path";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { Asking, Live, TrustedApp } from "./hooks";
+
+type LiveItem = { block: number; pending: boolean; followed: boolean; answer: Uint8Array };
+type State = { status: string; user: string; reason: string };
+const lib = vi.hoisted(() => {
+    const opened: { query: Uint8Array; onItem: (item: { block: number; pending: boolean; followed: boolean; answer: Uint8Array }) => void; onEnd?: (error?: string) => void; stopped: boolean }[] = [];
+    const stateHandlers = new Set<(state: { status: string; user: string; reason: string }) => void>();
+    const sessionHandlers = new Set<(state: { status: string; user: string; reason: string }) => void>();
+    return { opened, stateHandlers, sessionHandlers, state: { status: "live", user: "alice", reason: "" } };
+});
+vi.mock("@psibase/common-lib", () => ({
+    clientPlugin: () => ({
+        state: () => lib.state,
+        onState: (handler: (state: State) => void) => {
+            lib.stateHandlers.add(handler);
+            handler(lib.state);
+            return () => void lib.stateHandlers.delete(handler);
+        },
+        onSession: (handler: (state: State) => void) => {
+            lib.sessionHandlers.add(handler);
+            return () => void lib.sessionHandlers.delete(handler);
+        },
+        live: (query: Uint8Array, onItem: (item: LiveItem) => void, onEnd?: (error?: string) => void) => {
+            const one = { query, onItem, onEnd, stopped: false };
+            lib.opened.push(one);
+            return () => void (one.stopped = true);
+        },
+    }),
+}));
+
+import { watchRequests, watchTrusted } from "./plugin-live";
+
+const fixture = (name: string) => new Uint8Array(fs.readFileSync(path.resolve(__dirname, "fixtures", `${name}.bin`)));
+const setState = (state: State, session = false) => {
+    lib.state = state;
+    for (const handler of [...(session ? lib.sessionHandlers : lib.stateHandlers)]) handler(state);
+};
+const heard = <T>() => {
+    const items: Live<T>[] = [];
+    return { items, onItem: (item: Live<T>) => void items.push(item) };
+};
+const item = (name: string, more: Partial<LiveItem> = {}): LiveItem => ({ block: 0, pending: false, followed: true, answer: fixture(name), ...more });
+
+beforeEach(() => {
+    lib.opened.length = 0;
+    lib.stateHandlers.clear();
+    lib.sessionHandlers.clear();
+    lib.state = { status: "live", user: "alice", reason: "" };
+});
+
+describe("the page's live queries of the accounts plugin", () => {
+    it("ask in the plugin's own bytes: what the build prepared is what the plugin's tests prepare from the same text", () => {
+        watchRequests(() => {});
+        watchTrusted(() => {});
+        expect(lib.opened.map((o) => [...o.query])).toEqual([[...fixture("requests.request")], [...fixture("trusted.request")]]);
+    });
+
+    it("the requests that wait are read from the plugin's answer, in its order, with its words; none is an answer too", () => {
+        const { items, onItem } = heard<Asking[]>();
+        watchRequests(onItem);
+        lib.opened[0].onItem(item("requests.two.answer"));
+        lib.opened[0].onItem(item("requests.none.answer"));
+        expect(items).toEqual([
+            {
+                pending: false,
+                followed: true,
+                data: [
+                    { id: "r1", app: "appstore", account: "alice", codeHash: "ab12".repeat(16), size: 48231, question: "Allow appstore to replace the program of alice?", always: "Always trust appstore for this", askedAt: 1_750_000_000 },
+                    { id: "r2", app: "shop", account: "alice", codeHash: "ab12".repeat(16), size: 48231, question: "Allow shop to replace the program of alice?", always: "Always trust shop for this", askedAt: 1_750_000_060 },
+                ],
+            },
+            { pending: false, followed: true, data: [] },
+        ]);
+    });
+
+    it("the trusted apps are read from the plugin's answer", () => {
+        const { items, onItem } = heard<TrustedApp[]>();
+        watchTrusted(onItem);
+        lib.opened[0].onItem(item("trusted.one.answer"));
+        expect(items).toEqual([{ pending: false, followed: true, data: [{ account: "alice", app: "workshop", since: 1_740_000_000 }] }]);
+    });
+
+    it("whether it is followed, and whether something of it waits, is the item's word and is handed on as it is", () => {
+        const { items, onItem } = heard<TrustedApp[]>();
+        watchTrusted(onItem);
+        lib.opened[0].onItem(item("trusted.one.answer", { followed: false }));
+        lib.opened[0].onItem(item("trusted.one.answer", { pending: true }));
+        expect(items.map((one) => [one.followed, one.pending])).toEqual([
+            [false, false],
+            [true, true],
+        ]);
+    });
+
+    it("an answer that has no rows says why, in words; bytes that are no answer are an error and not an empty list", () => {
+        const { items, onItem } = heard<Asking[]>();
+        watchRequests(onItem);
+        lib.opened[0].onItem(item("requests.nobody.answer"));
+        lib.opened[0].onItem({ block: 0, pending: false, followed: true, answer: new Uint8Array([9, 9, 9]) });
+        expect(items[0]).toEqual({ pending: false, followed: true, error: "Sign in first." });
+        expect([items[1].data, typeof items[1].error]).toEqual([undefined, "string"]);
+    });
+
+    it("says in words that it ended, and that nothing is followed any more", () => {
+        const { items, onItem } = heard<Asking[]>();
+        watchRequests(onItem);
+        lib.opened[0].onEnd!("not-signed-in");
+        expect(items).toEqual([{ pending: false, followed: false, error: "Sign in first." }]);
+    });
+
+    it("a watch is open only while somebody is signed in, and is opened anew for another account", () => {
+        lib.state = { status: "starting", user: "", reason: "" };
+        const stop = watchRequests(() => {});
+        expect(lib.opened.length).toBe(0);
+        setState({ status: "live", user: "alice", reason: "" });
+        expect(lib.opened.length).toBe(1);
+        setState({ status: "live", user: "bob", reason: "" });
+        expect([lib.opened.length, lib.opened[0].stopped]).toEqual([2, true]);
+        setState({ status: "live", user: "bob", reason: "" }, true);
+        expect([lib.opened.length, lib.opened[1].stopped]).toEqual([3, true]);
+        stop();
+        expect(lib.opened[2].stopped).toBe(true);
+        setState({ status: "live", user: "carol", reason: "" });
+        expect(lib.opened.length).toBe(3);
+    });
+});

@@ -61,6 +61,16 @@ pub fn account(name: &str) -> Result<AccountNumber> {
     }
 }
 
+/// Whether two texts name the same account: by NUMBER (a record holds an
+/// account as the text of its number, `#...` for a hashed one; a person
+/// is signed in under, and types, a spelling). A text that is no
+/// account's is the same as nothing but another empty text.
+pub fn same_account(a: &str, b: &str) -> bool {
+    let number = |text: &str| text.parse::<AccountNumber>().map_or(0, |n| n.value);
+    let (x, y) = (number(a), number(b));
+    x == y && (x != 0 || (a.is_empty() && b.is_empty()))
+}
+
 pub fn account_name(value: u64) -> String {
     if value == 0 {
         String::new()
@@ -99,10 +109,11 @@ pub fn check_precision(precision: u8) -> Result<()> {
 // ---------------------------------------------------------------------
 // Icons
 
-/// The largest image the wallet takes as an icon, in bytes. THE PLUGIN'S
-/// RULE, with the two below: the token service keeps an icon's handle and
-/// knows neither its size nor its type.
-pub const MAX_ICON_SIZE: usize = 32 * 1024;
+/// The largest image the wallet takes as an icon, in bytes: the token
+/// service's own limit (`tokens_core::MAX_ICON_BYTES`, held on chain by
+/// what the content store says the file's size is), said here before
+/// anything is stored. The type rule below is the plugin's alone.
+pub const MAX_ICON_SIZE: usize = tokens_core::MAX_ICON_BYTES as usize;
 
 /// The kinds of image the wallet takes as an icon.
 pub fn check_icon_type(mime: &str) -> Result<()> {
@@ -840,8 +851,8 @@ pub fn token_history_query(user: &str, token: u32, first: u32, after: &str) -> R
         args.push_str(&format!(", before: \"{after}\""));
     }
     Ok(format!(
-        "query {{ tokenHistory({args}) {{ edges {{ cursor node {{ block {{ blockTime }} \
-         {HISTORY_FIELDS} }} }} pageInfo {{ hasPreviousPage }} }} headBlock }}"
+        "query {{ tokenHistory({args}) {{ edges {{ cursor node {{ {HISTORY_FIELDS} }} }} \
+         pageInfo {{ hasPreviousPage endCursor }} }} headBlock }}"
     ))
 }
 
@@ -867,7 +878,8 @@ pub fn setting_to_turn_on(bit: u8, enabled: bool) -> Result<u8> {
 }
 
 /// What a person typed to name a token (`tokens_core::name::typed`): its
-/// number ("3", "#3", "alice.#3"), its issuer's name of it
+/// number ("3", "#3"; "alice.#3" is token 3 only where it is alice's:
+/// [`number_is_of`]), its issuer's name of it
 /// ("mybank.usd-savings"), or one word ("psi": the token of that name
 /// issued by the account of that name). The issuer has to be an
 /// account's name. Letters are read in either case: names have small
@@ -882,7 +894,15 @@ pub fn token_name(text: &str) -> Result<TokenName> {
         Some(TokenName::Named { issuer, name }) if account_value(&issuer).is_ok_and(|v| v != 0) => {
             Ok(TokenName::Named { issuer, name })
         }
-        Some(TokenName::Number(id)) => Ok(TokenName::Number(id)),
+        // (A number's issuer, where one is written, is an account's name
+        // too; that it is THE TOKEN'S is checked once the token is read.)
+        Some(TokenName::Number { id, issuer })
+            if issuer
+                .as_deref()
+                .is_none_or(|issuer| account_value(issuer).is_ok_and(|v| v != 0)) =>
+        {
+            Ok(TokenName::Number { id, issuer })
+        }
         // (The number 0 names no token; anything else is not a name.)
         _ if text.trim_start_matches('#').bytes().all(|b| b == b'0') && text.contains('0') => {
             Err(ErrorType::TokenNotFound(0))
@@ -891,6 +911,33 @@ pub fn token_name(text: &str) -> Result<TokenName> {
     }
 }
 
+/// THE CHECK OF A TYPED NUMBER'S ISSUER, for every reader of
+/// [`token_name`]: `written` is the issuer the number was written with
+/// (`TokenName::Number::issuer`), and `issuer` and `called` are the
+/// issuer and the label of the token of that number as it was read.
+/// `Err`: the number was written with an account that is not the token's
+/// issuer ("bob.#3 is not a token: token 3 is alice.gold.").
+///
+/// THE TWO ACCOUNTS ARE COMPARED BY NUMBER: `written` is a spelling (or
+/// the `#` text of a number) and `issuer` is the text a record holds the
+/// account as, which for a hashed account is another text of the same
+/// number. (Whether an account is STORED under the spelling is not asked
+/// here: the client plugin asks its host before it comes here.)
+pub fn number_is_of(written: Option<&str>, id: u32, issuer: &str, called: &str) -> Result<()> {
+    let number = |text: &str| account_value(text).unwrap_or(0);
+    match written {
+        Some(written) if !tokens_core::name::is_issuers(Some(number(written)), number(issuer)) => {
+            Err(ErrorType::NotIssuersToken(tokens_core::name::not_issuers(
+                written, id, called,
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The token `issuer` named `name`. `issuer`: a text of the account's
+/// number (the service reads it as an account: a spelling's number is the
+/// same account's as its `#` text).
 pub fn token_by_name_query(issuer: &str, name: &tokens_core::name::TokenName) -> String {
     // (A name made by `typed` is a text's exact code.)
     let name = name.text().unwrap_or_default();
@@ -905,120 +952,26 @@ pub fn page_size(first: u32) -> u32 {
     }
 }
 
-const HISTORY_FIELDS: &str = "tokenId a b c d fromKind toKind fromTag toTag amount flags memo by";
+/// What is asked of each entry of a history: its number, and where it is
+/// a movement of funds the transfer, with (where it ended a transfer that
+/// waited) what the sender of that transfer said.
+const HISTORY_FIELDS: &str =
+    "seq transfer { time tokenId from to amount flags memo by waited { memo } }";
 
 /// The user's history, newest first: the service pages back from the
 /// newest with `last` and `before`. `token` 0 is every token; `after` is
-/// a cursor an earlier page gave, or empty. `fuel_use`: with what the
-/// billing service did by itself with the user's fuel (the price of each
-/// transaction taken, part of one given back); without it those are left
-/// out, by naming the billing service and its fuel kind to the query.
-pub fn history_query(
-    user: &str,
-    token: u32,
-    first: u32,
-    after: &str,
-    fuel_use: bool,
-) -> Result<String> {
-    history_of_query(user, token, None, first, after, fuel_use)
-}
-
-/// The same of ONE address of one token (`token` is then required): the
-/// movements in and out of it, which the service reads from its index of
-/// addresses. `user` is one of the address's two accounts. For a transfer
-/// that waits these are its two events: the one that sent it and, once it
-/// ended, the one that ended it.
-pub fn address_history_query(
-    user: &str,
-    token: u32,
-    at: &Addr,
-    first: u32,
-    after: &str,
-) -> Result<String> {
-    if token == 0 {
-        return Err(query_error("an address's history is of one token"));
-    }
-    history_of_query(user, token, Some(at), first, after, true)
-}
-
-/// THE FIRST FUEL AN ACCOUNT WAS GIVEN: the OLDEST movement of the one
-/// address `holder` holds the user's fuel at (`<holder>/<user>`, the fuel
-/// kind), of the billing token `token`. `holder` is the app that asks,
-/// which is the billing service ([`BILLING_SERVICE`]): the address read
-/// is the asker's own. It is what the account was created with: an
-/// invite's fuel, a sign-up's standard buffer, whatever its creator moved
-/// there. The chain keeps it as the transfer's stored event, and this
-/// reads that one row from the index of addresses (`first: 1`). Nothing
-/// else on the chain records it.
-pub fn first_fuel_query(holder: &str, user: &str, token: u32) -> Result<String> {
-    if token == 0 {
-        return Err(query_error("an account's fuel is of one token"));
-    }
-    let holder = account(holder)?;
-    let user = account(user)?;
-    Ok(format!(
-        "query {{ history(trustee: \"{holder}\", beneficiary: \"{user}\", kind: {FUEL_KIND}, tag: \"0\", user: \"{user}\", first: 1, tokenId: {token}) \
-         {{ edges {{ cursor node {{ block {{ blockTime }} {HISTORY_FIELDS} }} }} pageInfo {{ hasPreviousPage }} }} headBlock }}"
-    ))
-}
-
-/// The amount of that first movement, in the token's smallest unit (as
-/// the stored event has it), where the row is what it must be: INTO the
-/// user's fuel (to `holder`, for `user`, of the fuel kind) and of
-/// `token`. None: the address has no movement the node still keeps, or
-/// its oldest is not one into it. Nothing is guessed in its place, and a
-/// row of an address `holder` is not the trustee of is never told.
-pub fn first_fuel_from_json(
-    json: &str,
-    holder: &str,
-    user: &str,
-    token: u32,
-) -> Result<Option<u64>> {
-    let data: HistoryData = data(json)?;
-    let Some(edge) = data.history.edges.into_iter().next() else {
-        return Ok(None);
-    };
-    let node = edge.node;
-    if node.token_id != token
-        || node.c != holder
-        || node.d != user
-        || node.to_kind != FUEL_KIND
-        || node.to_tag != 0
-    {
-        return Ok(None);
-    }
-    Ok(Some(raw_amount(&node.amount)?))
-}
-
-fn history_of_query(
-    user: &str,
-    token: u32,
-    at: Option<&Addr>,
-    first: u32,
-    after: &str,
-    fuel_use: bool,
-) -> Result<String> {
+/// a cursor an earlier page gave, or empty. THE SERVICE TAKES NO FILTER:
+/// a view that shows less leaves the rest out of the page it read
+/// ([`RawHistory::without_fuel_use`], [`RawHistory::of_address`]), and
+/// may then show fewer rows than the page has.
+pub fn history_query(user: &str, token: u32, first: u32, after: &str) -> Result<String> {
     let user = account(user)?;
     let mut args = format!("user: \"{user}\", last: {}", page_size(first));
-    if let Some(at) = at {
-        args = format!(
-            "trustee: \"{}\", beneficiary: \"{}\", kind: {}, tag: \"{}\", {args}",
-            AccountNumber::new(at.trustee),
-            AccountNumber::new(at.beneficiary),
-            at.kind,
-            at.tag
-        );
-    }
     if token != 0 {
         args.push_str(&format!(", tokenId: {token}"));
     }
-    if !fuel_use {
-        args.push_str(&format!(
-            ", withoutTrustee: \"{BILLING_SERVICE}\", withoutKind: {FUEL_KIND}"
-        ));
-    }
     if !after.is_empty() {
-        // A cursor is a row number. Anything else is not put in a query.
+        // A cursor is an entry's number. Anything else is not put in a query.
         if after.len() > 20 || !after.bytes().all(|b| b.is_ascii_digit()) {
             return Err(ErrorType::BadCursor(after.to_string()));
         }
@@ -1026,9 +979,78 @@ fn history_of_query(
     }
     // `headBlock` beside it: the block both were read at.
     Ok(format!(
-        "query {{ history({args}) {{ edges {{ cursor node {{ block {{ blockTime }} \
-         {HISTORY_FIELDS} }} }} pageInfo {{ hasPreviousPage }} }} headBlock }}"
+        "query {{ history({args}) {{ edges {{ cursor node {{ {HISTORY_FIELDS} }} }} \
+         pageInfo {{ hasPreviousPage endCursor }} }} headBlock }}"
     ))
+}
+
+/// The page a view of ONE address of one token reads (`token` is then
+/// required): the user's history of that token, of which the view keeps
+/// the movements in and out of the address ([`RawHistory::of_address`]).
+/// `user` is one of the address's two accounts. A page may show fewer
+/// rows than it was asked, or none, with more to follow.
+pub fn address_history_query(user: &str, token: u32, first: u32, after: &str) -> Result<String> {
+    if token == 0 {
+        return Err(query_error("an address's history is of one token"));
+    }
+    history_query(user, token, first, after)
+}
+
+/// How many of an account's oldest entries of the billing token are read
+/// to find its first fuel ([`first_fuel_query`]): one page.
+pub const FIRST_FUEL_PAGE: u32 = 100;
+
+/// THE FIRST FUEL AN ACCOUNT WAS GIVEN: the oldest movement INTO the one
+/// address `holder` holds the user's fuel at (`<holder>/<user>`, the fuel
+/// kind), of the billing token `token`. `holder` is the app that asks,
+/// which is the billing service ([`BILLING_SERVICE`]). It is what the
+/// account was created with: an invite's fuel, a sign-up's standard
+/// buffer, whatever its creator moved there. The chain keeps it as the
+/// transfer's log entry, for 18 months, and nothing else records it.
+///
+/// THE READ: the account's history of that token, OLDEST first, one page
+/// of [`FIRST_FUEL_PAGE`] entries, of which [`first_fuel_from_json`]
+/// takes the first that is into the fuel address. An account whose first
+/// fuel is not among its first 100 entries of the token is answered
+/// "none": nothing more is read.
+pub fn first_fuel_query(user: &str, token: u32) -> Result<String> {
+    if token == 0 {
+        return Err(query_error("an account's fuel is of one token"));
+    }
+    let user = account(user)?;
+    Ok(format!(
+        "query {{ history(user: \"{user}\", tokenId: {token}, first: {FIRST_FUEL_PAGE}) \
+         {{ edges {{ cursor node {{ {HISTORY_FIELDS} }} }} pageInfo {{ hasPreviousPage endCursor }} }} headBlock }}"
+    ))
+}
+
+/// The amount of that first movement, in the token's smallest unit: of
+/// the page's entries, oldest first, the FIRST that is INTO the user's
+/// fuel (to `holder`, for `user`, of the fuel kind, no tag) and of
+/// `token`. None: the page has no such entry. Nothing is guessed in its
+/// place, and a row of an address `holder` is not the trustee of is
+/// never told.
+pub fn first_fuel_from_json(
+    json: &str,
+    holder: &str,
+    user: &str,
+    token: u32,
+) -> Result<Option<u64>> {
+    let data: HistoryData = data(json)?;
+    for edge in data.history.edges {
+        let Some(node) = edge.node.transfer else {
+            continue;
+        };
+        if node.token_id == token
+            && same_account(&node.to.trustee, holder)
+            && same_account(&node.to.beneficiary, user)
+            && node.to.kind == FUEL_KIND
+            && node.to.tag == 0
+        {
+            return Ok(Some(raw_amount(&node.amount)?));
+        }
+    }
+    Ok(None)
 }
 
 // ---------------------------------------------------------------------
@@ -1242,10 +1264,9 @@ pub fn address_page(view: &View, block: u32, precision: u8, memos: &Memos) -> Ad
 // ---------------------------------------------------------------------
 // The memo of a transfer that waits
 //
-// Memo and data are in no row: a waiting transfer's row is an amount. What
-// its sender said it is for is in the history event that sent it, which is
-// found by the temporary escrow's address: the token, the sender, the
-// receiver and the tag.
+// Memo and data are in no row of an address: a waiting transfer's row is
+// an amount. What its sender said it is for is in the transfer's entry in
+// the history log, whose number is the tag of the temporary escrow.
 
 /// A transfer that waits, or waited: the token and its temporary escrow.
 pub type Waiting = (u32, Addr);
@@ -1253,65 +1274,57 @@ pub type Waiting = (u32, Addr);
 /// The most waiting transfers one query asks the sending memo of.
 pub const MAX_MEMOS: usize = 100;
 
-/// ONE query for the sending events of up to [`MAX_MEMOS`] waiting
-/// transfers the user is a party of: for each, the first event of its
-/// temporary escrow's address, which is the one that sent it. Each is a
-/// read of the history's index of addresses. `None`: none were asked for.
-/// Read the answer with [`sent_memos_from_json`], given the same list.
+/// ONE query for the transfers that made up to [`MAX_MEMOS`] waiting
+/// transfers wait, by their numbers (each waiting transfer's tag is its
+/// transfer's number): the service's `transfers`, the list form of a read
+/// by key. `None`: none were asked for. Read the answer with
+/// [`sent_memos_from_json`], given the same list.
 pub fn sent_memos_query(user: &str, waiting: &[Waiting]) -> Result<Option<String>> {
     let user = account(user)?;
     if waiting.is_empty() {
         return Ok(None);
     }
-    let name = |account: u64| AccountNumber::new(account).to_string();
-    let parts: Vec<String> = waiting
+    let seqs: Vec<String> = waiting
         .iter()
         .take(MAX_MEMOS)
-        .enumerate()
-        .map(|(i, (token, addr))| {
-            format!(
-                "m{i}: history(user: \"{user}\", tokenId: {token}, trustee: \"{}\", beneficiary: \"{}\", \
-                 kind: {}, tag: \"{}\", first: 1) {{ edges {{ node {{ toKind toTag memo }} }} }}",
-                name(addr.trustee),
-                name(addr.beneficiary),
-                kind::WAITING,
-                addr.tag
-            )
-        })
+        .map(|(_, addr)| format!("\"{}\"", addr.tag))
         .collect();
-    Ok(Some(format!("query {{ {} }}", parts.join(" "))))
+    Ok(Some(format!(
+        "query {{ transfers(user: \"{user}\", seqs: [{}]) {{ seq tokenId to memo }} }}",
+        seqs.join(", ")
+    )))
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SentJson {
-    to_kind: u8,
     #[serde(deserialize_with = "number_64")]
-    to_tag: u64,
+    seq: u64,
+    token_id: u32,
+    to: PlaceJson,
     memo: String,
 }
 
 #[derive(Deserialize)]
 struct SentListJson {
-    edges: Vec<RowJson<SentJson>>,
+    transfers: Vec<Option<SentJson>>,
 }
 
-/// What each sender said, by waiting transfer. A transfer whose sending
-/// event the answer does not have (the history does not reach back to it)
-/// is not in the map.
+/// What each sender said, by waiting transfer. A transfer whose entry the
+/// answer does not have (the log keeps an entry 18 months) is not in the
+/// map.
 pub fn sent_memos_from_json(json: &str, waiting: &[Waiting]) -> Result<Memos> {
-    let answer: BTreeMap<String, SentListJson> = data(json)?;
+    let answer: SentListJson = data(json)?;
     let mut memos = Memos::new();
-    for (i, key) in waiting.iter().take(MAX_MEMOS).enumerate() {
-        let sent = answer
-            .get(&format!("m{i}"))
-            .and_then(|list| list.edges.first())
-            .map(|edge| &edge.node);
-        // The first event of the address is the one that made it.
-        if let Some(sent) =
-            sent.filter(|sent| sent.to_kind == kind::WAITING && sent.to_tag == key.1.tag)
-        {
-            memos.insert(*key, sent.memo.clone());
+    for (key, sent) in waiting.iter().take(MAX_MEMOS).zip(answer.transfers) {
+        // (The entry of that number is the transfer that made THIS row.)
+        if let Some(sent) = sent.filter(|sent| {
+            sent.seq == key.1.tag
+                && sent.token_id == key.0
+                && sent.to.kind == kind::WAITING
+                && sent.to.tag == key.1.tag
+        }) {
+            memos.insert(*key, sent.memo);
         }
     }
     Ok(memos)
@@ -1420,14 +1433,28 @@ struct GraphQlError {
 #[derive(Deserialize)]
 struct Response<T> {
     data: Option<T>,
-    errors: Option<Vec<GraphQlError>>,
+}
+
+/// What the service refused, if it refused anything: the first refusal's
+/// words. READ BEFORE THE DATA: a refused field is null in the data, and
+/// an answer is not held to its shape before it is known to be one.
+fn refusal(json: &str) -> Result<Option<String>> {
+    #[derive(Deserialize)]
+    struct Refusals {
+        errors: Option<Vec<GraphQlError>>,
+    }
+    let said: Refusals = serde_json::from_str(json).map_err(query_error)?;
+    Ok(said
+        .errors
+        .and_then(|errors| errors.into_iter().next())
+        .map(|error| error.message))
 }
 
 fn data<T: DeserializeOwned>(json: &str) -> Result<T> {
-    let response: Response<T> = serde_json::from_str(json).map_err(query_error)?;
-    if let Some(error) = response.errors.as_ref().and_then(|errors| errors.first()) {
-        return Err(query_error(&error.message));
+    if let Some(words) = refusal(json)? {
+        return Err(query_error(words));
     }
+    let response: Response<T> = serde_json::from_str(json).map_err(query_error)?;
     response.data.ok_or_else(|| query_error("no data"))
 }
 
@@ -1855,6 +1882,10 @@ pub struct Notice {
 
 /// HOW A TOKEN IS CALLED, everywhere the wallet says it
 /// (`tokens_core::name::label`: "psi", "mybank.usd-savings", "alice.#7").
+/// THE ISSUER HERE IS THE TEXT OF ITS NUMBER, which is all this file has:
+/// a hashed issuer's token is `#lahl5g6q6hxia.gold`. What a person is
+/// SHOWN is worded with the issuer's spelling by whoever can ask for it
+/// (the client plugin's `names::called`).
 pub fn token_label(id: u32, info: &TokenInfo) -> String {
     tokens_core::name::label(&account_name(info.issuer), info.name.as_ref(), id)
 }
@@ -1882,7 +1913,15 @@ pub fn precisions(view: &View) -> BTreeMap<u32, (u8, String)> {
 /// certain somebody else acted, there is a notice. A transfer says whose
 /// act it was (`by`): one out of an address by an account that is no
 /// party of it is the token's issuer using its right to take.
-pub fn notices(me: u64, precisions: &BTreeMap<u32, (u8, String)>, events: &[Event]) -> Vec<Notice> {
+///
+/// `name`: what an account is WRITTEN as, from its number (the caller's:
+/// the number's own text is not the name of a hashed account).
+pub fn notices(
+    me: u64,
+    precisions: &BTreeMap<u32, (u8, String)>,
+    events: &[Event],
+    name: &dyn Fn(u64) -> String,
+) -> Vec<Notice> {
     let amount = |token: u32, raw: u64| match precisions.get(&token) {
         Some((places, label)) => format!("{} {label}", decimal::format(raw, *places)),
         None => format!("{} of token #{token}", decimal::format(raw, 0)),
@@ -1916,12 +1955,12 @@ pub fn notices(me: u64, precisions: &BTreeMap<u32, (u8, String)>, events: &[Even
                     } else if from.beneficiary == me {
                         format!(
                             "The issuer took {what} that {} held for you",
-                            account_name(from.trustee)
+                            name(from.trustee)
                         )
                     } else {
                         format!(
                             "The issuer took {what} that you held for {}",
-                            account_name(from.beneficiary)
+                            name(from.beneficiary)
                         )
                     };
                     told.push(notice(title, memo));
@@ -1929,7 +1968,7 @@ pub fn notices(me: u64, precisions: &BTreeMap<u32, (u8, String)>, events: &[Even
                 }
                 // Sent to me, and waiting for me to accept.
                 if to.is_pending() && to.beneficiary == me && to.trustee != me {
-                    let by = account_name(to.trustee);
+                    let by = name(to.trustee);
                     told.push(notice(format!("{by} sent you {what}"), memo));
                 }
                 // Sent to me, and in my balance. (What I move there
@@ -1940,7 +1979,7 @@ pub fn notices(me: u64, precisions: &BTreeMap<u32, (u8, String)>, events: &[Even
                     && from.trustee != me
                     && from.beneficiary != me
                 {
-                    let by = account_name(from.trustee);
+                    let by = name(from.trustee);
                     told.push(notice(format!("You received {what} from {by}"), memo));
                 }
                 // What I sent and was waiting: accepted by its receiver.
@@ -1949,7 +1988,7 @@ pub fn notices(me: u64, precisions: &BTreeMap<u32, (u8, String)>, events: &[Even
                     && to.is_own()
                     && to.trustee == from.beneficiary
                 {
-                    let by = account_name(from.beneficiary);
+                    let by = name(from.beneficiary);
                     told.push(notice(format!("{by} accepted {what}"), ""));
                 }
                 // What was waiting for me went back to its sender. (If
@@ -1965,7 +2004,7 @@ pub fn notices(me: u64, precisions: &BTreeMap<u32, (u8, String)>, events: &[Even
                     && from.trustee != me
                     && from.beneficiary != me
                 {
-                    let by = account_name(to.trustee);
+                    let by = name(to.trustee);
                     told.push(notice(format!("{by} now holds {what} more for you"), memo));
                 } else if !from.is_own()
                     && !from.is_pending()
@@ -1973,7 +2012,7 @@ pub fn notices(me: u64, precisions: &BTreeMap<u32, (u8, String)>, events: &[Even
                     && from.trustee != me
                     && !(to.is_own() && to.trustee == me)
                 {
-                    let by = account_name(from.trustee);
+                    let by = name(from.trustee);
                     told.push(notice(
                         format!("{by} took {what} from what it held for you"),
                         memo,
@@ -2083,6 +2122,10 @@ pub struct TokenDetails {
     /// The issuer may read every balance and transfer of the token:
     /// fixed when the token was created.
     pub issuer_sees_all: bool,
+    /// The issuer keeps a record of every transfer of the token (the
+    /// service's setting 8, `setHistory`): only then is there a list of
+    /// its transfers for its issuer to read.
+    pub keeps_history: bool,
     pub issued: String,
     pub retired: String,
     pub max_issued: String,
@@ -2247,6 +2290,7 @@ pub fn token_details(id: u32, info: &TokenInfo) -> TokenDetails {
         may_proxy: info.may_proxy,
         cancelled: info.cancelled,
         issuer_sees_all: info.flags & token_flag::ISSUER_SEES_ALL != 0,
+        keeps_history: info.flags & token_flag::KEEPS_HISTORY != 0,
         issued: amount(info.issued),
         retired: amount(info.retired),
         max_issued: amount(info.max_issued),
@@ -2399,7 +2443,8 @@ pub fn describe(from: (&str, &str, u8), to: (&str, &str, u8), by: &str) -> &'sta
 /// from somebody else's balance, a waiting transfer accepted by its
 /// receiver as its sender sees it).
 pub fn effect_on(me: &str, from: (&str, &str, u8), to: (&str, &str, u8)) -> &'static str {
-    let own = |a: (&str, &str, u8)| a.0 == me && a.1 == me && a.2 == kind::NONE;
+    let own =
+        |a: (&str, &str, u8)| same_account(a.0, me) && same_account(a.1, me) && a.2 == kind::NONE;
     if own(to) {
         "incoming"
     } else if own(from) {
@@ -2409,35 +2454,47 @@ pub fn effect_on(me: &str, from: (&str, &str, u8), to: (&str, &str, u8)) -> &'st
     }
 }
 
+/// An address as an answer written as text has it (the scalar `Address`).
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BlockJson {
-    block_time: Option<String>,
+struct PlaceJson {
+    trustee: String,
+    beneficiary: String,
+    kind: u8,
+    #[serde(deserialize_with = "number_64")]
+    tag: u64,
+}
+
+/// The transfer that made a transfer wait: what its sender said.
+#[derive(Deserialize)]
+struct WaitedJson {
+    memo: String,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ActivityJson {
-    block: Option<BlockJson>,
+struct TransferJson {
+    /// The time of the transfer's block (RFC 3339).
+    time: String,
     token_id: u32,
-    a: String,
-    b: String,
-    c: String,
-    d: String,
-    from_kind: u8,
-    to_kind: u8,
-    #[serde(deserialize_with = "number_64")]
-    from_tag: u64,
-    #[serde(deserialize_with = "number_64")]
-    to_tag: u64,
+    from: PlaceJson,
+    to: PlaceJson,
     #[serde(deserialize_with = "digits")]
     amount: String,
-    /// The transfer's flags as stored: 128 marks the issuer's own account
-    /// of a movement (`issuerEvent`).
+    /// The transfer's flags: 128 marks the issuer's own account of a
+    /// movement (`issuerEvent`).
     #[serde(default)]
     flags: u8,
     memo: String,
     by: String,
+    waited: Option<WaitedJson>,
+}
+
+/// One entry of a history: a movement of funds where `transfer` is there
+/// (a token's change and a sweep are entries too, and no lines of a
+/// wallet's activity).
+#[derive(Deserialize)]
+struct ActivityJson {
+    transfer: Option<TransferJson>,
 }
 
 #[derive(Deserialize)]
@@ -2450,6 +2507,10 @@ struct EdgeJson {
 #[serde(rename_all = "camelCase")]
 struct PageInfoJson {
     has_previous_page: bool,
+    /// The number of the last entry the service read: where the page
+    /// before this one ends.
+    #[serde(default)]
+    end_cursor: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -2468,7 +2529,7 @@ struct HistoryData {
     head_block: u32,
 }
 
-/// A page of history as the service answered: oldest first, and the
+/// A page of history as the service answered: newest first, and the
 /// block it was read at.
 pub struct RawHistory(HistoryJson, u32);
 
@@ -2489,9 +2550,8 @@ pub struct ActivityLine {
     pub to_owner: String,
     pub to_kind: u8,
     /// The tag of the waiting transfer this entry sent (credited) or
-    /// ended (debited, returned, and whatever else left one): the two
-    /// entries of one waiting transfer have the same token, sender,
-    /// receiver and tag. 0 for an entry of neither.
+    /// ended (debited, returned, and whatever else left one): the number
+    /// of the transfer that sent it. 0 for an entry of neither.
     pub waiting_tag: u64,
     /// For an entry that ended a waiting transfer: what its SENDER said
     /// when it was sent, where that is known. `memo` is then what whoever
@@ -2521,11 +2581,91 @@ pub fn history_from_json(json: &str) -> Result<RawHistory> {
     Ok(RawHistory(data.history, data.head_block))
 }
 
+/// What a token's issuer is answered when it asks for every transfer of
+/// its token ([`token_history_query`]).
+pub enum TokenHistory {
+    /// A page of the record.
+    Kept(RawHistory),
+    /// THE TOKEN KEEPS NO RECORD OF ITS TRANSFERS (yet): its issuer has
+    /// not turned it on (`setHistory`). A state of the token, which a
+    /// view says in a plain sentence; not a failure.
+    NotKept,
+}
+
+/// The answer to [`token_history_query`]: a page, or that the token keeps
+/// no record (the service's refusal `tokens_core::log::NO_HISTORY`, by
+/// that one constant). Any other refusal is an error in the service's
+/// words.
+pub fn token_history_from_json(json: &str) -> Result<TokenHistory> {
+    if refusal(json)?.as_deref() == Some(tokens_core::log::NO_HISTORY) {
+        return Ok(TokenHistory::NotKept);
+    }
+    history_from_json(json).map(TokenHistory::Kept)
+}
+
+impl PlaceJson {
+    fn is(&self, at: &Addr) -> bool {
+        self.kind == at.kind
+            && self.tag == at.tag
+            && account_value(&self.trustee).is_ok_and(|v| v == at.trustee)
+            && account_value(&self.beneficiary).is_ok_and(|v| v == at.beneficiary)
+    }
+}
+
 impl RawHistory {
+    /// THE PAGE, OF ONE ADDRESS: only the movements in and out of `at`
+    /// are kept. (The service answered the user's history of the token;
+    /// what is of another address is left out here, so the page may show
+    /// fewer rows than it has, or none.)
+    pub fn of_address(mut self, at: &Addr) -> RawHistory {
+        self.0.edges.retain(|edge| {
+            edge.node
+                .transfer
+                .as_ref()
+                .is_some_and(|t| t.from.is(at) || t.to.is(at))
+        });
+        self
+    }
+
+    /// THE PAGE, WITHOUT WHAT THE BILLING SERVICE DID BY ITSELF WITH THE
+    /// USER'S FUEL: a movement out of `{BILLING_SERVICE, user, FUEL_KIND}`
+    /// is left out unless it went to the user's own balance (the user
+    /// taking it out), and so is a movement into it out of the billing
+    /// service's own balance (part of a price given back). What the user
+    /// pays in and takes out itself stays. (On a network that bills,
+    /// every transaction an account sends is one such movement.)
+    pub fn without_fuel_use(mut self, user: &str) -> RawHistory {
+        // (Accounts by number: the service answers one as the text of its
+        // number, the user is known by its spelling.)
+        let fuel = |place: &PlaceJson| {
+            place.kind == FUEL_KIND
+                && same_account(&place.trustee, BILLING_SERVICE)
+                && same_account(&place.beneficiary, user)
+        };
+        let own = |place: &PlaceJson, account: &str| {
+            place.kind == kind::NONE
+                && place.tag == 0
+                && same_account(&place.trustee, account)
+                && same_account(&place.beneficiary, account)
+        };
+        self.0.edges.retain(|edge| {
+            edge.node.transfer.as_ref().is_none_or(|t| {
+                !((fuel(&t.from) && !own(&t.to, user))
+                    || (fuel(&t.to) && own(&t.from, BILLING_SERVICE)))
+            })
+        });
+        self
+    }
+
     /// The tokens the page mentions, each once: their decimal places
     /// are needed to write the amounts.
     pub fn token_ids(&self) -> Vec<u32> {
-        let mut ids: Vec<u32> = self.0.edges.iter().map(|edge| edge.node.token_id).collect();
+        let mut ids: Vec<u32> = self
+            .0
+            .edges
+            .iter()
+            .filter_map(|edge| Some(edge.node.transfer.as_ref()?.token_id))
+            .collect();
         ids.sort_unstable();
         ids.dedup();
         ids
@@ -2536,15 +2676,26 @@ impl RawHistory {
     /// written whole.
     pub fn page(self, me: &str, precisions: &BTreeMap<u32, u8>) -> Result<ActivityPageData> {
         let mut items = Vec::with_capacity(self.0.edges.len());
-        for edge in self.0.edges.into_iter().rev() {
-            let node = edge.node;
+        // (The service answers newest first.)
+        for edge in self.0.edges {
+            let Some(node) = edge.node.transfer else {
+                continue;
+            };
             let precision = precisions.get(&node.token_id).copied().unwrap_or(0);
             let cursor = match edge.cursor {
                 serde_json::Value::String(text) => text,
                 other => other.to_string(),
             };
-            let from = (node.a.as_str(), node.b.as_str(), node.from_kind);
-            let to = (node.c.as_str(), node.d.as_str(), node.to_kind);
+            let from = (
+                node.from.trustee.as_str(),
+                node.from.beneficiary.as_str(),
+                node.from.kind,
+            );
+            let to = (
+                node.to.trustee.as_str(),
+                node.to.beneficiary.as_str(),
+                node.to.kind,
+            );
             // What the issuer's contract reported of a movement in its own
             // books is not a movement this service made: it is said so.
             let kind = if node.flags & tokens_core::flag::BY_ISSUER != 0 {
@@ -2553,10 +2704,10 @@ impl RawHistory {
                 describe(from, to, &node.by)
             };
             let effect = effect_on(me, from, to);
-            let waiting_tag = if node.to_kind == kind::WAITING {
-                node.to_tag
-            } else if node.from_kind == kind::WAITING {
-                node.from_tag
+            let waiting_tag = if node.to.kind == kind::WAITING {
+                node.to.tag
+            } else if node.from.kind == kind::WAITING {
+                node.from.tag
             } else {
                 0
             };
@@ -2564,37 +2715,38 @@ impl RawHistory {
                 cursor,
                 kind: kind.to_string(),
                 token_id: node.token_id,
-                from_holder: node.a.clone(),
-                from_owner: node.b.clone(),
-                from_kind: node.from_kind,
-                to_holder: node.c.clone(),
-                to_owner: node.d.clone(),
-                to_kind: node.to_kind,
+                from_holder: node.from.trustee.clone(),
+                from_owner: node.from.beneficiary.clone(),
+                from_kind: node.from.kind,
+                to_holder: node.to.trustee.clone(),
+                to_owner: node.to.beneficiary.clone(),
+                to_kind: node.to.kind,
                 waiting_tag,
-                sent_memo: String::new(),
+                // (What the sender of the transfer that waited said: the
+                // service gives it with the entry that ended it.)
+                sent_memo: node.waited.map(|sent| sent.memo).unwrap_or_default(),
                 by: node.by.clone(),
                 effect,
                 amount: decimal::format(raw_amount(&node.amount)?, precision),
                 memo: node.memo,
-                time: node
-                    .block
-                    .and_then(|block| block.block_time)
-                    .unwrap_or_default(),
+                time: node.time,
             });
         }
         // Older entries remain exactly when the service says a page
-        // comes before this one; it continues from the oldest shown.
-        let next = match items.last() {
-            Some(oldest) if self.0.page_info.has_previous_page => oldest.cursor.clone(),
+        // comes before this one; it continues from the last entry the
+        // service READ (a page may leave entries out).
+        let next = match self.0.page_info.end_cursor {
+            Some(serde_json::Value::String(text)) if self.0.page_info.has_previous_page => text,
+            Some(serde_json::Value::Number(n)) if self.0.page_info.has_previous_page => {
+                n.to_string()
+            }
             _ => String::new(),
         };
-        let mut page = ActivityPageData {
+        Ok(ActivityPageData {
             items,
             next,
             block: self.1,
-        };
-        page.pair_memos();
-        Ok(page)
+        })
     }
 }
 
@@ -2614,60 +2766,6 @@ impl ActivityLine {
                 self.waiting_tag,
             ),
         ))
-    }
-
-    /// The waiting transfer this entry sent, if it sent one.
-    fn sent(&self) -> Option<Waiting> {
-        if self.to_kind != kind::WAITING {
-            return None;
-        }
-        Some((
-            self.token_id,
-            Addr::tagged(
-                account_value(&self.to_holder).ok()?,
-                account_value(&self.to_owner).ok()?,
-                kind::WAITING,
-                self.waiting_tag,
-            ),
-        ))
-    }
-}
-
-impl ActivityPageData {
-    /// A COMPLETED WAITING TRANSFER IS TWO ENTRIES, each with its own
-    /// memo: the one that sent it (the sender's) and the one that ended it
-    /// (the receiver's, or the refuser's). Gives each ending entry the
-    /// sender's memo from the sending entry where the page has both.
-    fn pair_memos(&mut self) {
-        let sent: Memos = self
-            .items
-            .iter()
-            .filter_map(|line| Some((line.sent()?, line.memo.clone())))
-            .collect();
-        self.supply_sent_memos(&sent);
-    }
-
-    /// The waiting transfers that ended on this page and were sent before
-    /// it: their sending memos are asked for with [`sent_memos_query`].
-    pub fn unpaired(&self) -> Vec<Waiting> {
-        let sent: Vec<Waiting> = self.items.iter().filter_map(|line| line.sent()).collect();
-        let mut ended: Vec<Waiting> = self
-            .items
-            .iter()
-            .filter_map(|line| line.ended())
-            .filter(|key| !sent.contains(key))
-            .collect();
-        ended.sort_unstable();
-        ended.dedup();
-        ended
-    }
-
-    pub fn supply_sent_memos(&mut self, sent: &Memos) {
-        for line in &mut self.items {
-            if let Some(memo) = line.ended().and_then(|key| sent.get(&key)) {
-                line.sent_memo = memo.clone();
-            }
-        }
     }
 }
 

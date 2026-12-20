@@ -7,11 +7,13 @@
 # what each connection received is recorded together with a query made
 # once the chain is quiet again.
 #
-# This test checks what a node alone can show: who is sent what. The
-# recording it writes (TOKENS_RECORDING, default
-# /tmp/tokens-recording.json) is replayed by the plugin's own code in
-# `cargo test -p tokens-plugin --test replay`, which checks that
-# applying the recorded events to the socket's answer gives the last query.
+# This test checks what a node alone can show: who is sent what. With
+# TOKENS_RECORDING set to a path it also writes a recording there, which is
+# replayed by the plugin's own code in
+# `cargo test -p tokens-plugin --test replay` (given the same path); that
+# checks that applying the recorded events to the socket's answer gives the
+# last query. Without TOKENS_RECORDING no recording is written: the test
+# leaves no file behind.
 
 import asyncio
 import json
@@ -32,21 +34,22 @@ from services import Accounts, Transact
 
 SUBSCRIBED, EVENTS, RESET, RESULT, GAP = 0, 1, 2, 3, 4
 SERVICE = 'tokens'
-RECORDING = os.environ.get('TOKENS_RECORDING', '/tmp/tokens-recording.json')
+RECORDING = os.environ.get('TOKENS_RECORDING')
 
 # The numbers of the service's events (tokens-core, events.rs): 0 token
 # created, 1 its flags set, 2 transferred (every movement: a mint, a burn
 # and the issuer's taking too), 3 supply, 4 icon set, 5 icon removed, 6 a
-# trustee's offer set, 7 an account's state for a token set (8 is not
-# used), 9 what a token's issuer recorded for an account (approved,
-# rejected), 10 an address's orders set (frozen, a standing order), 11 an
-# account accepted a token, 12 what a token proxies, 13 cancelled, 14 a
-# row swept, 15 the token removed, 16 named, 17 a day's totals closed.
+# trustee's offer set, 7 an account's state for a token set, 8 what a
+# token's issuer recorded for an account (approved, rejected), 9 an
+# address's orders set (frozen, a standing order), 10 an account accepted
+# a token, 11 what a token proxies, 12 cancelled, 13 a row swept, 14 the
+# token removed, 15 named, 16 a day's totals closed. Every number from 0
+# to 16 is an event's: none is left out.
 CREATED, FLAGS, TRANSFERRED, SUPPLY = 0, 1, 2, 3
-PROXIES = 12
-OFFER, STATE, HOLDER, ORDERS, ACCEPTED = 6, 7, 9, 10, 11
-EVENT_COUNT = 18
-PUBLIC_EVENTS = {0, 1, 3, 4, 5, 6, 12, 13, 15, 16, 17}
+PROXIES = 11
+OFFER, STATE, HOLDER, ORDERS, ACCEPTED = 6, 7, 8, 9, 10
+EVENT_COUNT = 17
+PUBLIC_EVENTS = {0, 1, 3, 4, 5, 6, 11, 12, 14, 15, 16}
 
 # A token's settings, by bit value: what `setTokenConf` takes (the bits to
 # turn on; nothing turns one off) and what `createWith` takes. The fourth
@@ -56,6 +59,8 @@ UNRECALLABLE, UNFREEZABLE, UNCANCELLABLE = 1, 2, 4
 # (`createWith`'s may_proxy, `setProxies`)
 PROXY_TRANSFER, PROXY_ACCEPT, PROXY_SET_UP, PROXY_READ = 1, 2, 4, 8
 ISSUER_SEES_ALL = 16
+# The issuer keeps a list of every transfer of the token (`setHistory`): a setting of the token as well.
+KEEPS_HISTORY = 8
 # What an issuer recorded for an account (`allowHolder`, `denyHolder`,
 # `forgetHolder`), as the query says it
 HOLDER_NONE, HOLDER_APPROVED, HOLDER_REJECTED = 'none', 'approved', 'rejected'
@@ -553,12 +558,24 @@ class TestTokensLive(unittest.TestCase):
             return a.graphql(SERVICE, text, token=tokens[user])
         seen = asked('bob', '{ holders(user: "bob", tokenId: 3, first: 10) { edges { node { trustee amount } } pageInfo { hasNextPage } } }')
         self.assertEqual(sorted(e['node']['trustee'] for e in seen['holders']['edges']), ['alice', 'bob'])
-        asked('bob', '{ tokenHistory(user: "bob", tokenId: 3, last: 10) { edges { node { amount } } } }')
+        # A token's whole history is kept for its issuer only from the
+        # moment the issuer turns it on (`setHistory`): refused before, in
+        # these words; and then it lists what happened from then on.
+        with self.assertRaises(Exception) as off:
+            asked('bob', '{ tokenHistory(user: "bob", tokenId: 3, last: 10) { edges { node { seq } } } }')
+        self.assertIn('this token keeps no history for its issuer: its issuer turns that on with setHistory',
+                      str(off.exception))
+        await push('bob', 'setHistory', {**third, 'on': True})
+        listed = asked('bob', '{ tokenHistory(user: "bob", tokenId: 3, last: 10) { edges { cursor node { seq change { whatName by } transfer { amount } } } } }')
+        # (The one entry so far: the change that turned it on.)
+        self.assertEqual([(e['node']['change']['whatName'], e['node']['change']['by'], e['node']['transfer'])
+                          for e in listed['tokenHistory']['edges']], [('historyOn', 'bob', None)])
+        self.assertEqual(listed['tokenHistory']['edges'][0]['cursor'], listed['tokenHistory']['edges'][0]['node']['seq'])
         self.assertEqual(asked('bob', '{ holder(tokenId: 3, account: "alice") }')['holder'], HOLDER_APPROVED)
         self.assertEqual(asked('alice', '{ holder(tokenId: 3, account: "alice") }')['holder'], HOLDER_APPROVED)
         self.assertEqual(asked('bob', '{ address(tokenId: 3, trustee: "alice", beneficiary: "alice", kind: 0, tag: "0") { amount } }')['address']['amount'], '0')
         for hidden in ('{ holders(user: "bob", tokenId: 2, first: 10) { edges { node { trustee } } } }',
-                       '{ tokenHistory(user: "bob", tokenId: 2, last: 10) { edges { node { amount } } } }',
+                       '{ tokenHistory(user: "bob", tokenId: 2, last: 10) { edges { node { seq } } } }',
                        '{ address(tokenId: 2, trustee: "alice", beneficiary: "alice", kind: 0, tag: "0") { amount } }'):
             with self.assertRaises(Exception):
                 asked('bob', hidden)
@@ -569,7 +586,7 @@ class TestTokensLive(unittest.TestCase):
             answer = asked(user, '{ issuedTokens(user: "%s", first: 10) { edges { node { id issuer flags } } pageInfo { hasNextPage } } }' % user)
             return [(e['node']['id'], e['node']['issuer'], e['node']['flags']) for e in answer['issuedTokens']['edges']]
         self.assertEqual(issued('alice'), [(1, 'alice', 3)])
-        self.assertEqual(issued('bob'), [(2, 'bob', 0), (3, 'bob', ISSUER_SEES_ALL)])
+        self.assertEqual(issued('bob'), [(2, 'bob', 0), (3, 'bob', ISSUER_SEES_ALL | KEEPS_HISTORY)])
         with self.assertRaises(Exception):
             asked('bob', '{ issuedTokens(user: "alice", first: 10) { edges { node { id } } } }')
         # Refused actions emit nothing.
@@ -632,13 +649,13 @@ class TestTokensLive(unittest.TestCase):
         # Everybody is told a token's totals whenever they change (bob's
         # burn, the three alice destroyed, bob's mint), of a new token
         # (the second and the third), of a token's flags (the first
-        # token's set twice) and of what a token proxies (event 12: the
+        # token's set twice) and of what a token proxies (event 11: the
         # third token's, at its creation with the right to proxy `accept`
         # and when bob turned that on).
         for reader in readers:
             self.assertEqual(reader.events().count(SUPPLY), 5)
             self.assertEqual(reader.events().count(CREATED), 2)
-            self.assertEqual(reader.events().count(FLAGS), 2)
+            self.assertEqual(reader.events().count(FLAGS), 3)
             self.assertEqual(reader.events().count(PROXIES), 2)
         # An account's query lists the rows it is the beneficiary of (its
         # own balances, what is held for it, what waits for it) and the
@@ -681,9 +698,12 @@ class TestTokensLive(unittest.TestCase):
         self.assertEqual((first_token['issued'], first_token['retired'], first_token['flags']), ('5000', '25', 3))
         self.assertEqual(sum(int(e[4]) for e in listed(alice, 'mine') + listed(bob, 'mine') if e[0] == 1), 5000 - 25)
 
-        with open(RECORDING, 'w') as f:
-            json.dump({'readers': [reader.record() for reader in readers]}, f)
-        print('recording written to', RECORDING)
+        if RECORDING:
+            with open(RECORDING, 'w') as f:
+                json.dump({'readers': [reader.record() for reader in readers]}, f)
+            print('recording written to', RECORDING)
+        else:
+            print('no recording written: TOKENS_RECORDING names no path')
 
 if __name__ == '__main__':
     testutil.main()
