@@ -668,7 +668,8 @@ fn the_largest_event_is_as_large_as_its_declaration_says() {
 }
 
 /// A GraphQL query of the bridge's query service on `host`'s host, with
-/// `token` (a session) or with none.
+/// `token` (a session) or with none: the door the bridge's client plugin
+/// asks at (query/src/graphql.rs).
 fn ask(chain: &Chain, host: AccountNumber, token: Option<&str>, query: &str) -> Value {
     chain
         .graphql_auth(host, query, token.unwrap_or(""))
@@ -676,6 +677,13 @@ fn ask(chain: &Chain, host: AccountNumber, token: Option<&str>, query: &str) -> 
 }
 fn refused(reply: &Value) -> bool {
     reply["errors"].as_array().is_some_and(|e| !e.is_empty())
+}
+/// A 64-bit number of an answer: written as a number or as its digits.
+fn number(value: &Value) -> u64 {
+    value
+        .as_u64()
+        .or_else(|| value.as_str().and_then(|digits| digits.parse().ok()))
+        .unwrap_or_else(|| panic!("not a number: {value}"))
 }
 /// The same query asked from another app's page, through the node
 /// (`https://<app>/proxy/eth/graphql`), with that app's session.
@@ -698,8 +706,9 @@ fn ask_through(chain: &Chain, app: AccountNumber, token: &str, query: &str) -> V
 /// The privacy rule, on a chain where alice has one credited deposit
 /// (the vault's id 1) and one withdrawal request (`request`, to `address`,
 /// in batch 0): what is an account's own is answered to that account on
-/// the bridge's own host, and to nobody else by any door; there is no
-/// list of everybody's; what is public says nothing of whose a payment is.
+/// the bridge's own host, and to nobody else by any door, in the same
+/// words whoever else asks; there is no list of everybody's; what is
+/// public says nothing of whose a payment is.
 fn an_accounts_rows_are_answered_to_that_account_and_nobody_else(
     chain: &Chain,
     request: u64,
@@ -708,101 +717,98 @@ fn an_accounts_rows_are_answered_to_that_account_and_nobody_else(
     let (alice, other) = (account!("alice"), account!("publisher"));
     let hers = chain.login(alice, SERVICE)?;
     let theirs = chain.login(other, SERVICE)?;
-    const PAGE: &str = "first: 5) { edges { node { id owner amount } } pageInfo { hasNextPage } }";
-    let lists = |owner: &str| {
-        [
-            format!("{{ deposits(owner: \"{owner}\", {PAGE} }}"),
-            format!("{{ withdrawals(owner: \"{owner}\", {PAGE} }}"),
-        ]
-    };
-    let points = [
-        "{ deposit(id: \"1\") { id owner amount credited } }".to_string(),
-        format!("{{ withdrawal(id: \"{request}\") {{ id owner address amount batch }} }}"),
-        "{ heldFor(owner: \"alice\") }".to_string(),
-    ];
-    let of_alice: Vec<String> = lists("alice").into_iter().chain(points.clone()).collect();
+    const MINE: &str =
+        "{ held deposits { id amount credited fee bounty publisher block } withdrawals { id address amount fee created status batch } }";
+    let mine = |owner: &str| format!("{{ mine(owner: \"{owner}\") {MINE} }}");
+    let of_alice = mine("alice");
 
     // The owner, signed in on the bridge's own host, gets her own.
-    for query in &of_alice {
-        let reply = ask(chain, SERVICE, Some(&hers), query);
-        assert!(!refused(&reply), "{query}: {reply}");
-    }
-    let reply = ask(chain, SERVICE, Some(&hers), &lists("alice")[0]);
+    let reply = ask(chain, SERVICE, Some(&hers), &of_alice);
+    assert!(!refused(&reply), "{reply}");
+    let own = &reply["data"]["mine"];
+    assert_eq!(number(&own["held"]), 198000, "{own}");
+    let deposits = own["deposits"].as_array().unwrap();
+    assert_eq!(deposits.len(), 1, "{own}");
     assert_eq!(
-        reply["data"]["deposits"]["edges"].as_array().unwrap().len(),
-        1
+        (
+            number(&deposits[0]["id"]),
+            number(&deposits[0]["amount"]),
+            number(&deposits[0]["credited"]),
+            number(&deposits[0]["fee"]),
+            number(&deposits[0]["bounty"]),
+            deposits[0]["publisher"].as_str(),
+        ),
+        (1, 1_000_000, 999_000, 1000, 500, Some("publisher")),
+        "{own}"
     );
+    let withdrawals = own["withdrawals"].as_array().unwrap();
+    assert_eq!(withdrawals.len(), 1, "{own}");
     assert_eq!(
-        reply["data"]["deposits"]["edges"][0]["node"]["owner"],
-        "alice"
-    );
-    let reply = ask(chain, SERVICE, Some(&hers), &points[1]);
-    assert_eq!(
-        reply["data"]["withdrawal"],
-        json!({"id":request.to_string(),"owner":"alice","address":address,"amount":"800000","batch":"0"})
-    );
-    assert_eq!(
-        ask(chain, SERVICE, Some(&hers), &points[2])["data"]["heldFor"],
-        "198000"
-    );
-    // A row that does not exist is nothing, to an account that asks.
-    let none = ask(
-        chain,
-        SERVICE,
-        Some(&hers),
-        "{ deposit(id: \"77\") { id } withdrawal(id: \"77\") { id } }",
-    );
-    assert!(
-        !refused(&none)
-            && none["data"]["deposit"].is_null()
-            && none["data"]["withdrawal"].is_null(),
-        "{none}"
+        (
+            number(&withdrawals[0]["id"]),
+            withdrawals[0]["address"].as_str(),
+            number(&withdrawals[0]["amount"]),
+            number(&withdrawals[0]["fee"]),
+            number(&withdrawals[0]["status"]),
+            number(&withdrawals[0]["batch"]),
+        ),
+        (request, Some(address), 800_000, 1000, 1, 0),
+        "{own}"
     );
 
     // ANOTHER account (signed in on the bridge's own host) and a caller
-    // with no session are refused each list and each point lookup, and
-    // nothing of hers is in the reply.
-    let nothing_of_hers = |who: &str, query: &str, reply: &Value| {
-        assert!(refused(reply), "{who} was answered {query}: {reply}");
+    // with no session are refused, in the same words, and nothing of hers
+    // is in the reply.
+    let nothing_of_hers = |who: &str, reply: &Value| -> String {
+        assert!(refused(reply), "{who} was answered: {reply}");
         let data = reply["data"].to_string();
         assert!(
             !data.contains(address) && !data.contains("800000") && !data.contains("999000"),
-            "{who}, {query}: {data}"
+            "{who}: {data}"
         );
+        reply["errors"][0]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
     };
-    for query in &of_alice {
-        nothing_of_hers(
-            "another account",
-            query,
-            &ask(chain, SERVICE, Some(&theirs), query),
-        );
-        nothing_of_hers("nobody", query, &ask(chain, SERVICE, None, query));
-    }
-    // The other account's own lists are its own: empty (that it PUBLISHED
-    // her deposit's proof does not make the deposit its row).
-    for query in lists("publisher") {
-        let reply = ask(chain, SERVICE, Some(&theirs), &query);
-        assert!(!refused(&reply), "{query}: {reply}");
-        assert_eq!(
-            reply["data"].as_object().unwrap().values().next().unwrap()["edges"],
-            json!([]),
-            "{query}"
-        );
-        // ... and are not hers to read.
-        assert!(
-            refused(&ask(chain, SERVICE, Some(&hers), &query)),
-            "{query}"
-        );
-    }
+    let another = nothing_of_hers(
+        "another account",
+        &ask(chain, SERVICE, Some(&theirs), &of_alice),
+    );
+    let nobody = nothing_of_hers("nobody", &ask(chain, SERVICE, None, &of_alice));
+    assert!(
+        another.contains("only that account may read it"),
+        "{another}"
+    );
+    assert_eq!(another, nobody);
+    // The other account's own is its own: no rows (that it PUBLISHED her
+    // deposit's proof does not make the deposit its row), and the bounty
+    // it was paid is held for it.
+    let reply = ask(chain, SERVICE, Some(&theirs), &mine("publisher"));
+    assert!(!refused(&reply), "{reply}");
+    assert_eq!(
+        (
+            number(&reply["data"]["mine"]["held"]),
+            &reply["data"]["mine"]["deposits"],
+            &reply["data"]["mine"]["withdrawals"]
+        ),
+        (500, &json!([]), &json!([]))
+    );
+    // ... and is not hers to read.
+    assert!(refused(&ask(
+        chain,
+        SERVICE,
+        Some(&hers),
+        &mine("publisher")
+    )));
     // There is no list of everybody's, for anybody (the owner is required).
-    for list in ["deposits", "withdrawals"] {
-        let everybody = format!("{{ {list}({PAGE} }}");
-        for token in [Some(hers.as_str()), Some(theirs.as_str()), None] {
-            assert!(
-                refused(&ask(chain, SERVICE, token, &everybody)),
-                "{everybody}"
-            );
-        }
+    for token in [Some(hers.as_str()), Some(theirs.as_str()), None] {
+        assert!(refused(&ask(
+            chain,
+            SERVICE,
+            token,
+            &format!("{{ mine {MINE} }}")
+        )));
     }
 
     // Not by another door: the same query service on another host, with
@@ -815,96 +821,121 @@ fn an_accounts_rows_are_answered_to_that_account_and_nobody_else(
         .registerServer(AccountNumber::from_exact("eth+1").unwrap())
         .get()?;
     let at_alias = chain.login(alice, alias)?;
-    for query in &of_alice {
-        nothing_of_hers(
+    for (who, reply) in [
+        (
             "another host",
-            query,
-            &ask(chain, alias, Some(&at_alias), query),
-        );
-        nothing_of_hers(
+            ask(chain, alias, Some(&at_alias), &of_alice),
+        ),
+        (
             "another host, the bridge's session",
-            query,
-            &ask(chain, alias, Some(&hers), query),
-        );
-        nothing_of_hers(
+            ask(chain, alias, Some(&hers), &of_alice),
+        ),
+        (
             "through another app",
-            query,
-            &ask_through(chain, alias, &at_alias, query),
-        );
-        nothing_of_hers(
+            ask_through(chain, alias, &at_alias, &of_alice),
+        ),
+        (
             "through another app, the bridge's session",
-            query,
-            &ask_through(chain, alias, &hers, query),
-        );
+            ask_through(chain, alias, &hers, &of_alice),
+        ),
+    ] {
+        nothing_of_hers(who, &reply);
     }
     // What is public IS answered through another app (the door works; it
     // is the account's own that it does not open).
-    let public = ask_through(chain, alias, &at_alias, "{ depositCredited(id: \"1\") }");
-    assert_eq!(public["data"]["depositCredited"], true, "{public}");
+    let public = ask_through(chain, alias, &at_alias, "{ credited(ids: [1, 2]) }");
+    assert_eq!(public["data"]["credited"], json!([true, false]), "{public}");
 
-    // The REST lists and rows are gone, whoever asks.
+    // There is no REST path: the lists and rows the legacy page read, and
+    // what the page before this one read, are gone, whoever asks.
     for path in [
         "/deposits",
-        "/deposits?limit=100",
         "/withdrawals",
-        "/withdrawals?limit=100",
         "/batches",
-        "/batches?limit=100",
         "/deposit?id=1",
+        "/held",
+        "/snapshot",
     ] {
         for token in [hers.as_str(), theirs.as_str(), ""] {
             let status = chain.get_auth(SERVICE, path, token)?.status;
             assert_ne!(status, 200, "{path} still answers");
         }
     }
-    // `/held` is the session's own account's and nobody's without one.
-    assert_eq!(chain.get_auth(SERVICE, "/held", "")?.status, 401);
-    let held: Value = chain.get_auth(SERVICE, "/held", &hers)?.json()?;
-    assert_eq!(
-        (held["owner"].as_str(), held["units"].as_str()),
-        (Some("alice"), Some("198000"))
-    );
-    let held: Value = chain.get_auth(SERVICE, "/held", &theirs)?.json()?;
-    assert_eq!(
-        (held["owner"].as_str(), held["units"].as_str()),
-        (Some("publisher"), Some("500"))
-    );
-    assert_eq!(chain.get_auth(alias, "/held", &at_alias)?.status, 401);
 
-    // What anybody is answered: the batch as Ethereum will see it (the
-    // signers sign it, anybody may execute it), and whether a deposit of
-    // the vault's was proved here. Neither says an account, and a batch
-    // does not say which request a payment is of.
+    // What anybody is answered: the bridge's terms and totals, the batch
+    // as Ethereum will see it (the signers sign it, anybody may execute
+    // it), and whether a deposit of the vault's was proved here. None says
+    // an account's rows, and a batch does not say which request a payment
+    // is of.
     let batch = ask(
         chain,
         SERVICE,
         None,
-        "{ batch(nonce: \"0\") { nonce total status digest payments { address amount } } batches(first: 5) { edges { node { nonce } } } depositCredited(id: \"1\") no: depositCredited(id: \"2\") }",
+        "{ bridge { reserve locked batch signers { index provider address } } batch(nonce: 0) { nonce digest payments { address amount } published call } batches { nonce status gathered ready count total block } credited(ids: [1, 2]) }",
     );
     assert!(!refused(&batch), "{batch}");
+    let data = &batch["data"];
     assert_eq!(
-        batch["data"]["batch"]["payments"],
-        json!([{"address":address,"amount":"800000"}])
+        (
+            number(&data["bridge"]["reserve"]),
+            number(&data["bridge"]["locked"]),
+            number(&data["bridge"]["batch"]),
+            data["bridge"]["signers"].as_array().unwrap().len(),
+        ),
+        (1_000_000, 801_000, 0, 3),
+        "{batch}"
+    );
+    let payments = data["batch"]["payments"].as_array().unwrap();
+    assert_eq!(payments.len(), 1, "{batch}");
+    assert_eq!(
+        (
+            payments[0]["address"].as_str(),
+            number(&payments[0]["amount"])
+        ),
+        (Some(address), 800_000)
     );
     assert_eq!(
-        (&batch["data"]["depositCredited"], &batch["data"]["no"]),
-        (&json!(true), &json!(false))
+        (&data["batch"]["published"], &data["batch"]["call"]),
+        (&json!([false, false, false]), &json!("")),
+        "{batch}"
     );
-    assert!(!batch["data"].to_string().contains("alice"), "{batch}");
+    let listed = data["batches"].as_array().unwrap();
+    assert_eq!(listed.len(), 1, "{batch}");
+    assert_eq!(
+        (
+            number(&listed[0]["nonce"]),
+            number(&listed[0]["status"]),
+            number(&listed[0]["gathered"]),
+            &listed[0]["ready"],
+            number(&listed[0]["count"]),
+            number(&listed[0]["total"]),
+            &listed[0]["block"],
+        ),
+        (0, 0, 0, &json!(false), 1, 800_000, &json!("")),
+        "{batch}"
+    );
+    assert_eq!(data["credited"], json!([true, false]));
+    assert!(!data.to_string().contains("alice"), "{batch}");
+    // (No batch: null. More deposits than 32 at a time: refused.)
+    let none = ask(chain, SERVICE, None, "{ batch(nonce: 7) { nonce } }");
+    assert!(!refused(&none) && none["data"]["batch"].is_null(), "{none}");
+    let many = (1..=33).map(|id| id.to_string()).collect::<Vec<_>>();
+    assert!(refused(&ask(
+        chain,
+        SERVICE,
+        None,
+        &format!("{{ credited(ids: [{}]) }}", many.join(", "))
+    )));
     for hidden in [
-        "{ batch(nonce: \"0\") { requests } }",
-        "{ batch(nonce: \"0\") { payments { request } } }",
-        "{ batches(first: 1) { edges { node { requests } } } }",
+        "{ batch(nonce: 0) { requests } }",
+        "{ batch(nonce: 0) { payments { request } } }",
+        "{ batches { requests } }",
+        "{ batches { owner } }",
     ] {
         for token in [Some(hers.as_str()), None] {
             assert!(refused(&ask(chain, SERVICE, token, hidden)), "{hidden}");
         }
     }
-    let snapshot = String::from_utf8(chain.get(SERVICE, "/snapshot")?.body.to_vec())?;
-    assert!(
-        !snapshot.contains("alice") && !snapshot.contains(address),
-        "{snapshot}"
-    );
 
     // The service's own read of what it holds for an account is for its
     // query service: no account can ask it in a transaction, not even for
@@ -921,8 +952,8 @@ fn an_accounts_rows_are_answered_to_that_account_and_nobody_else(
         ethbridge_pkg::ethbridge_query::Wrapper::push_from(chain, alice)
             .serveSys(
                 HttpRequest {
-                    method: "GET".into(),
-                    target: "/held".into(),
+                    method: "POST".into(),
+                    target: "/pql".into(),
                     host: "eth.psibase.io".into(),
                     ..Default::default()
                 },
