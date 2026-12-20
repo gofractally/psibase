@@ -805,8 +805,8 @@ fn after_the_hand_over_the_producers_own_key_alone_upgrades_a_package_in_one_tra
     .ok()?;
     chain.start_block();
 
-    /// One transaction of these actions with the signatures of `keys`
-    /// alone, in a block of its own: why it was refused, if it was.
+    // One transaction of these actions with the signatures of `keys`
+    // alone, in a block of its own: why it was refused, if it was.
     let signed = |actions: Vec<Action>, keys: &[&Key]| -> Option<String> {
         let trace = net.push_signed(actions, keys);
         chain.start_block();

@@ -127,6 +127,9 @@ fn pool(config: &picture::Config, closing: u32, term: u8, paid: u64, bonds: u64)
     let price = share(paid, bonds, whole);
     let closes_at = calendar.time_of(closing);
     let matures_at = calendar.time_of(closing + u32::from(term));
+    // (From what was paid and what is sold, not from `price`: that is rounded down to the token's smallest unit,
+    // which a small payment into a large pool is under, and the cheapest pool then had no yield at all.)
+    let yearly = yearly(paid, bonds, matures_at.saturating_sub(closes_at));
     Pool {
         closing,
         term,
@@ -135,8 +138,10 @@ fn pool(config: &picture::Config, closing: u32, term: u8, paid: u64, bonds: u64)
         price,
         closes_at,
         matures_at,
-        yearly: yearly(price, whole, matures_at.saturating_sub(closes_at)),
+        yearly,
         carried: bonds.saturating_sub(config.for_sale),
+        price_tiny: paid > 0 && price == 0,
+        yearly_at_least: yearly == Some(YEARLY_MOST),
     }
 }
 
@@ -145,17 +150,19 @@ const YEAR: f64 = 31_556_952.0;
 /// The most a yield is said as, in hundredths of a percent.
 const YEARLY_MOST: u64 = 100_000_000;
 
-/// What a bond bought at `price` (`whole` is one psi) and paid one psi
-/// `seconds` later earns a year, compounded, in hundredths of a percent,
-/// rounded down. None where there is no price or no time.
-fn yearly(price: u64, whole: u64, seconds: u64) -> Option<u64> {
-    if price == 0 || seconds == 0 {
+/// What a bond of a pool that sells `bonds` for `paid` (so bought at
+/// `paid` over `bonds` of a psi) and paid one psi `seconds` later earns a
+/// year, compounded, in hundredths of a percent, rounded down. None where
+/// nothing was paid, nothing is sold or there is no time; `YEARLY_MOST`
+/// where it earns that or more.
+fn yearly(paid: u64, bonds: u64, seconds: u64) -> Option<u64> {
+    if paid == 0 || bonds == 0 || seconds == 0 {
         return None;
     }
-    if price >= whole {
+    if paid >= bonds {
         return Some(0);
     }
-    let grows = (whole as f64 / price as f64).powf(YEAR / seconds as f64) - 1.0;
+    let grows = (bonds as f64 / paid as f64).powf(YEAR / seconds as f64) - 1.0;
     let hundredths = (grows * 10_000.0).floor();
     // (Not a number, or past what is said: the most.)
     Some(if hundredths < YEARLY_MOST as f64 {
@@ -166,13 +173,15 @@ fn yearly(price: u64, whole: u64, seconds: u64) -> Option<u64> {
 }
 
 fn day_pool(config: &picture::Config, day: u32, btc: u64, psi: u64) -> Day {
+    let price = share(btc, psi, one(config.precision));
     Day {
         day,
         btc,
         psi,
-        price: share(btc, psi, one(config.precision)),
+        price,
         ends_at: (u64::from(day) + 1) * u64::from(config.day),
         carried: psi.saturating_sub(config.btc_rate),
+        price_tiny: btc > 0 && price == 0,
     }
 }
 
@@ -521,6 +530,8 @@ impl Root {
             fits,
             price: after.as_ref().map_or(0, |pool| pool.price),
             yearly: after.as_ref().and_then(|pool| pool.yearly),
+            price_tiny: after.as_ref().is_some_and(|pool| pool.price_tiny),
+            yearly_at_least: after.as_ref().is_some_and(|pool| pool.yearly_at_least),
             bonds: after.map_or(0, |pool| share(amount, pool.paid, pool.bonds)),
         })
     }
@@ -552,11 +563,13 @@ impl Root {
             .unwrap_or_else(|| (0, picture::day_psi(day)));
         // (Nothing, or more than a day's pool can count: no payment.)
         let all = btc.checked_add(amount).filter(|_| amount > 0);
+        let price = all.map_or(0, |all| share(all, psi, one(config.precision)));
         Some(BtcQuote {
             day,
             amount,
-            price: all.map_or(0, |all| share(all, psi, one(config.precision))),
+            price,
             psi: all.map_or(0, |all| share(amount, all, psi)),
+            price_tiny: all.is_some() && price == 0,
         })
     }
 
@@ -662,7 +675,8 @@ mod tests {
 
     // THE FAULTS THIS CATCHES: a yield not compounded (0.99 for a moon would read 12.49%), or over the
     // term's count of moons and not its time; a yield said where there is no price; a figure past what a
-    // 64-bit number holds, where a pool has taken almost nothing yet.
+    // 64-bit number holds, where a pool has taken almost nothing yet; a yield worked out from the price as
+    // it is rounded for show. (`yearly(paid, bonds, seconds)`: 9,900 paid for 10,000 bonds is 0.99 a bond.)
     #[test]
     fn a_bonds_yield_a_year_is_compounded_over_its_term() {
         // 0.99 for a psi a moon later: 1.0101 to the power of the moons in a year, 12.37.
@@ -680,5 +694,12 @@ mod tests {
         // More than is said, and more than a number holds: the most.
         assert_eq!(yearly(4_000, ONE, MOON), Some(YEARLY_MOST));
         assert_eq!(yearly(1, ONE, 1_000), Some(YEARLY_MOST));
+        // FROM WHAT WAS PAID AND WHAT IS SOLD, not from a price rounded to the smallest unit: 1.9999 psi for
+        // 10,000 bonds is 0.00019999 a bond, which over 120 moons is 140.57% a year. (At the rounded 0.0001 it
+        // read 158.39%.) And the owner's pool, 10 psi for 260,000 bonds, whose price rounds to nothing, earns
+        // the most that is said, not nothing.
+        assert_eq!(yearly(19_999, 10_000 * ONE, 120 * MOON), Some(14_057));
+        assert_eq!(yearly(10 * ONE, 260_000 * ONE, MOON), Some(YEARLY_MOST));
+        assert_eq!(yearly(ONE, 0, MOON), None);
     }
 }

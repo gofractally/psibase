@@ -16,7 +16,19 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const VIEW: &str = "profiles/view";
 
-/// What the node has now.
+/// The text the node keeps an account's rows under: the text of its
+/// NUMBER. The service reads an account by its number, whichever of its
+/// texts a query names it by (its name; `#` and 13 characters for an
+/// account whose name does not fit the number), and says where a picture
+/// is by the text of the number.
+pub fn kept(account: &str) -> String {
+    psibase::AccountNumber::from_exact(account)
+        .map(|number| number.to_string())
+        .unwrap_or_else(|_| account.to_string())
+}
+
+/// What the node has now, each account under the text of its number
+/// ([`kept`]).
 #[derive(Default)]
 pub struct Node {
     /// account -> (display name, bio).
@@ -127,6 +139,7 @@ impl Host {
     fn answer(&self, query: &str) -> String {
         let mut data = serde_json::Map::new();
         for (alias, field, account) in fields(query) {
+            let account = kept(&account);
             let value = match field.as_str() {
                 "profile" => match self.node.profiles.get(&account) {
                     Some((name, bio)) => serde_json::json!({"displayName": name, "bio": bio}),
@@ -481,7 +494,7 @@ impl Host {
     pub fn node_has(&mut self, account: &str, name: &str, bio: &str) {
         self.node
             .profiles
-            .insert(account.to_string(), (name.to_string(), bio.to_string()));
+            .insert(kept(account), (name.to_string(), bio.to_string()));
         self.node.block += 1;
     }
 

@@ -165,3 +165,34 @@ export const endLeft = async (apps: string[], doors: EndLeftDoors): Promise<stri
     for (const app of standing) noteLeft(app);
     return standing;
 };
+
+// AND THIS HOST'S OWN SESSION (the supervisor's), which no record lists (host/sign-out.ts, its header). THE RULE: AN
+// ACCOUNT MARKED AS SIGNED OUT IS ENTERED AT NO HOST A SIGN-IN PAGE BEGAN, THIS ONE INCLUDED. A sign-in page signs
+// this host in as each account it brings to the browser, in ITS key store. The frame that does the dock's sign-out
+// ends that session where its key store is this page's. Kept apart from it, the frame can only have the host drop
+// its cookie: the token stays with this page's key store, and the node goes on taking it. (So does the session of
+// an account that signed out before the frame ended this host's at all.) So a sign-in page, as it starts and once
+// its plugins can be called: where its record marks somebody as signed out, it reads who its key store has this
+// host entered as, and IF THAT IS AN ACCOUNT THE RECORD MARKS, this host is logged out there (the token retired at
+// the node, the host told to drop its cookie, the key store's record of both removed). Entered as an account that
+// is not marked, or as nobody: nothing is done, and no plugin is loaded. Nobody marked: the key store is not read.
+// It goes by the record's mark and the key store, not by a note that is taken once: one that could not be ended (or
+// not read) is found again by every sign-in page until it is.
+export type EndOwnDoors = {
+    /** The accounts the record marks as signed out (sign-in/device.ts `signedOutAccounts`). */
+    signedOut(): string[];
+    /** Who the page's key store has this host entered as; nobody: undefined. Rejects where that cannot be read (sign-in/device.ts `enteredHereAs`). */
+    entered(): Promise<string | undefined>;
+    /** The page's key store's part for this host (sign-in/device.ts `logoutFor`). Rejects if it was not done. */
+    logout(): Promise<unknown>;
+};
+
+/** Ends this host's own session if it is that of an account marked as signed out. Answers that account; none ended: undefined. Rejects if it could not be read or ended. */
+export const endOwn = async (doors: EndOwnDoors): Promise<string | undefined> => {
+    const out = doors.signedOut();
+    if (!out.length) return undefined;
+    const account = await doors.entered();
+    if (!account || !out.includes(account)) return undefined;
+    await doors.logout();
+    return account;
+};

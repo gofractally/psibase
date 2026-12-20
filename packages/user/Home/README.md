@@ -1860,10 +1860,66 @@ down becomes the call to signup/signin".
   `arrive.ts` `helloTo`).
 - **Home names no app for this and decides nothing.** An app whose own host
   answers nobody (it made itself public: `http.setPublic`) comes up. Any
-  other is sent to the sign-in page by the node; that page says no hello, so
-  the place stays covered and the dock says "<App> did not open here for
-  somebody who is not signed in", pointing to the bar's call. There is no
-  press in that line: the call is the bar's, and it is the only one.
+  other is sent to the network's sign-in page by the node; nothing of the
+  place is drawn.
+- **A visitor whose app answers only somebody is taken to sign in by the
+  dock, and comes back to that place.** The owner's ruling (2026-12-19), of
+  the line the dock used to stop at: "This should just take me to the signin
+  page, not an error and after signin then redirect".
+  - *What says so is the sign-in page, not silence.* Framed by the dock, the
+    sign-in page shows nothing and asks the dock for the tab (Supervisor
+    `sign-in/in-dock.ts` `leave`: `{ dock: 1, type: "account", want: "go" }`).
+    The dock takes that as the signal only FROM THE SLOT'S OWN FRAME WINDOW
+    and AT THE SIGN-IN PAGE'S OWN ORIGIN, both as the browser reports them
+    (`main.ts` `signInAsked`, `arrive.ts` `signInAsksTab`), for a visitor
+    known to be one and the app in front. NOTHING THE MESSAGE CARRIES IS
+    USED, its address least of all. So the round starts about as soon as the
+    frame has been redirected, not when the wait for a hello runs out. A
+    page that only says no hello (a broken page of a public app) starts no
+    round: the dock's line, as before.
+  - *The round is the bar's own* (`main.ts` `sendVisitor`): the same call
+    (`account.signIn`), the same address of the sign-in page, and the place
+    to come back to is the tab's own address without its fragment
+    (`placeForRound`), which is the dock's path for that app and nothing a
+    link, a page or a message can point elsewhere. Meanwhile the dock says
+    "<App> opens for somebody who is signed in. Taking you to the sign-in
+    page." over the covered place, with no press.
+  - *Once for a place* (`arrive.ts` `visitorRound`). The place the dock took
+    them from is kept in the tab's own storage for ten minutes. Back at that
+    place still nobody (the browser's Back, or a round they left), they are
+    NOT taken again: a tab that sent them back every time could not be left
+    by Back. The dock then says "<App> did not open here for somebody who is
+    not signed in", pointing to the bar's call, at once (it was told where
+    the frame is and does not wait to hear nothing); there is no press in
+    that line: the call is the bar's, and it is the only one. Showing the
+    line takes the record, so asking again (a reload, or coming to the place
+    again) starts the round again. One document's asking is ruled on once.
+    Signed in, the record is let go.
+  - *Where nothing can be remembered, nobody is taken* (no storage in the
+    tab, one that refuses, a place too long to keep): the line.
+  - *Only for the app in front, and never for an account.* A frame sent to
+    sign in behind another app or behind the welcome takes nobody anywhere
+    until it is in front. Somebody signed in is never taken, whatever a
+    frame asks.
+  - *What a page of an app can do with this.* A page the dock frames for a
+    visitor can send its own frame to the sign-in page, which then asks as
+    above: the visitor is taken to the network's own sign-in page without a
+    press of theirs, once for that place in ten minutes, to come back to the
+    dock's address of that same app's place. It chooses nothing else, is not
+    shown meanwhile, and gains what it would if the visitor pressed the
+    bar's call with it in front. A page the dock has seen go elsewhere by
+    itself (`slot.ts` `left`) has no say.
+  - *What is not the dock's.* An app whose own host answers this browser
+    while the dock has nobody comes up for the dock's visitor and may say in
+    its own page to sign in: its page said hello and nothing asked for the
+    tab, so there is no round for the dock to start; its own call to sign in
+    asks the dock as before (`want: "sign-in"`). So it is for a browser that
+    was somebody here and signed out of the dock: it still carries the
+    network's billing identity (`__Secure-VISITOR`), on which the node
+    serves the document of a frame of the dock (`HttpServer.cpp`
+    `dockFrameDocument`, described above), with nobody told to the app. The sign-in page's "Not now" leads where that
+    page says (the network's front page, as this was written), not back to
+    the dock.
 - **The welcome has a way to the apps** ("Browse the apps"): the store's
   page, by the one name Home has for the store (`store.ts` `STORE_APP`),
   framed as above. The store's page draws its own cards.

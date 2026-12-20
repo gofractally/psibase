@@ -6,7 +6,9 @@ query ($from: Int!, $to: Int!) {
         paid
         bonds
         price
+        priceTiny
         yearly
+        yearlyAtLeast
         closesAt
         maturesAt
     }

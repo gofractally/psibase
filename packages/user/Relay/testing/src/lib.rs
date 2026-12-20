@@ -34,7 +34,7 @@ use k256::ecdsa::signature::hazmat::PrehashSigner;
 use psibase::services::{merkle, producers};
 use psibase::{
     account, AccountNumber, Action, BftConsensus, BlockHeader, Chain, Checksum256, Claim,
-    Consensus, ConsensusData, DbId, JointConsensus, PendingConsensus, Producer, SignedTransaction,
+    Consensus, ConsensusData, JointConsensus, PendingConsensus, Producer, SignedTransaction,
     StatusRow, Transaction, TransactionTrace,
 };
 #[allow(unused_imports)]
