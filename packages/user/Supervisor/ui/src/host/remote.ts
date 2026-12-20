@@ -76,8 +76,6 @@ export type ToHost =
     | { t: "saw"; ch: string; block: number }
     /** The dock: the page it showed for `app`'s `request` was closed with nothing decided (host.ts `undecided`). */
     | { t: "undecided"; ch: string; app: string; request: string }
-    /** The page asks to go where its refusal pointed (host.ts `proceed`). */
-    | { t: "proceed"; ch: string; hop: string }
     /** The dock's answer to the question `ask` that was put to it on the page `ch` (host.ts `backgroundAnswered`). */
     | { t: "background-answer"; ch: string; ask: number; answer: string }
     | { t: "submitted"; n: number; ok: true; id: string; block?: number; floor?: number }
@@ -617,9 +615,6 @@ export const serveHost = (
                 // Only a block number is taken, for a page of this frame, and it only raises that page's floor.
                 const block = statedBlock(message.block);
                 if (channel && block) void host?.then((h) => h.pageSaw(channel, block), () => undefined);
-            } else if (message.t === "proceed") {
-                const channel = frame.channels.get(message.ch);
-                if (channel && typeof message.hop === "string") void host?.then((h) => h.proceed(channel, message.hop), () => undefined);
             } else if (message.t === "undecided") {
                 const channel = frame.channels.get(message.ch);
                 if (channel && typeof message.app === "string" && typeof message.request === "string")
@@ -667,7 +662,7 @@ export const memoryPorts = (): { host: Port<ToHost, FromHost>; frame: Port<FromH
 // ----------------------------------------------------------- a frame's end
 
 /** What a frame uses of a host, wherever the host is. */
-export type HostLike = Pick<ClientHost, "attach" | "detach" | "call" | "live" | "liveStop" | "networkName" | "pageSaw" | "answered" | "viewModule" | "views" | "undecided" | "proceed" | "backgroundAnswered" | "end">;
+export type HostLike = Pick<ClientHost, "attach" | "detach" | "call" | "live" | "liveStop" | "networkName" | "pageSaw" | "answered" | "viewModule" | "views" | "undecided" | "backgroundAnswered" | "end">;
 
 /** The host behind `port`, for this frame. `sign` has a transaction signed here. */
 export const remoteHost = (
@@ -760,10 +755,6 @@ export const remoteHost = (
             const ch = names.get(channel);
             if (ch === undefined) return;
             port.post({ t: "saw", ch, block });
-        },
-        proceed(channel, hop) {
-            const ch = names.get(channel);
-            if (ch !== undefined) port.post({ t: "proceed", ch, hop });
         },
         undecided(channel, app, request) {
             const ch = names.get(channel);

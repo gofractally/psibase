@@ -77,21 +77,7 @@ export type Payload =
           source: "plugin" | "host";
           code?: HostErrorCode;
           message: string;
-          /**
-           * The call ended in another app's `needs-user` (WHO-NAVIGATES.md): `app` is that app, by the broker's
-           * stamp; `hop` an opaque token of this host's for this page and this request. The page shows the
-           * message and one button, and the button asks to `proceed` with the token. Not sent to the dock (there
-           * the request is shown and the call held).
-           */
-          needsUser?: { app: string; hop: string };
       }
-    /**
-     * WHERE A TOP-LEVEL PAGE GOES NEXT, at the host's word: to `app`'s own site at `path`. Sent after the page's own
-     * `proceed` (to the owning app's approval page), and to the owning app's page when its plugin said the request
-     * is decided and where the asker wanted the person back (`dismiss_to`). The frame makes the address from the
-     * app's name; no origin and no whole address is ever a plugin's or a page's word.
-     */
-    | { kind: "go"; app: string; path: string }
     /** One answer of the page's live query `id` (`live`): `answer` is BYTES, as the plugin evaluated them. */
     | { kind: "live"; id: number; block: number; pending: boolean; followed: boolean; answer: Uint8Array }
     /** The page's live query `id` is over. `message`: why, in words; none: its plugin ended it. */
@@ -542,13 +528,6 @@ export class ClientHost {
     private lives = new Map<Channel, Map<number, number | undefined>>();
     /** THE DOCK: `<app>\n<request>` of a request whose approval page the dock was told to show → the channel of the page that asked. */
     private shown = new Map<string, Channel>();
-    /**
-     * ON A PAGE OF ITS OWN: the request at the root of a chain → the app whose plugin asked for its view and that
-     * plugin's id for its own record, noted when the broker told of the `present` that was not shown.
-     */
-    private refused = new Map<number, { app: string; request: string }>();
-    /** A hop offered to a page: its token → the page, where it leads, and until when. */
-    private hops = new Map<string, { channel: Channel; app: string; request: string; until: number }>();
     private subs = new Map<number, Sub>();
     private nextSub = 0;
     private socket: EventSocket | undefined;
@@ -675,12 +654,7 @@ export class ClientHost {
                 this.open.delete(request);
                 if (this.broker && !this.ended) this.process(this.broker.cancel(channel.app, request, this.deps.now()));
             }
-        for (const [request, open] of this.open)
-            if (open.channel === channel) {
-                this.open.delete(request);
-                this.refused.delete(request);
-            }
-        for (const [token, hop] of this.hops) if (hop.channel === channel) this.hops.delete(token);
+        for (const [request, open] of this.open) if (open.channel === channel) this.open.delete(request);
         // What the dock was showing for this page's requests is nobody's to decide any more.
         for (const [key, asked] of this.shown)
             if (asked === channel) {
@@ -709,32 +683,6 @@ export class ClientHost {
         this.shown.delete(key);
         const outcome = this.broker?.presentationUndecided(app, request, this.deps.now());
         if (outcome) this.process(outcome);
-    }
-
-    /** A hop for `channel`'s page to `need.app`'s approval page: its token, good once, for five minutes. */
-    private offer(channel: Channel, need: { app: string; request: string }): string | undefined {
-        // (Not for the dock, where the request is shown; nor for the terminal page, which has its own way.)
-        if (channel.shell !== undefined) return undefined;
-        const now = this.deps.now();
-        for (const [token, hop] of this.hops) if (hop.until < now || hop.channel === channel) this.hops.delete(token);
-        const bytes = new Uint8Array(16);
-        crypto.getRandomValues(bytes);
-        const token = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-        this.hops.set(token, { channel, ...need, until: now + 5 * 60_000 });
-        return token;
-    }
-
-    /**
-     * THE PERSON PRESSED: the page asks to go where its refusal pointed. Only the page the hop was offered to,
-     * once, in time. It is told the owning app's approval page: that app (the broker's stamp), a fixed path, the
-     * request's id (that app's plugin's own) and the account this host runs as. Nothing of it is the page's.
-     */
-    proceed(channel: Channel, token: string) {
-        const hop = this.hops.get(token);
-        if (!hop || hop.channel !== channel) return;
-        this.hops.delete(token);
-        if (hop.until < this.deps.now() || !this.channels.has(channel)) return;
-        channel.send({ kind: "go", app: hop.app, path: `/approve.html?${new URLSearchParams({ request: hop.request, user: this.deps.user })}` });
     }
 
     /**
@@ -990,12 +938,6 @@ export class ClientHost {
 
     private process(outcome: Outcome) {
         for (const line of outcome.log) this.deps.log(`[broker] ${line}`);
-        // BEFORE THIS OUTCOME'S REPLIES ARE ANSWERED: which requests ended because another app's plugin asked for
-        // its view and was not shown. The broker hands out that plugin's `present` (a notification) and the asking
-        // call's `needs-user` refusal IN THE SAME OUTCOME, the host call after the reply; the reply is what offers
-        // the page the hop to that app's approval page, so what it needs is noted first. Nothing else of a host
-        // call is done out of its turn: each is still carried out below, after the replies, as before.
-        for (const call of outcome.hostCalls) this.noteRefused(call);
         const answered: number[] = [];
         for (const message of outcome.outside) {
             const app = message.to.split("/")[0];
@@ -1029,7 +971,6 @@ export class ClientHost {
                 if (message.method === "next") {
                     // A CALL IS ANSWERED ONCE. What answers more than once is opened as a live query; the plugin
                     // that began to answer this one so is told that nobody waits.
-                    this.refused.delete(message.inReplyTo);
                     asked.channel.send({ kind: "reply", id: asked.id, ok: false, source: "host", message: `${app}'s plugin answers this more than once: a page opens it as a live query` });
                     if (this.broker && !this.ended) this.process(this.broker.cancel(app, message.inReplyTo, this.deps.now()));
                     continue;
@@ -1042,24 +983,10 @@ export class ClientHost {
                         text = message.json;
                     }
                     const timeout = text === "timeout" || text.startsWith("unknown-outcome");
-                    // ANOTHER APP'S `needs-user` ended this call, and this host saw that app's plugin ask for its
-                    // view on this very chain: the page is offered the hop to that app's approval page. Whose page
-                    // and which request are the broker's stamp and that plugin's own id, noted then; nothing is
-                    // read out of the message.
-                    const need = this.refused.get(message.inReplyTo);
-                    this.refused.delete(message.inReplyTo);
-                    const hop = need && text.startsWith(`needs-user: ${need.app} ${need.request}: `) ? this.offer(asked.channel, need) : undefined;
-                    asked.channel.send({
-                        kind: "reply",
-                        id: asked.id,
-                        ok: false,
-                        source: "plugin",
-                        ...(timeout ? { code: "timeout" as const } : {}),
-                        message: text,
-                        ...(hop ? { needsUser: { app: need!.app, hop } } : {}),
-                    });
+                    // (A `needs-user` refusal is the plugin's words and nothing more: the page says them, and is
+                    // sent nowhere. Another app's question is shown in Home, where the call is held: `present`.)
+                    asked.channel.send({ kind: "reply", id: asked.id, ok: false, source: "plugin", ...(timeout ? { code: "timeout" as const } : {}), message: text });
                 } else {
-                    this.refused.delete(message.inReplyTo);
                     const body = this.deps.pql?.displayAccounts(app, message.json, this.floorOf([asked.channel])) ?? message.json;
                     // (The result's byte values, where the call was made with its own beside it, go with the JSON.)
                     const beside = message.beside ? { beside: message.beside } : {};
@@ -1145,23 +1072,6 @@ export class ClientHost {
     }
 
     // ---------------------------------------------- the host's services
-
-    /**
-     * ANOTHER APP'S PLUGIN asked for its view on a chain this host will not show it for (a `present` that is a
-     * notification, for a request of another app's page): noted by the request at the root, for the hop the
-     * refusal then offers (`process`, `offer`). The app is the broker's stamp; the request is that plugin's own id
-     * for its record, taken only in the form of one. Nothing is noted for a request that is no longer open.
-     */
-    private noteRefused(call: HostCall) {
-        if (call.method !== "present" || !call.notification || call.origin === call.app || !this.open.has(call.root)) return;
-        let request: unknown;
-        try {
-            request = (JSON.parse(call.json) as { request?: unknown } | null)?.request;
-        } catch {
-            return;
-        }
-        if (typeof request === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(request)) this.refused.set(call.root, { app: call.app, request });
-    }
 
     private hostCall(call: HostCall) {
         const id = call.id;
@@ -1596,15 +1506,11 @@ export class ClientHost {
                     return this.reply(id, "ok", null);
                 }
                 if (call.origin !== call.app) {
-                    // (Noted for the page that asked, when its call ends in this plugin's `needs-user`: `noteRefused`,
-                    // which `process` runs before it answers the same outcome's replies. Here too, for a `present`
-                    // that comes in an outcome of its own, ahead of the refusal.)
-                    this.noteRefused(call);
-                    // ANOTHER APP'S PAGE STARTED THIS, and the user is looking at that page:
-                    // NOT PRESENTED, always, whether or not a page of the asked app is open.
-                    // The plugin's `present` fails, its `needs-user` with the request's id is
-                    // the asking page's answer at once, and that page sends the user to the
-                    // asked app's own page. Nothing waits on a tab nobody is looking at.
+                    // ANOTHER APP'S PAGE STARTED THIS, and it is not a page Home carries (a page at an address of
+                    // its own, the terminal page): NOT PRESENTED, always, whether or not a page of the asked app
+                    // is open. The plugin's `present` fails, and its `needs-user` is the asking page's answer at
+                    // once, in the plugin's own words; the page is sent nowhere. Nothing waits on a tab nobody
+                    // is looking at.
                     // (This tree's broker never hands such a call out to be answered, by any
                     // answer: it is a notification, `Broker::set_presents_own_only`. An older
                     // broker's is answered here in the same sense.)
@@ -1639,11 +1545,10 @@ export class ClientHost {
                     : this.fail(id, failure("host", `no page of ${args.app} is open to decide this`));
             }
             case "dismiss_to": {
-                // WHERE THE PERSON GOES BACK TO, said by the owning app's plugin from its own record. Taken only
-                // on a chain that app's OWN page started; the page is told only if it is a page of its own (in the
-                // dock nobody navigates: the dock took the page down at `dismiss`). An app's name and a path, and
-                // nothing else: the frame makes the address.
-                const page = this.open.get(call.root)?.channel;
+                // WHERE THE ASKER WANTED THE PERSON BACK, said by the owning app's plugin from its own record. Taken
+                // only on a chain that app's OWN page started, as an app's name and a path and nothing else, and
+                // answered. NO PAGE IS TOLD: nobody is sent from page to page (Home took the question down at
+                // `dismiss`, and the person is where they asked).
                 const asker: unknown = args.asker;
                 const back: unknown = args.back;
                 // eslint-disable-next-line no-control-regex
@@ -1651,7 +1556,6 @@ export class ClientHost {
                 if (call.origin !== call.app) return call.notification || this.fail(id, failure("host", "where to go back to is said on a request the app's own page made"));
                 if (typeof asker !== "string" || !appNamePattern.test(asker) || !isPath)
                     return call.notification || this.fail(id, failure("host", "where to go back to is an app's name and a path on its site"));
-                if (page && page.app === call.app && page.shell === undefined && this.channels.has(page)) page.send({ kind: "go", app: asker, path: back as string });
                 return call.notification || this.reply(id, "ok", null);
             }
             case "dismiss": {

@@ -11,6 +11,8 @@
 // address (the pages that live there by exception: ../../../DOCK-APPS.md) and in Home. So the words reach the
 // person in the page they pressed in, whatever else the host does about approvals.
 //
+// (That Home hears it and leads to the passkey itself is gofractally/psibase#2905, not this test's.)
+//
 // No broker runs here: the host is handed the broker's host calls and outcomes as records.
 import { describe, expect, it } from "vitest";
 

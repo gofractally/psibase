@@ -569,9 +569,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 {
                     type: CLIENT_PLUGIN_MESSAGE,
                     channel: request.channel,
-                    // WHERE A PAGE GOES NEXT (host.ts `go`): the address is made HERE, from the app's name the host
-                    // gave and this network's own scheme and host; the page is handed a whole address of this network.
-                    payload: payload.kind === "go" ? { kind: "go", to: `${new URL(siblingUrl(null, payload.app, "/")).origin}${payload.path}` } : payload,
+                    payload,
                 },
                 event.origin,
                 // (A live query's answer is bytes: handed over to the page's window, not copied. A reply's byte values as well.)
@@ -683,10 +681,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             else page.host.viewModule(page.channel, request.id);
             return;
         }
-        if (request.action === "proceed") {
-            page.host?.proceed(page.channel, request.hop);
-            return;
-        }
+        // (A page's `proceed`: nothing is done for it, and it is no call of a plugin. It leaves the library's messages next.)
+        if (request.action === "proceed") return;
         if (request.action === "undecided") {
             // THE DOCK'S WORD, on a channel this frame made as the dock's (the origin was the dock's): no other page's.
             if (page.channel.shell === DOCK_APP && !page.channel.terminal) page.host?.undecided(page.channel, request.app, request.request);
