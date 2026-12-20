@@ -604,3 +604,42 @@ describe("a frame says what it sent its page itself (the legacy relay of the pag
         expect(s.fake().order).toEqual(["attach tokens"]);
     });
 });
+
+describe("a call the frame says only reads (frame.ts `onlyReads`; host.ts `Open.reads`): the word crosses to the shared host with the call", () => {
+    /** A frame with one page attached, and what the host behind the port was handed for each call and live query. */
+    const withPage = async () => {
+        const s = setup();
+        const frame = s.frame(hello("alice", "lock-a"));
+        const page = s.page("shop");
+        frame.host.attach(page.channel);
+        await turns();
+        const calls: { method: string; reads: unknown }[] = [];
+        const lives: { id: number; reads: unknown }[] = [];
+        const host = s.fake().host as unknown as { call(...given: unknown[]): void; live(...given: unknown[]): void };
+        host.call = (_channel, _id, method, _args, _beside, reads) => void calls.push({ method: method as string, reads });
+        host.live = (_channel, id, _query, reads) => void lives.push({ id: id as number, reads });
+        return { frame, page, calls, lives };
+    };
+    it("a call: handed to the host as one that only reads when the frame said so, and with no word when it did not", async () => {
+        const { frame, page, calls } = await withPage();
+        frame.host.call(page.channel, 1, "badge", "{}", undefined, true);
+        frame.host.call(page.channel, 2, "add", "{}");
+        frame.host.call(page.channel, 3, "badge", "{}", undefined, true);
+        await turns();
+        expect(calls).toEqual([
+            { method: "badge", reads: true },
+            { method: "add", reads: undefined },
+            { method: "badge", reads: true },
+        ]);
+    });
+    it("a live query: the same", async () => {
+        const { frame, page, lives } = await withPage();
+        frame.host.live(page.channel, 1, new Uint8Array([1]), true);
+        frame.host.live(page.channel, 2, new Uint8Array([1]));
+        await turns();
+        expect(lives).toEqual([
+            { id: 1, reads: true },
+            { id: 2, reads: undefined },
+        ]);
+    });
+});

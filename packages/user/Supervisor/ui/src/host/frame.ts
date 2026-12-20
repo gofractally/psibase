@@ -190,6 +190,26 @@ type Page = {
     changing: Promise<void>;
 };
 
+/**
+ * WHETHER A CALL OR A LIVE QUERY ONLY READS (host.ts `Open.reads`; ../../../DOCK-APPS.md, section 14). DECIDED HERE AND
+ * NOWHERE ELSE, where the channel is known: this frame made it, from the origin that posted.
+ *   - ON THE DOCK'S OWN CHANNEL TO AN APP'S PLUGIN (`dock/<app>`: the dock's, no page of the app, not the terminal
+ *     page's) the dock's page asks for itself, and the host takes it as that app's own view. THERE A LIVE QUERY
+ *     ONLY READS, whatever the message says; and A CALL ONLY READS UNLESS THE DOCK SAYS A PRESS OF THE PERSON IS
+ *     BEHIND IT (`intent: true`, which only the dock's carrier's `intent` posts: Home ui/src/carry.ts). Anything
+ *     but `true` says nothing. So what forgets the word, or is asked of an app the dock never named in its code
+ *     (a badge of every added app), opens nothing: its plugin is refused in the host's words the first time it tries.
+ *   - EVERYWHERE ELSE the call is the page's own, as ever, whatever the message says: a page of an app (at its own
+ *     address, or carried by the dock), the dock's own page with its own plugin (`dock/home`: a page of `home`),
+ *     and the terminal page, which has its own narrower rule (./shell.ts).
+ * What comes back is the host's word for the call: `true`, or none.
+ */
+const onlyReads = (channel: Channel, request: { action: string }): true | undefined => {
+    const docksOwn = channel.shell === DOCK_APP && channel.page !== true && channel.terminal !== true;
+    if (!docksOwn) return undefined;
+    return request.action === "live" || (request as { intent?: unknown }).intent !== true ? true : undefined;
+};
+
 /** The device's record of accounts (sign-in/device.ts). */
 const DEVICE_RECORD = "psibase.accounts.v1";
 /** A sealed record's stored name: lowercase hex of an HMAC-SHA256 (token-reader.ts). */
@@ -827,7 +847,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         if (request.action === "live") {
             // A LIVE QUERY ON THE PAGE'S OWN APP'S PLUGIN: which app is this frame's word (the channel it made from
             // the origin that posted), as for a call; the message names none. The query is bytes, passed as they are.
-            if (page.host) page.host.live(page.channel, request.id, request.query);
+            // (On the dock's own channel to an app's plugin it only reads, whatever the message says: `onlyReads`.)
+            if (page.host) page.host.live(page.channel, request.id, request.query, onlyReads(page.channel, request));
             else post({ kind: "live-end", id: request.id, message: "the host could not start" });
             return;
         }
@@ -845,7 +866,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         if (refused !== undefined)
             post({ kind: "reply", id: request.id, ok: false, source: "host", code: "another-account", message: refused });
         // (The call's byte values go on as they came: bytes, beside the JSON.)
-        else if (page.host) page.host.call(page.channel, request.id, request.method, request.args, request.beside);
+        // (WHETHER IT ONLY READS is said here, where the channel is known: `onlyReads`.)
+        else if (page.host) page.host.call(page.channel, request.id, request.method, request.args, request.beside, onlyReads(page.channel, request));
         else
             post({ kind: "reply", id: request.id, ok: false, source: "host", code: "unavailable", message: "the host could not start" });
     };

@@ -43,6 +43,7 @@ import { readVerifiers } from "./verifiers";
 import { PQL, door } from "./door";
 import type { Compiled, Pql } from "./pql";
 import { type EventSocket, type EventSocketDeps, PREPARED_MS, type SocketState, createEventSocket, failure } from "./events";
+import { MAY_ONLY_READ } from "./failure";
 import { refusedQuery } from "./refused-query";
 import { FLOOR_STATED_MS } from "./floor-record";
 import { DOCK_APP } from "./origin";
@@ -443,10 +444,14 @@ export const validApp = (name: string) => appNamePattern.test(name) && !name.sta
 /** The `block` of an event a page is sent: the page view's floor as it is then; none where it has none. */
 export const eventBlock = (floor: number | undefined): { block?: number } => (blockNumber(floor) ? { block: floor as number } : {});
 
-export const pageThatAsked = (open: ReadonlyMap<number, { channel: Channel }>, root: number, origin: string): Channel | string => {
+export const pageThatAsked = (open: ReadonlyMap<number, { channel: Channel; reads?: true }>, root: number, origin: string): Channel | string => {
     if (!root) return `no page asked for this transaction`;
     const asked = open.get(root);
     if (!asked) return `the call this transaction answers is no longer open`;
+    // THE CALL AT THE ROOT ONLY READS (`Open.reads`): nobody asked for anything to be done. Said HERE, the one place
+    // every path that acts for the page that asked comes through (a transaction on every branch of the check; an
+    // outside host; the app's own keys; an answer made with the person's key; the file chooser).
+    if (asked.reads) return MAY_ONLY_READ;
     if (asked.channel.app !== origin) return `a page of ${asked.channel.app} asked, and the transaction is said to start at ${origin}`;
     return asked.channel;
 };
@@ -486,8 +491,29 @@ export const tellsOf = (sub: { told: number }, block: number, events: number): b
     if (block > sub.told) sub.told = block;
     return true;
 };
-/** `live`: the request is a live query (`ClientHost.live`): it is answered more than once, and is open until its end or the page's stop. */
-type Open = { channel: Channel; id: number; live?: true };
+/**
+ * `live`: the request is a live query (`ClientHost.live`): it is answered more than once, and is open until its end or the page's stop.
+ * `reads`: THE CALL ONLY READS (../../../DOCK-APPS.md, section 14). The dock's page asks an app's plugin for itself on a
+ * channel of its own (`dock/<app>`), which this host takes as that app's own view calling its plugin; a plugin that
+ * is merely asked for a figure would so have its own service's actions signed as the person, use their key, reach an
+ * outside host or put a page before them, with no press of theirs. Which calls only read is THE FRAME's word, where
+ * the channel is known (frame.ts `onlyReads`: on the dock's own channel every live query, and every call the dock
+ * does not say a press is behind); it is kept here with the open call, for as long as the call is open, and every
+ * host call a plugin makes in the chain that call began is held to it:
+ *   - NOTHING IS SIGNED, on any branch of the check (own, standing, joined, the app's folder): `pageThatAsked`, which
+ *     `submit` asks before anything else. (A transaction no call is at the root of is not in such a chain: the
+ *     background rule is its own, and needs a page of the app that the dock carries.)
+ *   - NO KEY OF THE PERSON'S IS USED: `app_decap`, `app_sign`, `app_publish` (`refusedForRead`), `vault_*` and
+ *     `key_answer` (`pageThatAsked`).
+ *   - NO OUTSIDE HOST IS REACHED: `outside` (`pageThatAsked`).
+ *   - NOBODY IS SHOWN OR ASKED ANYTHING: `present`, `ask`, `background_ask` (`refusedForRead`); the file chooser
+ *     (`pageThatAsked`).
+ * Each is refused in the host's own words (./failure.ts `MAY_ONLY_READ`), before anything is read or anybody told.
+ * WHAT SUCH A CALL STILL DOES: read (`query`, `read`, `subscribe`), call other plugins, keep its tables, tell events,
+ * read public keys (`app_pub`, `app_xpub`), and what `key_ask`, `key_answer_open`, `dismiss`, `dismiss_to`,
+ * `wake_at` do, which sign nothing and tell nobody.
+ */
+type Open = { channel: Channel; id: number; live?: true; reads?: true };
 /** The most live queries one page may have open. */
 export const MAX_LIVE_PER_PAGE = 64;
 
@@ -606,6 +632,19 @@ export class ClientHost {
         const refused = keysRefusal(kind, this.deps.told === undefined ? undefined : { as: this.deps.told });
         if (refused === undefined) return false;
         this.fail(call.id, failure("host", `${call.method}: ${refused}`));
+        return true;
+    }
+
+    /**
+     * THE CALL AT THE ROOT OF THIS CHAIN ONLY READS (`Open.reads`): true, and the plugin's call is answered the
+     * refusal (a notification is answered nothing, and dropped). Asked FIRST by every host call that would use the
+     * person's key, show a page or put a question WITHOUT a page having to be at the root (so that `pageThatAsked`,
+     * which says the same, is not on its way): `app_decap`, `app_sign`, `app_publish`, `present`, `ask`,
+     * `background_ask`. Whose chain a host call belongs to is the broker's stamp (`root`), never a plugin's word.
+     */
+    private refusedForRead(call: HostCall): boolean {
+        if (!this.open.get(call.root)?.reads) return false;
+        if (!call.notification) this.fail(call.id, failure("host", `${call.method}: ${MAY_ONLY_READ}`));
         return true;
     }
 
@@ -741,8 +780,9 @@ export class ClientHost {
      * A page calls its own app's plugin. Answered by a `reply` with `id`. `beside`: the call's BYTE VALUES, as the
      * page gave them (common-lib messaging, THE BYTE VALUES OF A CALL AND OF ITS RESULT): they are passed to the
      * broker as bytes, and the reply's come back beside its JSON. Without: the call and its reply are JSON alone.
+     * `reads`: THE CALL ONLY READS, by the frame's word (`Open.reads`): kept with the open call.
      */
-    call(channel: Channel, id: number, method: string, args: string, beside?: Beside) {
+    call(channel: Channel, id: number, method: string, args: string, beside?: Beside, reads?: true) {
         const fail = (code: HostErrorCode, message: string) =>
             channel.send({ kind: "reply", id, ok: false, source: "host", code, message });
         if (beside !== undefined && !isBeside(beside)) return fail("bad-arguments", `the byte values of a call are bytes, at most ${CALL_BYTES_MAX} of them together (8 MiB)`);
@@ -761,7 +801,7 @@ export class ClientHost {
                     const none = /no method|has no method|unknown method/i.test(outcome.error);
                     fail(none ? "no-method" : "bad-arguments", outcome.error);
                 } else {
-                    this.open.set(outcome.request, { channel, id });
+                    this.open.set(outcome.request, { channel, id, ...(reads === true ? { reads } : {}) });
                     this.underWay.add(outcome.request);
                 }
                 this.process(outcome);
@@ -808,8 +848,9 @@ export class ClientHost {
      * page names no app). `query` is bytes and is passed as they are. Every answer is a `live` with `id`, until a
      * `live-end` with it. The rule of who may ask is the call's: the broker is asked as the app's own view. At most
      * `MAX_LIVE_PER_PAGE` are open for a page; a number of the page's that is open is not opened again.
+     * `reads`: THE QUERY ONLY READS, by the frame's word (`Open.reads`): kept for as long as it is open.
      */
-    live(channel: Channel, id: number, query: Uint8Array) {
+    live(channel: Channel, id: number, query: Uint8Array, reads?: true) {
         const end = (message: string) => channel.send({ kind: "live-end", id, message });
         let mine = this.lives.get(channel);
         if (mine?.has(id)) return;
@@ -833,7 +874,7 @@ export class ClientHost {
                 if (outcome.error !== null) fail(outcome.error);
                 else {
                     mine!.set(id, outcome.request);
-                    this.open.set(outcome.request, { channel, id, live: true });
+                    this.open.set(outcome.request, { channel, id, live: true, ...(reads === true ? { reads } : {}) });
                 }
                 this.process(outcome);
             },
@@ -1384,6 +1425,8 @@ export class ClientHost {
             // app's own) and that the kind is one of the two: the app is its word, never an argument.
             case "app_publish": {
                 if (call.notification) return;
+                // (FOR A CALL THAT ONLY READS: refused. The key would ride the person's next transaction in the app.)
+                if (this.refusedForRead(call)) return;
                 // (IN A ROLE: refused. It would write the PERSON's key in the app beside what the role sends.)
                 if (this.refusedInRole(call)) return;
                 if (args.kind !== 1 && args.kind !== 2) return this.fail(id, failure("host", "app_publish: a published key is plain (1) or extended (2)"));
@@ -1394,6 +1437,8 @@ export class ClientHost {
             case "app_pub":
             case "app_xpub": {
                 if (call.notification) return;
+                // (FOR A CALL THAT ONLY READS the person's key opens nothing and signs nothing; the public keys are said as ever.)
+                if ((call.method === "app_decap" || call.method === "app_sign") && this.refusedForRead(call)) return;
                 const door = this.keysFor(call);
                 if (!door) return;
                 if (!this.deps.user) return this.fail(id, failure("not-signed-in", "sign in first"));
@@ -1422,6 +1467,8 @@ export class ClientHost {
                 const door = this.keysFor(call, call.method === "vault_status" ? "status" : undefined);
                 if (!door) return;
                 const page = pageThatAsked(this.open, call.root, call.origin);
+                // (THE CALL AT THE ROOT ONLY READS: said as that, for the status too.)
+                if (page === MAY_ONLY_READ) return this.fail(id, failure("host", `${call.method}: ${page}`));
                 if (call.from !== call.app || call.own !== true || typeof page === "string" || page.app !== call.app)
                     return this.fail(id, failure("host", `${call.method}: an app's keys are used only by its own plugin, for what its own page asked`));
                 if (!this.deps.user) return this.fail(id, failure("not-signed-in", "sign in first"));
@@ -1448,6 +1495,7 @@ export class ClientHost {
                 if (names.other === this.deps.user) return this.fail(id, failure("host", `${method}: nobody asks themselves`));
                 if (method === "key_answer") {
                     const page = pageThatAsked(this.open, call.root, call.origin);
+                    if (page === MAY_ONLY_READ) return this.fail(id, failure("host", `${method}: ${page}`));
                     if (typeof page === "string" || page.app !== names.app)
                         return this.fail(id, failure("host", `${method}: an answer is made when the person does something in a page of ${names.app}, not when a message arrives`));
                 }
@@ -1547,7 +1595,8 @@ export class ClientHost {
                 return void settle(backgroundStore.get(chain, user, call.app).then((row) => row?.on === true));
             }
             case "background_ask":
-                return call.notification ? undefined : this.backgroundAsk(call, args);
+                // (A QUESTION RAISED INSIDE A CALL THAT ONLY READS: refused before anybody is asked.)
+                return call.notification || this.refusedForRead(call) ? undefined : this.backgroundAsk(call, args);
             case "wake_at":
                 return call.notification ? undefined : this.wakeAt(call, args);
             // WHAT ACCOUNTS ARE CALLED (`psibase_client_plugin::host::account_names`, `account_of`; the rule is stated
@@ -1578,6 +1627,11 @@ export class ClientHost {
             case "table_apply":
                 return void settle(this.kept(this.deps.tables.apply(call.app, args.writes as Write[])));
             case "present": {
+                // INSIDE A CALL THAT ONLY READS (`Open.reads`) NOBODY IS SHOWN ANYTHING AND NOBODY IS TOLD: no page
+                // is put on top, no page of the app is told to show its request or that one waits, and no way to
+                // the approval page is offered. The plugin's `present` fails, and its `needs-user` is the answer
+                // of whoever asked. (Its own record of the request is its own.)
+                if (this.refusedForRead(call)) return;
                 // WHOSE CHAIN: the broker's stamps on the call itself, never a word of the
                 // plugin's. `call.app` is the app whose plugin asks for its view; `call.origin`
                 // is the app whose PAGE made the call at the root of this chain of requests.
@@ -1587,8 +1641,11 @@ export class ClientHost {
                 // made on a dock's channel is). The dock is told, on that page's own channel, whose approval
                 // page to put on top; the caller stays held until that app's plugin says the decision is made
                 // (`dismiss`), or the dock says the person closed it (`undecided`).
+                // ONLY A PAGE HAS ANOTHER PAGE PUT OVER IT (`Channel.page`): the dock's own channel to an app's plugin
+                // (`dock/<app>`) is no page, the dock's carrier shows nothing for it, and a `present` answered "ok"
+                // there would hold the caller for a decision nobody is shown. There it is refused below, at once.
                 const asked = call.origin !== call.app && !call.notification ? this.open.get(call.root)?.channel : undefined;
-                if (asked && isDocked(asked) && this.channels.has(asked)) {
+                if (asked && isDocked(asked) && asked.page === true && this.channels.has(asked)) {
                     const request = String(args.request);
                     if (!/^[A-Za-z0-9_-]{1,64}$/.test(request)) return this.fail(id, failure("host", "the request to show has no id a page can be asked for"));
                     this.shown.set(`${call.app}\n${request}`, asked);
@@ -1729,6 +1786,9 @@ export class ClientHost {
                 );
             }
             case "ask":
+                // (INSIDE A CALL THAT ONLY READS nobody is asked: said first and by name, so that whoever gives this
+                // host its question finds the refusal already here.)
+                if (this.refusedForRead(call)) return;
                 // The host's own question to the user: this host has no
                 // surface of its own to ask on yet, and never asks through
                 // a page. Unanswered is declined.
