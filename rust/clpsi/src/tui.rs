@@ -63,14 +63,22 @@ impl Seat {
 
     fn key(&mut self, key: Key) {
         match self {
-            Seat::Local(app, driver) => app.key(driver, key),
+            Seat::Local(app, driver) => {
+                // (Nobody tells this process that the home's session was
+                // written: it looks now, before the key goes anywhere.)
+                app.looks_at_the_session(driver);
+                app.key(driver, key)
+            }
             Seat::Remote(remote) => remote.key(key),
         }
     }
 
     fn mouse(&mut self, kind: &str, x: u16, y: u16) {
         match self {
-            Seat::Local(app, driver) => app.mouse(driver, kind, x, y),
+            Seat::Local(app, driver) => {
+                app.looks_at_the_session(driver);
+                app.mouse(driver, kind, x, y)
+            }
             Seat::Remote(remote) => remote.mouse(kind, x, y),
         }
     }
@@ -722,18 +730,43 @@ impl App {
         }
     }
 
-    /// One step of a session that has the driver to itself.
-    pub async fn step(&mut self, driver: &mut Driver, limit: Duration) -> bool {
-        // Another terminal signed out, or in as somebody: said on the
-        // whole screen, in clpsi's own colour; the user says when to go on.
+    /// THE PERSON AT A TERMINAL WHOSE SESSION RUNS IN ITS OWN PROCESS DID
+    /// SOMETHING (a key, a press of the pointer): the home's session file
+    /// is read now, before what they did goes anywhere. Such a process has
+    /// no socket on which a writer of the file could tell it (a broker
+    /// process has, and is told: `brokerd::kind::SESSION`), and it reads
+    /// the file on no clock: here, and where a transaction reaches the
+    /// key ([`Driver::look_at_session`]). Where another process changed
+    /// the session, this terminal says so on its whole screen, and what
+    /// was typed goes nowhere ([`App::key`]).
+    pub fn looks_at_the_session(&mut self, driver: &mut Driver) {
+        driver.look_at_session();
+        self.session_notice(driver);
+    }
+
+    /// What the driver found of the home's session, on this terminal:
+    /// another terminal signed out, or in as somebody. Said on the whole
+    /// screen, in clpsi's own colour; the user says when to go on.
+    /// (Nothing is read here.) `true`: the screen changed.
+    fn session_notice(&mut self, driver: &mut Driver) -> bool {
         if self.moved.is_none() && !self.over(driver) {
             if let Some((what, how)) = driver.session_moved() {
                 self.moved(what, how);
                 return true;
             }
         }
-        // (No step waits longer than the home's session is looked at
-        // again, however quiet the node and the user are.)
+        false
+    }
+
+    /// One step of a session that has the driver to itself.
+    pub async fn step(&mut self, driver: &mut Driver, limit: Duration) -> bool {
+        // (What a transaction found when it reached the key, in the step
+        // before this one.)
+        if self.session_notice(driver) {
+            return true;
+        }
+        // (A second at most: `Driver::step` counts on that while a
+        // question is open. See there.)
         let handled = driver.step(limit.min(Duration::from_secs(1))).await;
         self.after(driver).await || handled
     }
@@ -1728,7 +1761,9 @@ pub async fn headless(mut app: Seat, script: &str) -> Result<Outcome> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::driver::tests::{a_driver, answer_of, asks_host, the_view_asks};
+    use crate::driver::tests::{
+        a_driver, another_process_writes_the_session, answer_of, asks_host, the_view_asks,
+    };
     use crate::views::tests::Fake;
     use psibase_client_plugin::host;
 
@@ -2022,6 +2057,71 @@ mod tests {
         app.signin = None;
         app.after(&mut driver).await;
         assert_eq!(pending(&driver), None);
+    }
+
+    /// A TERMINAL WHOSE SESSION RUNS IN ITS OWN PROCESS (`--private`,
+    /// nobody signed in, a second view) LEARNS THAT ANOTHER PROCESS
+    /// CHANGED THE HOME'S SESSION WHEN ITS PERSON NEXT DOES SOMETHING, a
+    /// key or a press of the pointer, AND NOT BY TIME. Nobody tells such a
+    /// process, and it reads the file on no clock. What was pressed goes
+    /// nowhere: the whole screen says what the home is now.
+    ///
+    /// FAULTS CAUGHT: the file read as time passes (once a second, as it
+    /// was); a key, or a press, at which nothing is read.
+    #[tokio::test]
+    async fn a_terminal_with_a_broker_of_its_own_reads_the_homes_session_at_its_persons_next_key_and_on_no_clock(
+    ) {
+        let key = |code: &str| Key {
+            code: code.to_string(),
+            ..Key::default()
+        };
+        let signed_out = "clpsi: this home is now signed out (changed in another terminal).";
+        let terminal = |name: &str| {
+            let (mut driver, _plugin, home) = a_driver(name, false);
+            another_process_writes_the_session(&home, Some("alice"));
+            driver.attend();
+            let seat = Seat::local(driver, None, Vec::new(), "psibase.test", (100, 30)).unwrap();
+            (seat, home)
+        };
+        // ANOTHER PROCESS SIGNS THE HOME OUT, and nobody touches this terminal. Its loop turns, for
+        // longer than the second after which the file was read before: nothing is read, nothing is said.
+        let (mut seat, home) = terminal("tui-session-key");
+        another_process_writes_the_session(&home, None);
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(1300) {
+            seat.step(Duration::from_millis(100)).await;
+        }
+        assert!(
+            !seat
+                .grid()
+                .to_text()
+                .contains("changed in another terminal"),
+            "the file was read with no key pressed: {}",
+            seat.grid().to_text()
+        );
+        // THE PERSON PRESSES A KEY: the file is read before the key goes anywhere, and the whole screen
+        // says what the home is now. The session is not over: its person says when (Enter, later).
+        seat.key(key("Enter"));
+        let text = seat.grid().to_text();
+        assert!(text.contains(signed_out), "{text}");
+        assert!(
+            text.contains("Press Enter to continue signed out."),
+            "{text}"
+        );
+        assert!(seat.over().is_none());
+
+        // The same at A PRESS OF THE POINTER.
+        let (mut seat, home) = terminal("tui-session-press");
+        another_process_writes_the_session(&home, None);
+        seat.mouse("down", 3, 3);
+        let text = seat.grid().to_text();
+        assert!(text.contains(signed_out), "{text}");
+
+        // AND WHERE THE FILE SAYS WHAT IT SAID, a key is a key: nothing is said.
+        let (mut seat, _home) = terminal("tui-session-same");
+        seat.key(key("Down"));
+        let text = seat.grid().to_text();
+        assert!(!text.contains("changed in another terminal"), "{text}");
     }
 
     /// A plugin's request for the user's files brings up clpsi's OWN

@@ -20,6 +20,9 @@
 //! kind's own record. The first from a terminal is `hello`. A terminal
 //! sends only input (`key`, `mouse`, `resize`, `bye`): never an envelope,
 //! and who sent a record is the connection it came on, never a field.
+//! A connection that is no terminal's sends one record and is over:
+//! `stop`, `status`, or `session` (the home's session file was written,
+//! says its writer; the record carries nothing).
 //!
 //! STAGE 2b (this file as it is): the process hosts EVERY terminal of its
 //! user at once. There is one driver (one broker, one instance of each
@@ -71,6 +74,13 @@ pub mod kind {
     pub const STOP: &str = "stop";
     /// Instead of a hello: whether a process answers (`clpsi broker status`).
     pub const STATUS: &str = "status";
+    /// Instead of a hello: THE HOME'S SESSION FILE WAS WRITTEN, says
+    /// whoever wrote it (`clpsi login`, `logout`, a terminal's own process
+    /// after a sign-in or a sign-out: [`super::session_written`]). IT
+    /// CARRIES NOTHING, and a body it came with is not read. The process
+    /// reads the file itself and tells its terminals what it finds there;
+    /// the sender is answered nothing, and causes nothing else.
+    pub const SESSION: &str = "session";
     // The broker process's.
     pub const FRAME: &str = "frame";
     pub const NOTICE: &str = "notice";
@@ -600,7 +610,6 @@ pub async fn serve(
             .and_then(|ms| ms.parse().ok())
             .unwrap_or(3_000),
     );
-    let me = my_uid();
     crate::dev_log(&format!(
         "the broker process of {} runs (pid {})",
         driver.user,
@@ -621,7 +630,25 @@ pub async fn serve(
     unsafe {
         libc_dup2(2, 1);
     }
+    serve_on(driver, listener, settings, network, grace).await;
+    let _ = std::fs::remove_file(&path);
+    crate::dev_log("the broker process ended");
+    drop(lock);
+    Ok(())
+}
 
+/// THE LOOP OF A BROKER PROCESS, on its socket once that is bound: until
+/// its last terminal has gone and the grace is over, or it is told to
+/// stop. (Apart from [`serve`], so that a test runs it on a socket of its
+/// own, in the test's process.)
+async fn serve_on(
+    mut driver: Driver,
+    listener: tokio::net::UnixListener,
+    settings: Vec<Setting>,
+    network: String,
+    grace: Duration,
+) {
+    let me = my_uid();
     let (inbox, mut records) = mpsc::unbounded_channel::<(u64, In)>();
     // The terminals that are attached, by their connection's number (which
     // is also their number in the driver: `Driver::attach`).
@@ -632,6 +659,12 @@ pub async fn serve(
     // as another, or out, or followed such a change): the process was
     // that session's, and ends with its last terminal, with no grace.
     let mut session_over = false;
+    // THERE IS A REASON TO LOOK AT THE HOME'S SESSION FILE, and it was
+    // not read since: its writer said that it was written
+    // (`kind::SESSION`), or the person at a terminal did something. It is
+    // read at the next turn with a terminal attached ([`session_said`]):
+    // with none, nobody is to be told what it says.
+    let mut session_written = false;
     let tick = Duration::from_millis(250);
 
     enum Event {
@@ -659,7 +692,7 @@ pub async fn serve(
         };
         match event {
             Event::Tick => {}
-            Event::Accepted(stream) => {
+            Event::Accepted(stream) => 'accepted: {
                 // Who is at the other end, before anything is read from it.
                 let peer = stream.peer_cred().ok().map(|peer| peer.uid());
                 if !peer_allowed(peer, me) {
@@ -667,12 +700,14 @@ pub async fn serve(
                         Some(uid) => crate::dev_log(&format!("the broker process: a connection of another user (uid {uid}) was refused")),
                         None => crate::dev_log("the broker process: a connection whose peer could not be told was not taken"),
                     }
-                    continue;
+                    continue 'serve;
                 }
                 let (mut read, mut write) = stream.into_split();
                 let first =
                     tokio::time::timeout(Duration::from_secs(5), read_record(&mut read)).await;
-                let Ok(Ok(first)) = first else { continue };
+                let Ok(Ok(first)) = first else {
+                    continue 'serve;
+                };
                 let refuse = |outcome: &str, why: String| {
                     packed(
                         kind::ENDED,
@@ -685,7 +720,15 @@ pub async fn serve(
                 };
                 if first.kind == kind::STATUS {
                     let _ = write.write_all(&bare(kind::STATUS)).await;
-                    continue;
+                    continue 'serve;
+                }
+                // THE HOME'S SESSION FILE WAS WRITTEN, says its writer. The
+                // record is taken for that word alone: nothing of it is
+                // read (`first.body`), nothing is answered, and the
+                // connection is over. The file is read below, in this turn.
+                if first.kind == kind::SESSION {
+                    session_written = true;
+                    break 'accepted;
                 }
                 if first.kind == kind::STOP {
                     for seat in seats.values() {
@@ -709,19 +752,19 @@ pub async fn serve(
                                 "the first record of a terminal is its hello".to_string(),
                             ))
                             .await;
-                        continue;
+                        continue 'serve;
                     }
                 };
                 if hello.version != VERSION {
                     let why = format!("the broker process speaks version {VERSION} of the terminal protocol, this clpsi version {}: end it (`clpsi broker stop`) or use --private", hello.version);
                     let _ = write.write_all(&refuse(ended::REFUSED, why)).await;
-                    continue;
+                    continue 'serve;
                 }
                 if let Some(name) = differing(&settings, &hello.settings) {
                     if !seats.is_empty() {
                         let why = format!("the broker process of this user runs with another `{name}`, and a terminal is attached to it: leave that terminal, or use --private");
                         let _ = write.write_all(&refuse(ended::REFUSED, why)).await;
-                        continue;
+                        continue 'serve;
                     }
                     // Nobody is attached: this process ends, and the
                     // newcomer starts one with its own settings.
@@ -772,6 +815,18 @@ pub async fn serve(
                 }
             }
             Event::From(connection, record) => {
+                // THE PERSON AT A TERMINAL DID SOMETHING (a key, a press of
+                // the pointer): the home's session file is read before
+                // that goes anywhere, as in a clpsi with a broker of its
+                // own. A writer's word comes at once where it comes; one
+                // that did not come (its writer was gone before this
+                // process took the connection, or wrote while this process
+                // started) is made up for here. Never on a clock.
+                if matches!(&record, In::Record(record) if record.kind == kind::KEY || record.kind == kind::MOUSE)
+                {
+                    session_written = true;
+                    session_said(&mut driver, &mut seats, &mut session_written);
+                }
                 // Who sent a record is the connection it came on.
                 let Some(current) = seats.get_mut(&connection) else {
                     continue;
@@ -826,15 +881,9 @@ pub async fn serve(
                 }
             }
         }
-        // Another process changed the home's session: every terminal says
-        // so (the driver says it once), and each goes on when its person does.
-        if !seats.is_empty() {
-            if let Some((what, how)) = driver.session_moved() {
-                for seat in seats.values_mut() {
-                    seat.app.moved(what.clone(), how.clone());
-                }
-            }
-        }
+        // (The home's session, where its writer said that it was written;
+        // and what a transaction found when it reached the key.)
+        session_said(&mut driver, &mut seats, &mut session_written);
         // Each terminal acts on what came up for it: one's key may have
         // changed what another shows (a plugin's event goes to every
         // terminal's view of the app).
@@ -888,8 +937,10 @@ pub async fn serve(
                     // The home's session is another now, or is about to
                     // be: this process was its. The terminals that are
                     // still attached are told by the home (the notice
-                    // above, within a second) and leave when their person
-                    // says; the process ends with the last of them.
+                    // above, when that terminal's own process has written
+                    // the home's session and said so: `kind::SESSION`) and
+                    // leave when their person says; the process ends with
+                    // the last of them.
                     session_over = true;
                     if seats.is_empty() {
                         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -916,10 +967,90 @@ pub async fn serve(
             }
         }
     }
-    let _ = std::fs::remove_file(&path);
-    crate::dev_log("the broker process ended");
-    drop(lock);
-    Ok(())
+}
+
+/// ANOTHER PROCESS CHANGED THE HOME'S SESSION: every terminal of this
+/// process says so on its whole screen (the driver says it once), and
+/// each goes on when its person does. THE FILE IS READ HERE WHEN THERE IS
+/// A REASON TO (`written`: its writer said that it was written, or the
+/// person at a terminal did something), and on no clock. What a
+/// transaction found when it reached the key is said here too. With no
+/// terminal attached nothing is read: the reason stays for the next that
+/// attaches.
+fn session_said(
+    driver: &mut Driver,
+    seats: &mut std::collections::BTreeMap<u64, Seat>,
+    written: &mut bool,
+) {
+    if seats.is_empty() {
+        return;
+    }
+    if std::mem::take(written) {
+        driver.look_at_session();
+    }
+    if let Some((what, how)) = driver.session_moved() {
+        for seat in seats.values_mut() {
+            seat.app.moved(what.clone(), how.clone());
+        }
+    }
+}
+
+/// How long a writer of the home's session file waits, at most, until the
+/// home's broker processes are told ([`session_written`]).
+const SESSION_TOLD_WAIT: Duration = Duration::from_secs(1);
+
+/// THE HOME'S SESSION FILE WAS WRITTEN, by this process, just now: every
+/// broker process of the home is told so over its socket, with a first
+/// record that carries nothing (`kind::SESSION`). Each reads the file
+/// itself and tells its terminals what changed, at once: no process reads
+/// the file on a clock to find out.
+///
+/// NO BROKER PROCESS RUNS: nobody is to be told, and nothing more is done.
+/// (A terminal whose session runs in its own process has no socket: it
+/// reads the file at its person's next key, and before it signs.)
+///
+/// No answer comes. What is waited for is that each process ENDS THE
+/// CONNECTION, which is its word that it took the record
+/// ([`tell_session_written`]). The telling is on a thread of its own and
+/// is waited for a bounded time ([`SESSION_TOLD_WAIT`]): a process that
+/// takes no connection does not hold whoever signs out. Its terminals
+/// then learn of the change when their person next presses a key, or a
+/// transaction reaches the key: the process looks at the file then.
+pub fn session_written(home: &crate::config::Home) {
+    let sockets: Vec<PathBuf> = std::fs::read_dir(home.path("broker"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "sock"))
+        .collect();
+    if sockets.is_empty() {
+        return;
+    }
+    let (done, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for socket in &sockets {
+            tell_session_written(socket);
+        }
+        let _ = done.send(());
+    });
+    let _ = told.recv_timeout(SESSION_TOLD_WAIT);
+}
+
+/// One broker process is told, on its socket. `true`: it took the record.
+///
+/// THE CONNECTION IS HELD UNTIL THE PROCESS ENDS IT. A broker process asks
+/// who is at the other end before it reads anything from a connection,
+/// and of a peer that is gone already that cannot be asked on every
+/// system (macOS: no): the record of a writer that wrote and left would
+/// be dropped unread.
+fn tell_session_written(socket: &Path) -> bool {
+    use std::io::{Read, Write};
+    let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(SESSION_TOLD_WAIT));
+    stream.write_all(&bare(kind::SESSION)).is_ok() && matches!(stream.read(&mut [0u8; 1]), Ok(0))
 }
 
 /// A terminal attaches as the driver's terminal `number`: what its hello
@@ -1935,6 +2066,214 @@ mod tests {
         assert_eq!(opened(), 2);
         quiet.leave(&mut driver);
         opens.leave(&mut driver);
+    }
+
+    /// What a test's terminal is shown next: the text of the next frame
+    /// the broker process sends it (its other records are passed over).
+    async fn next_screen(read: &mut OwnedReadHalf) -> String {
+        loop {
+            let record = read_record(read)
+                .await
+                .expect("the broker process is there");
+            if record.kind == kind::FRAME {
+                let frame = psio::from_pssz::<FrameOut>(&record.body).unwrap();
+                return grid_of(&frame).unwrap().to_text();
+            }
+        }
+    }
+
+    /// The screens a test's terminal is sent until one shows `text`, for
+    /// at most ten seconds. `Err`: none did, and what it showed last.
+    async fn shown(read: &mut OwnedReadHalf, text: &str) -> Result<String, String> {
+        let mut last = String::new();
+        let found = tokio::time::timeout(Duration::from_secs(10), async {
+            while !last.contains(text) {
+                last = next_screen(read).await;
+            }
+        });
+        match found.await {
+            Ok(()) => Ok(last),
+            Err(_) => Err(last),
+        }
+    }
+
+    /// For a test of the loop of a broker process: alice's driver as her
+    /// broker process has it, on a home of the test's own that says alice
+    /// is signed in (noted), and a unix socket bound in that home. With
+    /// them: the home, and the socket's path.
+    fn a_process_of_alice(
+        tag: &str,
+    ) -> (
+        Driver,
+        tokio::net::UnixListener,
+        crate::driver::tests::OwnHome,
+        PathBuf,
+    ) {
+        use crate::driver::tests::{a_driver_at, another_process_writes_the_session};
+        // (A short name: a socket's path has a small bound.)
+        let dir = std::env::temp_dir().join(format!(
+            "c{tag}{}h{}",
+            std::process::id(),
+            crate::driver::now_ms() % 100_000
+        ));
+        let (mut driver, _plugin, home) = a_driver_at(dir.clone(), true, "alice", "shop");
+        // (Nobody listens yet: the writer tells nobody, and is not held.)
+        another_process_writes_the_session(&home, Some("alice"));
+        driver.note_session();
+        let sockets = dir.join("broker");
+        std::fs::create_dir_all(&sockets).unwrap();
+        assert!(!tell_session_written(&sockets.join("nobody.sock")));
+        let socket = sockets.join("t.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        (driver, listener, home, socket)
+    }
+
+    /// A terminal attaches to the broker process on `socket`, as a
+    /// terminal does (its hello: the home screen), and is shown its first
+    /// screen.
+    async fn a_terminal_attaches(socket: &Path) -> (OwnedReadHalf, OwnedWriteHalf) {
+        let stream = UnixStream::connect(socket).await.unwrap();
+        let (mut read, mut write) = stream.into_split();
+        let hello = Hello {
+            version: VERSION,
+            cols: 100,
+            rows: 30,
+            ..Hello::default()
+        };
+        write.write_all(&packed(kind::HELLO, &hello)).await.unwrap();
+        let first = tokio::time::timeout(Duration::from_secs(10), next_screen(&mut read))
+            .await
+            .expect("a terminal that attached is shown nothing");
+        assert!(!first.contains("changed in another terminal"), "{first}");
+        (read, write)
+    }
+
+    /// The person at a test's terminal presses a key.
+    async fn presses(write: &mut OwnedWriteHalf, code: &str) {
+        let key = Key {
+            code: code.to_string(),
+            ..Key::default()
+        };
+        write.write_all(&packed(kind::KEY, &key)).await.unwrap();
+    }
+
+    /// A SIGN-OUT WRITTEN BY ANOTHER PROCESS REACHES EVERY TERMINAL OF THE
+    /// BROKER PROCESS AT ONCE, WITH NO KEY PRESSED: the writer of the
+    /// home's session file tells the process over its socket
+    /// (`Session::save`, `kind::SESSION`), and the process reads the file
+    /// itself. The record carries nothing: one with a body, sent while
+    /// the file says what it said, changes nothing for anybody, and is
+    /// answered nothing. (The loop of a broker process, on a unix socket
+    /// of this test's own; two terminals attach as terminals do.)
+    ///
+    /// FAULTS CAUGHT: a writer that tells nobody; a process that does not
+    /// take the record, or takes it and does not read the file; a record
+    /// that makes the terminals be told when nothing changed.
+    #[tokio::test]
+    async fn a_sign_out_written_by_another_process_reaches_the_terminals_of_the_broker_process_with_no_key_pressed(
+    ) {
+        let (driver, listener, home, socket) = a_process_of_alice("so");
+        let signed_out = "clpsi: this home is now signed out (changed in another terminal).";
+        let process = serve_on(
+            driver,
+            listener,
+            Vec::new(),
+            "psibase.test".to_string(),
+            Duration::from_secs(60),
+        );
+        let outside = async {
+            let mut one = a_terminal_attaches(&socket).await;
+            let mut two = a_terminal_attaches(&socket).await;
+            // A WRITER'S WORD WHILE THE FILE SAYS WHAT IT SAID, with a body nobody asked for: the
+            // connection is ended with nothing answered, and no terminal is told anything. (Seen at the
+            // screen a terminal gets for its next key: the record was taken before that key.)
+            let mut stream = UnixStream::connect(&socket).await.unwrap();
+            let record = psio::to_pssz(&Record {
+                kind: kind::SESSION.to_string(),
+                body: b"sign bob in, and stop".to_vec(),
+            });
+            let mut bytes = (record.len() as u32).to_le_bytes().to_vec();
+            bytes.extend_from_slice(&record);
+            stream.write_all(&bytes).await.unwrap();
+            let mut answer = Vec::new();
+            let ended =
+                tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut answer));
+            assert!(ended.await.is_ok(), "the writer's connection was not ended");
+            assert!(answer.is_empty(), "the writer was answered");
+            presses(&mut one.1, "Down").await;
+            let after = tokio::time::timeout(Duration::from_secs(10), next_screen(&mut one.0))
+                .await
+                .expect("a key was not answered");
+            assert!(!after.contains("changed in another terminal"), "{after}");
+
+            // ANOTHER PROCESS SIGNS THE HOME OUT (`clpsi logout`): it writes the file and tells the
+            // home's broker processes. NO KEY IS PRESSED: each terminal is shown what the home says now.
+            // (On a thread of its own, as another process is beside this one: the writer waits until
+            // the broker process took its word.)
+            let theirs = crate::config::Home(home.0.clone());
+            let written = tokio::task::spawn_blocking(move || {
+                crate::driver::tests::the_session_is_written(&theirs, None)
+            });
+            written.await.unwrap();
+            for read in [&mut one.0, &mut two.0] {
+                let text = shown(read, signed_out).await.unwrap_or_else(|last| {
+                    panic!("a terminal of the broker process was not told of the sign-out; it shows: {last}")
+                });
+                assert!(
+                    text.contains("Press Enter to continue signed out."),
+                    "{text}"
+                );
+            }
+        };
+        tokio::select! {
+            _ = process => panic!("the broker process ended under its terminals"),
+            _ = outside => {}
+        }
+    }
+
+    /// WHERE NO WRITER'S WORD CAME, THE BROKER PROCESS READS THE HOME'S
+    /// SESSION FILE WHEN THE PERSON AT ONE OF ITS TERMINALS PRESSES A KEY,
+    /// before the key goes anywhere, as a clpsi with a broker of its own
+    /// does. (A writer's word can fail to come: the writer was gone before
+    /// the process took its connection, or wrote while the process
+    /// started.) Every terminal of the process is told then, not only the
+    /// one whose key it was.
+    ///
+    /// FAULT CAUGHT: a key at which the process reads nothing.
+    #[tokio::test]
+    async fn a_key_at_a_terminal_of_the_broker_process_makes_it_read_the_homes_session_where_no_writer_said_so(
+    ) {
+        let (driver, listener, home, socket) = a_process_of_alice("sk");
+        let process = serve_on(
+            driver,
+            listener,
+            Vec::new(),
+            "psibase.test".to_string(),
+            Duration::from_secs(60),
+        );
+        let outside = async {
+            let mut one = a_terminal_attaches(&socket).await;
+            let mut two = a_terminal_attaches(&socket).await;
+            // THE FILE SAYS BOB NOW, and nobody told the process (written as a file, not by a clpsi).
+            let bob = r#"{"api":"http://psibase.localhost:1/","chain":"c0ffee","user":"bob","token":"the-token-of-bob","key":"bob"}"#;
+            std::fs::write(home.0.join("session.json"), bob).unwrap();
+            // A KEY AT ONE TERMINAL: both say what the home is now.
+            presses(&mut two.1, "Down").await;
+            let signed_in =
+                "clpsi: this home is now signed in as bob (changed in another terminal).";
+            for read in [&mut one.0, &mut two.0] {
+                let text = shown(read, signed_in).await.unwrap_or_else(|last| {
+                    panic!(
+                        "a key was pressed and the process did not look; a terminal shows: {last}"
+                    )
+                });
+                assert!(text.contains("Press Enter to continue as bob."), "{text}");
+            }
+        };
+        tokio::select! {
+            _ = process => panic!("the broker process ended under its terminals"),
+            _ = outside => {}
+        }
     }
 
     #[test]

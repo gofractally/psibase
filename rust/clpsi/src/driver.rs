@@ -1253,9 +1253,16 @@ pub struct Driver {
     /// The user's lock, held while this session lasts.
     broker_lock: Option<std::fs::File>,
     /// The home's session (who is signed in, with which token and key) as
-    /// it was when this session began, and when it was last looked at.
+    /// it was when this session began. None: this process does not look
+    /// at it (nobody sits at it), or it found it changed.
     session_seen: Option<(Option<String>, Option<String>, Option<String>)>,
-    session_looked: Instant,
+    /// ANOTHER PROCESS CHANGED THE HOME'S SESSION, as this one found when
+    /// it looked ([`Driver::look_at_session`]): what the home says now,
+    /// and how a terminal would go on, in words. It stays: nothing is
+    /// signed for a session that is over. And whether the terminals were
+    /// told of it ([`Driver::session_moved`]).
+    session_over: Option<(String, String)>,
+    session_over_said: bool,
     /// The last transaction of this session that was applied: its block
     /// where the node named it, and what this session reads from since.
     pub last_applied: Option<LastApplied>,
@@ -1363,6 +1370,15 @@ struct PluginWake {
     at_ms: u64,
     turn: u64,
     timer: tokio::task::AbortHandle,
+}
+
+/// How a transaction is refused that reached the key after another
+/// process changed the home's session (`what`: what the home says now).
+pub(crate) fn session_is_over(what: &str) -> String {
+    failure(
+        kind::HOST,
+        format!("{what}: nothing is signed for the session that is over"),
+    )
 }
 
 /// How a `background_ask` ends whose question was never answered.
@@ -1900,20 +1916,28 @@ impl Driver {
         self.settle();
     }
 
-    /// Whether another process changed the home's session since this one
-    /// began (looked at once a second): what the home says now, and how
-    /// this terminal would go on, in words. Said once. Nothing ends here:
-    /// the terminal shows it and the user says when to go on.
-    pub fn session_moved(&mut self) -> Option<(String, String)> {
-        let seen = self.session_seen.as_ref()?;
-        if self.session_looked.elapsed() < Duration::from_secs(1) {
-            return None;
-        }
-        self.session_looked = Instant::now();
+    /// THE HOME'S SESSION FILE IS READ HERE, AND ON NO CLOCK: whoever
+    /// calls this knows of a reason to look.
+    ///
+    /// - A broker process was told that the file was written, by its
+    ///   writer, over the socket (`brokerd::kind::SESSION`).
+    /// - A terminal whose session runs in its own process (`--private`,
+    ///   nobody signed in, a second view) has no socket to be told on: it
+    ///   looks when a key or a press of the pointer arrives.
+    /// - A transaction is about to reach the key ([`Driver::push`]), in
+    ///   either.
+    ///
+    /// `true`: another process changed the home's session since this one
+    /// began. That is found once and stays ([`Driver::session_moved`]
+    /// tells the terminals); the file is not read again after it.
+    pub fn look_at_session(&mut self) -> bool {
+        let Some(seen) = self.session_seen.as_ref() else {
+            return self.session_over.is_some();
+        };
         let session = crate::config::Session::load(&self.home);
         let now = (session.user, session.token, session.key);
         if now == *seen {
-            return None;
+            return false;
         }
         let said = match (&now.0, &seen.0) {
             (None, _) => (
@@ -1936,7 +1960,23 @@ impl Driver {
             ),
         };
         self.session_seen = None;
-        Some(said)
+        self.session_over = Some(said);
+        true
+    }
+
+    /// Another process changed the home's session, as was found when the
+    /// file was looked at ([`Driver::look_at_session`]: this reads
+    /// nothing): what the home says now, and how a terminal would go on,
+    /// in words. Said once. Nothing ends here: the terminal shows it and
+    /// the user says when to go on.
+    pub fn session_moved(&mut self) -> Option<(String, String)> {
+        match (&self.session_over, self.session_over_said) {
+            (Some(said), false) => {
+                self.session_over_said = true;
+                Some(said.clone())
+            }
+            _ => None,
+        }
     }
 
     pub fn new(
@@ -1995,7 +2035,8 @@ impl Driver {
             second_view: false,
             broker_lock: None,
             session_seen: None,
-            session_looked: Instant::now(),
+            session_over: None,
+            session_over_said: false,
             last_applied: None,
             told_of: 0,
             break_queries: std::env::var("CLPSI_BREAK_QUERY")
@@ -4463,6 +4504,17 @@ impl Driver {
         let Some((seat, app, actions, evidence, background)) = self.waiting.remove(&id) else {
             return;
         };
+        // THE HOME'S SESSION IS LOOKED AT HERE, where the key is reached,
+        // before anything is prepared or signed: another process may have
+        // signed this home out, or in as somebody else, and this one not
+        // know yet (a terminal with a broker of its own is told by nobody:
+        // it looks at a key, and here). NOTHING IS SIGNED FOR A SESSION
+        // THAT IS OVER, by the key of who was signed in; its terminals are
+        // told what the home says now, at their next turn.
+        if self.look_at_session() {
+            let (what, _) = self.session_over.clone().unwrap_or_default();
+            return self.broker.host_fail(id, &session_is_over(&what));
+        }
         // SENT IN THE BACKGROUND: what let it through is looked at again
         // here, where the key is reached (the chain's head may have been
         // fetched meanwhile): a view of the app is still open, and the
@@ -5230,6 +5282,17 @@ pub(crate) mod tests {
     fn a_driver_of(name: &str, outside: bool, user: &str, app: &str) -> (Driver, Fake, OwnHome) {
         let dir =
             std::env::temp_dir().join(format!("clpsi-driver-test-{}-{name}", std::process::id()));
+        a_driver_at(dir, outside, user, app)
+    }
+
+    /// The same on the home `dir` (for a test that binds a socket in it:
+    /// a socket's path has a small bound, and the test gives a short one).
+    pub(crate) fn a_driver_at(
+        dir: PathBuf,
+        outside: bool,
+        user: &str,
+        app: &str,
+    ) -> (Driver, Fake, OwnHome) {
         std::fs::create_dir_all(&dir).unwrap();
         let home = Home(dir.clone());
         let api = "http://psibase.localhost:1/";
@@ -5732,6 +5795,174 @@ pub(crate) mod tests {
             &(pay(),),
         );
         assert!(was_signed(&mut driver, &shop, 62));
+    }
+
+    /// The home's session file as ANOTHER PROCESS leaves it (`clpsi
+    /// login`, `clpsi logout` in another terminal): `user` signed in, with
+    /// a token and a key of their own, or nobody. Written as every writer
+    /// writes it (`Session::save`, which tells the home's broker
+    /// processes: here none runs unless the test started one).
+    pub(crate) fn another_process_writes_the_session(home: &OwnHome, user: Option<&str>) {
+        the_session_is_written(&Home(home.0.clone()), user)
+    }
+
+    /// The same, on a home by its path (for a writer on a thread of its own).
+    pub(crate) fn the_session_is_written(home: &Home, user: Option<&str>) {
+        crate::config::Session {
+            api: Some("http://psibase.localhost:1/".to_string()),
+            chain: Some("c0ffee".to_string()),
+            user: user.map(str::to_string),
+            token: user.map(|user| format!("the-token-of-{user}")),
+            key: user.map(str::to_string),
+            ..Default::default()
+        }
+        .save(home)
+        .unwrap();
+    }
+
+    /// THE HOME'S SESSION FILE IS READ WHEN SOMEBODY HAS A REASON TO LOOK
+    /// (`look_at_session`), AND NOT BY ITSELF. What it then says is found
+    /// once, told the terminals once, and stays.
+    ///
+    /// FAULTS CAUGHT: the file read by whoever asks what was found (as it
+    /// was, once a second); a file that says what it said taken for a
+    /// change; what was found said again and again; a session that is
+    /// over forgotten at the next look.
+    #[test]
+    fn the_homes_session_file_is_read_when_somebody_looks_and_what_it_says_then_is_told_once() {
+        let (mut driver, _plugin, home) = a_driver("session-look", false);
+        let said = |what: &str, how: &str| Some((what.to_string(), how.to_string()));
+        // NOBODY SITS AT THIS PROCESS (`clpsi call`): it noted no session, and a look reads nothing.
+        another_process_writes_the_session(&home, Some("alice"));
+        assert!(!driver.look_at_session());
+        another_process_writes_the_session(&home, None);
+        assert!(!driver.look_at_session());
+        assert_eq!(driver.session_moved(), None);
+        // SOMEBODY SITS AT IT, signed in as alice. The file says what it said: a look finds nothing.
+        another_process_writes_the_session(&home, Some("alice"));
+        driver.note_session();
+        assert!(!driver.look_at_session());
+        assert_eq!(driver.session_moved(), None);
+        // ANOTHER PROCESS SIGNS THE HOME OUT. Nobody looked yet: nothing is known here, and asking what
+        // was found reads nothing.
+        another_process_writes_the_session(&home, None);
+        assert_eq!(
+            driver.session_moved(),
+            None,
+            "the file was read with nobody looking"
+        );
+        // A LOOK finds it; the terminals are told once.
+        assert!(driver.look_at_session());
+        assert_eq!(
+            driver.session_moved(),
+            said(
+                "this home is now signed out (changed in another terminal)",
+                "signed out"
+            )
+        );
+        assert_eq!(driver.session_moved(), None, "said again");
+        // IT STAYS, whatever the file says later: the session this process began with is over.
+        another_process_writes_the_session(&home, Some("alice"));
+        assert!(driver.look_at_session());
+        assert_eq!(driver.session_moved(), None);
+
+        // What is found, by what the file says then. (A session noted anew each time.)
+        let mut found = |before: Option<&str>, key: Option<&str>, now: Option<&str>| {
+            another_process_writes_the_session(&home, before);
+            (driver.session_over, driver.session_over_said) = (None, false);
+            driver.note_session();
+            another_process_writes_the_session(&home, now);
+            if let Some(key) = key {
+                // (The same account, signed in again with another key of the vault.)
+                let home = Home(home.0.clone());
+                let mut session = crate::config::Session::load(&home);
+                session.key = Some(key.to_string());
+                session.save(&home).unwrap();
+            }
+            assert!(driver.look_at_session());
+            driver.session_moved()
+        };
+        assert_eq!(
+            found(Some("alice"), None, Some("bob")),
+            said(
+                "this home is now signed in as bob (changed in another terminal)",
+                "as bob"
+            )
+        );
+        assert_eq!(
+            found(None, None, Some("bob")),
+            said(
+                "this home is now signed in as bob (changed in another terminal)",
+                "as bob"
+            )
+        );
+        assert_eq!(
+            found(Some("alice"), Some("another"), Some("alice")),
+            said(
+                "alice signed in again on this home with another key (in another terminal)",
+                "as alice"
+            )
+        );
+    }
+
+    /// NOTHING IS SIGNED FOR A SESSION THAT ANOTHER PROCESS ENDED. A
+    /// terminal with a broker of its own is told of it by nobody; where
+    /// its transaction reaches the key, the home's session file is read
+    /// first, and the key of who WAS signed in is not used. Its terminal
+    /// is told what the home says now.
+    ///
+    /// FAULTS CAUGHT: no look where the key is reached; a look whose
+    /// finding the transaction goes on after; a session that is over
+    /// signing its next transaction.
+    #[tokio::test]
+    async fn a_transaction_that_reaches_the_key_after_another_process_signed_the_home_out_is_not_signed(
+    ) {
+        // `clpsi open --private`: one terminal, 0, whose view is the broker's member.
+        let (mut driver, shop, home) = a_driver("session-send", false);
+        driver.broker.set_fuel_app("");
+        another_process_writes_the_session(&home, Some("alice"));
+        driver.note_session();
+        alice_can_sign(&mut driver, &home);
+        let view = Fake::default();
+        driver.open_view(0, "shop", Box::new(view.clone()));
+        driver.settle();
+        let sends = |driver: &mut Driver, number: u64| {
+            let serving = a_view_asks(driver, &shop, &view, 0, "shop", number);
+            asks_host(
+                driver,
+                &shop,
+                "shop",
+                Some(serving),
+                number,
+                "submit",
+                &(pay(),),
+            );
+        };
+        // AS LONG AS THE HOME SAYS ALICE, her view's transaction is signed as ever.
+        sends(&mut driver, 62);
+        assert!(was_signed(&mut driver, &shop, 62));
+        assert_eq!(driver.session_moved(), None);
+        // ANOTHER PROCESS SIGNS THE HOME OUT. No key is pressed here. The view's next transaction is
+        // refused where it reaches the key, in the words of what the home says now.
+        another_process_writes_the_session(&home, None);
+        let over = "host: this home is now signed out (changed in another terminal): nothing is signed for the session that is over";
+        sends(&mut driver, 63);
+        assert_eq!(refusal(&shop, 63), over);
+        assert!(!was_signed(&mut driver, &shop, 63));
+        // Its terminal is told, at its next turn.
+        assert_eq!(
+            driver.session_moved(),
+            Some((
+                "this home is now signed out (changed in another terminal)".to_string(),
+                "signed out".to_string()
+            ))
+        );
+        // AND NO LATER ONE IS SIGNED, whatever the home says by then (alice signed in again elsewhere:
+        // that is another session, with another token).
+        another_process_writes_the_session(&home, Some("alice"));
+        sends(&mut driver, 64);
+        assert_eq!(refusal(&shop, 64), over);
+        assert!(!was_signed(&mut driver, &shop, 64));
     }
 
     #[tokio::test]
