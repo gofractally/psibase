@@ -1,0 +1,1 @@
+query($tokens: [Int!]!) { user balancesOf(tokens: $tokens) { text } tokens(ids: $tokens) { id label precision } }

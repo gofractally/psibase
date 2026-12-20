@@ -49,6 +49,19 @@ add_test(
 # Exit 3 is "rustfmt is not installed here": shown as skipped, never as passed.
 set_tests_properties(rs-test-fmt PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 3)
 
+# Every member of the old-style plugins' workspace (packages/Cargo.toml) is
+# in the `exclude` list of each workspace above it (packages/system,
+# packages/user). Without its line, cargo started from a plugin's own
+# manifest takes the nearer workspace for its root and fails; the build
+# starts from packages/Cargo.toml and never notices. Reads manifests only;
+# needs no build.
+add_test(
+    NAME plugin-workspace-excludes
+    COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tools/check-plugin-workspace-excludes.py ${CMAKE_SOURCE_DIR}
+)
+# Exit 3 is "this Python has no tomllib": shown as skipped, never as passed.
+set_tests_properties(plugin-workspace-excludes PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 3)
+
 # Every client plugin the build's packages ship imports `psi.send`: none was
 # built with the runtime's test host (a workspace-hack crate can turn that
 # feature on for every plugin without any crate asking for it).
@@ -388,6 +401,16 @@ add_test(
 )
 set_tests_properties(Contacts-ui-tests PROPERTIES TIMEOUT 600)
 
+# psi's page (packages/user/Psi/ui): its unit tests, on the request and answer bytes the plugin's own test
+# recorded (Psi-client-tests, `the_pages_queries_and_what_the_plugin_answers_them`). They read the page's
+# prepared queries (ui/src/generated), which the page's build writes: build `Psi_js` first.
+add_test(
+    NAME Psi-ui-tests
+    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Psi/ui
+)
+set_tests_properties(Psi-ui-tests PROPERTIES TIMEOUT 600)
+
 # The Supervisor's page (packages/user/Supervisor/ui): its whole unit-test suite, in the same form. The two
 # files that need built modules (live-wasm, live-node) skip themselves here; Supervisor-live-wasm-test below
 # runs the first with its modules given by name.
@@ -525,6 +548,10 @@ add_client_plugin_tests(Invite invite-client-plugin)
 add_client_plugin_tests(Mail mail-client-plugin)
 add_client_plugin_tests(Mining mining-client-plugin)
 add_client_plugin_tests(Nft nft-client-plugin)
+# psi's (packages/user/Psi): the plugin's live queries and intents with a played host and a played wallet, the
+# declarations the service shares with it (core: the calendar, the shares, a bond's name, what rolls over), and
+# its terminal view as text, its prepared queries answered by the plugin itself behind the same played host.
+add_client_plugin_tests(Psi psi-core psi-client-plugin psi-client-api psi-cli-view)
 add_client_plugin_tests(Relay relay-client-plugin)
 add_client_plugin_tests(Teams teams-client-plugin teams-client-api)
 add_client_plugin_tests(UnionVote union-vote-client-plugin)
@@ -1036,6 +1063,20 @@ set_tests_properties(rust-node-at-least-block PROPERTIES
     RUN_SERIAL TRUE
     LABELS rust-node
     TIMEOUT 700
+)
+
+# One execution's share of sequence numbers (gofractally/psibase#2655;
+# programs/psinode/tests/test_sequence_share.py, the C++ node's test too):
+# a real transaction through Transact, 1,024 calls applied and 1,025 not.
+add_test(
+    NAME rust-node-sequence-share
+    COMMAND ${rust_node_python_test} --test test_sequence_share --time-limit 300
+)
+set_tests_properties(rust-node-sequence-share PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 400
 )
 
 # What a reply is stamped with, and a transaction pushed again byte for

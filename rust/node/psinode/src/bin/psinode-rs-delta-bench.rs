@@ -156,7 +156,7 @@ fn main() {
     }
 
     let mut rows: Vec<Row> = Vec::new();
-    let mut names: Vec<&str> = Vec::new();
+    let names: Vec<&str>;
     let started = Instant::now();
     match mode.as_str() {
         "replay" | "replay-run" => {

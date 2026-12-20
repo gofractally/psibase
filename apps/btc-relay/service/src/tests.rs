@@ -263,3 +263,189 @@ fn the_chain_with_the_most_work_is_the_one_that_counts(chain: Chain) -> Result<(
     );
     Ok(())
 }
+
+use crate::ui::RelayUi;
+
+/// What the relay's client plugin asks the query service, in the plugin's
+/// own words. The plugin's tests play the node; HERE a real query service
+/// is asked that text, so a field it no longer answers fails here.
+#[path = "../../client-plugin/src/queries.rs"]
+mod plugin;
+
+/// The relay's UI events of the blocks finished since last asked (the
+/// block being built is finished first): each with who it was sent to
+/// (`None`: everybody).
+fn ui_events(chain: &Chain) -> Vec<(Option<Vec<AccountNumber>>, RelayUi)> {
+    chain.finish_block();
+    chain.start_block();
+    chain
+        .take_events()
+        .iter()
+        .filter(|e| e.service == APP && e.kind == 0)
+        .map(|e| {
+            let event = psibase::unpack_event(&e.event).expect("a UI event");
+            (
+                event.readers,
+                RelayUi::decode(event.r#type, &event.data).expect("a declared event"),
+            )
+        })
+        .collect()
+}
+
+/// What the client plugin reads of the relay (its own words), as the
+/// query service answers it now: asked at the relay's own host, as the
+/// plugin asks. The relay's state, and the blocks of its chain.
+fn read_all(chain: &Chain) -> (serde_json::Value, serde_json::Value) {
+    let reply: serde_json::Value = chain
+        .graphql(APP, plugin::RELAY_QUERY)
+        .unwrap_or_else(|error| panic!("{}: {error}", plugin::RELAY_QUERY));
+    assert!(reply["errors"].is_null(), "{reply}");
+    (
+        reply["data"]["relay"].clone(),
+        reply["data"]["headers"].clone(),
+    )
+}
+fn read(chain: &Chain) -> serde_json::Value {
+    read_all(chain).0
+}
+/// The blocks the plugin reads, newest first: each one's height and hash.
+fn read_blocks(chain: &Chain) -> Vec<(u64, String)> {
+    read_all(chain)
+        .1
+        .as_array()
+        .expect("a list of blocks")
+        .iter()
+        .map(|h| {
+            (
+                h["height"].as_u64().unwrap(),
+                h["id"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+/// THE RELAY SAYS ITS STATE, WHOLE AND TO EVERYBODY, EACH TIME WHAT A PAGE
+/// SHOWS OF IT CHANGES (gofractally/psibase#2583), AND EACH BLOCK AS IT
+/// TAKES IT ONTO ITS CHAIN; WHAT A CLIENT READS OF IT IS WHAT WAS SAID: a
+/// page that shows the relay's newest blocks follows them with no read,
+/// and one that starts now shows the same.
+///
+/// The faults this catches: an emit left out (the page's newest block
+/// stands still while Bitcoin goes on, or a block is missing from its
+/// list); an event for headers that changed nothing shown (a fork with
+/// less work); a fork that took over saying only its newest block (the
+/// list keeps the blocks it replaced); a refused action saying something;
+/// the query service answering another figure than the event (the page
+/// jumps when it is opened again).
+#[psibase::test_case(packages("BtcRelay"))]
+fn the_relay_says_its_state_as_it_changes_and_a_read_says_the_same(
+    chain: Chain,
+) -> Result<(), Error> {
+    ui_events(&chain);
+    // Before it is set up: no state, and no blocks.
+    assert!(read(&chain).is_null());
+    assert_eq!(read_blocks(&chain), []);
+
+    let context = relay(&chain, 2)?;
+    let said = |height: u32, time: u32, required: u32| RelayUi::State {
+        network: psio::pssz::BoundedString::try_from_string("regtest".to_string()).unwrap(),
+        height,
+        time,
+        required,
+        first: 11,
+        paused: false,
+        reason: psio::pssz::BoundedString::new(),
+    };
+    let block = |height: u32, header: &Header| RelayUi::Header {
+        height,
+        id: psio::pssz::BoundedString::try_from_string(header.block_hash().to_string()).unwrap(),
+        time: header.time,
+    };
+    let reads = |chain: &Chain, height: u32, time: u32, required: u32| {
+        assert_eq!(
+            read(chain),
+            serde_json::json!({"network": "regtest", "height": height, "time": time, "required": required, "first": 11, "paused": false, "reason": ""})
+        );
+    };
+    // Set up: block 11, the last of the context. (The blocks it was given
+    // are not said one by one: they are read.)
+    let tip_time = context.last().unwrap().time;
+    assert_eq!(ui_events(&chain), [(None, said(11, tip_time, 2))]);
+    reads(&chain, 11, tip_time, 2);
+    // The trusted block alone: the blocks before it were given for the
+    // next block's rules, and no proof may name one.
+    let trusted = (11, context[11].block_hash().to_string());
+    assert_eq!(read_blocks(&chain), [trusted.clone()]);
+
+    chain.new_account(account!("alice"))?;
+    let alice = || Wrapper::push_from(&chain, account!("alice"));
+    let (tip, time) = after(&context);
+    // Two headers in one transaction: each block is said, and the state
+    // once, of the newest.
+    let first = chain_of(tip, time, 2, 0);
+    alice().headers(first.iter().map(raw).collect()).get()?;
+    assert_eq!(
+        ui_events(&chain),
+        [
+            (None, block(12, &first[0])),
+            (None, block(13, &first[1])),
+            (None, said(13, first[1].time, 2))
+        ]
+    );
+    reads(&chain, 13, first[1].time, 2);
+    assert_eq!(
+        read_blocks(&chain),
+        [
+            (13, first[1].block_hash().to_string()),
+            (12, first[0].block_hash().to_string()),
+            trusted.clone()
+        ]
+    );
+
+    // A fork with no more work changes nothing shown: nothing is said.
+    let fork = chain_of(tip, time, 3, 1);
+    alice().headers(fork[..2].iter().map(raw).collect()).get()?;
+    assert_eq!(
+        ui_events(&chain),
+        [],
+        "a fork with no more work says nothing"
+    );
+    // With more work it is the chain: EVERY block it put in place of
+    // another is said, and its newest.
+    alice().headers(vec![raw(&fork[2])]).get()?;
+    assert_eq!(
+        ui_events(&chain),
+        [
+            (None, block(14, &fork[2])),
+            (None, block(13, &fork[1])),
+            (None, block(12, &fork[0])),
+            (None, said(14, fork[2].time, 2))
+        ]
+    );
+    reads(&chain, 14, fork[2].time, 2);
+    assert_eq!(
+        read_blocks(&chain),
+        [
+            (14, fork[2].block_hash().to_string()),
+            (13, fork[1].block_hash().to_string()),
+            (12, fork[0].block_hash().to_string()),
+            trusted
+        ]
+    );
+
+    // A header the relay already has changes nothing, whether it is
+    // taken again or refused: nothing is said. Nor by a refused change.
+    let _ = alice().headers(vec![raw(&fork[2])]).get();
+    assert_eq!(
+        ui_events(&chain),
+        [],
+        "a header it already has says nothing"
+    );
+    assert!(alice().setRequired(3).get().is_err());
+    assert_eq!(ui_events(&chain), [], "a refused change says nothing");
+    // The confirmations, changed by the relay's own account.
+    Wrapper::push_from(&chain, APP).setRequired(3).get()?;
+    assert_eq!(ui_events(&chain), [(None, said(14, fork[2].time, 3))]);
+    reads(&chain, 14, fork[2].time, 3);
+    Ok(())
+}

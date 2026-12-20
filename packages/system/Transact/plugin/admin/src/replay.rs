@@ -49,8 +49,30 @@ pub fn is_sequence_refusal(text: &str) -> bool {
 /// nobody is signed in. Such an account is sent from by many at once, who
 /// know nothing of each other's sequences; its transaction is signed by a
 /// key this frame holds, at once.
+///
+/// WHOSE THE FIRST ACTION IS, IS SAID BY NUMBER. `first_sender` is the text
+/// of the sender's NUMBER; `signed_in` is the NAME the account signed in
+/// with. Where the name does not fit the number (a hashed account) the
+/// number's text is `#...` and never that name: the two texts are not
+/// compared (`rust/psibase_client_plugin/src/names.rs`,
+/// gofractally/psibase#2718).
 pub fn sequenced(first_sender: &str, signed_in: Option<&str>) -> bool {
-    signed_in == Some(first_sender)
+    sequenced_account(first_sender, signed_in).is_some()
+}
+
+/// The account a SEQUENCED transaction's sequence is of, by the name it
+/// signed in with: what the sequence memory is kept under, what the
+/// account's last sequence is read from the chain by, and what the person
+/// is told. None: the transaction is signed in the hash mode
+/// ([`sequenced`]).
+pub fn sequenced_account<'a>(first_sender: &str, signed_in: Option<&'a str>) -> Option<&'a str> {
+    let number = |text: &str| {
+        psibase::AccountNumber::from_exact(text)
+            .ok()
+            .filter(|account| account.value != 0)
+    };
+    let user = signed_in?;
+    (number(user).is_some() && number(user) == number(first_sender)).then_some(user)
 }
 
 #[cfg(test)]
@@ -122,5 +144,46 @@ mod tests {
         // The invite plugin's sender: every invited visitor sends from it.
         assert!(!sequenced("invited-sys", Some("alice")));
         assert!(!sequenced("invited-sys", None));
+    }
+
+    /// The text of an account's number, as `make_transaction` says the
+    /// first action's sender: `#...` for an account whose name is hashed.
+    fn written(name: &str) -> String {
+        psibase::AccountNumber::from_exact(name)
+            .unwrap()
+            .to_string()
+    }
+
+    /// THE FAULT THIS CATCHES (gofractally/psibase#2718 item 9): the mode
+    /// chosen by comparing the TEXT of the first sender's number with the
+    /// NAME the browser is signed in as. For an account whose name does
+    /// not fit its number (a hashed one: the number's text is `#...`, never
+    /// the name) the two are different texts of one account, so a person's
+    /// own transaction was never sequenced: it was signed in the hash mode,
+    /// which expires seconds after the head and is meant for a key this
+    /// frame holds, while the person's key may still be asking.
+    #[test]
+    fn the_signed_in_account_signs_sequenced_whether_or_not_its_name_is_hashed() {
+        // The names of issue 2718's rule: one that is hashed, one that
+        // reads back; and another hashed one.
+        let (hashed, readable, other) = ("tkbznonku", "tkaghnhqw", "mhcfhrdpw");
+        assert!(written(hashed).starts_with('#') && written(other).starts_with('#'));
+        assert_eq!(written(readable), readable);
+        for user in [readable, hashed] {
+            assert!(
+                sequenced(&written(user), Some(user)),
+                "{user} sends its own transaction: the sender is written {}",
+                written(user)
+            );
+            // The sequence is the account's by the name it signed in with.
+            assert_eq!(sequenced_account(&written(user), Some(user)), Some(user));
+            // A hooked sender, hashed or not, and nobody signed in: hash.
+            assert!(!sequenced(&written(other), Some(user)));
+            assert!(!sequenced("invited-sys", Some(user)));
+            assert!(!sequenced(&written(user), None));
+        }
+        // No account on either side is nobody's.
+        assert!(!sequenced("", Some("")));
+        assert!(!sequenced("", None));
     }
 }

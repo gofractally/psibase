@@ -466,8 +466,16 @@ async fn add_for_app(
 }
 
 /// The signed-in account, if it is `account`: the chain takes `setCode`
-/// from the account itself.
-fn may_replace(account: &str) -> Result<AccountNumber> {
+/// from the account itself. Its number, and the NAME it signed in with.
+///
+/// WHETHER IT IS, IS SAID BY NUMBER. `account` is a caller's text: a name,
+/// or the text of a number (a plugin holds accounts as numbers). For an
+/// account whose name does not fit its number (a hashed one) the number's
+/// text is `#...` and never the name signed in with: the two texts are not
+/// compared (`psibase_client_plugin::names`, gofractally/psibase#2718).
+/// What is recorded and asked about the account (a request, a trust) is
+/// under the name signed in with, whichever text named it.
+fn may_replace(account: &str) -> Result<(AccountNumber, String)> {
     let user = host::user();
     if user.is_empty() {
         return Err(Error::of(kind::NOT_SIGNED_IN, "sign in first"));
@@ -478,13 +486,13 @@ fn may_replace(account: &str) -> Result<AccountNumber> {
             format!("{account} is not an account's name."),
         )
     })?;
-    if account != user {
+    if service.value != pcp::rt::user_number().value {
         return Err(Error::of(
             kind::REFUSED,
             format!("You are signed in as {user}. Only {account} can replace its own program: sign in as {account} first."),
         ));
     }
-    Ok(service)
+    Ok((service, user))
 }
 
 /// `setcode::setCode`: its method's name and its packed arguments.
@@ -536,7 +544,7 @@ impl ApiHandler for Accounts {
         code: Vec<u8>,
         tx: Option<u64>,
     ) -> Result<Option<String>> {
-        let service = may_replace(&account)?;
+        let (service, account) = may_replace(&account)?;
         check_code(&code).map_err(|why| Error::of(kind::REFUSED, why))?;
 
         let (sender, origin) = (host::sender(), host::origin());
@@ -615,7 +623,7 @@ impl ApiHandler for Accounts {
         code_hash: String,
     ) -> Result<String> {
         own_view_only()?;
-        let service = may_replace(&account)?;
+        let (service, _) = may_replace(&account)?;
         let code = read_chosen(handle).await?;
         // What is sent is what the person was shown, or nothing is.
         if hex(psibase::sha256(&code).as_ref()) != code_hash {

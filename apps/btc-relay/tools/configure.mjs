@@ -16,6 +16,7 @@ const crates = {
     psibase: "rust/psibase",
     psibase_macros: "rust/psibase_macros",
     psibase_service: "rust/psibase_service",
+    psibase_client_plugin: "rust/psibase_client_plugin",
     psio: "external/psio/rust/psio",
 };
 for (const path of Object.values(crates)) {

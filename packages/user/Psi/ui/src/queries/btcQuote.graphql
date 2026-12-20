@@ -1,0 +1,11 @@
+# What a payment of `$amount` btc into the pool of the day the time `$now`
+# is in would come to as that pool stands. Open while a person is typing an
+# amount into the btc pool's panel.
+query ($now: UInt64!, $amount: UInt64!) {
+    quoteBtc(at: $now, amount: $amount) {
+        day
+        price
+        priceTiny
+        psi
+    }
+}

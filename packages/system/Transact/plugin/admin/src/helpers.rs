@@ -178,11 +178,14 @@ pub fn make_transaction(
     claims.extend(evidence.iter().map(|(claim, _)| claim.clone()));
     let head = Head::read()?;
     let first_sender = actions[0].sender.to_string();
-    let (tapos, sequence) = if replay::sequenced(&first_sender, signed_in.as_deref()) {
-        let (tapos, sequence) = head.sequenced_tapos(&first_sender);
-        (tapos, Some((first_sender, sequence)))
-    } else {
-        (head.hash_tapos(), None)
+    // (The sequence's account by the name it signed in with, not the text
+    // of the sender's number: for a hashed account those differ.)
+    let (tapos, sequence) = match replay::sequenced_account(&first_sender, signed_in.as_deref()) {
+        Some(account) => {
+            let (tapos, sequence) = head.sequenced_tapos(account);
+            (tapos, Some((account.to_string(), sequence)))
+        }
+        None => (head.hash_tapos(), None),
     };
 
     let t = Transaction {
