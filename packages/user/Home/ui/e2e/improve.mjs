@@ -448,15 +448,15 @@ try {
                 const row = await page.evaluate(() => {
                     const panel = document.getElementById("panel-net");
                     const first = panel.firstElementChild;
-                    const head = panel.querySelector(".head");
+                    const home = panel.querySelector('[data-do="desktop"]');
                     const other = [...panel.querySelectorAll("button.item, a.item")].find((item) => item.id !== "pwa-improve" && item.offsetParent !== null);
                     return {
                         first: first?.id,
                         text: first?.textContent,
                         tag: first?.tagName,
                         height: first?.getBoundingClientRect().height,
-                        beforeHead: !!head && !!(first.compareDocumentPosition(head) & Node.DOCUMENT_POSITION_FOLLOWING),
-                        headText: head?.textContent,
+                        beforeHome: !!home && !!(first.compareDocumentPosition(home) & Node.DOCUMENT_POSITION_FOLLOWING),
+                        heads: panel.querySelectorAll(".head").length,
                         glyph: !!first?.querySelector("svg.tri"),
                         chevron: first?.lastElementChild?.textContent,
                         buttonsInside: first?.querySelectorAll("button, a").length,
@@ -464,7 +464,7 @@ try {
                         rowsMin: parseFloat(getComputedStyle(first).minHeight),
                     };
                 });
-                hold(row.first === "pwa-improve" && row.beforeHead && /favourites/i.test(row.headText ?? ""), `${tag}: the panel's first row is the offer, above Favourites`, row);
+                hold(row.first === "pwa-improve" && row.beforeHome && row.heads === 0, `${tag}: the panel's first row is the offer, above Home and the open apps; the panel has no heading`, row);
                 hold(row.tag === "BUTTON" && row.glyph && /^Improve your experience›$/.test(row.text) && row.buttonsInside === 0, `${tag}: one ordinary row: the triangle, the words, a chevron; no heading, no buttons in it`, row);
                 hold(row.height === row.rowsMin && (row.otherHeight === null || row.otherHeight === row.height), `${tag}: as high as any row of the panel (${row.height})`, row);
                 await shot(`panel-${width}-${scheme}`);
@@ -894,8 +894,11 @@ try {
         await page.click("#net");
         await page.waitForSelector("#panel-net.open", { timeout: 5000 });
         await sleep(300);
-        const panel = await page.evaluate(() => ({ row: !!document.getElementById("pwa-improve"), level: !!document.getElementById("pwa-level"), first: document.getElementById("panel-net").firstElementChild?.className }));
-        hold(!panel.row && !panel.level && panel.first === "head", `standalone, ${width}: the network's panel begins with Favourites`, panel);
+        const panel = await page.evaluate(() => {
+            const first = document.getElementById("panel-net").firstElementChild;
+            return { row: !!document.getElementById("pwa-improve"), level: !!document.getElementById("pwa-level"), first: first?.id === "net-open" ? "open" : (first?.getAttribute("data-do") ?? null) };
+        });
+        hold(!panel.row && !panel.level && (panel.first === "open" || panel.first === "desktop"), `standalone, ${width}: the network's panel begins with the open apps, or with Home where none is open`, panel);
         await page.keyboard.press("Escape");
         await sleep(200);
         if (width === 1280) {

@@ -48,6 +48,14 @@ const setState = (state: State, session = false) => {
     lib.state = state;
     for (const handler of [...(session ? lib.sessionHandlers : lib.stateHandlers)]) handler(state);
 };
+/**
+ * What a browser makes of a picture's address on this app's host: the path the node is asked for, as the node reads
+ * it; what follows `?`; and what the browser keeps to itself and never sends (from `#` on).
+ */
+const asked = (src: string) => {
+    const url = new URL(src, "https://profiles.example");
+    return { path: decodeURIComponent(url.pathname), version: url.search, kept: url.hash };
+};
 const heard = <T>() => {
     const items: Live<T>[] = [];
     return { items, onItem: (item: Live<T>) => void items.push(item) };
@@ -177,6 +185,16 @@ describe("what the person does is a call of the plugin", () => {
 
     it("a picture's address is another when the picture is", () => {
         expect([hooks.pictureSrc("/avatar/alice", 42), hooks.pictureSrc("/avatar/alice", 0)]).toEqual(["/avatar/alice?v=42", "/avatar/alice"]);
+    });
+
+    // An account whose name does not fit an account number is written as the text of its number, `#` and thirteen
+    // characters (gofractally/psibase#2718), and that text is how the plugin's answer names where its picture is.
+    it("the picture of an account whose name is hashed is asked for whole: the node is asked for that account's path", () => {
+        expect(asked(hooks.pictureSrc("/avatar/#lahl5g6q6hxia", 42))).toEqual({ path: "/avatar/#lahl5g6q6hxia", version: "?v=42", kept: "" });
+        expect(asked(hooks.pictureSrc("/avatar/#lahl5g6q6hxia", 0))).toEqual({ path: "/avatar/#lahl5g6q6hxia", version: "", kept: "" });
+        // (Another such account has an address of its own; a name that reads back has the address it had.)
+        expect(asked(hooks.pictureSrc("/avatar/#ofv5wkvollsqa", 42)).path).toBe("/avatar/#ofv5wkvollsqa");
+        expect(hooks.pictureSrc("/avatar/tkaghnhqw", 42)).toBe("/avatar/tkaghnhqw?v=42");
     });
 
     it("says what the session says", () => {

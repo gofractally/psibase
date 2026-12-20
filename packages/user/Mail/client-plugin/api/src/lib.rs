@@ -7,12 +7,14 @@
 //!   opens and one only the sender's own.
 //! - [`Outbox`]: ONE FILE in the sender's own files for each receiver
 //!   (`apps/mail/to/<receiver>`, written through Files' client plugin): the
-//!   letters the sender wrote to that account, the oldest first.
+//!   letters the sender wrote to that account, the oldest first. The
+//!   file's name is made from the receiver's NUMBER ([`outbox_name`]).
 //! - On the chain: one notice for the pair (the service `mail`).
 //! - ON THE DEVICE ONLY: which letters were opened ([`ReadState`]), and
 //!   when the device first saw each letter ([`FirstSeen`]).
 
 use psibase_client_plugin::interface;
+use psibase_client_plugin::names::AccountNumber;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 pub mod live;
@@ -36,9 +38,41 @@ pub const MAX_OUTBOX: usize = 1_000_000;
 /// The folder of the app's folder that the outbox files are in.
 pub const OUT_FOLDER: &str = "to";
 
-/// The path, inside the app's folder of the sender's files, of the letters for `to`.
-pub fn outbox_path(to: &str) -> String {
-    format!("{OUT_FOLDER}/{to}")
+/// THE NAME OF AN ACCOUNT'S FILE in [`OUT_FOLDER`], made from the account's
+/// NUMBER: one text however the account was written (its name, or the `#`
+/// text of its number). Whoever writes the file and whoever reads it make
+/// its name here and nowhere else.
+///
+/// A readable account's is its name, which a person can read in their
+/// files. A hashed account's is `_` and the 13 characters of its number's
+/// text: the number's own text starts with `#`, which an address would have
+/// to escape, and no account's name has a `_`, so the file of a hashed
+/// account is never the file of an account that is named like its number.
+/// None: `account` is no primary account's text.
+pub fn outbox_name(account: &str) -> Option<String> {
+    let number = AccountNumber::from_text(account).filter(|number| number.subaccount() == 0)?;
+    let text = number.text();
+    Some(match text.strip_prefix('#') {
+        Some(rest) => format!("_{rest}"),
+        None => text,
+    })
+}
+
+/// The account whose file in [`OUT_FOLDER`] is called `name`, as the text
+/// of its number. None: no account's file is called so (and Mail reads no
+/// such file).
+pub fn outbox_account(name: &str) -> Option<String> {
+    let text = match name.strip_prefix('_') {
+        Some(rest) => format!("#{rest}"),
+        None => name.to_string(),
+    };
+    (outbox_name(&text).as_deref() == Some(name)).then_some(text)
+}
+
+/// The path, inside the app's folder of the sender's files, of the letters
+/// for the account `to` ([`outbox_name`]). None: `to` is no account's text.
+pub fn outbox_path(to: &str) -> Option<String> {
+    outbox_name(to).map(|name| format!("{OUT_FOLDER}/{name}"))
 }
 
 /// WHAT IS WRITTEN. Sealed whole: nothing of it is outside a box.

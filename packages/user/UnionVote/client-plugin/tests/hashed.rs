@@ -7,11 +7,22 @@
 //! member, who voted) as the text of its number. Whose a vote is, whether
 //! a member is the reader, and whether a union is the one asked about are
 //! therefore said by comparing numbers, and the text of a number is an
-//! account's text like a name is.
+//! account's text like a name is. A view (the union's page, the terminal)
+//! compares no names: which member the reader is and whether the reader
+//! moved a motion are the plugin's words too (`you`, `you_moved`).
+//!
+//! WHICH TEXT AN ANSWER WRITES IS THE ANSWERER'S. The browser's host does
+//! not hand the plugin the query service's text: it asks the service in
+//! its packed form and words the answer's accounts with their NAMES (seen
+//! on a node, 20 Dec 2026: a member whose name is hashed came to the page
+//! by its name from the plugin and as `#…` in the page's own request).
+//! So the plugin also says the text of each account's number (`number`),
+//! which is the same whichever way its answer was written.
 //!
 //! No node and no broker: a host is played here, with a chain that
-//! answers as `packages/user/UnionVote/query-service` does. Each test
-//! names the fault it is there to catch.
+//! answers as `packages/user/UnionVote/query-service` does, in the
+//! service's own text or (`Chain::names`) worded as the browser's host
+//! words it. Each test names the fault it is there to catch.
 
 use psibase_client_plugin::envelope::{Envelope, HOST, OK};
 use psibase_client_plugin::host::api::args;
@@ -75,6 +86,18 @@ struct Chain {
     /// A node that answers `union` with THIS union's row, whichever was
     /// asked about.
     answers_with: Option<&'static str>,
+    /// The answers are worded as the browser's host words them: every
+    /// account by its NAME. (False: as the query service's own text says
+    /// them, by the text of the number.)
+    names: bool,
+}
+
+/// An account in an answer: its name, or the text of its number.
+fn worded(name: &str, names: bool) -> String {
+    match names {
+        true => name.to_string(),
+        false => written(name),
+    }
 }
 
 /// The value of the argument `name` in a query's text.
@@ -88,20 +111,21 @@ fn argument(query: &str, name: &str) -> String {
 }
 
 impl Kept {
-    /// `UnionView`: every account is the text of its number.
-    fn view(&self) -> Value {
+    /// `UnionView`: every account is the text of its number, or (`names`)
+    /// its name.
+    fn view(&self, names: bool) -> Value {
         let total: u64 = self.members.iter().map(|(_, votes)| *votes as u64).sum();
         json!({
-            "account": written(self.account), "totalVotes": total.to_string(),
+            "account": worded(self.account, names), "totalVotes": total.to_string(),
             "needed": (total / 2 + 1).to_string(), "period": 259200,
             "members": self.members.iter()
-                .map(|(member, votes)| json!({ "account": written(member), "votes": votes }))
+                .map(|(member, votes)| json!({ "account": worded(member, names), "votes": votes }))
                 .collect::<Vec<_>>()
         })
     }
 
     /// `MotionView` of its one motion.
-    fn motions(&self) -> Value {
+    fn motions(&self, names: bool) -> Value {
         let total: u64 = self.members.iter().map(|(_, votes)| *votes as u64).sum();
         let held = |who: &str| -> u64 {
             self.members
@@ -117,12 +141,12 @@ impl Kept {
                 .sum()
         };
         json!([{
-            "id": "2", "title": "Pay 500 to printer", "proposer": written(self.members[0].0),
+            "id": "2", "title": "Pay 500 to printer", "proposer": worded(self.members[0].0, names),
             "state": "open", "passed": false, "yes": said(true).to_string(), "no": said(false).to_string(),
             "total": total.to_string(), "needed": (total / 2 + 1).to_string(),
             "closes": "2026-12-17T09:48:00Z", "secondsLeft": 1000,
             "votes": self.votes.iter()
-                .map(|(member, yes)| json!({ "member": written(member), "yes": yes }))
+                .map(|(member, yes)| json!({ "member": worded(member, names), "yes": yes }))
                 .collect::<Vec<_>>()
         }])
     }
@@ -139,14 +163,17 @@ impl Chain {
                 .unions
                 .iter()
                 .filter(|union| union.members.iter().any(|(m, _)| number(m) == member))
-                .map(|union| json!({ "account": written(union.account) }))
+                .map(|union| json!({ "account": worded(union.account, self.names) }))
                 .collect();
             json!({ "unionsOf": of })
         } else if query.contains(" union(account:") {
             let asked = number(&argument(query, "account"));
             let of = self.answers_with.map(number).unwrap_or(asked);
             match self.unions.iter().find(|union| number(union.account) == of) {
-                Some(union) => json!({ "union": union.view(), "motionsOf": union.motions() }),
+                Some(union) => json!({
+                    "union": union.view(self.names),
+                    "motionsOf": union.motions(self.names)
+                }),
                 None => json!({ "union": null, "motionsOf": [] }),
             }
         } else {
@@ -418,6 +445,7 @@ fn the_unions_of_a_member_are_read_where_one_has_a_name_that_is_hashed() {
             votes: vec![],
         }],
         answers_with: Some(HASHED),
+        ..Chain::default()
     };
     let refused = union(&wrong, &written(OTHER_HASHED)).expect_err("another account's union");
     assert!(
@@ -445,6 +473,81 @@ fn the_unions_of_a_member_are_read_where_one_has_a_name_that_is_hashed() {
     );
 }
 
+/// The fault this catches (gofractally/psibase#2718, the union's page:
+/// `site/main.js`, `site/lib.js`): a view left to find the reader's own
+/// row among the members has only each member's TEXT (the text of its
+/// number) and the name signed in with, and compares the two. For a member
+/// whose name is hashed it finds none: no "you", no votes to vote with,
+/// "you are not a member". Which member the reader is, is the plugin's to
+/// say (`you`), by the accounts' numbers; a view compares no texts.
+#[test]
+fn a_member_is_told_which_of_the_members_it_is() {
+    the_names_are_what_the_tests_take_them_for();
+    let chain = Chain {
+        unions: vec![tradeunion()],
+        ..Chain::default()
+    };
+    // tradeunion's members as the chain lists them: the one whose name
+    // reads back, the one whose name is hashed, the other such.
+    for (reader, row) in [(HASHED, 1), (READABLE, 0), (OTHER_HASHED, 2)] {
+        let mut expected = vec![false; 3];
+        expected[row] = true;
+        sign_in(reader);
+        let read = union(&chain, "tradeunion").unwrap();
+        assert_eq!(
+            read.members.iter().map(|m| m.you).collect::<Vec<_>>(),
+            expected,
+            "{reader}"
+        );
+        // (It is the row the reader's votes are said from.)
+        assert_eq!(read.members[row].votes, read.yours, "{reader}");
+        // The same word where the reader's unions are listed.
+        let listed = unions(&chain).unwrap();
+        assert_eq!(
+            listed[0].members.iter().map(|m| m.you).collect::<Vec<_>>(),
+            expected,
+            "{reader}: in the list of its unions"
+        );
+    }
+}
+
+/// The fault this catches (the same comparison, at a motion's mover; the
+/// page: `site/main.js`, "Withdraw this motion"): the mover's TEXT
+/// compared with the name signed in with, so that a member whose name is
+/// hashed is not offered the withdrawing of its own motion. Whether the
+/// reader moved a motion is the plugin's to say (`you_moved`), by number.
+#[test]
+fn the_mover_of_a_motion_is_told_it_moved_it() {
+    the_names_are_what_the_tests_take_them_for();
+    // (In these tests' chain a union's motion is moved by its first member.)
+    for mover in [HASHED, READABLE] {
+        let rest: Vec<&'static str> = [HASHED, READABLE, OTHER_HASHED]
+            .into_iter()
+            .filter(|member| *member != mover)
+            .collect();
+        let chain = Chain {
+            unions: vec![Kept {
+                account: "tradeunion",
+                members: vec![(mover, 16), (rest[0], 12), (rest[1], 20)],
+                votes: vec![],
+            }],
+            ..Chain::default()
+        };
+        sign_in(mover);
+        let read = union(&chain, "tradeunion").unwrap();
+        // (The mover is said as the chain writes it.)
+        assert_eq!(
+            (read.motions[0].proposer.clone(), read.motions[0].you_moved),
+            (written(mover), true),
+            "{mover}"
+        );
+        assert!(
+            unions(&chain).unwrap()[0].motions[0].you_moved,
+            "{mover}: in the list of its unions"
+        );
+    }
+}
+
 /// The faults this catches: the account left out of a comparison (every
 /// vote, or every member, is the reader's; any union the node answers is
 /// the one asked about); every account whose name is hashed taken for
@@ -467,16 +570,35 @@ fn another_accounts_vote_votes_and_union_are_not_the_readers() {
     sign_in(HASHED);
     let read = union(&chain, "dockers").unwrap();
     assert_eq!((read.yours, read.motions[0].voted.as_str()), (0, ""));
+    // No member is the reader, and the motion (moved by the other account
+    // whose name is hashed) is not the reader's.
+    let marks = |read: &Union| {
+        (
+            read.members.iter().map(|m| m.you).collect::<Vec<_>>(),
+            read.motions[0].you_moved,
+        )
+    };
+    assert_eq!(marks(&read), (vec![false, false], false));
     assert!(unions(&chain).unwrap().is_empty());
+    // A member who did not move it: the other member's row is not its
+    // own, and the motion is not.
+    sign_in(READABLE);
+    let read = union(&chain, "dockers").unwrap();
+    assert_eq!(
+        (read.members[0].you, read.motions[0].you_moved),
+        (false, false)
+    );
     // Nobody is signed in: nobody's votes, nobody's vote; and a member
     // whose text is no account's is not "nobody".
     let answer = chain.answer(&union_query("dockers").unwrap());
     let nobody = read_union("dockers", "", &answer).unwrap();
     assert_eq!((nobody.yours, nobody.motions[0].voted.as_str()), (0, ""));
+    assert_eq!(marks(&nobody), (vec![false, false], false));
     let garbled = answer.replace(&written(OTHER_HASHED), "No Account");
     assert_ne!(garbled, answer);
     let nobody = read_union("dockers", "", &garbled).unwrap();
     assert_eq!((nobody.yours, nobody.motions[0].voted.as_str()), (0, ""));
+    assert_eq!(marks(&nobody), (vec![false, false], false));
     // A union of another account than the one asked about is refused,
     // whichever of the two has a name that is hashed.
     let kept = |account: &'static str| Kept {
@@ -493,12 +615,180 @@ fn another_accounts_vote_votes_and_union_are_not_the_readers() {
         let chain = Chain {
             unions: vec![kept(answered)],
             answers_with: Some(answered),
+            ..Chain::default()
         };
         let refused = union(&chain, asked_for)
             .expect_err(&format!("{asked_for} answered with {answered}'s union"));
         assert!(
             refused.contains("not the union that was asked about"),
             "{asked_for} answered with {answered}'s union: {refused}"
+        );
+    }
+}
+
+/// The fault this catches (gofractally/psibase#2718, the union's page:
+/// `site/main.js`, a member's row on a motion, whose seats are asked
+/// about, which union an event is about): the page took a member from the
+/// plugin, which the browser's host had worded with the member's NAME, and
+/// looked for it in the motion's record, which the page had read itself
+/// and which says the text of the member's NUMBER. For a member whose name
+/// is hashed the two are different texts: its vote was on no row, it was
+/// asked about its own seat, and a union whose name is hashed was not read
+/// again when its members changed. The plugin says the text of the number
+/// beside the account (`number`): the same however its answer was worded.
+#[test]
+fn an_account_is_said_with_the_text_of_its_number_however_the_answer_wrote_it() {
+    the_names_are_what_the_tests_take_them_for();
+    for names in [false, true] {
+        let chain = Chain {
+            unions: vec![
+                tradeunion(),
+                Kept {
+                    account: OTHER_HASHED,
+                    members: vec![(READABLE, 5), (HASHED, 7)],
+                    votes: vec![],
+                },
+            ],
+            names,
+            ..Chain::default()
+        };
+        sign_in(HASHED);
+        let read = union(&chain, "tradeunion").unwrap();
+        // Each member: as the answer wrote it, and the text of its number.
+        assert_eq!(
+            read.members
+                .iter()
+                .map(|m| (m.account.clone(), m.number.clone()))
+                .collect::<Vec<_>>(),
+            vec![
+                (READABLE.to_string(), READABLE.to_string()),
+                (worded(HASHED, names), written(HASHED)),
+                (worded(OTHER_HASHED, names), written(OTHER_HASHED)),
+            ],
+            "the answer worded with names: {names}"
+        );
+        assert_eq!(
+            (read.account.as_str(), read.number.as_str()),
+            ("tradeunion", "tradeunion")
+        );
+        // A union whose name is hashed: under the text it was asked for
+        // by, and with the one text of its number.
+        for asked_by in [OTHER_HASHED.to_string(), written(OTHER_HASHED)] {
+            let read = union(&chain, &asked_by).unwrap();
+            assert_eq!(
+                (read.found, read.account, read.number),
+                (true, asked_by, written(OTHER_HASHED)),
+                "the answer worded with names: {names}"
+            );
+        }
+        // The same where the reader's unions are listed.
+        assert_eq!(
+            unions(&chain)
+                .unwrap()
+                .iter()
+                .map(|u| (u.account.clone(), u.number.clone()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("tradeunion".to_string(), "tradeunion".to_string()),
+                (worded(OTHER_HASHED, names), written(OTHER_HASHED)),
+            ],
+            "the answer worded with names: {names}"
+        );
+        // An account with no union is still an account.
+        let none = union(&chain, HASHED).unwrap();
+        assert_eq!((none.found, none.number), (false, written(HASHED)));
+    }
+    // A member whose text is no account's has no number to say.
+    let chain = Chain {
+        unions: vec![tradeunion()],
+        ..Chain::default()
+    };
+    let answer = chain.answer(&union_query("tradeunion").unwrap());
+    let garbled = answer.replace(&written(OTHER_HASHED), "No Account");
+    assert_ne!(garbled, answer);
+    let read = read_union("tradeunion", HASHED, &garbled).unwrap();
+    assert_eq!(
+        read.members
+            .iter()
+            .map(|m| (m.account.as_str(), m.number.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (READABLE, READABLE),
+            (written(HASHED).as_str(), written(HASHED).as_str()),
+            ("No Account", "")
+        ]
+    );
+}
+
+/// The fault this catches (the mirror of the first one here): the plugin
+/// taking it that an answer always writes the text of a number, and
+/// finding the reader by comparing that with the text of the reader's own
+/// number. Through the browser's host the answer says NAMES, and a member
+/// whose name is hashed would again be nobody. What the reader is told is
+/// the same however the answer was worded.
+#[test]
+fn what_the_reader_is_told_is_the_same_however_the_answer_wrote_the_accounts() {
+    the_names_are_what_the_tests_take_them_for();
+    // (dockers' motion is moved by the member whose name is hashed.)
+    let dockers = || Kept {
+        account: "dockers",
+        members: vec![(HASHED, 3), (READABLE, 4)],
+        votes: vec![(HASHED, true)],
+    };
+    for names in [false, true] {
+        let chain = Chain {
+            unions: vec![tradeunion(), dockers()],
+            names,
+            ..Chain::default()
+        };
+        for (reader, row, yours, voted, moved) in [
+            (HASHED, 1, 16, "no", false),
+            (READABLE, 0, 12, "yes", true),
+            (OTHER_HASHED, 2, 20, "", false),
+        ] {
+            let mut marks = vec![false; 3];
+            marks[row] = true;
+            let told = |read: &Union| {
+                (
+                    read.members.iter().map(|m| m.you).collect::<Vec<_>>(),
+                    read.yours,
+                    read.motions[0].voted.clone(),
+                    read.motions[0].you_moved,
+                )
+            };
+            sign_in(reader);
+            assert_eq!(
+                told(&union(&chain, "tradeunion").unwrap()),
+                (marks.clone(), yours, voted.to_string(), moved),
+                "{reader}, the answer worded with names: {names}"
+            );
+            assert_eq!(
+                told(&unions(&chain).unwrap()[0]),
+                (marks, yours, voted.to_string(), moved),
+                "{reader}, in the list of its unions, the answer worded with names: {names}"
+            );
+        }
+        sign_in(HASHED);
+        let read = union(&chain, "dockers").unwrap();
+        assert_eq!(
+            (
+                read.yours,
+                read.motions[0].voted.as_str(),
+                read.motions[0].you_moved
+            ),
+            (3, "yes", true),
+            "the answer worded with names: {names}"
+        );
+        sign_in(READABLE);
+        let read = union(&chain, "dockers").unwrap();
+        assert_eq!(
+            (
+                read.yours,
+                read.motions[0].voted.as_str(),
+                read.motions[0].you_moved
+            ),
+            (4, "", false),
+            "the answer worded with names: {names}"
         );
     }
 }

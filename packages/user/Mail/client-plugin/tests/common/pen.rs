@@ -68,6 +68,11 @@ pub fn letter(from: &str, to: &str, id: Vec<u8>, time_ms: u64, subject: &str) ->
     }
 }
 
+/// The path, in a sender's files, of the letters for `to` (named from the account's number).
+pub fn file_for(to: &str) -> String {
+    mail_client_plugin::api::outbox_path(to).unwrap()
+}
+
 /// `from`'s file for `to` holds exactly these letters, sealed as Mail seals
 /// them, and the chain has the pair's notice.
 pub fn put(world: &mut World, from: &str, to: &str, letters_: &[Letter]) {
@@ -88,10 +93,9 @@ pub fn put(world: &mut World, from: &str, to: &str, letters_: &[Letter]) {
             .unwrap(),
         );
     }
-    world.files.insert(
-        (from.to_string(), format!("to/{to}")),
-        psio::to_pssz(&outbox),
-    );
+    world
+        .files
+        .insert((from.to_string(), file_for(to)), psio::to_pssz(&outbox));
     world.notices.insert((to.to_string(), from.to_string()));
 }
 

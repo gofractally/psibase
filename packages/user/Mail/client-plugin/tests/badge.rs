@@ -7,8 +7,10 @@
 
 mod common;
 
-use common::pen::{casts, hex, id, letter, put, reads, Cast, HASHED, READABLE, THEN, THEN_MS};
-use common::{Person, World, APP, NOW_MS};
+use common::pen::{
+    casts, file_for, hex, id, letter, put, reads, Cast, HASHED, READABLE, THEN, THEN_MS,
+};
+use common::{World, APP, NOW_MS};
 use mail_client_plugin::api::{Inbox, Letter, Outbox};
 use mail_client_plugin::badge as mail_badge;
 use psibase_client_plugin::badge::{Badge, Notice};
@@ -177,11 +179,11 @@ fn a_letter_that_could_not_be_opened_is_not_counted_by(c: Cast) {
     );
     let stray = world
         .files
-        .remove(&(c.carol.to_string(), format!("to/{}", c.alice)))
+        .remove(&(c.carol.to_string(), file_for(c.alice)))
         .unwrap();
     world
         .files
-        .insert((c.carol.to_string(), format!("to/{}", c.bob)), stray);
+        .insert((c.carol.to_string(), file_for(c.bob)), stray);
     world
         .notices
         .insert((c.bob.to_string(), c.carol.to_string()));
@@ -803,9 +805,6 @@ fn a_letter_opened_is_opened_however_the_host_writes_the_account() {
     let number = AccountNumber::from_text(name).unwrap().text();
     assert_ne!(number, name);
     let mut world = World::with(&[alice, name]);
-    world
-        .people
-        .insert(number.clone(), Person::written(name, &number));
     let (first, second) = (id([0, 0, 0x10], 1), id([0, 0, 0x20], 2));
     put(
         &mut world,
@@ -816,12 +815,6 @@ fn a_letter_opened_is_opened_however_the_host_writes_the_account() {
             letter(alice, name, second.clone(), THEN_MS + 1, "Two"),
         ],
     );
-    // (The node has one file and one notice for the account; this world keeps them by the text asked with.)
-    let file = world.files[&(alice.to_string(), format!("to/{name}"))].clone();
-    world
-        .files
-        .insert((alice.to_string(), format!("to/{number}")), file);
-    world.notices.insert((number.clone(), alice.to_string()));
     let unread = |inbox: &Inbox| -> Vec<(String, bool)> {
         let mut all: Vec<(String, bool)> = inbox
             .letters
@@ -832,11 +825,6 @@ fn a_letter_opened_is_opened_however_the_host_writes_the_account() {
         all
     };
     let both = |one: bool, two: bool| vec![("One".to_string(), one), ("Two".to_string(), two)];
-    // (ONE DEVICE: this world keeps a device's table by the text signed in with; the test carries it over.)
-    let carry = |world: &mut World, from: &str, to: &str| {
-        let table = world.devices[from].clone();
-        world.devices.insert(to.to_string(), table);
-    };
 
     // Under its NAME: two wait; "One" is opened.
     assert_eq!(unread(&world.inbox(name)), both(true, true));
@@ -845,14 +833,12 @@ fn a_letter_opened_is_opened_however_the_host_writes_the_account() {
         .again(name, "mark_read", psio::to_pssz(&(hex(&first),)))
         .unwrap();
     // Under its NUMBER: "One" is opened and one waits.
-    carry(&mut world, name, &number);
     assert_eq!(unread(&world.inbox(&number)), both(false, true));
     assert_eq!(badge_again(&mut world, &number).count, 1);
     // "Two" is opened under the NUMBER: under the NAME none waits.
     world
         .again(&number, "mark_read", psio::to_pssz(&(hex(&second),)))
         .unwrap();
-    carry(&mut world, &number, name);
     assert_eq!(unread(&world.inbox(name)), both(false, false));
     assert_eq!(badge_again(&mut world, name).count, 0);
 }
@@ -878,7 +864,7 @@ fn a_letter_made_here_is_first_seen_when_it_is_made_and_one_of_another_device_wh
         // ANOTHER DEVICE of bob's has written a letter dated at the end of time into bob's own file: this
         // device first sees it at this read, and it is ordered there, after the one made here.
         let held: Outbox =
-            psio::from_pssz(&world.files[&(c.bob.to_string(), format!("to/{}", c.alice))]).unwrap();
+            psio::from_pssz(&world.files[&(c.bob.to_string(), file_for(c.alice))]).unwrap();
         put(
             &mut world,
             c.bob,
@@ -892,12 +878,11 @@ fn a_letter_made_here_is_first_seen_when_it_is_made_and_one_of_another_device_wh
             )],
         );
         let mut both: Outbox =
-            psio::from_pssz(&world.files[&(c.bob.to_string(), format!("to/{}", c.alice))]).unwrap();
+            psio::from_pssz(&world.files[&(c.bob.to_string(), file_for(c.alice))]).unwrap();
         both.letters.extend(held.letters);
-        world.files.insert(
-            (c.bob.to_string(), format!("to/{}", c.alice)),
-            psio::to_pssz(&both),
-        );
+        world
+            .files
+            .insert((c.bob.to_string(), file_for(c.alice)), psio::to_pssz(&both));
         broker::set_now(NOW_MS - 1_800_000);
         assert_eq!(
             sent(&mut world),

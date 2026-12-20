@@ -9,7 +9,7 @@
 
 mod common;
 
-use common::pen::{casts, hex, id, letter, put, reads, Cast, THEN_MS};
+use common::pen::{casts, file_for, hex, id, letter, put, reads, Cast, THEN_MS};
 use common::{Prepared, World};
 use psibase_client_plugin::badge::Badge;
 use psibase_client_plugin::rt::testing as broker;
@@ -458,11 +458,11 @@ fn a_list_carries_a_letters_first_line_and_its_own_query_the_text() {
         );
         let stray = world
             .files
-            .remove(&(c.carol.to_string(), format!("to/{}", c.alice)))
+            .remove(&(c.carol.to_string(), file_for(c.alice)))
             .unwrap();
         world
             .files
-            .insert((c.carol.to_string(), format!("to/{}", c.bob)), stray);
+            .insert((c.carol.to_string(), file_for(c.bob)), stray);
         world
             .notices
             .insert((c.bob.to_string(), c.carol.to_string()));
@@ -728,11 +728,11 @@ fn the_pages_queries_are_answered_and_the_bytes_are_kept_for_its_tests() {
     );
     let stray = world
         .files
-        .remove(&(c.carol.to_string(), format!("to/{}", c.alice)))
+        .remove(&(c.carol.to_string(), file_for(c.alice)))
         .unwrap();
     world
         .files
-        .insert((c.carol.to_string(), format!("to/{}", c.bob)), stray);
+        .insert((c.carol.to_string(), file_for(c.bob)), stray);
     world
         .notices
         .insert((c.bob.to_string(), c.carol.to_string()));

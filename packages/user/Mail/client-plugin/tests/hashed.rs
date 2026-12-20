@@ -177,3 +177,176 @@ fn two_hashed_accounts_write_to_each_other() {
     assert_eq!((back.letters.len(), back.unopened), (1, 0));
     assert_eq!(back.letters[0].from, other);
 }
+
+/// The file of the hashed account's letters in a sender's files.
+const HASHED_FILE: &str = "to/_lahl5g6q6hxia";
+
+/// The files of `account` in this world, by their paths.
+fn files_of(world: &World, account: &str) -> Vec<String> {
+    world
+        .files
+        .keys()
+        .filter(|(owner, _)| owner == account)
+        .map(|(_, path)| path.clone())
+        .collect()
+}
+
+#[test]
+fn a_letter_is_found_however_the_host_writes_its_receiver() {
+    // THE RECEIVER IS ONE ACCOUNT under its name and under the text of its number: the host signs it in
+    // under either. (A sender types its name: `send` takes no `#` text.)
+    for signed_in in [HASHED, HASHED_NUMBER] {
+        let mut world = World::with(&[HASHED, "bob"]);
+        let letter = world.send("bob", HASHED, "Hello", "To you.", "").unwrap();
+        assert_eq!(letter.state, sent::SENT);
+        // ONE FILE, named from the account's number.
+        assert_eq!(files_of(&world, "bob"), [HASHED_FILE]);
+        let inbox = world.inbox(signed_in);
+        assert_eq!(
+            (inbox.letters.len(), inbox.unopened),
+            (1, 0),
+            "signed in as {signed_in}"
+        );
+        assert_eq!(
+            (inbox.letters[0].id.as_str(), inbox.letters[0].from.as_str()),
+            (letter.id.as_str(), "bob")
+        );
+    }
+}
+
+#[test]
+fn the_letters_sent_are_listed_once_and_a_file_that_is_no_accounts_is_not_read() {
+    let mut world = World::with(&[HASHED, "bob"]);
+    let one = world.send("bob", HASHED, "One", "the first", "").unwrap();
+    let two = world.send("bob", HASHED, "Two", "the second", "").unwrap();
+    assert_eq!((one.state, two.state), (sent::SENT, sent::SENT));
+    assert_eq!(files_of(&world, "bob"), [HASHED_FILE]);
+    let listed = |world: &mut World| -> Vec<(String, String, String)> {
+        let mut all: Vec<(String, String, String)> = world
+            .sent("bob")
+            .into_iter()
+            .map(|letter| (letter.subject, letter.id, letter.to))
+            .collect();
+        all.sort();
+        all
+    };
+    let both = vec![
+        ("One".to_string(), one.id.clone(), HASHED.to_string()),
+        ("Two".to_string(), two.id.clone(), HASHED.to_string()),
+    ];
+    assert_eq!(listed(&mut world), both);
+    // A FILE UNDER THE ACCOUNT'S NAME (not the name its number gives) is no account's file: its letters are
+    // not listed a second time, and the receiver is not shown them twice under either text.
+    let file = world.files[&("bob".to_string(), HASHED_FILE.to_string())].clone();
+    world
+        .files
+        .insert(("bob".to_string(), format!("to/{HASHED}")), file);
+    world.log.clear();
+    assert_eq!(listed(&mut world), both);
+    // (NOT READ: the vault was asked to open the two boxes of the one file, not four.)
+    let asked: Vec<&String> = world
+        .log
+        .iter()
+        .filter(|line| line.starts_with("vault bob "))
+        .collect();
+    assert_eq!(asked.len(), 1, "{:?}", world.log);
+    assert!(asked[0].ends_with(" 2"), "{}", asked[0]);
+    for signed_in in [HASHED, HASHED_NUMBER] {
+        assert_eq!(world.inbox(signed_in).letters.len(), 2, "{signed_in}");
+    }
+}
+
+#[test]
+fn a_reply_goes_to_the_file_the_first_letter_would() {
+    let mut world = World::with(&[HASHED, "bob"]);
+    world.send(HASHED, "bob", "First", "hello", "").unwrap();
+    let got = world.inbox("bob").letters[0].clone();
+    // bob answers whoever the letter says wrote it, and then writes to the account anew.
+    let answer = world
+        .send("bob", &got.from, "Re: First", "and back", &got.id)
+        .unwrap();
+    let anew = world.send("bob", HASHED, "Another", "again", "").unwrap();
+    assert_eq!((answer.state, anew.state), (sent::SENT, sent::SENT));
+    assert_eq!(files_of(&world, "bob"), [HASHED_FILE]);
+    for signed_in in [HASHED, HASHED_NUMBER] {
+        let inbox = world.inbox(signed_in);
+        let mut subjects: Vec<&str> = inbox.letters.iter().map(|l| l.subject.as_str()).collect();
+        subjects.sort();
+        assert_eq!(subjects, ["Another", "Re: First"], "{signed_in}");
+        let reply = inbox
+            .letters
+            .iter()
+            .find(|l| l.subject == "Re: First")
+            .unwrap();
+        assert_eq!(reply.in_reply_to, got.id);
+    }
+}
+
+#[test]
+fn no_two_accounts_have_one_file_and_a_files_name_needs_no_escaping() {
+    use mail_client_plugin::api::{outbox_account, outbox_name, outbox_path};
+    // A readable account's file is its name; a hashed account's is `_` and its number's 13 characters,
+    // whichever way it is written.
+    assert_eq!(outbox_name("bob").as_deref(), Some("bob"));
+    assert_eq!(outbox_name(READABLE).as_deref(), Some(READABLE));
+    assert_eq!(outbox_name(HASHED).as_deref(), Some("_lahl5g6q6hxia"));
+    assert_eq!(
+        outbox_name(HASHED_NUMBER).as_deref(),
+        Some("_lahl5g6q6hxia")
+    );
+    assert_eq!(outbox_path(HASHED).as_deref(), Some(HASHED_FILE));
+    // AN ACCOUNT NAMED AS THE HASHED ONE'S NUMBER READS (the 13 characters are a name too) is another
+    // account, and its file is another file.
+    let alike = "lahl5g6q6hxia";
+    let (it, hashed) = (
+        AccountNumber::from_text(alike).unwrap(),
+        AccountNumber::from_text(HASHED).unwrap(),
+    );
+    assert_ne!(it, hashed);
+    assert_ne!(outbox_name(alike), outbox_name(HASHED));
+    // Every file's name gives its own account back, and no other name does.
+    let all = [
+        "bob",
+        READABLE,
+        HASHED,
+        HASHED_NUMBER,
+        alike,
+        "a-long-name-of-somebody1",
+        "a",
+        "x-1",
+    ];
+    for account in all {
+        let name = outbox_name(account).unwrap();
+        assert_eq!(
+            outbox_account(&name).and_then(|text| AccountNumber::from_text(&text)),
+            AccountNumber::from_text(account),
+            "{account}"
+        );
+        // (What an address takes as it is: letters, digits, `-` and `_`.)
+        assert!(
+            name.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'),
+            "{name}"
+        );
+        for other in all {
+            assert_eq!(
+                outbox_name(other) == Some(name.clone()),
+                AccountNumber::from_text(other) == AccountNumber::from_text(account),
+                "{account} and {other}"
+            );
+        }
+    }
+    // What is no primary account's text has no file; a name that is not the one an account's number gives
+    // is no account's file.
+    for none in ["", "Bob", "bob+1", "_bob", "#", "a/b", ".."] {
+        assert_eq!(outbox_name(none), None, "{none:?}");
+    }
+    for none in [HASHED, HASHED_NUMBER, "_bob", "_", "", "Bob", "bob+1"] {
+        assert_eq!(outbox_account(none), None, "{none:?}");
+    }
+    assert_eq!(
+        outbox_account("_lahl5g6q6hxia").as_deref(),
+        Some(HASHED_NUMBER)
+    );
+    assert_eq!(outbox_account("bob").as_deref(), Some("bob"));
+}
