@@ -213,6 +213,16 @@ const press = async (view, selector, what, at) => {
     let covering = await over();
     for (const end = Date.now() + 3000; covering && Date.now() < end; covering = await over()) await pause(100);
     if (covering) red(`SOMETHING ELSE IS DRAWN OVER IT: ${what}: "${label}" is under ${covering}`);
+    // (A thing in a frame: the WINDOW must show that frame at that point. Home loads an app's frame before it brings
+    // it on, and what is in a frame that is not yet on is drawn for nobody: a press there reaches Home, not the app.
+    // It is waited for, as a person waits for the page to appear.)
+    const holder = typeof view.frameElement === "function" && view !== p.mainFrame() ? await view.frameElement().catch(() => null) : null;
+    if (holder) {
+        const shown = () => holder.evaluate((frame, [px, py]) => document.elementFromPoint(px, py) === frame, [x, y]).catch(() => false);
+        let on = await shown();
+        for (const end = Date.now() + T; !on && Date.now() < end; on = await shown()) await pause(100);
+        if (!on) red(`ITS FRAME IS NOT WHAT THE WINDOW SHOWS THERE: ${what}: "${label}"`);
+    }
     await p.mouse.click(x, y);
     return label;
 };
@@ -382,27 +392,19 @@ const openNifty = async (who, homePage) => {
     const how = await until("Nifty in Home's frame, or the store's page of it", async () => {
         if (niftyIn(homePage)) return "Home opened the page at once";
         const store = homePage.frames().find((f) => hostOf(f) === `appstore.${root}`);
-        if (store && (await store.locator("button:has-text('Add app')").isVisible().catch(() => false))) return `the store's page of it, "${await press(store, "button:has-text('Add app')", "the store's page of Nifty")}"`;
+        // (The store draws "Add app" before it knows who is signed in, and keeps it disabled until then: it is
+        // pressed once it can be, as a person waits for a dimmed button.)
+        const add = store?.locator("button:has-text('Add app')");
+        if (add && (await add.isVisible().catch(() => false)) && (await add.isEnabled().catch(() => false))) return `the store's page of it, "${await press(store, "button:has-text('Add app')", "the store's page of Nifty")}"`;
     });
-    // (After "Add app" Home opens the place the link named by itself. The store's button has been seen to do
-    // nothing when it is pressed in the moment it is drawn: where the store still offers it five seconds on, it is
-    // pressed again, as a person would, and the step's line says how many presses it took.)
-    let presses = how.startsWith("the store") ? 1 : 0;
-    for (let waited = 0; presses && !niftyIn(homePage) && waited < 30000; waited += 250) {
-        await pause(250);
-        if (waited % 5000 !== 4750) continue;
-        const store = homePage.frames().find((f) => hostOf(f) === `appstore.${root}`);
-        if (store && (await store.locator("button:has-text('Add app')").isVisible().catch(() => false))) {
-            await press(store, "button:has-text('Add app')", "the store's page of Nifty");
-            presses += 1;
-        }
-    }
+    // (After "Add app" Home opens the place the link named by itself; where it has not in a while, the link is followed again.)
+    for (const end = Date.now() + 15000; !niftyIn(homePage) && Date.now() < end; ) await pause(250);
     if (!niftyIn(homePage)) await homePage.goto(`${HOME}/@${APP}/`);
     const view = await until("Nifty in Home's frame", async () => niftyIn(homePage));
     await pageUp(view, who.name);
     const onTheWay = asked(who).slice(before);
     check(onTheWay.length <= 1 && onTheWay.every((a) => a === "get@vault"), `the passkey was asked for on the way: ${onTheWay.join(", ")}`);
-    return { view, said: `${how}${presses > 1 ? ` (pressed ${presses} times: the first press did nothing)` : ""}; in Home's frame; the passkey was asked for ${onTheWay.length} time(s) on the way${onTheWay.length ? ` (${onTheWay.join(", ")})` : ""}` };
+    return { view, said: `${how}; in Home's frame; the passkey was asked for ${onTheWay.length} time(s) on the way${onTheWay.length ? ` (${onTheWay.join(", ")})` : ""}` };
 };
 /** What a page at rest is held to: nothing marked, nothing said, no notice over it. */
 const atRest = (d, whose) => {
