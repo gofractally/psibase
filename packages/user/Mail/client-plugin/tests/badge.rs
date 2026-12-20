@@ -7,8 +7,8 @@
 
 mod common;
 
-use common::pen::{casts, hex, id, letter, put, reads, Cast, THEN, THEN_MS};
-use common::{World, APP, NOW_MS};
+use common::pen::{casts, hex, id, letter, put, reads, Cast, HASHED, READABLE, THEN, THEN_MS};
+use common::{Person, World, APP, NOW_MS};
 use mail_client_plugin::api::{Inbox, Letter, Outbox};
 use mail_client_plugin::badge as mail_badge;
 use psibase_client_plugin::badge::{Badge, Notice};
