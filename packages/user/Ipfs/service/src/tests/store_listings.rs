@@ -55,10 +55,9 @@ fn cards(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
 
 /// The apps of the production set whose packages carry a listing, each
 /// under the name the dock gives it (rust/psibase_client_plugin/apps.txt:
-/// `ipfs` is "Files", `tokens` is "Wallet"). `tokens`, `ipfs`, `vserver`
+/// `ipfs` is "Files", `tokens` is "Wallet", `nft` is "Nifty"). `tokens`, `ipfs`, `vserver`
 /// and `nft` are listed by the AppStore package's scripts, sent as
 /// those accounts: their packages cannot name the store (STORE.md).
-/// (`nft` is not in the dock's list: it is called what its listing says.)
 /// Not `profiles`: its pages are kept in `sites`, and the store lists an
 /// app with a site in Files.
 /// `chat`, `teams`, `mail` and `forum`: the four apps a network made by
