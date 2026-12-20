@@ -172,6 +172,8 @@ each("a message whose time is no date, between two that have one: all three are 
         const plans = [line(BOBBY, first, "Seeds are ordered."), line(CAROL, at, "Mine has an odd clock."), line(me, last, "Thank you both.")];
         const page = await open(layerOf(me, { plans }));
         await page.page.openConversation("plans");
+        // (Nothing failed on the way: every row was drawn, none stood in for.)
+        assert.deepEqual(page.failures, [], what);
         assert.doesNotMatch(page.root.textContent, NEVER, what);
         // One day line, above the first: the one in the middle has none of its own and the one after it is still under
         // Today. Each has its writer's name and its time; the one in the middle has the place for a time, with nothing in it.
@@ -256,4 +258,164 @@ each("a thread's own pane: an answer with no date is drawn with its words and no
         ["message", "Carol Reed", clockOf.format(noon(0) + MIN), "The south one."],
         ["message", "Carol Reed", "", "Or the north."],
     ]);
+});
+
+// ---- a row that cannot be drawn ----
+//
+// The plugin reads every member's file as typed records and the host hands the page JSON made by the plugin's own
+// schema, so no member can put a value of the wrong kind in a field. A field of the wrong kind stands here for
+// ANY reason one row's drawing throws (a fault of the page's own, say): what is held is that one row says so and
+// everything around it is drawn.
+
+/** What the machinery says of `fault` (made here by the same engine, so its words are never written down twice). */
+const saidOf = (fault) => {
+    try {
+        fault();
+    } catch (error) {
+        return error.message;
+    }
+    throw new Error("nothing was thrown");
+};
+/** Something whose name cannot be read: its row cannot be drawn. */
+const unnamed = (thing) => Object.defineProperty(thing, "name", { get: () => { throw new Error("a name that cannot be read"); } }); // prettier-ignore
+/** The notice as it is on the page: [its sentence, what is under its Details ("" where it has none)]. */
+const noticeOf = (page) => {
+    const notice = page.body.children.find((el) => el.getAttribute("id") === "notice");
+    if (!notice) return null;
+    const behind = notice.querySelector("details");
+    return [notice.nodes[0].textContent, behind ? words(behind.querySelector("p")) : ""];
+};
+
+test("one row, drawn or said not to be: what was drawn is handed on as it is; what cannot be is stood in for, and what the machinery said is told", () => {
+    const made = { a: "row" };
+    const calls = [];
+    assert.equal(rows().row(() => made, () => calls.push("instead"), (error) => calls.push(error)), made); // prettier-ignore
+    assert.deepEqual(calls, []);
+    const thrown = new Error("this row cannot be made");
+    const stood = { a: "plain row" };
+    assert.equal(rows().row(() => { throw thrown; }, () => stood, (error) => calls.push(error)), stood); // prettier-ignore
+    assert.deepEqual(calls, [thrown]);
+});
+
+each("a message that cannot be drawn, between two that can: its row says so, the others are drawn as ever, and what the machinery said is under the notice's Details", async (me) => {
+    const at = noon(0);
+    const plans = [line(BOBBY, at, "Seeds are ordered."), line(CAROL, at + MIN, "This one cannot be drawn.", { mentions: null }), line(me, at + 2 * MIN, "Thank you both.")];
+    const detail = saidOf(() => null.includes(me));
+    const page = await open(layerOf(me, { plans }));
+    // (Nothing is wrong with the conversation the page opens in: no row says anything, and nothing is told.)
+    assert.equal(page.all(".unshown").length, 0);
+    assert.equal(noticeOf(page), null);
+    await page.page.openConversation("plans");
+    assert.deepEqual(drawn(page, ".main"), [
+        ["day", "Today"],
+        ["message", "Bobby Stone", clockOf.format(at), "Seeds are ordered."],
+        ["event unshown", "This message cannot be shown."],
+        ["message", "Me Myself", clockOf.format(at + 2 * MIN), "Thank you both."],
+    ]);
+    // The rest of the page is there: the teams, the lists, the title, the box to write in.
+    assert.deepEqual(page.all(".rail .team").map((team) => team.getAttribute("aria-label")), ["Garden Club", "Create a team"]);
+    assert.deepEqual(page.all(".side .channels .name").map(words), ["general", "plans"]);
+    assert.equal(words(page.all(".main > header h2")[0]), "# plans");
+    assert.equal(page.all(".main form.composer textarea").length, 1);
+    // What the machinery said: under the notice's Details and on the console, and not in the row.
+    assert.deepEqual(noticeOf(page), ["This message cannot be shown.", detail]);
+    assert.deepEqual([page.page.state.notice, page.page.state.noticeDetail], ["This message cannot be shown.", detail]);
+    assert.deepEqual(page.failures, [`TypeError: ${detail}`]);
+    // Drawn again (something arrived), the row still says so, and nothing is told a second time.
+    page.page.state.notice = "";
+    await page.page.openConversation("plans");
+    assert.equal(page.all(".main .unshown").length, 1);
+    assert.equal(page.page.state.notice, "");
+    assert.equal(page.failures.length, 1);
+});
+
+each("in a thread: a first message that cannot be drawn, and an answer that cannot; the rest of the thread is drawn", async (me) => {
+    const at = noon(0);
+    const root = line(BOBBY, at, "Which bed?", { mentions: 7 });
+    const replies = [line(CAROL, at + MIN, "The south one.", { parent: root.id }), line(CAROL, at + 2 * MIN, "Or the north.", { parent: root.id, pictures: null }), line(me, at + 10 * MIN, "South.", { parent: root.id })];
+    const page = await open(layerOf(me, { plans: [line(BOBBY, at, "Hello.")] }, { thread: async () => ({ root, replies }) }));
+    await page.page.openConversation("plans");
+    await page.page.openThread("plans", root.id);
+    assert.deepEqual(drawn(page, ".thread"), [
+        ["event unshown", "This message cannot be shown."],
+        ["day", "3 replies"],
+        ["message", "Carol Reed", clockOf.format(at + MIN), "The south one."],
+        ["event unshown", "This message cannot be shown."],
+        ["message", "Me Myself", clockOf.format(at + 10 * MIN), "South."],
+    ]);
+    assert.equal(page.all(".thread form.composer textarea").length, 1);
+    assert.equal(page.failures.length, 2);
+});
+
+each("a change of how long messages are kept, whose row cannot be drawn: it says so, and the messages around it are drawn", async (me) => {
+    const at = noon(0);
+    const change = Object.defineProperty(line(BOBBY, at + MIN, "", { history: 30 }), "author", { get: () => { throw new Error("an author that cannot be read"); } }); // prettier-ignore
+    const plans = [line(BOBBY, at, "Before."), change, line(CAROL, at + 2 * MIN, "After."), line(CAROL, at + 3 * MIN, "", { history: 7 })];
+    const page = await open(layerOf(me, { plans }));
+    await page.page.openConversation("plans");
+    assert.deepEqual(drawn(page, ".main"), [
+        ["day", "Today"],
+        ["message", "Bobby Stone", clockOf.format(at), "Before."],
+        ["event unshown", "This message cannot be shown."],
+        ["day", "Today"],
+        ["message", "Carol Reed", clockOf.format(at + 2 * MIN), "After."],
+        ["event", "Carol Reed set history to 7 days"],
+    ]);
+    assert.deepEqual(page.failures, ["Error: an author that cannot be read"]);
+});
+
+each("Saved, Threads, Drafts: an entry that cannot be drawn says so in the list's own words, and the entries around it are listed", async (me) => {
+    const at = noon(0);
+    const entry = (text, more) => Object.assign({ conversation: "plans", line: line(BOBBY, at, text) }, more);
+    const lists = {
+        saved: [entry("Kept one."), entry("Kept, and not drawn.", { conversation: null }), entry("Kept three.")],
+        threads: [{ conversation: "plans", root: line(BOBBY, at, "Which bed?"), last: line(CAROL, at + MIN, "South.") }, { conversation: null, root: line(BOBBY, at, "Not drawn."), last: null }],
+        drafts: [{ conversation: null, text: "Not drawn." }, { conversation: "general", text: "Half a sentence" }],
+    };
+    const page = await open(layerOf(me, {}, { saved: async () => lists.saved, threads: async () => lists.threads, drafts: async () => lists.drafts }));
+    const listed = async (kind) => (await page.page.openList(kind), page.all(".main .entries > li").map((entry) => [entry.children[0].className, words(entry)]));
+    assert.deepEqual(await listed("saved"), [
+        ["entry", "# plansBobby Stone Kept one."],
+        ["event unshown", "This message cannot be shown."],
+        ["entry", "# plansBobby Stone Kept three."],
+    ]);
+    assert.deepEqual(await listed("threads"), [
+        ["entry", `# plansBobby Stone Which bed?Carol Reed South.${rows().ago(at + MIN, " · ")}`],
+        ["event unshown", "This thread cannot be shown."],
+    ]);
+    assert.deepEqual(await listed("drafts"), [
+        ["event unshown", "This draft cannot be shown."],
+        ["entry", "# generalHalf a sentence"],
+    ]);
+    // (The list's title and the lists beside it are there.)
+    assert.equal(words(page.all(".main > header h2")[0]), "Drafts & sent");
+    assert.deepEqual(page.all(".side .channels .name").map(words), ["general", "plans"]);
+    assert.equal(page.failures.length, 3);
+});
+
+each("the lists at the side: a channel and a teammate whose row cannot be drawn say so, cannot be pressed, and the rows around them are drawn", async (me) => {
+    const layer = layerOf(me, { general: [line(BOBBY, noon(0), "Hello.")] });
+    const team = await layer.team();
+    team.channels.splice(1, 0, unnamed({ id: "odd", about: "", joined: true, members: [me], unread: 0, draft: false }));
+    team.direct.unshift(unnamed({ id: `@${CAROL}`, account: CAROL, here: null, unread: 0 }));
+    const page = await open(layer);
+    const rowsOf = (list) => page.all(`.side .${list} > li > button`).map((button) => [words(button), button.hasAttribute("disabled")]);
+    assert.deepEqual(rowsOf("channels"), [["#general", false], ["This channel cannot be shown.", true], ["#plans", false], ["Add channels", false]]); // prettier-ignore
+    assert.deepEqual(rowsOf("direct"), [["This person cannot be shown.", true], ["BSBobby Stone", false], ["Invite people", false]]); // prettier-ignore
+    // The conversation is drawn beside them, and the side's own rows above them.
+    assert.deepEqual(drawn(page, ".main").map((row) => row.at(-1)), ["Today", "Hello."]);
+    assert.deepEqual(page.all(".side .nav > li > button").map(words), ["Threads", "Drafts & sent", "Saved"]);
+    // (Two rows could not be drawn: each is told once.)
+    assert.deepEqual(page.failures, ["Error: a name that cannot be read", "Error: a name that cannot be read"]);
+});
+
+each("the teams at the edge: a team whose button cannot be drawn says so, cannot be pressed, and the teams around it are there", async (me) => {
+    const teams = [{ id: "t1", name: "Garden Club" }, unnamed({ id: "t2" }), { id: "t3", name: "book circle" }];
+    const page = await open(layerOf(me, { general: [line(BOBBY, noon(0), "Hello.")] }, { teams: async () => teams }));
+    assert.deepEqual(
+        page.all(".rail > button").map((button) => [words(button), button.getAttribute("aria-label"), button.hasAttribute("disabled")]),
+        [["GC", "Garden Club", false], ["?", "This team cannot be shown.", true], ["BC", "book circle", false], ["", "Create a team", false]], // prettier-ignore
+    );
+    assert.deepEqual(drawn(page, ".main").map((row) => row.at(-1)), ["Today", "Hello."]);
+    assert.deepEqual(noticeOf(page), ["This team cannot be shown.", "a name that cannot be read"]);
 });
