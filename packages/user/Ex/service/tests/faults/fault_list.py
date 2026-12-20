@@ -656,6 +656,15 @@ EQUIVALENT = [
 # LE2, LE28 `lend-earn-settle` steps 7 and 10, I1'; LE2b its events; LE27 I11; CV2 `least-cover-partial` and CV3
 # `least-cover-whole` step 9; CV8 `cover-step-whole` step 8, I9 and I10; K9 `hold-cannot-cover` step 7, `fault:
 # cover`; LE47 the own vector `notice-earns-nothing-beside-earning` step 16; LE29 `lend-leave-free` step 17.
+# 2026-12-19, A COVER AND THE BOOK'S LEVELS (FAULTS_FAR, 7), on the first machine, the tree at debdba3dd8, one
+# build and one filtered test each: ALL 7 RED. The far-ask plays (`tests/src/far.rs`, the model's answers written
+# when the test runs): LV2, the reading before 19 Dec: with the ask at the grid's top, step 12, `cover` is refused
+# `nothing to cover` where the model makes two steps that sell nothing (the play with no ask passes before it);
+# LV3 the same by the other door; LV1: the plays with the ask at the top and at 10,000,000 pass (ruling A stands
+# alone) and with the ask at 600,000 the cover sends 4 transfers where the model sends none: 11 atoms for
+# 6,600,704. LV5: `cover` answers 2 where the model buys 24,919 atoms of the ask at the pool's price and answers 1.
+# LV4 (the accumulator set by hand): `cover` is `overflow`. LV6 (by hand): the taker's take is accepted. LV5s:
+# `cover-step-levels` step 11, 2 transfers for 8 (no bid taken).
 RED_WITH_2F = ['Q%d' % i for i in range(1, 17)]
 RED_BEFORE_2F = ['W1', 'W2', 'W3', 'W4', 'O1', 'O2', 'O3', 'CR1', 'CR2', 'CR3', 'T1', 'T2', 'T4', 'T5']
 # `--todo`: the rest of 2f, then what of 2a and 2b never ran, then the 14 to run again.

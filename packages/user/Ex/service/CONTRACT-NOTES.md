@@ -1475,11 +1475,120 @@ kept excess (`DUE[t]` within one excess of 2^64: ExcessFitUnasked, ExcessKeptDro
 K3's search whose step fails. The service's lines for them are the model's lines, read side by side;
 no test of the service runs them.
 
+## A cover and the book's levels: rulings A, B and D of 19 Dec (the model's c75c421046, its note 25)
+
+The merge of the model at c75c421046 is d0649d46db: a pure merge, six files of the model, NO VECTOR
+MOVED (229 by the model's tool before and after). The text: `actions-2.md` at K4, the dated line "A
+COVER TAKES A LEVEL ONLY WHEN THE POOL'S LEG HAS REACHED ITS PRICE", and at K6; the coordinator's
+summary and that line agree. No declared shape changes: no action, result, event or row.
+
+WHAT IS BUILT (`rules/debt.rs`, `Act::sale`, under `SaleOpts::cover`; `math::sell_within`), in the
+sale of a COVER step only (K1, K1b, K1c, `cover`, rule 16b's covers). `payBack`'s own sale and rule
+9's takes keep their limits and are untouched.
+
+- B, THE POOL'S OWN REACH. In a round whose pool leg traded nothing, the best level at price `P` is
+  taken only if the pool leg that `P` ALONE allows trades nothing more (the floor and the collateral
+  set aside): a buy: `quote_floor(X - 1, P) < Y + dy(1)`; a sell: with `dx` the largest for which
+  `quote_ceil(X + dx, P) <= Y - dy(dx)`, `dy(dx) = 0`. Else the sale ENDS there, as on an empty book.
+  So an order of a third party at a price worse than the pool's never changes a cover step.
+- A, NO LEVEL. At a level so reached of which not one atom can be traded (what is left does not pay
+  one atom with its fee, or all that can be sold raises under one quote atom), the book is EMPTY for
+  the rest of this sale: the next round is the pool alone. The sale is out of collateral only where
+  a pool leg could be made and what is left pays for none of it.
+- D, A LEVEL WHOSE FIGURES WOULD NOT TAKE THE FILL. Before a cover's fill the four adds it makes are
+  asked (the generation's accumulator, its `due`, the market's `unclaimed`, the fee pot); if one
+  would pass its type the level is no level, as A. A sale that is no cover's, and a take, are the
+  sender's own action: their fill answers `overflow` as before.
+- UNDER THE SERVICE'S RULE AT K5 AND K6 (H) THIS ENDS A FALSE EVENT 19. Before, a third party's ask
+  far above the pool's price, met by a cover whose pool leg could not sell, made the trial read "the
+  sale of all its collateral would not pay its debt": no step, `cover` answered `nothing to cover`,
+  and event 19 said the position's WHOLE debt as the shortfall for a position worth more than it
+  owed. With B that level is not looked at: the steps are made (they sell nothing), no event.
+- NO READ MORE: B is worked out on the pool row in hand, D on the generation's row the leg already
+  holds and the pool row in hand.
+- THE ALARM IS THE MODEL's (`More::dry`, its step check), not a text or an event of the service.
+
+19 Dec 2026, ONE DATED LINE ABOUT THE TESTS: THE FAR-LEVEL PLAYS STAND ON A STATE THE MODEL'S OWN
+CHECKER FAILS TODAY, AND ARE TESTED ANYWAY. A cover reaches a level beyond the pool's price only
+where the pool can sell none of the token, and the one door to that is the pool's floor, which a
+provider's whole exit beside standing debt still reaches: I16 does not hold from the clock step that
+pays the exit, and the cover that is due there sells nothing. The exit slice's rule (ruling C) is to
+make the state unreachable and is not built. Until it is, the three rulings can be seen nowhere else,
+and a service without them says the false event 19 exactly there; so the plays run now. What keeps
+the exception from outliving its reason: each play first asserts that the model's own CHECKED run of
+it fails by I16 at exactly the clock step that pays the exit (`far::modelled`), and only then is the
+stage 2 driver's I16 audit off from that step on, by the named switch `driver2::I16Off`. The day
+ruling C is in the model that assertion is red, the switch goes, and the plays are turned as the
+model's are. Every other audit and every comparison of the driver stays on in them.
+
+### The tests (`tests/src/far.rs`)
+
+Each play is written as a vector WITHOUT answers; the model of this tree writes the answers when
+the test runs (`ex_model::vector::write_unchecked`, the service's rule set in the model by
+`config.noBooking`), and the stage 2 driver plays the result: every step's refusal, answer,
+transfers and events compared. NOTHING IS PINNED TO A FILE. The market is the model's: base
+precision 6 (the base floor is 1,000,000 atoms), quote precision 4, pool 5,000,000 and 500,000,000,
+fee 1000, the fast exit queue. Ann sells 100,000 base on margin (63,760 borrowed) and takes out to
+the margin limit; the provider leaves; one clock step leaves the pool at its base floor.
+
+- `an_order_worse_than_the_pool_never_changes_a_cover` (the model's test of that name and its
+  `under_the_service_rule_a_far_ask_says_no_shortfall`): five plays, with no ask, an ask of 3,000
+  at the grid's top, at 10,000,000, at 600,000, and 100,000 at 105. In each `cover` answers 2 with
+  two steps that sell nothing, a spot sale's K1 makes the same two and K1a ends the sale, and no
+  event 19 is said; the model's answers of the cover and of the sale are THE SAME in all five.
+- `a_level_the_pools_price_has_reached_is_taken`: an ask at 99.5 that a take has brought the
+  pool's price to; at the floor `cover` buys 24,919 atoms of it for 2,479,441.
+- `a_level_whose_figures_would_not_fit_is_no_level_for_a_cover`: that state with ONE THING SET BY
+  HAND, the level's accumulator one under the top of a u128 (the tester writes the row between
+  blocks; NO PLAY IS KNOWN TO BRING ONE THERE: this is not a state reached by actions, and it is
+  the model's own way of holding ruling D). `cover` answers 2 and sells nothing, three hourly pokes
+  and a bystander's deposit are taken. The answers after the hand's write are those of the model's
+  typed test, written out.
+- `a_takers_own_take_at_a_level_that_would_not_fit_is_overflow`: a market with nothing owed, an ask
+  at 101, its accumulator set by hand: a take up to 101 is refused `overflow`, nothing moved.
+
+THE WHOLE SUITES at debdba3dd8 (the first machine, 19 Dec): `ex service` 321 passed in 343.0 s (the
+four of `far.rs` among them; 147 of 153 stage 2 vectors played, the same six model-only ones not),
+`ex upgrade` 1 passed in 55.1 s. The model's tool: 229 shared and 11 own vectors, 0 failed.
+
+PLANTED, each seen red on debdba3dd8 and put back (the list's `FAULTS_FAR`, 7 of 7):
+
+| the plant | the model's | red by |
+|---|---|---|
+| LV2: rulings A and B out, the whole reading before 19 Dec | LevelEndsCover | the play with the ask at the grid's top: `cover` is `nothing to cover` where the model makes two steps that sell nothing (the false shortfall's branch); the play with no ask passes |
+| LV1: ruling B out alone | CoverPaysAnyLevel | the play with the ask at 600,000: 11 atoms paid 6,600,704 where the model sends nothing; the plays with the ask at the top and at 10,000,000 PASS under it: ruling A's line alone holds them |
+| LV3: an unreached level ends the sale as out of collateral | none | the ask at the top: `nothing to cover` |
+| LV5, LV5s: ruling B too far (no ask, no bid is ever reached) | none | the reached level's play (`cover` answers 2 for 1); `cover-step-levels` step 11 |
+| LV4: ruling D out (by hand) | LevelFigureUnasked | `cover` is `overflow` |
+| LV6: a fill never refuses (by hand) | none | the taker's take at the level is accepted |
+
+RULING A HAS NO PLANT OF ITS OWN: taken out alone, with B in force, nothing here or in the model
+reaches its line (LV2 takes both out; LV1 shows A standing when B is gone). `DryCoverUnsaid` has no
+twin: the alarm is the model's.
+
+NOT HELD BY ANY PLAY, read beside the model's lines: ruling A's line with ruling B in force (a level
+the pool's price HAS reached of which nothing can be paid, at a pool that sells nothing; the model
+has no play of it either); the three other adds ruling D asks; ruling B for a cover that SELLS at
+the quote floor (the mirrored side, which the model's play did not reach).
+
 ### NEXT, from the coordinator's messages (19 Dec), each a sitting of its own, nothing of it built
 
-1. NOT BUILT, the model has not decided them (its list, items 23 and 24): a stop code 5 for a pool
-   leg that ends because the token is all lent; anything about the far level; a bound for the read
-   of the sender's orders on borrow's refusal path (`lend::lender_text`, left as it is).
-2. Stage 1's own `cancelAll` port and its page's `more` (5c7c2ddbbf): by a later merge; the upgrade
-   test's starting package is built again from it then.
-3. Head merged down the stack (stage 1, the model, then this tree), when the coordinator says.
+1. BY LATER MERGES OF THE MODEL's BRANCH, each when the coordinator gives its hash (the service
+   follows the model; `claude/exchange` is never merged here directly):
+   - ruling C and a new ruling (6): the exit slice cut by I16, K1c after a clock step whose slice
+     paid, one reading of the debt limit `R[t] - floor[t]`; a take's pool leg that sells token `t`
+     ends where `R[t] - floor[t] = SD[t]` (partly filled, 9b's stop code), a cover never stopped by
+     it. WITH IT THE FAR-LEVEL PLAYS TURN: `far::modelled` goes red and `driver2::I16Off` goes.
+   - stage 1's ccabd24c1e: the order row loses `taken`, `orderChanged` has eleven fields, an
+     order's earned figure is `floor(s x (acc - acc0) / 2^64)`; the model's fault numbers after
+     `ClaimKeepsAcc0` move by one; head 47f386a4ab comes with it (a tester's tools:
+     `/Users/dlarimer/agents/app/head-tools/47f386a4ab`, a source to copy from). The upgrade test's
+     starting package is built again from that stage 1 then, and stage 1's `cancelAll` port and its
+     page's `more` come with it.
+   - stage 2's `claimExit` in the same shape (pays what is unclaimed, `acc0 := acc`; the lifetime
+     `taken` leaves the exit row, its event and its answer).
+   - a vector, played by actions, of `claimDue` with both tokens due and one row short: the unit
+     test on a state written by hand and its plant DU12b give way to it.
+2. NOT BUILT, the model has not decided them: a stop code 5 for a pool leg that ends because the
+   token is all lent; a bound for the read of the sender's orders on borrow's refusal path
+   (`lend::lender_text`, left as it is).
