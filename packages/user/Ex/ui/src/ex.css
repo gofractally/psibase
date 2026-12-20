@@ -93,7 +93,7 @@ tr[data-mark]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .edge{stroke:var(--ink2);stroke-width:1.5;stroke-dasharray:2 4} .markline{stroke:var(--ink)}
 #zooms[hidden],#ivals[hidden],#rtok[hidden],#punit[hidden]{display:none}
 #poolchart{height:250px;margin:6px 0 0;position:relative} #poolchart svg{display:block;width:100%;height:100%}
-.pooltools{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 12px 0;flex-wrap:wrap} #poolread{font-size:12px;color:var(--ink2)} #poolread b{color:var(--ink);font-weight:550;margin-right:10px} #ohlc.wrap{white-space:normal;line-height:20px}
+#poolread{font-size:12px;color:var(--ink2)} #poolread b{color:var(--ink);font-weight:550;margin-right:10px} #ohlc.wrap{white-space:normal;line-height:20px}
 .key{display:inline-flex;align-items:center;gap:6px;margin-right:14px;color:var(--ink2)} .key svg{flex:none} .key b{margin:0}
 
 /* book + trades */
@@ -314,4 +314,21 @@ td.wrap{white-space:normal}
 @media (max-width:700px){
   #chart .phead{padding-left:8px;padding-right:8px}
   #zooms{flex:1 1 100%;gap:0} #zooms button{flex:1 1 0;min-width:0;padding:0}
+}
+/* THE POOL TAB NEVER SCROLLS INSIDE ITS PANE: the figures and the buttons are always in view, the charts take the height
+   that is left over; a pool with no history says so in one line. The token its figures are said in is chosen beside the tabs. */
+#account .phead{gap:4px} #atabs{flex:0 1 auto;min-width:0} #aunit{flex:none;margin-left:auto}
+#acct.poolpane{display:flex;flex-direction:column}
+#acct.poolpane>*{flex:none}
+#acct.poolpane>#poolread{height:26px;line-height:20px;padding:6px 12px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#acct.poolpane>#poolread{font-size:11.5px} #acct.poolpane>#poolread .key{margin-right:10px;gap:5px}
+#acct.poolpane>#poolchart{flex:1 1 0;height:auto;min-height:0;margin:0}
+#acct.poolpane>#poolchart.none{flex:none;padding:10px 12px 0;font-size:13px;color:var(--ink3)}
+#acct.poolpane .pool{padding:10px 12px 12px;gap:10px 12px}
+@media (max-width:700px){
+  /* a narrow page scrolls as a whole: the pane is as tall as what is in it, and the charts have a height of their own */
+  #account .phead{flex-wrap:wrap} #atabs{flex:1 1 100%} #aunit{margin:6px 8px 0}
+  #acct.poolpane{display:block;min-height:0;max-height:none;overflow:visible}
+  #acct.poolpane>#poolread{height:auto;white-space:normal;padding:8px 12px 0}
+  #acct.poolpane>#poolchart{height:250px} #acct.poolpane>#poolchart.none{height:auto}
 }

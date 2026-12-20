@@ -160,6 +160,35 @@ function walker(page, narrow) {
             await w.press(`#atabs [data-atab="${name}"]`);
         },
         mock: (expr) => page.evaluate(expr),
+        /**
+         * THE POOL TAB NEVER SCROLLS INSIDE ITS PANE. Its figures and every button of it are in view: inside the pane
+         * and, the panel brought into the window as a person scrolls to it, inside the window (a narrow page scrolls as
+         * a whole: there only the pane is looked at, which has no scroll of its own). `charts`: "drawn": the three
+         * charts take the room that is left, whole, at their least height or more; "none": the pool has no history,
+         * which one short line says; "left out": less than their least is left, and they are not drawn.
+         */
+        async poolPane(charts, where) {
+            await w.atab("pool");
+            await w.until(`the pool's figures and its charts (${charts}) ${where}`, async () => (await w.count("#poolsize")) > 0 && (await w.count("#poolchart svg")) === (charts === "drawn" ? 1 : 0) && (await w.count("#poolchart.none")) === (charts === "none" ? 1 : 0));
+            await page.locator("#account").scrollIntoViewIfNeeded();
+            const r = await page.evaluate((wide) => {
+                const pane = document.querySelector("#acct"), box = pane.getBoundingClientRect(); // prettier-ignore
+                const within = (e) => { const b = e.getBoundingClientRect(); return b.width > 0 && b.height > 0 && b.top >= box.top - 0.5 && b.bottom <= box.bottom + 0.5 && (!wide || (b.top >= -0.5 && b.bottom <= innerHeight + 0.5 && b.left >= -0.5 && b.right <= innerWidth + 0.5)); }; // prettier-ignore
+                const chart = document.querySelector("#poolchart"), svg = chart.querySelector("svg"); // prettier-ignore
+                return {
+                    scroll: pane.scrollHeight, client: pane.clientHeight, own: getComputedStyle(pane).overflowY, // prettier-ignore
+                    out: [...pane.querySelectorAll(".pool .stat, .pool .acts button, [data-unredeem]")].filter((e) => !within(e)).map((e) => e.textContent.trim().slice(0, 28)),
+                    buttons: pane.querySelectorAll(".pool .acts button").length, figures: pane.querySelectorAll(".pool .stat").length, // prettier-ignore
+                    chart: chart.getBoundingClientRect().height, svg: svg ? svg.getBoundingClientRect().height : 0, whole: !svg || within(svg), says: svg ? "" : chart.textContent.trim(), // prettier-ignore
+                };
+            }, !narrow);
+            ok(r.scroll <= r.client, `${where}: the Pool tab scrolls inside its pane (${r.scroll} px in ${r.client})`);
+            if (narrow) ok(r.own === "visible", `${where}: on a narrow page the Pool tab's pane has a scroll of its own (${r.own})`);
+            ok(r.figures === 5 && r.buttons > 0 && r.out.length === 0, `${where}: not in view on the Pool tab: ${r.out.join("; ") || "no figures or no button"}`);
+            if (charts === "drawn") ok(r.svg >= 160 && r.whole, `${where}: the pool's charts are not whole in the room that is left (${Math.round(r.svg)} px high in ${Math.round(r.chart)})`);
+            if (charts === "none") ok(r.says === "No history yet" && r.chart <= 36, `${where}: no history is not said in one short line ("${r.says}", ${Math.round(r.chart)} px high)`);
+            if (charts === "left out") ok(r.says === "" && r.chart < 160, `${where}: the charts are left out, yet ${Math.round(r.chart)} px are left for them ("${r.says}")`);
+        },
     };
     return w;
 }
@@ -444,8 +473,7 @@ async function stage1(context, narrow, scheme, tag) {
     await w.targets("history");
 
     // ---- the pool: enter with one token, exit, sell shares
-    await w.atab("pool");
-    await w.until("the pool chart", async () => (await w.count("#poolchart svg")) === 1);
+    await w.poolPane("drawn", "with its history");
     await w.targets("the pool");
     const shares = async () => num((await w.text("#myshares")).split("·")[0]);
     const s0 = await shares();
@@ -676,6 +704,18 @@ async function stage2(context, narrow, tag) {
     await w.section("chart");
     await w.press("#mode button:nth-child(3)");
     await w.until("the rate chart", async () => (await w.text("#mode button:nth-child(3)")) === "Rate" && (await w.count("#plot svg")) === 1 && (await w.count("#rtok button")) === 2);
+    // THE POOL TAB WITH AN EXIT THAT WAITS: its line takes room from the charts. Less than their least is left, so they
+    // are left out, and the figures, the buttons and the line's Cancel stay in view; the exit cancelled, they are back.
+    // (A narrow page scrolls as a whole: its charts have a height of their own.)
+    await w.poolPane("drawn", "in stage 2");
+    await w.press('[data-pool="leave"]');
+    await w.type("#x-amt", "1");
+    await w.press("#ok");
+    await w.until("the exit waits", async () => (await w.count("#acct [data-unredeem]")) === 1);
+    await w.poolPane(narrow ? "drawn" : "left out", "with an exit that waits");
+    await w.press("#acct [data-unredeem]");
+    await w.until("the exit is cancelled", async () => (await w.count("#acct [data-unredeem]")) === 0);
+    await w.poolPane("drawn", "with the exit cancelled");
     await done(w, `${tag} stage2`);
 }
 
@@ -719,7 +759,40 @@ async function firstMarket(context, narrow, tag) {
     await w.press('#acct tr[data-token="1"] [data-fund="deposit"]');
     await w.until("what is left in the wallet", async () => (await w.count("#d-max")) > 0 && (await w.text("#d-max")) === "49,000 PSI");
     await w.press("dialog .foot .ghost");
+    // A market made a moment ago has no history: the Pool tab says so in one line, and nothing of it is out of view.
+    await w.poolPane("none", "of a market made a moment ago");
+    await w.targets("the pool of a new market");
     await done(w, `${tag} first market`);
+}
+
+/** A market with no history yet: the first market of a network, made by its presses (looked at step by step in `firstMarket`). */
+async function newMarket(context) {
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    await page.goto(BASE + "?tick=off&markets=none&show=nowallet");
+    await page.waitForSelector("#firstmarket");
+    const w = walker(page, false);
+    w.errors = errors;
+    await w.press("#firstmarket");
+    await w.press("#ok");
+    await w.until("the person's tokens, as the wallet lists them", async () => (await w.text("#ok")) === "Create");
+    await w.type("#m-b", "1000");
+    await w.type("#m-q", "250");
+    await w.press("#ok");
+    await w.until("the market made is the one shown", async () => (await w.count("#pair")) > 0 && (await w.text("#pair")) === "PSI/USD");
+    return w;
+}
+/** THE POOL TAB IN WINDOWS OF THREE SIZES, with the sample history and with none: it never scrolls inside its pane. */
+const POOL_SIZES = [[1280, 900], [1440, 900], [1280, 720]]; // prettier-ignore
+async function poolTab(context, size) {
+    let w = await open(context, "tick=off", false);
+    await w.poolPane("drawn", `at ${size}, with its history`);
+    await done(w, `the pool tab ${size}`);
+    await w.page.close();
+    w = await newMarket(context);
+    await w.poolPane("none", `at ${size}, of a market made a moment ago`);
+    await done(w, `the pool tab ${size}, no history`);
 }
 
 // --------------------------------------------------------------------- run
@@ -734,7 +807,8 @@ try {
     });
     for (const engine of ENGINES) {
         const browser = await pw[engine].launch({ headless: true });
-        for (const [width, height] of SIZES) {
+        const sizes = [...SIZES.map((s) => [...s, false]), ...(process.env.EX_POOL === "off" ? [] : POOL_SIZES.map((s) => [...s, true]))];
+        for (const [width, height, pool] of sizes) {
             const narrow = width <= 700;
             const run = async (name, device, walk) => {
                 const context = await browser.newContext({ viewport: { width, height }, ignoreHTTPSErrors: true, colorScheme: device, hasTouch: false, timezoneId: ZONE, locale: "en-US" });
@@ -750,6 +824,10 @@ try {
                 await context.close();
             };
             const tag = `${engine}-${width}`;
+            if (pool) {
+                await run("the pool tab", "light", (c) => poolTab(c, `${width}x${height}`));
+                continue;
+            }
             // the device's own scheme is the opposite of the person's setting each time: the setting wins
             for (const scheme of SCHEMES) await run(`stage 1, ${scheme}`, scheme === "dark" ? "light" : "dark", (c) => stage1(c, narrow, scheme, `${tag}-${scheme}`));
             // Auto: the device's

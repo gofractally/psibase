@@ -5,9 +5,9 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { Balance, Entry, HistoryState, MarginBalance, MarginMarket, Market, Mode, Order, OrderExtra, OrderId, Position, Seq, Stop } from "../hooks";
 import type { HistoryPage, HistoryPages } from "../lib/history";
 import { about, amount, pct, shortStamp, stamp, units } from "../lib/num";
-import { poolSize, sharesWorth } from "../lib/pool";
+import { carried, poolSize, sharesWorth } from "../lib/pool";
 import { baseFloor, stopReached } from "../lib/price";
-import { useLive } from "../lib/use";
+import { useLive, useSize } from "../lib/use";
 import { type Pending, expiryWords, pairName, prices, stopWords, tokenLabel, usePage } from "../view";
 import { PoolChart } from "./charts";
 import { RatioBar } from "./form";
@@ -50,6 +50,7 @@ export function Account(props: {
     for (const e of tail ?? []) seen.current.set(e.seq, e);
     // how far back the person has asked to see: so many pages older than `anchor`
     const [back, setBack] = useState<Back>({ depth: 0, anchor: null });
+    const pool = !!page.user && tab === "pool";
     return (
         <section className="panel" id="account">
             <div className="phead" style={{ padding: "0 4px" }}>
@@ -62,8 +63,16 @@ export function Account(props: {
                         </button>
                     ))}
                 </div>
+                {/* (the Pool tab's figures and charts are said in one of the market's two tokens: which, is chosen beside the tabs, as over the chart) */}
+                {pool && (
+                    <div className="seg" id="aunit">
+                        <button aria-pressed={!props.punit} onClick={() => props.setPunit(0)}>{tokenLabel(props.market.quote, page.markets)}</button>
+                        <button aria-pressed={!!props.punit} onClick={() => props.setPunit(1)}>{tokenLabel(props.market.base, page.markets)}</button>
+                    </div>
+                )}
             </div>
-            <div id="acct">
+            {/* (The lists scroll inside this pane. The Pool tab never does: `poolpane`.) */}
+            <div id="acct" className={pool ? "poolpane" : undefined}>
                 {!page.user ? <Empty icon={<UserIcon />} />
                     : tab === "orders" ? <Orders {...props} />
                     : tab === "positions" ? <Positions {...props} />
@@ -486,9 +495,17 @@ function History(props: { tail: Entry[]; /** The newest rows were answered. */ k
 }
 
 // ------------------------------------------------------------------- pool
+/** The least height the pool's three charts are drawn at (the plot's own least). In less room they are left out. */
+const POOL_CHARTS_LEAST = 160;
+/**
+ * THE POOL TAB NEVER SCROLLS INSIDE ITS PANE. The figures and the buttons are always in view; the charts take the
+ * height that is left over and shrink to it, and where less than their least is left they are not drawn. A pool with
+ * no history says so in one line. (A narrow page scrolls as a whole: there the charts have a height of their own.)
+ */
 function PoolTab(props: { market: Market; balances: Balance[]; punit: number; setPunit: (u: number) => void }) {
     const page = usePage(), { hooks, features } = page, m = props.market, px = prices(m); // prettier-ignore
     const [read, setRead] = useState<HTMLElement | null>(null);
+    const box = useRef<HTMLDivElement>(null), room = useSize(box).h; // prettier-ignore
     const b = tokenLabel(m.base, page.markets), q = tokenLabel(m.quote, page.markets), inBase = !!props.punit, unit = inBase ? b : q; // prettier-ignore
     const points = useLive(`poolh:${m.id}`, () => hooks.pool_history(m.id, 3600, 300, null));
     const exit = useLive(`exit:${m.id}`, features.stage2 ? () => hooks.exit(m.id) : null);
@@ -497,6 +514,8 @@ function PoolTab(props: { market: Market; balances: Balance[]; punit: number; se
     const size = units(poolSize(m.pool, inBase), inBase ? px.bp : px.qp);
     const mineWorth = sharesWorth(m.pool, mine);
     const now = hooks.now();
+    // (a chart is of two intervals at least: with fewer there is no history to draw)
+    const none = !!points && carried(points, 3600, now, 2).length < 2;
     // fees are taken in both tokens: the last 24 h of them, said in one at the pool's price now
     const day = (points ?? []).filter((r) => r.start > now - 86400).reduce((t, r) => t + (inBase ? units(r.fee_base, px.bp) + units(r.fee_quote, px.qp) / (px.pool || 1) : units(r.fee_quote, px.qp) + units(r.fee_base, px.bp) * px.pool), 0);
     // (Worked-out figures: in the places of the token they are counted in, and as many of them as say something.)
@@ -504,14 +523,11 @@ function PoolTab(props: { market: Market; balances: Balance[]; punit: number; se
     const on = page.markets.find((x) => x.base.id === m.share_token);
     return (
         <>
-            <div className="pooltools">
-                <div className="seg">
-                    <button aria-pressed={!inBase} onClick={() => props.setPunit(0)}>{q}</button>
-                    <button aria-pressed={inBase} onClick={() => props.setPunit(1)}>{b}</button>
-                </div>
-                <div id="poolread" ref={setRead} />
+            {/* (the charts' line of figures: one line of a height of its own, so that what it says moves nothing) */}
+            {!none && <div id="poolread" ref={setRead} />}
+            <div id="poolchart" ref={box} className={none ? "none" : undefined}>
+                {none ? "No history yet" : points && room >= POOL_CHARTS_LEAST && <PoolChart market={m} points={points} interval={3600} now={now} inBase={inBase} readInto={read} />}
             </div>
-            <div id="poolchart">{points && <PoolChart market={m} points={points} interval={3600} now={now} inBase={inBase} readInto={read} />}</div>
             <div className="pool">
                 <div className="stat"><small>Pool size</small><b id="poolsize">{about(size, most, inBase ? 2 : 0)} {unit}</b></div>
                 <div className="stat"><small>Your shares</small><b id="myshares">{amount(mine, m.base.precision)} · {(part * 100).toFixed(2)}%</b></div>
