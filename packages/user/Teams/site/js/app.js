@@ -63,21 +63,8 @@
     const presence = (here) => (here == null ? "" : here ? "Here now" : "Away");
     // Something the person did that the data layer refused: said in words, never thrown away.
     const said = (promise) => Promise.resolve(promise).catch((error) => notice(error.message, error.detail));
-    const clockOf = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-    const dayOf = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" });
-    const startOfDay = (ms) => new Date(new Date(ms).setHours(0, 0, 0, 0)).getTime();
-    const dayLabel = (ms) => {
-        const days = Math.round((startOfDay(Date.now()) - startOfDay(ms)) / 86_400_000);
-        return days === 0 ? "Today" : days === 1 ? "Yesterday" : dayOf.format(ms);
-    };
-    const ago = (ms) => {
-        const minutes = Math.max(1, Math.round((Date.now() - ms) / 60_000));
-        if (minutes < 60) return `${minutes} min ago`;
-        const hours = Math.round(minutes / 60);
-        if (hours < 24) return `${hours} ${hours === 1 ? "hour" : "hours"} ago`;
-        const days = Math.round(hours / 24);
-        return `${days} ${days === 1 ? "day" : "days"} ago`;
-    };
+    // What is said of a time (js/rows.js): a time is its writer's word, and one that is no date is said as no time.
+    const rows = window.TeamsRows;
 
     // ---- what is on screen ----
     const state = {
@@ -158,12 +145,12 @@
         return h(
             "article",
             { class: `line${compact ? " compact" : ""}${line.mentions.includes(state.me.account) ? " to-me" : ""}`, "data-line": line.id, tabindex: "0", onfocus: () => actions.scrollIntoView({ block: "nearest" }) },
-            compact ? h("time", { class: "gutter" }, clockOf.format(line.at)) : avatar(author),
+            compact ? h("time", { class: "gutter" }, rows.clock(line.at)) : avatar(author),
             h(
                 "div",
                 { class: "body" },
                 !inThread && line.parent ? h("button", { class: "replied", onclick: () => openThread(where, line.parent) }, "replied to a thread: ", h("span", {}, excerpt(where, line.parent))) : null,
-                compact ? null : h("header", {}, h("b", {}, author.name), h("time", {}, clockOf.format(line.at))),
+                compact ? null : h("header", {}, h("b", {}, author.name), h("time", {}, rows.clock(line.at))),
                 h("p", {}, textOf(line), line.edited ? h("span", { class: "edited" }, " (edited)") : null),
                 line.pictures.map((p) => h("figure", {}, h("img", { src: p.src, alt: p.name, width: p.width, height: p.height, loading: "lazy" }), h("figcaption", {}, p.name))),
                 line.reactions.length ? reactions(line, where) : null,
@@ -173,7 +160,7 @@
                           { class: "thread-summary", onclick: () => openThread(where, line.id) },
                           line.thread.people.slice(0, 3).map((a) => avatar(person(a), "tiny")),
                           h("b", {}, `${line.thread.count} ${line.thread.count === 1 ? "reply" : "replies"}`),
-                          h("span", {}, `Last reply ${ago(line.thread.last)}`),
+                          h("span", {}, rows.ago(line.thread.last, "Last reply ")),
                       )
                     : null,
             ),
@@ -196,18 +183,23 @@
     const drawLines = (lines, where, inThread) => {
         const out = [];
         let before = null;
+        // The day the lines are under (null: none yet). A line whose time is no date has no day line of its own.
+        let under = null;
         for (const line of lines) {
-            if (!inThread && (!before || startOfDay(before.at) !== startOfDay(line.at))) {
-                out.push(h("div", { class: "day", role: "separator" }, h("span", {}, dayLabel(line.at))));
+            const day = rows.day(line.at);
+            if (!inThread && day !== null && day !== under) {
+                out.push(h("div", { class: "day", role: "separator" }, h("span", {}, rows.dayLabel(line.at))));
                 before = null;
             }
+            if (day !== null) under = day;
             if (line.history !== null && line.history !== undefined) {
                 // No message: somebody set how long this conversation keeps its messages.
                 out.push(h("p", { class: "event", "data-line": line.id }, `${person(line.author).name} set history to ${KEEP[line.history] ? KEEP[line.history].toLowerCase() : `${line.history} days`}`));
                 before = null;
+                under = null;
                 continue;
             }
-            const compact = !!before && before.author === line.author && line.at - before.at < 5 * 60_000 && !line.parent && !before.parent;
+            const compact = !!before && before.author === line.author && rows.soon(before.at, line.at) && !line.parent && !before.parent;
             out.push(drawLine(line, where, compact, inThread));
             before = line;
         }
@@ -654,7 +646,7 @@
                     { class: "entry", onclick: open },
                     h("small", {}, label(c)),
                     shown ? h("span", { class: "first" }, h("b", {}, person(shown.author).name), " ", shown.text) : h("span", { class: "first" }, entry.text),
-                    entry.last ? h("span", { class: "last" }, h("b", {}, person(entry.last.author).name), " ", entry.last.text, h("time", {}, ` · ${ago(entry.last.at)}`)) : null,
+                    entry.last ? h("span", { class: "last" }, h("b", {}, person(entry.last.author).name), " ", entry.last.text, h("time", {}, rows.ago(entry.last.at, " · "))) : null,
                 ),
             );
         };
