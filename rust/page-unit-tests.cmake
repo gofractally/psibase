@@ -58,3 +58,10 @@ add_page_unit_tests(Www-ui-tests           user/Www/ui)
 add_page_node_tests(Explorer-ui-tests user/Explorer/ui --test test/quiet-fields.test.mjs)
 add_page_node_tests(XSignup-ui-tests  local/XSignup/ui --test test/words.test.mjs)
 add_page_node_tests(Favor-ui-tests    user/Favor/ui    test/run.mjs)
+
+# Teams' and Activity's pages are plain files (packages/user/<App>/site: no
+# bundler, no yarn project). Their tests are node's own, in the package's
+# `tests` folder, and need no build: every file there named *.test.* (the
+# pattern is node's to read, 21 or later; an older node fails on it).
+add_page_node_tests(Teams-ui-tests    user/Teams    --test "tests/*.test.*")
+add_page_node_tests(Activity-ui-tests user/Activity --test "tests/*.test.*")
