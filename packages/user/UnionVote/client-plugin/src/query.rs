@@ -9,6 +9,51 @@ use crate::picture::{self, MemberHeld, MotionHeld, Need, Slot, UnionHeld};
 use crate::{account_number, number_text};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
+use std::rc::Rc;
+
+// THE `///` LINES OF THIS TYPE AND OF ITS RESOLVER ARE PUBLISHED.
+
+/// A motion: what a union's members vote on. Kept current where the
+/// account is told of its union's motions (see `motions`).
+#[derive(Clone, psio::GraphqlObject)]
+#[graphql(name = "Motion", complex)]
+pub struct MotionSaid {
+    #[graphql(flatten)]
+    said: Motion,
+    #[graphql(skip)]
+    held: Rc<MotionHeld>,
+    /// What the query asked for that is not held: the root's.
+    #[graphql(skip)]
+    needs: Rc<RefCell<BTreeSet<Need>>>,
+}
+
+#[psio::graphql_object(complex)]
+impl MotionSaid {
+    /// What it sends when it is carried out. Of a motion the plugin only
+    /// heard of this is read once, by the motion's id, when a query
+    /// selects it; it fails with why that read failed.
+    fn actions(&self) -> Result<Vec<Action>, String> {
+        if !self.held.args {
+            if let Some(why) = picture::args_failed(self.held.id) {
+                return Err(why);
+            }
+            // (Noted: whoever runs the query has it read, and runs it once more.)
+            self.needs.borrow_mut().insert(Need::Motion(self.held.id));
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .held
+            .actions
+            .iter()
+            .map(|action| Action {
+                sender: action.sender.clone(),
+                service: action.service.clone(),
+                method: action.method.clone(),
+                raw_data: action.raw_data.clone(),
+            })
+            .collect())
+    }
+}
 
 pub struct Root {
     /// The signed-in account's number; 0: nobody.
@@ -17,7 +62,7 @@ pub struct Root {
     /// voter or a mover is the signed-in account is said by two numbers,
     /// never by two texts (gofractally/psibase#2718).
     user: u64,
-    needs: RefCell<BTreeSet<Need>>,
+    needs: Rc<RefCell<BTreeSet<Need>>>,
     /// The answer has something in it that nothing keeps current: a union,
     /// or a motion of one, whose changes this account is not told.
     not_followed: Cell<bool>,
@@ -28,7 +73,7 @@ impl Root {
     pub fn of(user: &str) -> Root {
         Root {
             user: account_number(user).unwrap_or(0),
-            needs: RefCell::default(),
+            needs: Rc::default(),
             not_followed: Cell::new(false),
         }
     }
@@ -84,24 +129,15 @@ impl Root {
         }
     }
 
-    fn motion_said(&self, motion: &MotionHeld) -> Motion {
+    /// A motion that is held, as a view is answered it.
+    fn motion_said(&self, motion: &Rc<MotionHeld>) -> MotionSaid {
         let mine = |account: u64| self.user != 0 && account == self.user;
-        Motion {
+        let said = Motion {
             id: motion.id.to_string(),
             union: motion.union.text.clone(),
             union_number: number_text(&motion.union.text),
             proposer: motion.proposer.text.clone(),
             title: motion.title.clone(),
-            actions: motion
-                .actions
-                .iter()
-                .map(|action| Action {
-                    sender: action.sender.clone(),
-                    service: action.service.clone(),
-                    method: action.method.clone(),
-                    raw_data: action.raw_data.clone(),
-                })
-                .collect(),
             opened: motion.opened.clone(),
             closes: motion.closes.clone(),
             votes: motion
@@ -134,6 +170,11 @@ impl Root {
                 .map_or("", |vote| if vote.yes { "yes" } else { "no" })
                 .to_string(),
             you_moved: mine(motion.proposer.number),
+        };
+        MotionSaid {
+            said,
+            held: motion.clone(),
+            needs: self.needs.clone(),
         }
     }
 
@@ -160,32 +201,15 @@ impl Root {
                     if union.votes_of(self.user).is_some()))
     }
 
-    /// A motion that is held, as a view is answered it. Ok(None): it was
-    /// heard of and what it would send is not read yet (noted). It fails
-    /// with why that read failed.
-    fn whole(&self, motion: &MotionHeld) -> Result<Option<Motion>, String> {
-        if !motion.args {
-            if let Some(why) = picture::args_failed(motion.id) {
-                return Err(why);
-            }
-            self.need(Need::Motion(motion.id));
-            return Ok(None);
-        }
-        Ok(Some(self.motion_said(motion)))
-    }
-
     /// The motions `ids` as they are held, in that order. (Each is held
-    /// where its union's list is.)
-    fn motions_said(&self, ids: &[u64]) -> Result<Vec<Motion>, String> {
-        let mut said = Vec::with_capacity(ids.len());
-        for id in ids {
-            if let Some(Slot::Found(motion)) = picture::motion(*id) {
-                if let Some(motion) = self.whole(&motion)? {
-                    said.push(motion);
-                }
-            }
-        }
-        Ok(said)
+    /// where its union's list is; one the chain no longer keeps is left out.)
+    fn motions_said(&self, ids: &[u64]) -> Vec<MotionSaid> {
+        ids.iter()
+            .filter_map(|id| match picture::motion(*id) {
+                Some(Slot::Found(motion)) => Some(self.motion_said(&motion)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The signed-in account's unions, by their numbers. Ok(None): not
@@ -247,7 +271,7 @@ impl Root {
     /// plugin's last read. A motion's time left, and that its voting
     /// period is over, are as of the newest time of the chain the plugin
     /// heard: it has no clock.
-    fn motions(&self, union: String) -> Result<Option<Vec<Motion>>, String> {
+    fn motions(&self, union: String) -> Result<Option<Vec<MotionSaid>>, String> {
         let asked = self::account(&union)?;
         // (A union's motions are read with the union.)
         match picture::union(asked) {
@@ -262,7 +286,7 @@ impl Root {
             self.not_followed.set(true);
         }
         match picture::motions_of(asked) {
-            Some(ids) => Ok(Some(self.motions_said(&ids)?)),
+            Some(ids) => Ok(Some(self.motions_said(&ids))),
             None => Ok(None),
         }
     }
@@ -271,7 +295,7 @@ impl Root {
     /// not read yet. Kept current where its union is held and the account
     /// is a member of it or the union itself; else as of the plugin's last
     /// read. Its time left is as `motions` says.
-    fn motion(&self, id: String) -> Result<Option<Motion>, String> {
+    fn motion(&self, id: String) -> Result<Option<MotionSaid>, String> {
         let id: u64 = id
             .parse()
             .map_err(|_| format!("{id:?} is not a motion's number"))?;
@@ -280,7 +304,7 @@ impl Root {
                 if !self.told_of(motion.union.number) {
                     self.not_followed.set(true);
                 }
-                self.whole(&motion)
+                Ok(Some(self.motion_said(&motion)))
             }
             Some(Slot::Absent) => {
                 self.not_followed.set(true);
@@ -301,7 +325,7 @@ impl Root {
     /// on by it. The newest first. null: they were not read yet. Kept
     /// current: the account is told of the motions of its unions. It fails
     /// as `unions` does.
-    fn awaiting(&self) -> Result<Option<Vec<Motion>>, String> {
+    fn awaiting(&self) -> Result<Option<Vec<MotionSaid>>, String> {
         let Some(unions) = self.mine()? else {
             return Ok(None);
         };
@@ -318,9 +342,7 @@ impl Root {
                         .any(|vote| vote.member.number == self.user);
                     // (`closed`: it ended, or its voting period is over.)
                     if !motion.closed && !voted {
-                        if let Some(said) = self.whole(&motion)? {
-                            waiting.push((motion.id, said));
-                        }
+                        waiting.push((motion.id, self.motion_said(&motion)));
                     }
                 }
             }

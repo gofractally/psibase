@@ -82,8 +82,8 @@ type Member {
 }
 
 """
-A motion: what a union's members vote on. AS OF THE PLUGIN'S LAST READ:
-nothing tells the plugin of a vote or of a motion's end.
+A motion: what a union's members vote on. Kept current where the
+account is told of its union's motions (see `motions`).
 """
 type Motion {
   "The motion's number, in digits."
@@ -96,8 +96,6 @@ type Motion {
   proposer: String!
   "What it is called."
   title: String!
-  "What it sends when it is carried out."
-  actions: [Action!]!
   "When voting opened, as the chain writes a time."
   opened: String!
   "When voting closes, as the chain writes a time."
@@ -132,18 +130,12 @@ type Motion {
   voted: String!
   "The signed-in account moved it."
   youMoved: Boolean!
-}
-
-"One action a motion sends when it is carried out."
-type Action {
-  "The account it is sent as."
-  sender: String!
-  "The service it is sent to."
-  service: String!
-  "The service's method."
-  method: String!
-  "The method's packed arguments."
-  rawData: [Int!]!
+  """
+  What it sends when it is carried out. Of a motion the plugin only
+  heard of this is read once, by the motion's id, when a query
+  selects it; it fails with why that read failed.
+  """
+  actions: [Action!]
 }
 
 "A member's vote on a motion."
@@ -158,4 +150,16 @@ type Vote {
   votes: Int!
   "When it voted, as the chain writes a time."
   when: String!
+}
+
+"One action a motion sends when it is carried out."
+type Action {
+  "The account it is sent as."
+  sender: String!
+  "The service it is sent to."
+  service: String!
+  "The service's method."
+  method: String!
+  "The method's packed arguments."
+  rawData: [Int!]!
 }

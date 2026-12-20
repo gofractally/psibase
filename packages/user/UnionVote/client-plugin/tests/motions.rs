@@ -19,10 +19,14 @@
 //! texts (`T0`); the played chain words a time with its own small
 //! calendar, not with the plugin's.
 //!
-//! WHAT NO TEST HERE CAN SHOW: what a motion-opened event says of the
-//! motion's votes and count. A motion that was heard of is read once, by
-//! its id, before any view is answered it (what it would send is not in
-//! the event), and that read replaces what the event said.
+//! WHAT A MOTION WOULD SEND is in no event. A query that selects none of
+//! it is answered from what the events said, and a motion is then never
+//! read by its id (`World::no_motion_read` fails the test on such a read).
+//!
+//! NOT PLAYED: blocks out of their order. The node sends a subscriber the
+//! blocks in order, and after a fork or a gap the plugin is started anew;
+//! so a time older than one already heard is never said, and the plugin
+//! has no code for it.
 //!
 //! Each test runs for an account whose name is its number's text and for
 //! one whose name is hashed. Each names the fault it is there to catch.
@@ -170,10 +174,6 @@ impl Chain {
 
     fn cannot_pass(&self, motion: &Motion) -> bool {
         (self.total() - self.count(motion).1) * 2 <= self.total()
-    }
-
-    fn motion(&self, id: u64) -> &Motion {
-        self.motions.iter().find(|m| m.id == id).unwrap()
     }
 
     /// The service says something of a motion: to the union and its members now.
@@ -362,6 +362,8 @@ struct World {
     unstamped: bool,
     /// The reads the plugin had the host make, each said by its first field and argument.
     reads: Vec<String>,
+    /// A read of a motion by its id fails the test.
+    no_motion_read: bool,
     subscription: Option<u64>,
     replies: BTreeMap<u64, Envelope>,
     items: BTreeMap<u64, Vec<Live>>,
@@ -399,6 +401,7 @@ impl World {
             fail: None,
             unstamped: false,
             reads: Vec::new(),
+            no_motion_read: false,
             subscription: None,
             replies: BTreeMap::new(),
             items: BTreeMap::new(),
@@ -456,6 +459,11 @@ impl World {
                         } else if query.contains(" union(") {
                             "union".to_string()
                         } else {
+                            assert!(
+                                !self.no_motion_read,
+                                "the plugin read motion {} by its id",
+                                argument("id")
+                            );
                             format!("motion {}", argument("id"))
                         });
                         if let Some(words) = self.fail {
@@ -635,6 +643,12 @@ fn motions_query() -> Prepared {
 }
 fn motion_query(id: u64) -> Prepared {
     Prepared::new(&format!("{{ motion(id: \"{id}\") {{ {MOTION} }} }}"))
+}
+/// A union's motions as a list shows them: everything but what they would send.
+const LISTED: &str = "id union unionNumber proposer title opened closes yes no total needed passed cannotPass executed closed state ended secondsLeft voted youMoved votes { member number yes votes when } notVoted { account number votes you }";
+
+fn listed_query() -> Prepared {
+    Prepared::new(&format!("{{ motions(union: \"{UNION}\") {{ {LISTED} }} }}"))
 }
 fn awaiting_query() -> Prepared {
     Prepared::new("{ awaiting { id title yes no passed closed state secondsLeft voted } }")
@@ -934,6 +948,237 @@ fn a_motion_opened_is_shown_and_what_it_would_send_is_read_once() {
         let ia = world.item(a);
         assert_eq!(motions.field(&ia.answer, "motions")[0]["yes"], json!(20));
         world.items(c);
+    }
+}
+
+// FAULT: a motion that was opened is shown only after it was read by its
+// id (every member's device then asks the node once for every motion);
+// or it is shown otherwise than the service said it: without its
+// proposer's yes, with the proposer among those who have not voted, not
+// passed though the service counted it passed, not the reader's own
+// though the reader moved it.
+#[test]
+fn a_motion_opened_is_shown_as_the_service_said_it_with_nothing_read() {
+    for reader in READERS {
+        let mut world = World::start(reader);
+        let (list, waiting) = (listed_query(), awaiting_query());
+        let (a, c) = (world.open(&list), world.open(&waiting));
+        world.follow();
+        for open in [a, c] {
+            world.items(open);
+        }
+        world.read();
+        world.no_motion_read = true;
+
+        // ANOTHER MEMBER OPENS A MOTION, with its yes (20 of 48), twelve minutes after `T0`.
+        world.block(120);
+        let id = world.chain.propose(OTHER, "Buy a van", true);
+        assert_eq!((id, world.tell()), (3, 1));
+        assert_eq!(world.read(), Vec::<String>::new(), "{reader}");
+        let (ia, ic) = (world.item(a), world.item(c));
+        let rows = list.field(&ia.answer, "motions");
+        assert_eq!(ids(&rows), ["3", "2"], "{reader}");
+        let you = |who: &str| json!({ "account": written(who), "number": written(who), "votes": weight(who), "you": who == reader });
+        assert_eq!(
+            rows[0],
+            json!({
+                "id": "3", "union": written(UNION), "unionNumber": written(UNION),
+                "proposer": written(OTHER), "title": "Buy a van",
+                "opened": "2026-12-14T10:00:00Z", "closes": "2026-12-17T10:00:00Z",
+                "yes": 20, "no": 0, "total": 48, "needed": 25,
+                "passed": false, "cannotPass": false, "executed": false, "closed": false,
+                "state": "open", "ended": "", "secondsLeft": PERIOD, "voted": "", "youMoved": false,
+                "votes": [{ "member": written(OTHER), "number": written(OTHER), "yes": true,
+                    "votes": 20, "when": "2026-12-14T10:00:00Z" }],
+                "notVoted": [you(READABLE), you(HASHED)]
+            }),
+            "{reader}"
+        );
+        assert_eq!((ia.block, ia.followed), (41, true), "{reader}");
+        assert_eq!(
+            ids(&waiting.field(&ic.answer, "awaiting")),
+            ["3", "2"],
+            "{reader}"
+        );
+        world.no_motion_read = false;
+        world.same_as_read(&[(&list, a, &ia), (&waiting, c, &ic)], reader);
+        world.no_motion_read = true;
+
+        // THE READER OPENS ONE, from another device, without a vote: it is the reader's own, and waits for it.
+        world.block(60);
+        let own = world.chain.propose(reader, "Rent a hall", false);
+        assert_eq!(world.tell(), 1);
+        assert_eq!(world.read(), Vec::<String>::new(), "{reader}");
+        let (ia, ic) = (world.item(a), world.item(c));
+        let rows = list.field(&ia.answer, "motions");
+        assert_eq!(
+            (
+                &rows[0]["id"],
+                &rows[0]["youMoved"],
+                &rows[0]["voted"],
+                &rows[0]["yes"]
+            ),
+            (&json!(own.to_string()), &json!(true), &json!(""), &json!(0)),
+            "{reader}"
+        );
+        assert_eq!(rows[0]["votes"], json!([]), "{reader}");
+        assert_eq!(
+            rows[0]["notVoted"],
+            json!([you(READABLE), you(HASHED), you(OTHER)])
+        );
+        assert_eq!(rows[0]["secondsLeft"], json!(PERIOD), "{reader}");
+        assert_eq!(rows[1]["secondsLeft"], json!(PERIOD - 60), "{reader}");
+        assert_eq!(
+            ids(&waiting.field(&ic.answer, "awaiting")),
+            [own.to_string(), "3".to_string(), "2".to_string()]
+        );
+        world.no_motion_read = false;
+        world.same_as_read(&[(&list, a, &ia), (&waiting, c, &ic)], reader);
+    }
+}
+
+// FAULT: a motion its proposer's yes alone passes is shown as not passed
+// until somebody else votes (the plugin works `passed` out, or drops what
+// the service said).
+#[test]
+fn a_motion_opened_is_passed_when_the_service_counted_it_so() {
+    for reader in READERS {
+        let mut world = World::start(reader);
+        // (OTHER holds 30 of 58 now: its yes alone passes.)
+        world.chain.members = vec![(READABLE, 12), (HASHED, 16), (OTHER, 30)];
+        let waiting = Prepared::new("{ awaiting { id passed yes } }");
+        let c = world.open(&waiting);
+        world.follow();
+        world.items(c);
+        world.no_motion_read = true;
+        world.block(60);
+        let id = world.chain.propose(OTHER, "Buy a van", true);
+        world.tell();
+        let ic = world.item(c);
+        let rows = waiting.field(&ic.answer, "awaiting");
+        assert_eq!(
+            (&rows[0]["id"], &rows[0]["passed"], &rows[0]["yes"]),
+            (&json!(id.to_string()), &json!(true), &json!(30)),
+            "{reader}"
+        );
+    }
+}
+
+// FAULT: the device of a member who only looks at lists asks the node for
+// every motion of its unions (a union of ten thousand members: ten
+// thousand reads for one motion); or what a motion would send is read
+// more than once when its page is opened, or never.
+#[test]
+fn a_member_who_never_opens_a_motions_page_causes_no_read() {
+    for reader in READERS {
+        let mut world = World::start(reader);
+        let (list, waiting) = (listed_query(), awaiting_query());
+        let (a, c) = (world.open(&list), world.open(&waiting));
+        world.follow();
+        world.read();
+        world.no_motion_read = true;
+        // A motion is opened, voted on by both others, by the reader, and carried out.
+        world.block(60);
+        let id = world.chain.propose(OTHER, "Buy a van", true);
+        world.tell();
+        world.block(60);
+        world.chain.vote(id, third(reader), true);
+        world.tell();
+        world.block(60);
+        world.chain.vote(id, reader, false);
+        world.tell();
+        world.block(60);
+        world.chain.end(id, EXECUTED);
+        world.tell();
+        assert_eq!(world.read(), Vec::<String>::new(), "{reader}");
+        let (ia, ic) = (world.items(a).pop().unwrap(), world.items(c).pop().unwrap());
+        let row = list.field(&ia.answer, "motions")[0].clone();
+        assert_eq!(
+            (
+                &row["id"],
+                &row["state"],
+                &row["yes"],
+                &row["no"],
+                &row["voted"],
+                &row["notVoted"]
+            ),
+            (
+                &json!(id.to_string()),
+                &json!("executed"),
+                &json!(20 + weight(third(reader))),
+                &json!(weight(reader)),
+                &json!("no"),
+                &json!([])
+            ),
+            "{reader}"
+        );
+        assert_eq!(
+            ids(&waiting.field(&ic.answer, "awaiting")),
+            ["2"],
+            "{reader}"
+        );
+
+        // THE MOTION'S PAGE IS OPENED: what it would send is read, once; and the rest is as the list said it.
+        world.no_motion_read = false;
+        let page = motion_query(id);
+        let b = world.open(&page);
+        assert_eq!(world.read(), [format!("motion {id}")], "{reader}");
+        let ib = world.item(b);
+        let m = page.field(&ib.answer, "motion");
+        assert_eq!(
+            m["actions"],
+            json!([{ "sender": written(UNION), "service": "tokens", "method": "credit",
+                "rawData": [10, 11, id] }]),
+            "{reader}"
+        );
+        for field in [
+            "state", "yes", "no", "voted", "votes", "notVoted", "ended", "passed",
+        ] {
+            assert_eq!(m[field], row[field], "{reader}: {field}");
+        }
+        let again = world.open(&page);
+        world.item(again);
+        assert_eq!(world.read(), Vec::<String>::new(), "{reader}: read twice");
+        world.same_as_read(
+            &[(&list, a, &ia), (&waiting, c, &ic), (&page, b, &ib)],
+            reader,
+        );
+    }
+}
+
+// FAULT: of two open queries that both show what a motion would send, the
+// one whose read is under way for the other is answered at once, without
+// it: a page shows, for a moment, a motion that sends nothing.
+#[test]
+fn no_answer_goes_out_while_what_it_lacks_is_being_read() {
+    for reader in READERS {
+        let mut world = World::start(reader);
+        let motions = motions_query();
+        let sends = Prepared::new(&format!(
+            "{{ motions(union: \"{UNION}\") {{ id actions {{ method }} }} }}"
+        ));
+        let (a, b) = (world.open(&motions), world.open(&sends));
+        world.follow();
+        for open in [a, b] {
+            world.items(open);
+        }
+        world.read();
+        world.block(60);
+        let id = world.chain.propose(OTHER, "Buy a van", false);
+        assert_eq!(world.tell(), 1);
+        assert_eq!(world.read(), [format!("motion {id}")], "{reader}");
+        // (ONE answer each: `item` fails on two.)
+        let (ia, ib) = (world.item(a), world.item(b));
+        assert_eq!(
+            sends.field(&ib.answer, "motions")[0],
+            json!({ "id": id.to_string(), "actions": [{ "method": "credit" }] }),
+            "{reader}"
+        );
+        assert_eq!(
+            motions.field(&ia.answer, "motions")[0]["actions"][0]["rawData"],
+            json!([10, 11, id]),
+            "{reader}"
+        );
     }
 }
 

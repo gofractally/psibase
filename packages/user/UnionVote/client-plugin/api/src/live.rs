@@ -12,7 +12,7 @@
 //!   # ---- a union and its members: kept current where the account is told of its changes ----
 //!   unions: [Union!]                 # the unions the signed-in account is a member of
 //!   union(account: String!): Union   # null: the account has no union
-//!   # ---- motions: as of the plugin's last read, never kept current ----
+//!   # ---- motions: kept current where the account is told of the union's motions ----
 //!   motions(union: String!): [Motion!]   # the newest first
 //!   motion(id: String!): Motion          # null: there is none
 //!   awaiting: [Motion!]                  # those that wait for the signed-in account's vote
@@ -22,16 +22,21 @@
 //! (Every field of `Query` can be null: a field that failed is, and its
 //! reason is among the answer's errors.)
 //!
-//! WHAT IS KEPT CURRENT AND WHAT IS NOT. The service tells an account
-//! when the members of a union it is in, or the votes they hold, changed;
-//! the plugin then reads that union again, and every open query that
-//! selects it is answered again. NOTHING TELLS THE PLUGIN OF A MOTION: a
-//! new one, a vote, its carrying out or its end. An answer that has a
-//! motion in it is therefore as of the plugin's last read, and its item
-//! says so (`followed` false). The plugin reads when a query that
-//! selects something not held is opened, and when a view says so
-//! (`check`: the person did something or went somewhere). Nothing is
-//! read because time passed.
+//! WHAT IS KEPT CURRENT AND WHAT IS NOT. The service tells a union's
+//! members, and the union's account, when its members or the votes they
+//! hold changed (the plugin then reads that union again), and of each
+//! motion opened, each vote and each motion's end (the plugin brings what
+//! it holds up to what was said, and reads nothing). Every open query
+//! that selects what changed is answered again. To anybody else nothing
+//! is told: an answer that has such a union or motion in it is as of the
+//! plugin's last read, and its item says so (`followed` false). The
+//! plugin reads when a query selects something it does not hold, and
+//! when a view says so (`check`: the person did something or went
+//! somewhere). Nothing is read because time passed.
+//!
+//! WHAT A MOTION WOULD SEND (`actions`) is in no event. Of a motion the
+//! plugin heard of it is read once, by the motion's id, when a query
+//! selects it; a query that selects nothing of it causes no read.
 //!
 //! AN ACCOUNT HAS TWO TEXTS (gofractally/psibase#2718). Every account
 //! here is said twice: as the chain's answer wrote it (to show), and as
@@ -125,8 +130,8 @@ pub struct Vote {
     pub when: String,
 }
 
-/// A motion: what a union's members vote on. AS OF THE PLUGIN'S LAST READ:
-/// nothing tells the plugin of a vote or of a motion's end.
+/// A motion, without what it would send (`actions`, which the plugin's
+/// own type adds: it may have to be read).
 #[derive(
     Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
 )]
@@ -141,8 +146,6 @@ pub struct Motion {
     pub proposer: String,
     /// What it is called.
     pub title: String,
-    /// What it sends when it is carried out.
-    pub actions: Vec<Action>,
     /// When voting opened, as the chain writes a time.
     pub opened: String,
     /// When voting closes, as the chain writes a time.

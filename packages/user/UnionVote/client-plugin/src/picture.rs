@@ -160,8 +160,6 @@ struct Held {
     motion_block: BTreeMap<u64, u32>,
     /// The motions held that are not closed.
     open: BTreeSet<u64>,
-    /// The newest time of the chain an event said, seconds.
-    time: u32,
     /// A motion heard of whose read failed: why.
     args_failed: BTreeMap<u64, String>,
     /// What is being read now.
@@ -795,10 +793,6 @@ fn read_block(held: &Held, id: u64) -> u32 {
 /// period is over is closed (`expired`, with no end yet, as the query
 /// service says it). Whether anything changed.
 fn heard_time(held: &mut Held, now: u32, block: u32) -> bool {
-    if now <= held.time {
-        return false;
-    }
-    held.time = now;
     let mut changed = false;
     for id in held.open.clone() {
         let Some(Slot::Found(motion)) = held.motions.get(&id).cloned() else {
@@ -956,13 +950,7 @@ fn ended(held: &mut Held, event: &MotionEndedData, block: u32) -> bool {
             changed = true;
         }
     }
-    if !event.forgotten.0.is_empty() && newer(held.union_block.get(&event.account), block) {
-        if let Some(list) = held.motions_of.get_mut(&event.account) {
-            let before = list.len();
-            list.retain(|id| !event.forgotten.0.contains(id));
-            changed |= list.len() != before;
-        }
-    }
+    // (A motion the chain no longer keeps is held as what the chain has of it: nothing. A list leaves it out.)
     for id in &event.forgotten.0 {
         if matches!(held.motions.get(id), Some(Slot::Found(_)))
             && newer(held.motion_block.get(id), block)
