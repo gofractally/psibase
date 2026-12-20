@@ -106,6 +106,7 @@ describe("each query of the contract is one prepared live query, and its answer 
         balances: () => hooks.balances(null),
         "wallet-tokens": () => hooks.wallet_tokens,
         history: () => hooks.history(null, null, null, 20, null),
+        "history-state": () => hooks.history_state,
         "has-permission": () => hooks.has_permission(1),
         quote: () => hooks.quote({ market: 1, mode: "SPOT", side: "BUY", amount: 15000n, limit: { quote: 19n, base: 10n }, kind: "STANDARD", expires: null, auto: false }, null),
         "pool-entry": () => hooks.pool_entry(1, 100000n, 0n),
@@ -248,6 +249,20 @@ describe("a live query", () => {
         // (And rows are rows.)
         host.answer("history");
         expect(rowsOf(seen[3]).length).toBeGreaterThan(0);
+    });
+
+    it("the history's state is the plugin's own answer: behind, and the words of a read that failed", () => {
+        // (The bytes are the plugin's own: its answers where the index had not said her trade, and where the read did not come.)
+        const told = fixture as unknown as Record<"history-state-behind" | "history-state-failed", { answer: string; data: { historyState: { behind: boolean; failed: string | null } } }>;
+        const host = play();
+        const seen: H.HistoryState[] = [];
+        hooks.history_state((answer) => seen.push(answer));
+        const hand = (answer: Uint8Array) => host.opened[0].onItem({ block: 9, pending: false, followed: true, answer });
+        hand(bytes(told["history-state-behind"].answer));
+        hand(bytes(told["history-state-failed"].answer));
+        const words = told["history-state-failed"].data.historyState.failed!;
+        expect(words.length).toBeGreaterThan(0);
+        expect(seen).toEqual([{ behind: true, failed: null }, { behind: false, failed: words }]);
     });
 
     it("the wallet's list: null where the wallet has not let this app read, and where no answer can be had; never an empty list of either", () => {

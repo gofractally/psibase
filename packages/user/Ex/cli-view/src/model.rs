@@ -60,25 +60,28 @@ pub fn what_word(what: &str) -> &str {
     match what {
         "DEPOSIT" => "Deposit",
         "WITHDRAW" => "Withdraw",
-        "PLACE" => "Order placed",
-        "FILL" => "Trade",
-        "PAY" => "Paid",
-        "FEE" => "Fee",
-        "CLAIM" => "Collected",
-        "CANCEL" => "Order cancelled",
         "ENTER" => "Enter pool",
         "EXIT" => "Exit pool",
-        "OTHER" => "Other",
         other => other,
     }
 }
 
-/// A line of the history: a trade is said by its side, as the page says it.
-fn traded_word(e: &HistoryRow) -> &str {
-    match (e.what.as_str(), e.avg, e.side.as_deref()) {
-        ("FILL", Some(_), Some("SELL")) => "Sold",
-        ("FILL", Some(_), Some(_)) => "Bought",
-        _ => what_word(&e.what),
+/// A trade the person made, by its side; proceeds paid to them, of one
+/// order (which the line then names) or of the orders one "Cancel all"
+/// cancelled: the page's words (components/account.tsx).
+pub const BOUGHT: &str = "Bought";
+pub const SOLD: &str = "Sold";
+pub const PAID_OUT: &str = "Order paid out";
+pub const PAID_OUT_ALL: &str = "Cancelled orders paid out";
+
+/// A line of the history, as the page says it.
+fn line_word(e: &HistoryRow) -> String {
+    match (e.what.as_str(), e.side.as_deref(), e.order) {
+        ("FILL", Some("SELL"), _) => SOLD.into(),
+        ("FILL", _, _) => BOUGHT.into(),
+        ("PAYOUT", _, Some(order)) => format!("{PAID_OUT} #{order}"),
+        ("PAYOUT", _, None) => PAID_OUT_ALL.into(),
+        _ => what_word(&e.what).into(),
     }
 }
 
@@ -294,9 +297,14 @@ pub struct HistoryRow {
     pub what: String,
     pub market: Option<u32>,
     pub side: Option<String>,
+    /// A payout: the order paid (none: several, summed). A trade: the order it left resting.
+    pub order: Option<u64>,
     pub token: u32,
     pub amount: u64,
     pub incoming: bool,
+    /// A payout: what was paid of each token of the market (none: nothing of it).
+    pub base: Option<u64>,
+    pub quote: Option<u64>,
     /// What the person paid or got a unit, over all of the action: (quote, base). A trade's only.
     pub avg: Option<(u64, u64)>,
 }
@@ -513,6 +521,10 @@ pub struct Model {
     pub mine_known: bool,
     pub history: Vec<HistoryRow>,
     pub history_known: bool,
+    /// The history shown is not what the exchange holds now: a line of the person's last action may be
+    /// missing, or its last read did not come (the plugin's `historyState`). Marked as a picture that is
+    /// not live is, with the same key.
+    pub history_stale: bool,
     pub order: OrderForm,
     pub pool: PoolForm,
     pub fund: FundForm,
@@ -553,6 +565,30 @@ macro_rules! data {
             Err(why) => Err(why.to_string()),
         })
     };
+}
+
+/// What still rests of an order and what of it is ready to collect, as the Orders screen and the history
+/// say them. (A bid's remaining is quote, an ask's base; what is to collect is the other.)
+fn order_figures(model: &Model, m: &MarketRow, o: &OrderRow) -> (String, String) {
+    let px = Px::of(m);
+    let figure = |atoms: u64, places: u32, token: &Token| {
+        format!(
+            "{} {}",
+            amount(atoms, places, places),
+            model.token_label(token)
+        )
+    };
+    if o.side == "SELL" {
+        (
+            figure(o.remaining, px.bp, &m.base),
+            figure(o.claimable, px.qp, &m.quote),
+        )
+    } else {
+        (
+            figure(o.remaining, px.qp, &m.quote),
+            figure(o.claimable, px.bp, &m.base),
+        )
+    }
 }
 
 fn side_word(side: &str) -> &'static str {
@@ -866,14 +902,24 @@ impl Model {
                             what: e.what,
                             market: e.market,
                             side: e.side,
+                            order: e.order,
                             token: e.token,
                             amount: e.amount,
                             incoming: e.incoming,
+                            base: e.base,
+                            quote: e.quote,
                             avg: e.avg.map(|a| (a.quote, a.base)),
                         })
                         .collect();
                     self.history_known = true;
                 }
+                // (A history of which nothing could be read is not available, which says more: above.)
+                self.history_stale = !self
+                    .unread
+                    .iter()
+                    .any(|(screen, _)| *screen == Screen::History)
+                    && d.history_state
+                        .is_some_and(|s| s.behind || s.failed.is_some());
             }),
             Slot::Price => data!(price, item, failed).map(|d| {
                 self.order.parsed = d.parse_price.flatten().map(|p| Parsed {
@@ -990,12 +1036,13 @@ impl Model {
         );
         match (self.screen, key) {
             (_, "r") if !self.not_live.is_empty() => return vec![Ask::Refresh],
-            // (The history that could not be read is asked for again by the same key.)
+            // (The history that could not be read, or is not live, is asked for again by the same key.)
             (Screen::History, "r")
-                if self
-                    .unread
-                    .iter()
-                    .any(|(screen, _)| *screen == Screen::History) =>
+                if self.history_stale
+                    || self
+                        .unread
+                        .iter()
+                        .any(|(screen, _)| *screen == Screen::History) =>
             {
                 return vec![Ask::Refresh]
             }
@@ -1412,7 +1459,9 @@ pub fn lines(model: &Model) -> Vec<String> {
         })
         .collect();
     out.push(format!("Exchange   {}", tabs.join(" ")));
-    if !model.not_live.is_empty() {
+    // (The history that may lack the newest is not live either: the same words, the same key.)
+    let stale = model.screen == Screen::History && model.history_stale && model.user != 0;
+    if !model.not_live.is_empty() || stale {
         out.push(format!("{NOT_LIVE}   r   Refresh"));
     }
     out.push(String::new());
@@ -1468,34 +1517,7 @@ pub fn lines(model: &Model) -> Vec<String> {
                     continue;
                 };
                 let px = Px::of(m);
-                let sell = o.side == "SELL";
-                // (A bid's remaining is quote, an ask's base; what is to collect is the other.)
-                let (left, collect) = match sell {
-                    true => (
-                        format!(
-                            "{} {}",
-                            amount(o.remaining, px.bp, px.bp),
-                            model.token_label(&m.base)
-                        ),
-                        format!(
-                            "{} {}",
-                            amount(o.claimable, px.qp, px.qp),
-                            model.token_label(&m.quote)
-                        ),
-                    ),
-                    false => (
-                        format!(
-                            "{} {}",
-                            amount(o.remaining, px.qp, px.qp),
-                            model.token_label(&m.quote)
-                        ),
-                        format!(
-                            "{} {}",
-                            amount(o.claimable, px.bp, px.bp),
-                            model.token_label(&m.base)
-                        ),
-                    ),
-                };
+                let (left, collect) = order_figures(model, m, o);
                 let (ends, limit) = o
                     .expires
                     .map_or(("—".to_string(), None), |at| expiry_words(&o.auto, at));
@@ -1591,14 +1613,51 @@ pub fn lines(model: &Model) -> Vec<String> {
             ));
         }
         Screen::History => {
+            // FIRST the person's orders that rest: of each, what still rests and what is ready to collect,
+            // and nothing else (what an order paid before is in its "Order paid out" lines below, which
+            // name it by its number). Below, the lines kept, newest first.
+            let resting: Vec<(&MarketRow, &OrderRow)> = model
+                .orders
+                .iter()
+                .filter_map(|o| model.row(o.market).map(|m| (m, o)))
+                .collect();
             if model.user == 0 {
                 out.push("  Sign in".into());
-            } else if model.history.is_empty() && model.history_known {
+            } else if model.history.is_empty()
+                && resting.is_empty()
+                && model.history_known
+                && !model.history_stale
+            {
+                // (Said of an answer that had no lines and was current, and of nothing else.)
                 out.push("  No history yet".into());
+            }
+            if !resting.is_empty() {
+                out.push(format!(
+                    "  {:<26} {:<5} {:>12} {:>20} {:>20}",
+                    "Open order", "Side", "Price", "Amount left", "To collect"
+                ));
+                for (m, o) in &resting {
+                    let (left, collect) = order_figures(model, m, o);
+                    out.push(format!(
+                        "  {:<26} {:<5} {:>12} {:>20} {:>20}",
+                        format!("{} #{}", model.pair(m), o.id),
+                        side_word(&o.side),
+                        Px::of(m).grid(o.price),
+                        left,
+                        if o.claimable > 0 {
+                            collect
+                        } else {
+                            "—".into()
+                        }
+                    ));
+                }
+                if !model.history.is_empty() {
+                    out.push(String::new());
+                }
             }
             if !model.history.is_empty() {
                 out.push(format!(
-                    "  {:<12} {:<16} {:<18} {:>20} {:>14}",
+                    "  {:<12} {:<26} {:<18} {:>20} {:>14}",
                     "Time", "What", "Market", "Amount", "Price"
                 ));
             }
@@ -1606,12 +1665,23 @@ pub fn lines(model: &Model) -> Vec<String> {
                 let token = model.token(e.token);
                 let market = e.market.and_then(|id| model.row(id));
                 let pair = market.map(|m| model.pair(m)).unwrap_or_default();
-                let signed = format!(
-                    "{}{} {}",
-                    if e.incoming { "+" } else { "−" },
-                    amount(e.amount, token.precision, token.precision),
-                    model.token_label(&token)
-                );
+                let one = |sign: &str, atoms: u64, token: &Token| {
+                    format!(
+                        "{sign}{} {}",
+                        amount(atoms, token.precision, token.precision),
+                        model.token_label(token)
+                    )
+                };
+                // (A payout: what was paid of each token of the market, the second on a line of its own under
+                // the first. Any other line: what it moved.)
+                let mut signed = match (e.what.as_str(), market) {
+                    ("PAYOUT", Some(m)) => [(e.base, &m.base), (e.quote, &m.quote)]
+                        .into_iter()
+                        .filter_map(|(paid, token)| paid.map(|atoms| one("+", atoms, token)))
+                        .collect::<Vec<_>>(),
+                    _ => vec![one(if e.incoming { "+" } else { "−" }, e.amount, &token)],
+                }
+                .into_iter();
                 // THE PERSON'S PRICE is the average of all the action traded, by the one text function: never
                 // the market's last price, never one level's. A line that is no trade has none.
                 let price = market
@@ -1619,13 +1689,16 @@ pub fn lines(model: &Model) -> Vec<String> {
                     .map(|(m, avg)| Px::of(m).text(avg))
                     .unwrap_or_else(|| "—".into());
                 out.push(format!(
-                    "  {:<12} {:<16} {:<18} {:>20} {:>14}",
+                    "  {:<12} {:<26} {:<18} {:>20} {:>14}",
                     short_stamp(e.time),
-                    traded_word(e),
+                    line_word(e),
                     pair,
-                    signed,
+                    signed.next().unwrap_or_default(),
                     price
                 ));
+                for more in signed {
+                    out.push(format!("  {:<12} {:<26} {:<18} {:>20}", "", "", "", more));
+                }
             }
         }
         Screen::Market | Screen::Order | Screen::Pool => match model.shown() {
@@ -1655,7 +1728,7 @@ pub fn lines(model: &Model) -> Vec<String> {
             // "Not live" above, the key is said there.)
             out.push(format!(
                 "  {NOT_AVAILABLE}{}",
-                if model.not_live.is_empty() {
+                if model.not_live.is_empty() && !model.history_stale {
                     "   r   Refresh"
                 } else {
                     ""

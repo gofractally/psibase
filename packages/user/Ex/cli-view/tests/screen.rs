@@ -735,6 +735,251 @@ fn the_history_says_a_trade_in_one_line_at_the_average_she_paid_and_never_the_ma
     );
 }
 
+/// An order of alice's, placed as the page would: `amount` of the base at `hundredths` / 100 quote atoms a base atom.
+fn her_order(open: &mut Open, side: &str, amount: u64, hundredths: u64) {
+    open.host.intent(
+        "place_limit",
+        psio::to_pssz(&(api::OrderInput {
+            market: 1,
+            mode: "SPOT".into(),
+            side: side.into(),
+            amount,
+            limit: api::RatioInput {
+                quote: hundredths,
+                base: 100,
+            },
+            kind: "STANDARD".into(),
+            expires: None,
+            auto: false,
+        },)),
+    );
+}
+
+/// The row of one of her resting orders in the history's first group (a payout's line names the order too).
+fn resting_row(open: &Open, id: u64) -> String {
+    lines(&open.model)
+        .into_iter()
+        .find(|l| l.contains(&format!(" #{id} ")) && !l.contains(model::PAID_OUT))
+        .unwrap_or_else(|| panic!("no row of order {id}:\n{}", open.text()))
+}
+
+#[test]
+fn the_history_begins_with_her_resting_orders_and_a_payout_is_a_line_that_names_its_order() {
+    let mut open = Open::new();
+    // Her sell order of 4.0000 at 205.00.
+    her_order(&mut open, "SELL", 4_0000, 205);
+    open.block().press("4");
+    let id = open.model.orders[0].id;
+    let number = format!("#{id}");
+    // Nothing traded and nothing was paid: no line; her order, with what rests of it and what is to collect.
+    assert_eq!(
+        cells(&open.line("Open order")),
+        ["Open", "order", "Side", "Price", "Amount", "left", "To", "collect"]
+    );
+    let row = resting_row(&open, id);
+    let row = cells(&row);
+    assert_eq!(
+        [&row[..3], &row[4..]].concat(),
+        [
+            "issuer.#1/issuer.#2",
+            &number[..],
+            "Sell",
+            "4",
+            "issuer.#1",
+            "—"
+        ],
+        "{}",
+        open.text()
+    );
+    // (Its price: the grid's own, at or next above the 205.00 she typed.)
+    let price = row[3].parse::<f64>().unwrap();
+    assert!((205.0..205.5).contains(&price), "{price}");
+    assert!(
+        !open.text().contains("No history yet") && !open.text().contains("Time"),
+        "{}",
+        open.text()
+    );
+    // Bob buys into it: less of it rests and its proceeds wait, with no key pressed. A fill of her resting
+    // order is no line of hers.
+    open.host.act("bob", take(1, 0, 14_0000, 1_000, 1)).unwrap();
+    open.block();
+    let order = open.model.orders[0].clone();
+    assert!(
+        order.remaining > 0 && order.remaining < 4_0000 && order.claimable > 0,
+        "{order:?}"
+    );
+    let waiting = model::amount(order.claimable, 2, 2);
+    assert_eq!(
+        cells(&resting_row(&open, id))[4..],
+        [
+            &model::amount(order.remaining, 4, 4)[..],
+            "issuer.#1",
+            &waiting[..],
+            "issuer.#2"
+        ],
+        "{}",
+        open.text()
+    );
+    assert!(!open.text().contains("Time"), "{}", open.text());
+    // She collects: the payout is a line that names the order, and nothing is to collect of it.
+    open.keys("2 l");
+    assert_eq!(open.model.message, "Collected");
+    open.block().press("4");
+    assert_eq!(
+        cells(&open.line(model::PAID_OUT))[2..],
+        [
+            "Order",
+            "paid",
+            "out",
+            &number[..],
+            "issuer.#1/issuer.#2",
+            &format!("+{waiting}")[..],
+            "issuer.#2",
+            "—"
+        ],
+        "{}",
+        open.text()
+    );
+    assert_eq!(
+        cells(&resting_row(&open, id))[4..],
+        [&model::amount(order.remaining, 4, 4)[..], "issuer.#1", "—"],
+        "{}",
+        open.text()
+    );
+    // The group is above the lines.
+    let shown = lines(&open.model);
+    let at = |with: &str| shown.iter().position(|l| l.contains(with)).unwrap();
+    assert!(at("Open order") < at("Time") && at("Time") < at(model::PAID_OUT));
+    // More of her sell order is bought; a buy order of hers under the price is sold into. Then all her orders
+    // in the market are cancelled in one (as the page's "Cancel all" does): ONE line of what they paid, of
+    // each token, which names no order. No order rests, so the group is gone.
+    open.host.act("bob", take(1, 0, 1_0000, 1_000, 1)).unwrap();
+    her_order(&mut open, "BUY", 2_0000, 204);
+    open.host.act("bob", take(1, 1, 6_0000, 1, 1_000)).unwrap();
+    open.block();
+    let paid = |side: &str| {
+        let order = open
+            .model
+            .orders
+            .iter()
+            .find(|o| o.side == side)
+            .unwrap_or_else(|| panic!("her {side} order: {:?}", open.model.orders));
+        assert!(order.claimable > 0, "{order:?}");
+        order.claimable
+    };
+    let (base, quote) = (
+        model::amount(paid("BUY"), 4, 4),
+        model::amount(paid("SELL"), 2, 2),
+    );
+    // (A buy order's row: what rests of it is of the quote, what is to collect of the base.)
+    let bid = open
+        .model
+        .orders
+        .iter()
+        .find(|o| o.side == "BUY")
+        .unwrap()
+        .clone();
+    let row = resting_row(&open, bid.id);
+    let row = cells(&row);
+    assert_eq!(
+        [&row[2..3], &row[4..]].concat(),
+        [
+            "Buy",
+            &model::amount(bid.remaining, 2, 2)[..],
+            "issuer.#2",
+            &base[..],
+            "issuer.#1"
+        ],
+        "{}",
+        open.text()
+    );
+    open.host.intent("cancel_all", psio::to_pssz(&(1u32,)));
+    open.block();
+    let shown = lines(&open.model);
+    let at = |with: &str| shown.iter().position(|l| l.contains(with)).unwrap();
+    assert_eq!(
+        cells(&shown[at(model::PAID_OUT_ALL)])[2..],
+        [
+            "Cancelled",
+            "orders",
+            "paid",
+            "out",
+            "issuer.#1/issuer.#2",
+            &format!("+{base}")[..],
+            "issuer.#1",
+            "—"
+        ],
+        "{}",
+        open.text()
+    );
+    // (The other token it paid, under the first.)
+    assert_eq!(
+        cells(&shown[at(model::PAID_OUT_ALL) + 1]),
+        [&format!("+{quote}")[..], "issuer.#2"],
+        "{}",
+        open.text()
+    );
+    assert!(
+        open.model.orders.is_empty() && !open.text().contains("Open order"),
+        "{}",
+        open.text()
+    );
+    // Newest first: the sum of the cancel above the order's own payout.
+    assert!(at(model::PAID_OUT_ALL) < at(&format!("{} {number}", model::PAID_OUT)));
+}
+
+/// HER HISTORY MAY LACK HER LAST ACTION (the exchange's index had not said it when her lines were read): the
+/// screen is marked as a picture that is not live is, and does not say "none"; `r` reads it again; and it is
+/// read again by itself when a later block is heard of.
+#[test]
+fn a_history_that_may_lack_her_last_action_says_not_live_and_r_reads_it_again() {
+    let mut open = Open::new();
+    open.press("4");
+    assert!(
+        open.text().ends_with("  No history yet") && !open.text().contains("Not live"),
+        "{}",
+        open.text()
+    );
+    // The index stands still: it takes no record. She sells 1 at the market, by keys.
+    open.host.chain.index_stopped = true;
+    open.keys("1 Enter s t").typed("1").press("Tab").typed("1");
+    open.press("Enter");
+    assert_eq!(open.sent(), ["take"]);
+    open.block();
+    open.keys("Esc Esc 4");
+    assert_eq!(open.model.screen, Screen::History);
+    assert_eq!(
+        lines(&open.model)[1],
+        "Not live   r   Refresh",
+        "{}",
+        open.text()
+    );
+    assert!(
+        !open.text().contains("No history yet") && !open.text().contains(model::SOLD),
+        "her trade is done and its line is not here: the screen does not say none\n{}",
+        open.text()
+    );
+    // `r` reads her lines again, once (the index still stands: nothing more is there).
+    open.host.reads_taken();
+    open.press("r");
+    let reads = open.host.reads_taken();
+    assert_eq!(
+        reads.iter().filter(|r| r.contains("history(")).count(),
+        1,
+        "{reads:?}"
+    );
+    assert_eq!(lines(&open.model)[1], "Not live   r   Refresh");
+    // The index runs again and a later block is heard of: her line is there and the mark is gone, with no key.
+    open.host.chain.index_stopped = false;
+    open.block();
+    open.block();
+    assert!(
+        open.text().contains(model::SOLD) && !open.text().contains("Not live"),
+        "{}",
+        open.text()
+    );
+}
+
 #[test]
 fn balances_deposit_through_the_wallet_and_withdraw() {
     let mut open = Open::new();
@@ -1429,6 +1674,8 @@ fn the_words_are_the_pages() {
         "Enter an amount",
         "Time",
         "What",
+        "Open order",
+        model::BOUGHT,
     ] {
         assert!(page.contains(words), "the page does not say: {words}");
         assert!(
@@ -1444,6 +1691,9 @@ fn the_words_are_the_pages() {
         "Returned",
         "Collected",
         "Order cancelled",
+        model::SOLD,
+        model::PAID_OUT,
+        model::PAID_OUT_ALL,
         "Not live",
         "Not available",
         "Refresh",
@@ -1473,9 +1723,7 @@ fn the_words_are_the_pages() {
             "the page's words for: {refused}"
         );
     }
-    for what in [
-        "DEPOSIT", "WITHDRAW", "PLACE", "PAY", "FEE", "CLAIM", "CANCEL", "ENTER", "EXIT", "OTHER",
-    ] {
+    for what in ["DEPOSIT", "WITHDRAW", "ENTER", "EXIT"] {
         assert!(
             page.contains(&format!("{what}: \"{}\"", model::what_word(what))),
             "the page's word for: {what}"

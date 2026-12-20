@@ -1,1 +1,1 @@
-query($market: Int, $what: [String!], $order: UInt64, $last: Int, $before: UInt64) { history(market: $market, what: $what, order: $order, last: $last, before: $before) { seq time what market side price { m x } order token amount incoming base quote fee avg { quote base } legs memo final } }
+query($market: Int, $what: [String!], $order: UInt64, $last: Int, $before: UInt64) { history(market: $market, what: $what, order: $order, last: $last, before: $before) { seq time what market side order token amount incoming base quote fee avg { quote base } memo final } }

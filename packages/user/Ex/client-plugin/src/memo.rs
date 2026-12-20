@@ -54,7 +54,6 @@ pub fn decode(t: &JTransfer, user: u64, ex: u64) -> Walked {
             memo: t.memo.clone(),
             what: what.into(),
             incoming: what == what::DEPOSIT,
-            legs: 1,
             ..Entry::default()
         }),
     }

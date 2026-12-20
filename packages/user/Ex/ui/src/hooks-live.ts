@@ -17,6 +17,7 @@ import balancesQuery from "./queries/balances.graphql";
 import bookQuery from "./queries/book.graphql";
 import candlesQuery from "./queries/candles.graphql";
 import hasPermissionQuery from "./queries/has-permission.graphql";
+import historyStateQuery from "./queries/history-state.graphql";
 import historyQuery from "./queries/history.graphql";
 import marketQuery from "./queries/market.graphql";
 import marketsQuery from "./queries/markets.graphql";
@@ -109,6 +110,8 @@ export const hooks: H.ExHooks = {
             undefined,
             (unread) => ({ unread }),
         ),
+    // (Where the history itself could not be read, `history` says so: this then claims nothing.)
+    history_state: live<H.HistoryState>(historyStateQuery, {}, "historyState", { behind: false, failed: null }),
     has_permission: (token) => live<H.Permission>(hasPermissionQuery, { token }, "hasPermission", { read: false, deposit: false }),
     // ---- previews
     // (A press of the form's button waits for these two, so each ALWAYS answers: where the plugin could not, the

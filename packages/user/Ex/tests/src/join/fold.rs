@@ -558,7 +558,7 @@ fn every_intents_bytes_are_accepted_by_the_service_and_do_what_the_intent_means(
 
 /// The page's query files with the variables a page sends (a u64 as its
 /// decimal text, as `ui/src/hooks-live.ts` writes it).
-const PAGE: [(&str, &str, &str); 22] = [
+const PAGE: [(&str, &str, &str); 23] = [
     (
         "auto-permission",
         include_str!("../../../ui/src/queries/auto-permission.graphql"),
@@ -663,6 +663,11 @@ const PAGE: [(&str, &str, &str); 22] = [
         "trades",
         include_str!("../../../ui/src/queries/trades.graphql"),
         r#"{"market":1,"last":50}"#,
+    ),
+    (
+        "history-state",
+        include_str!("../../../ui/src/queries/history-state.graphql"),
+        "{}",
     ),
     (
         "history",

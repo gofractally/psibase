@@ -214,7 +214,7 @@ describe("the page", () => {
             vi.useRealTimers();
         }
     });
-    it("the history says what the person paid: one line a trade, at the average of the match, never an order's own price nor the tape's", async () => {
+    it("the history says what the person paid: one line a trade, at the average of the match, never the tape's price; a payout is a line with no price", async () => {
         const doc = await page("");
         const { hooks } = await import("#hooks");
         const { first, rowsOf } = await import("./lib/history");
@@ -225,24 +225,120 @@ describe("the page", () => {
         const offer = gridRatio(market.best_ask!), limit = { quote: offer.quote * 9999n, base: offer.base * 10000n }; // prettier-ignore
         await act(async () => void (await hooks.place_limit({ market: 1, mode: "SPOT", side: "BUY", amount: 30_000_000n, limit, kind: "STANDARD", expires: null, auto: false })));
         const [line] = rowsOf(await first(hooks.history(null, null, null, 1, null)));
-        // ONE line of it: the trade, with the order that rests as its detail.
-        expect([line.what, line.order !== null, line.price !== null, line.legs > 1, line.avg]).toEqual(["FILL", true, true, true, { quote: line.quote, base: line.base }]);
-        // (somebody's trade after hers: the market's last price is no longer her own)
+        // ONE line of it: the trade, which names the order it left resting.
+        expect([line.what, line.order !== null, line.avg]).toEqual(["FILL", true, { quote: line.quote, base: line.base }]);
+        // (another trade after it: the market's last price is no longer that trade's own)
         await act(async () => void (await hooks.take(1, "SELL", 20_000_000n, { quote: 1n, base: 1_000_000n }, 0n)));
+        // Proceeds of an order of hers, collected: a line of what was paid.
+        await act(async () => void (await hooks.claim(9102n)));
+        const [payout] = rowsOf(await first(hooks.history(null, ["PAYOUT"], null, 1, null)));
         await act(async () => [...doc.querySelectorAll("#atabs button")].find((b) => b.textContent?.startsWith("History"))!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
-        const row = doc.querySelector(`#acct tr[data-seq="${line.seq}"]`)!;
+        const row = doc.querySelector(`#hlines tr[data-seq="${line.seq}"]`)!;
         const cell = row.querySelector("[data-price]")!;
         const px = prices(market), after = (await first(hooks.market(1)))!; // prettier-ignore
-        // Her price: the average, by the one text function. (The order's own price and the tape's are other figures.)
-        const [average, own, reached] = [px.text(px.ratio(line.avg!)), px.grid(line.price!), px.text(px.ratio(after.last!))];
-        expect(new Set([average, own, reached]).size).toBe(3);
+        // Her price: the average, by the one text function. (The tape's last price is another figure.)
+        const [average, reached] = [px.text(px.ratio(line.avg!)), px.text(px.ratio(after.last!))];
+        expect(average).not.toBe(reached);
         expect(cell.textContent).toBe(average);
-        expect(cell.getAttribute("title")).toBe(`Order price ${own}`);
         expect(row.textContent).toContain("Bought");
-        // A line that is no trade has no price of the person's: an order placed says its own price as a detail only.
-        const placed = rowsOf(await first(hooks.history(null, ["PLACE"], null, 1, null)))[0];
-        const other = doc.querySelector(`#acct tr[data-seq="${placed.seq}"] [data-price]`)!;
-        expect([placed.avg, other.textContent, other.getAttribute("title")?.startsWith("Order price ")]).toEqual([null, "—", true]);
+        expect(row.querySelectorAll("td")[3].textContent).toBe(`${px.base(line.base!)} BTC`);
+        // The payout: what it is, what was paid, and no price of the person's.
+        const paid = doc.querySelector(`#hlines tr[data-seq="${payout.seq}"]`)!;
+        // (It names its order by the number the order's own row above has.)
+        expect([paid.getAttribute("data-what"), paid.querySelectorAll("td")[1].textContent, paid.querySelectorAll("td")[3].textContent, paid.querySelector("[data-price]")!.textContent]).toEqual(["PAYOUT", "Order paid out #9102", `${px.base(payout.base!)} BTC`, "—"]);
+        expect(doc.querySelector('#hresting tr[data-resting="9102"] td')!.textContent).toContain("#9102");
+        // The lines are newest first.
+        const shown = [...doc.querySelectorAll("#hlines tbody tr")].map((r) => BigInt(r.getAttribute("data-seq")!));
+        expect(shown.slice(0, 3).every((seq, i) => i === 0 || seq < shown[i - 1])).toBe(true);
+        expect(shown[0]).toBe(payout.seq);
+    });
+    it("the history's first group is the person's resting orders: of each what still rests and what is ready to collect, and nothing else", async () => {
+        const doc = await page("atab=history");
+        const { hooks } = await import("#hooks");
+        const { first } = await import("./lib/history");
+        const { prices, tokenLabel } = await import("./view");
+        const { amount } = await import("./lib/num");
+        const { baseFloor } = await import("./lib/price");
+        const markets = await first(hooks.markets(100, null));
+        const said = async () => {
+            const mine = await first(hooks.orders(null));
+            // (Newest first, as the Open orders tab lists them; an order in another market in that market's own figures.)
+            return mine.slice().reverse().map((o) => {
+                const m = markets.find((x) => x.id === o.market)!, px = prices(m), sell = o.side === "SELL", gets = sell ? m.quote : m.base; // prettier-ignore
+                const left = `${px.base(sell ? o.remaining : baseFloor(o.remaining, o.price))} ${tokenLabel(m.base, markets)}`;
+                return [String(o.id), left, o.claimable > 0n ? `${amount(o.claimable, gets.precision, 6)} ${tokenLabel(gets, markets)}` : "—"];
+            });
+        };
+        const cells = () => [...doc.querySelectorAll("#hresting tbody tr")].map((r) => [r.getAttribute("data-resting"), ...[...r.querySelectorAll("td")].slice(3).map((c) => c.textContent)]);
+        const before = await said();
+        // (The dummy's person: four orders rest; proceeds wait in 9102 and in no other.)
+        expect([before.length, before.filter((r) => r[2] !== "—").map((r) => r[0])]).toEqual([4, ["9102"]]);
+        expect(cells()).toEqual(before);
+        // Two figures an order and no more: no size, nothing of "filled".
+        expect(texts(doc, "#hresting thead th")).toEqual(["Open order", "Side", "Price", "Amount left", "To collect"]);
+        // The group is above the lines.
+        expect(doc.querySelector("#hresting")!.compareDocumentPosition(doc.querySelector("#hlines")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        // Collected: as much rests, nothing is to collect; what was paid is the order's line below.
+        await act(async () => void (await hooks.claim(9102n)));
+        const after = await said();
+        expect(after).toEqual(before.map((r) => (r[0] === "9102" ? [r[0], r[1], "—"] : r)));
+        expect(cells()).toEqual(after);
+        expect(doc.querySelector("#hlines tbody tr [data-order]")?.textContent).toBe("#9102");
+        // An order that is cancelled leaves the group.
+        await act(async () => void (await hooks.cancel(9102n)));
+        expect(cells().map((r) => r[0])).toEqual(before.map((r) => r[0]).filter((id) => id !== "9102"));
+    });
+    it("cancel all that pays proceeds is one line, Cancelled orders paid out; while the exchange has not said the person's last action the history is marked Not live, and Refresh reads it", async () => {
+        let doc = await page("atab=history");
+        let { hooks } = await import("#hooks");
+        const { first, rowsOf } = await import("./lib/history");
+        const { gridRatio } = await import("./lib/price");
+        const { prices } = await import("./view");
+        // (A sell order of hers at the best offer is bought into, with funds paid in for it: her orders in the market
+        // then have proceeds of both tokens waiting, the BTC of her buy order 9102 and the USD of this one.)
+        const market = (await first(hooks.market(1)))!, px = prices(market); // prettier-ignore
+        const best = (await first(hooks.book(1))).filter((l) => l.side === "SELL")[0].price;
+        await act(async () => void (await hooks.deposit(2, 820_000_000n, "SPOT", null, false)));
+        await act(async () => void (await hooks.place_limit({ market: 1, mode: "SPOT", side: "SELL", amount: 1_000_000n, limit: gridRatio(best), kind: "STANDARD", expires: null, auto: false })));
+        await act(async () => void (await hooks.take(1, "BUY", 100_000_000n, { quote: 1_000_000_000n, base: 1n }, 0n)));
+        expect((await first(hooks.orders(1))).filter((o) => o.claimable > 0n).map((o) => o.side).sort()).toEqual(["BUY", "SELL"]);
+        await act(async () => void (await hooks.cancel_all(1)));
+        const [line] = rowsOf(await first(hooks.history(null, null, null, 1, null)));
+        expect([line.what, line.order, line.base! > 0n, line.quote! > 0n]).toEqual(["PAYOUT", null, true, true]);
+        // ONE line, in its own words, with what was paid of each token; it names no order.
+        const told = doc.querySelector(`#hlines tr[data-seq="${line.seq}"]`)!;
+        expect([told.querySelectorAll("td")[1].textContent, told.querySelectorAll("td")[3].textContent, told.querySelector("[data-order]")]).toEqual(["Cancelled orders paid out", `${px.base(line.base!)} BTC + ${px.quote(line.quote!)} USD`, null]);
+        expect(doc.querySelector("#notlive")).toBeNull();
+        await act(async () => root?.unmount());
+
+        doc = await page("atab=history&index=behind");
+        ({ hooks } = await import("#hooks"));
+        const before = [...doc.querySelectorAll("#hlines tbody tr")].map((r) => r.getAttribute("data-seq"));
+        expect([doc.querySelector("#notlive"), before.length > 0]).toEqual([null, true]);
+        await act(async () => void (await hooks.take(1, "BUY", 100_000n, { quote: 1_000_000_000n, base: 1n }, 0n)));
+        // Her trade is done and its line is not here yet: the list says it is not live, and claims no more.
+        expect(doc.querySelector("#acct #notlive .badge.off")?.textContent).toBe("Not live");
+        expect([...doc.querySelectorAll("#hlines tbody tr")].map((r) => r.getAttribute("data-seq"))).toEqual(before);
+        expect(doc.querySelector("#unread")).toBeNull();
+        await act(async () => (doc.querySelector("#acct #reread") as HTMLButtonElement).click());
+        const after = [...doc.querySelectorAll("#hlines tbody tr")];
+        expect([doc.querySelector("#notlive"), after.length, after[0].getAttribute("data-what"), after.slice(1).map((r) => r.getAttribute("data-seq"))]).toEqual([null, before.length + 1, "FILL", before]);
+    });
+    it("a read of the person's lines that did not come leaves what was held, marked Not live; why is behind Details; Refresh reads it", async () => {
+        const doc = await page("atab=history&index=failed");
+        const { hooks } = await import("#hooks");
+        const { UNREAD_WORDS } = await import("./hooks-dummy");
+        const lines = () => [...doc.querySelectorAll("#hlines tbody tr")].map((r) => r.getAttribute("data-seq"));
+        const before = lines();
+        expect([doc.querySelector("#notlive"), before.length > 0, doc.querySelector("#detailtext")?.textContent?.includes("history could not be read")]).toEqual([null, true, false]);
+        await act(async () => void (await hooks.take(1, "BUY", 100_000n, { quote: 1_000_000_000n, base: 1n }, 0n)));
+        // What was held is shown still, and not as if it were all: "Not live", never "Not available", never "none".
+        expect([doc.querySelector("#acct #notlive .badge.off")?.textContent, doc.querySelector("#unread"), lines()]).toEqual(["Not live", null, before]);
+        // The words of whoever failed it are behind Details, and nowhere on the panel.
+        expect(doc.querySelector("#detailtext")?.textContent).toContain(`history could not be read: ${UNREAD_WORDS}`);
+        expect(doc.querySelector("#acct")?.textContent).not.toContain(UNREAD_WORDS);
+        await act(async () => (doc.querySelector("#acct #reread") as HTMLButtonElement).click());
+        expect([doc.querySelector("#notlive"), lines().length, doc.querySelector("#detailtext")?.textContent?.includes("history could not be read")]).toEqual([null, before.length + 1, false]);
     });
     it("placing with a time, or a stop, says in the form what the app will do then; a stop's row says it in the contract's words", async () => {
         const doc = await page("stage2=on");
@@ -397,7 +493,7 @@ describe("the page", () => {
         await act(async () => root?.unmount());
         // An answer that came, with no rows: none. Nothing of "not available", on the panel or behind Details.
         doc = await page("show=empty&atab=history");
-        expect(doc.querySelector("#acct .empty")?.textContent).toBe("No history");
+        expect(doc.querySelector("#acct .empty")?.textContent).toBe("No history yet");
         expect(doc.querySelector("#unread")).toBeNull();
         expect(doc.querySelector("#detailtext")?.textContent).not.toContain("history could not be read");
     });

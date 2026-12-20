@@ -164,15 +164,17 @@ the token service's words).
   switch, which is off. `enterInProportion` (rule 4c) is built without
   what stage 2 puts before its figure, the action's own clock step and
   its covers: today nothing runs between its start and the figure.
-- THE PERSON'S HISTORY ON A CHAIN READS EMPTY TODAY (OPEN, with the owner;
-  2026-12-19): `r-ex` asks the token service for the pair's transfers
+- THE PERSON'S DEPOSITS AND WITHDRAWALS ON A CHAIN READ EMPTY TODAY (OPEN,
+  with the owner; 2026-12-19): `r-ex` asks the token service for the
+  pair's transfers
   (`transfersIn(ex, token?, the person, before, limit)`), which it
   answers from the pair's chain. Only the transfers of rows opened with
   `Terms::LINKS` (bit 8) are on a chain; a pair with no chain reads empty
-  and nothing is refused. `ex` opens its rows without the bit, so the
-  page and the terminal view say "No history" to a person who has one.
-  (For a list that could NOT be read, whatever failed it, they say "Not
-  available" with Refresh; the node's words are behind Details: H3,
+  and nothing is refused. `ex` opens its rows without the bit, so over a
+  chain the history has the person's trades and payouts (the exchange's
+  own lines of them, `me.history`) and no deposit and no withdrawal.
+  (For a list that could NOT be read, whatever failed it, the page and
+  the terminal view say "Not available" with Refresh; the node's words are behind Details: H3,
   2026-12-18.) What linking costs and touches:
   `service/CONTRACT-NOTES.md`, LINKS. The lines themselves are tested on
   the mock's token log.

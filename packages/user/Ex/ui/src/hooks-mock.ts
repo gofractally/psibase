@@ -1,8 +1,11 @@
 // THE MOCK'S HOOKS (vite.mock.config.mts, and the tests): the dummy, set up
 // from the address.
 //
-//   ?show=empty | signedout | busy | expiring | unread | nowallet   states a press does not reach (unread: the history
-//                                                 cannot be read; nowallet: the wallet has not let this app read yet)
+//   ?show=empty | signedout | busy | expiring | unread | nowallet   states a press does not reach (unread: the
+//                                                 history cannot be read; nowallet: the wallet has not let this app read
+//                                                 yet)
+//   ?index=behind | failed                        the person's own trades and payouts are not said until Refresh (the
+//                                                 exchange has not said them; the read of them did not come)
 //   ?markets=none                                 a network with no market yet
 //   ?stage2=on                                    margin, lending and stops (dummy data)
 //   ?show=position | risk                         (with stage2) something borrowed; near its limit
@@ -23,6 +26,7 @@ export const hooks = makeDummy({
     scheme: scheme === "dark" || scheme === "light" ? (scheme as Scheme) : "auto",
     delay: 250,
     tick: query.get("tick") === "off" ? 0 : 3000,
+    index: query.get("index") === "behind" ? "behind" : query.get("index") === "failed" ? "failed" : undefined,
 });
 // (For the walk: how often an older page of history was asked for.)
 (globalThis as { exMock?: unknown }).exMock = hooks;

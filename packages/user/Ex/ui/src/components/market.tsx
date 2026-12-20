@@ -189,7 +189,7 @@ export function Details({ market, book, stamp, margin, orders, extras, unread }:
         `every figure is kept current by the exchange's events (poolChanged, levelChanged, traded, orderChanged) and, for your balances, by the wallet's own live rows of what the exchange holds for you; nothing is asked for on a timer${stamp && !stamp.live ? "; this view is NOT live: it is read again when you act, change market or press Refresh" : ""}`,
         `change, high, low and volume are since 00:00 UTC`,
         `and sends: place_limit · take · cancel · cancel_all · claim · set_expiry · deposit · withdraw · enter_pool · exit_pool · create_market`,
-        `history rows are kept on this device once final; only newer ones are asked for`,
+        `your trades and payouts are the exchange's own lines of you; deposits and withdrawals are kept on this device once final, and only newer ones are asked for`,
         // (The words of whoever failed the read, as they came. Nothing reads them.)
         ...(unread !== null ? [`history could not be read: ${unread || "no reason was given"}`] : []),
         ...(margin

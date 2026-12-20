@@ -45,6 +45,7 @@ fn cases() -> Vec<(&'static str, Value)> {
             "history",
             json!({ "market": null, "what": null, "order": null, "last": 20, "before": null }),
         ),
+        ("history-state", json!({})),
         ("has-permission", json!({ "token": 1 })),
         (
             "quote",
@@ -177,7 +178,7 @@ fn every_query_of_the_page_is_answered_and_the_answers_are_the_pages_fixture() {
     );
     let mut refused = Host::with_market();
     refused.chain.tokens.ends = Some(ENDED.into());
-    let watch = refused.watch(request);
+    let watch = refused.watch(request.clone());
     let item = refused
         .watched(watch)
         .pop()
@@ -193,6 +194,65 @@ fn every_query_of_the_page_is_answered_and_the_answers_are_the_pages_fixture() {
     fixture.insert(
         "history-unread".into(),
         json!({ "answer": hex(&item.answer), "errors": read["errors"] }),
+    );
+    // THE HISTORY'S STATE WHERE THE HISTORY IS NOT WHAT THE EXCHANGE HOLDS NOW, as the plugin writes it: behind
+    // (the index stands still: it has not said her trade when her lines are read), and failed (the read of
+    // her lines did not come; the words of whoever failed it).
+    let state = Prepared::new(
+        &std::fs::read_to_string(format!("{QUERIES}/history-state.graphql")).unwrap(),
+    );
+    let mut late = Host::with_market();
+    late.watch(request.clone());
+    late.chain.index_stopped = true;
+    let took = late.intent(
+        "take",
+        psio::to_pssz(&(
+            1u32,
+            "BUY".to_string(),
+            5_000u64,
+            api::RatioInput {
+                quote: 1_000,
+                base: 1,
+            },
+            0u64,
+        )),
+    );
+    assert_eq!(took.state, api::state::APPLIED, "{took:?}");
+    late.block();
+    let watch = late.watch(state.request("{}"));
+    let item = late
+        .watched(watch)
+        .pop()
+        .expect("history-state-behind: no answer");
+    let read = state.read(&item.answer);
+    assert_eq!(
+        read["data"]["historyState"],
+        json!({ "behind": true, "failed": null }),
+        "{read}"
+    );
+    fixture.insert(
+        "history-state-behind".into(),
+        json!({ "answer": hex(&item.answer), "data": read["data"] }),
+    );
+    let mut lost = Host::with_market();
+    lost.fail_reads = true;
+    lost.watch(request.clone());
+    let watch = lost.watch(state.request("{}"));
+    let item = lost
+        .watched(watch)
+        .pop()
+        .expect("history-state-failed: no answer");
+    let read = state.read(&item.answer);
+    assert!(
+        read["data"]["historyState"]["behind"] == json!(false)
+            && read["data"]["historyState"]["failed"]
+                .as_str()
+                .is_some_and(|words| !words.is_empty()),
+        "{read}"
+    );
+    fixture.insert(
+        "history-state-failed".into(),
+        json!({ "answer": hex(&item.answer), "data": read["data"] }),
     );
     // THE WALLET'S LIST WHERE THE WALLET HAS NOT LET THIS APP READ: null, and no failure of anybody's (a page
     // must tell it from a list with no lines).

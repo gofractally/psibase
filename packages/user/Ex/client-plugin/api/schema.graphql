@@ -320,9 +320,8 @@ if one). PAYOUT, proceeds of the person's orders paid to them
 `order`: the one order, null: several, summed). DEPOSIT, WITHDRAW:
 the person's own transfer into and out of their exchange balance
 (`token`, `amount`, `memo`). `seq`: the line's place in the list,
-and what `before` takes. `price`: not said. `legs`: 1. `final`: the
-line is older than an hour, or (a deposit, a withdrawal) is kept on
-the device.
+and what `before` takes. `final`: the line is older than an hour, or
+(a deposit, a withdrawal) is kept on the device.
 """
 type Entry {
   seq: UInt64!
@@ -330,7 +329,6 @@ type Entry {
   what: String!
   market: Int
   side: String
-  price: Price
   order: UInt64
   token: Int!
   amount: UInt64!
@@ -339,7 +337,6 @@ type Entry {
   quote: UInt64
   fee: UInt64
   avg: Ratio
-  legs: Int!
   memo: String!
   final: Boolean!
 }

@@ -340,6 +340,11 @@ async function stage1(context, narrow, scheme, tag) {
     await w.atab("history");
     const hist = () => w.count("#acct tr[data-seq]");
     ok((await hist()) >= 25, "fewer than a page of history");
+    // first the person's resting orders (what rests, what is to collect), above the lines; what was collected above
+    // is a line that names its order
+    ok((await w.count("#hresting tr[data-resting]")) >= 1, "the history does not begin with the resting orders");
+    ok(await page.evaluate(() => document.querySelector("#hresting").getBoundingClientRect().bottom <= document.querySelector("#hlines").getBoundingClientRect().top), "the resting orders are not above the lines");
+    ok(/^#\d+$/.test(await w.text('#hlines tr[data-what="PAYOUT"] [data-order]')), "a payout's line does not name its order");
     ok((await w.mock("exMock.asked.history.length")) === 0, "an older page was asked for before More");
     const shown = await hist();
     await w.press("#morehistory");
@@ -477,6 +482,32 @@ async function states(context, narrow, tag) {
     await w.until("the one pressed is cancelled", async () => (await w.count("#acct tr[data-mark]")) === 2);
     ok((await w.count('#acct tr[data-mark="9102"]')) === 1 && (await w.count('#acct tr[data-mark="9110"]')) === 1, "the wrong orders were cancelled");
     await done(w, `${tag} expiring`);
+
+    // The history while the person's last action is not in it yet: marked, and never as if it were all; the person's
+    // press reads it.
+    w = await open(context, "tick=off&index=behind", narrow);
+    await w.section("order");
+    await w.press(".types button:nth-child(2)");
+    await w.type("#amount", "0.01");
+    await w.press("#go");
+    await w.toast("Bought");
+    await w.atab("history");
+    const newest = () => w.page.locator("#hlines tbody tr").first().getAttribute("data-seq");
+    const was = await newest();
+    ok((await w.text("#acct #notlive .badge")) === "Not live", "a history that may lack the person's last action is not marked");
+    await w.press("#acct #reread");
+    await w.until("the trade's line", async () => (await w.count("#acct #notlive")) === 0 && (await newest()) !== was);
+    ok((await w.text("#hlines tbody tr:first-child")).includes("Bought"), "the line read is not the trade");
+    // All her orders in the market cancelled in one: ONE line of what they paid, which names no order.
+    await w.atab("orders");
+    await w.press("#cancelall");
+    await w.toast("Orders cancelled");
+    await w.atab("history");
+    await w.press("#acct #reread");
+    await w.until("the cancel's line", async () => (await w.text("#hlines tbody tr:first-child")).includes("Cancelled orders paid out"));
+    ok((await w.count("#hlines tbody tr:first-child [data-order]")) === 0, "the line of a cancel-all names an order");
+    await w.overflow("the history with the cancel's line");
+    await done(w, `${tag} history behind`);
 }
 
 // ----------------------------------------------------------------- stage 2

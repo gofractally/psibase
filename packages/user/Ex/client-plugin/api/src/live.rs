@@ -257,16 +257,14 @@ shape! {
     /// `order`: the one order, null: several, summed). DEPOSIT, WITHDRAW:
     /// the person's own transfer into and out of their exchange balance
     /// (`token`, `amount`, `memo`). `seq`: the line's place in the list,
-    /// and what `before` takes. `price`: not said. `legs`: 1. `final`: the
-    /// line is older than an hour, or (a deposit, a withdrawal) is kept on
-    /// the device.
+    /// and what `before` takes. `final`: the line is older than an hour, or
+    /// (a deposit, a withdrawal) is kept on the device.
     pub struct Entry {
         pub seq: u64,
         pub time: u32,
         pub what: String,
         pub market: Option<u32>,
         pub side: Option<String>,
-        pub price: Option<Price>,
         pub order: Option<u64>,
         pub token: u32,
         pub amount: u64,
@@ -275,7 +273,6 @@ shape! {
         pub quote: Option<u64>,
         pub fee: Option<u64>,
         pub avg: Option<Ratio>,
-        pub legs: u32,
         pub memo: String,
         #[graphql(name = "final")]
         pub is_final: bool,

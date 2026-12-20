@@ -351,7 +351,6 @@ pub fn entry(l: &Line) -> Entry {
         market: Some(l.market),
         order: l.order,
         incoming: true,
-        legs: 1,
         ..Entry::default()
     };
     if l.took {

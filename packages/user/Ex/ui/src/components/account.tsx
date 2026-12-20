@@ -2,7 +2,7 @@
 // lending, history, and their part of the pool.
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
-import type { Balance, Entry, MarginBalance, MarginMarket, Market, Mode, Order, OrderExtra, OrderId, Position, Seq, Stop } from "../hooks";
+import type { Balance, Entry, HistoryState, MarginBalance, MarginMarket, Market, Mode, Order, OrderExtra, OrderId, Position, Seq, Stop } from "../hooks";
 import type { HistoryPage, HistoryPages } from "../lib/history";
 import { about, amount, pct, shortStamp, stamp, units } from "../lib/num";
 import { poolSize, sharesWorth } from "../lib/pool";
@@ -31,7 +31,7 @@ export function Account(props: {
     pending: Pending[]; mode: Mode; margin: MarginMarket | null; tab: AccountTab; setTab: (t: AccountTab) => void;
     marked: OrderId | null; setMarked: (id: OrderId | null) => void; punit: number; setPunit: (u: number) => void; pages: HistoryPages;
     /** The history's newest rows as the page holds them open; null: no answer yet, or it could not be read (`unread`). */
-    tail: Entry[] | null; unread: boolean;
+    tail: Entry[] | null; unread: boolean; kept: HistoryState;
 }) {
     const page = usePage(), { features } = page; // prettier-ignore
     const n = props.orders.length, cap = n >= MAX_ORDERS - 16; // prettier-ignore
@@ -69,7 +69,7 @@ export function Account(props: {
                     : tab === "positions" ? <Positions {...props} />
                     : tab === "balances" ? <Balances {...props} />
                     : tab === "lending" ? <Lending {...props} />
-                    : tab === "history" ? <History tail={tail ?? []} unread={props.unread} seen={seen.current} back={back} setBack={setBack} pages={props.pages} />
+                    : tab === "history" ? <History tail={tail ?? []} known={tail !== null} unread={props.unread} kept={props.kept} orders={props.orders} seen={seen.current} back={back} setBack={setBack} pages={props.pages} />
                     : <PoolTab {...props} />}
             </div>
         </section>
@@ -339,23 +339,26 @@ function Lending(props: { orders: Order[]; extras: OrderExtra[]; marked: OrderId
 }
 
 // ---------------------------------------------------------------- history
-const WHAT: Record<string, string> = { DEPOSIT: "Deposit", WITHDRAW: "Withdraw", PLACE: "Order placed", PAY: "Paid", FEE: "Fee", CLAIM: "Collected", CANCEL: "Order cancelled", ENTER: "Enter pool", EXIT: "Exit pool", OTHER: "Other" };
+const WHAT: Record<string, string> = { DEPOSIT: "Deposit", WITHDRAW: "Withdraw", ENTER: "Enter pool", EXIT: "Exit pool" };
 
 /**
- * The newest rows come from the live tail; older ones are asked for a page at a time ("More"), and a page whose rows are
- * final is asked for once and kept (lib/history.ts): shown again, it is not asked for again.
+ * FIRST the person's orders that rest: of each, what still rests and what is ready to collect, and nothing else (the
+ * order's own row; what an order paid before is in its "Order paid out" lines, which name it by its number). BELOW the
+ * lines kept: the person's trades as the taker, the payouts of their orders, deposits and withdrawals, newest first.
+ * The newest rows come from the live tail; older ones are asked for a page at a time ("More"), and a page whose rows
+ * are final is asked for once and kept (lib/history.ts): shown again, it is not asked for again.
  */
 type Back = { depth: number; anchor: Seq | null };
-/** NOT AVAILABLE: it could not be read just now. The mark of "Not live", and its one button; why is behind Details. */
-const Unavailable = ({ again }: { again: () => void }) => (
-    <div className="unread" id="unread">
-        <span className="badge off"><i />Not available</span>
+/** A list that is not what the exchange holds now, and its one button: nothing of it could be read (NOT AVAILABLE), or what is shown was read before and may lack the newest (NOT LIVE). Why is behind Details. */
+const Mark = ({ id, text, again }: { id: string; text: string; again: () => void }) => (
+    <div className="unread" id={id}>
+        <span className="badge off"><i />{text}</span>
         <button className="ghost" id="reread" onClick={again}>Refresh</button>
     </div>
 ); // prettier-ignore
 
-function History(props: { tail: Entry[]; unread: boolean; seen: Map<Seq, Entry>; back: Back; setBack: (b: Back) => void; pages: HistoryPages }) {
-    const { tail, seen, back, setBack, pages } = props;
+function History(props: { tail: Entry[]; /** The newest rows were answered. */ known: boolean; unread: boolean; kept: HistoryState; orders: Order[]; seen: Map<Seq, Entry>; back: Back; setBack: (b: Back) => void; pages: HistoryPages }) {
+    const { tail, seen, back, setBack, pages, kept } = props;
     const page = usePage(), { depth, anchor } = back; // prettier-ignore
     const [older, setOlder] = useState<Entry[]>([]);
     const [end, setEnd] = useState(false);
@@ -393,55 +396,91 @@ function History(props: { tail: Entry[]; unread: boolean; seen: Map<Seq, Entry>;
         return [...newest, ...older];
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [tail, older, anchor]);
+    const resting = props.orders;
     const reread = () => {
         page.hooks.refresh();
         if (lost) setAgain((n) => n + 1);
     };
-    // NEVER "none" FOR WHAT COULD NOT BE READ: "No history" is said of an answer that had no rows, and of nothing else.
-    if (!rows.length) return unread ? <Empty icon={<BoxIcon />}><Unavailable again={reread} /></Empty> : <Empty icon={<BoxIcon />}>No history</Empty>; // prettier-ignore
+    // What is shown is not what the exchange holds now: it could not be read, the person's last action may not be in it
+    // yet, or the last read of it did not come.
+    const mark = unread ? <Mark id="unread" text="Not available" again={reread} /> : kept.behind || kept.failed !== null ? <Mark id="notlive" text="Not live" again={reread} /> : null;
+    // NEVER "none" FOR WHAT IS NOT KNOWN: "No history yet" is said of an answer that had no rows and was current, and of
+    // nothing else (not of a list that is still being asked for, not of one that could not be read or is not live).
+    if (!rows.length && !resting.length) return <Empty icon={<BoxIcon />}>{mark ?? (props.known ? "No history yet" : null)}</Empty>;
     const more = () => setBack({ depth: depth + 1, anchor: anchor ?? rows[rows.length - 1].seq });
+    const M = (id: number | null) => (id !== null ? page.markets.find((x) => x.id === id) : undefined);
+    const whole = end || rows.length < PAGE;
     return (
         <>
-            {unread && <div className="toolbar"><Unavailable again={reread} /></div>}
-            <table>
-                <thead>
-                    <tr><th>Time</th><th>What</th><th className="hide-n">Market</th><th>Amount</th><th className="hide-n">Price</th><th className="hide-n">Fee</th></tr>
-                </thead>
-                <tbody>
-                    {rows.map((e) => {
-                        const m = e.market !== null ? page.markets.find((x) => x.id === e.market) : undefined;
-                        const t = page.markets.flatMap((x) => [x.base, x.quote]).find((x) => x.id === e.token);
-                        const own = t ? `${amount(e.amount, t.precision)} ${tokenLabel(t, page.markets)}` : String(e.amount);
-                        let amt = own, price = "—", fee = "—", what = WHAT[e.what] ?? e.what, cls = "", detail: string | undefined; // prettier-ignore
-                        if (m) {
-                            const px = prices(m), b = tokenLabel(m.base, page.markets), q = tokenLabel(m.quote, page.markets); // prettier-ignore
-                            if (e.what === "FILL" && e.base && e.quote) {
-                                const sell = e.side === "SELL";
-                                [what, cls] = sell ? ["Sold", "s"] : ["Bought", "b"];
-                                amt = `${px.base(e.base)} ${b}`;
-                                if (e.fee) fee = sell ? `${px.base(e.fee)} ${b}` : `${px.quote(e.fee)} ${q}`;
-                            } else if (e.what === "ENTER" || e.what === "EXIT") {
-                                amt = [e.base ? `${px.base(e.base)} ${b}` : "", e.quote ? `${px.quote(e.quote)} ${q}` : ""].filter(Boolean).join(" + ") || own;
+            {mark && <div className="toolbar">{mark}</div>}
+            {resting.length > 0 && (
+                <table id="hresting">
+                    <thead>
+                        <tr><th>Open order</th><th className="hide-n">Side</th><th className="hide-n">Price</th><th>Amount left</th><th>To collect</th></tr>
+                    </thead>
+                    <tbody>
+                        {resting.slice().reverse().map((o) => {
+                            const m = M(o.market);
+                            if (!m) return null;
+                            const px = prices(m), sell = o.side === "SELL", gets = sell ? m.quote : m.base; // prettier-ignore
+                            const left = sell ? o.remaining : baseFloor(o.remaining, o.price);
+                            const side = <span className={"tag " + (sell ? "s" : "b")}>{sell ? "Sell" : "Buy"}</span>;
+                            return (
+                                <tr key={String(o.id)} data-resting={String(o.id)}>
+                                    <td>{pairName(m, page.markets)} <span className="dim">#{String(o.id)}</span><span className="show-n l2">{side}</span></td>
+                                    <td className="hide-n">{side}</td>
+                                    <td className="hide-n">{px.grid(o.price)}</td>
+                                    <td className="wrap">{px.base(left)} {tokenLabel(m.base, page.markets)}</td>
+                                    <td className="wrap">{o.claimable > 0n ? `${amount(o.claimable, gets.precision, 6)} ${tokenLabel(gets, page.markets)}` : "—"}</td>
+                                </tr>
+                            ); // prettier-ignore
+                        })}
+                    </tbody>
+                </table>
+            )}
+            {rows.length > 0 && (
+                <table id="hlines">
+                    <thead>
+                        <tr><th>Time</th><th>What</th><th className="hide-n">Market</th><th>Amount</th><th className="hide-n">Price</th><th className="hide-n">Fee</th></tr>
+                    </thead>
+                    <tbody>
+                        {rows.map((e) => {
+                            const m = M(e.market);
+                            const t = page.markets.flatMap((x) => [x.base, x.quote]).find((x) => x.id === e.token);
+                            const own = t ? `${amount(e.amount, t.precision)} ${tokenLabel(t, page.markets)}` : String(e.amount);
+                            let amt = own, price = "—", fee = "—", what = WHAT[e.what] ?? e.what, cls = ""; // prettier-ignore
+                            if (m) {
+                                const px = prices(m), b = tokenLabel(m.base, page.markets), q = tokenLabel(m.quote, page.markets); // prettier-ignore
+                                const both = [e.base ? `${px.base(e.base)} ${b}` : "", e.quote ? `${px.quote(e.quote)} ${q}` : ""].filter(Boolean).join(" + ");
+                                if (e.what === "FILL" && e.base && e.quote) {
+                                    const sell = e.side === "SELL";
+                                    [what, cls] = sell ? ["Sold", "s"] : ["Bought", "b"];
+                                    amt = `${px.base(e.base)} ${b}`;
+                                    if (e.fee) fee = sell ? `${px.base(e.fee)} ${b}` : `${px.quote(e.fee)} ${q}`;
+                                } else if (e.what === "PAYOUT") {
+                                    // (Of one order; or of the orders one "Cancel all" cancelled, summed: the longer
+                                    // words may take two lines where the table is short of room.)
+                                    [what, cls] = e.order !== null ? ["Order paid out", ""] : ["Cancelled orders paid out", "long"];
+                                    amt = both || own;
+                                } else if (e.what === "ENTER" || e.what === "EXIT") amt = both || own;
+                                // THE PERSON'S PRICE is the average of the trade, by the one text function: never the tape's.
+                                if (e.avg) price = px.text(px.ratio(e.avg));
                             }
-                            // THE PERSON'S PRICE is the average of the match, by the one text function. An order's own
-                            // price is a detail of the line, never its price; the tape's price is not the person's.
-                            if (e.avg) price = px.text(px.ratio(e.avg));
-                            if (e.price) detail = `Order price ${px.grid(e.price)}`;
-                        }
-                        return (
-                            <tr key={String(e.seq)} data-seq={String(e.seq)} data-final={String(e.final)}>
-                                <td className="dim">{shortStamp(e.time)}</td>
-                                <td style={{ textAlign: "left" }}><span className={"tag " + cls}>{what}</span></td>
-                                <td className="hide-n wrap">{m ? pairName(m, page.markets) : "—"}</td>
-                                <td className="wrap">{amt}</td>
-                                <td className="hide-n" data-price title={detail}>{price}</td>
-                                <td className="hide-n dim">{fee}</td>
-                            </tr>
-                        ); // prettier-ignore
-                    })}
-                </tbody>
-            </table>
-            {!end && rows.length >= PAGE && <button className="more" id="morehistory" disabled={busy} onClick={more}>More</button>}
+                            return (
+                                <tr key={String(e.seq)} data-seq={String(e.seq)} data-final={String(e.final)} data-what={e.what}>
+                                    <td className="dim">{shortStamp(e.time)}</td>
+                                    <td className="wrap" style={{ textAlign: "left" }}><span className={"tag " + cls}>{what}</span>{e.what === "PAYOUT" && e.order !== null && <> <span className="dim" data-order>#{String(e.order)}</span></>}</td>
+                                    <td className="hide-n wrap">{m ? pairName(m, page.markets) : "—"}</td>
+                                    <td className="wrap">{amt}</td>
+                                    <td className="hide-n" data-price>{price}</td>
+                                    <td className="hide-n dim">{fee}</td>
+                                </tr>
+                            ); // prettier-ignore
+                        })}
+                    </tbody>
+                </table>
+            )}
+            {!whole && <button className="more" id="morehistory" disabled={busy} onClick={more}>More</button>}
         </>
     ); // prettier-ignore
 }

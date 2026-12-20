@@ -23,7 +23,7 @@ real tokens of step 3 and the wallet's live queries (H2, 2026-12-18).
 | 9 | `PoolEntry.whole` | Derived (the amounts given were taken whole: nothing returned). |
 | 10 | Shared bucket | Not built (the task says so). Expirations and stops are in the device bucket only; `Order.expires` is null for an order whose record another device made. |
 | 11 | `withdraw` | The wallet's transfer alone (the wallet's `request_payment` out of the spot row into the person's own balance, asked each time), in a transaction of one action: it needs nothing of `ex`, also when `ex` is frozen. A deposit is `ex.open` and the wallet's transfer, in one transaction. |
-| 12 | `Entry`; `historyState` | A line is the exchange's own line of the person (`me.history`: a trade as the taker, a payout) or, of their transfers, a deposit or a withdrawal: nothing is put together from the legs of an action (lists 16, 17 are replaced: 4). NEW: `historyState { behind failed }`. |
+| 12 | `Entry`; `historyState` | A line is the exchange's own line of the person (`me.history`: a trade as the taker, a payout) or, of their transfers, a deposit or a withdrawal: nothing is put together from the legs of an action (lists 16, 17 are replaced: 4). `price` and `legs` are gone from `Entry`. NEW: `historyState { behind failed }`. |
 | 13 | `Receipt`: `NEEDS_USER`, `ask` | plugin.schema has the plugin ANSWER `NEEDS_USER` with the wallet's page in `ask`. The real hosts do not work so (8, point 3): the plugin's own call must END in the wallet's `needs-user` failure for a host to take the person to the wallet. So the plugin passes that failure up as the wallet said it (`lib.rs::wallet_said`), and `NEEDS_USER` and `ask` are GONE from the plugin's receipt (`state` is APPLIED or REFUSED). The page's hooks keep a `NEEDS_USER` of their own, made from the library's `needsUser` (the wallet's sentence, and the hop its ONE button hands to `plugin.proceed`); the terminal view says the wallet's sentence. No address is built and no id is read on the page. |
 
 ## 2. How each part is kept live
@@ -269,7 +269,8 @@ OTHER:
   integers; `token`, `amount` what the person got (a buy: the base; a
   sell: the quote). PAYOUT: `base`, `quote` what was paid of each token
   (null where nothing); `token`, `amount` the base where some was paid,
-  else the quote. `price` is never said and `legs` is 1 for every line.
+  else the quote. (`price` and `legs` are no fields of a line: neither
+  was ever said, and they left the shape with the views, 2026-12-19.)
   `final`: older than an hour, or (a deposit, a withdrawal) kept on the
   device.
 - ONE LIST, NEWEST FIRST (`history::select`), whatever a line was read
@@ -354,6 +355,27 @@ INDEX-THREADS.md`, "The block before, case by case"). So:
   transaction, not of a query). OPEN: whether the once-more ask for the
   tape (`picture.rs`, `handover_due`) and the mock's late index stay; not
   settled in this change.
+
+THE TWO VIEWS OF IT (the page, `ui/src/components/account.tsx`,
+`History`; the terminal, `cli-view/src/model.rs`, `Screen::History`):
+
+- FIRST the person's resting orders (`orders`, every market): of each,
+  what still rests and what is ready to collect, and no other figure (no
+  size, nothing of "filled so far"). An order's earlier payouts are its
+  "Order paid out" lines below, which name it by the number its row has
+  (`#12`). A maker's single fills are kept by nobody, and neither view
+  says anything about them or about how many lines are kept.
+- BELOW, the lines, newest first: "Bought", "Sold" (the person's price is
+  the trade's average, never the tape's), "Order paid out #n",
+  "Cancelled orders paid out" (the sums of one cancel-all; no order),
+  "Deposit", "Withdraw".
+- "No history yet" is said of an answer that had no line, with no order
+  resting, that is current; of nothing else. "Not available" with
+  Refresh: nothing of the history could be read. "Not live" with Refresh:
+  what is shown was read before and may lack the newest
+  (`historyState.behind`, or `failed` while lines are held). The words of
+  whoever failed a read are behind the page's Details; the terminal has
+  no place for them.
 
 `historyState { behind failed }` is answered from what the last read
 said: it asks for nothing and does not count as a view of the history.
@@ -597,8 +619,8 @@ said would be met, as it was met:
   dock both work as in Chromium, and the walk's second person deposits
   and goes on there.
 - 8.5, THE HISTORY: the page and the terminal view now say "Not available"
-  with Refresh where the read failed, whatever failed it, and "No history"
-  only for a list that was read and is empty (`ui/src/hooks.ts`, `Unread`;
+  with Refresh where the read failed, whatever failed it, and "No history
+  yet" only for a list that was read and is empty (`ui/src/hooks.ts`, `Unread`;
   `cli-view/src/model.rs`, `NOT_AVAILABLE`). The node's words are behind
   Details.
 - 8.8, A u64 AS DECIMAL TEXT: taken by the supervisor's argument check; a

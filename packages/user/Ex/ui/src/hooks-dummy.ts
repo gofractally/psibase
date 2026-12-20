@@ -11,7 +11,7 @@
 // are built against the data here; with it off every stage-2 intent answers
 // `margin not open` and every stage-2 query answers nothing.
 import type {
-    Balance, Candle, Entry, ExHooks, Exit, Features, Level, Live, MarginBalance, MarginMarket, MarginQuote, Market, MarketId, Mode, Order, OrderExtra,
+    Balance, Candle, Entry, ExHooks, Exit, Features, HistoryState, Level, Live, MarginBalance, MarginMarket, MarginQuote, Market, MarketId, Mode, Order, OrderExtra,
     OrderInput, Pair, ParsedPrice, Permission, Pool, PoolEntry, PoolPoint, Position, Ppm, Price, Quantity, Quote, RatePoint, Ratio, Receipt, Scheme,
     Session, Settings, Side, Stamp, Stop, Time, TokenId, TokenInfo, Trade, What,
     Unread,
@@ -36,6 +36,11 @@ export type DummyOptions = {
     tick?: number;
     /** The clock stands still at the start (tests). */
     frozen?: boolean;
+    /**
+     * The person's own trades and payouts are not said until the picture is read again (Refresh). "behind": the
+     * exchange has not said them yet. "failed": the read of them did not come.
+     */
+    index?: "behind" | "failed";
 };
 export type Dummy = ExHooks & {
     /** How often a page of history older than the newest was asked for (tests and the walk). */
@@ -247,10 +252,28 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     const worth = (m: M, shares: bigint): Pair => (m.T > 0n ? { base: ((m.X + m.FX) * shares) / m.T, quote: ((m.Y + m.FY) * shares) / m.T } : { base: 0n, quote: 0n });
 
     // ------------------------------------------------- history (entries)
-    /** ONE LINE AN ACTION (list 16). A trade's line carries the deal's average price; an order's own price is a detail of it. */
+    /**
+     * ONE LINE AN ACTION OF THE PERSON'S: a trade they made as the taker (FILL, at the deal's average price), proceeds
+     * of their orders paid to them (PAYOUT), a deposit or a withdrawal, a pool entry or exit. Nothing for an order that
+     * only rests, for a cancel that pays no proceeds, or for a fill of their resting order (the order's own row says
+     * what rests and what is ready to collect).
+     */
+    /** `index`: the lines of the person's actions that are not said yet, newest first (deposits and withdrawals are the wallet's: never among them). */
+    let unsaid: Ent[] = [];
+    let seeding = true;
     function log(what: What, row: Partial<Ent> & { token: TokenId; amount: Quantity; incoming: boolean }, at?: Time) {
         const avg = what === "FILL" && row.base && row.quote ? { quote: row.quote, base: row.base } : null;
-        entries.unshift({ seq: nextSeq++, time: at ?? now(), what, market: null, side: null, price: null, order: null, base: null, quote: null, fee: null, avg, legs: 1, memo: what.toLowerCase(), ...row });
+        const e: Ent = { seq: nextSeq++, time: at ?? now(), what, market: null, side: null, order: null, base: null, quote: null, fee: null, avg, memo: "", ...row };
+        if (options.index && !seeding && what !== "DEPOSIT" && what !== "WITHDRAW") return void unsaid.unshift(e);
+        entries.unshift(e);
+    }
+    /** Proceeds of the person's orders paid to them by ONE action: one line, summed by token; of one order, or of several (`order` null). */
+    function paidOut(paid: { o: Ord; amount: Quantity }[], order: bigint | null) {
+        const got = paid.filter((p) => p.amount > 0n);
+        if (!got.length) return;
+        const m = M_(got[0].o.market), of = (token: TokenId) => got.reduce((sum, p) => sum + (receives(p.o) === token ? p.amount : 0n), 0n); // prettier-ignore
+        const base = of(m.base), quote = of(m.quote); // prettier-ignore
+        log("PAYOUT", { market: m.id, order, token: base > 0n ? m.base : m.quote, amount: base > 0n ? base : quote, incoming: true, base: base > 0n ? base : null, quote: quote > 0n ? quote : null });
     }
     if (user && !bare) {
         // older rows first (keys rise with time): a long tail of fills, then the mock's rows
@@ -259,17 +282,17 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         for (let i = 70; i > 0; i--) {
             const mk = 1 + (i % 3), s = SPEC[mk], side: Side = rnd() < 0.5 ? "BUY" : "SELL", base = s.size * (0.02 + rnd() * 0.2), px = s.price * (1 + (rnd() - 0.5) * 0.05); // prettier-ignore
             const b = B(base * unit(s.base)), q = B(base * px * unit(s.quote)); // prettier-ignore
-            log("FILL", { market: mk, side, token: s.base, amount: b, incoming: side === "BUY", base: b, quote: q, fee: (side === "SELL" ? b : q) / 1000n }, NOW - 90000 - i * 5400);
+            log("FILL", { market: mk, side, token: side === "BUY" ? s.base : s.quote, amount: side === "BUY" ? b : q, incoming: true, base: b, quote: q, fee: (side === "SELL" ? b : q) / 1000n }, NOW - 90000 - i * 5400);
         }
         seed = save;
         log("DEPOSIT", { token: 3, amount: 100_000_000n, incoming: true }, NOW - 86460);
         log("DEPOSIT", { token: 2, amount: 300_000_000n, incoming: true }, NOW - 86400);
         log("ENTER", { market: 1, token: 5, amount: 1_200_000n, incoming: true, base: 1_200_000n, quote: 768_000_000n }, NOW - 40000);
-        log("FILL", { market: 2, side: "SELL", token: 4, amount: 50_000_000n, incoming: false, base: 50_000_000n, quote: 15_990_000n, fee: 50_000n }, NOW - 9100);
-        log("PLACE", { market: 1, side: "BUY", order: 9102n, token: 2, amount: 76_500_000n, incoming: false, quote: 76_500_000n }, NOW - 5400);
+        log("FILL", { market: 2, side: "SELL", token: 2, amount: 15_990_000n, incoming: true, base: 50_000_000n, quote: 15_990_000n, fee: 50_000n }, NOW - 9100);
+        log("PAYOUT", { market: 1, order: 9098n, token: 3, amount: 4_000_000n, incoming: true, base: 4_000_000n }, NOW - 5400);
         log("FILL", { market: 1, side: "BUY", token: 3, amount: 10_000_000n, incoming: true, base: 10_000_000n, quote: 63_984_400n, fee: 63_985n }, NOW - 2600);
-        log("PLACE", { market: 1, side: "SELL", order: 9107n, token: 3, amount: 8_000_000n, incoming: false, base: 8_000_000n }, NOW - 420);
     }
+    seeding = false;
     /** A record is final when its time is not after that of the last final block: here, two seconds back. */
     const finalTime = () => now() - 2;
 
@@ -290,8 +313,6 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         if (stage2) stops = [{ id: "s311", market: 1, side: "SELL", trigger: ratioOf(61000, SPEC[1]), amount: 10_000_000n, worst_price: ratioOf(60500, SPEC[1]), at_least: 0n, state: "ARMED", made: NOW - 7200, device: "this", here: true, watching: true, tx: null, refused: null }];
         // the person's own orders are part of the book's levels
         for (const o of orders) addToLevel(o.market, o.side, o.price, o.remaining, o.kind === "LEND");
-        // (the line of an order placed carries the price it rests at, as its detail)
-        for (const e of entries) if (e.what === "PLACE" && e.price === null) e.price = orders.find((o) => o.id === e.order)?.price ?? null;
     }
     if (bare) { spot.clear(); margin.clear(); } // prettier-ignore
     if (stage2 && show === "position") { margin.clear(); margin.set(3, 50_000_000n); margin.set(2, 4_000_000n); borrowed.set(2, 208_330_000n); } // prettier-ignore
@@ -630,29 +651,30 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             addToLevel(m.id, order.side, g, offered, order.kind === "LEND");
             edges(m);
             rest = o;
-            if (!traded) log("PLACE", { market: m.id, side: order.side, price: g, order: o.id, token: buy ? m.quote : m.base, amount: offered, incoming: false, base: buy ? null : offered, quote: buy ? offered : null });
         }
-        // The trade and the rest placed are ONE action: one line, at the deal's average; where the rest rests is its detail.
-        if (traded) log("FILL", { market: m.id, side: order.side, token: buy ? m.base : m.quote, amount: buy ? q.base : q.quote, incoming: true, base: q.base, quote: q.quote, fee: q.fee, order: rest?.id ?? null, price: rest ? g : null, legs: q.levels + 2 + (rest ? 1 : 0) });
+        // The trade and the rest placed are ONE action: one line, at the deal's average, with the order it left resting.
+        // An order that only rests leaves no line.
+        if (traded) log("FILL", { market: m.id, side: order.side, token: buy ? m.base : m.quote, amount: buy ? q.base : q.quote, incoming: true, base: q.base, quote: q.quote, fee: q.fee, order: rest?.id ?? null });
     }
-    function collect(o: Ord) {
-        if (o.claimable <= 0n) return;
-        gets(o.mode, receives(o), o.claimable);
-        log("CLAIM", { market: o.market, side: o.side, price: o.price, order: o.id, token: receives(o), amount: o.claimable, incoming: true });
+    /** The order's proceeds are the person's: what was paid (nothing: none were waiting). */
+    function collect(o: Ord): Quantity {
+        const paid = o.claimable;
+        if (paid > 0n) gets(o.mode, receives(o), paid);
         o.claimable = 0n;
+        return paid;
     }
-    /** The order is cancelled: its proceeds and what was left of it are the person's again. */
-    function removeOrder(o: Ord) {
+    /** The order is cancelled: its proceeds and what was left of it are the person's again. What it paid of proceeds. */
+    function removeOrder(o: Ord): Quantity {
         const token = offers(o), back = o.remaining; // prettier-ignore
         orders = orders.filter((x) => x !== o);
-        collect(o);
+        const paid = collect(o);
         if (back > 0n) {
             addToLevel(o.market, o.side, o.price, -back, o.kind === "LEND");
             if (o.mode === "MARGIN") add(margin, token, back);
             else add(spot, token, back);
-            log("CANCEL", { market: o.market, side: o.side, price: o.price, order: o.id, token, amount: back, incoming: true, base: o.side === "SELL" ? back : null, quote: o.side === "SELL" ? null : back });
         }
         edges(M_(o.market));
+        return paid;
     }
     /**
      * EXPIRATION IS THE CLIENT'S (plugin.schema, change 3): at the time the person chose the plugin sends the cancel, if it
@@ -665,7 +687,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             if (o.expires === null || o.expires > now()) continue;
             if (!o.autoOn) { if (!o.due) { o.due = true; any = true; } continue; } // prettier-ignore
             if (o.kind === "LEND" && o.earning) { if (!o.notice_ends) { o.notice_ends = now() + NOTICE; any = true; } continue; } // prettier-ignore
-            removeOrder(o);
+            paidOut([{ o, amount: removeOrder(o) }], o.id);
             any = sent = true;
         }
         if (sent) block++;
@@ -779,6 +801,11 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
                 user ? entries.filter((e) => (market === null || e.market === market) && (!what || what.includes(e.what)) && (order === null || e.order === order) && (before === null || e.seq < before)).slice(0, Math.min(last, 100)).map((e) => ({ ...e, final: e.time <= finalTime() })) : [],
             ); // prettier-ignore
         },
+        // (A line of the person's own action is not said yet. It is, and this is over, when the picture is read again.)
+        history_state: open<HistoryState>(["HISTORY", "SESSION"], () => {
+            const unsaidNow = !!user && unsaid.length > 0;
+            return { behind: unsaidNow && options.index === "behind", failed: user && (show === "unread" || (unsaidNow && options.index === "failed")) ? UNREAD_WORDS : null };
+        }),
         has_permission: () => open<Permission>(["SESSION"], () => ({ read: !!user, deposit: false })),
         quote: (order, atLeast) => open<Quote>(["POOL", "BOOK", "BALANCES", "ORDERS"], () => plan(order, atLeast).q),
         pool_entry: (market, base, quote) => open<PoolEntry>(["POOL", "BALANCES"], () => {
@@ -837,7 +864,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         cancel: (id) => send(delay ? 600 : 0, () => {
             const o = orders.find((o) => o.id === id);
             if (!o) return "no order";
-            removeOrder(o);
+            paidOut([{ o, amount: removeOrder(o) }], o.id);
         }, "MARKETS", "BOOK", "BALANCES", "ORDERS", "POSITIONS"), // prettier-ignore
         cancel_all: (market) => send(delay ? 600 : 0, () => {
             if (!markets.has(market)) return "no market";
@@ -845,14 +872,15 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             // open. `orders` is in the order of the ids.)
             const mineHere = orders.filter((o) => o.market === market);
             if (!mineHere.length) return "nothing done";
-            for (const o of mineHere.slice(0, CANCEL_ALL_MAX)) removeOrder(o);
+            // (ONE line for what the cancelled orders paid of proceeds, summed; none where they paid nothing.)
+            paidOut(mineHere.slice(0, CANCEL_ALL_MAX).map((o) => ({ o, amount: removeOrder(o) })), null);
             return { more: mineHere.length > CANCEL_ALL_MAX };
         }, "MARKETS", "BOOK", "BALANCES", "ORDERS", "POSITIONS"), // prettier-ignore
         claim: (id) => send(delay, () => {
             const o = orders.find((o) => o.id === id);
             if (!o) return "no order";
             if (o.claimable <= 0n) return "nothing done";
-            collect(o);
+            paidOut([{ o, amount: collect(o) }], o.id);
             if (o.remaining <= 0n) orders = orders.filter((x) => x !== o);
         }, "BALANCES", "ORDERS", "POSITIONS"), // prettier-ignore
         set_expiry: (id, time, auto) => send(0, () => {
@@ -948,7 +976,11 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         },
         refresh() {
             // (whether the picture is live is the node's to say; a press reads it again, once)
-            changed("STAMP", ...ALL, ...again());
+            // (The lines not said until now take their own places among those said meanwhile: newest first, by seq.)
+            entries.unshift(...unsaid);
+            entries.sort((a, b) => (a.seq < b.seq ? 1 : a.seq > b.seq ? -1 : 0));
+            unsaid = [];
+            changed("STAMP", "HISTORY", ...ALL, ...again());
         },
 
         // ------------------------------------------------------------- stage 2

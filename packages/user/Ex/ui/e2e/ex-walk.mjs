@@ -1076,9 +1076,10 @@ try {
     for (const [p, x] of [[one, exOne], [two, exTwo]]) {
         await step(p, "B7 History: not read is not none (Not available, with Refresh); what the node said is behind Details", async () => {
             await x.atab("history");
-            await until("the history's answer", async () => (await x.count("#acct #unread")) + (await x.count("#acct tr[data-seq]")) + (await x.count("#acct .empty")) > 0);
+            // (Read, it shows the person's resting orders and their lines; with neither, that there is none yet.)
+            await until("the history's answer", async () => (await x.count("#acct #unread")) + (await x.count("#acct tr[data-seq]")) + (await x.count("#acct tr[data-resting]")) + (await x.count("#acct .empty")) > 0);
             const panel = await x.text("#acct");
-            if (await x.count("#acct tr[data-seq]")) return `the history is read: ${await x.count("#acct tr[data-seq]")} lines ("${panel.slice(0, 160)}")`;
+            if ((await x.count("#acct tr[data-seq]")) + (await x.count("#acct tr[data-resting]"))) return `the history is read: ${await x.count("#acct tr[data-resting]")} resting orders, ${await x.count("#acct tr[data-seq]")} lines ("${panel.slice(0, 160)}")`;
             check((await x.text("#acct #unread .badge")) === "Not available" && (await x.count("#acct #reread")) === 1, `the panel says "${panel}"`);
             check(!/No history/.test(panel), `the panel says "${panel}"`);
             await inView(x.page, x.scope.locator("#acct #unread"), "Not available");
