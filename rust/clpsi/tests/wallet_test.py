@@ -2860,11 +2860,16 @@ def c18_two_terminals(bob):
     w.call('revoke', {'app': 'shop', 'token': 1})
     w.close()
 
-    # A sign-out in one is noticed by the other at its next step. It is
-    # never silent and never mid-command: the whole screen says, in
-    # clpsi's own frame, what the home is now, and waits for Enter; what
-    # was open (here: the question for the key's passphrase, with a
-    # transaction behind it, and what is typed into it) is discarded.
+    # A sign-out in one is noticed by the other: at once and with no key
+    # pressed where it is a terminal of the user's broker process (the
+    # one that signs out tells that process), at its person's next key
+    # where it has a broker of its own (--private: nobody tells it, and
+    # it reads the home's session on no clock). It is never silent and
+    # never mid-command: the whole screen says, in clpsi's own frame,
+    # what the home is now, and waits for Enter; what was open (here:
+    # the question for the key's passphrase, with a transaction behind
+    # it, and what is typed into it) is discarded.
+    # (An Enter counts 0.7 s after the notice came up: so the wait:1000.)
     def ended(process):
         try:
             return process.communicate(timeout=30)
@@ -2880,7 +2885,7 @@ def c18_two_terminals(bob):
     bob.env = {k: v for k, v in env.items() if k != 'CLPSI_PASSPHRASE'}
     try:
         other = terminal(n('until:PSI s text:alice Tab text:0.01 Tab Tab Enter until:Passphrase_of_your_key dump wait:7000 dump '
-                         'text:%s wait:300 dump Enter wait:5000 dump') % PASSPHRASE.replace(' ', '_'), app='tokens')
+                         'text:%s wait:1000 dump Enter wait:5000 dump') % PASSPHRASE.replace(' ', '_'), app='tokens')
         time.sleep(6)
         bob.clpsi('logout')
         out, err = ended(other)
@@ -2889,9 +2894,14 @@ def c18_two_terminals(bob):
     parts = out.split('\n----\n')
     check(len(parts) >= 3 and 'Passphrase of your key' in parts[0], 'a transaction waits for the passphrase of its key (an open question)')
     notice = 'clpsi: this home is now signed out (changed in another terminal).'
-    check(len(parts) >= 3 and notice in parts[1] and 'Press Enter to continue signed out.' in parts[1] and 'Passphrase' not in parts[1],
-          'signed out in another terminal: the whole screen says so and asks for Enter; the question is gone from it')
-    check(len(parts) >= 3 and notice in parts[2], 'what is typed then goes nowhere: the notice stands until Enter')
+    if PRIVATE:
+        check(len(parts) >= 3 and notice not in parts[1] and 'Passphrase of your key' in parts[1],
+              'signed out in another terminal: a terminal with a broker of its own is told by nobody and reads the home on no clock: nothing new with no key pressed')
+    else:
+        check(len(parts) >= 3 and notice in parts[1] and 'Press Enter to continue signed out.' in parts[1] and 'Passphrase' not in parts[1],
+              'signed out in another terminal: with no key pressed the whole screen says so and asks for Enter; the question is gone from it')
+    check(len(parts) >= 3 and notice in parts[2] and 'Press Enter to continue signed out.' in parts[2] and 'Passphrase' not in parts[2],
+          'what is typed then goes nowhere: the notice stands until Enter (it came up at the first key, where no key had been pressed)')
     check('this home is now signed out (changed in another terminal)' in err and 'Sent' not in out,
           'Enter ends the session, which says why; nothing was sent: ' + err.strip()[-70:])
     signed_out = bob.headless('wait:1500 dump', size='110x24', app=None)
@@ -2900,14 +2910,17 @@ def c18_two_terminals(bob):
     # Signed in as somebody in another terminal: a terminal that sat
     # there (signed out, a number half typed) says who the home is now and
     # does not go on as them before Enter; the half-typed keys are not theirs.
-    other = terminal('wait:1500 text:2 wait:9000 dump text:1 wait:300 dump Enter wait:5000 dump')
+    # (Where nobody is signed in, a terminal has a broker of its own in
+    # either mode: nobody tells it, and it says so at its next key.)
+    other = terminal('wait:1500 text:2 wait:9000 dump text:1 wait:1000 dump Enter wait:5000 dump')
     time.sleep(4)
     bob.clpsi('login', 'bob')
     out, err = ended(other)
     parts = out.split('\n----\n')
     notice = 'clpsi: this home is now signed in as bob (changed in another terminal).'
-    check(len(parts) >= 2 and notice in parts[0] and 'Press Enter to continue as bob.' in parts[0], 'signed in elsewhere as bob: said on the whole screen, with who, before anything goes on')
-    check(len(parts) >= 2 and notice in parts[1] and 'Wallet' not in parts[1], 'a key that is not Enter opens nothing as the new user')
+    check(len(parts) >= 2 and notice not in parts[0], 'signed in elsewhere as bob: a terminal where nobody is signed in reads the home on no clock: nothing new with no key pressed')
+    check(len(parts) >= 2 and notice in parts[1] and 'Press Enter to continue as bob.' in parts[1] and 'Wallet' not in parts[1],
+          'its next key: said on the whole screen, with who, before anything goes on; a key that is not Enter opens nothing as the new user')
     check('this home is now signed in as bob (changed in another terminal)' in err, 'Enter ends the old session, which says why: ' + err.strip()[-70:])
     back = bob.headless('until:Your_apps dump', size='110x24', app=None)
     check('bob @' in back.splitlines()[0] and 'second view' not in back, 'and bob is signed in on this home again, in a first view')
