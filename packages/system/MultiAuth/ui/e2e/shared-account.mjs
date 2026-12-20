@@ -63,8 +63,10 @@
 //         two more shared accounts to be invited). The account has no fuel and never had disk of its own. ONE
 //         proposes; TWO presses "Approve and send" (the approval applied, the account's send refused), then "Not
 //         now". TWO opens Resources (Home's account menu, its row "Fuel") and reads "Disk in use" and the list of
-//         what each transaction did to their disk; goes back by the account menu (nothing waits for TWO's approval
-//         by now, so the notice is under the form: TWO scrolls to it), "Review", "Send now" (the account's send
+//         what each transaction did to their disk; goes back by the account menu: THE NOTICE IS BEFORE THE FORM, ITS
+//         "REVIEW" IN THE WINDOW AS THE PAGE OPENS, in a phone's window (390x844) and in a desk's (1280x800), with
+//         nothing scrolled: it has its approvals and is TWO's to send, and what waits for the person's own press
+//         comes first (as what was TWO's to approve did in 5b). "Review", "Send now" (the account's send
 //         again, refused), "Pay from TWO": ONE transaction of TWO's, THE ONLY ONE OF TWO'S BETWEEN THE TWO
 //         READINGS. On Resources again, which nobody loaded: the list has ONE more line, that
 //         transaction's, and it says what it stored and removed and what of it was a use of TWO's disk (THE NET OF
@@ -748,7 +750,7 @@ try {
             lines: await frame.locator('[data-testid="history-row"]').evaluateAll((all) => all.map((row) => ({ kinds: (row.dataset.kind ?? "").split(" ").filter(Boolean), ...Object.fromEntries([...row.querySelectorAll("td[data-label]")].map((cell) => [cell.dataset.label, cell.textContent.trim()])), says: row.querySelector("td:last-child").textContent.trim() }))),
         });
 
-        await step(two, `5e2. WHOSE DISK THE SEND'S SPACE IS: ${A} has no fuel and never had disk; ${ONE} proposes that it invite ${D}, ${E} and ${F} (rows that the account's action writes); ${TWO}: "Approve and send" (approval applied, ${A}'s send refused), "Not now"; Resources by the account menu's "Fuel": "Disk in use" and the list of what each transaction did to ${TWO}'s disk; back by the account menu, the notice (under the form by now: scrolled to), "Review", "Send now" (${A}'s send refused again), "Pay from ${TWO}": the one transaction of ${TWO}'s between the two readings; Resources again, the same page: ONE more line, that transaction's, a use of ${TWO}'s disk, and "Disk in use" higher by it; the three are invited; closed as executed by ${TWO}`, async () => {
+        await step(two, `5e2. WHOSE DISK THE SEND'S SPACE IS: ${A} has no fuel and never had disk; ${ONE} proposes that it invite ${D}, ${E} and ${F} (rows that the account's action writes); ${TWO}: "Approve and send" (approval applied, ${A}'s send refused), "Not now"; Resources by the account menu's "Fuel": "Disk in use" and the list of what each transaction did to ${TWO}'s disk; back by the account menu, the notice before the form, its "Review" in the window as the page opens (a phone's window and a desk's, nothing scrolled), "Review", "Send now" (${A}'s send refused again), "Pay from ${TWO}": the one transaction of ${TWO}'s between the two readings; Resources again, the same page: ONE more line, that transaction's, a use of ${TWO}'s disk, and "Disk in use" higher by it; the three are invited; closed as executed by ${TWO}`, async () => {
             await fromNew();
             // SET-UP, NOT WALKED: two more accounts to be invited. The command line's account makes them, as it made
             // D (5a); nobody but it is in them, and nothing else is done with them.
@@ -789,11 +791,23 @@ try {
             const waits = page2.locator(`#shared [data-group="${A}"] [data-waiting="${id}"]`);
             await waits.waitFor({ state: "visible", timeout: T });
             // WHERE THE NOTICE IS NOW: the page was opened anew, and nothing on it waits for TWO's approval any more
-            // (TWO approved), so "Your shared accounts" is UNDER the form, as the page puts it then: below a window of
-            // 1280x800. TWO scrolls down to it, as a person does; the press is made where it is drawn after that.
-            const lies = await waits.locator("button", { hasText: /^Review$/ }).boundingBox();
-            const under = lies && lies.y + lies.height > two.page.viewportSize().height ? `under the form, below the window (y ${Math.round(lies.y)} of ${two.page.viewportSize().height}): scrolled to` : "in the window";
-            await waits.scrollIntoViewIfNeeded();
+            // (TWO approved). IT WAITS FOR TWO'S OWN PRESS ALL THE SAME: it has its approvals and is TWO's to send. So
+            // "Your shared accounts" is BEFORE the form, and the notice's "Review" is in the window as the page
+            // opens: NOTHING IS SCROLLED, in a phone's window or in this step's own (which the walk goes on in).
+            const lies = [];
+            try {
+                for (const [width, height] of [[390, 844], [1280, 800]]) {
+                    await two.page.setViewportSize({ width, height });
+                    const box = await inView(two.page, waits.locator("button", { hasText: /^Review$/ }), "Review").catch((not) => {
+                        throw new Error(`${not.message}, in a window of ${width}x${height}, as "New shared account" opens`);
+                    });
+                    lies.push(`at y ${Math.round(box.y)} of ${height} in a window ${width} wide`);
+                    await shot(two, two.page, `5e2-ready-${width}`);
+                }
+            } finally {
+                await two.page.setViewportSize({ width: 1280, height: 800 });
+            }
+            const says = await notice(waits);
             const { own: ready } = await review(two, page2, waits, id, `Your shared accounts: Review what waits in @${A}`);
             // "SEND NOW": the account's own send again, refused (no fuel still); the same offer; "PAY FROM TWO": TWO's
             // own transaction, the send. No passkey prompt.
@@ -850,7 +864,7 @@ try {
             check(!page1.isDetached() && frameOf(one.page, APP) === page1, `${ONE}'s page was loaded again`);
             page2 = await backToNew(two);
             await until(`nothing waiting in ${A} on ${TWO}'s page`, async () => (await page2.locator(`#shared [data-group="${A}"] [data-waiting]`).count()) === 0);
-            return `SET-UP: ${producer} made ${E} and ${F} from the command line; proposed by ${ONE}: ${proposal}; "${title}"; "Approve and send": ${approval} (${TWO}'s approval applied; ${A}'s own send refused); "Not now"; ${TWO}'S RESOURCES PAGE, BEFORE: Disk in use ${was.inUse}, ${was.lines.length} line(s) in its list; back on "New shared account" the notice is ${under}; "Send now": ${sent} (${A}'s own send); "Pay from ${TWO}": ${paid}; between the two readings: ${span}; AFTER, the same page: Disk in use ${now.inUse}; THE ONE NEW LINE, AS READ: ${line.Action} / Disk ${line.Disk} / Tokens ${line.Tokens} / Reserved after ${line["Reserved after"]} / In use after ${line["In use after"]} / "${line.says}"; so ${used} B of ${TWO}'s disk were used: the net of the one action (the proposal's own rows leave in it); the chain: ${ended.outcome} by ${ended.by}; invited to ${A}: ${record.invited.join(", ")}; ${A}'s own disk is shown to nobody and is not read`;
+            return `SET-UP: ${producer} made ${E} and ${F} from the command line; proposed by ${ONE}: ${proposal}; "${title}"; "Approve and send": ${approval} (${TWO}'s approval applied; ${A}'s own send refused); "Not now"; ${TWO}'S RESOURCES PAGE, BEFORE: Disk in use ${was.inUse}, ${was.lines.length} line(s) in its list; back on "New shared account" the notice ("${says.what}", "${says.line}") is before the form, its "Review" in the window with nothing scrolled, ${lies.join(" and ")}; "Send now": ${sent} (${A}'s own send); "Pay from ${TWO}": ${paid}; between the two readings: ${span}; AFTER, the same page: Disk in use ${now.inUse}; THE ONE NEW LINE, AS READ: ${line.Action} / Disk ${line.Disk} / Tokens ${line.Tokens} / Reserved after ${line["Reserved after"]} / In use after ${line["In use after"]} / "${line.says}"; so ${used} B of ${TWO}'s disk were used: the net of the one action (the proposal's own rows leave in it); the chain: ${ended.outcome} by ${ended.by}; invited to ${A}: ${record.invited.join(", ")}; ${A}'s own disk is shown to nobody and is not read`;
         });
 
         await step(two, `5f. THE ACCOUNT HAS FUEL (set-up: ${producer}, from the command line, buys fuel for ${A}): ${ONE} proposes; ${TWO}'s notice, "Review", ONE press of "Approve and send": ${TWO}'s approval and ${A}'s own send, both applied, no prompt; "Approved and sent."; no sheet, nothing offered; closed as executed with nobody named: the account's own send`, async () => {
