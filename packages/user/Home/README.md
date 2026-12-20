@@ -1840,9 +1840,44 @@ down becomes the call to signup/signin".
 - **Home names no app for this and decides nothing.** An app whose own host
   answers nobody (it made itself public: `http.setPublic`) comes up. Any
   other is sent to the sign-in page by the node; that page says no hello, so
-  the place stays covered and the dock says "<App> did not open here for
-  somebody who is not signed in", pointing to the bar's call. There is no
-  press in that line: the call is the bar's, and it is the only one.
+  nothing of the place is drawn.
+- **A visitor whose app said no hello is taken to sign in by the dock, and
+  comes back to that place.** The owner's ruling (2026-12-19), of the line the
+  dock used to stop at: "This should just take me to the signin page, not an
+  error and after signin then redirect". When the wait for the hello runs out
+  for the app in front and nobody is signed in, the dock starts THE BAR'S OWN
+  ROUND itself (`main.ts` `sendVisitor`): the same call (`account.signIn`),
+  the same address of the sign-in page, and the place to come back to is the
+  tab's own address without its fragment (`placeForRound`), which is the
+  dock's path for that app and nothing a link can point at another origin.
+  Meanwhile the dock says "<App> opens for somebody who is signed in. Taking
+  you to the sign-in page." over the covered place, with no press.
+  - *Once for a place* (`arrive.ts` `visitorSilent`). The place the dock took
+    them from is kept in the tab's own storage for ten minutes. Back at that
+    place still nobody (the browser's Back, or a round they left), they are
+    NOT taken again: a tab that sent them back every time could not be left
+    by Back. The dock then says "<App> did not open here for somebody who is
+    not signed in", pointing to the bar's call; there is no press in that
+    line: the call is the bar's, and it is the only one. Showing the line
+    takes the record, so asking again (a reload) starts the round again.
+    Signed in, the record is let go.
+  - *Where nothing can be remembered, nobody is taken* (no storage in the
+    tab, one that refuses, a place too long to keep): the line, as before.
+  - *What the dock cannot tell apart.* A page that came up and said no hello
+    (a broken page of a public app) and a frame the node sent to the sign-in
+    page look the same to the dock, and it asks the node nothing for a
+    visitor: both start the round. Signed in, the first is said as any page
+    that did not come up for an account.
+  - *What is not the dock's.* An app whose own host still answers this
+    browser (it was used here as an account that has since signed out of the
+    dock, and its own cookie is still good) comes up for the dock's visitor
+    and says in its own page to sign in: its page said hello, so there is no
+    round for the dock to start. The sign-in page's "Not now" leads where
+    that page says (the network's front page, as this was written), not back
+    to the dock.
+  - *The wait is the cost*: the round starts when the dock would have said
+    its line, `HELLO_WAIT_MS` after the frame's load. Sooner needs the node
+    to say how a place is served to nobody, which Home does not ask.
 - **The welcome has a way to the apps** ("Browse the apps"): the store's
   page, by the one name Home has for the store (`store.ts` `STORE_APP`),
   framed as above. The store's page draws its own cards.

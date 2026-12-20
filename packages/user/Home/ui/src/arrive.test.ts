@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { knownWho, welcomeShown, ASK_AGAIN_MS, MAX_SHOWN_PATH, askRuling, askedFrom, askedOnce, asksStandingFirst, unframedGets, stillWhereAsked, blockWords, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, waitsForStore, SIGN_CALL, accountControl, helloTo, visitorWords } from "./arrive";
+import { knownWho, welcomeShown, ASK_AGAIN_MS, MAX_SHOWN_PATH, askRuling, askedFrom, askedOnce, asksStandingFirst, unframedGets, stillWhereAsked, blockWords, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, waitsForStore, SIGN_CALL, accountControl, helloTo, visitorWords, sendingWords, visitorSilent, forgetSent, SENT_KEY, SENT_MS, MAX_SENT_PLACE } from "./arrive";
 
 describe("only an app the person has installed is framed", () => {
     it("frames an app that is in the account's list", () => {
@@ -260,6 +260,79 @@ describe("nobody is signed in", () => {
         const words = visitorWords("Wallet");
         expect(words.said).toBe("Wallet did not open here for somebody who is not signed in.");
         expect(words.hint).toContain(SIGN_CALL);
+    });
+    it("while the dock takes a visitor to sign in it says so, and names no press: there is none to make", () => {
+        const words = sendingWords("Wallet");
+        expect(words.said).toBe("Wallet opens for somebody who is signed in.");
+        expect(words.hint).toBe("Taking you to the sign-in page.");
+        expect(`${words.said} ${words.hint}`).not.toContain(SIGN_CALL);
+    });
+});
+
+describe("a visitor whose app said no hello is taken to sign in by the dock, once for a place", () => {
+    const keeper = () => {
+        const held = new Map<string, string>();
+        return {
+            held,
+            getItem: (k: string) => held.get(k) ?? null,
+            setItem: (k: string, v: string) => void held.set(k, v),
+            removeItem: (k: string) => void held.delete(k),
+        };
+    };
+    const NOW = 1_800_000_000_000;
+    it("the first time at a place: the round, and the place is kept in the tab with the time", () => {
+        const k = keeper();
+        expect(visitorSilent(k, "/@wallet/send?to=bob", NOW)).toBe("round");
+        expect(JSON.parse(k.held.get(SENT_KEY)!)).toEqual({ place: "/@wallet/send?to=bob", at: NOW });
+    });
+    it("back at that place, still nobody (Back, or a round they left): the line, not a second round; and the record is taken", () => {
+        const k = keeper();
+        visitorSilent(k, "/@wallet/", NOW);
+        expect(visitorSilent(k, "/@wallet/", NOW + 30_000)).toBe("line");
+        expect(k.held.has(SENT_KEY)).toBe(false);
+        // (Asked for again after the line, a reload: the round again.)
+        expect(visitorSilent(k, "/@wallet/", NOW + 60_000)).toBe("round");
+    });
+    it("at another place the record is not that place's: the round, and the record is now this place's", () => {
+        const k = keeper();
+        visitorSilent(k, "/@wallet/", NOW);
+        expect(visitorSilent(k, "/@forum/", NOW + 1000)).toBe("round");
+        expect(JSON.parse(k.held.get(SENT_KEY)!).place).toBe("/@forum/");
+        expect(visitorSilent(k, "/@wallet/", NOW + 2000)).toBe("round");
+    });
+    it("a record older than ten minutes, or from a clock ahead of this one, sends nobody back to the line", () => {
+        const old = keeper();
+        visitorSilent(old, "/@wallet/", NOW);
+        expect(visitorSilent(old, "/@wallet/", NOW + SENT_MS + 1)).toBe("round");
+        const ahead = keeper();
+        visitorSilent(ahead, "/@wallet/", NOW);
+        expect(visitorSilent(ahead, "/@wallet/", NOW - 1)).toBe("round");
+    });
+    it("what is in the tab's storage under that name and is not a record is not one: the round", () => {
+        for (const junk of ["", "null", "{", '"/@wallet/"', '{"place":7,"at":1}', `{"place":"/@wallet/","at":"${NOW}"}`, '{"place":"/@wallet/"}']) {
+            const k = keeper();
+            k.held.set(SENT_KEY, junk);
+            expect(visitorSilent(k, "/@wallet/", NOW)).toBe("round");
+            expect(JSON.parse(k.held.get(SENT_KEY)!)).toEqual({ place: "/@wallet/", at: NOW });
+        }
+    });
+    it("WITH NOTHING TO REMEMBER IN, NOBODY IS SENT: no storage, a storage that refuses, a place too long to keep", () => {
+        expect(visitorSilent(undefined, "/@wallet/", NOW)).toBe("line");
+        const refuses = { getItem: () => null, setItem: () => void (() => { throw new Error("no room"); })(), removeItem: () => undefined };
+        expect(visitorSilent(refuses, "/@wallet/", NOW)).toBe("line");
+        const unread = { getItem: () => { throw new Error("denied"); }, setItem: () => undefined, removeItem: () => undefined };
+        expect(visitorSilent(unread, "/@wallet/", NOW)).toBe("line");
+        const k = keeper();
+        expect(visitorSilent(k, `/@wallet/${"x".repeat(MAX_SENT_PLACE)}`, NOW)).toBe("line");
+        expect(k.held.size).toBe(0);
+    });
+    it("somebody signed in, or the page came back as it was while leaving: the record is let go", () => {
+        const k = keeper();
+        visitorSilent(k, "/@wallet/", NOW);
+        forgetSent(k);
+        expect(k.held.has(SENT_KEY)).toBe(false);
+        expect(visitorSilent(k, "/@wallet/", NOW + 1000)).toBe("round");
+        forgetSent(undefined);
     });
 });
 

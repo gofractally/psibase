@@ -409,11 +409,71 @@ export const welcomeShown = (who: string | null | undefined, appInFront: boolean
 
 /**
  * A VISITOR, AND THE APP'S PAGE SAID NO HELLO (the node sent it to the sign-in page: the app answers only somebody;
- * or it did not come up): the dock's words over its place. No press of their own: the call is the bar's.
+ * or it did not come up), AND THE DOCK DOES NOT TAKE THEM TO SIGN IN (`visitorSilent` said "line": they were taken
+ * from this place already and are back as nobody): the dock's words over its place. No press of their own: the call
+ * is the bar's.
  */
 export const visitorWords = (name: string): { said: string; hint: string } => ({
     said: `${name} did not open here for somebody who is not signed in.`,
     hint: `"${SIGN_CALL}", at the top, opens it as you.`,
+});
+
+/**
+ * A VISITOR'S APP SAID NO HELLO: THE DOCK TAKES THEM TO SIGN IN ITSELF, and they come back to this place. The owner,
+ * 2026-12-19, of the line above: "This should just take me to the signin page, not an error and after signin then
+ * redirect". The round is THE BAR'S OWN (main.ts `sendVisitor`: the same call, the same place to come back to, which
+ * is the dock's own address and nothing a link chose). What is here is WHEN: ONCE FOR A PLACE.
+ *
+ *   - "round": the dock starts the round, and the place it does so from is kept in this tab, with the time;
+ *   - "line": they were taken from this very place within ten minutes and are back as nobody (Back from the sign-in
+ *     page, or a round they left). They are NOT taken again: a tab that sent them back every time could not be left
+ *     by Back. The dock's line is shown (`visitorWords`), and the record is TAKEN: asked for again (a reload), the
+ *     round again.
+ *
+ * WITH NOTHING TO REMEMBER IN, NOBODY IS SENT (no storage in this tab, one that refuses, a place too long to keep):
+ * a round that cannot be remembered is one that could repeat.
+ *
+ * One record, in the tab's own storage (it is this tab's history that Back walks), on the dock's origin; never in a
+ * request. Nothing here touches the page: the storage is handed in.
+ */
+export const SENT_KEY = "psibase-home-visitor-sent";
+export const SENT_MS = 10 * 60 * 1000;
+/** The most of a place (path and query) that is kept; a longer one is not, and nobody is sent from it. */
+export const MAX_SENT_PLACE = 2048;
+type SentKeeper = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+export const visitorSilent = (keeper: SentKeeper | undefined, place: string, now: number): "round" | "line" => {
+    if (!keeper || place.length > MAX_SENT_PLACE) return "line";
+    try {
+        const raw = keeper.getItem(SENT_KEY);
+        let kept: { place?: unknown; at?: unknown } | null = null;
+        try {
+            kept = raw === null ? null : (JSON.parse(raw) as { place?: unknown; at?: unknown } | null);
+        } catch {
+            // Not a record: as if nothing were kept.
+        }
+        if (kept && typeof kept === "object" && kept.place === place && typeof kept.at === "number" && now >= kept.at && now - kept.at <= SENT_MS) {
+            keeper.removeItem(SENT_KEY);
+            return "line";
+        }
+        keeper.setItem(SENT_KEY, JSON.stringify({ place, at: now }));
+        // (A storage that took nothing and said nothing: read back, or nobody is sent.)
+        return keeper.getItem(SENT_KEY) === null ? "line" : "round";
+    } catch {
+        return "line";
+    }
+};
+/** SOMEBODY IS SIGNED IN, or the page is shown again as it was while leaving: nothing is kept. */
+export const forgetSent = (keeper: SentKeeper | undefined): void => {
+    try {
+        keeper?.removeItem(SENT_KEY);
+    } catch {
+        // No such storage: nothing was kept.
+    }
+};
+/** The dock's words over the app's place WHILE THE ROUND IS ON ITS WAY. No press: there is none to make. */
+export const sendingWords = (name: string): { said: string; hint: string } => ({
+    said: `${name} opens for somebody who is signed in.`,
+    hint: "Taking you to the sign-in page.",
 });
 
 /**

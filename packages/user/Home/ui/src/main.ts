@@ -48,7 +48,7 @@
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
-import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askRuling, askedFrom, askedOnce, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, asksStandingFirst, unframedGets, mayGoOn, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
+import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askRuling, askedFrom, askedOnce, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, asksStandingFirst, unframedGets, mayGoOn, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, sendingWords, visitorSilent, forgetSent, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
 import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
 import { type Action, type Role, type Standing, connectRoles, connectRolesSend, makeAccountWays, menuOffers, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
@@ -78,7 +78,7 @@ import { signedSwitchesWhileShown } from "./signed-core";
 import { SIGNED_AGAIN, SIGNED_DO, signedBeside, signedRows } from "./signed-settings";
 
 import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
-import { forgetFragment, keptPlaceOf, placeForRound as roundPlace, takeFragment } from "./kept-fragment";
+import { forgetFragment, keptPlaceOf, placeForRound as roundPlace, takeFragment, withoutFragment } from "./kept-fragment";
 import { type Opened, OPENED_BACK, OPENED_CLOSE, backOf, openedAfter, openedStill, openedWords } from "./opened";
 import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, waitsPlain, accountWays, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
 import { websiteRow } from "./website";
@@ -314,6 +314,7 @@ const slotIs = (app: string, frame: HTMLIFrameElement, slot: Slot) => {
     // (The keys were in the document that is now covered: they come back to the dock.)
     if (slot.cover && document.activeElement === frame) frame.blur();
     const was = `${silent.has(app)}${left.has(app)}`;
+    const wasSilent = silent.has(app);
     if (slot.cover === "silent") silent.add(app);
     else silent.delete(app);
     if (slot.cover === "left") left.add(app);
@@ -330,6 +331,8 @@ const slotIs = (app: string, frame: HTMLIFrameElement, slot: Slot) => {
         silentOwn.delete(app);
         return;
     }
+    // (A VISITOR'S APP, in front, has just said no hello: the dock takes them to sign in. `sendVisitor`.)
+    if (slot.cover === "silent" && !wasSilent) sendVisitor(app);
     if (app === active && was !== `${silent.has(app)}${left.has(app)}`) draw();
 };
 /**
@@ -634,12 +637,49 @@ const unloadAll = () => {
 // Showing.
 
 /**
+ * A VISITOR, AND THE APP IN FRONT SAID NO HELLO (the node sent its frame to the sign-in page: the app answers only
+ * somebody; or its page did not come up): THE DOCK TAKES THE TAB TO THE NETWORK'S SIGN-IN PAGE ITSELF, and they come
+ * back here signed in. The owner, 2026-12-19: "This should just take me to the signin page, not an error and after
+ * signin then redirect".
+ *
+ * THE ROUND IS THE BAR'S OWN, started as the bar's call starts it (`account.signIn` with `placeForRound()`): the same
+ * address of the sign-in page, the same request, and the place to come back to is THIS TAB'S ADDRESS, the dock's own,
+ * without its fragment. Nothing a link or a page said is in it but the path the dock is already at. No app is named.
+ *
+ * ONCE FOR A PLACE (arrive.ts `visitorSilent`): back at the same place still nobody, the dock's line is shown and
+ * nobody is taken again. Only for a visitor KNOWN to be one, and only for the app in front: an app that goes silent
+ * behind another, or behind the welcome, takes nobody anywhere until it is in front (`showVisitor`).
+ * `sending`: the app the round was started for, while the tab is on its way (the dock says so over its place).
+ */
+let sending: string | undefined;
+const sendVisitor = (app: string): void => {
+    if (sending !== undefined || app !== active || !silent.has(app) || knownWho(answered, who) !== null) return;
+    if (visitorSilent(tabKeeper(), withoutFragment(hereNow()).place, Date.now()) !== "round") return;
+    sending = app;
+    draw();
+    // (The round did not leave: the dock's line, with the bar's call. What was kept stays: they were not taken.)
+    void account.signIn({ path: placeForRound() }).catch(() => {
+        sending = undefined;
+        forgetSent(tabKeeper());
+        draw();
+    });
+};
+// (THE PAGE IS SHOWN AGAIN AS IT WAS WHILE IT WAS LEAVING: Back from the sign-in page, in a browser that kept this
+// page. They are back as nobody: the dock's line, and the record is let go as it is where the page is loaded anew.)
+window.addEventListener("pageshow", (event) => {
+    if (!event.persisted || sending === undefined) return;
+    sending = undefined;
+    forgetSent(tabKeeper());
+    draw();
+});
+
+/**
  * NOBODY IS SIGNED IN, and an address (or the welcome's own press, or the page in front) names an app: ITS PAGE IS
  * FRAMED IN A SLOT AS ANY APP'S IS, under the same rule (slot.ts: not drawn, and told nothing, until it says hello
  * with the word of its load), AND IT IS TOLD THAT NOBODY IS SIGNED IN. Which apps a visitor sees is not the dock's
  * to say and no app is named here: an app whose own host answers nobody (it made itself public, `http.setPublic`)
- * comes up; any other is sent to the sign-in page by the node, which says no hello, and its place stays covered
- * with the dock's line (`draw`). Nothing is kept (there is no account to keep it for), nothing is carried to a
+ * comes up; any other is sent to the sign-in page by the node, which says no hello: its place stays covered and the
+ * dock takes the tab to sign in itself, once for a place (`sendVisitor`; back as nobody, the dock's line, `draw`). Nothing is kept (there is no account to keep it for), nothing is carried to a
  * supervisor, and the node is not asked about the app through the dock's own host (it answers nobody there).
  * (Not "Account & keys": that is an account's.)
  */
@@ -657,6 +697,8 @@ const showVisitor = (app: string, path: string | undefined, push: boolean, asker
     if (loaded && path !== undefined) tell(app, { type: "route", path });
     draw();
     keyboardTo(app);
+    // (It said no hello while it was not in front: now that it is, as when it goes silent in front.)
+    sendVisitor(app);
 };
 
 /**
@@ -1122,7 +1164,8 @@ const draw = () => {
     // A VISITOR, and the app's page said no hello: the node sent it to the sign-in page (the app answers only
     // somebody), or it did not come up. Said, and the one call to sign in is the bar's own: no second one here.
     if (mute && active && !who) {
-        const words = visitorWords(known?.name ?? active);
+        // (WHILE THE DOCK TAKES THEM TO SIGN IN, `sendVisitor`, it says that; back as nobody, the line.)
+        const words = (sending === active ? sendingWords : visitorWords)(known?.name ?? active);
         note.replaceChildren(el("p", {}, words.said), el("p", { class: "hint" }, words.hint));
         return;
     }
@@ -4950,6 +4993,8 @@ const start = (account_: string | null) => {
     unpublished = undefined;
     drawUnpublished();
     desk = who ? deskOf(stored, who) : { open: [], routes: {} };
+    // (Somebody is signed in: what was kept of a visitor taken to sign in from a place is let go. arrive.ts `visitorSilent`.)
+    if (who) forgetSent(tabKeeper());
     // (WHETHER A WELCOME APPLIES is known at once only where nothing asks for one: desk.ts `welcomeOnStart`. Decided
     // below, once the store has answered and the invite's record was read: `welcomeDecided`.)
     welcomeKnown = who ? welcomeOnStart(location.pathname, location.search, who, desk.welcome) : "decided";
