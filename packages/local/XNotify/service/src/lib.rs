@@ -1,0 +1,2762 @@
+//! `x-notify`: WAKES A PERSON'S DEVICES FOR THE EVENTS AN APP MARKED
+//! (`../../README.md` is the contract with the dock; `xnotify_wire` is a
+//! notice's id, the signed wake-up, and every decision about when a
+//! device is woken).
+//!
+//! THE CONTRACT IT LIVES WITH: A MARKED EVENT IS HANDED OVER AT MOST ONCE
+//! AND POSSIBLY NEVER; A PUSH IS BEST EFFORT; THE APP'S OWN STATE IS THE
+//! TRUTH. Nothing here promises that a notice arrives. What a notice
+//! would have said is in the app, and the count on the app's icon shows
+//! it when the person next opens Home.
+//!
+//! Node-local: nothing here is chain state. It holds the devices a person
+//! registered (a push address, the hash of the device's secret, a name),
+//! which apps are on for each, the notices that wait for a device, and the
+//! counts the limits need. The node hands it the marked events of a block
+//! that is final (`marked`, called by the node and by nobody else); it
+//! keeps a notice for each reader's device that has the app on, and wakes
+//! the device by the time the mark asks for: A REQUEST WITH NO CONTENT to
+//! the device's push address, signed with the node's key (the vault's
+//! `x-notify.vapid`; no key is in a row or in this code). The device then
+//! asks what is waiting, proving itself with its secret.
+#![allow(non_snake_case)]
+
+use psibase::AccountNumber;
+
+#[psibase::service_tables]
+pub mod tables {
+    use psibase::AccountNumber;
+    use psibase::Checksum256;
+    use xnotify_wire::{Bucket, Limits, Window};
+
+    /// What the node's operator set (`POST /config`). A node that was
+    /// never told anything has the design's limits and is on.
+    #[table(name = "ConfigTable", index = 0, db = "Subjective")]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Config {
+        /// Off: no key is given out, no device is registered, nothing is
+        /// kept of what the node hands over, and the node hands nothing.
+        pub off: bool,
+        /// Whom a push service may write to about this node (a `mailto:`
+        /// or an `https:` address). Empty: the network's own address.
+        pub contact: String,
+        /// The push services this node sends to. Empty: `wire::SERVICES`.
+        pub services: Vec<String>,
+        pub limits: Limits,
+    }
+    impl Config {
+        #[primary_key]
+        fn pk(&self) {}
+    }
+
+    /// The last notice a device was given: what it shows again when it is
+    /// woken and nothing waits.
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Shown {
+        pub id: String,
+        pub app: AccountNumber,
+        pub title: String,
+        pub text: String,
+        pub path: String,
+        pub at: u64,
+        pub count: u32,
+    }
+
+    /// A DEVICE: one browser a person turned notifications on in.
+    #[table(name = "DeviceTable", index = 1, db = "Subjective")]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Device {
+        #[primary_key]
+        pub id: u64,
+        pub account: AccountNumber,
+        /// Its push address.
+        pub endpoint: String,
+        /// sha256 of the address: one address, one account.
+        pub endpoint_id: Checksum256,
+        /// sha256 of the device's secret: the secret itself is not kept.
+        pub secret: Checksum256,
+        pub name: String,
+        pub added: u64,
+        /// When the device last asked anything.
+        pub seen: u64,
+        pub bucket: Bucket,
+        /// When to look at this device again; `u64::MAX`: nothing to do.
+        pub look: u64,
+        /// Wake-ups that failed in a row.
+        pub failed: u32,
+        pub last: Option<Shown>,
+    }
+    impl Device {
+        #[secondary_key(1)]
+        pub fn by_account(&self) -> (AccountNumber, u64) {
+            (self.account, self.id)
+        }
+        #[secondary_key(2)]
+        pub fn by_endpoint(&self) -> Checksum256 {
+            self.endpoint_id.clone()
+        }
+        #[secondary_key(3)]
+        pub fn by_look(&self) -> (u64, u64) {
+            (self.look, self.id)
+        }
+    }
+
+    /// An app on a device: on or muted there, and how many of its notices
+    /// the device shows since the person last opened the app.
+    #[table(name = "SlotTable", index = 2, db = "Subjective")]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Slot {
+        pub device: u64,
+        pub app: AccountNumber,
+        pub on: bool,
+        /// Notices given one by one.
+        pub shown: u32,
+        /// The number on the app's counting notice.
+        pub count: u32,
+        /// When that number last changed.
+        pub count_at: u64,
+    }
+    impl Slot {
+        #[primary_key]
+        pub fn pk(&self) -> (u64, AccountNumber) {
+            (self.device, self.app)
+        }
+    }
+
+    /// WHAT AN APP HAS USED FOR ONE ACCOUNT, and how the person took it.
+    /// This is the log of usage, in its own place: nothing is billed.
+    #[table(name = "StandingTable", index = 3, db = "Subjective")]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Standing {
+        pub account: AccountNumber,
+        pub app: AccountNumber,
+        /// Wake-ups this hour, and this day.
+        pub hour: Window,
+        pub day: Window,
+        /// "Now" claimed this hour, and this day.
+        pub now_hour: Window,
+        pub now_day: Window,
+        /// The hour or the day was used up: nothing more until the person
+        /// opens the app.
+        pub held: bool,
+        /// Notices given since the person last opened one.
+        pub unopened: u32,
+        /// The quiet app's one wake-up of the day.
+        pub quiet_day: Window,
+        /// Totals: wake-ups charged, notices given, notices opened.
+        pub sent: u64,
+        pub given: u64,
+        pub opened: u64,
+    }
+    impl Standing {
+        #[primary_key]
+        pub fn pk(&self) -> (AccountNumber, AccountNumber) {
+            (self.account, self.app)
+        }
+    }
+
+    /// How a notice reads, as its app said.
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Words {
+        pub title: String,
+        pub text: String,
+        pub path: String,
+    }
+
+    /// A NOTICE THAT WAITS FOR A DEVICE. Gone when the device was given
+    /// it, said it has it, or was removed.
+    #[table(name = "NoticeTable", index = 4, db = "Subjective")]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Notice {
+        pub device: u64,
+        /// The order they came in.
+        pub seq: u64,
+        /// `wire::id_text`.
+        pub id: String,
+        pub app: AccountNumber,
+        pub kind: u64,
+        pub data: Vec<u8>,
+        pub block: u32,
+        /// The block's time, milliseconds.
+        pub at: u64,
+        /// When it must have gone by; `u64::MAX`: never by itself.
+        pub due: u64,
+        pub now: bool,
+        /// A wake-up went for it.
+        pub woken: bool,
+        /// How it reads, as its app said. None: the app did not say.
+        pub words: Option<Words>,
+        /// Its app is still to be asked how it reads, and the notice
+        /// waits for that until then. 0: nobody is to be asked.
+        pub ask_by: u64,
+    }
+    impl Notice {
+        #[primary_key]
+        pub fn pk(&self) -> (u64, u64) {
+            (self.device, self.seq)
+        }
+        #[secondary_key(1)]
+        pub fn by_id(&self) -> (u64, String) {
+            (self.device, self.id.clone())
+        }
+        #[secondary_key(2)]
+        pub fn by_ask(&self) -> (u64, u64, u64) {
+            (self.ask_by, self.device, self.seq)
+        }
+    }
+
+    /// "I HAVE IT", said before the node handed the event over: the dock
+    /// sees an event when its block is applied, x-notify when it is final.
+    #[table(name = "HaveTable", index = 5, db = "Subjective")]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Have {
+        pub device: u64,
+        pub id: String,
+        pub at: u64,
+    }
+    impl Have {
+        #[primary_key]
+        pub fn pk(&self) -> (u64, String) {
+            (self.device, self.id.clone())
+        }
+        #[secondary_key(1)]
+        pub fn by_age(&self) -> (u64, u64, String) {
+            (self.device, self.at, self.id.clone())
+        }
+    }
+
+    /// A notice a device was given, so that "opened" can say whose it was.
+    #[table(name = "GivenTable", index = 6, db = "Subjective")]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Given {
+        pub device: u64,
+        pub id: String,
+        pub app: AccountNumber,
+        pub at: u64,
+    }
+    impl Given {
+        #[primary_key]
+        pub fn pk(&self) -> (u64, String) {
+            (self.device, self.id.clone())
+        }
+        #[secondary_key(1)]
+        pub fn by_age(&self) -> (u64, u64, String) {
+            (self.device, self.at, self.id.clone())
+        }
+    }
+
+    /// An app the operator blocked: nothing of it is kept.
+    #[table(name = "AppRuleTable", index = 7, db = "Subjective")]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct AppRule {
+        #[primary_key]
+        pub app: AccountNumber,
+        pub blocked: bool,
+    }
+
+    /// What an app used of a push service's minute.
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct AppUse {
+        pub app: AccountNumber,
+        pub n: u32,
+    }
+
+    /// A PUSH SERVICE, by its name in the node's list (`wire::service_of`):
+    /// one row whatever host of it a device's address names.
+    #[table(name = "ServiceTable", index = 8, db = "Subjective")]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Service {
+        #[primary_key]
+        pub name: String,
+        /// Requests this minute, and each app's part of them.
+        pub minute: Window,
+        pub apps: Vec<AppUse>,
+        /// The service asked to be left alone until then.
+        pub refused_until: u64,
+    }
+
+    /// A DAY'S FIGURES, for the operator.
+    #[table(name = "FiguresTable", index = 9, db = "Subjective")]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Figures {
+        #[primary_key]
+        pub day: u64,
+        /// Blocks and events the node handed over.
+        pub blocks: u64,
+        pub events: u64,
+        /// Events of a block that was too old, and of a blocked app.
+        pub stale: u64,
+        pub blocked: u64,
+        /// Notices kept for a device; not kept because the device had it
+        /// already, or had no room.
+        pub kept: u64,
+        pub had: u64,
+        pub full: u64,
+        /// Wake-ups sent; taken by the push service; refused by it for a
+        /// time; failed; for a device the push service no longer knows.
+        pub wakes: u64,
+        pub delivered: u64,
+        pub refused: u64,
+        pub failed: u64,
+        pub gone: u64,
+        /// Notices given to a device one by one, and folded into a count.
+        pub given: u64,
+        pub counted: u64,
+        pub opened: u64,
+        /// Times the vault was locked when a wake-up was due.
+        pub locked: u64,
+    }
+
+    /// The next notice's place in line, how many devices there are, and
+    /// what the network is called.
+    #[table(name = "StateTable", index = 10, db = "Subjective")]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct State {
+        pub seq: u64,
+        pub devices: u64,
+        /// The network's address, as the last browser to register called
+        /// this node: whom a push service may write to when the operator
+        /// named nobody.
+        pub root: String,
+    }
+    impl State {
+        #[primary_key]
+        fn pk(&self) {}
+    }
+
+    /// ONLY ON A TEST NODE (x-admin's word: a node started in its test
+    /// mode, or a chain in the tester): a wake-up is not sent; it is
+    /// written to `SentTable` and answered as a push service that says
+    /// `status`; and the service's clock runs `skew_ms` ahead. (A setting
+    /// and not a build: the chain tests run the one service that is
+    /// shipped.) On any other node the row is not read.
+    #[table(name = "TestTable", index = 11, db = "Subjective")]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Test {
+        /// 0: wake-ups are sent as on any node.
+        pub status: u16,
+        pub retry_after: u32,
+        pub skew_ms: u64,
+    }
+    impl Test {
+        #[primary_key]
+        fn pk(&self) {}
+    }
+
+    /// A wake-up a test node did not send (`Test`).
+    #[table(name = "SentTable", index = 12, db = "Subjective")]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Sent {
+        #[primary_key]
+        pub n: u64,
+        pub device: u64,
+        pub host: String,
+        pub target: String,
+        pub secure: bool,
+        pub authorization: String,
+        pub ttl: String,
+        pub urgency: String,
+    }
+
+    /// A SERVER THAT WAS ASKED HOW EVENTS READ. The row is written before
+    /// the question is put, as of a server whose code died; and righted
+    /// when the answer is back. So a server whose code does die is asked
+    /// once, and not again until its code is another or an hour is over.
+    #[table(name = "ReaderTable", index = 15, db = "Subjective")]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Reader {
+        #[primary_key]
+        pub server: AccountNumber,
+        /// The hash of the server's code when it was asked.
+        pub code: Checksum256,
+        /// When a question was put to it that no answer came back to.
+        /// 0: it answered.
+        pub died: u64,
+    }
+
+    /// A wake-up on its way: the socket its answer comes on.
+    #[table(name = "SendingTable", index = 13, db = "Session")]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Sending {
+        #[primary_key]
+        pub socket: i32,
+        pub device: u64,
+    }
+
+    /// A LOOK THAT IS ARRANGED: a timer of the node's that is set, and
+    /// when it is for, by the wall.
+    #[table(name = "LookTable", index = 14, db = "Session")]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Look {
+        #[primary_key]
+        pub at: u64,
+        pub id: u64,
+    }
+}
+
+/// Who a request is from, as the chain's transaction service answers it
+/// (`RTransact::getSession`), field for field.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct SessionInfo {
+    pub user: Option<AccountNumber>,
+    pub guest: String,
+    pub visitor: String,
+    pub anon: String,
+    pub bearer: bool,
+}
+
+#[cfg(test)]
+mod tests;
+
+/// HOW AN EVENT READS, as its app says it: what an app's server answers
+/// `noticeFor(account, kind, data)` with (`../../README.md`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct NoticeText {
+    pub title: String,
+    pub text: String,
+    pub path: String,
+}
+
+#[psibase::service(name = "x-notify", tables = "tables")]
+pub mod service {
+    use crate::tables::*;
+    use crate::SessionInfo;
+    use psibase::services::http_server::Wrapper as HttpServer;
+    use psibase::services::x_admin::Wrapper as XAdmin;
+    use psibase::services::x_http::Wrapper as XHttp;
+    use psibase::*;
+    use serde_json::json;
+    use wire::{Limits, Plan};
+    use xnotify_wire as wire;
+
+    const X_HTTP: AccountNumber = account!("x-http");
+    const X_TIMER: AccountNumber = account!("x-timer");
+    /// Devices looked at in one go; the rest at once after, by the timer.
+    const LOOK_AT_ONCE: usize = 32;
+    /// "I have it" kept for a device, and for how long.
+    const HAVE_KEPT: usize = 256;
+    const HAVE_MS: u64 = wire::HOUR_MS;
+    /// Notices a device was given that "opened" can still name.
+    const GIVEN_KEPT: usize = 64;
+    /// How long a device waits after a wake-up that got no answer, and
+    /// how long a push service that refused without a time is left alone.
+    const RETRY_MS: u64 = 60_000;
+    const REFUSED_S: u64 = 60;
+    /// Notices whose apps are asked how they read in one call of the
+    /// timer, and when the timer calls after a block's events are handed
+    /// over, milliseconds: at once, and again for what the call before
+    /// did not come to, or died before.
+    const ASK_AT_ONCE: usize = 64;
+    const ASK_AFTER_MS: [u64; 4] = [0, 20, 100, 500];
+    /// How long a server whose code died when asked is left alone.
+    const REASK_MS: u64 = wire::HOUR_MS;
+    /// A look is not arranged where one is arranged within this long
+    /// after it; and so many are arranged at a time.
+    const LOOK_SLACK_MS: u64 = 1_000;
+    const LOOKS_AT_ONCE: usize = 64;
+    /// The operator's doors.
+    const OPERATOR: [&str; 5] = ["/config", "/apps", "/figures", "/usage", "/test"];
+
+    /// A subjective transaction that has a result. `body` is run again if
+    /// the transaction could not be committed: it reads all it uses.
+    #[allow(unused_assignments)]
+    fn tx<T>(mut body: impl FnMut() -> T) -> T {
+        let mut out = None;
+        subjective_tx! {
+            out = Some(body());
+        }
+        out.expect("the transaction ran")
+    }
+
+    // ---- other services ----------------------------------------------------
+
+    /// The chain's service that knows whose a session's token is (C++ `RTransact`).
+    const R_TRANSACT: AccountNumber = account!("transact+1");
+
+    /// A call to another service that this one cannot go on without: its
+    /// answer, as the action declares it.
+    fn ask<R: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>>(
+        service: AccountNumber,
+        method: MethodNumber,
+        args: Vec<u8>,
+    ) -> R {
+        let answer =
+            psibase::native::call_or_abort(crate::Wrapper::SERVICE, service, method, &args, 0);
+        psio::from_pssz(&answer)
+            .unwrap_or_else(|_| abort_message("another service answered what is not its answer"))
+    }
+
+    // ---- the clock, and what is random ------------------------------------
+
+    fn clock(id: u32) -> u64 {
+        let mut nanos = 0u64;
+        unsafe { native_raw::clockTimeGet(id, &mut nanos) };
+        nanos
+    }
+
+    /// x-admin's row of this run of the node, as x-admin keeps it (its
+    /// session tables, the fourth).
+    #[derive(psio::PsszPack, psio::PsszUnpack)]
+    struct AdminRun {
+        listens: bool,
+        development: bool,
+    }
+
+    /// WHETHER THIS IS A TEST NODE, by x-admin's own rule
+    /// (`XAdmin::isTestNode`, which answers only the node's HTTP service):
+    /// a node nobody can reach (a chain in the tester), or one started in
+    /// its test mode. A node whose row cannot be read is not one.
+    fn test_node() -> bool {
+        let db = KvHandle::open_direct(
+            DbId::Session,
+            &psio::to_key(&(account!("x-admin"), 3u16, 0u8)),
+            KvMode::Read,
+        );
+        kv_get::<AdminRun, _>(&db, &())
+            .ok()
+            .flatten()
+            .is_some_and(|run| !run.listens || run.development)
+    }
+
+    /// The test row, on a test node; None on any other, whatever is in it.
+    fn test_row() -> Option<Test> {
+        let row = TestTable::read().get_index_pk().get(&())?;
+        test_node().then_some(row)
+    }
+
+    fn now_ms() -> u64 {
+        clock(0) / 1_000_000 + test_row().map_or(0, |test| test.skew_ms)
+    }
+
+    fn random_u64() -> u64 {
+        let mut out = [0u8; 8];
+        unsafe { native_raw::getRandom(out.as_mut_ptr(), 8) };
+        u64::from_le_bytes(out)
+    }
+
+    fn hash(bytes: &[u8]) -> Checksum256 {
+        wire::sha256(bytes).into()
+    }
+
+    // ---- replies -----------------------------------------------------------
+
+    /// No answer is kept by anybody. A page of this network may read it;
+    /// a page of another site may not. (Nothing is answered on the
+    /// strength of what a browser adds by itself: a person's door wants
+    /// the session's token in the request, a device's its secret.)
+    fn headers(request: &HttpRequest) -> Vec<HttpHeader> {
+        let mut headers = vec![HttpHeader::new("Cache-Control", "no-store")];
+        if let Some(origin) = request.get_header("origin") {
+            if !allow_cors_for_subdomains(request, true).is_empty() {
+                headers.push(HttpHeader::new("Access-Control-Allow-Origin", origin));
+                headers.push(HttpHeader::new(
+                    "Access-Control-Allow-Methods",
+                    "GET, POST, DELETE, OPTIONS",
+                ));
+                headers.push(HttpHeader::new(
+                    "Access-Control-Allow-Headers",
+                    "Authorization, Content-Type, X-Device",
+                ));
+                headers.push(HttpHeader::new("Access-Control-Max-Age", "600"));
+                headers.push(HttpHeader::new("Vary", "Origin"));
+            }
+        }
+        headers
+    }
+
+    fn reply(request: &HttpRequest, status: u16, value: serde_json::Value) -> Option<HttpReply> {
+        Some(HttpReply {
+            status,
+            contentType: "application/json".into(),
+            body: value.to_string().into_bytes().into(),
+            headers: headers(request),
+        })
+    }
+
+    /// A refusal: a word a client can act on, and words for a person.
+    fn refused(
+        request: &HttpRequest,
+        status: u16,
+        state: &str,
+        message: &str,
+    ) -> Option<HttpReply> {
+        reply(
+            request,
+            status,
+            json!({ "state": state, "message": message }),
+        )
+    }
+
+    fn bad(request: &HttpRequest, message: &str) -> Option<HttpReply> {
+        refused(request, 400, "bad", message)
+    }
+
+    fn done(request: &HttpRequest) -> Option<HttpReply> {
+        reply(request, 200, json!({}))
+    }
+
+    // ---- what the operator set ---------------------------------------------
+
+    fn config() -> Config {
+        ConfigTable::read()
+            .get_index_pk()
+            .get(&())
+            .unwrap_or_default()
+    }
+
+    fn services_of(config: &Config) -> Vec<String> {
+        if config.services.is_empty() {
+            wire::SERVICES.iter().map(|s| s.to_string()).collect()
+        } else {
+            config.services.clone()
+        }
+    }
+
+    /// THE PUSH SERVICE OF THE NODE'S LIST THAT AN ADDRESS IS AT, if the
+    /// node sends there: an address is https and at a service the node
+    /// knows. (On a test node a stand-in its operator named need not be
+    /// https.) Asked when a device registers AND EACH TIME BEFORE IT IS
+    /// SENT TO: a service the operator took off the list is sent nothing.
+    fn service_for(endpoint: &wire::Endpoint, config: &Config) -> Result<String, &'static str> {
+        if !endpoint.secure && !(test_node() && wire::known(&endpoint.host, &config.services)) {
+            return Err("endpoint is not https");
+        }
+        wire::service_of(&endpoint.host, &services_of(config))
+            .ok_or("endpoint is not at a push service this node knows")
+    }
+
+    fn blocked(app: AccountNumber) -> bool {
+        AppRuleTable::read()
+            .get_index_pk()
+            .get(&app)
+            .is_some_and(|rule| rule.blocked)
+    }
+
+    // ---- the node's vault --------------------------------------------------
+
+    /// THE CALL: a packed request to the node, its packed reply back. The
+    /// one key this service uses is asked of the vault by its label, each
+    /// time: none is in a row, and none is in this code.
+    struct Node;
+    impl wire::vault::Vault for Node {
+        fn ask(&mut self, request: &wire::vault::Request) -> wire::vault::Reply {
+            #[link(wasm_import_module = "env")]
+            extern "C" {
+                fn vault(request: *const u8, request_len: u32) -> i32;
+            }
+            let packed = psio::to_pssz(request);
+            let size = unsafe { vault(packed.as_ptr(), packed.len() as u32) };
+            let mut reply = vec![0u8; size.max(0) as usize];
+            psibase::native::get_result_into(&mut reply, 0);
+            psio::from_pssz(&reply).unwrap_or_else(|_| wire::vault::Reply {
+                error: Some("the node's vault answered what is not a reply".to_string()),
+                ..Default::default()
+            })
+        }
+    }
+
+    // ---- the node's hand-off -----------------------------------------------
+
+    /// The row that makes the node hand marked events over: on while there
+    /// is a device and the operator has notifications on, gone otherwise.
+    /// (Only this service's code may write it: the node's own rule.)
+    /// Inside a subjective transaction.
+    fn set_outlet() {
+        let wanted = !config().off
+            && StateTable::read()
+                .get_index_pk()
+                .get(&())
+                .is_some_and(|state| state.devices > 0);
+        let db = KvHandle::open_direct(DbId::NativeSubjective, &[], KvMode::ReadWrite);
+        let key = marked_outlet_key();
+        let is: Option<MarkedOutletRow> = kv_get(&db, &key).ok().flatten();
+        if wanted && !is.as_ref().is_some_and(|row| row.on) {
+            kv_put(&db, &key, &MarkedOutletRow { on: true });
+        } else if !wanted && is.is_some() {
+            kv_remove(&db, &key);
+        }
+    }
+
+    // ---- the chain, read at the head ---------------------------------------
+
+    fn chain_booted() -> bool {
+        let db = KvHandle::new(DbId::Native, &[], KvMode::Read);
+        let status: Option<StatusRow> = kv_get(&db, &status_key()).ok().flatten();
+        status.is_some_and(|status| status.head.is_some())
+    }
+
+    /// Who answers for `app`: the server it registered with the chain's
+    /// HTTP service, as that service says. None: nobody does.
+    fn reader_of(app: AccountNumber) -> Option<AccountNumber> {
+        HttpServer::call().getServer(app)
+    }
+
+    /// The hash of a service's code as it is now.
+    fn code_of(service: AccountNumber) -> Option<Checksum256> {
+        let db = KvHandle::new(DbId::Native, &[], KvMode::Read);
+        kv_get::<CodeRow, _>(&db, &code_key(service))
+            .ok()
+            .flatten()
+            .map(|row| row.codeHash)
+    }
+
+    /// THE SERVER THAT IS ASKED HOW `app`'S EVENTS READ, and its code:
+    /// the server the app registered, unless that code died when it was
+    /// asked before.
+    fn asked_of(app: AccountNumber) -> Option<(AccountNumber, Checksum256)> {
+        if !chain_booted() {
+            return None;
+        }
+        let server = reader_of(app)?;
+        let code = code_of(server)?;
+        let now = now_ms();
+        let died = ReaderTable::read()
+            .get_index_pk()
+            .get(&server)
+            .is_some_and(|reader| {
+                reader.died != 0 && reader.code == code && now < reader.died + REASK_MS
+            });
+        (!died).then_some((server, code))
+    }
+
+    /// The network's address, from this service's own.
+    fn root_of(request: &HttpRequest) -> String {
+        match request.host.split_once('.') {
+            Some((_, root)) => root.to_string(),
+            None => request.host.clone(),
+        }
+    }
+
+    // ---- who asks ----------------------------------------------------------
+
+    /// The person: the account of the session whose token is in the
+    /// request's `Authorization`. A cookie names nobody here: a page of
+    /// another site can make a browser send one, and cannot send a token.
+    fn person(request: &HttpRequest) -> Option<AccountNumber> {
+        if !chain_booted() {
+            return None;
+        }
+        let session: SessionInfo = ask(
+            R_TRANSACT,
+            method!("getSession"),
+            psio::to_pssz(&(request.clone(),)),
+        );
+        session.bearer.then_some(session.user).flatten()
+    }
+
+    enum Proof {
+        /// No device was named.
+        None,
+        /// The device is not one this node has.
+        Gone,
+        /// The secret is not the device's.
+        Wrong,
+        Device(Box<Device>),
+    }
+
+    /// The device a request names: `Authorization: Device <id>.<secret>`,
+    /// or `X-Device: <id>.<secret>` beside a person's session.
+    fn device_of(request: &HttpRequest) -> Proof {
+        let named = request
+            .get_header("authorization")
+            .and_then(wire::device_authorization)
+            .or_else(|| request.get_header("x-device").and_then(wire::device_proof));
+        let Some((id, secret)) = named else {
+            return Proof::None;
+        };
+        match DeviceTable::read().get_index_pk().get(&id) {
+            None => Proof::Gone,
+            Some(device) if device.secret == hash(&secret) => Proof::Device(Box::new(device)),
+            Some(_) => Proof::Wrong,
+        }
+    }
+
+    fn on_node_socket(socket: Option<i32>) -> bool {
+        let Some(fd) = socket else { return false };
+        let db = KvHandle::new(DbId::NativeSession, &[], KvMode::Read);
+        let row: Option<SocketRow> = kv_get(&db, &socket_key(fd)).ok().flatten();
+        matches!(
+            row.map(|row| row.info),
+            Some(SocketInfo::HttpSocketInfo(HttpSocketInfo {
+                endpoint: Some(SocketEndpoint::LocalEndpoint(_)),
+                ..
+            }))
+        )
+    }
+
+    /// Why this request is not the operator's; None: it is. THE
+    /// OPERATOR'S DOORS ARE ANSWERED ON THE NODE'S OWN SOCKET AND ON NO
+    /// OTHER, to what x-admin's own check admits, and to no page.
+    fn not_the_operator(request: &HttpRequest, socket: Option<i32>) -> Option<HttpReply> {
+        let no = |status: u16, message: &str| {
+            Some(HttpReply {
+                status,
+                contentType: "text/plain".into(),
+                body: message.as_bytes().to_vec().into(),
+                headers: Vec::new(),
+            })
+        };
+        if !on_node_socket(socket) {
+            return no(403, "this door is answered on the node's own socket only");
+        }
+        if request.get_header("origin").is_some() {
+            return no(403, "this door answers no page");
+        }
+        if let Some(refused) = XAdmin::call().checkAuth(request.clone(), socket) {
+            return Some(refused);
+        }
+        if request.method == "POST"
+            && !request
+                .contentType
+                .to_ascii_lowercase()
+                .starts_with("application/json")
+        {
+            return no(415, "post application/json");
+        }
+        None
+    }
+
+    // ---- rows, inside a subjective transaction -----------------------------
+
+    fn figures(now: u64, change: impl FnOnce(&mut Figures)) {
+        let table = FiguresTable::new();
+        let day = now / wire::DAY_MS;
+        let mut row = table.get_index_pk().get(&day).unwrap_or(Figures {
+            day,
+            ..Default::default()
+        });
+        change(&mut row);
+        table.put(&row).unwrap();
+        // (Two days are kept: today's and yesterday's.)
+        if let Some(old) = table.get_index_pk().iter().next() {
+            if old.day + 1 < day {
+                table.erase(&old.day);
+            }
+        }
+    }
+
+    fn state(change: impl FnOnce(&mut State)) -> State {
+        let table = StateTable::new();
+        let mut row = table.get_index_pk().get(&()).unwrap_or_default();
+        change(&mut row);
+        table.put(&row).unwrap();
+        row
+    }
+
+    fn standing(account: AccountNumber, app: AccountNumber) -> Standing {
+        StandingTable::read()
+            .get_index_pk()
+            .get(&(account, app))
+            .unwrap_or(Standing {
+                account,
+                app,
+                ..Default::default()
+            })
+    }
+
+    fn notices_of(device: u64) -> Vec<Notice> {
+        NoticeTable::read()
+            .get_index_pk()
+            .range((device, 0u64)..=(device, u64::MAX))
+            .collect()
+    }
+
+    /// What waits for a device and is still worth telling: a notice whose
+    /// block is older than a push service would hold a wake-up for
+    /// (`hold_s`) is told no more, and goes. Inside a subjective
+    /// transaction.
+    fn fresh_notices(device: u64, now: u64, limits: &Limits) -> Vec<Notice> {
+        let notices = NoticeTable::new();
+        let hold = u64::from(limits.hold_s) * 1000;
+        let (fresh, old): (Vec<Notice>, Vec<Notice>) = notices_of(device)
+            .into_iter()
+            .partition(|notice| now.saturating_sub(notice.at) <= hold);
+        for notice in old {
+            notices.erase(&notice.pk());
+        }
+        fresh
+    }
+
+    /// Takes a device away with all that is its own: its apps, what waits
+    /// for it, what it said it has, what it was given.
+    fn remove_device(device: &Device) {
+        let id = device.id;
+        let notices = NoticeTable::new();
+        for notice in notices_of(id) {
+            notices.erase(&notice.pk());
+        }
+        let slots = SlotTable::new();
+        let mine: Vec<Slot> = slots
+            .get_index_pk()
+            .range((id, AccountNumber::new(0))..=(id, AccountNumber::new(u64::MAX)))
+            .collect();
+        for slot in mine {
+            slots.erase(&slot.pk());
+        }
+        let haves = HaveTable::new();
+        let mine: Vec<Have> = haves
+            .get_index_pk()
+            .range((id, String::new())..)
+            .take_while(|have| have.device == id)
+            .collect();
+        for have in mine {
+            haves.erase(&have.pk());
+        }
+        let givens = GivenTable::new();
+        let mine: Vec<Given> = givens
+            .get_index_pk()
+            .range((id, String::new())..)
+            .take_while(|given| given.device == id)
+            .collect();
+        for given in mine {
+            givens.erase(&given.pk());
+        }
+        DeviceTable::new().erase(&id);
+        state(|state| state.devices = state.devices.saturating_sub(1));
+        set_outlet();
+    }
+
+    const DEVICES_FULL: &str = "this account has as many devices as it may";
+    const APPS_FULL: &str = "this device has as many apps as it may";
+
+    /// Whether `app` has a place on the device, or may be given one.
+    fn slot_room(device: u64, app: AccountNumber, limits: &Limits) -> bool {
+        let slots = SlotTable::read();
+        slots.get_index_pk().get(&(device, app)).is_some()
+            || slots
+                .get_index_pk()
+                .range((device, AccountNumber::new(0))..=(device, AccountNumber::new(u64::MAX)))
+                .take(limits.apps as usize)
+                .count()
+                < limits.apps as usize
+    }
+
+    /// Turns `app` on or off on a device. (An app that was never on has
+    /// no place, and needs none to be off.) Inside a subjective
+    /// transaction.
+    fn set_slot(device: u64, app: AccountNumber, on: bool) {
+        let slots = SlotTable::new();
+        let slot = slots.get_index_pk().get(&(device, app));
+        if slot.is_none() && !on {
+            return;
+        }
+        let mut slot = slot.unwrap_or(Slot {
+            device,
+            app,
+            ..Default::default()
+        });
+        slot.on = on;
+        slots.put(&slot).unwrap();
+    }
+
+    fn devices_of(account: AccountNumber) -> Vec<Device> {
+        DeviceTable::read()
+            .get_index_by_account()
+            .range((account, 0u64)..=(account, u64::MAX))
+            .collect()
+    }
+
+    // ---- when a device is woken --------------------------------------------
+
+    /// A wake-up to send: decided, charged, and not yet on its way.
+    struct Wake {
+        device: u64,
+        endpoint: wire::Endpoint,
+        urgent: bool,
+    }
+
+    /// Looks at one device: wakes it, or says when to look again. Inside a
+    /// subjective transaction.
+    fn consider(id: u64, now: u64, config: &Config) -> Option<Wake> {
+        let limits = &config.limits;
+        let devices = DeviceTable::new();
+        let mut device = devices.get_index_pk().get(&id)?;
+        // (An address the node no longer sends to: the device goes.)
+        let at = wire::Endpoint::parse(&device.endpoint)
+            .and_then(|endpoint| Some((service_for(&endpoint, config).ok()?, endpoint)));
+        let Some((name, endpoint)) = at else {
+            remove_device(&device);
+            return None;
+        };
+        let rows = fresh_notices(id, now, limits);
+        // A NOTICE WHOSE APP IS STILL TO SAY HOW IT READS HOLDS THE
+        // DEVICE'S WAKE-UP, for as long as the app has (`ask_s`) and no
+        // longer: once a notice's time is up with nothing said, the
+        // device is woken with what there is, so that no app's silence
+        // keeps a device from being woken.
+        let unwoken = || rows.iter().filter(|notice| !notice.woken);
+        let late = unwoken().any(|notice| notice.ask_by != 0 && notice.ask_by <= now);
+        let hold = unwoken()
+            .filter(|notice| notice.ask_by > now)
+            .map(|notice| notice.ask_by)
+            .min();
+        if let (false, Some(hold)) = (late, hold) {
+            device.look = hold;
+            devices.put(&device).unwrap();
+            return None;
+        }
+        let waiting: Vec<wire::Waiting> = rows
+            .iter()
+            .filter(|notice| !notice.woken)
+            .map(|notice| wire::Waiting {
+                app: notice.app.value,
+                due: notice.due,
+                now: notice.now,
+            })
+            .collect();
+        let services = ServiceTable::new();
+        let mut service = services.get_index_pk().get(&name).unwrap_or(Service {
+            name,
+            ..Default::default()
+        });
+        let minute = now / wire::MINUTE_MS;
+        let day = now / wire::DAY_MS;
+        if service.minute.index != minute {
+            service.apps.clear();
+        }
+        let mut apps: Vec<wire::AppNow> = Vec::new();
+        for notice in &waiting {
+            if apps.iter().any(|app| app.app == notice.app) {
+                continue;
+            }
+            let app = AccountNumber::new(notice.app);
+            let standing = standing(device.account, app);
+            apps.push(wire::AppNow {
+                app: notice.app,
+                held: standing.held,
+                quiet: limits.quiet_after > 0 && standing.unopened >= limits.quiet_after,
+                quiet_used: standing.quiet_day.count(day) > 0,
+                share: service
+                    .apps
+                    .iter()
+                    .find(|used| used.app == app)
+                    .map_or(0, |used| used.n),
+            });
+        }
+        let bucket = device.bucket.at(now, limits);
+        let unseen =
+            now.saturating_sub(device.seen) >= u64::from(limits.unseen_days) * wire::DAY_MS;
+        let plan = wire::plan(
+            now,
+            &bucket,
+            unseen,
+            &waiting,
+            &apps,
+            &wire::ServiceNow {
+                used: service.minute.count(minute),
+                refused_until: service.refused_until,
+                minute_end: (minute + 1) * wire::MINUTE_MS,
+            },
+            limits,
+        );
+        device.bucket = bucket;
+        let (charged, urgent) = match plan {
+            Plan::Idle => {
+                device.look = u64::MAX;
+                devices.put(&device).unwrap();
+                return None;
+            }
+            Plan::Wait(then) => {
+                device.look = then;
+                devices.put(&device).unwrap();
+                return None;
+            }
+            Plan::Wake { apps, urgent } => (apps, urgent),
+        };
+        // Everything the device has goes with this wake-up.
+        let notices = NoticeTable::new();
+        for mut notice in rows.into_iter().filter(|notice| !notice.woken) {
+            notice.woken = true;
+            notices.put(&notice).unwrap();
+        }
+        let standings = StandingTable::new();
+        for app in charged {
+            let app = AccountNumber::new(app);
+            let mut row = standing(device.account, app);
+            let quiet = limits.quiet_after > 0 && row.unopened >= limits.quiet_after;
+            row.hour.bump(now / wire::HOUR_MS);
+            row.day.bump(day);
+            if quiet {
+                row.quiet_day.bump(day);
+            }
+            row.held = row.hour.n >= limits.app_hour || row.day.n >= limits.app_day;
+            row.sent += 1;
+            standings.put(&row).unwrap();
+            match service.apps.iter_mut().find(|used| used.app == app) {
+                Some(used) => used.n += 1,
+                None => service.apps.push(AppUse { app, n: 1 }),
+            }
+        }
+        service.minute.bump(minute);
+        services.put(&service).unwrap();
+        device.bucket.tokens = device.bucket.tokens.saturating_sub(1);
+        device.look = u64::MAX;
+        devices.put(&device).unwrap();
+        figures(now, |figures| figures.wakes += 1);
+        Some(Wake {
+            device: id,
+            endpoint,
+            urgent,
+        })
+    }
+
+    /// What a push service said to a wake-up (`status`; 0: nothing came
+    /// back), taken in. Inside a subjective transaction.
+    fn settle(id: u64, status: u16, retry_after: Option<&str>, now: u64, config: &Config) {
+        let limits = &config.limits;
+        let devices = DeviceTable::new();
+        let Some(mut device) = devices.get_index_pk().get(&id) else {
+            return;
+        };
+        // Not woken after all: what it has waits again.
+        let again = |device: &mut Device, at: u64| {
+            let notices = NoticeTable::new();
+            for mut notice in notices_of(device.id).into_iter().filter(|n| n.woken) {
+                notice.woken = false;
+                notices.put(&notice).unwrap();
+            }
+            device.look = at;
+        };
+        match status {
+            200..=299 => {
+                device.failed = 0;
+                devices.put(&device).unwrap();
+                figures(now, |figures| figures.delivered += 1);
+            }
+            // The push service no longer knows the device: it is gone.
+            404 | 410 => {
+                remove_device(&device);
+                figures(now, |figures| figures.gone += 1);
+            }
+            // Asked to slow down, or the service is not well: obeyed for
+            // as long as it says, and the device's turn is not used up.
+            429 | 500..=599 => {
+                let until = now + wire::retry_after_ms(retry_after, REFUSED_S);
+                let name = wire::Endpoint::parse(&device.endpoint)
+                    .and_then(|endpoint| service_for(&endpoint, config).ok());
+                if let Some(name) = name {
+                    let services = ServiceTable::new();
+                    let mut service = services.get_index_pk().get(&name).unwrap_or(Service {
+                        name,
+                        ..Default::default()
+                    });
+                    service.refused_until = service.refused_until.max(until);
+                    services.put(&service).unwrap();
+                }
+                device.bucket.tokens = (device.bucket.tokens + 1).min(limits.device_burst);
+                again(&mut device, until);
+                devices.put(&device).unwrap();
+                figures(now, |figures| figures.refused += 1);
+            }
+            // Refused for what it is, or nothing came back.
+            _ => {
+                device.failed += 1;
+                figures(now, |figures| figures.failed += 1);
+                if device.failed >= limits.tries {
+                    remove_device(&device);
+                } else {
+                    if status == 0 {
+                        let then = now + RETRY_MS * u64::from(device.failed);
+                        again(&mut device, then);
+                    }
+                    devices.put(&device).unwrap();
+                }
+            }
+        }
+    }
+
+    /// Sends one wake-up: NO CONTENT, signed for the device's push
+    /// service with the key that was read. Its answer comes to `onPush`
+    /// or `onFail`.
+    fn send(wake: &Wake, key: (u32, [u8; 65]), contact: &str, now: u64, config: &Config) {
+        let limits = &config.limits;
+        let input = wire::vapid::signing_input(
+            &wake.endpoint.audience(),
+            now / 1000 + wire::vapid::LIFE_S,
+            contact,
+        );
+        let signature = wire::vault::sign(&mut Node, key.0, &wire::vapid::digest(&input));
+        let Ok(signature) = signature else {
+            // (The vault was locked, or its key replaced, since the key
+            // was read: nothing is sent, and the device is looked at again.)
+            subjective_tx! {
+                settle(wake.device, 0, None, now, config);
+                figures(now, |figures| figures.locked += 1);
+            }
+            return;
+        };
+        let authorization = wire::vapid::authorization(&input, &signature, &key.1);
+        let ttl = limits.hold_s.to_string();
+        let urgency = if wake.urgent { "high" } else { "normal" };
+        if let Some(test) = test_row().filter(|test| test.status != 0) {
+            let retry_after = test.retry_after.to_string();
+            subjective_tx! {
+                let table = SentTable::new();
+                let n = table.get_index_pk().iter().next_back().map_or(0, |sent| sent.n + 1);
+                table.put(&Sent {
+                    n,
+                    device: wake.device,
+                    host: wake.endpoint.authority(),
+                    target: wake.endpoint.target.clone(),
+                    secure: wake.endpoint.secure,
+                    authorization: authorization.clone(),
+                    ttl: ttl.clone(),
+                    urgency: urgency.to_string(),
+                }).unwrap();
+                settle(wake.device, test.status, Some(&retry_after), now, config);
+            }
+            return;
+        }
+        let request = HttpRequest {
+            host: wake.endpoint.authority(),
+            method: "POST".into(),
+            target: wake.endpoint.target.clone().into(),
+            contentType: String::new(),
+            headers: vec![
+                HttpHeader::new("TTL", &ttl),
+                HttpHeader::new("Urgency", urgency),
+                HttpHeader::new("Authorization", &authorization),
+                HttpHeader::new("Content-Length", "0"),
+            ],
+            body: Vec::new().into(),
+        };
+        let tls = wake.endpoint.secure.then_some(TLSInfo {});
+        let socket = XHttp::call().sendRequest(request, tls, None);
+        subjective_tx! {
+            XHttp::call().setCallback(socket, method!("onPush"), method!("onFail"));
+            SendingTable::new().put(&Sending { socket, device: wake.device }).unwrap();
+        }
+    }
+
+    // ---- the looks that are arranged ---------------------------------------
+    //
+    // A TIMER'S CALLBACK CANNOT SET A TIMER (the node's timer service is
+    // not entered again while it runs one). So `onTimer` and `onAsk` set
+    // none, and every look is arranged ahead, by what is not a timer's
+    // call: the node's hand-over, a door, a push service's answer.
+
+    /// Arranges for the devices to be looked at at `at`, unless a look is
+    /// arranged within a second after it. NOT IN A TIMER'S CALL.
+    fn arrange(now: u64, at: u64) {
+        if at == u64::MAX {
+            return;
+        }
+        let at = at.max(now);
+        let near = LookTable::read()
+            .get_index_pk()
+            .range(at..=at.saturating_add(LOOK_SLACK_MS))
+            .next()
+            .is_some();
+        if near {
+            return;
+        }
+        // (A little late and never early: the look finds the time come.)
+        let wait_us = (at - now).saturating_mul(1000).saturating_add(2_000);
+        let time = (clock(1) / 1000).saturating_add(wait_us);
+        let time = MonotonicTimePointUSec::from_ticks(i64::try_from(time).unwrap_or(i64::MAX));
+        let id: u64 = ask(
+            X_TIMER,
+            method!("runAt"),
+            psio::to_pssz(&(time, method!("onTimer"))),
+        );
+        subjective_tx! {
+            LookTable::new().put(&Look { at, id }).unwrap();
+        }
+    }
+
+    /// A look at `at`, AND THE LOOKS AFTER IT THAT IT MAY NEED: a device
+    /// whose time has come may have to wait for its push service's minute
+    /// to end, or for its own next turn, and the look that finds that out
+    /// cannot arrange the next. NOT IN A TIMER'S CALL.
+    fn arrange_after(now: u64, at: u64, limits: &Limits) {
+        if at == u64::MAX {
+            return;
+        }
+        arrange(now, at);
+        arrange(now, at.saturating_add(wire::MINUTE_MS + LOOK_SLACK_MS));
+        arrange(
+            now,
+            at.saturating_add(u64::from(limits.device_every_s) * 1000 + LOOK_SLACK_MS),
+        );
+    }
+
+    /// Arranges a look for every device that is to be looked at, the
+    /// first of them first. NOT IN A TIMER'S CALL.
+    fn arrange_looks(now: u64) {
+        let limits = config().limits;
+        let mut times: Vec<u64> = Vec::new();
+        for device in DeviceTable::read().get_index_by_look().iter() {
+            if device.look == u64::MAX || times.len() >= LOOKS_AT_ONCE {
+                break;
+            }
+            let at = device.look.max(now);
+            if times.last().is_none_or(|last| at > last + LOOK_SLACK_MS) {
+                times.push(at);
+            }
+        }
+        for at in times {
+            arrange_after(now, at, &limits);
+        }
+    }
+
+    /// Looks at every device that is to be looked at now, and wakes those
+    /// whose time has come. (It sets no timer: a timer's call runs it too.)
+    fn tick(now: u64) {
+        let config = config();
+        if config.off {
+            return;
+        }
+        let due: Vec<u64> = DeviceTable::read()
+            .get_index_by_look()
+            .range((0u64, 0u64)..=(now, u64::MAX))
+            .take(LOOK_AT_ONCE)
+            .map(|device| device.id)
+            .collect();
+        if due.is_empty() {
+            return;
+        }
+        // The key that signs, read once for all of them. With the vault
+        // locked nothing can be signed: they are looked at again later.
+        let key = wire::vault::key(&mut Node);
+        let Ok(key) = key else {
+            subjective_tx! {
+                let devices = DeviceTable::new();
+                for id in &due {
+                    if let Some(mut device) = devices.get_index_pk().get(id) {
+                        device.look = now + RETRY_MS;
+                        devices.put(&device).unwrap();
+                    }
+                }
+                figures(now, |figures| figures.locked += 1);
+            }
+            return;
+        };
+        // Whom the push service may write to: the operator's word, or the
+        // network's own address.
+        let contact = match config.contact.is_empty() {
+            false => config.contact.clone(),
+            true => format!(
+                "https://{}",
+                StateTable::read()
+                    .get_index_pk()
+                    .get(&())
+                    .unwrap_or_default()
+                    .root
+            ),
+        };
+        for id in due {
+            let wake = tx(|| consider(id, now, &config));
+            if let Some(wake) = wake {
+                send(&wake, key, &contact, now, &config);
+            }
+        }
+    }
+
+    // ---- the doors a person has --------------------------------------------
+
+    fn device_json(device: &Device, here: Option<u64>) -> serde_json::Value {
+        let apps: Vec<serde_json::Value> = SlotTable::read()
+            .get_index_pk()
+            .range((device.id, AccountNumber::new(0))..=(device.id, AccountNumber::new(u64::MAX)))
+            .map(|slot| json!({ "app": slot.app.to_string(), "on": slot.on }))
+            .collect();
+        json!({
+            "device": wire::device_text(device.id),
+            "name": device.name,
+            "added": device.added,
+            "seen": device.seen,
+            "here": here == Some(device.id),
+            "apps": apps,
+        })
+    }
+
+    fn serve_key(request: &HttpRequest) -> Option<HttpReply> {
+        if config().off {
+            return refused(request, 503, "off", "this node sends no notifications");
+        }
+        match wire::vault::key(&mut Node) {
+            Ok((_, key)) => reply(request, 200, json!({ "key": wire::b64::encode(&key) })),
+            Err(why) => refused(request, 503, "locked", &why),
+        }
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Register {
+        endpoint: String,
+        secret: String,
+        name: String,
+        app: String,
+    }
+
+    fn serve_register(
+        request: &HttpRequest,
+        account: AccountNumber,
+        now: u64,
+    ) -> Option<HttpReply> {
+        let config = config();
+        if config.off {
+            return refused(request, 503, "off", "this node sends no notifications");
+        }
+        let Ok(body) = serde_json::from_slice::<Register>(&request.body) else {
+            return bad(request, "endpoint, secret, name and app");
+        };
+        let Some(endpoint) = wire::Endpoint::parse(&body.endpoint) else {
+            return bad(request, "endpoint is not a push address");
+        };
+        if let Err(why) = service_for(&endpoint, &config) {
+            return bad(request, why);
+        }
+        let Some(secret) = wire::secret_of_text(&body.secret) else {
+            return bad(request, "secret is 32 bytes, base64url");
+        };
+        if body.name.chars().count() > wire::NAME_MAX {
+            return bad(request, "name is 40 characters at most");
+        }
+        let Ok(app) = body.app.parse::<AccountNumber>() else {
+            return bad(request, "app is not an account's name");
+        };
+        if app.value == 0 || app.to_string() != body.app {
+            return bad(request, "app is not an account's name");
+        }
+        let endpoint_id = hash(body.endpoint.as_bytes());
+        // (The network's address goes into what is signed, as it is: it
+        // is kept only if it is plainly a host's name.)
+        let root = Some(root_of(request))
+            .filter(|root| wire::Endpoint::parse(&format!("https://{root}/")).is_some());
+        let id = tx(|| {
+            if let Some(root) = &root {
+                state(|state| state.root = root.clone());
+            }
+            let devices = DeviceTable::new();
+            let held = devices.get_index_by_endpoint().get(&endpoint_id);
+            // ONE ADDRESS, ONE ACCOUNT: another account's registration of
+            // this browser goes first, with all that was its own.
+            let mine = match held {
+                Some(other) if other.account != account => {
+                    remove_device(&other);
+                    None
+                }
+                held => held,
+            };
+            let id = match mine {
+                Some(mut device) => {
+                    if !slot_room(device.id, app, &config.limits) {
+                        return Err(APPS_FULL);
+                    }
+                    device.secret = hash(&secret);
+                    device.name = body.name.clone();
+                    device.seen = now;
+                    devices.put(&device).unwrap();
+                    device.id
+                }
+                None if devices_of(account).len() >= config.limits.devices as usize => {
+                    return Err(DEVICES_FULL);
+                }
+                None => {
+                    let mut id = random_u64();
+                    while id == 0 || devices.get_index_pk().get(&id).is_some() {
+                        id = random_u64();
+                    }
+                    devices
+                        .put(&Device {
+                            id,
+                            account,
+                            endpoint: body.endpoint.clone(),
+                            endpoint_id: endpoint_id.clone(),
+                            secret: hash(&secret),
+                            name: body.name.clone(),
+                            added: now,
+                            seen: now,
+                            bucket: wire::Bucket::full(now, &config.limits),
+                            look: u64::MAX,
+                            failed: 0,
+                            last: None,
+                        })
+                        .unwrap();
+                    state(|state| state.devices += 1);
+                    id
+                }
+            };
+            set_slot(id, app, true);
+            set_outlet();
+            Ok(id)
+        });
+        match id {
+            Ok(id) => reply(request, 200, json!({ "device": wire::device_text(id) })),
+            Err(why) => refused(request, 409, "full", why),
+        }
+    }
+
+    /// The person's own device of that id.
+    fn own_device(account: AccountNumber, id: &str) -> Option<Device> {
+        let device = DeviceTable::read()
+            .get_index_pk()
+            .get(&wire::device_of_text(id)?)?;
+        (device.account == account).then_some(device)
+    }
+
+    #[derive(serde::Deserialize)]
+    struct SetApp {
+        app: String,
+        on: bool,
+    }
+
+    fn serve_app(request: &HttpRequest, device: &Device) -> Option<HttpReply> {
+        let Ok(body) = serde_json::from_slice::<SetApp>(&request.body) else {
+            return bad(request, "app and on");
+        };
+        let Ok(app) = body.app.parse::<AccountNumber>() else {
+            return bad(request, "app is not an account's name");
+        };
+        if app.value == 0 || app.to_string() != body.app {
+            return bad(request, "app is not an account's name");
+        }
+        let limits = config().limits;
+        let fits = tx(|| {
+            if body.on && !slot_room(device.id, app, &limits) {
+                return false;
+            }
+            set_slot(device.id, app, body.on);
+            if !body.on {
+                // Muted here: what waited of it for this device does not.
+                let notices = NoticeTable::new();
+                for notice in notices_of(device.id).into_iter().filter(|n| n.app == app) {
+                    notices.erase(&notice.pk());
+                }
+            }
+            true
+        });
+        if !fits {
+            return refused(request, 409, "full", APPS_FULL);
+        }
+        done(request)
+    }
+
+    #[derive(serde::Deserialize)]
+    struct SetName {
+        name: String,
+    }
+
+    fn serve_name(request: &HttpRequest, device: &Device) -> Option<HttpReply> {
+        let Ok(body) = serde_json::from_slice::<SetName>(&request.body) else {
+            return bad(request, "name");
+        };
+        if body.name.chars().count() > wire::NAME_MAX {
+            return bad(request, "name is 40 characters at most");
+        }
+        subjective_tx! {
+            let devices = DeviceTable::new();
+            if let Some(mut row) = devices.get_index_pk().get(&device.id) {
+                row.name = body.name.clone();
+                devices.put(&row).unwrap();
+            }
+        }
+        done(request)
+    }
+
+    // ---- the doors a device has --------------------------------------------
+
+    fn shown_json(shown: &Shown) -> serde_json::Value {
+        json!({
+            "id": shown.id,
+            "app": shown.app.to_string(),
+            "title": shown.title,
+            "text": shown.text,
+            "path": shown.path,
+            "at": shown.at,
+            "count": shown.count,
+        })
+    }
+
+    /// WHAT TO SHOW NOW: everything that waits for the device, the oldest
+    /// first, and it waits no longer.
+    fn serve_pending(request: &HttpRequest, device: &Device, now: u64) -> Option<HttpReply> {
+        let limits = config().limits;
+        let answer = tx(|| {
+            let devices = DeviceTable::new();
+            let notices = NoticeTable::new();
+            let slots = SlotTable::new();
+            let standings = StandingTable::new();
+            let givens = GivenTable::new();
+            let mut out: Vec<Shown> = Vec::new();
+            let mut given = 0u64;
+            let mut counted = 0u64;
+            // (An app: what the device shows of it one by one already,
+            // what is given one by one now, what counts, the newest.)
+            let mut apps: Vec<(AccountNumber, u32, u32, u32, u64)> = Vec::new();
+            for notice in fresh_notices(device.id, now, &limits) {
+                notices.erase(&notice.pk());
+                let place = match apps.iter().position(|(app, ..)| *app == notice.app) {
+                    Some(place) => place,
+                    None => {
+                        let slot = slots
+                            .get_index_pk()
+                            .get(&(device.id, notice.app))
+                            .filter(|slot| slot.on);
+                        // (Muted since: nothing of it is given.)
+                        let Some(slot) = slot else { continue };
+                        apps.push((notice.app, slot.shown, 0, 0, 0));
+                        apps.len() - 1
+                    }
+                };
+                apps[place].4 = apps[place].4.max(notice.at);
+                if apps[place].1 + apps[place].2 >= limits.one_by_one {
+                    // Over what is shown one by one: it counts.
+                    apps[place].3 += 1;
+                    counted += 1;
+                    continue;
+                }
+                apps[place].2 += 1;
+                given += 1;
+                // (The app did not say: the notice names the app.)
+                let words = notice.words.clone().unwrap_or_else(|| Words {
+                    title: notice.app.to_string(),
+                    text: "New activity".to_string(),
+                    path: String::new(),
+                });
+                let Words { title, text, path } = words;
+                givens
+                    .put(&Given {
+                        device: device.id,
+                        id: notice.id.clone(),
+                        app: notice.app,
+                        at: now,
+                    })
+                    .unwrap();
+                out.push(Shown {
+                    id: notice.id.clone(),
+                    app: notice.app,
+                    title,
+                    text,
+                    path,
+                    at: notice.at,
+                    count: 1,
+                });
+            }
+            // (No more is kept of what a device was given than "opened"
+            // can use.)
+            let kept: Vec<Given> = givens
+                .get_index_by_age()
+                .range((device.id, 0u64, String::new())..)
+                .take_while(|given| given.device == device.id)
+                .collect();
+            for old in kept.iter().take(kept.len().saturating_sub(GIVEN_KEPT)) {
+                givens.erase(&old.pk());
+            }
+            for (app, _, one_by_one, over, at) in apps {
+                let Some(mut slot) = slots.get_index_pk().get(&(device.id, app)) else {
+                    continue;
+                };
+                slot.shown += one_by_one;
+                if over > 0 {
+                    slot.count += over;
+                    slot.count_at = now;
+                    out.push(Shown {
+                        id: wire::count_id(&app.to_string()),
+                        app,
+                        title: app.to_string(),
+                        text: format!("{} new", slot.count),
+                        path: String::new(),
+                        at,
+                        count: slot.count,
+                    });
+                }
+                slots.put(&slot).unwrap();
+                let mut row = standing(device.account, app);
+                row.given += u64::from(one_by_one + over);
+                row.unopened += one_by_one + u32::from(over > 0);
+                standings.put(&row).unwrap();
+            }
+            let last = match devices.get_index_pk().get(&device.id) {
+                Some(mut row) => {
+                    row.seen = now;
+                    row.failed = 0;
+                    row.look = u64::MAX;
+                    if let Some(newest) = out.last() {
+                        row.last = Some(newest.clone());
+                    }
+                    devices.put(&row).unwrap();
+                    row.last
+                }
+                None => None,
+            };
+            figures(now, |figures| {
+                figures.given += given;
+                figures.counted += counted;
+            });
+            json!({
+                "notices": out.iter().map(shown_json).collect::<Vec<_>>(),
+                "last": last.as_ref().map(shown_json),
+            })
+        });
+        reply(request, 200, answer)
+    }
+
+    #[derive(serde::Deserialize)]
+    struct HaveBody {
+        ids: Vec<String>,
+    }
+
+    /// "I HAVE IT": the device showed these itself. Nothing is sent to it
+    /// for them, whether the node has handed them over yet or not.
+    fn serve_have(request: &HttpRequest, device: &Device, now: u64) -> Option<HttpReply> {
+        let Ok(body) = serde_json::from_slice::<HaveBody>(&request.body) else {
+            return bad(request, "ids");
+        };
+        if body.ids.len() > wire::HAVE_MAX
+            || body.ids.iter().any(|id| wire::id_of_text(id).is_none())
+        {
+            return bad(request, "at most 64 ids of notices");
+        }
+        subjective_tx! {
+            let notices = NoticeTable::new();
+            let haves = HaveTable::new();
+            for id in &body.ids {
+                match notices.get_index_by_id().get(&(device.id, id.clone())) {
+                    Some(notice) => notices.erase(&notice.pk()),
+                    None => haves.put(&Have { device: device.id, id: id.clone(), at: now }).unwrap(),
+                }
+            }
+            let kept: Vec<Have> = haves
+                .get_index_by_age()
+                .range((device.id, 0u64, String::new())..)
+                .take_while(|have| have.device == device.id)
+                .collect();
+            let over = kept.len().saturating_sub(HAVE_KEPT);
+            for (place, old) in kept.iter().enumerate() {
+                if place < over || now.saturating_sub(old.at) > HAVE_MS {
+                    haves.erase(&old.pk());
+                }
+            }
+            let devices = DeviceTable::new();
+            if let Some(mut row) = devices.get_index_pk().get(&device.id) {
+                row.seen = now;
+                devices.put(&row).unwrap();
+            }
+        }
+        done(request)
+    }
+
+    #[derive(serde::Deserialize)]
+    struct OpenedBody {
+        id: String,
+    }
+
+    /// The person pressed it: the app is in good standing with them, and
+    /// what was held back for it is not held any longer.
+    fn serve_opened(request: &HttpRequest, device: &Device, now: u64) -> Option<HttpReply> {
+        let Ok(body) = serde_json::from_slice::<OpenedBody>(&request.body) else {
+            return bad(request, "id");
+        };
+        subjective_tx! {
+            let givens = GivenTable::new();
+            let app = match body.id.strip_prefix("count.") {
+                Some(name) => name.parse::<AccountNumber>().ok().filter(|app| app.to_string() == name),
+                None => givens.get_index_pk().get(&(device.id, body.id.clone())).map(|given| {
+                    givens.erase(&given.pk());
+                    given.app
+                }),
+            };
+            let slots = SlotTable::new();
+            let slot = app.and_then(|app| slots.get_index_pk().get(&(device.id, app)));
+            let devices = DeviceTable::new();
+            if let Some(mut slot) = slot {
+                slot.shown = 0;
+                slot.count = 0;
+                slots.put(&slot).unwrap();
+                let mut row = standing(device.account, slot.app);
+                row.opened += 1;
+                row.unopened = 0;
+                row.held = false;
+                StandingTable::new().put(&row).unwrap();
+                figures(now, |figures| figures.opened += 1);
+                // What waits for the account's devices is looked at again.
+                for mut other in devices_of(device.account) {
+                    other.look = other.look.min(now);
+                    if other.id == device.id {
+                        other.seen = now;
+                    }
+                    devices.put(&other).unwrap();
+                }
+            } else if let Some(mut row) = devices.get_index_pk().get(&device.id) {
+                row.seen = now;
+                devices.put(&row).unwrap();
+            }
+        }
+        tick(now);
+        done(request)
+    }
+
+    // ---- the operator's doors ----------------------------------------------
+
+    fn limits_json(limits: &Limits) -> serde_json::Value {
+        serde_json::Value::Object(
+            limits
+                .named()
+                .iter()
+                .map(|(name, value)| (name.to_string(), json!(value)))
+                .collect(),
+        )
+    }
+
+    #[derive(serde::Deserialize)]
+    struct SetConfig {
+        on: Option<bool>,
+        contact: Option<String>,
+        services: Option<Vec<String>>,
+        limits: Option<serde_json::Map<String, serde_json::Value>>,
+    }
+
+    fn serve_config(request: &HttpRequest, now: u64) -> Option<HttpReply> {
+        if request.method == "POST" {
+            let Ok(set) = serde_json::from_slice::<SetConfig>(&request.body) else {
+                return bad(request, "on, contact, services, limits");
+            };
+            let mut next = config();
+            if let Some(on) = set.on {
+                next.off = !on;
+            }
+            if let Some(contact) = set.contact {
+                if !contact.is_empty() && !wire::contact_allowed(&contact) {
+                    return bad(request, "contact is a mailto: or an https: address");
+                }
+                next.contact = contact;
+            }
+            if let Some(services) = set.services {
+                let plain = |host: &String| {
+                    wire::Endpoint::parse(&format!("https://{host}/"))
+                        .is_some_and(|e| e.host == *host && e.port.is_none())
+                };
+                if services.len() > 32 || !services.iter().all(plain) {
+                    return bad(request, "services are host names, 32 at most");
+                }
+                next.services = services;
+            }
+            for (name, value) in set.limits.unwrap_or_default() {
+                let value = value.as_u64().and_then(|value| u32::try_from(value).ok());
+                if !value.is_some_and(|value| next.limits.set(&name, value)) {
+                    return bad(
+                        request,
+                        &format!("{name} is not a limit, or not a number it can be"),
+                    );
+                }
+            }
+            subjective_tx! {
+                ConfigTable::new().put(&next).unwrap();
+                set_outlet();
+            }
+            tick(now);
+        } else if request.method != "GET" {
+            return refused(request, 405, "bad", "GET or POST /config");
+        }
+        let config = config();
+        let key = wire::vault::key(&mut Node);
+        let blocked: Vec<String> = AppRuleTable::read()
+            .get_index_pk()
+            .iter()
+            .filter(|rule| rule.blocked)
+            .take(1000)
+            .map(|rule| rule.app.to_string())
+            .collect();
+        let state = StateTable::read()
+            .get_index_pk()
+            .get(&())
+            .unwrap_or_default();
+        reply(
+            request,
+            200,
+            json!({
+                "on": !config.off,
+                "locked": key.is_err(),
+                "key": key.ok().map(|(_, key)| wire::b64::encode(&key)),
+                "contact": config.contact,
+                "services": services_of(&config),
+                "limits": limits_json(&config.limits),
+                "blocked": blocked,
+                "devices": state.devices,
+            }),
+        )
+    }
+
+    #[derive(serde::Deserialize)]
+    struct SetAppRule {
+        app: String,
+        blocked: bool,
+    }
+
+    fn serve_apps(request: &HttpRequest) -> Option<HttpReply> {
+        if request.method == "POST" {
+            let Ok(set) = serde_json::from_slice::<SetAppRule>(&request.body) else {
+                return bad(request, "app and blocked");
+            };
+            let Ok(app) = set.app.parse::<AccountNumber>() else {
+                return bad(request, "app is not an account's name");
+            };
+            subjective_tx! {
+                let rules = AppRuleTable::new();
+                if set.blocked {
+                    rules.put(&AppRule { app, blocked: true }).unwrap();
+                    // What waited of it waits no longer.
+                    let notices = NoticeTable::new();
+                    let all: Vec<Notice> = notices.get_index_pk().iter().filter(|n| n.app == app).take(4096).collect();
+                    for notice in all {
+                        notices.erase(&notice.pk());
+                    }
+                } else {
+                    rules.erase(&app);
+                }
+            }
+            return done(request);
+        }
+        // Who answers for an app, and whether it is blocked.
+        let asked = request.target.to_string();
+        let app = asked
+            .split_once("?app=")
+            .and_then(|(_, app)| app.parse::<AccountNumber>().ok());
+        let Some(app) = app else {
+            return bad(request, "GET /apps?app=<name>");
+        };
+        reply(
+            request,
+            200,
+            json!({
+                "app": app.to_string(),
+                "blocked": blocked(app),
+                "reader": chain_booted().then(|| reader_of(app)).flatten().map(|server| server.to_string()),
+                // Whether that server is asked how the app's events read.
+                "asked": asked_of(app).is_some(),
+            }),
+        )
+    }
+
+    fn figures_json(figures: &Figures) -> serde_json::Value {
+        json!({
+            "day": figures.day,
+            "blocks": figures.blocks, "events": figures.events,
+            "stale": figures.stale, "blocked": figures.blocked,
+            "kept": figures.kept, "had": figures.had, "full": figures.full,
+            "wakes": figures.wakes, "delivered": figures.delivered,
+            "refused": figures.refused, "failed": figures.failed, "gone": figures.gone,
+            "given": figures.given, "counted": figures.counted, "opened": figures.opened,
+            "locked": figures.locked,
+        })
+    }
+
+    fn serve_figures(request: &HttpRequest) -> Option<HttpReply> {
+        let days: Vec<serde_json::Value> = FiguresTable::read()
+            .get_index_pk()
+            .iter()
+            .map(|figures| figures_json(&figures))
+            .collect();
+        let services: Vec<serde_json::Value> = ServiceTable::read()
+            .get_index_pk()
+            .iter()
+            .take(64)
+            .map(|service| {
+                json!({
+                    "service": service.name,
+                    "minute": service.minute.n,
+                    "refusedUntil": service.refused_until,
+                })
+            })
+            .collect();
+        reply(request, 200, json!({ "days": days, "services": services }))
+    }
+
+    /// What each app used for one account: the log of usage.
+    fn serve_usage(request: &HttpRequest) -> Option<HttpReply> {
+        let asked = request.target.to_string();
+        let account = asked
+            .split_once("?account=")
+            .and_then(|(_, account)| account.parse::<AccountNumber>().ok());
+        let Some(account) = account else {
+            return bad(request, "GET /usage?account=<name>");
+        };
+        let apps: Vec<serde_json::Value> = StandingTable::read()
+            .get_index_pk()
+            .range((account, AccountNumber::new(0))..=(account, AccountNumber::new(u64::MAX)))
+            .map(|row| {
+                json!({
+                    "app": row.app.to_string(),
+                    "sent": row.sent, "given": row.given, "opened": row.opened,
+                    "unopened": row.unopened, "held": row.held,
+                    "hour": row.hour.n, "day": row.day.n,
+                })
+            })
+            .collect();
+        reply(
+            request,
+            200,
+            json!({ "account": account.to_string(), "devices": devices_of(account).len(), "apps": apps }),
+        )
+    }
+
+    #[derive(serde::Deserialize)]
+    struct SetTest {
+        status: Option<u16>,
+        #[serde(rename = "retryAfter")]
+        retry_after: Option<u32>,
+        #[serde(rename = "skewMs")]
+        skew_ms: Option<u64>,
+    }
+
+    /// ONLY ON A TEST NODE: what its wake-ups are answered with instead
+    /// of being sent, how far ahead its clock runs, and what it did not
+    /// send.
+    fn serve_test(request: &HttpRequest) -> Option<HttpReply> {
+        if !test_node() {
+            return refused(request, 404, "bad", "not a test node");
+        }
+        if request.method == "POST" {
+            let Ok(set) = serde_json::from_slice::<SetTest>(&request.body) else {
+                return bad(request, "status, retryAfter, skewMs");
+            };
+            subjective_tx! {
+                let table = TestTable::new();
+                let mut row = table.get_index_pk().get(&()).unwrap_or_default();
+                if let Some(status) = set.status {
+                    row.status = status;
+                }
+                if let Some(retry_after) = set.retry_after {
+                    row.retry_after = retry_after;
+                }
+                if let Some(skew_ms) = set.skew_ms {
+                    row.skew_ms = skew_ms;
+                }
+                table.put(&row).unwrap();
+            }
+            tick(now_ms());
+        }
+        let sent: Vec<serde_json::Value> = SentTable::read()
+            .get_index_pk()
+            .iter()
+            .map(|sent| {
+                json!({
+                    "device": wire::device_text(sent.device),
+                    "host": sent.host, "target": sent.target, "secure": sent.secure,
+                    "authorization": sent.authorization, "ttl": sent.ttl, "urgency": sent.urgency,
+                })
+            })
+            .collect();
+        let notices: Vec<serde_json::Value> = NoticeTable::read()
+            .get_index_pk()
+            .iter()
+            .take(1024)
+            .map(|notice| {
+                json!({
+                    "device": wire::device_text(notice.device),
+                    "id": notice.id, "app": notice.app.to_string(),
+                    "due": notice.due, "now": notice.now, "woken": notice.woken,
+                    "askBy": notice.ask_by,
+                })
+            })
+            .collect();
+        let looks: Vec<serde_json::Value> = DeviceTable::read()
+            .get_index_pk()
+            .iter()
+            .take(1024)
+            .map(|device| {
+                json!({
+                    "device": wire::device_text(device.id),
+                    "look": device.look, "tokens": device.bucket.tokens, "failed": device.failed,
+                })
+            })
+            .collect();
+        let outlet: Option<MarkedOutletRow> = kv_get(
+            &KvHandle::open_direct(DbId::NativeSubjective, &[], KvMode::Read),
+            &marked_outlet_key(),
+        )
+        .ok()
+        .flatten();
+        reply(
+            request,
+            200,
+            json!({
+                "now": now_ms(),
+                "sent": sent,
+                "notices": notices,
+                "devices": looks,
+                "outlet": outlet.map(|row| row.on),
+            }),
+        )
+    }
+
+    // ---- what the node calls -----------------------------------------------
+
+    /// THE MARKED EVENTS OF A BLOCK THAT IS FINAL, from the node and from
+    /// nobody else: a notice is kept for each device of each reader that
+    /// has the event's app on.
+    #[action]
+    fn marked(block: MarkedBlock) {
+        if get_sender() != AccountNumber::new(0) {
+            abort_message("Only the node hands marked events to x-notify");
+        }
+        let now = now_ms();
+        let config = config();
+        let limits = &config.limits;
+        let events = block.events.len() as u64;
+        let at = u64::try_from(block.time / 1000).unwrap_or(0);
+        let mut any_asking = false;
+        let mut times: Vec<u64> = Vec::new();
+        if config.off {
+            // (The row that asked for this is taken away.)
+            subjective_tx! { set_outlet(); }
+            return;
+        }
+        if now.saturating_sub(at) > u64::from(limits.stale_s) * 1000 {
+            subjective_tx! {
+                figures(now, |figures| {
+                    figures.blocks += 1;
+                    figures.events += events;
+                    figures.stale += events;
+                });
+            }
+            return;
+        }
+        subjective_tx! {
+            figures(now, |figures| {
+                figures.blocks += 1;
+                figures.events += events;
+            });
+        }
+        for event in &block.events {
+            let app = event.service;
+            let Some(step) = ui_event_soon(event.r#type) else {
+                continue;
+            };
+            if blocked(app) {
+                subjective_tx! { figures(now, |figures| figures.blocked += 1); }
+                continue;
+            }
+            let id = wire::id_text(&wire::notice_id(&wire::NoticeKey {
+                block: block.block,
+                service: app.value,
+                r#type: event.r#type,
+                data: event.data.clone(),
+            }));
+            // Whether the app's server is asked how it reads. (Not for
+            // more data than is kept for it to read back.)
+            let ask_by = match event.data.len() <= wire::DATA_MAX && asked_of(app).is_some() {
+                true => now + u64::from(limits.ask_s) * 1000,
+                false => 0,
+            };
+            let mut readers = event.readers.clone();
+            readers.sort_by_key(|reader| reader.value);
+            readers.dedup();
+            for reader in readers {
+                subjective_tx! {
+                    let devices = DeviceTable::new();
+                    let notices = NoticeTable::new();
+                    let haves = HaveTable::new();
+                    let slots = SlotTable::read();
+                    let mut kept = 0u64;
+                    let mut had = 0u64;
+                    let mut full = 0u64;
+                    let mut claimed = false;
+                    let mut asking = false;
+                    for mut device in devices_of(reader) {
+                        let Some(slot) = slots.get_index_pk().get(&(device.id, app)).filter(|slot| slot.on) else {
+                            continue;
+                        };
+                        // The device showed it already, from its socket.
+                        if let Some(have) = haves.get_index_pk().get(&(device.id, id.clone())) {
+                            haves.erase(&have.pk());
+                            had += 1;
+                            continue;
+                        }
+                        if notices.get_index_by_id().get(&(device.id, id.clone())).is_some() {
+                            continue;
+                        }
+                        if notices_of(device.id).len() >= limits.pending as usize {
+                            full += 1;
+                            continue;
+                        }
+                        // "Now" is the app's to claim a few times an hour
+                        // for an account; past that it waits as the rest.
+                        let mut row = standing(reader, app);
+                        let mut now_claimed = step == UI_EVENT_SOON_NOW;
+                        let mut seconds = UI_EVENT_SOON_SECONDS[usize::from(step)];
+                        if now_claimed && !claimed {
+                            let hour = now / wire::HOUR_MS;
+                            let day = now / wire::DAY_MS;
+                            if row.now_hour.count(hour) >= limits.now_hour
+                                || row.now_day.count(day) >= limits.now_day
+                            {
+                                now_claimed = false;
+                                seconds = limits.now_demoted_s;
+                            } else {
+                                row.now_hour.bump(hour);
+                                row.now_day.bump(day);
+                                StandingTable::new().put(&row).unwrap();
+                                claimed = true;
+                            }
+                        }
+                        let mut due = wire::due(now, seconds);
+                        // An app that counts changes its number at most so often.
+                        if slot.shown >= limits.one_by_one && due != u64::MAX {
+                            due = due.max(slot.count_at + u64::from(limits.count_every_s) * 1000);
+                        }
+                        let seq = state(|state| state.seq += 1).seq;
+                        notices.put(&Notice {
+                            device: device.id,
+                            seq,
+                            id: id.clone(),
+                            app,
+                            kind: event.r#type,
+                            data: if ask_by != 0 { event.data.clone() } else { Vec::new() },
+                            block: block.block,
+                            at,
+                            due,
+                            now: now_claimed,
+                            woken: false,
+                            words: None,
+                            ask_by,
+                        }).unwrap();
+                        asking |= ask_by != 0;
+                        // (When it must have gone by: a look is arranged
+                        // for then, below.)
+                        let by = due.max(ask_by);
+                        if due != u64::MAX && by > now && !times.contains(&by) && times.len() < LOOKS_AT_ONCE {
+                            times.push(by);
+                        }
+                        device.look = device.look.min(now);
+                        devices.put(&device).unwrap();
+                        kept += 1;
+                    }
+                    if kept + had + full > 0 {
+                        figures(now, |figures| {
+                            figures.kept += kept;
+                            figures.had += had;
+                            figures.full += full;
+                        });
+                    }
+                    any_asking |= asking;
+                }
+            }
+        }
+        if any_asking {
+            arm_ask();
+        }
+        tick(now);
+        // The looks this block's notices need: when each must have gone
+        // by (a device that waits for an app's words is looked at when
+        // they are there, and that look cannot arrange this one), and
+        // when each device is to be looked at next.
+        for at in times {
+            arrange_after(now, at, limits);
+        }
+        arrange_looks(now);
+    }
+
+    /// Arranges the timer's calls that ask apps how what waits reads: at
+    /// once, and a few after (`ASK_AFTER_MS`). NOT IN A TIMER'S CALL.
+    fn arm_ask() {
+        let now = clock(1) / 1000;
+        for after in ASK_AFTER_MS {
+            let at = i64::try_from(now.saturating_add(after * 1000)).unwrap_or(i64::MAX);
+            let _: u64 = ask(
+                X_TIMER,
+                method!("runAt"),
+                psio::to_pssz(&(MonotonicTimePointUSec::from_ticks(at), method!("onAsk"))),
+            );
+        }
+    }
+
+    /// What an app's server said, as a notice may have it: a title, at
+    /// most so many characters of each line, and a path that stays in the
+    /// app.
+    fn words_of(said: Option<crate::NoticeText>) -> Option<Words> {
+        let said = said.filter(|said| !said.title.is_empty())?;
+        Some(Words {
+            title: wire::cut(&said.title, wire::LINE_MAX),
+            text: wire::cut(&said.text, wire::LINE_MAX),
+            path: Some(said.path)
+                .filter(|path| wire::path_allowed(path))
+                .unwrap_or_default(),
+        })
+    }
+
+    /// THE APPS ARE ASKED HOW WHAT WAITS READS, by the timer and in no
+    /// request of a device or call of the node: A SERVER WHOSE CODE DIES
+    /// ENDS THIS CALL AND NOTHING ELSE. Its row says so before it is
+    /// asked, so the next call does not ask it; what waited for its words
+    /// is told without them.
+    #[action]
+    fn onAsk(_id: u64) {
+        if get_sender() != X_TIMER {
+            abort_message("Wrong sender");
+        }
+        let now = now_ms();
+        let waiting: Vec<Notice> = NoticeTable::read()
+            .get_index_by_ask()
+            .range((1u64, 0u64, 0u64)..)
+            .take(ASK_AT_ONCE)
+            .collect();
+        if waiting.is_empty() {
+            return;
+        }
+        // Each question once: an event reads one way for an account,
+        // whichever of its devices a notice is for.
+        let mut questions: Vec<(AccountNumber, AccountNumber, String, u64, Vec<u8>)> = Vec::new();
+        for notice in &waiting {
+            let Some(device) = DeviceTable::read().get_index_pk().get(&notice.device) else {
+                continue;
+            };
+            if !questions.iter().any(|(account, app, id, ..)| {
+                (*account, *app, id) == (device.account, notice.app, &notice.id)
+            }) {
+                questions.push((
+                    device.account,
+                    notice.app,
+                    notice.id.clone(),
+                    notice.kind,
+                    notice.data.clone(),
+                ));
+            }
+        }
+        // Takes an answer in: every notice of that event for that account
+        // has its words, waits for nobody, and its device is looked at.
+        let answered = |account: AccountNumber, id: &str, words: Option<Words>| {
+            subjective_tx! {
+                let notices = NoticeTable::new();
+                let devices = DeviceTable::new();
+                for mut device in devices_of(account) {
+                    let Some(mut notice) = notices.get_index_by_id().get(&(device.id, id.to_string())) else {
+                        continue;
+                    };
+                    notice.words = words.clone();
+                    notice.ask_by = 0;
+                    notice.data = Vec::new();
+                    notices.put(&notice).unwrap();
+                    device.look = device.look.min(now);
+                    devices.put(&device).unwrap();
+                }
+            }
+        };
+        let mut apps: Vec<AccountNumber> = questions.iter().map(|(_, app, ..)| *app).collect();
+        apps.sort_by_key(|app| app.value);
+        apps.dedup();
+        for app in apps {
+            let mine = questions.iter().filter(|(_, of, ..)| *of == app);
+            let Some((server, code)) = asked_of(app) else {
+                // (Nobody to ask any more.)
+                for (account, _, id, ..) in mine {
+                    answered(*account, id, None);
+                }
+                continue;
+            };
+            let reader = |died: u64| {
+                subjective_tx! {
+                    ReaderTable::new().put(&Reader { server, code: code.clone(), died }).unwrap();
+                }
+            };
+            reader(now);
+            for (account, _, id, kind, data) in mine {
+                let said: Option<crate::NoticeText> = ask(
+                    server,
+                    method!("noticeFor"),
+                    psio::to_pssz(&(*account, *kind, data.clone())),
+                );
+                answered(*account, id, words_of(said));
+            }
+            reader(0);
+        }
+        tick(now);
+    }
+
+    /// A look that was arranged: its time has come.
+    #[action]
+    fn onTimer(id: u64) {
+        if get_sender() != X_TIMER {
+            abort_message("Wrong sender");
+        }
+        let now = now_ms();
+        subjective_tx! {
+            let table = LookTable::new();
+            let over: Vec<Look> = table
+                .get_index_pk()
+                .iter()
+                .take_while(|look| look.at <= now || look.id == id)
+                .collect();
+            for look in over {
+                table.erase(&look.at);
+            }
+        }
+        tick(now);
+    }
+
+    fn answered(socket: i32, status: u16, retry_after: Option<String>) {
+        let now = now_ms();
+        let config = config();
+        subjective_tx! {
+            let table = SendingTable::new();
+            if let Some(sending) = table.get_index_pk().get(&socket) {
+                table.erase(&socket);
+                settle(sending.device, status, retry_after.as_deref(), now, &config);
+            }
+        }
+        // (A push service's answer is not a timer's call.)
+        arrange_looks(now);
+    }
+
+    /// A push service answered a wake-up.
+    #[action]
+    fn onPush(socket: i32, reply: HttpReply) {
+        if get_sender() != X_HTTP {
+            abort_message("Wrong sender");
+        }
+        let retry_after = reply
+            .headers
+            .iter()
+            .find(|header| header.matches("retry-after"))
+            .and_then(|header| header.value.to_str().ok())
+            .map(|value| value.to_string());
+        answered(socket, reply.status, retry_after);
+    }
+
+    /// A wake-up got no answer.
+    #[action]
+    fn onFail(socket: i32, reply: Option<HttpReply>) {
+        if get_sender() != X_HTTP {
+            abort_message("Wrong sender");
+        }
+        answered(socket, reply.map_or(0, |reply| reply.status), None);
+    }
+
+    #[action]
+    fn serveSys(request: HttpRequest, socket: Option<i32>) -> Option<HttpReply> {
+        if get_sender() != X_HTTP {
+            abort_message("Wrong sender");
+        }
+        let reply = serve(request, socket);
+        // (A request is not a timer's call: what is to be looked at, and
+        // has no look arranged, has one now.)
+        arrange_looks(now_ms());
+        reply
+    }
+
+    fn serve(request: HttpRequest, socket: Option<i32>) -> Option<HttpReply> {
+        let path = request.path().to_string();
+        if request.method == "OPTIONS" {
+            // (A page's question whether it may ask. Of the operator's
+            // doors: no.)
+            let operator = OPERATOR.contains(&path.as_str());
+            return Some(HttpReply {
+                status: if operator { 403 } else { 200 },
+                contentType: String::new(),
+                body: Vec::new().into(),
+                headers: if operator {
+                    Vec::new()
+                } else {
+                    headers(&request)
+                },
+            });
+        }
+        if OPERATOR.contains(&path.as_str()) {
+            if let Some(no) = not_the_operator(&request, socket) {
+                return Some(no);
+            }
+            return match path.as_str() {
+                "/config" => serve_config(&request, now_ms()),
+                "/apps" => serve_apps(&request),
+                "/figures" => serve_figures(&request),
+                "/usage" => serve_usage(&request),
+                _ => serve_test(&request),
+            };
+        }
+        let post = request.method == "POST";
+        let json_body = request
+            .contentType
+            .to_ascii_lowercase()
+            .starts_with("application/json");
+        if post && !json_body {
+            return refused(&request, 415, "bad", "post application/json");
+        }
+        match (request.method.as_str(), path.as_str()) {
+            ("GET", "/key") => return serve_key(&request),
+            ("POST", "/pending") | ("POST", "/opened") => {
+                let device = match device_of(&request) {
+                    Proof::Device(device) => device,
+                    Proof::Gone => {
+                        return refused(&request, 410, "gone", "this node does not know the device")
+                    }
+                    _ => return refused(&request, 401, "unknown", "a device's id and secret"),
+                };
+                let now = now_ms();
+                return if path == "/pending" {
+                    serve_pending(&request, &device, now)
+                } else {
+                    serve_opened(&request, &device, now)
+                };
+            }
+            ("POST", "/have") => {
+                // The device itself, or the person's session with the
+                // device beside it: either way it is the device's secret
+                // that says which device has them.
+                return match device_of(&request) {
+                    Proof::Device(device) => serve_have(&request, &device, now_ms()),
+                    Proof::Gone => {
+                        refused(&request, 410, "gone", "this node does not know the device")
+                    }
+                    _ => refused(&request, 401, "unknown", "a device's id and secret"),
+                };
+            }
+            _ => {}
+        }
+        // A device removes itself with its secret alone: for a sign-out,
+        // when the session is gone already.
+        if let ("DELETE", Some(id)) = (request.method.as_str(), path.strip_prefix("/devices/")) {
+            let own = match device_of(&request) {
+                Proof::Device(device) if wire::device_text(device.id) == id => Some(*device),
+                Proof::Gone
+                    if request
+                        .get_header("authorization")
+                        .is_some_and(|h| h.starts_with("Device ")) =>
+                {
+                    return refused(&request, 410, "gone", "this node does not know the device");
+                }
+                _ => person(&request).and_then(|account| own_device(account, id)),
+            };
+            let Some(device) = own else {
+                return refused(
+                    &request,
+                    401,
+                    "unknown",
+                    "the device itself, or the person it is of",
+                );
+            };
+            subjective_tx! {
+                if let Some(row) = DeviceTable::read().get_index_pk().get(&device.id) {
+                    remove_device(&row);
+                }
+            }
+            return done(&request);
+        }
+        // The rest are the person's.
+        let Some(account) = person(&request) else {
+            return refused(
+                &request,
+                401,
+                "unknown",
+                "sign in: the session's token in Authorization",
+            );
+        };
+        let now = now_ms();
+        match (request.method.as_str(), path.as_str()) {
+            ("POST", "/devices") => serve_register(&request, account, now),
+            ("GET", "/devices") => {
+                let here = match device_of(&request) {
+                    Proof::Device(device) => Some(device.id),
+                    _ => None,
+                };
+                let devices: Vec<serde_json::Value> = devices_of(account)
+                    .iter()
+                    .map(|device| device_json(device, here))
+                    .collect();
+                reply(&request, 200, json!({ "devices": devices }))
+            }
+            ("POST", rest) => {
+                let parts: Vec<&str> = rest.split('/').collect();
+                let (id, door) = match parts.as_slice() {
+                    ["", "devices", id, door] => (*id, *door),
+                    _ => return refused(&request, 404, "bad", "no such door"),
+                };
+                let Some(device) = own_device(account, id) else {
+                    return refused(&request, 404, "bad", "not a device of this account");
+                };
+                match door {
+                    "apps" => serve_app(&request, &device),
+                    "name" => serve_name(&request, &device),
+                    _ => refused(&request, 404, "bad", "no such door"),
+                }
+            }
+            _ => refused(&request, 404, "bad", "no such door"),
+        }
+    }
+}
