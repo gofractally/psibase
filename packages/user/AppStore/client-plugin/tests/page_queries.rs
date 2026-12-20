@@ -19,7 +19,10 @@ const APP: &str = include_str!("../../ui/src/queries/app.graphql");
 const REVIEWS: &str = include_str!("../../ui/src/queries/reviews.graphql");
 
 fn kept(name: &str, bytes: &[u8]) {
-    let file = format!("{}/../ui/src/fixtures/{name}.bin", env!("CARGO_MANIFEST_DIR"));
+    let file = format!(
+        "{}/../ui/src/fixtures/{name}.bin",
+        env!("CARGO_MANIFEST_DIR")
+    );
     if std::env::var_os("PSIO_WRITE_FIXTURES").is_some() {
         std::fs::write(&file, bytes).unwrap();
     }
@@ -68,7 +71,10 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     kept("featured.request", &featured.request("{}"));
     kept("apps.request", &apps.request(listed));
     kept("app.request", &app.request(r#"{"account":"todo"}"#));
-    kept("reviews.request", &reviews.request(r#"{"app":"todo","first":20}"#));
+    kept(
+        "reviews.request",
+        &reviews.request(r#"{"app":"todo","first":20}"#),
+    );
     let (c, f, l, a, r, none) = (
         open(7, categories.request("{}")),
         open(8, featured.request("{}")),
@@ -89,15 +95,28 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     let read = said(&categories, c, "categories.answer");
     assert_eq!(read["data"]["categories"][0], "games", "{read}");
     let read = said(&featured, f, "featured.answer");
-    assert_eq!(read["data"]["featured"][0]["icon"], "/listing/todo/icon?v=v1", "{read}");
+    assert_eq!(
+        read["data"]["featured"][0]["icon"], "/listing/todo/icon?v=v1",
+        "{read}"
+    );
     let read = said(&apps, l, "apps.answer");
     assert_eq!(read["data"]["apps"]["hasNextPage"], false, "{read}");
-    assert_eq!(read["data"]["apps"]["edges"].as_array().map(Vec::len), Some(2), "{read}");
+    assert_eq!(
+        read["data"]["apps"]["edges"].as_array().map(Vec::len),
+        Some(2),
+        "{read}"
+    );
     let read = said(&app, a, "app.answer");
     assert_eq!(read["data"]["app"]["mine"], false, "{read}");
-    assert_eq!(read["data"]["app"]["shots"][0], "/listing/todo/shot/1?v=v1", "{read}");
+    assert_eq!(
+        read["data"]["app"]["shots"][0], "/listing/todo/shot/1?v=v1",
+        "{read}"
+    );
     let read = said(&reviews, r, "reviews.answer");
-    assert_eq!(read["data"]["reviews"]["reviews"][0]["text"], "Good\nTwo lines", "{read}");
+    assert_eq!(
+        read["data"]["reviews"]["reviews"][0]["text"], "Good\nTwo lines",
+        "{read}"
+    );
     let read = said(&app, none, "app.none.answer");
     assert_eq!(read["data"]["app"], serde_json::Value::Null, "{read}");
     // After alice added it somewhere: the page as the service's event leaves it.

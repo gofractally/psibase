@@ -15,6 +15,6 @@ curves accounts use otherwise.
 ## What it is made of
 
 The `verify-384` service checks the signatures on the chain. The signer
-module listed with it, `signer.wasm`, makes them, and
-`signer-vectors.json` holds the known answers a module is checked
-against before it is given a secret.
+module listed with it, `signer.wasm`, makes them. Before a module is
+given a secret it is checked against known answers. Those come with
+your wallet and tools, not with this listing.

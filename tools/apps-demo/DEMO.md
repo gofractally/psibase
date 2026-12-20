@@ -13,7 +13,6 @@ that one tree.
 | The landing page (start here) | https://www.apps.lvh.me:8751/ |
 | Files | https://ipfs.apps.lvh.me:8751/ |
 | Favor | https://favor.apps.lvh.me:8751/ |
-| Exchange | https://exchange.apps.lvh.me:8751/ |
 | Contacts | https://contacts.apps.lvh.me:8751/ |
 | Profile | https://profiles.apps.lvh.me:8751/ |
 | Wallet | https://tokens.apps.lvh.me:8751/ |
@@ -22,7 +21,7 @@ that one tree.
 **Sign up**: open the landing page, press "Create your account" (or "Sign
 in"), press the development provider's button under "New here?", choose a
 name, make the passkey. You come back to the landing page signed in: the
-home view, with "Apps on this network" at the top: Files, Favor, Exchange,
+home view, with "Apps on this network" at the top: Files, Favor,
 Contacts, Profile.
 
 **Opening an app**: press its tile. The FIRST time each app is opened, the
@@ -30,8 +29,7 @@ network's sign-in page asks "Continue to <app>" and offers "Continue as
 <your account>": one press, no name and no passkey. After that the tile
 opens the app directly. Every app's page shows the account and a way back:
 "Network home" in the account menu (Files, Contacts), in the header
-(Profile), in the top bar (Favor), and the network's name in the top bar
-(Exchange).
+(Profile), in the top bar (Favor).
 
 ## What a new account can do without topping up
 
@@ -39,7 +37,7 @@ Billing is on, as DevDefault boots it. Sign-up gives a new account one
 standard buffer of fuel (and 100 psi that wait until the account accepts
 psi in the wallet). On that buffer the browser test does, as one new
 account: a folder in Files, a contact (kept on the device: no fuel), a
-display name in Profile, the Exchange's markets, Favor's first screen. It
+display name in Profile, Favor's first screen. It
 also pays for small files, moves and copies in Files. It does NOT pay for a
 file over 1 MiB (2 MiB go into one transaction). More fuel, from the
 treasury the boot gave `prod`:
@@ -74,7 +72,7 @@ PSIBASE_HOST=apps.lvh.me /Users/dlarimer/agents/app/apps-www/tools/apps-demo/fue
       /Users/dlarimer/agents/app/apps-www-build <free port> /tmp/<new directory>
   ```
 
-  It boots DevDefault (which has the five apps), installs the sign-up
+  It boots DevDefault (which has the four apps), installs the sign-up
   service with the development provider, makes and funds the account it
   invites new accounts as, and turns the identity gate on.
 

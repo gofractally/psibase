@@ -8,7 +8,7 @@ use crate::site_files::{remove_site_action, SitePlan};
 use crate::PackageHandle;
 use crate::{
     action_data_from_json, action_handlers_recording, nested_calls, new_account_owned_action,
-    preapprove_action, reg_server, set_code_action, solve_dependencies, version_match,
+    preapprove_action, reg_server, set_code_action, solve_dependencies, version_match, AccountName,
     AccountNumber, Action, AnyPublicKey, Checksum256, CodeRow, GenesisService, MethodNumber,
     NullSchemaFetcher, PackageDisposition, PackageOp, PackagePreference, SchemaFetcher,
     ServiceSchema, ServiceWrapper, Version,
@@ -414,6 +414,9 @@ impl ServiceInfo {
 pub struct PackagedService<R: Read + Seek> {
     archive: zip::read::ZipArchive<R>,
     meta: Meta,
+    /// The on-chain package schema uses numbers. Keep the original spelling
+    /// of each hashed account until the registration actions are packed.
+    names: HashMap<AccountNumber, AccountName>,
     services: Vec<(AccountNumber, usize, ServiceInfo)>,
     data: Vec<(AccountNumber, usize)>,
     /// The files of `site/<account>/`: an account's site, kept in Files.
@@ -688,6 +691,28 @@ impl<R: Read + Seek> PackagedService<R> {
         let meta_contents =
             std::io::read_to_string(archive.by_index(meta_index.ok_or(Error::MissingMeta)?)?)?;
         let meta: Meta = psio::from_ijson(&meta_contents)?;
+        let mut names = HashMap::new();
+        if meta.accounts.iter().any(AccountNumber::is_hashed) {
+            #[derive(Deserialize)]
+            struct Spellings {
+                accounts: Vec<String>,
+            }
+            let spellings: Spellings = serde_json::from_str(&meta_contents)?;
+            if spellings.accounts.len() != meta.accounts.len() {
+                return Err(anyhow!("inconsistent accounts in meta.json"));
+            }
+            for (&id, text) in meta.accounts.iter().zip(&spellings.accounts) {
+                if id.is_hashed() {
+                    let name = text.parse::<AccountName>().with_context(|| {
+                        format!("meta.json requires the full account name for {id}")
+                    })?;
+                    if name.number() != id || names.insert(id, name).is_some_and(|old| old != name)
+                    {
+                        return Err(anyhow!("conflicting account names for {id} in meta.json"));
+                    }
+                }
+            }
+        }
         let mut services = vec![];
         for (account, file) in service_files {
             if !meta.accounts.contains(&account) {
@@ -725,6 +750,7 @@ impl<R: Read + Seek> PackagedService<R> {
         Ok(PackagedService {
             archive: archive,
             meta: meta,
+            names,
             services: services,
             data: data,
             site,
@@ -896,6 +922,25 @@ impl<R: Read + Seek> PackagedService<R> {
                     ))?
                 }
             }
+            if let Some((_, routes)) = files.iter().find(|(path, _)| path == "/_routes") {
+                if let Some(why) = routes_not_used(routes) {
+                    Err(anyhow!(
+                        "{}: the _routes of the site of {} would give it no routes at all (the node uses the file whole or not at all): {}.",
+                        self.meta.name,
+                        account,
+                        why
+                    ))?
+                }
+            }
+            // (Carried compressed, by a tool that did not know the setting:
+            // the node reads the file only as it is stored.)
+            if names.contains(&"/_routes.br") {
+                Err(anyhow!(
+                    "{}: the _routes of the site of {} would give it no routes at all: it is carried compressed (_routes.br), and the node reads it only as it is stored.",
+                    self.meta.name,
+                    account
+                ))?
+            }
         }
         by_account
             .into_iter()
@@ -956,6 +1001,10 @@ impl<R: Read + Seek> PackagedService<R> {
     }
     pub fn get_accounts(&self) -> &[AccountNumber] {
         &self.meta.accounts
+    }
+
+    pub fn account_name(&self, id: AccountNumber) -> AccountName {
+        self.names.get(&id).copied().unwrap_or_else(|| id.into())
     }
     pub fn get_services(&self) -> &[AccountNumber] {
         &self.meta.services
@@ -1092,7 +1141,11 @@ impl<R: Read + Seek> PackagedService<R> {
         if let Some(preapprove) = preapprove_action(sender, account) {
             actions.push(preapprove)
         }
-        actions.push(new_account_owned_action(sender, account, sender));
+        actions.push(new_account_owned_action(
+            sender,
+            self.account_name(account),
+            sender,
+        ));
         Ok(())
     }
 
@@ -2016,6 +2069,21 @@ pub fn csp_path_naming_nothing(paths: &[u8], files: &[&str]) -> Option<String> {
         .cloned()
 }
 
+/// Why the node would use NOTHING of a site's `_routes` (the paths of a
+/// single-page site that are its app's to route whatever their ending:
+/// packages/user/Ipfs/SITES.md, "Settings"), if it would not: over 4096
+/// bytes, more than 32 prefixes, or the first line that is no prefix,
+/// with its number. None: the file is good, and the node uses every line
+/// of it. THE VERDICT IS THE NODE'S OWN READER'S
+/// (`files_format::site_routes::read`, the very source the store's query
+/// service is built from): the file is used whole or not at all there, so
+/// what this accepts is exactly what the node uses.
+pub fn routes_not_used(routes: &[u8]) -> Option<String> {
+    crate::files_format::site_routes::read(routes)
+        .err()
+        .map(|fault| fault.to_string())
+}
+
 /// For every package that is on the chain already, is not part of this
 /// run, and is one the file store's package needs: its record's edge to
 /// the file store is dropped (see where this is called).
@@ -2686,6 +2754,92 @@ mod order_tests {
         }
         // Not JSON of that shape: the file store's to refuse, not this check's.
         assert_eq!(csp_path_naming_nothing(b"nonsense", &files), None);
+    }
+
+    /// A site's `_routes` that the node would not use (it is used whole or
+    /// not at all) is found, with the line and why; one the node uses is
+    /// not. Both sides of each cap, and one bad line among good ones.
+    #[test]
+    fn a_routes_file_the_node_would_not_use_is_found_with_its_line_and_why() {
+        let line = |bytes: usize| format!("/{}\n", "f".repeat(bytes - 2));
+        // 32 prefixes in exactly 4096 bytes: used. So are the dock's one line, and a file of nothing.
+        let full = format!("{}{}/@\n", line(132).repeat(30), line(133));
+        assert_eq!((full.len(), full.lines().count()), (4096, 32));
+        for good in [full.as_str(), "/@\n", "/@\r\n\n/docs/v1.2/\n", ""] {
+            assert_eq!(routes_not_used(good.as_bytes()), None, "{good:?}");
+        }
+        for (bad, why) in [
+            (
+                format!("{}{}/@\n", line(132).repeat(30), line(134)),
+                "it is 4097 bytes, and at most 4096 are read",
+            ),
+            (
+                format!("/@\n{}", "/f\n".repeat(32)),
+                "line 33 is one prefix more than the 32 it may list",
+            ),
+            (
+                "/@\nassets\n/docs/\n".to_string(),
+                "line 2 is no prefix: it does not begin with /",
+            ),
+            (
+                "/@\n\n//docs\n".to_string(),
+                "line 3 is no prefix: a name is 1 to 255 bytes",
+            ),
+        ] {
+            assert_eq!(
+                routes_not_used(bad.as_bytes()).as_deref(),
+                Some(why),
+                "{bad:?}"
+            );
+        }
+    }
+
+    /// The package of a site as an install reads it.
+    fn package_of_a_site(files: &[(&str, &[u8])]) -> PackagedService<std::io::Cursor<Vec<u8>>> {
+        use std::io::Write;
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        out.start_file("meta.json", options).unwrap();
+        out.write_all(br#"{"name":"Dock","version":"1.0.0","scope":"network","description":"","depends":[],"accounts":["dock"],"services":[],"exports":[]}"#)
+            .unwrap();
+        for (name, bytes) in files {
+            out.start_file(format!("site/dock/{name}"), options)
+                .unwrap();
+            out.write_all(bytes).unwrap();
+        }
+        PackagedService::new(std::io::Cursor::new(out.finish().unwrap().into_inner())).unwrap()
+    }
+
+    /// AN INSTALL REFUSES A PACKAGE WHOSE SITE HAS A `_routes` THE NODE
+    /// WOULD NOT USE, and says the package, the site, the line and why
+    /// (the fault: the package is installed, and every address of the site
+    /// that ends like a file is "Not found" with nobody told).
+    #[test]
+    fn an_install_refuses_a_site_whose_routes_the_node_would_not_use() {
+        let page: (&str, &[u8]) = ("index.html", b"<p>the page</p>");
+        let spa: (&str, &[u8]) = ("_spa", b"");
+        // Good, and no such file: the site is planned.
+        for site in [vec![page, spa, ("_routes", &b"/@\n"[..])], vec![page, spa]] {
+            assert_eq!(package_of_a_site(&site).site_plans().unwrap().len(), 1);
+        }
+        let refusal = |site: &[(&str, &[u8])]| match package_of_a_site(site).site_plans() {
+            Ok(_) => "(the site was planned)".to_string(),
+            Err(e) => e.to_string(),
+        };
+        assert_eq!(
+            refusal(&[page, spa, ("_routes", &b"/@\nassets\n"[..])]),
+            "Dock: the _routes of the site of dock would give it no routes at all (the node uses the file whole or not at all): line 2 is no prefix: it does not begin with /."
+        );
+        let long = format!("/@\n{}", "/f\n".repeat(32));
+        assert_eq!(
+            refusal(&[page, ("_routes", long.as_bytes())]),
+            "Dock: the _routes of the site of dock would give it no routes at all (the node uses the file whole or not at all): line 33 is one prefix more than the 32 it may list."
+        );
+        // Carried compressed (a package made by a tool that did not know the setting): the node does not decode it.
+        assert_eq!(
+            refusal(&[page, spa, ("_routes.br", &b"\x0b\x01\x80/@\n\x03"[..])]),
+            "Dock: the _routes of the site of dock would give it no routes at all: it is carried compressed (_routes.br), and the node reads it only as it is stored."
+        );
     }
 }
 

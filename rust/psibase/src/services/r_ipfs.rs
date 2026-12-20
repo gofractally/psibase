@@ -41,4 +41,19 @@ pub mod service {
     ) -> Option<HttpReply> {
         unimplemented!()
     }
+
+    /// The file at `apps/<app>/<path>` of `account`'s files, for `app`
+    /// (the caller: `app`, a sub-account of it, or its registered server)
+    /// to answer on its own host: the type its name says, sandboxed, with
+    /// its content id as `ETag` and 304 to a matching `If-None-Match`.
+    /// None: no file is there.
+    #[action]
+    fn serveAppFile(
+        app: AccountNumber,
+        account: AccountNumber,
+        path: String,
+        request: HttpRequest,
+    ) -> Option<HttpReply> {
+        unimplemented!()
+    }
 }

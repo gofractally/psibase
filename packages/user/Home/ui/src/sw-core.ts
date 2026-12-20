@@ -2,6 +2,8 @@
 // requests it answers and from where, and the manifest as it sends it.
 // README, "Installed as an app".
 
+import listed from "../../site-settings/_routes?raw";
+
 /** One file of the shell and what its content hashes to (made at build time: vite.config.mts). */
 export type Entry = { url: string; revision: string };
 
@@ -26,8 +28,33 @@ export type Route = "shell" | "file" | "manifest" | "library" | "pass";
 
 export type Asked = { method: string; url: string; mode?: string };
 
-/** A path whose last name has no ending: the node answers such an address of the dock with the dock's page. */
-const isPagePath = (path: string) => !path.slice(path.lastIndexOf("/") + 1).includes(".");
+/**
+ * THE PATHS THE DOCK'S SITE LISTS AS ITS ROUTES WHATEVER THEIR ENDING: the lines of the site's own setting
+ * (site-settings/_routes, `/@`: every place of an app in the dock, `/@auth-multi/new.html`), THE VERY FILE THE NODE
+ * READS, taken in when the worker is built (package.json: the folder is a source of the build). So the worker and
+ * the node cannot list different paths.
+ */
+export const ROUTES: readonly string[] = listed.split("\n").map((line) => line.replace(/\r$/, "")).filter((line) => line !== "");
+
+/**
+ * A path as the site has it, which is what a line of `_routes` is held to (packages/user/Ipfs/SITES.md): `/` and its
+ * names, each once, percent-decoded AS THE NODE DECODES (every `%XX` is that byte, and bytes that are no text are
+ * U+FFFD; nothing is refused).
+ */
+const sitePath = (path: string): string => {
+    const decoded = path.replace(/(?:%[0-9a-fA-F]{2})+/g, (run) => new TextDecoder().decode(Uint8Array.from(run.slice(1).split("%"), (hex) => parseInt(hex, 16))));
+    return `/${decoded.split("/").filter((name) => name !== "").join("/")}`;
+};
+
+/**
+ * A PATH THE NODE ANSWERS WITH THE DOCK'S PAGE where it names no file of the site (the site is a single page:
+ * site-settings/_spa): one whose last name has no ending, and one that BEGINS WITH A LINE OF `ROUTES` whatever its
+ * ending (gofractally/psibase#2740: an app's place that ends like a file, loaded by itself, was "Not found"). A
+ * file of the shell is still the file. The worker and the node must answer alike for every address the dock
+ * writes: a difference is an address that opens for the person who has the worker and for nobody they send it to.
+ */
+const isPagePath = (path: string, kept: ReadonlySet<string>) =>
+    !path.slice(path.lastIndexOf("/") + 1).includes(".") || (!kept.has(path) && ROUTES.some((prefix) => sitePath(path).startsWith(prefix)));
 
 /** A shared script whose answer is one person's (by the cookie): never the worker's to answer or keep. */
 const ONE_PERSONS = /preferences|settings/i;
@@ -47,7 +74,7 @@ export const routeOf = (asked: Asked, origin: string, kept: ReadonlySet<string>)
     if (path === MANIFEST) return "manifest";
     if (asked.mode === "navigate") {
         if (nodes) return "pass";
-        if (path === SHELL || isPagePath(path)) return "shell";
+        if (path === SHELL || isPagePath(path, kept)) return "shell";
         return kept.has(path) ? "file" : "pass";
     }
     // (A file of the shell is asked for by its plain name; with a query it is somebody's own question.)

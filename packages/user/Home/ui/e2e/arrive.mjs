@@ -19,6 +19,10 @@
 //   an installed app's page asks for another that is not installed (`open-app`)   the store's page of it, naming
 //                                    who asked; no frame
 //   the same by a link the page hands over (`open-link`)   the same; and the store's page takes no press at first
+//   an installed app's page hands over a link to ITS OWN address, for a tab of its own   the tab is at Home's
+//                                    address for that place (`/@<app>/…`); no tab is ever at the app's own host
+//   an installed app's page asks for the tab (`leave`) to a page of its own host   that place of the app, in the
+//                                    dock; the tab stays Home's (only a host that keeps its own address gets the tab)
 //   the supervisor says another app's plugin needs a decision (the approval page)   put up for an installed app,
 //                                    NOT for one that is not installed: no frame of it
 //   Back / Forward to an address of an app that is not installed   the store's page, no frame
@@ -37,7 +41,7 @@
 //   the line at 1280, 700 and 390 px, both schemes: sizes, and the stage starting under it
 //
 //   node arrive.mjs <port> [app that is listed and not pre-added] [another such app] [a third]
-//                                    (default: exchange favor contacts; and `tokens` listed, not pre-added, for the row)
+//                                    (default: forum favor contacts; and `tokens` listed, not pre-added, for the row)
 //
 // THE CHAIN IT NEEDS IS NOT QUITE WHAT demo-chain.sh BOOTS (that chain pre-adds the wallet, Contacts and Favor;
 // this walk then breaks at "the store's page of contacts is in front…"). It needs:
@@ -75,7 +79,7 @@ if (!/^\d+$/.test(port ?? "")) {
     console.error("usage: node arrive.mjs <port> [app] [another app]   (there is no default port)");
     process.exit(2);
 }
-const APP = process.argv[3] ?? "exchange";
+const APP = process.argv[3] ?? "forum";
 const HOST = process.env.PSIBASE_HOST ?? "psibase.localhost";
 const SCHEME = process.env.PSIBASE_SCHEME ?? "https";
 const root = `${HOST}:${port}`;
@@ -512,6 +516,35 @@ try {
         hold(framesOf(other).length === 0 && askedOf(other).length === before && context.pages().length === 1, `by a link: no frame of ${other}, nothing asked of its host, no tab opened`, { asked: askedOf(other).slice(before, before + 3), tabs: context.pages().length });
         hold(!(other in ((await entered()) ?? {})), `by a link: ${other} is entered as nobody on this device`);
         await notNow();
+
+        // ---- an app's own address is never opened: a tab of its own is A TAB OF HOME at that place (`open-link`) ----
+        // (Posted as the step above posts, with no press. A browser that opens no window without a press opens none
+        // here: that is said and not held; what is held either way is that no tab is at the app's own host.)
+        hold(await toFront(APP), `${APP} is in front again, for a link to its own address`, await dock());
+        {
+            const opens = context.waitForEvent("page", { timeout: 8000 }).catch(() => undefined);
+            await framesOf(APP)[0].evaluate(({ href }) => window.parent.postMessage({ dock: 1, type: "open-link", href }, "*"), { href: `${originOf(APP)}/own/place?x=1#f` });
+            const second = await opens;
+            if (second) {
+                await second.waitForLoadState("domcontentloaded").catch(() => {});
+                hold(second.url() === `${HOME}/@${APP}/own/place?x=1#f`, `${APP}'s page asks for a tab of its own at its own address: the tab is at Home's address for that place`, second.url());
+                await second.close();
+            } else console.log(`NOT RUN: the tab for ${APP}'s own address (this browser opened no window without a press)`);
+            hold(context.pages().every((tab) => !tab.url().startsWith(`${originOf(APP)}/`)), `no tab is at ${APP}'s own host`, context.pages().map((tab) => tab.url()));
+        }
+        // ---- the app asks for the tab (`leave`) to a page of its own host: its place in the dock; the tab stays in Home ----
+        {
+            const tops = [];
+            const went = (f) => f === page.mainFrame() && tops.push(f.url());
+            page.on("framenavigated", went);
+            const entries = await page.evaluate(() => history.length);
+            await framesOf(APP)[0].evaluate(({ href }) => window.parent.postMessage({ dock: 1, type: "leave", href }, "*"), { href: `${originOf(APP)}/left/place` });
+            // (The dock shows the place as a new entry of the tab's history: waited for, not timed.)
+            const shown = await page.waitForFunction((n) => history.length > n, entries, { timeout: T }).then(() => true, () => false);
+            page.off("framenavigated", went);
+            hold(shown && (await dock()).active === APP && new URL(page.url()).host === `home.${root}`, `${APP}'s page asks for the tab, to a page of its own host: the dock shows that place of ${APP}, and the tab is Home's`, { url: page.url(), ...(await dock()) });
+            hold(tops.every((u) => new URL(u).host === `home.${root}`), `the tab was never at ${APP}'s own host`, tops);
+        }
 
         // ---- the approval page: the supervisor says another app's plugin needs the person's decision ----
         // THE SUPERVISOR'S WORD IS STOOD IN FOR BY THIS WALK: `dock-present` is posted FROM THE SUPERVISOR'S OWN FRAME

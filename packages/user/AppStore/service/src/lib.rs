@@ -547,13 +547,13 @@ pub mod ui {
 pub mod service {
     use crate::tables::*;
     use crate::ui::AppStoreUi;
-    use psio::pssz::BoundedList;
     use crate::{
         category_of, has_app, listing_true, name_key, pre_added, review_text_ok, stars_ok, text_ok,
         ADD_TO_REVIEW, MAX_LINE, MAX_NAME, MAX_PATH, MAX_PRE_ADDED, NO_REVIEW,
     };
     use psibase::services::transact::Wrapper as Transact;
     use psibase::*;
+    use psio::pssz::BoundedList;
 
     fn require(condition: bool, message: &str) {
         if !condition {

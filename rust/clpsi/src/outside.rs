@@ -150,15 +150,7 @@ pub struct List {
 }
 
 fn app_name(name: &str) -> bool {
-    name.len() <= 18
-        && !name.is_empty()
-        && name.split('-').all(|part| {
-            !part.is_empty()
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        })
-        && name.as_bytes()[0].is_ascii_lowercase()
+    psibase::is_account_name(name) && name.as_bytes()[0].is_ascii_lowercase()
 }
 
 impl List {

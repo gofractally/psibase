@@ -298,7 +298,7 @@ export const useMiner = (plugin: MiningPlugin) => {
             stops.forEach((s) => s());
             miner.current!.stop();
         };
-    }, [plugin, stop, update]);
+    }, [plugin, stop, update, line]);
 
     const expected = work ? expectedHashes(work.target) : 0;
 

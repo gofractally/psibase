@@ -1,3 +1,4 @@
+import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 // SWITCHES AN APP'S OWN PAGE ASKED FOR (gofractally/psibase#2390). "Don't
 // ask again" for an app means the APP'S OWN switch goes on with no
 // question. The switching page's address is anybody's to write, and a
@@ -19,7 +20,7 @@
 const secure = window.location.protocol === "https:";
 const NAME = secure ? "__Host-ASKED" : "ASKED";
 const attributes = `Path=/; SameSite=Strict${secure ? "; Secure" : ""}`;
-const APP = /^[a-z][a-z0-9-]{0,17}$/;
+const APP = appNamePattern;
 const ONCE = /^[A-Za-z0-9_-]{8,64}$/;
 const GOOD_MS = 60_000;
 const MOST = 4;
@@ -36,7 +37,7 @@ export const askedIn = (value: string | undefined): Asked[] => {
     const list: Asked[] = [];
     for (const each of (value ?? "").split("~")) {
         const [app, account, n, at, ...more] = each.split(".");
-        if (more.length || !APP.test(app ?? "") || !APP.test(account ?? "") || !ONCE.test(n ?? "") || !/^\d{1,15}$/.test(at ?? "")) continue;
+        if (more.length || !APP.test(app ?? "") || !accountNamePattern.test(account ?? "") || !ONCE.test(n ?? "") || !/^\d{1,15}$/.test(at ?? "")) continue;
         list.push({ app, account, n, at: Number(at) });
     }
     return list.slice(-MOST);
@@ -67,7 +68,7 @@ const fresh = (a: Asked, now: number) => now - a.at >= 0 && now - a.at <= GOOD_M
 
 /** For the frame under an app's page: that app's page asked to switch to `account`, by the address with `n`. False if it is not such a thing. */
 export const noteAsked = (app: string, account: unknown, n: unknown, now = Date.now()): boolean => {
-    if (!APP.test(app) || typeof account !== "string" || !APP.test(account) || typeof n !== "string" || !ONCE.test(n)) return false;
+    if (!APP.test(app) || typeof account !== "string" || !accountNamePattern.test(account) || typeof n !== "string" || !ONCE.test(n)) return false;
     write([...read().filter((a) => fresh(a, now) && a.n !== n), { app, account, n, at: now }].slice(-MOST));
     return true;
 };

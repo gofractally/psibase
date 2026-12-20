@@ -646,8 +646,10 @@ export const close = async ({ keep = false } = {}) => {
     if (W.madeDir) fs.rmSync(W.chainDir, { recursive: true, force: true });
 };
 
+// (The command line trusts the CA it is told of, `--ca` or PSIBASE_CA, a directory or the file; on macOS it does not
+// read SSL_CERT_FILE. A walk that starts part 1 from its own script (partOne({ ca })) has no PSIBASE_CA of its own.)
 const cli = (args, input) =>
-    execFileSync(W.tools.psibase, [...args, "-a", `https://${W.host}:${W.port}/`], { input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, SSL_CERT_FILE: W.caCert }, timeout: 120000 });
+    execFileSync(W.tools.psibase, [...args, "-a", `https://${W.host}:${W.port}/`], { input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, SSL_CERT_FILE: W.caCert, PSIBASE_CA: W.caCert }, timeout: 120000 });
 const cliRefused = (args, input) => {
     try {
         cli(args, input);
@@ -1525,7 +1527,7 @@ export const partOne = async (options = {}) => {
         // (`chat`, `teams`, `mail`, `forum`: the four apps a network made by Create has from its boot.)
         // (STORE_WITHOUT=<accounts>: a chain made on purpose with a package of before, which did not list itself.)
         const WITHOUT = (process.env.STORE_WITHOUT ?? "").split(",").filter(Boolean);
-        const carried = ["appstore", "auth-multi", "chat", "cli", "config", "contacts", "favor", "forum", "invite", "ipfs", "mail", "mining", "teams", "tokens", "vserver", ...(set === "dev" ? ["exchange", "union-vote"] : [])].filter((account) => !WITHOUT.includes(account)).sort();
+        const carried = ["appstore", "auth-multi", "chat", "cli", "config", "contacts", "favor", "forum", "invite", "ipfs", "mail", "mining", "teams", "tokens", "verify-384", "vserver", ...(set === "dev" ? ["union-vote"] : [])].filter((account) => !WITHOUT.includes(account)).sort();
         const listed = async () => {
             const reply = await ask(`appstore.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql", Accept: "application/json" }, body: "query { apps(first: 48) { edges { node { account name } } } }" });
             expect(reply.status === 200, `the store's own host answered a visitor ${reply.status}: ${reply.text.slice(0, 200)}`);
@@ -1551,7 +1553,7 @@ export const partOne = async (options = {}) => {
         const dock = new Map(fs.readFileSync(file, "utf8").split("\n").filter((line) => line.trim() && !line.startsWith("#")).map((line) => line.split("|").map((part) => part.trim())).map(([account, name]) => [account, name]));
         const named = apps.filter((app) => dock.has(app.account));
         // (Shared accounts, Config and Union Vote are not in the dock's list either: each is called what its own listing says.)
-        same(apps.filter((app) => !dock.has(app.account)).map((app) => app.account).sort(), ["appstore", "auth-multi", "config", ...(set === "dev" ? ["union-vote"] : [])].filter((account) => !WITHOUT.includes(account)), "the listed apps the dock's list does not name");
+        same(apps.filter((app) => !dock.has(app.account)).map((app) => app.account).sort(), ["appstore", "auth-multi", "config", ...(set === "dev" ? ["union-vote"] : []), "verify-384"].filter((account) => !WITHOUT.includes(account)), "the listed apps the dock's list does not name");
         same(Object.fromEntries(named.map((app) => [app.account, app.name])), Object.fromEntries(named.map((app) => [app.account, dock.get(app.account)])), "the names the store lists the apps under, against the dock's");
         for (const app of apps) expect(app.name.trim() !== "", `${app.account} is listed with no name`);
         console.log(`     listed: ${apps.map((app) => `${app.account} "${app.name}"`).join(", ")}`);

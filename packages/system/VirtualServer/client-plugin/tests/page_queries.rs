@@ -27,7 +27,10 @@ const OTHERS: [&str; 5] = [
 ];
 
 fn kept(name: &str, bytes: &[u8]) {
-    let file = format!("{}/../ui/src/fixtures/{name}.bin", env!("CARGO_MANIFEST_DIR"));
+    let file = format!(
+        "{}/../ui/src/fixtures/{name}.bin",
+        env!("CARGO_MANIFEST_DIR")
+    );
     if std::env::var_os("PSIO_WRITE_FIXTURES").is_some() {
         std::fs::write(&file, bytes).unwrap();
     }
@@ -72,13 +75,23 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     for text in OTHERS.into_iter().chain([HISTORY, QUOTE]) {
         Prepared::new(text);
     }
-    let (fuel, overview, holding) = (Prepared::new(FUEL), Prepared::new(OVERVIEW), Prepared::new(HOLDING));
+    let (fuel, overview, holding) = (
+        Prepared::new(FUEL),
+        Prepared::new(OVERVIEW),
+        Prepared::new(HOLDING),
+    );
     kept("fuel.request", &fuel.request("{}"));
     kept("overview.request", &overview.request("{}"));
     kept("holding.request", &holding.request("{}"));
-    kept("history.request", &Prepared::new(HISTORY).request(r#"{"count":20,"before":""}"#));
+    kept(
+        "history.request",
+        &Prepared::new(HISTORY).request(r#"{"count":20,"before":""}"#),
+    );
     // (A 64-bit variable: 2^53 + 1 bytes, which a float does not hold.)
-    kept("quote.request", &Prepared::new(QUOTE).request(r#"{"bytes":"9007199254740993"}"#));
+    kept(
+        "quote.request",
+        &Prepared::new(QUOTE).request(r#"{"bytes":"9007199254740993"}"#),
+    );
     let (a, b, c) = (
         open(7, fuel.request("{}")),
         open(8, overview.request("{}")),
@@ -96,19 +109,36 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     assert_eq!(read["data"]["fuel"]["balanceText"], "4812.4000", "{read}");
     assert_eq!(read["data"]["fuel"]["waiting"], "125000", "{read}");
     let read = said(&overview, b, "overview.answer");
-    assert_eq!(read["data"]["overview"]["spotText"], "16.8200 psi / MB", "{read}");
+    assert_eq!(
+        read["data"]["overview"]["spotText"], "16.8200 psi / MB",
+        "{read}"
+    );
     let read = said(&holding, c, "holding.answer");
-    assert_eq!(read["data"]["holding"]["reservedText"], "109.8 MB", "{read}");
+    assert_eq!(
+        read["data"]["holding"]["reservedText"], "109.8 MB",
+        "{read}"
+    );
     // After a transaction alice paid for: the fuel as the billing event leaves it.
     block(subscription, 40, vec![]);
     items(a);
-    block(subscription, 42, vec![billed(47_990_000, 0, 109_800_000, 277_900_000)]);
+    block(
+        subscription,
+        42,
+        vec![billed(47_990_000, 0, 109_800_000, 277_900_000)],
+    );
     let item = items(a).pop().expect("the fuel after the transaction");
     kept("fuel.after.answer", &item.answer);
     // A read the node refuses: the field's failure, in words.
-    let failing = open(11, Prepared::new(HISTORY).request(r#"{"count":20,"before":""}"#));
+    let failing = open(
+        11,
+        Prepared::new(HISTORY).request(r#"{"count":20,"before":""}"#),
+    );
     for (request, _) in queries() {
-        reply(request, psibase_client_plugin::envelope::ERROR, psio::to_pssz(&"the node is not answering".to_string()));
+        reply(
+            request,
+            psibase_client_plugin::envelope::ERROR,
+            psio::to_pssz(&"the node is not answering".to_string()),
+        );
     }
     let item = items(failing).pop().expect("the failure");
     kept("history.failed.answer", &item.answer);

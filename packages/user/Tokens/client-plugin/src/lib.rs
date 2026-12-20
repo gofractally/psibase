@@ -11,6 +11,8 @@
 //!   folds them into a `View`, and what changed is written to the tables
 //!   and told to the views.
 //! - [`plugin`]: the methods of the interface (`tokens-client-api`).
+//! - [`named`]: the accounts of a live query's answer by their names,
+//!   from one table of which members are accounts.
 //! - [`callers`]: who may call each of them (the wallet's own view,
 //!   another app's plugin for its own page, anyone), checked for every
 //!   message before its method runs.
@@ -34,6 +36,8 @@ pub mod callers;
 #[cfg(feature = "audit-faults")]
 pub mod faults;
 pub mod live;
+pub mod named;
+pub mod names;
 pub mod pages;
 pub mod picture;
 pub mod plugin;

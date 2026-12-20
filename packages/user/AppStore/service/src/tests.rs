@@ -28,21 +28,45 @@ macro_rules! error {
     };
 }
 
+/// The chunks of a file: their hashes and sizes. (A file of no bytes is
+/// one chunk of none.)
+fn chunks_of(bytes: &[u8]) -> Vec<([u8; 32], u32)> {
+    if bytes.len() <= CHUNK {
+        return vec![(core::sha256(bytes), bytes.len() as u32)];
+    }
+    bytes
+        .chunks(CHUNK)
+        .map(|chunk| (core::sha256(chunk), chunk.len() as u32))
+        .collect()
+}
+
 fn store(chain: &Chain, who: AccountNumber, bytes: &[u8]) -> Cid {
-    assert!(bytes.len() <= CHUNK);
-    let hash = core::sha256(bytes);
+    let chunks = chunks_of(bytes);
     // (The replicated tier: where pages are kept, and what no transaction reads.)
-    ipfs::Wrapper::push_from(chain, who)
-        .putChunks(
-            vec![ipfs::ChunkIn {
-                hash,
-                data: bytes.to_vec(),
-            }],
-            core::REPLICATED,
-        )
-        .get()
-        .unwrap();
-    core::build_tree(&[(hash, bytes.len() as u32)]).0
+    for ((hash, _), data) in chunks
+        .iter()
+        .zip(bytes.chunks(CHUNK.max(1)).chain([&[][..]]))
+    {
+        ipfs::Wrapper::push_from(chain, who)
+            .putChunks(
+                vec![ipfs::ChunkIn {
+                    hash: *hash,
+                    data: data.to_vec(),
+                }],
+                core::REPLICATED,
+            )
+            .get()
+            .unwrap();
+    }
+    // (A file of more than one chunk has a tree over them.)
+    let (cid, nodes) = core::build_tree(&chunks);
+    for node in nodes {
+        ipfs::Wrapper::push_from(chain, who)
+            .mkNode(node.digest, node.depth, node.children)
+            .get()
+            .unwrap();
+    }
+    cid
 }
 
 /// Stores the tree of `files` and puts it at `path` of `who`'s files.
@@ -50,11 +74,7 @@ fn upload(chain: &Chain, who: AccountNumber, path: &str, files: &[(&str, &[u8])]
     let mut list = Vec::new();
     for (name, bytes) in files {
         let cid = store(chain, who, bytes);
-        list.push((
-            name.to_string(),
-            cid,
-            core::file_link(&[(core::sha256(bytes), bytes.len() as u32)]).1,
-        ));
+        list.push((name.to_string(), cid, core::file_link(&chunks_of(bytes)).1));
     }
     let folders = core::build_folders(&list, &[]).unwrap();
     for folder in &folders {
@@ -712,14 +732,15 @@ const SIGNER_B: &[u8] = b"\0asm\x01\0\0\0 the signer module of key type b, which
 const VECTORS_A: &[u8] = br#"{"verifier":"keya","version":1,"vectors":[]}"#;
 const VECTORS_B: &[u8] = br#"{"verifier":"keyb","version":1,"vectors":[{"name":"b"}]}"#;
 
-/// `/listing/<app>/signer` and `/listing/<app>/signer-vectors` are the
-/// files `signer.wasm` and `signer-vectors.json` at the TOP of the folder
-/// `<app>` listed, and of no other folder and no other account: served
-/// as the pictures are (to anybody, tagged with the file's id, `nosniff`),
-/// 404 where the folder has no such file, where the file is over its
-/// bound, and where the listing is not true.
+/// `/listing/<app>/signer` is the file `signer.wasm` at the TOP of the
+/// folder `<app>` listed, and of no other folder and no other account:
+/// served as the pictures are (to anybody, tagged with the file's id,
+/// `nosniff`), 404 where the folder has no such file and where the listing
+/// is not true. The module ONLY: `/listing/<app>/signer-vectors` is no
+/// address of the door, whether or not the folder has a
+/// `signer-vectors.json`.
 #[psibase::test_case(packages("AppStore"))]
-fn a_key_types_signer_and_its_vectors_are_served_from_the_folder_it_listed_and_from_no_other(
+fn a_key_types_signer_is_served_from_the_folder_it_listed_and_from_no_other_and_its_vectors_are_not(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
     let who = apps(&chain, &["keya", "keyb", "plain", "big"]);
@@ -736,8 +757,9 @@ fn a_key_types_signer_and_its_vectors_are_served_from_the_folder_it_listed_and_f
             .get()
             .unwrap();
     };
-    // keya: the two files as they are, and files of the same names deeper
-    // in the folder, which are not the listing's.
+    // keya: the module as it is, a vectors file beside it (which the store
+    // does not serve), and files of the same names deeper in the folder,
+    // which are not the listing's.
     release(
         keya,
         "/rel-1",
@@ -760,10 +782,9 @@ fn a_key_types_signer_and_its_vectors_are_served_from_the_folder_it_listed_and_f
             ("signer-vectors.json.br", &packed_vectors_b),
         ],
     );
-    // plain: a listing with neither. big: vectors over their bound, and no module.
+    // plain: a listing with neither. big: a vectors file, and no module.
     release(plain, "/rel-1", &[("appstore/img/icon.svg", ICON)]);
-    let too_many = vec![b' '; 64 * 1024 + 1];
-    release(big, "/rel-1", &[("signer-vectors.json", &too_many)]);
+    release(big, "/rel-1", &[("signer-vectors.json", VECTORS_A)]);
     for (app, name) in [
         (keya, "Key A"),
         (keyb, "Key B"),
@@ -801,17 +822,7 @@ fn a_key_types_signer_and_its_vectors_are_served_from_the_folder_it_listed_and_f
     // somebody with no session: as the icon is.
     for (target, kind, bytes) in [
         ("/listing/keya/signer", "application/wasm", SIGNER_A),
-        (
-            "/listing/keya/signer-vectors",
-            "application/json",
-            VECTORS_A,
-        ),
         ("/listing/keyb/signer", "application/wasm", SIGNER_B),
-        (
-            "/listing/keyb/signer-vectors",
-            "application/json",
-            VECTORS_B,
-        ),
     ] {
         let reply = get(target, &[]);
         assert_eq!(
@@ -843,13 +854,31 @@ fn a_key_types_signer_and_its_vectors_are_served_from_the_folder_it_listed_and_f
         header(&get("/listing/keyb/signer", &[]), "ETag")
     );
 
-    // No file, a file over its bound, a name that is not one of the two
-    // exactly, a path through another folder or another account: 404.
+    // The vectors are not served: not where the folder has the file at its
+    // top (as it is, or stored compressed), and not where it has none. The
+    // answer is the one any name that is no address of the door gets.
+    let nothing = get("/listing/keya/nothing", &[]);
+    assert_eq!(nothing.status, 404);
+    for target in [
+        "/listing/keya/signer-vectors",
+        "/listing/keyb/signer-vectors",
+        "/listing/big/signer-vectors",
+        "/listing/plain/signer-vectors",
+    ] {
+        let reply = get(target, &[]);
+        assert_eq!(
+            (reply.status, reply.contentType.as_str(), &reply.body[..]),
+            (404, nothing.contentType.as_str(), &nothing.body[..]),
+            "{target}"
+        );
+        assert_eq!(header(&reply, "ETag"), "", "{target}");
+    }
+
+    // No file, a name that is not the one exactly, a path through another
+    // folder or another account: 404.
     for target in [
         "/listing/plain/signer",
-        "/listing/plain/signer-vectors",
         "/listing/big/signer",
-        "/listing/big/signer-vectors",
         "/listing/nobody/signer",
         "/listing/keya/signer.wasm",
         "/listing/keya/signer-vectors.json",
@@ -896,6 +925,83 @@ fn a_key_types_signer_and_its_vectors_are_served_from_the_folder_it_listed_and_f
     chain.finish_block();
     let again = get("/listing/keya/signer", &[]);
     assert_eq!((again.status, &again.body[..]), (200, SIGNER_B));
+    Ok(())
+}
+
+/// THE BOUND OF A SIGNER MODULE is one chunk of the file store, 1 MiB:
+/// as the file is stored, and as the module it is once decompressed. A
+/// module of exactly that is served; one byte more is answered 404, as an
+/// icon over its bound is: whether the file itself is that large (it is
+/// then two chunks) or it is stored small and decompresses to that.
+#[psibase::test_case(packages("AppStore"))]
+fn a_signer_module_is_served_up_to_one_mebibyte_and_not_a_byte_over(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    const MOST: usize = 1024 * 1024;
+    assert_eq!(MOST, CHUNK);
+    let at = vec![0x5a_u8; MOST];
+    let over = vec![0x5a_u8; MOST + 1];
+    let packed_at = core::compress::compress(&at, 9);
+    let packed_over = core::compress::compress(&over, 9);
+    assert!(packed_at.len() < MOST && packed_over.len() < MOST);
+
+    let who = apps(&chain, &["exact", "more", "pexact", "pmore"]);
+    let cases: [(AccountNumber, &str, &[u8], Option<&[u8]>); 4] = [
+        (who[0], "signer.wasm", &at, Some(&at)),
+        (who[1], "signer.wasm", &over, None),
+        (who[2], "signer.wasm.br", &packed_at, Some(&at)),
+        (who[3], "signer.wasm.br", &packed_over, None),
+    ];
+    for (app, name, stored, _) in cases {
+        upload(
+            &chain,
+            app,
+            "/rel-1",
+            &[
+                ("site/index.html", b"<p>a key type</p>"),
+                ("profile.json", PROFILE.as_bytes()),
+                ("appstore/img/icon.svg", ICON),
+                (name, stored),
+            ],
+        );
+        ipfs::Wrapper::push_from(&chain, app)
+            .deploy("/rel-1".into(), Vec::new(), true)
+            .get()
+            .unwrap();
+        assert_eq!(list(&chain, app, "/site", "A key type", "network"), "");
+    }
+    chain.finish_block();
+
+    for (app, _, _, served) in cases {
+        let signer = chain.get_auth(STORE, &format!("/listing/{app}/signer"), "")?;
+        match served {
+            Some(bytes) => {
+                assert_eq!(
+                    (signer.status, signer.contentType.as_str()),
+                    (200, "application/wasm"),
+                    "{app}"
+                );
+                assert!(&signer.body[..] == bytes, "{app}: not the module stored");
+            }
+            None => {
+                assert_eq!(
+                    (signer.status, &signer.body[..]),
+                    (404, &b"Not found"[..]),
+                    "{app}"
+                );
+                assert!(!signer.headers.iter().any(|h| h.matches("ETag")), "{app}");
+            }
+        }
+        // (The listing is true and the rest of it is served: only the
+        // module is refused.)
+        assert_eq!(
+            chain
+                .get_auth(STORE, &format!("/listing/{app}/icon"), "")?
+                .status,
+            200,
+            "{app}"
+        );
+    }
     Ok(())
 }
 
@@ -2311,7 +2417,11 @@ fn every_change_is_one_ui_event_to_whom_it_concerns(
             panic!("{event:?}")
         };
         assert_eq!((*account, *app, *s, *b), (alice, todo, stars, bars));
-        assert_eq!(*time == 0, stars == 0, "a review says when; a removal does not");
+        assert_eq!(
+            *time == 0,
+            stars == 0,
+            "a review says when; a removal does not"
+        );
     }
     assert_eq!(review(&chain, bob, todo, 5, ""), crate::ADD_TO_REVIEW);
     assert_eq!(ui_events(&chain), [], "a refused review");
@@ -2340,7 +2450,8 @@ fn every_change_is_one_ui_event_to_whom_it_concerns(
 #[test]
 fn the_lists_in_the_events_are_within_what_they_declare() {
     use psibase::UiEvents;
-    let full = |n: usize| -> Vec<AccountNumber> { (1..=n as u64).map(AccountNumber::new).collect() };
+    let full =
+        |n: usize| -> Vec<AccountNumber> { (1..=n as u64).map(AccountNumber::new).collect() };
     let featured = AppStoreUi::FeaturedSet {
         apps: psio::pssz::BoundedList(full(crate::MAX_FEATURED)),
     }

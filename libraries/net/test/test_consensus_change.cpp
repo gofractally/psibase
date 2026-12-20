@@ -194,6 +194,8 @@ namespace
       std::vector<AccountNumber> result;
       for (auto name : names)
          result.emplace_back(name);
+      // The service list is in numeric account order.
+      std::sort(result.begin(), result.end());
       return result;
    }
    // The hashes of the code a header carries, in order

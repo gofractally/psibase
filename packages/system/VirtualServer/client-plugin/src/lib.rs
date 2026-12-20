@@ -66,7 +66,16 @@ pub const REFILL_MEMO: &str = "Refilling resource buffer";
 /// The user's fuel. Amounts are in the billing token's smallest unit, as
 /// digits, and as the service writes them (`*_text`).
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Fuel {
     /// Whether the network bills at all. Where it does not, the rest is 0.
@@ -160,7 +169,16 @@ impl AutoFill {
 /// The setting as this app's own views read and write it. Amounts are in
 /// the billing token's smallest unit, as digits.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText, GraphqlObject,
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
 )]
 pub struct Setting {
     pub on: bool,
@@ -936,7 +954,12 @@ mod escrow {
 /// stays ended (nothing retries on a clock); it is opened again with the
 /// next session.
 fn watch_escrow(user: &str, token: u32) {
-    if HELD.with(|h| h.borrow().escrow.as_ref().is_some_and(|(of, _, _)| of == user)) {
+    if HELD.with(|h| {
+        h.borrow()
+            .escrow
+            .as_ref()
+            .is_some_and(|(of, _, _)| of == user)
+    }) {
         return;
     }
     let Ok(request) = (escrow::held::Variables {
@@ -1015,14 +1038,16 @@ async fn listen(user: &str, again: bool) -> Result<()> {
             // The account's disk and fuel after it, as the event says
             // them: what an open query selects follows with no read, and
             // the views that still listen are told.
-            let said = HELD.with(|h| h.borrow().said_in.clone()).map(|(token, fee_ppm)| {
-                disk::live_of(
-                    &record_of(&charge, pcp::now_ms() / 1000),
-                    charge.credit,
-                    fee_ppm,
-                    &token,
-                )
-            });
+            let said = HELD
+                .with(|h| h.borrow().said_in.clone())
+                .map(|(token, fee_ppm)| {
+                    disk::live_of(
+                        &record_of(&charge, pcp::now_ms() / 1000),
+                        charge.credit,
+                        fee_ppm,
+                        &token,
+                    )
+                });
             live::billed(update.block, said.as_ref(), fuel_held());
             if let Some(said) = said {
                 emit().billed(said);

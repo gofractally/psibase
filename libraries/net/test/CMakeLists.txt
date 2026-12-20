@@ -20,30 +20,36 @@ target_include_directories(test_shortest_path_routing PUBLIC ../include)
 target_link_libraries(test_shortest_path_routing PUBLIC Catch2::Catch2 psibase Threads::Threads Boost::headers)
 add_test(NAME test_shortest_path_routing COMMAND test_shortest_path_routing --log-filter "Severity >= debug")
 
-add_executable(test_consensus test_consensus.cpp test_cft_consensus.cpp test_bft_consensus.cpp test_consensus_record.cpp test_signatures.cpp test_block_parts.cpp test_state_deltas.cpp test_delta_join.cpp test_delta_attest.cpp test_exact_bytes.cpp test_claim_without_service.cpp test_consensus_change.cpp test_producer_message_routing.cpp test_producer_message_claim.cpp test_keys_in_running_chain.cpp test_relay_line.cpp test_snapshot_tools.cpp test_candidate_key.cpp test_snapshot_events.cpp test_unasked_headers.cpp test_block_data.cpp test_printed_bytes.cpp connection_pair.cpp mock_timer.cpp test_util.cpp main.cpp)
+add_executable(test_consensus test_consensus.cpp test_cft_consensus.cpp test_bft_consensus.cpp test_consensus_record.cpp test_signatures.cpp test_block_parts.cpp test_state_deltas.cpp test_delta_join.cpp test_delta_attest.cpp test_exact_bytes.cpp test_claim_without_service.cpp test_consensus_change.cpp test_producer_message_routing.cpp test_producer_message_claim.cpp test_keys_in_running_chain.cpp test_relay_line.cpp test_snapshot_tools.cpp test_candidate_key.cpp test_snapshot_events.cpp test_unasked_headers.cpp test_block_data.cpp test_printed_bytes.cpp test_block_ahead.cpp connection_pair.cpp mock_timer.cpp test_util.cpp main.cpp)
 target_include_directories(test_consensus PUBLIC ../include)
 # (test_delta_join.cpp gives a joiner the HTTP server's own stream session,
 # websocket_delta_stream_session.hpp, on a socket of the test's)
 target_include_directories(test_consensus PRIVATE ../../psibase_http)
 target_link_libraries(test_consensus PUBLIC Catch2::Catch2 psibase psibase_http services_system)
 
-add_test(
-    NAME test_consensus
-    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
-    COMMAND test_consensus "[combined]"
-)
+# The ctest entries of test_consensus. An entry runs the cases of one tag,
+# and consensus_test() keeps the tag. The last entry, test_consensus-rest,
+# runs every case that has none of the tags kept: a case with a new tag, or
+# with no tag, is run without a line here, and only an entry that runs a
+# tag keeps its cases out of the rest.
+set(test_consensus_tags)
+macro(consensus_test name tag)
+    add_test(
+        NAME ${name}
+        WORKING_DIRECTORY ${ROOT_BINARY_DIR}
+        COMMAND test_consensus "[${tag}]"
+    )
+    list(APPEND test_consensus_tags ${tag})
+endmacro()
 
-add_test(
-    NAME test_consensus-cft
-    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
-    COMMAND test_consensus "[cft]"
-)
+consensus_test(test_consensus combined)
 
-add_test(
-    NAME test_consensus-bft
-    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
-    COMMAND test_consensus "[bft]"
-)
+consensus_test(test_consensus-cft cft)
+
+consensus_test(test_consensus-bft bft)
+
+# Blocks dated ahead of a node's clock (test_block_ahead.cpp)
+consensus_test(test_consensus-ahead ahead)
 
 target_compile_definitions(test_consensus PRIVATE
     PSIBASE_BLOCK_SECTIONS_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/block-sections.json"
@@ -55,45 +61,21 @@ target_compile_definitions(test_consensus PRIVATE
     PSIBASE_CANDIDATE_KEY_VECTOR="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/candidate-key.json"
     PSIBASE_SNAPSHOT_OWN_ROWS_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/snapshot-own-rows.json")
 
-add_test(
-    NAME test_consensus-parts
-    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
-    COMMAND test_consensus "[parts]"
-)
+consensus_test(test_consensus-parts parts)
 
-add_test(
-    NAME test_consensus-deltas
-    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
-    COMMAND test_consensus "[deltas]"
-)
+consensus_test(test_consensus-deltas deltas)
 
-add_test(
-    NAME test_consensus-attest
-    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
-    COMMAND test_consensus "[delta-attest]"
-)
+consensus_test(test_consensus-attest delta-attest)
 
 # (nodes with psinode's routing: what a relay does with a service's
 # message for the producers)
-add_test(
-    NAME test_consensus-producer-message
-    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
-    COMMAND test_consensus "[producer-message]"
-)
+consensus_test(test_consensus-producer-message producer-message)
 
-add_test(
-    NAME test_consensus-keyed-change
-    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
-    COMMAND test_consensus "[keyed-change]"
-)
+consensus_test(test_consensus-keyed-change keyed-change)
 
 # (a change of consensus changes one thing, one at a time:
 # doc/consensus/header-v2.md, L5 and L6)
-add_test(
-    NAME test_consensus-consensus-change
-    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
-    COMMAND test_consensus "[consensus-change]"
-)
+consensus_test(test_consensus-consensus-change consensus-change)
 
 # (the snapshot tools on the directory of a node: the test runs them, wasm
 # programs of the wasm part of the build, in processes of the build's tester,
@@ -102,39 +84,34 @@ add_dependencies(test_consensus psibase-tester)
 target_compile_definitions(test_consensus PRIVATE
     PSIBASE_PSITEST_EXECUTABLE="${PSIBASE_TESTER_EXECUTABLE}"
     PSIBASE_SNAPSHOT_TOOLS_DIR="${ROOT_BINARY_DIR}/share/psibase/wasm")
-add_test(
-    NAME test_consensus-snapshot-tools
-    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
-    COMMAND test_consensus "[snapshot-tools]"
-)
+consensus_test(test_consensus-snapshot-tools snapshot-tools)
 
 # (the proof that a node holds a block key, for the account that registers
 # it as a candidate: POST /native/admin/keys/prove)
-add_test(
-    NAME test_consensus-candidate-key
-    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
-    COMMAND test_consensus "[candidate-key]"
-)
+consensus_test(test_consensus-candidate-key candidate-key)
 
 # (two producers that come to a relay after they were connected to each
 # other)
-add_test(
-    NAME test_consensus-relay-line
-    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
-    COMMAND test_consensus "[relay-line]"
-)
+consensus_test(test_consensus-relay-line relay-line)
 
-add_test(
-    NAME test_consensus-record
-    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
-    COMMAND test_consensus "[record]"
-)
+consensus_test(test_consensus-record record)
 
 # A snapshot between nodes: the sender and the loader
+consensus_test(test_consensus-snapshot snapshot)
+
+# Every case that the entries above leave out. The filter is exclusions
+# alone, and such a filter does not select a hidden case: the cases hidden
+# on purpose ([.record-cost], [.record-full-disk]) stay out. A run of no
+# case fails ("No tests ran"), here as in the entries above: none of them
+# passes on nothing.
+set(test_consensus_rest "")
+foreach(tag IN LISTS test_consensus_tags)
+    string(APPEND test_consensus_rest "~[${tag}]")
+endforeach()
 add_test(
-    NAME test_consensus-snapshot
+    NAME test_consensus-rest
     WORKING_DIRECTORY ${ROOT_BINARY_DIR}
-    COMMAND test_consensus "[snapshot]"
+    COMMAND test_consensus "${test_consensus_rest}"
 )
 
 set_tests_properties(

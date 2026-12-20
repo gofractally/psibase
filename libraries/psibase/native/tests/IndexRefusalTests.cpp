@@ -107,6 +107,13 @@ namespace
    {
       return command('s');
    }
+   // getSequence `count` times; the result of the last is kept
+   std::vector<char> sequences(std::uint32_t count)
+   {
+      auto result = command('n');
+      put(result, count);
+      return result;
+   }
    std::vector<char> setRoot(std::uint32_t ptr, std::uint32_t len)
    {
       auto result = command('r');
@@ -1134,11 +1141,11 @@ TEST_CASE("A service reads an events database as the block before left it, and n
 
 namespace
 {
-   // The fixture that counts its calls (psizam-index-root-service.wat) as
-   // the code of `service`, written to the open block as the node writes
-   void putCountingService(Chain& chain, AccountNumber service, std::uint64_t flags)
+   // The module at `path` as the code of `service`, written to the open
+   // block as the node writes
+   void putService(Chain& chain, AccountNumber service, std::uint64_t flags, const char* path)
    {
-      auto       code = psizam::read_wasm(PSIBASE_PSIZAM_INDEX_ROOT_SERVICE_WASM);
+      auto       code = psizam::read_wasm(path);
       const auto hash = sha256(reinterpret_cast<const char*>(code.data()), code.size());
       CodeRow    row{.codeNum   = service,
                      .flags     = flags,
@@ -1148,6 +1155,11 @@ namespace
       chain.block->db.kvPut(CodeRow::db, row.key(), row);
       CodeByHashRow byHash{.codeHash = hash, .vmType = 0, .vmVersion = 1, .code = code};
       chain.block->db.kvPut(CodeByHashRow::db, byHash.key(), byHash);
+   }
+   // The fixture that counts its calls (psizam-index-root-service.wat)
+   void putCountingService(Chain& chain, AccountNumber service, std::uint64_t flags)
+   {
+      putService(chain, service, flags, PSIBASE_PSIZAM_INDEX_ROOT_SERVICE_WASM);
    }
 }  // namespace
 
@@ -1347,6 +1359,9 @@ namespace
    }
    const std::string_view sequenceRefused  = "getSequence can only be called by a transaction";
    const std::string_view sequenceOverflow = "getSequence: the block has no more sequence numbers";
+   // (gofractally/psibase#2655)
+   const std::string_view sequencePastShare =
+       "getSequence: this transaction has no more sequence numbers";
 }  // namespace
 
 TEST_CASE("A sequence number is the block's second, the root and the block's count so far", "[sequence]")
@@ -1504,6 +1519,204 @@ TEST_CASE("A block has 2^24 sequence numbers and no more", "[sequence]")
    REQUIRE(!ran.error);
    REQUIRE(ran.results.size() == 1);
    CHECK(ran.results[0] == sequenceOf(b + 1, 0, m));
+}
+
+// A share (gofractally/psibase#2655): the count of a block is every
+// caller's, so one execution is given 1,024 numbers and no more. The cases
+// are the Rust node's (a_transaction_takes_no_more_than_its_share_of_
+// sequence_numbers), and what its commit says of an index request, of the
+// end of a block and of the order of the two refusals.
+TEST_CASE("A transaction takes no more than its share of sequence numbers", "[sequence]")
+{
+   REQUIRE(registered);
+   // The rule's numbers, as the Rust node's test has them
+   CHECK(sequenceShare == 1024);
+   CHECK((std::uint32_t{maxSequenceCount} + 1) / sequenceShare == 16384);
+   Chain               chain{0};
+   const std::uint64_t b = secondsOf(*chain.block);
+   const std::uint64_t n = chain.block->sequenceCount;
+
+   // 1,024 calls: each is answered
+   auto ran = chain.push({sequences(1024)});
+   INFO(ran.error.value_or(""));
+   REQUIRE(!ran.error);
+   REQUIRE(ran.results.size() == 1);
+   CHECK(ran.results[0] == sequenceOf(b, 0, n + 1023));
+   CHECK(chain.block->sequenceCount == n + 1024);
+
+   // 1,025: the call after the share fails the transaction, in these
+   // words. It is not in the block, so it takes nothing of the block's
+   // count, and nothing is put off to the next block
+   ran = chain.push({sequences(1025)});
+   INFO(ran.error.value_or("(no error)"));
+   CHECK(contains(ran.error, sequencePastShare));
+   CHECK(!ran.postponed);
+   CHECK(ran.results.empty());
+   CHECK(chain.block->sequenceCount == n + 1024);
+
+   // It failed alone: the next transaction of the block begins at 0, after
+   // one that took its whole share and one that failed
+   ran = chain.push({sequences(1024)});
+   INFO(ran.error.value_or(""));
+   REQUIRE(!ran.error);
+   REQUIRE(ran.results.size() == 1);
+   CHECK(ran.results[0] == sequenceOf(b, 0, n + 2047));
+   CHECK(chain.block->sequenceCount == n + 2048);
+
+   // The share is of the calls answered, however they are made: one alone
+   // and 1,023 in a row are 1,024
+   ran = chain.push({sequence(), sequences(1023)});
+   INFO(ran.error.value_or(""));
+   REQUIRE(!ran.error);
+   REQUIRE(ran.results.size() == 2);
+   CHECK(ran.results[0] == sequenceOf(b, 0, n + 2048));
+   CHECK(ran.results[1] == sequenceOf(b, 0, n + 3071));
+   ran = chain.push({sequence(), sequences(1024)});
+   INFO(ran.error.value_or("(no error)"));
+   CHECK(contains(ran.error, sequencePastShare));
+   CHECK(chain.block->sequenceCount == n + 3072);
+
+   // A block is not a share: the next block's transactions have their own
+   chain.nextBlock();
+   const std::uint64_t m = chain.block->sequenceCount;
+   ran                   = chain.push({sequences(1024)});
+   INFO(ran.error.value_or(""));
+   REQUIRE(!ran.error);
+   REQUIRE(ran.results.size() == 1);
+   CHECK(ran.results[0] == sequenceOf(b + 1, 0, m + 1023));
+}
+
+TEST_CASE("A trial run of a transaction has the share the transaction has", "[sequence]")
+{
+   REQUIRE(registered);
+   Chain               chain{0};
+   const std::uint64_t b = secondsOf(*chain.block);
+
+   // The run mode of a trial
+   {
+      const std::uint64_t n   = chain.block->sequenceCount;
+      auto                ran = chain.runAs(DbMode::speculative(), {sequences(1024)});
+      INFO(ran.error.value_or(""));
+      REQUIRE(!ran.error);
+      REQUIRE(ran.results.size() == 1);
+      CHECK(ran.results[0] == sequenceOf(b, 0, n + 1023));
+   }
+   for (int i = 0; i < 2; ++i)
+   {
+      // (twice: a trial that failed leaves the next one its whole share)
+      const std::uint64_t n   = chain.block->sequenceCount;
+      auto                ran = chain.runAs(DbMode::speculative(), {sequences(1025)});
+      INFO(ran.error.value_or("(no error)"));
+      CHECK(contains(ran.error, sequencePastShare));
+      // No run was answered more than its share
+      CHECK(chain.block->sequenceCount == n + 1024);
+   }
+   // A transaction a node tries and does not keep
+   {
+      const std::uint64_t n   = chain.block->sequenceCount;
+      auto                ran = chain.push({sequences(1024)}, false);
+      INFO(ran.error.value_or(""));
+      REQUIRE(!ran.error);
+      REQUIRE(ran.results.size() == 1);
+      CHECK(ran.results[0] == sequenceOf(b, 0, n + 1023));
+      CHECK(chain.block->sequenceCount == n);
+      ran = chain.push({sequences(1025)}, false);
+      INFO(ran.error.value_or("(no error)"));
+      CHECK(contains(ran.error, sequencePastShare));
+      CHECK(chain.block->sequenceCount == n);
+   }
+}
+
+TEST_CASE("The share of sequence numbers is looked at before the block's count", "[sequence]")
+{
+   REQUIRE(registered);
+   Chain               chain{0};
+   const std::uint64_t b = secondsOf(*chain.block);
+   // The block has 1,024 numbers left, so the 1,025th call of a transaction
+   // is past its share and past the block's last number at once: it fails
+   // by its share
+   const std::uint32_t start  = std::uint32_t{maxSequenceCount} + 1 - 1024;
+   chain.block->sequenceCount = start;
+   auto ran                   = chain.push({sequences(1025)});
+   INFO(ran.error.value_or("(no error)"));
+   CHECK(contains(ran.error, sequencePastShare));
+   CHECK(!contains(ran.error, sequenceOverflow));
+   CHECK(chain.block->sequenceCount == start);
+   // The share alone is no failure there: 1,024 are answered, the last of
+   // them the block's last number
+   ran = chain.push({sequences(1024)});
+   INFO(ran.error.value_or(""));
+   REQUIRE(!ran.error);
+   REQUIRE(ran.results.size() == 1);
+   CHECK(ran.results[0] == sequenceOf(b, 0, 0xffffff));
+   // And the block's count alone fails as before: the first call of the
+   // next transaction, which has taken nothing of its share
+   ran = chain.push({sequence()});
+   INFO(ran.error.value_or("(no error)"));
+   CHECK(contains(ran.error, sequenceOverflow));
+   CHECK(!contains(ran.error, sequencePastShare));
+}
+
+// On an index thread the context is a service's for the whole block
+// (INDEX-THREADS.md, "Instances"), and each of its calls is an execution:
+// an index request, and for the chain's root service the end of the block.
+// The root service here (psizam-index-sequence-service.wat) takes 1,024
+// numbers in every call and reports the count of its calls as the root
+// when it was given them all; its fourth call asks for 1,025.
+TEST_CASE("An index request and the end of a block each have a share of sequence numbers",
+          "[sequence][join][root]")
+{
+   REQUIRE(registered);
+   Chain               chain{CodeRow::isPrivileged, true};
+   const AccountNumber root{"idxseq"};
+   const Checksum256   zeros{};
+   auto                rootOf = [](std::uint8_t byte)
+   {
+      Checksum256 result;
+      result.fill(byte);
+      return result;
+   };
+   auto events = [&](std::uint32_t count)
+   {
+      for (std::uint32_t i = 0; i < count; ++i)
+      {
+         auto ran = chain.push({event(0, cannotFailIndexThread, root)});
+         INFO(ran.error.value_or(""));
+         REQUIRE(!ran.error);
+      }
+   };
+   // The service and the row that names it the chain's root service hold
+   // from the next block on
+   putService(chain, root, CodeRow::indexCannotFail, PSIBASE_PSIZAM_INDEX_SEQUENCE_SERVICE_WASM);
+   chain.block->db.kvPut(IndexConfigRow::db, indexConfigKey(),
+                         IndexConfigRow{.eventRootService = root});
+   CHECK(chain.endBlock().header.eventMerkleRoot == zeros);
+   CHECK(chain.block->indexRootService == std::optional{root});
+   // A block without an event: the end of the block is the first call of
+   // the service's instance, and is given its 1,024
+   CHECK(chain.endBlock().header.eventMerkleRoot == rootOf(1));
+   // One event: the request takes 1,024 and the end of the block, the
+   // second call in the same context, 1,024 more
+   events(1);
+   CHECK(chain.endBlock().header.eventMerkleRoot == rootOf(2));
+   // Two events: three calls, 3,072 numbers of the thread's count
+   events(2);
+   CHECK(chain.endBlock().header.eventMerkleRoot == rootOf(3));
+   // Three events: the end of the block is the fourth call, which asks
+   // for 1,025. It fails at the last, before it reports: the root is the
+   // third call's
+   events(3);
+   CHECK(chain.endBlock().header.eventMerkleRoot == rootOf(3));
+   // Four events: the fourth request is the one that asks for 1,025 and
+   // fails (a failure of a service that cannot fail has no record). The
+   // end of the block is then the first call of a new instance, given its
+   // 1,024 like any other
+   events(4);
+   {
+      auto made = chain.endBlock();
+      CHECK(made.header.eventMerkleRoot == rootOf(1));
+      CHECK(!made.failedEvents);
+   }
 }
 
 TEST_CASE("On an index thread a sequence number has the thread's root and the indexed block's second",

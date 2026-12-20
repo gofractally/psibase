@@ -71,6 +71,7 @@ import { namedApps, refused, warmApps, whyNot } from "./warm";
 import { type VaultAnswer, vaultPage, vaultRequest } from "./vault-client";
 import { asksVault, signed, signedButApart } from "./signed-mark";
 import { DOCK_APP, underDock } from "./host/origin";
+import { markSent } from "./host/failure";
 
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (b) => parseInt(b, 16));
@@ -1451,11 +1452,44 @@ export class Supervisor implements AppInterface {
         return next;
     }
 
+    // For host/sign-out.ts only, AND ONLY FOR THE DOCK'S SIGN-OUT (the person's): the app at `appOrigin`, another
+    // app than the calling page's, is logged out as `hostSignOut` logs the calling page's out (the same plugin
+    // call: the account's token for the app retired at the node, the app's host told to drop its session cookie,
+    // the record of who the app is entered as removed), IF THE KEY STORE SAYS IT IS ENTERED AS `account`, AND
+    // ONLY THEN. An app the key store has entered as another account is that account's: it is not touched, and
+    // the caller is told whose it is. Nothing is taken up first (`seedFromVault`): a sign-in this frame's store
+    // never heard of has no token here to retire. `appOrigin` and `account` are the caller's to establish (the
+    // origin of an app of this network, made by this frame; the account that is leaving, by the key store's own
+    // word or the sign-in pages' record): neither is ever a page's word. A failure of any part rejects.
+    /** Logs the app at `appOrigin` out if the key store has it entered as `account`. Answers who it was entered as; nobody: undefined. */
+    hostSignOutAs(appOrigin: string, account: string): Promise<string | undefined> {
+        const run = async (): Promise<string | undefined> => {
+            try {
+                await networkNamePromise;
+                this.setParentOrigination(appOrigin);
+                await this.preload([pluginId("host", "auth"), pluginId("host", "accounts")]);
+                const user = this.supervisorCall(getCallArgs("host", "accounts", "api", "get-current-user", []));
+                const was = typeof user === "string" && user ? user : undefined;
+                if (was === account) this.supervisorCall(getCallArgs("host", "accounts", "active-app", "logout", []));
+                return was;
+            } finally {
+                this.plugins.disposeAll();
+                this.cleanupSessionState();
+            }
+        };
+        const next = this.entryQueue.then(run, run);
+        this.entryQueue = next.catch(() => undefined);
+        return next;
+    }
+
     // The client plugin's transaction being signed, if one is: what the check
     // allowed, and how many transactions have left for it (one may).
     // `seen`: pushes that reached the door; `passed`: those let through.
     // `block`: the block the node said the pushed transaction is in (0: it did not say).
     // `floor`: the block below which the session then reads nothing (`block`, or the reply's stamp where no block is named).
+    // `left`: a push of this submit passed the door, in any of its signings: the signed transaction LEFT FOR THE NODE.
+    //         Never reset while the submit lasts (`seen` and `passed` begin again when it is signed again for its
+    //         sequence). A submit that fails after it says so on its failure (`hostSubmit`: host/failure.ts `markSent`).
     private hostTx:
         | {
               /** Why what is about to be pushed is not what was checked; undefined: it is. */
@@ -1466,8 +1500,20 @@ export class Supervisor implements AppInterface {
               passed: number;
               block: number;
               floor: number;
+              left: boolean;
+              /**
+               * The app it is for and, where that is not the page's own, the page that shows it (Home, the terminal); and,
+               * for a transaction no page asked for (`HostTransaction.background`), that it is one, with the words its
+               * host gave for it: for the log of what is sent.
+               */
+              sentFor: { app: string; shell?: string; background?: true; words?: string };
           }
         | undefined;
+
+    /** The app the client plugin's transaction being signed is for, if one is being signed: what the log of what is sent files a push under (host/signed-log.ts). */
+    sendingFor(): { app: string; shell?: string; background?: true; words?: string } | undefined {
+        return this.hostTx?.sentFor;
+    }
 
     // The node's answer to a request a plugin made (plugin/plugin-host.ts),
     // for one thing only: while a client plugin's transaction is being
@@ -1591,6 +1637,7 @@ export class Supervisor implements AppInterface {
         address.searchParams.set("wait_for", "block");
         req.uri = address.toString();
         guard.passed++;
+        guard.left = true;
     }
 
     // THE CHECK before a client plugin's transaction is signed here: the one
@@ -1640,6 +1687,9 @@ export class Supervisor implements AppInterface {
             ownKeys: async (u, other) => (u === user && other === app ? own : undefined),
             // (The device's row: the host's tables for this user and network, where the resource app's plugin keeps it.)
             autoFill: (u) => readAutoFill(u, ask, () => indexedDbBackend(chain, u)(FUEL_APP, AUTO_FILL_TABLE).get(AUTO_FILL_KEY)),
+            // The person's switch "Background transactions" (host/background-store.ts), read here once more, for a
+            // transaction no page asked for (host/consent.ts BACKGROUND). Loaded only for one.
+            background: async (u, other) => u === user && (await (await import("./host/background-store")).idbBackground(indexedDB).get(chain, u, other))?.on === true,
         }, shell);
     }
 
@@ -1762,6 +1812,11 @@ export class Supervisor implements AppInterface {
                     passed: 0,
                     block: 0,
                     floor: 0,
+                    left: false,
+                    sentFor: {
+                        ...(shell !== undefined && shell !== app ? { app, shell } : { app }),
+                        ...(transaction.background ? { background: true as const, words: transaction.background.words } : {}),
+                    },
                     made: [],
                     why: (signed, made) => {
                         const NOT_CHECKED = "the transaction about to be sent is not the one that was checked";
@@ -2047,8 +2102,13 @@ export class Supervisor implements AppInterface {
                     }
                 }
             } catch (e) {
+                // WHETHER THE SIGNED TRANSACTION LEFT FOR THE NODE before this failure (a push passed the door,
+                // `checkOutgoing`): said on the failure itself (host/failure.ts `markSent`), for the host that asked.
+                // A background transaction that was sent and not applied is told to the person; one that was
+                // refused before it was sent is not (host/host.ts `toldOf`). The failure's text is as it was.
+                const sent = <T>(failed: T): T => (this.hostTx?.left === true ? markSent(failed) : failed);
                 if (e instanceof PromptSignal)
-                    throw new Error("needs-user: this needs a question the supervisor cannot ask from here");
+                    throw sent(new Error("needs-user: this needs a question the supervisor cannot ask from here"));
                 const err = getRecoverableError(e);
                 if (err) {
                     // The chain's refusal crosses to the client plugin as
@@ -2058,9 +2118,9 @@ export class Supervisor implements AppInterface {
                     const failed = new Error(`chain: ${failureWords(err)}`);
                     const refusal = getPushRefusal(err);
                     if (refusal) (failed as Error & { refusal?: Refusal }).refusal = refusal;
-                    throw failed;
+                    throw sent(failed);
                 }
-                throw e;
+                throw sent(e);
             } finally {
                 this.hostTx = undefined;
                 holdPluginClock(undefined);

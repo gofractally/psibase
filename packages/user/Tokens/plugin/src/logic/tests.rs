@@ -555,15 +555,15 @@ fn notices_tell_what_somebody_else_did() {
     };
     // Bob is told; alice, who did it, is not.
     assert_eq!(
-        notices(n("bob"), &places, &events),
+        notices(n("bob"), &places, &events, &account_name),
         vec![Notice {
             title: "alice sent you 25.50 CFE".into(),
             text: "rent".into(),
             link: "/".into()
         }]
     );
-    assert!(notices(n("alice"), &places, &events).is_empty());
-    assert!(notices(0, &places, &events).is_empty());
+    assert!(notices(n("alice"), &places, &events, &account_name).is_empty());
+    assert!(notices(0, &places, &events, &account_name).is_empty());
 
     // (Bob's own acceptance of the token tells nobody anything.)
     l.push(n("bob"), &Action::Accept { token: t }).unwrap();
@@ -583,10 +583,10 @@ fn notices_tell_what_somebody_else_did() {
     .unwrap();
     let events: Vec<Event> = l.take_events().into_iter().map(|(_, e)| e).collect();
     assert_eq!(
-        notices(n("alice"), &places, &events)[0].title,
+        notices(n("alice"), &places, &events, &account_name)[0].title,
         "bob accepted 25.50 CFE"
     );
-    assert!(notices(n("bob"), &places, &events).is_empty());
+    assert!(notices(n("bob"), &places, &events, &account_name).is_empty());
 
     // A direct transfer, fuel given by somebody else, and the issuer
     // destroying part of what bob holds: a transfer out of bob's own
@@ -623,7 +623,7 @@ fn notices_tell_what_somebody_else_did() {
     )
     .unwrap();
     let events: Vec<Event> = l.take_events().into_iter().map(|(_, e)| e).collect();
-    let told: Vec<String> = notices(n("bob"), &places, &events)
+    let told: Vec<String> = notices(n("bob"), &places, &events, &account_name)
         .into_iter()
         .map(|n| n.title)
         .collect();
@@ -637,7 +637,7 @@ fn notices_tell_what_somebody_else_did() {
     );
     // A token the reader's view has not got yet is written whole.
     assert_eq!(
-        notices(n("bob"), &BTreeMap::new(), &events)[0].title,
+        notices(n("bob"), &BTreeMap::new(), &events, &account_name)[0].title,
         "You received 100 of token #1 from alice"
     );
 }
@@ -684,18 +684,31 @@ fn the_card_lists_balances_by_label_and_counts_what_waits() {
 }
 
 /// THE LONGEST LABEL (`tokens_core::name::MAX_LABEL`) is made of the
-/// rules' own lengths: an account's name (`psibase`'s), a sub-account's
-/// suffix, the dot and a name; and the longest label there is reads back.
+/// rules' own lengths: an account's longest SPELLING (`psibase`'s), a
+/// sub-account's suffix, the dot and a name; and the longest label there
+/// is reads back. (A name that long is hashed: the text of its NUMBER is
+/// `#` and 13 characters, shorter, and is not what a label shown to a
+/// person is made of.)
 #[test]
 fn the_longest_label_is_the_longest_issuer_a_dot_and_the_longest_name() {
     use tokens_core::name::{label, MAX_ISSUER, MAX_LABEL, MAX_NAME};
+    assert_eq!(psibase::MAX_ACCOUNT_NAME_LENGTH, 24);
     let account = "a".repeat(psibase::MAX_ACCOUNT_NAME_LENGTH as usize);
-    let issuer = psibase::AccountNumber::from_exact(&account)
-        .unwrap()
-        .with_subaccount(psibase::Subaccount(u8::MAX))
-        .to_string();
-    assert_eq!(issuer, format!("{account}+255"));
+    let issuer = format!("{account}+{}", u8::MAX);
+    // It is an account's spelling: that sub-account of the account
+    // spelled so, whose number does not give the spelling back.
+    let number = psibase::AccountNumber::from_exact(&issuer).unwrap();
+    assert_eq!(
+        number,
+        psibase::AccountNumber::from_exact(&account)
+            .unwrap()
+            .with_subaccount(psibase::Subaccount(u8::MAX))
+    );
+    assert!(number.is_hashed());
+    assert!(number.to_string().len() < issuer.len());
     assert_eq!(issuer.len(), MAX_ISSUER);
+    // No spelling is longer.
+    assert!(psibase::AccountNumber::from_exact(&format!("a{account}")).is_err());
     // (A name of 18 characters whose code fits 64 bits.)
     let name = "z".repeat(MAX_NAME);
     assert!(tokens_core::name::TokenName::parse(&name).is_some());
@@ -705,7 +718,7 @@ fn the_longest_label_is_the_longest_issuer_a_dot_and_the_longest_name() {
         1,
     );
     assert_eq!(longest, format!("{issuer}.{name}"));
-    assert_eq!((longest.len(), MAX_LABEL), (33, 33));
+    assert_eq!((longest.len(), MAX_LABEL), (47, 47));
     // An unnamed token's label is shorter, whatever its number.
     assert!(label(&issuer, None, u32::MAX).len() < MAX_LABEL);
     // It reads back, and no account's name is longer.
@@ -750,6 +763,30 @@ fn a_token_is_typed_as_its_number_or_what_it_is_called_and_one_word_is_the_token
             .unwrap_err()
             .to_string(),
         "bob.#3 is not a token: token 3 is alice.gold."
+    );
+    // The two accounts are compared BY NUMBER: a hashed issuer is written
+    // by its spelling and recorded as the `#` text of its number.
+    let hashed = psibase::AccountNumber::from_exact("tkbznonku").unwrap();
+    assert!(hashed.is_hashed());
+    assert_eq!(
+        token_name("tkbznonku.#3").unwrap(),
+        number(3, Some("tkbznonku"))
+    );
+    assert_eq!(
+        number_is_of(Some("tkbznonku"), 3, &hashed.to_string(), "tkbznonku.#3"),
+        Ok(())
+    );
+    assert_eq!(
+        number_is_of(Some("tkbznonkuu"), 3, &hashed.to_string(), "tkbznonku.#3")
+            .unwrap_err()
+            .to_string(),
+        "tkbznonkuu.#3 is not a token: token 3 is tkbznonku.#3."
+    );
+    // A label whose issuer is written as the text of its number names
+    // that account's token.
+    assert_eq!(
+        token_name(&format!("{hashed}.gold")).unwrap(),
+        named(&hashed.to_string(), "gold")
     );
     // By its issuer's name of it; the name may have hyphens.
     assert_eq!(token_name("alice.gold").unwrap(), named("alice", "gold"));
@@ -1947,7 +1984,13 @@ fn one_tokens_addresses_are_a_page_of_each_list_with_their_terms_in_plain_words(
         kept_at_zero: true,
         all_or_nothing: true,
     };
-    assert_eq!(terms_bits(&every).unwrap(), terms::OFFERABLE);
+    // (Every term a person sets in the wallet: the bit by which a trustee
+    // SERVICE links its rows' transfers by counterparty, `terms::LINKS`,
+    // is no choice of a form, and is not said of a row either.)
+    assert_eq!(
+        terms_bits(&every).unwrap(),
+        terms::OFFERABLE & !terms::LINKS
+    );
     assert_eq!(terms_of(terms::OFFERABLE), every);
 
     // Setting an escrow up: the trustee's own kinds only, and nothing
@@ -2676,6 +2719,37 @@ fn a_view_keeps_of_a_page_what_it_shows() {
     }
 }
 
+/// THE FUEL LEFT OUT OF THE ACTIVITY IS THE USER'S BY NUMBER: the service
+/// answers an account as the text of its number, which for an account
+/// whose name is hashed is `#...`, and the user is known by its spelling.
+#[test]
+fn a_hashed_accounts_fuel_use_is_left_out_of_its_activity() {
+    let hashed = psibase::AccountNumber::from_exact("tkbznonku").unwrap();
+    assert!(hashed.is_hashed());
+    let text = hashed.to_string();
+    let fuel = ("vserver", text.as_str(), FUEL_KIND, 0);
+    let (me, vserver) = (
+        (text.as_str(), text.as_str(), 0, 0),
+        ("vserver", "vserver", 0, 0),
+    );
+    let page = page_json(
+        &[
+            (19, fuel, vserver, 1, "a price taken"),
+            (18, vserver, fuel, 1, "part given back"),
+            (17, fuel, me, 9, "takes fuel out"),
+            (16, me, fuel, 50, "buys fuel"),
+        ],
+        false,
+    );
+    let quiet = history_from_json(&page)
+        .unwrap()
+        .without_fuel_use("tkbznonku")
+        .page("tkbznonku", &BTreeMap::from([(1, 0)]))
+        .unwrap();
+    let memos: Vec<String> = quiet.items.iter().map(|line| line.memo.clone()).collect();
+    assert_eq!(memos, ["takes fuel out", "buys fuel"]);
+}
+
 /// THE FIRST FUEL an account was given is the oldest movement INTO its
 /// fuel address: the account's history of the billing token is asked
 /// oldest first, one page, and the first entry of it that is into the
@@ -2816,4 +2890,56 @@ fn a_tokens_totals_are_written_from_their_digits_with_the_tokens_places() {
             None
         )
     );
+}
+
+/// A REFUSED FIELD IS SAID IN THE SERVICE'S WORDS, NOT AS A FAILURE TO
+/// READ THE ANSWER: the service answers a field it refuses with null and
+/// the refusal beside it. (The answer's null was read first, and the
+/// issuer's page said "invalid type: null, expected struct HistoryJson".)
+#[test]
+fn a_refused_history_is_said_in_the_services_words() {
+    let refused = r#"{"data":{"tokenHistory":null,"headBlock":7},"errors":[{"message":"this token keeps no history for its issuer: its issuer turns that on with setHistory","path":["tokenHistory"]}]}"#;
+    let said = match history_from_json(refused) {
+        Ok(_) => panic!("a refused history was read"),
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        said.contains("this token keeps no history for its issuer"),
+        "{said}"
+    );
+    assert!(!said.contains("invalid type"), "{said}");
+    // TO THE ISSUER'S READ THAT REFUSAL IS A STATE: the token keeps no
+    // record of its transfers yet.
+    assert!(matches!(
+        token_history_from_json(refused),
+        Ok(TokenHistory::NotKept)
+    ));
+    // Any other refusal of it is an error, in the service's words.
+    let other = r#"{"data":{"tokenHistory":null,"headBlock":7},"errors":[{"message":"permission denied: a token's holders and its whole history are read by its issuer"}]}"#;
+    match token_history_from_json(other) {
+        Err(error) => assert!(error.to_string().contains("read by its issuer"), "{error}"),
+        Ok(_) => panic!("a refusal was read as an answer"),
+    }
+    // And a record that is kept is its page.
+    let kept = r#"{"data":{"tokenHistory":{"edges":[],"pageInfo":{"hasPreviousPage":false,"endCursor":null}},"headBlock":7}}"#;
+    assert!(matches!(
+        token_history_from_json(kept),
+        Ok(TokenHistory::Kept(_))
+    ));
+}
+
+/// Whether a token keeps a record of its transfers for its issuer is
+/// read from its settings: 8, which means something only with 16.
+#[test]
+fn a_tokens_details_say_whether_it_keeps_a_record_of_its_transfers() {
+    let token = |flags: u8| {
+        let json = format!(
+            r#"{{"data":{{"tokens":[{{"id":7,"precision":2,"flags":{flags},"proxies":0,"mayProxy":0,"cancelled":null,"issuer":"alice","issued":"0","retired":"0","maxIssued":"100","icon":null,"name":null}}]}}}}"#
+        );
+        let (id, info) = tokens_from_json(&json).unwrap().remove(0);
+        token_details(id, &info)
+    };
+    assert!(token(16).issuer_sees_all && !token(16).keeps_history);
+    assert!(token(24).issuer_sees_all && token(24).keeps_history);
+    assert!(!token(0).keeps_history);
 }

@@ -117,8 +117,12 @@ namespace
             }
             if (!s.hasService(account))
             {
-               actions.push_back(
-                   asys.newAccount(account, AuthDelegate::service, NewAccountMode::matchExisting));
+               if (account.isHashed() && !account.subaccount())
+                  actions.push_back(asys.newNamed(s.accountNames.at(account), AuthDelegate::service,
+                                                  NewAccountMode::matchExisting));
+               else
+                  actions.push_back(asys.newAccount(account, AuthDelegate::service,
+                                                    NewAccountMode::matchExisting));
             }
          }
 
@@ -300,7 +304,12 @@ void TestChain::install(const PackagedService& package, bool installUI)
          auto approver = subaccounts ? account.base() : Accounts::service;
          actions.push_back(
              transactor<Accounts>(approver, Accounts::service).preapproveAcc(account));
-         actions.push_back(auth.newAccount(account, root, NewAccountMode::matchExisting));
+         // A hashed primary is made by its spelling, as boot makes it.
+         if (account.isHashed() && !account.subaccount())
+            actions.push_back(auth.newNamed(package.accountNames.at(account), root,
+                                            NewAccountMode::matchExisting));
+         else
+            actions.push_back(auth.newAccount(account, root, NewAccountMode::matchExisting));
       }
    }
 
@@ -389,7 +398,14 @@ AccountNumber DefaultTestChain::addAccount(
     AccountNumber authService /* = AccountNumber("auth-any")*/,
     bool          show /* = false */)
 {
-   return addAccount(AccountNumber(acc), authService, show);
+   AccountNumber id{acc};
+   if (!id.isHashed() || id.subaccount())
+      return addAccount(id, authService, show);
+   transactor<Accounts> accounts(Accounts::service, Accounts::service);
+   auto trace = pushTransaction(makeTransaction({
+       accounts.newNamed(acc, authService, NewAccountMode::requireNew)}));
+   check(psibase::show(show, trace) == "", "Failed to add account");
+   return id;
 }
 
 AccountNumber DefaultTestChain::addAccount(AccountNumber                        name,
@@ -414,7 +430,18 @@ AccountNumber DefaultTestChain::addAccount(const char*                          
                                            const AuthSig::SubjectPublicKeyInfo& public_key,
                                            bool                                 show /* = false */)
 {
-   return addAccount(AccountNumber(name), public_key, show);
+   AccountNumber id{name};
+   if (!id.isHashed() || id.subaccount())
+      return addAccount(id, public_key, show);
+   transactor<Accounts>         accounts(Accounts::service, Accounts::service);
+   transactor<AuthSig::AuthSig> authsig(AuthSig::AuthSig::service, AuthSig::AuthSig::service);
+   auto trace = pushTransaction(makeTransaction({
+       accounts.newNamed(name, AuthAny::service, NewAccountMode::requireNew),
+       authsig.from(id).setKeys(AuthSig::KeySpec::of(public_key), AuthSig::KeySpec::of(public_key)),
+       accounts.from(id).setAuthServ(AuthSig::AuthSig::service),
+   }));
+   check(psibase::show(show, trace) == "", "Failed to add authenticated account");
+   return id;
 }
 
 AccountNumber DefaultTestChain::addService(AccountNumber acc,

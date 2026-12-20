@@ -166,7 +166,11 @@ pub struct Escrow {
     /// THE TERMS of the row (`Terms`): what the address is, fixed when
     /// it opens. Bits: 1 the trustee may withdraw; 2 the
     /// beneficiary may withdraw; 4 somebody other than the two may
-    /// deposit; 16 (own balance only) deposits by others are refused;
+    /// deposit; 8 the trustee links the row's transfers by counterparty
+    /// (each is put on the chain of the trustee and each other account
+    /// of the transfer, which the query service's `transfersIn` reads
+    /// with no scan; the transfer's payer pays for the link); 16 (own
+    /// balance only) deposits by others are refused;
     /// 32 the row stays when it is empty; 64 all or nothing (funds leave
     /// only as the whole amount). An own balance always has 1 and 2, and
     /// its bits 4 and 16 are its account's arrival setting (`setState`:
@@ -984,7 +988,7 @@ pub mod service {
     ///   clearing where there is no row, do nothing.
     /// - `terms`: only for opening a row: the terms the new escrow gets
     ///   (the bits of `Escrow::terms`: at least one of 1 and 2, and none
-    ///   but 1, 2, 4, 32, 64). None: the terms the trustee offers for the
+    ///   but 1, 2, 4, 8, 32, 64). None: the terms the trustee offers for the
     ///   kind, or else 3 (both may withdraw). Where the trustee offers
     ///   the kind, given terms must equal the offer's. On a row that
     ///   exists: none, or exactly the row's terms.
@@ -1215,7 +1219,8 @@ pub mod service {
     /// - `kind`: the address type offered: 0, or 16 to 255.
     /// - `terms`: the terms every escrow `{sender, anyone, kind[, tag]}`
     ///   opens with from now on: at least one of bits 1 and 2, and no bit
-    ///   but 1, 2, 4, 32, 64. None withdraws the offer.
+    ///   but 1, 2, 4, 8, 32, 64 (8: the trustee links the rows'
+    ///   transfers by counterparty). None withdraws the offer.
     ///
     /// AN OFFER is the trustee's standing consent to rows being opened in
     /// its namespace by others: with an offer, the beneficiary's deposit
