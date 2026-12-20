@@ -9,12 +9,13 @@
 // Three things are played beside the window:
 //   - `react-dom/client`, what the page draws with: what it is handed is kept and nothing is drawn;
 //   - the ways a page asks anything of anyone (`fetch`, a socket, a worker, a channel): each is kept, none answers;
-//   - `@psibase/common-lib` is NOT played: it is the library's own source, so the `onlyInHome` that decides here is
-//     the one in the build, and what the library does as it loads is done to the played window too.
+//   - `@psibase/common-lib` is NOT played: it is the library's own source, loaded afresh into each window, so the
+//     `onlyInHome` that decides here is the one in the build, and what the library does as it loads is done to the
+//     played window too (at the top of a tab: nothing; in a frame: it asks Home for its word).
 import fs from "node:fs";
 import path from "node:path";
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 const drawn: { into: unknown; tree: unknown }[] = [];
 vi.mock("react-dom/client", () => ({
@@ -22,8 +23,10 @@ vi.mock("react-dom/client", () => ({
         render: (tree: unknown) => void drawn.push({ into, tree }),
     }),
 }));
-// (The page's tests cannot find the library by its name, and each of the others plays its own.)
-vi.mock("@psibase/common-lib", () => import("../../../CommonApi/common/packages/common-lib/src/index"));
+// (The page's tests cannot find the library by its name, and each of the others plays its own. It is said at every
+// load, in `load` below, and not once here: said once, the library would be loaded once and kept, and every later
+// window would be answered by a library that was loaded into the first.)
+const THE_LIBRARY = () => import("../../../CommonApi/common/packages/common-lib/src/index");
 
 /** The page's own document, as it is served: what its `<meta>` lines say is read from it. */
 const INDEX = fs.readFileSync(path.resolve(__dirname, "../index.html"), "utf8");
@@ -68,6 +71,10 @@ const play = (address: string, framedBy?: string): Played => {
         pathname: at.pathname,
         search: at.search,
         hash: at.hash,
+        // (A browser that does not list what frames a page. The library then waits for Home's own word before it
+        // does anything as "in Home", and no word comes here: what the library does once it has it, to the page's
+        // look and height, is its own tests' to hold.)
+        ancestorOrigins: undefined,
         replace: told("location.replace"),
         assign: told("location.assign"),
         reload: told("location.reload"),
@@ -128,10 +135,14 @@ const AS_ITS_FILES_LOAD = ['document.querySelector(meta[name="psibase-plugins"])
 const load = async (played: Played) => {
     drawn.length = 0;
     vi.resetModules();
+    vi.doMock("@psibase/common-lib", THE_LIBRARY);
     vi.stubGlobal("window", played.window);
     vi.stubGlobal("document", played.window.document);
     vi.stubGlobal("location", played.window.location);
     vi.stubGlobal("history", played.window.history);
+    // (No clock runs: what the page's files leave waiting on one, the library's wait for Home's word among them,
+    // never comes due in a later case's window.)
+    vi.useFakeTimers();
     for (const way of ["fetch", "WebSocket", "XMLHttpRequest", "Worker", "SharedWorker", "BroadcastChannel", "EventSource"])
         vi.stubGlobal(way, function (...said: unknown[]) {
             played.did.push(`${way}(${said.map(String).join(", ")})`);
@@ -141,9 +152,24 @@ const load = async (played: Played) => {
     return played.did.filter((what) => !ONCE_BY_A_LIBRARY.some((one) => one.test(what)));
 };
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+});
 
-describe("the Wallet's page, opened", () => {
+// THE PAGE'S FILES ARE MANY, and the first load of them all is slow where the machine is busy (seconds). It is done
+// once here, where nothing is asserted and it may take its time, so that no case below is ever cut short while its
+// load is still going on (a load cut short goes on into the next case's window).
+const LOAD_MS = 120_000;
+beforeAll(async () => {
+    await load(play("http://localhost:5173/"));
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+}, LOAD_MS);
+
+describe("the Wallet's page, opened", { timeout: LOAD_MS }, () => {
     it("at its own address, as the top of a tab: hands the tab to Home at the same place, and does nothing more", async () => {
         const played = play("https://tokens.psibase.example:8080/token/3/addresses?kind=2&memo=two+words#here");
         expect(await load(played)).toEqual([
@@ -165,6 +191,10 @@ describe("the Wallet's page, opened", () => {
     it("in Home's frame: starts, at the place it was opened at", async () => {
         const played = play("https://tokens.psibase.example:8080/token/3/addresses?kind=2#here", "https://home.psibase.example:8080/@tokens/token/3/addresses?kind=2#here");
         expect(await load(played)).toEqual([
+            // The library, as it loads in a frame: it listens for Home, and asks Home (at Home's own origin and
+            // nowhere else) for its word.
+            "window.addEventListener(message, function)",
+            "parent.postMessage(object, https://home.psibase.example:8080)",
             ...AS_ITS_FILES_LOAD,
             // The router is made (it reads the place, marks the tab's history and listens to it) ...
             "history.replaceState(object, )",
