@@ -496,6 +496,55 @@ fn a_name_that_begins_with_a_hash_sign_or_has_one_in_it_is_listed_opened_kept_an
     }
 }
 
+/// THE FAULT THIS CATCHES (`l`, the link by name): the name is written
+/// into the address as it is, so for a name with a `#` the address a
+/// browser opens is cut there: `…/@alice/to/#lahl5g6q6hxia` is the folder
+/// `to` and a fragment. The web page writes `%23` (`ui/src/lib/words.ts`).
+#[test]
+fn the_link_by_name_of_a_name_with_a_hash_sign_is_an_address_that_is_not_cut_at_it() {
+    open_to();
+    for (down, link) in [
+        (0, "https://ipfs.psibase.test/@alice/to/%23box/"),
+        (1, "https://ipfs.psibase.test/@alice/to/%23lahl5g6q6hxia"),
+        (2, "https://ipfs.psibase.test/@alice/to/a%23b"),
+    ] {
+        key("Home");
+        for _ in 0..down {
+            key("Down");
+        }
+        assert!(key("l").is_empty());
+        assert!(screen().contains(link), "wanted {link} in:\n{}", screen());
+        assert!(key("Esc").is_empty());
+    }
+    // THE ACCOUNT TOO (gofractally/psibase#2718): the text of an account
+    // whose name is hashed is `#` and 13 characters, which is what the
+    // plugin answers as the opened account. Written as it is the address
+    // is `…/@` and a fragment: nobody's files.
+    assert!(key("g").is_empty());
+    typing("#lahl5g6q6hxia");
+    let asked = one(key("Enter"), "open_folder");
+    let asked = reply(&asked, &opened("#lahl5g6q6hxia", "/"));
+    assert!(shows(
+        asked,
+        &opened("#lahl5g6q6hxia", "/"),
+        vec![folder("a b", 1), file("100%.txt", 2, "text/plain")],
+        false
+    )
+    .is_empty());
+    for (down, link) in [
+        (0, "https://ipfs.psibase.test/@%23lahl5g6q6hxia/a%20b/"),
+        (1, "https://ipfs.psibase.test/@%23lahl5g6q6hxia/100%25.txt"),
+    ] {
+        key("Home");
+        for _ in 0..down {
+            key("Down");
+        }
+        assert!(key("l").is_empty());
+        assert!(screen().contains(link), "wanted {link} in:\n{}", screen());
+        assert!(key("Esc").is_empty());
+    }
+}
+
 #[test]
 fn a_folder_that_is_not_there_says_so_and_a_long_one_is_read_on_at_its_end() {
     open(vec![folder("a", 1), file("b", 2, "")], vec![]);
