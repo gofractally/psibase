@@ -1,6 +1,8 @@
 // Walks THE APPS' BADGES on the dummy hooks (mock-dist/index.html, built by `yarn mock`), headless, as a person would:
 // the count on each icon, the bell by the account's name, the list it opens ("Alerts") and a press on one of its rows,
-// at a wide window and on a phone, in light and in dark; then with nobody signed in, and where no app says a badge.
+// at a wide window and on a phone, in light and in dark; then with nobody signed in, and where no app says a badge;
+// then at a node that tells the page of no block: one that comes to while the page is open and later tells it again,
+// and one the page starts at (each at a wide window and on a phone, by an account of each kind of name).
 //
 //   node e2e/badges-mock.mjs <chromium|webkit> [the page's file] [a folder for pictures | none]
 //
@@ -14,7 +16,8 @@
 // words. An account is held to be the same as another BY ITS NUMBER.
 //
 // The apps and the chain are played by the strip at the page's foot ("Badges": "Notice", "Count", "Block", "Read";
-// and "Ask", "Ends", "Acts"): those presses are the world's, not a person's in Home, and are not counted as such.
+// and "Ask", "Ends", "Acts", and "Network": Home's own host saying whether it is connected): those presses are the
+// world's, not a person's in Home, and are not counted as such.
 //
 // A check that fails is counted and the walk GOES ON: every check that a fault turns red is said (the planted-fault
 // runs, badges-faults.mjs, read them all; "== part n" is said where a part begins). WALK_STOP=1: each part ends at its
@@ -33,7 +36,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { hashedName, kindOf, numberText, readableName } from "../../../Tokens/ui/e2e/names.mjs";
-import { nothingSaid, signedOut, walk } from "./badges-steps.mjs";
+import { notLive, nothingSaid, signedOut, startsNotLive, walk } from "./badges-steps.mjs";
 import { intoSight, pressOn, until } from "./launcher-steps.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -118,6 +121,23 @@ const SAMPLE = {
     counted: { app: "ipfs", says: ["1", "12", "999", "999+", null] },
     /** An app of the store's list that is not the person's. */
     added: "names",
+    /**
+     * At a node that tells the page of no block: after the first arrival the list opened is `opened`; then ten minutes
+     * of blocks, and the list as it is opened after the next moment (the chain's time is 10 minutes 45 seconds on:
+     * Exchange's notice, stamped at ten minutes, is given).
+     */
+    notLive: {
+        second: [
+            ["exchange", "9", "now"],
+            ["tokens", "100", "10m"],
+            ["tokens", "41", "11m"],
+            ["chat", BIG, "12m"],
+            ["accounts", "7", "15m"],
+            ["mail", "7", "1h"],
+            ["teams", "3", "3h"],
+            ["tokens", "38", "3d"],
+        ],
+    },
 };
 
 let bad = 0;
@@ -203,6 +223,7 @@ const open = async (browser, { width, height, scheme = "light", touch = false, h
             asks: () => strip("page", "mock-ask", "Ask"),
             ends: () => strip("page", "mock-over", "Ends"),
             acts: () => strip("page", "mock-acts", "Acts"),
+            network: () => strip("page", "mock-net", "Network"),
             add: async (app) => {
                 const add = `[data-store-app="${app}"] .app-add`;
                 if (!(await pressOn(t, "#net", "the bar's network button")) || !(await pressOn(t, "#net-store", `"Get more apps"`))) return false;
@@ -228,7 +249,7 @@ const part = (name, options, steps) => async (browser) => {
 /** Who walks: an account whose name its number reads back, one whose number is a hash of its name, and for each another account of the same kind. */
 const readable = { me: readableName("bd7"), other: readableName("ot4") };
 const hashed = { me: hashedName("bd7"), other: hashedName("ot4") };
-const as = (who) => ({ hash: `#as/${encodeURIComponent(who.me)}`, who, counting: SAMPLE.counting });
+const as = (who, state = "") => ({ hash: `#${state}as/${encodeURIComponent(who.me)}`, who, counting: SAMPLE.counting });
 const [DESK, PHONE] = [{ width: 1280, height: 900 }, { width: 390, height: 844, touch: true }];
 
 /** The parts of the walk: each a person's browser of its own, that has kept nothing. */
@@ -239,6 +260,10 @@ const parts = [
     part("390 light, a readable name", { ...PHONE, scheme: "light", tag: "phone-light", ...as(readable) }, walk),
     part("1280, nobody signed in", { ...DESK, hash: "#signed-out", tag: "desk-signed-out" }, signedOut),
     part("390 dark, no app says a badge", { ...PHONE, scheme: "dark", hash: "#badges-none", tag: "phone-none" }, nothingSaid),
+    part("1280 light, the node comes to tell the page of no block, a readable name", { ...DESK, scheme: "light", tag: "desk-light", ...as(readable) }, notLive),
+    part("390 dark, the node comes to tell the page of no block, a hashed name", { ...PHONE, scheme: "dark", tag: "phone-dark", ...as(hashed) }, notLive),
+    part("1280 dark, the page starts at such a node, a hashed name", { ...DESK, scheme: "dark", tag: "desk-dark", ...as(hashed, "not-live/") }, startsNotLive),
+    part("390 light, the page starts at such a node, a readable name", { ...PHONE, scheme: "light", tag: "phone-light", ...as(readable, "not-live/") }, startsNotLive),
 ];
 
 let browser;

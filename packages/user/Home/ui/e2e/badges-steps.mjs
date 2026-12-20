@@ -11,6 +11,11 @@
 // THE PRESSES OF HOME'S OWN ARE COUNTED (`t.pressed`), and so are the questions put to the person (`t.asked()`): the
 // way from the home screen to a notice's place is the bell and the row, and nothing is asked on it.
 //
+// A NODE THAT TELLS THE PAGE OF NO BLOCK (`notLive`, `startsNotLive`): what Home shows is brought up to date at a
+// moment only (the list opened, an app opened), the fuel's line under the account loses its green, and the list's
+// title carries the same line. What the page read and asked for it is the page's own note (`t.badges()`: `headRead`,
+// `asked`): how many times the node's head was read, and each `badge` that was asked.
+//
 // WHAT `t` IS (beside the page, the engine, `check`, `errors`, `names` and `picture`, as launcher-steps.mjs has them):
 //   narrow, scheme   the window is a phone's; the device's scheme ("light" or "dark")
 //   sample           { counts, folder, inside, none, unseen, rows, opened, closed, arrivals, held, counted }: below
@@ -32,6 +37,8 @@
 //                      ends()    that page gives up: the question is over
 //                      acts()    an app submits in the background: Home posts a notice of its own under the bar
 //                      add(app)  the person adds an app in the store, and is back at the home screen
+//                      network() Home's own host says it is not connected any more (the node tells the page of no
+//                                block), or, said again, that it is connected again
 import { icon, pressOn, seen } from "./launcher-steps.mjs";
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -89,10 +96,11 @@ const pointerAway = async (t) => {
 };
 
 // ---------------------------------------------------------------------------------------------------------
-// What is read of the page (reading is not pressing).
+// What is read of the page (reading is not pressing). The readers are handed on (`export`): the walk of Home's own
+// page on a chain reads the same things the same way.
 // ---------------------------------------------------------------------------------------------------------
 /** The icons under `root` as they are drawn (`cells`: what an icon stands in there; the copy of one that is carried stands in none of the screens'): for each its count (null: none is drawn), and where the count, the icon's picture, its "Remove" and its cell are. */
-const iconsNow = (t, root = "#track", cells = ".slot") =>
+export const iconsNow = (t, root = "#track", cells = ".slot") =>
     t.page.evaluate(([root, cells]) => {
         const box = (node) => {
             const b = node.getBoundingClientRect();
@@ -129,7 +137,7 @@ const countsOf = (icons) => Object.fromEntries(icons.filter((one) => one.inFront
 const saysCounts = (t, counts) => Object.entries(counts).map(([key, count]) => `${t.names[key] ?? key} ${count ?? "none"}`).join(", ");
 
 /** The bell as it is drawn in the bar; null: the bar has none. */
-const bellNow = (t) =>
+export const bellNow = (t) =>
     t.page.evaluate(() => {
         const bell = document.getElementById("alerts");
         if (!bell) return null;
@@ -159,7 +167,7 @@ const bellNow = (t) =>
     });
 
 /** The list as it is drawn now: its place, its head, and each row with what it says and where. */
-const listNow = async (t) => {
+export const listNow = async (t) => {
     await pointerAway(t);
     return t.page.evaluate(() => {
         const panel = document.getElementById("panel-alerts");
@@ -223,14 +231,14 @@ const tinted = (list) => list.rows.filter((row) => row.marked && colourOf(row.gr
 const saysRows = (t, rows) => rows.map((row) => `${row.name ?? t.names[row.app] ?? row.app} ${row.ago}`).join(", ");
 
 /** The list has come to rest open (it slides down and comes into view): asked of the browser's own style. */
-const atRest = (t) =>
+export const atRest = (t) =>
     until(t.page, () => {
         const panel = document.getElementById("panel-alerts");
         const style = getComputedStyle(panel);
         return panel.classList.contains("open") && style.opacity === "1" && style.visibility === "visible" && (style.transform === "none" || style.transform === "matrix(1, 0, 0, 1, 0, 0)");
     });
-const isOpen = (t) => t.page.evaluate(() => document.getElementById("panel-alerts").classList.contains("open"));
-const putAway = (t) => until(t.page, () => !document.getElementById("panel-alerts").classList.contains("open"));
+export const isOpen = (t) => t.page.evaluate(() => document.getElementById("panel-alerts").classList.contains("open"));
+export const putAway = (t) => until(t.page, () => !document.getElementById("panel-alerts").classList.contains("open"));
 /** The bell is pressed and its list has come down: what it shows. Null: it did not come down. */
 const openList = async (t) => {
     if (!(await press(t, BELL, "the bell"))) return null;
@@ -248,6 +256,47 @@ const bellSays = async (t, count) => {
 const iconSays = async (t, key, count) => {
     await comes(async () => countsOf(await iconsNow(t))[key] === count);
     return countsOf(await iconsNow(t))[key];
+};
+
+/** The fuel's lines that are drawn in the bar (under the account's name; on a phone under its picture): whether each is without its green, its tip, the colour of its filled part, and where it and that part are. */
+export const fuelLines = (t) =>
+    t.page.evaluate(() => {
+        const box = (node) => {
+            const b = node.getBoundingClientRect();
+            return { left: b.left, top: b.top, right: b.right, bottom: b.bottom, width: b.width, height: b.height };
+        };
+        return [...document.querySelectorAll("#me .fuel")]
+            .filter((line) => line.getClientRects().length > 0)
+            .map((line) => ({ off: line.classList.contains("off"), tip: line.title, ink: getComputedStyle(line.querySelector("i")).backgroundColor, box: box(line), filled: box(line.querySelector("i")) }));
+    });
+/** The line under the title of the list of alerts, as it is drawn; null: the title has none. */
+export const titleLine = (t) =>
+    t.page.evaluate(() => {
+        const head = document.querySelector("#panel-alerts .alerts-head");
+        const line = head?.querySelector(".fuel");
+        if (!head || !line || line.getClientRects().length === 0) return null;
+        const box = (node) => {
+            const b = node.getBoundingClientRect();
+            return { left: b.left, top: b.top, right: b.right, bottom: b.bottom, width: b.width, height: b.height };
+        };
+        // (The title's own word, as it is drawn: the text before the line.)
+        const word = document.createRange();
+        word.selectNodeContents(line.previousSibling);
+        return { off: line.classList.contains("off"), tip: line.title, label: line.getAttribute("aria-label"), role: line.getAttribute("role"), ink: getComputedStyle(line.querySelector("i")).backgroundColor, box: box(line), filled: box(line.querySelector("i")), head: box(head), word: box(word), wordSays: line.previousSibling.textContent };
+    });
+/** The page has drawn what it had to draw (two frames). */
+const drawn = (t) => t.page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+/** How many times each app was asked `badge`, of the asks from `from` on; and whether each was asked as the account signed in. */
+const askedSince = (t, noted, from) => {
+    const asks = noted.asked.slice(from);
+    const times = {};
+    for (const one of asks) times[one.app] = (times[one.app] ?? 0) + 1;
+    return { times, mine: asks.every((one) => t.sameAccount(one.as, t.me)) };
+};
+const eachOnce = (t, since, times = 1) => same(Object.keys(since.times).sort(), [...t.sample.apps].sort()) && Object.values(since.times).every((n) => n === times) && since.mine;
+const saysTimes = (since) => {
+    const counts = Object.values(since.times);
+    return counts.length ? `${counts.length} apps, ${Math.min(...counts)} to ${Math.max(...counts)} times each` : "nobody was asked";
 };
 
 /** A long-press with the mouse on something in sight: down, and held until the icons can be arranged. The button stays DOWN. */
@@ -506,4 +555,178 @@ export async function nothingSaid(t) {
     if (!list) return;
     t.check(same(list.lines, ["Alerts", "No alerts"]) && list.rows.length === 0, `its list says "No alerts" under its head, and not a word more (${list.lines.join(" | ")})`);
     await t.picture("no-alerts");
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// A NODE THAT TELLS THE PAGE OF NO BLOCK (it is at its limit of pages to tell, or the connection to it is lost): what
+// Home shows does not change by itself any more. It is brought up to date AT A MOMENT, and at nothing else: here, the
+// list opened and an app opened. The sign of it is the one Home has for "no network": the fuel's line without its
+// green; the list's title carries the same line while what it lists is as of a moment.
+// ---------------------------------------------------------------------------------------------------------
+/** The title's line is the bar's: the same grey, the tip and the name "No network", under the title's word and as wide as it, filled from end to end. */
+const isTheSign = (line, bar) =>
+    Boolean(line && bar) &&
+    line.off &&
+    line.tip === "No network" &&
+    line.label === "No network" &&
+    line.role === "img" &&
+    line.ink === bar.ink &&
+    line.wordSays === "Alerts" &&
+    inside(line.box, line.head) &&
+    line.box.top >= line.word.bottom - 0.5 &&
+    line.box.top <= line.word.bottom + 8 &&
+    Math.abs(line.box.left - line.word.left) < 1 &&
+    Math.abs(line.box.width - line.word.width) < 1.5 &&
+    line.box.height >= 2 &&
+    line.box.height <= 5 &&
+    Math.abs(line.filled.width - line.box.width) < 0.6;
+const saysLine = (line) => (line ? `${line.off ? "grey" : "green"} ${line.ink}, "${line.tip}", ${round(line.box)} under the word at ${round(line.word)}, filled ${Math.round(line.filled.width)} of ${Math.round(line.box.width)}` : "no line");
+
+/** THE NODE COMES TO TELL THE PAGE OF NO BLOCK WHILE THE PAGE IS OPEN, and later tells it again. Starts at the sample, connected, nothing seen. */
+export async function notLive(t) {
+    const { page, check, sample: s } = t;
+    const name = (app) => t.names[app];
+    const [arrival] = s.arrivals;
+    const [first, second, third] = s.counted.says;
+    t.pressed = 0;
+    const start = await t.badges();
+
+    // ---- CONNECTED: the fuel's line is green and says the fuel; the list's title is the word alone ----
+    const green = await fuelLines(t);
+    check(green.length === 1 && !green[0].off && /^Fuel: \d+%$/.test(green[0].tip) && colourOf(green[0].ink).drawn && green[0].filled.width > 0, `connected, the account has one fuel line in the bar, in its own colour, and its tip says the fuel (${green.map((line) => `${line.off ? "grey" : "green"} ${line.ink} "${line.tip}"`).join("; ") || "none"})`);
+    let list = await openList(t);
+    if (!list) return check(false, "the bell does not open the list");
+    check((await titleLine(t)) === null && same(list.first, { tag: "H2", text: "Alerts" }), `connected, the list's title is the word alone, with no line under it (${saysLine(await titleLine(t))})`);
+    await press(t, BELL, "the bell, to put the list away");
+    await putAway(t);
+    let noted = await t.badges();
+    check(noted.headRead === 0 && noted.asked.length === start.asked.length, `connected, opening the list read nothing of the node and asked no app a second time (${noted.headRead} reads of the head, ${noted.asked.length - start.asked.length} more asks)`);
+    const before = countsOf(await iconsNow(t));
+
+    // ---- THE NODE TELLS THE PAGE OF NO BLOCK: the one sign, and nothing else changes ----
+    await t.world.network();
+    await comes(async () => (await fuelLines(t))[0]?.off === true);
+    const grey = await fuelLines(t);
+    const [was, now] = [green[0], grey[0]];
+    check(grey.length === 1 && now.off && now.tip === "No network" && now.ink !== was.ink && colourOf(now.ink).drawn, `the fuel's line loses its green, and its tip says "No network" (${now ? `${now.off ? "grey" : "green"} ${now.ink} "${now.tip}"` : "no line"}; it was ${was?.ink})`);
+    check(Boolean(now && was) && same(round(now.box), round(was.box)) && Math.abs(now.filled.width - was.filled.width) < 0.6, `the line is where it was and filled as far as it was: the figure is the one last seen (${round(now?.box)}, ${Math.round(now?.filled.width ?? 0)} wide; ${round(was?.box)}, ${Math.round(was?.filled.width ?? 0)} wide)`);
+    await t.picture("not-live-home");
+    noted = await t.badges();
+    let bell = await bellNow(t);
+    check(noted.headRead === 0 && noted.asked.length === start.asked.length && same(countsOf(await iconsNow(t)), before) && bell?.count === null, `by that alone nothing is read, nobody is asked, and what is shown stays as last seen (${noted.headRead} reads, ${noted.asked.length - start.asked.length} more asks, the bell ${bell?.count ?? "with no number"})`);
+
+    // ---- the apps and the chain go on, and nothing of it comes by itself ----
+    await t.world.notice();
+    await t.world.count();
+    await drawn(t);
+    noted = await t.badges();
+    bell = await bellNow(t);
+    check(same(countsOf(await iconsNow(t)), before) && bell?.count === null, `${name(arrival.app)} says a notice and ${name(s.counted.app)} a count: nothing of it reaches the page by itself (${saysCounts(t, countsOf(await iconsNow(t)))}; the bell ${bell?.count ?? "with no number"})`);
+    check(noted.headRead === 0 && noted.asked.length === start.asked.length, `and nothing is read or asked for it: no clock runs (${noted.headRead} reads, ${noted.asked.length - start.asked.length} more asks)`);
+
+    // ---- A MOMENT: THE LIST IS OPENED ----
+    let from = noted.asked.length;
+    list = await openList(t);
+    if (!list) return check(false, "the bell does not open the list");
+    list = await listSays(t, s.opened);
+    check(same(list.rows.map(lineOf), s.opened), `opening the list is a moment: what the apps say now is listed, counted from the node's head as it was read (${saysRows(t, list.rows)})`);
+    noted = await t.badges();
+    let since = askedSince(t, noted, from);
+    check(noted.headRead === 1, `the node's head was read once for it (${noted.headRead})`);
+    check(eachOnce(t, since), `and each of the person's apps was asked once more, as the account that is signed in (${saysTimes(since)})`);
+    let line = await titleLine(t);
+    check(isTheSign(line, (await fuelLines(t))[0]), `the list's title carries the same line as the fuel's: grey, "No network", under the word and as wide as it (${saysLine(line)})`);
+    check(same(list.first, { tag: "H2", text: "Alerts" }) && list.lines[0] === "Alerts", `no sentence says it: the head reads "Alerts" and nothing else ("${list.lines[0]}")`);
+    await t.picture("not-live-alerts");
+    await press(t, BELL, "the bell, to put the list away");
+    await putAway(t);
+    const [paid, filed] = [await iconSays(t, arrival.app, arrival.count), await iconSays(t, s.counted.app, first)];
+    check(paid === arrival.count && filed === first, `and the icons carry what their apps say now: ${name(arrival.app)} ${arrival.count}, ${name(s.counted.app)} ${first} (${paid ?? "none"}, ${filed ?? "none"})`);
+
+    // ---- again nothing comes by itself; THE NEXT MOMENT: AN APP IS OPENED ----
+    await t.world.count();
+    await t.world.block();
+    await drawn(t);
+    noted = await t.badges();
+    bell = await bellNow(t);
+    check((await iconSays(t, s.counted.app, first)) === first && bell?.count === null && noted.headRead === 1, `${name(s.counted.app)} says another count and ten minutes of blocks pass: nothing changes, and nothing is read (${name(s.counted.app)} ${countsOf(await iconsNow(t))[s.counted.app] ?? "none"}, ${noted.headRead} reads)`);
+    from = noted.asked.length;
+    const opens = s.pressed[1].app;
+    if (!(await press(t, icon(opens), `${name(opens)}'s icon`))) return;
+    await until(page, () => !document.getElementById("mock-app").hidden);
+    await comes(async () => (await t.badges()).asked.length >= from + s.apps.length);
+    noted = await t.badges();
+    since = askedSince(t, noted, from);
+    check(noted.headRead === 2 && eachOnce(t, since), `an app opened is a moment: the head is read once more, and each app is asked once more (${noted.headRead} reads; ${saysTimes(since)})`);
+    await t.goHome();
+    bell = await bellSays(t, "1");
+    const filedNow = await iconSays(t, s.counted.app, second);
+    check(filedNow === second && bell?.count === "1", `back at the home screen ${name(s.counted.app)} carries ${second}, and the bell counts the notice that ${name(s.held.app)} held back until the chain's time reached it (${filedNow ?? "none"}; the bell ${bell?.count ?? "with no number"})`);
+    noted = await t.badges();
+    check(noted.headRead === 2 && noted.asked.length === from + s.apps.length, `going back to the home screen is no moment: nothing is read and nobody is asked for it (${noted.headRead} reads, ${noted.asked.length - from - s.apps.length} more asks)`);
+
+    // ---- the list again: how long ago is counted from the head as it was read ----
+    from = noted.asked.length;
+    list = await openList(t);
+    if (!list) return;
+    list = await listSays(t, s.notLive.second);
+    check(same(list.rows.map(lineOf), s.notLive.second), `the list counts how long ago from the head's time as it was read at the moment, and lists the notice that was held back (${saysRows(t, list.rows)})`);
+    line = await titleLine(t);
+    check(isTheSign(line, (await fuelLines(t))[0]), `its title still carries the line (${saysLine(line)})`);
+    await comes(async () => (await t.badges()).asked.length >= from + s.apps.length);
+    noted = await t.badges();
+    since = askedSince(t, noted, from);
+    check(noted.headRead === 3 && eachOnce(t, since), `and that opening was a moment too: one more read, each app once more (${noted.headRead} reads; ${saysTimes(since)})`);
+    await press(t, BELL, "the bell, to put the list away");
+    await putAway(t);
+
+    // ---- THE NODE TELLS THE PAGE AGAIN: everything comes by itself, and nobody is asked for it ----
+    await t.world.count();
+    await drawn(t);
+    check((await iconSays(t, s.counted.app, second)) === second, `${name(s.counted.app)} says yet another count: not shown (${countsOf(await iconsNow(t))[s.counted.app] ?? "none"})`);
+    from = (await t.badges()).asked.length;
+    await t.world.network();
+    await comes(async () => (await fuelLines(t))[0]?.off === false);
+    const back = await fuelLines(t);
+    check(back.length === 1 && !back[0].off && back[0].tip === was.tip && back[0].ink === was.ink, `connected again, the fuel's line is green and its tip says the fuel (${back[0] ? `${back[0].off ? "grey" : "green"} ${back[0].ink} "${back[0].tip}"` : "no line"})`);
+    const filedBack = await iconSays(t, s.counted.app, third);
+    noted = await t.badges();
+    check(filedBack === third && noted.asked.length === from && noted.headRead === 3, `and what the apps hold comes by itself, with no press: ${name(s.counted.app)} ${third}; nobody was asked for it and nothing was read (${filedBack ?? "none"}, ${noted.asked.length - from} more asks, ${noted.headRead} reads)`);
+    list = await openList(t);
+    if (!list) return;
+    noted = await t.badges();
+    check((await titleLine(t)) === null && noted.asked.length === from && noted.headRead === 3, `the list's title is the word alone again, and opening it reads nothing and asks nobody (${saysLine(await titleLine(t))}, ${noted.asked.length - from} more asks, ${noted.headRead} reads)`);
+    await t.picture("live-again-alerts");
+    since = askedSince(t, noted, 0);
+    check(eachOnce(t, since, 4), `in all, each app was asked when the page started and once at each of the three moments, and at nothing else (${saysTimes(since)})`);
+    check(t.errors.length === 0, `no error in the page, and nothing asked of anywhere ${t.errors.join(" | ")}`);
+    console.log(`     (${t.pressed} presses of Home's own in this part)`);
+}
+
+/** THE PAGE STARTS AT SUCH A NODE: the head is read once for the start, each app is asked once, and what is shown is as of that moment. */
+export async function startsNotLive(t) {
+    const { check, sample: s } = t;
+    t.pressed = 0;
+    const lines = await fuelLines(t);
+    check(lines.length === 1 && lines[0].off && lines[0].tip === "No network", `from the first the fuel's line is without its green, and its tip says "No network" (${lines.map((line) => `${line.off ? "grey" : "green"} "${line.tip}"`).join("; ") || "none"})`);
+    let noted = await t.badges();
+    let since = askedSince(t, noted, 0);
+    check(noted.headRead === 1 && eachOnce(t, since), `the page's start is a moment: the node's head was read once, and each of the person's apps asked once, as the account that is signed in (${noted.headRead} reads; ${saysTimes(since)})`);
+    const counts = countsOf(await iconsNow(t));
+    const bell = await bellNow(t);
+    check(Object.entries(s.counts).every(([key, count]) => counts[key] === count) && bell?.count === String(s.unseen), `the icons and the bell say what the apps said then: ${saysCounts(t, s.counts)}; the bell ${s.unseen} (${saysCounts(t, Object.fromEntries(Object.keys(s.counts).map((key) => [key, counts[key]])))}; the bell ${bell?.count ?? "with no number"})`);
+    await t.picture("starts-not-live-home");
+    const from = noted.asked.length;
+    let list = await openList(t);
+    if (!list) return check(false, "the bell does not open the list");
+    list = await listSays(t, s.rows.map((row) => [row.app, row.id, row.ago]));
+    check(same(list.rows.map(lineOf), s.rows.map((row) => [row.app, row.id, row.ago])), `the list is the apps' notices as they were said (${saysRows(t, list.rows)})`);
+    const line = await titleLine(t);
+    check(isTheSign(line, (await fuelLines(t))[0]), `and its title carries the fuel's grey line: grey, "No network", under the word and as wide as it (${saysLine(line)})`);
+    await comes(async () => (await t.badges()).asked.length >= from + s.apps.length);
+    noted = await t.badges();
+    since = askedSince(t, noted, from);
+    check(noted.headRead === 2 && eachOnce(t, since), `opening it was the second moment: one more read of the head, each app asked once more (${noted.headRead} reads; ${saysTimes(since)})`);
+    await t.picture("starts-not-live-alerts");
+    check(t.errors.length === 0, `no error in the page, and nothing asked of anywhere ${t.errors.join(" | ")}`);
 }
