@@ -1,5 +1,7 @@
 // The event socket made again for a NEW TOKEN (`reconnect`): that is not a
 // failure of the connection, and nobody is told that something was lost.
+// And WHEN IT SAYS `live`: when the node says the socket is subscribed, and
+// not when the node merely answers (it answers a socket it will not keep too).
 import { describe, expect, it } from "vitest";
 
 import { type SocketLike, type SocketState, createEventSocket } from "./events";
@@ -11,13 +13,16 @@ const setup = () => {
     const timers: { run: () => void; ms: number }[] = [];
     const states: SocketState[] = [];
     const ended: string[] = [];
+    const answers: string[] = [];
     let token = "first";
     /** What whoever is told of an ended subscription does in the same turn. */
     const then: { onEnded?: (sub: number) => void } = {};
+    /** What the played bytes of a message stand for; bytes that stand for nothing are the node's word that the socket is subscribed. */
+    const messages = new WeakMap<object, unknown>();
     const socket = createEventSocket(
         {
             // What is sent is kept as it was given: the packing is the codec's own test.
-            codec: { pack: (request: unknown) => request, unpack: () => ({ type: "subscribed" }), blockEvent: () => undefined } as never,
+            codec: { pack: (request: unknown) => request, unpack: (data: ArrayBuffer) => messages.get(data) ?? { type: "subscribed", block: 0 }, blockEvent: () => undefined } as never,
             accountNumber: () => 1n,
             connect: () => {
                 const fake: Fake = {
@@ -41,7 +46,7 @@ const setup = () => {
         {
             state: (s) => states.push(s),
             head: () => undefined,
-            answer: () => undefined,
+            answer: (sub, block) => void answers.push(`${sub} at ${block}`),
             events: () => undefined,
             ended: (sub, reason) => {
                 ended.push(`${sub} ${reason}`);
@@ -49,13 +54,25 @@ const setup = () => {
             },
         },
     );
-    /** A connection that is open and has spoken: the socket is live. */
+    /** A connection that is open and that the node said is subscribed: the socket is live. */
     const live = (fake: Fake) => {
         fake.onopen!({});
         fake.onmessage!({ data: new ArrayBuffer(1) });
     };
-    return { socket, made, timers, states, ended, then, setToken: (t: string) => (token = t), live };
+    /** The node says `message` on `fake`. */
+    const say = (fake: Fake, message: unknown) => {
+        const data = new ArrayBuffer(1);
+        messages.set(data, message);
+        fake.onmessage!({ data });
+    };
+    /** The node's answer to the query of `sub`, as of `block`. */
+    const answer = (fake: Fake, sub: number, block: number) => say(fake, { type: "result", sub, block, status: 200, body: new Uint8Array([1]) });
+    return { socket, made, timers, states, ended, answers, then, setToken: (t: string) => (token = t), live, say, answer };
 };
+
+/** What a node at its limit of subscribers closes a socket with, and what the host says of it. */
+const FULL = { code: 1013, reason: "too many subscribers" };
+const NO_PLACE = "no-place: the node is busy (too many subscribers): what is shown is not live";
 
 describe("the event socket made again for a new token", () => {
     it("closes the connection that was told the old token and makes another AT ONCE, which says the new one: no pause, and the state told is `connecting`, never `stale`", () => {
@@ -122,5 +139,69 @@ describe("the event socket made again for a new token", () => {
         s.timers[0].run();
         s.made[1].onopen!({});
         expect(s.made[1].sent.map((m) => m.query?.sub).filter(Boolean)).toEqual([2]);
+    });
+});
+
+describe("when the event socket says `live`", () => {
+    it("an answer does not say it (the node answers a socket it will not keep too); the node's word that the socket is subscribed does, once", () => {
+        const s = setup();
+        s.socket.subscribe(1, "tokens", "{ q }");
+        s.made[0].onopen!({});
+        s.answer(s.made[0], 1, 7);
+        // The answer is passed on as ever: it stands, whatever becomes of the connection.
+        expect(s.answers).toEqual(["1 at 7"]);
+        expect(s.states).toEqual([{ status: "connecting" }]);
+        s.say(s.made[0], { type: "subscribed", block: 7 });
+        expect(s.states).toEqual([{ status: "connecting" }, { status: "live" }]);
+        // (Said when it becomes true, not with each message after.)
+        s.say(s.made[0], { type: "subscribed", block: 8 });
+        s.answer(s.made[0], 1, 8);
+        expect(s.states).toEqual([{ status: "connecting" }, { status: "live" }]);
+    });
+
+    it("a node at its limit answers and then closes with 1013: `live` is never said, the state goes from `connecting` to `not live`", () => {
+        const s = setup();
+        s.socket.subscribe(1, "tokens", "{ q }");
+        s.made[0].onopen!({});
+        s.answer(s.made[0], 1, 7);
+        s.made[0].onclose!(FULL);
+        expect(s.states).toEqual([{ status: "connecting" }, { status: "not live", reason: NO_PLACE }]);
+        // What was subscribed ends with that reason: its answer stands as a snapshot.
+        expect(s.answers).toEqual(["1 at 7"]);
+        expect(s.ended).toEqual([`1 ${NO_PLACE}`]);
+    });
+
+    it("a connection on which no query was asked (the head alone) is `live` when the node says it is subscribed: the block's subscription is one", () => {
+        const s = setup();
+        s.socket.start();
+        s.made[0].onopen!({});
+        expect(s.states).toEqual([{ status: "connecting" }]);
+        s.say(s.made[0], { type: "subscribed", block: 3 });
+        expect(s.states).toEqual([{ status: "connecting" }, { status: "live" }]);
+    });
+
+    it("the node's close for having no place is not a failure of the connection: the pause after a drop that follows is the first one's (1 s)", () => {
+        const s = setup();
+        s.socket.subscribe(1, "tokens", "{ q }");
+        s.made[0].onopen!({});
+        s.answer(s.made[0], 1, 7);
+        s.made[0].onclose!(FULL);
+        s.timers.at(-1)!.run();
+        s.made[1].onopen!({});
+        s.made[1].onclose!({ code: 1006 });
+        expect(s.timers.at(-1)!.ms).toBe(1000);
+    });
+
+    it("a connection the node said is subscribed ends the count of failures: the pause after its drop is the first one's again", () => {
+        const s = setup();
+        s.socket.subscribe(1, "tokens", "{ q }");
+        s.made[0].onclose!({ code: 1006 });
+        s.timers.at(-1)!.run();
+        s.made[1].onclose!({ code: 1006 });
+        expect(s.timers.map((t) => t.ms)).toEqual([1000, 2000]);
+        s.timers.at(-1)!.run();
+        s.live(s.made[2]);
+        s.made[2].onclose!({ code: 1006 });
+        expect(s.timers.map((t) => t.ms)).toEqual([1000, 2000, 1000]);
     });
 });

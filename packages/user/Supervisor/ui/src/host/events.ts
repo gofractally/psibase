@@ -19,6 +19,20 @@
 //     live", and the next attempt waits 30 to 60 s;
 //   - the chain switched forks (`EventsReset`), or the node no longer keeps
 //     the blocks since the answer (`EventsGap`): the socket stays.
+//
+// THE STATE that is told (`SocketState`):
+//   "connecting"  a connection is being made, or is made and the node has
+//                 not said yet that it is subscribed;
+//   "live"        THE NODE SAID THIS SOCKET IS SUBSCRIBED (`EventsSubscribed`,
+//                 its answer to the block's subscription, which every
+//                 connection asks first): events follow. An answer to a
+//                 query does not say so: a node at its limit answers too,
+//                 and then closes. A connection on which no query was
+//                 asked (the head alone) is live the same way: the block's
+//                 subscription is one, and a socket the node subscribed
+//                 stays subscribed for the queries asked on it later;
+//   "stale"       the connection dropped: it is made again after the pause;
+//   "not live"    the node closed it for having no place (1013).
 import { failure } from "./failure";
 import { BLOCK_EVENT_BIT, type Codec, KIND_UI } from "./codec";
 
@@ -109,7 +123,8 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         open = false;
         live = false;
         endAll(reason);
-        failures += 1;
+        // (The node's close for having no place is no failure of the connection: it does not lengthen the pause after a drop.)
+        if (!notLive) failures += 1;
         const random = (deps.random ?? Math.random)();
         const pause = notLive
             ? 30_000 + Math.floor(random * 30_000)
@@ -125,13 +140,17 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         } catch {
             return; // none of the known messages
         }
-        if (!live) {
-            live = true;
-            failures = 0;
-            on.state({ status: "live" });
-        }
         switch (message.type) {
             case "subscribed":
+                // THE NODE'S WORD THAT THIS SOCKET IS SUBSCRIBED: its answer to the block's subscription, which is
+                // the first thing asked on every connection (`opened`). Only now is the state "live". A socket the
+                // node has no place for is told nothing of the kind: its queries are answered (`result`, below) and
+                // it is closed with 1013, so an answer says nothing of whether events will follow.
+                if (!live) {
+                    live = true;
+                    failures = 0;
+                    on.state({ status: "live" });
+                }
                 return;
             case "result":
                 if (wanted.has(message.sub)) on.answer(message.sub, message.block, message.status, message.body);
