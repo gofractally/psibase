@@ -1837,7 +1837,7 @@ fn the_streams_hold_no_default() {
     assert_eq!(written, WRITTEN);
     let first = first.expect("a first failure");
     assert!(
-        first.contains("erin owes 1194295 of token 1 of market 2 with collateral 16005")
+        first.contains("erin owes 1211354 of token 1 of market 2 with collateral 16132")
             && first.contains("seed 12, flavour 5, step 567"),
         "{first}"
     );
@@ -1870,13 +1870,20 @@ fn the_streams_hold_no_default() {
 // [465, 592, 2, 73, 1, 0, 36, 21, 0, 0], [474, 635, 7, 132, 0, 0, 47, 21, 0, 0] and
 // [429, 324, 0, 0, 0, 0, 20, 22, 0, 255]: fewer cover steps in each (18, 3, 2 and 2), nothing
 // more short and nothing more booked. Under the rules as they stand no figure moved.
-const WRITTEN: [u64; 10] = [490, 1_179, 21, 240_303, 18, 416, 56, 0, 0, 0];
-const PART_ONE: [u64; 10] = [465, 589, 2, 73, 1, 0, 36, 21, 0, 0];
+// 19 Dec, ruling C (the slice's cut, reading (alpha), the debt limit of the reserve above its
+// floor, K1c after a paying slice), shape (a) and C4b's tokens test, in force in every row:
+// the four rows that plant something off were [490, 1_179, 21, 240_303, 18, 416, 56, 0, 0, 0],
+// [465, 589, 2, 73, 1, 0, 36, 21, 0, 0], [474, 633, 7, 132, 0, 0, 47, 21, 0, 0] and
+// [429, 322, 0, 0, 0, 0, 20, 21, 0, 255], and the first failure of the first row was erin
+// owing 1,194,295 with collateral 16,005 (the same seed, flavour and step). Under the rules
+// as they stand NO FIGURE MOVED: nothing short, nothing booked, as before.
+const WRITTEN: [u64; 10] = [489, 1_152, 19, 240_303, 26, 377, 55, 0, 0, 0];
+const PART_ONE: [u64; 10] = [466, 596, 2, 73, 1, 0, 34, 24, 0, 0];
 // 19 Dec (a cover made ahead pays the pool, K1b (b)): 222 cover steps, 22 of a whole debt,
 // where 223 and 23 while the sender was paid; nothing short, nothing booked, as before.
 const THE_RULES: [u64; 10] = [426, 255, 0, 0, 0, 0, 28, 1, 0, 246];
-const LEAST_OFF: [u64; 10] = [474, 633, 7, 132, 0, 0, 47, 21, 0, 0];
-const TENTH: [u64; 10] = [429, 322, 0, 0, 0, 0, 20, 21, 0, 255];
+const LEAST_OFF: [u64; 10] = [475, 659, 7, 132, 0, 0, 47, 23, 0, 0];
+const TENTH: [u64; 10] = [428, 322, 0, 0, 0, 0, 21, 21, 0, 255];
 // 19 Dec, the 22:30 decision, E (what is taken out makes K1's covers first and is accepted
 // with nothing moved while somebody is still outside; `covers come first` is said by no
 // action), in force in every row: the five rows were

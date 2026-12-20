@@ -1255,6 +1255,18 @@ impl Run {
             self.x2.sweeping = false;
         }
         let (x, y) = (self.m.markets[&mk].x, self.m.markets[&mk].y);
+        // C3's "at its limit" reads the debt limit as 9m does (19 Dec, ruling C (3)): of what
+        // the pool can sell. PLANTED (DebtLimitOfReserve): of the whole reserve.
+        let bp = self.m.markets[&mk].bp;
+        let whole = f.has(Fault::DebtLimitOfReserve);
+        let can_sell = |t: usize| {
+            let r = [x, y][t];
+            if whole {
+                r
+            } else {
+                crate::debt::sellable(r, crate::debt::floor_of(bp, t))
+            }
+        };
         let borrow = self.m.s2.is_open(bit::BORROW) && !f.has(Fault::RateBeforeBorrow);
         let since = self.m.s2.borrow_since;
         let Some(m2) = self.m.s2.markets.get_mut(&mk) else {
@@ -1296,8 +1308,17 @@ impl Run {
             // C4: interest, at the rate before this step's C3.
             // PLANTED (InterestAfterStep): at the rate C3 is about to leave.
             let charged = if f.has(Fault::InterestAfterStep) && borrow {
-                crate::debt::rate_after(d.rate, d.stepped, now, d.sd, [x, y][t], d.notice_until, &p)
-                    .0
+                crate::debt::rate_after(
+                    d.rate,
+                    d.stepped,
+                    now,
+                    d.sd,
+                    [x, y][t],
+                    can_sell(t),
+                    d.notice_until,
+                    &p,
+                )
+                .0
             } else {
                 d.rate
             };
@@ -1402,8 +1423,16 @@ impl Run {
                 } else {
                     now
                 };
-                (d.rate, d.stepped) =
-                    crate::debt::rate_after(d.rate, d.stepped, to, d.sd, r, d.notice_until, &p);
+                (d.rate, d.stepped) = crate::debt::rate_after(
+                    d.rate,
+                    d.stepped,
+                    to,
+                    d.sd,
+                    r,
+                    can_sell(t),
+                    d.notice_until,
+                    &p,
+                );
             }
         }
         let opened = m2.slow;
@@ -1413,7 +1442,7 @@ impl Run {
         }
         self.x2.clock.push(mk);
         // C5.
-        self.slice(mk, None)?;
+        let paid = self.slice(mk, None)?;
         // C6.
         self.c6(mk);
         // K1c (run 5, the coordinator's 22:30 decision, A): K1 follows the interest in every
@@ -1425,7 +1454,12 @@ impl Run {
         // row pays the penalty; the reward's part of it comes back to him).
         // PLANTED (ClockPassesOwn): the rule before: the sender's own is passed over.
         // PLANTED (ClockNoCover): the rule before: a clock step sends nothing.
-        if charged_any && self.m.s2.is_open(bit::COVER) && !f.has(Fault::ClockNoCover) {
+        // K1c (b) (19 Dec, the coordinator's ruling C (2)): K1 follows a clock step whose
+        // slice PAID as it follows one that charged interest; once, if both happened. A cover
+        // the pool's thinning makes due is made in the clock step whose slice made it due.
+        // PLANTED (ClockK1ChargedOnly): the rule before: only a step whose interest was due.
+        let due = charged_any || (paid > 0 && !f.has(Fault::ClockK1ChargedOnly));
+        if due && self.m.s2.is_open(bit::COVER) && !f.has(Fault::ClockNoCover) {
             let (sent, steps) = (self.transfers.len(), self.x2.covers.len());
             self.k1_steps(mk, f.has(Fault::ClockPassesOwn))?;
             self.x2.clock_k1.0 += self.transfers.len() - sent;
@@ -1495,29 +1529,28 @@ impl Run {
                 }
             }
         };
-        // The most that leaves the reserves at their floors and what is lent within the
-        // debt limit of each (run 5, the coordinator's 22:30 decision, C: a slice keeps to
-        // `SD[t] * 1,000,000 <= debt_limit_ppm * R[t]`, as a borrow does; what it cannot
-        // take waits in the queue).
-        // PLANTED (SliceIgnoresDebtLimit): down to what is lent, the rule before.
-        let sd = [m2.debt[0].sd, m2.debt[1].sd];
-        let limit = if f.has(Fault::SliceIgnoresDebtLimit) {
-            PPM as u128
-        } else {
-            p.debt_limit_ppm as u128
-        };
+        // THE CUT (19 Dec, the coordinator's ruling C: A SLICE IS CUT TO THE LARGEST AFTER
+        // WHICH I16 STILL HOLDS, and the debt limit reads what the pool can sell). The most
+        // shares `n` with `ok(n)` (`Model::slice_fits`): the reserves at their floors; what is
+        // lent within the debt limit of each reserve ABOVE ITS FLOOR; the weakest position of
+        // each token able to be covered in full (C4b's own test), at the average and at the
+        // pool as it stands. `ok(n)`: all; not `ok(0)`: nothing; else the bounded search
+        // (`largest`, at most 64 probes after the two). What is read is read ONCE before the
+        // search (`Model::slice_cut`): the probes are arithmetic. What a slice cannot take
+        // waits in the queue and earns, as at the debt limit before.
+        // PLANTED (SliceIgnoresDebtLimit): down to what is lent. (SliceUnaskedI16): the
+        // weakest are not asked. (DebtLimitOfReserve): the limit of the whole reserve.
         if !f.has(Fault::SliceIgnoresFloor) {
+            let cut = self.m.slice_cut(mk);
             n = largest(n, |n| {
                 let (x, y) = (m.x - part(m.x, n, m.t), m.y - part(m.y, n, m.t));
-                x as u128 >= min_x(m.bp)
-                    && y >= MIN_Y
-                    && sd[0] as u128 * PPM as u128 <= limit * x as u128
-                    && sd[1] as u128 * PPM as u128 <= limit * y as u128
+                self.m.slice_fits(mk, &cut, x, y)
             });
         }
         if n == 0 {
             return Ok(0);
         }
+        let m2 = self.m.s2.markets.get_mut(&mk).expect("market");
         // The split: pro rata to the shares waiting; the shares that leaves
         // over, one each to the oldest generations first.
         let mut parts: Vec<u64> = if f.has(Fault::SliceOldestOnly) {

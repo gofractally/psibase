@@ -2242,15 +2242,22 @@ const WORST_WEAKEST: [(u32, i128, i128); 20] = [
     (9, -512_647, -20_517),
 ];
 /// (cover steps, K6 booked, unpaid in the end, the founder and mal, ann), two settings by four shapes.
+/// (RE-PINNED 19 Dec, ruling C: the slices are cut where the debt limit of the reserve ABOVE
+/// ITS FLOOR holds and where the weakest can still be covered; the founder is paid a little
+/// later and the attackers' and ann's figures move by a few hundred atoms. The cover steps
+/// are as many as before, and nothing is booked or left unpaid in any. Before:
+/// (63, 0, 0, 15,737,514, -15,843,889), (149, .., 15,142,007, -15,251,529),
+/// (149, .., 15,147,673, -15,256,773), (149, .., 15,132,744, -15,242,008),
+/// (22, .., -641,605, -1,022,254), (52, .., 674,855, -995,036) twice, (52, .., 674,817, -995,036).)
 const WORST_DRAINS: [(u32, u64, u64, i128, i128); 8] = [
-    (63, 0, 0, 15_737_514, -15_843_889),
-    (149, 0, 0, 15_142_007, -15_251_529),
-    (149, 0, 0, 15_147_673, -15_256_773),
-    (149, 0, 0, 15_132_744, -15_242_008),
-    (22, 0, 0, -641_605, -1_022_254),
-    (52, 0, 0, 674_855, -995_036),
-    (52, 0, 0, 674_855, -995_036),
-    (52, 0, 0, 674_817, -995_036),
+    (63, 0, 0, 15_737_885, -15_844_260),
+    (149, 0, 0, 15_142_223, -15_251_743),
+    (149, 0, 0, 15_147_819, -15_256_918),
+    (149, 0, 0, 15_137_879, -15_247_171),
+    (22, 0, 0, -641_756, -1_022_254),
+    (52, 0, 0, 674_861, -995_036),
+    (52, 0, 0, 674_861, -995_036),
+    (52, 0, 0, 674_824, -995_036),
 ];
 /// `adv_cover_worst_price_in_a_fall`: (blocks apart, the pin, most outside at once, the longest
 /// any stood outside in seconds), three gaps by four shapes.

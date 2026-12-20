@@ -1817,6 +1817,19 @@ fn debts() -> Vec<(String, Value)> {
     );
     out.push(
         margins(
+            s2("creation-debt-limit-floor", &["M4", "9m", "21"], "M4 (d) OF THE RESERVE ABOVE ITS FLOOR (19 Dec, the coordinator's ruling C (3): one reading of the debt limit, of what the pool can sell). With `debt_limit_ppm` 2,000 dave sells base that he borrows: what is lent of base may not pass 0.2% of the base reserve LESS ITS FLOOR, the reserve as his own sale leaves it: 2,003,983 lent (the 2,001,981 sold and the fee's 2,002) against 1,002,001,981 less the floor's 10,000. One atom more sold is `over the debt limit`. (The limit of the whole reserve, the reading before, accepts 20 atoms more: the floor's 0.2%.)", DEBT).usual(),
+            "dave",
+        )
+        .step("dave", to_margin(1, 2, 1_000_000_000))
+        .step("ex", set_params(1, &[("debtLimitPpm", 2_000)]))
+        .then(|v| {
+            let n = v.most("dave", 200_000, 5_000_000, |n| take_m(1, SELL, n, ANY_SELL, 0));
+            vec![("dave", take_m(1, SELL, n + 1, ANY_SELL, 0)), ("dave", take_m(1, SELL, n, ANY_SELL, 0))]
+        })
+        .done(),
+    );
+    out.push(
+        margins(
             long(s2("creation-protect-weakest", &["M4", "9m", "21", "M3"], "M4 (g). Carol takes collateral back to the atom at which she is still inside her line: she is the weakest, and inside. Any new debt raises `SD` and would put her outside. With `protect_weakest` on, bob's borrow is refused `over the margin limit`; with it off (the default) the same borrow is accepted. RUN 5, POINT 6 (K1b): accepted, and carol is covered FIRST, at the state before it, by the least that leaves her inside after bob's legs (`covers` 1 in his answer).", DEBT).usual(), "carol", 1_000_000, 2_000_000)
                 .then(|v| {
                     let n = v.most("carol", 1, 3_000_000, |n| to_spot(1, 1, n));
@@ -3007,7 +3020,7 @@ fn dues() -> Vec<(String, Value)> {
     );
     let emptied = 7_777_621;
     out.push(
-        margins(lent_start(s2("due-cover-excess", &["24", "I19", "K4", "K1", "I1'", "I9"], "THE COVER THAT FAILED NOW SUCCEEDS, ITS EXCESS OWED (19 Dec; the finding `an emptied pool row stops the market`, ended by the due figure: K4, rule 24, I19). The lent-out market of `lend-earn-pool-lent-out` with a small position beside bob's: carol puts in 2,000,000 base, buys 100,000 base on borrowed quote, repays most of it with a deposit of 9,911,004 quote and takes 2,083,000 base out. Alice leaves and claims; three thirty-day clock steps carry the debt past the row. DAVE EMPTIES THE ROW: `claim` 2 is paid 843,746,303; his `enterInProportion` of 443,623,112 quote (3,617,395 base and 443,623,085 quote go in) puts in what `claim` 1 then takes, 843,746,303: the POOL row holds 12 atoms of quote. 1,084,473 s later alice's `poke` charges the interest and K1 covers carol, who is outside her line by then: 3,293 of her base are sold to the pool for 329,327 quote (3,299 base leave her margin row with the fee and the penalty; the reward, 1, goes to alice); 329,228 repay her whole debt without leaving the row, and THE EXCESS, 99, IS MORE THAN THE ROW HOLDS: IT IS OWED TO HER (`DUE[quote]` 99 and her position's `due` 99; `held` is not raised: 13,700 base, 0 quote; no transfer). Until today that transfer failed in the ledger, and with it every action that makes the market's clock step, for good. THE MARKET GOES ON. Bob's margin `take` in the same block is refused in its own rule's words, `pool is lent out` (rule 9m: the borrow is the take's means and the row does not hold it). Carol takes all her collateral out, `toSpot` 13,700 base: a due figure is neither collateral nor set against debt, and her position row stays for it. Her `claimDue(1)` is `pool is lent out` (12 beside 99). Bob's deposit of 1,000 quote repays into the row; her `claimDue` is paid 99 (data word `due`); again: `nothing to claim`. (An excess the row holds is paid as before: the typed test `an_emptied_pool_row_does_not_stop_the_market` has both, second by second.)", LENDS), bid, bid), "carol")
+        margins(lent_start(s2("due-cover-excess", &["24", "I19", "K4", "K1", "I1'", "I9"], "THE COVER THAT FAILED NOW SUCCEEDS, ITS EXCESS OWED (19 Dec; the finding `an emptied pool row stops the market`, ended by the due figure: K4, rule 24, I19). The lent-out market of `lend-earn-pool-lent-out` with a small position beside bob's: carol puts in 2,000,000 base, buys 100,000 base on borrowed quote, repays most of it with a deposit of 9,911,004 quote and takes 2,083,000 base out. Alice leaves and claims; three thirty-day clock steps carry the debt past the row. DAVE EMPTIES THE ROW: `claim` 2 is paid 843,746,303; his `enterInProportion` of 443,621,090 quote (3,617,379 base and 443,621,054 quote go in) puts in what `claim` 1 then takes, 843,746,303: the POOL row holds 82 atoms of quote. 1,084,473 s later alice's `poke` charges the interest and K1 covers carol, who is outside her line by then: 3,293 of her base are sold to the pool for 329,327 quote (3,299 base leave her margin row with the fee and the penalty; the reward, 1, goes to alice); 329,228 repay her whole debt without leaving the row, and THE EXCESS, 99, IS MORE THAN THE ROW HOLDS: IT IS OWED TO HER (`DUE[quote]` 99 and her position's `due` 99; `held` is not raised: 13,700 base, 0 quote; no transfer). Until today that transfer failed in the ledger, and with it every action that makes the market's clock step, for good. THE MARKET GOES ON. Bob's margin `take` in the same block is refused in its own rule's words, `pool is lent out` (rule 9m: the borrow is the take's means and the row does not hold it). Carol takes all her collateral out, `toSpot` 13,700 base: a due figure is neither collateral nor set against debt, and her position row stays for it. Her `claimDue(1)` is `pool is lent out` (82 beside 99). Bob's deposit of 1,000 quote repays into the row; her `claimDue` is paid 99 (data word `due`); again: `nothing to claim`. (An excess the row holds is paid as before: the typed test `an_emptied_pool_row_does_not_stop_the_market` has both, second by second.) 19 DEC, RULING C (3), ONE READING OF THE DEBT LIMIT: the slices of this market stop 2,101 quote atoms sooner (the limit is of the reserve above its floor) and the row holds as much more before dave's entry. The entry was 443,623,112 and left the row 12 atoms; it is made 2,022 smaller so that the row is again all but emptied (82) and the excess of 99 is owed as before.", LENDS), bid, bid), "carol")
             .step("carol", to_margin(1, 1, 2_000_000))
             .step("carol", take_m(1, BUY, 100_000, ANY_BUY, 0))
             .step("carol", to_margin(1, 2, 9_911_004))
@@ -3026,7 +3039,7 @@ fn dues() -> Vec<(String, Value)> {
             .same()
             .step("dave", claim(2))
             .same()
-            .step("dave", enter_in(1, 2, 443_623_112, u64::MAX))
+            .step("dave", enter_in(1, 2, 443_621_090, u64::MAX))
             .same()
             .step("dave", claim(1))
             .at(emptied + 1_084_473)
