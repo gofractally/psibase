@@ -347,6 +347,16 @@ impl World {
             ("key-roots", "key_of") => {
                 let (account, app): (String, String) = psio::from_pssz(&envelope.body).unwrap();
                 assert_eq!(app, APP, "a key in another app was asked for");
+                // (As the key directory itself: it takes an account's NAME and no other text.)
+                if roots::number_of(&account).is_none() {
+                    broker::reply(
+                        plugin,
+                        id,
+                        psibase_client_plugin::envelope::ERROR,
+                        psio::to_pssz(&format!("{account:?} is not an account name")),
+                    );
+                    return;
+                }
                 psio::to_pssz(&self.key_of(&account))
             }
             ("ipfs", "app_read") => {

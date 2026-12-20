@@ -38,35 +38,25 @@ pub const MAX_OUTBOX: usize = 1_000_000;
 /// The folder of the app's folder that the outbox files are in.
 pub const OUT_FOLDER: &str = "to";
 
-/// THE NAME OF AN ACCOUNT'S FILE in [`OUT_FOLDER`], made from the account's
-/// NUMBER: one text however the account was written (its name, or the `#`
-/// text of its number). Whoever writes the file and whoever reads it make
-/// its name here and nowhere else.
-///
-/// A readable account's is its name, which a person can read in their
-/// files. A hashed account's is `_` and the 13 characters of its number's
-/// text: the number's own text starts with `#`, which an address would have
-/// to escape, and no account's name has a `_`, so the file of a hashed
-/// account is never the file of an account that is named like its number.
-/// None: `account` is no primary account's text.
+/// THE NAME OF AN ACCOUNT'S FILE in [`OUT_FOLDER`]: THE ACCOUNT'S OWN TEXT,
+/// the text of its NUMBER, so one text however the account was written.
+/// A readable account's is its name (`bob`); a hashed account's is `#` and
+/// 13 characters (`#lahl5g6q6hxia`), the one written form such an account
+/// has everywhere. This is no rule of Mail's: Files takes the text as a
+/// name as it is, and where a name goes into an address it is escaped
+/// there. Whoever writes the file and whoever reads it make its name here
+/// and nowhere else. None: `account` is no primary account's text.
 pub fn outbox_name(account: &str) -> Option<String> {
     let number = AccountNumber::from_text(account).filter(|number| number.subaccount() == 0)?;
-    let text = number.text();
-    Some(match text.strip_prefix('#') {
-        Some(rest) => format!("_{rest}"),
-        None => text,
-    })
+    Some(number.text())
 }
 
 /// The account whose file in [`OUT_FOLDER`] is called `name`, as the text
-/// of its number. None: no account's file is called so (and Mail reads no
-/// such file).
+/// of its number: `name` itself, where it is the text its own number
+/// gives. None: no account's file is called so (a hashed account's NAME is
+/// not its file's name), and Mail reads no such file.
 pub fn outbox_account(name: &str) -> Option<String> {
-    let text = match name.strip_prefix('_') {
-        Some(rest) => format!("#{rest}"),
-        None => name.to_string(),
-    };
-    (outbox_name(&text).as_deref() == Some(name)).then_some(text)
+    (outbox_name(name).as_deref() == Some(name)).then(|| name.to_string())
 }
 
 /// The path, inside the app's folder of the sender's files, of the letters
