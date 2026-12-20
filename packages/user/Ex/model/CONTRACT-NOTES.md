@@ -7988,6 +7988,9 @@ covers": the covers are gone from this model; the line is the service's to chang
 
 ## 20 Dec, 16:24: MARGIN PART 2: THE DECLARED SHAPES (positions, interest, the rate; only the shapes are built)
 
+AMENDED by the section of 20 Dec, 16:49 below: the ladder's span, the step row's `ratio`, and
+`off the ladder` dropped. Where the two differ, that one stands.
+
 `model/src/margin.rs` holds every shape below as a type or a constant; nothing reads them yet
 (every margin action still answers `margin not open`). The service and the page are built
 from this section. The arithmetic follows in later commits and its vectors pin it; a shape
@@ -8217,3 +8220,45 @@ a base: owing base `cost / principal`; owing quote `principal / cost`.
 - THE LADDER'S SPAN is T's: 1.01^-700 to 1.01^700, a factor of 1,059 either side of one atom
   of collateral for one atom of debt. A market whose price in atoms lies outside it can file
   no position (`off the ladder`). T's markets were all inside. Asked, not mended.
+
+## 20 Dec, 16:49: MARGIN PART 2: THE SHAPES AMENDED (the ladder's span, the step row's `ratio`, one text dropped)
+
+Three changes to the section of 16:24, each told to the coordinator before this commit. Nothing
+read what they change: the service is on part 1 and the page reads no step.
+
+1. THE LADDER SPANS EVERYTHING. The coordinator's decision of 20 Dec, as a matter of capacity:
+   not a rule of T's and not the owner's words. T's ladder ends at 1.01^700 either way, a
+   factor of 1,059 between an atom of collateral and an atom of debt; a whole-unit token
+   against one of 8 decimals at a price near 1 is already outside it. T's own construction is
+   carried on (the same base, the same rounding, every 2nd step kept) to `LADDER_SPAN` = 4,460
+   steps of 1% each way: 1.01^4460 is over 2^64, so any ratio two 64-bit amounts can have lies
+   on it. `LADDER_TICKS` = 700 stays as T's own span, whose 1,401 figures stand unchanged in
+   the middle. Stored steps stay signed even numbers from the middle, now -4,460 to 4,460.
+   - `R(s)` IS STATED OVER 2^112 from here on (`FINE` = 64 bits more than T's 2^48). From step
+     -700 up it is T's figure times 2^64; above 700 T's upward recurrence `p + floor(p / 100)`
+     goes on over 2^48. Under -700 the downward recurrence `floor(p * 100 / 101)` goes on from
+     T's figure of step -700 times 2^64 (over 2^48 nothing is left of a step down there).
+   - So every formula of 16:24 that has `R` carries 2^64 more on its other side:
+     counted collateral `ceil(u * R(step) / 2^128)`;
+     the opening test `shares * R * z^2 * 10^6 * 10^6 >= k * F * sd * 2^96 * openMarginPpm`;
+     the line `shares * R * z^2 * 10^6 >= k * F * sd * 2^96`;
+     the page's cover price, owing quote: at or under `sd * 2^96 * F / (shares * R * 10^6)`,
+     owing base: at or over `shares * R * 10^6 / (2^96 * sd * F)`.
+     In T's span each is T's figure to the atom.
+   - A step's capacity: from -700 up it is the formula of 16:24 with T's own figure
+     `floor(R / 2^64)`; under -700, `m = floor(floor(shares * R * 2^16 / sd) * x_d * 10^6 /
+     (x_c * 2^112))` with the finer `R`. `stepsMax` is unchanged.
+   - The port holds the 4,461 figures as a table made by the recurrence (16 bytes each, 71,376
+     bytes); filing is a binary search in it.
+2. THE STEP ROW'S `ratio` is a 256-bit figure (as the exit queue's `acc`) over 2^112, the scale
+   of `R`: a member's counted collateral is `ceil(units * ratio / 2^128)`; 0, and always 0 in
+   this part, is the ladder's own figure for the step. It was a u128 over 2^48, which holds no
+   step under -700. It STAYS a stored field because part 3 needs one: T's cover in part
+   (`T/model/r4.rs:471`) leaves a level's members the collateral it did not charge and writes
+   the exact collateral a unit on the level, a figure between two of the ladder's that the
+   step's number does not say (T refuses a cover that would lower it). T's figure times 2^64
+   is this one.
+3. `off the ladder` IS DROPPED from the refusal texts: the ladder spans everything, so no
+   action can fall off it. Collateral under the lowest step is no collateral at all: `under
+   the opening margin` for a loan, `collateral in use` for taking out, the part 3 failure
+   otherwise.

@@ -23,15 +23,26 @@ pub const BIT: u32 = crate::params::bit::MARGIN;
 /// still takes `mode` 1 and `kind` 0 or 1.
 pub const KIND_MARGIN: u8 = 2;
 
-// ----- the ladder (T: `tick_table(1, 100, 700)`, `ratio_stride` 2) --------
+// ----- the ladder (T: `tick_table(1, 100, 700)`, `ratio_stride` 2; carried on) ----
 
 /// The ladder's base is `1 + LADDER_NUM / LADDER_DEN`; step `i` is base^i as
-/// an integer over 2^48, by T's recurrence from step 0 = 2^48 (upward
+/// an integer, by T's recurrence from step 0 = 2^48 (upward
 /// `p + floor(p * num / den)`, downward `floor(p * den / (den + num))`).
 pub const LADDER_NUM: u64 = 1;
 pub const LADDER_DEN: u64 = 100;
-/// Steps run from `-LADDER_TICKS` to `+LADDER_TICKS`.
+/// T's own steps run from `-LADDER_TICKS` to `+LADDER_TICKS`, over 2^48.
 pub const LADDER_TICKS: i32 = 700;
+/// THE LADDER BEYOND T's (the coordinator's decision of 20 Dec, a matter of
+/// capacity; not a rule of T's and not the owner's words): the same
+/// construction carried on. Steps run from `-LADDER_SPAN` to `+LADDER_SPAN`
+/// and span any ratio two 64-bit amounts can have (1.01^4460 is over 2^64);
+/// T's figures stand unchanged in the middle.
+pub const LADDER_SPAN: i32 = 4_460;
+/// Under `-LADDER_TICKS` the downward recurrence goes on from T's lowest
+/// figure times 2^`FINE`: those steps are over 2^112 (over 2^48 nothing
+/// would be left of a step there). A step's figure is stated over 2^112
+/// everywhere: T's times 2^`FINE` from `-LADDER_TICKS` up.
+pub const FINE: u32 = 64;
 /// A position is filed on every `LADDER_STRIDE`-th step only (about 2% apart).
 pub const LADDER_STRIDE: i32 = 2;
 /// A debt unit is 2^-16 of an atom when the first loan of a token is made.
@@ -174,13 +185,18 @@ pub struct Step {
     /// The units of the positions filed on it.
     pub units: u128,
     /// Their counted collateral, atoms of the other token: the sum of each
-    /// position's `ceil(units * ratio / 2^64)`. It stays in their own rows.
+    /// position's `ceil(units * ratio / 2^128)`, the ratio over 2^112. It
+    /// stays in their own rows.
     pub locked: u64,
     /// How many positions.
     pub members: u32,
-    /// T `RatioLevel.ratio`: 0, the ladder's own figure for the step. (Part
-    /// 3 writes the exact figure a cover in part leaves.)
-    pub ratio: u128,
+    /// T `RatioLevel.ratio`, in 256 bits over 2^112 (T's figure times 2^64):
+    /// 0, and always 0 in this part, is the ladder's own figure for the
+    /// step. A STORED field because part 3 needs one: T's cover in part
+    /// leaves a level's members the collateral it did not charge and writes
+    /// the exact collateral a unit on the level, a figure between two of the
+    /// ladder's that the step's number does not say.
+    pub ratio: crate::wide::W,
 }
 
 /// A token's debt in a market (T `Debt`). Keyed by (market, token). Made
@@ -293,10 +309,6 @@ pub mod text {
     pub const OWES_OTHER: &str = "owes the other token";
     /// T "borrow: amount or level", its amount: a loan under `minBorrow`.
     pub const BORROW_SMALL: &str = "borrow too small";
-    /// T "borrow: amount or level", its level, and "position: collateral
-    /// funds": the margin row's collateral reaches no step of the ladder
-    /// for this debt.
-    pub const NO_STEP: &str = "off the ladder";
     /// T "borrow: below the creation bound", with the 1.25: the action
     /// borrows and the position after it does not pass the opening test.
     pub const UNDER_OPENING: &str = "under the opening margin";
