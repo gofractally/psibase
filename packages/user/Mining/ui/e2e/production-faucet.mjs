@@ -9,7 +9,8 @@
 // (packages/local/XAdmin/ui/e2e/production-walk.mjs, `partOne`), in THIS process: the admin's passkey is in that
 // walk's browser and does not move to another.
 //
-//   node production-faucet.mjs <build-dir> <https-port> <chain-dir>
+//   node production-faucet.mjs <build-dir> <https-port> <chain-dir> [the person's name]
+//   HASHED_USER=1 node production-faucet.mjs <build-dir> <https-port> <chain-dir>
 //   PSIBASE_HOST  the network's host name, under .localhost
 //   PSIBASE_CA    the directory of the CA that signs it (ca.pem, ca.key); required
 //   POT           what the operator pays, in the network's token [1000000]
@@ -19,17 +20,33 @@
 //   DELAY_MS      every request of the person's browser to the node is held this long before it is sent,
 //                 from the press of Start on: a person far from the node [0]
 // Run from a directory that holds node_modules/playwright-core, part 1 as production-walk-node.mjs, Home's
-// e2e/lib.mjs, and apps.txt (rust/psibase_client_plugin), as tools/landing/production-walk.sh lays them out.
+// e2e/lib.mjs, and apps.txt (rust/psibase_client_plugin), as tools/landing/production-walk.sh lays them out; and
+// names.mjs AS A LINK to the tree's packages/user/Tokens/ui/e2e/names.mjs (not a copy: that file reads the tree's
+// own account coder by its place in the tree).
+//
+// THE PERSON'S NAME IS DRAWN ON PURPOSE, AND BOTH RUNS ARE THE WALK (names.mjs; gofractally/psibase#2608). An
+// account's number keeps its name readable only where the name fits it; any other name is HASHED (its number reads
+// back as # and thirteen letters), and which of the two a name is depends on its letters. This walk drew a name at
+// random, which was hashed about three times in four, and was red or green by the draw: the store's "Add" was
+// dropped for a hashed account (gofractally/psibase#2718, item 9). So:
+//   - by default the name is READABLE: the walk of the faucet, the same every run;
+//   - with HASHED_USER=1 it is HASHED: the same steps, each then the test that the store, the wallet and Mining know
+//     their user by number. It is as much the walk as the other, and is run beside it;
+//   - a name given on the command line is taken as it is.
+// The walk says the name and its kind before anything else.
 //
 // NOT SHOWN: a real passkey device; a real sign-up provider (the development provider stands for it); Safari.
 // Each step names the fault it catches.
 import path from "node:path";
+import { hashedName, kindOf, readableName } from "./names.mjs";
 
-const [build, port, chainDir] = process.argv.slice(2);
+const [build, port, chainDir, nameGiven] = process.argv.slice(2);
 if (!build || !/^\d+$/.test(port ?? "") || !chainDir || !process.env.PSIBASE_CA) {
-    console.error("usage: PSIBASE_CA=<the CA's directory> node production-faucet.mjs <build-dir> <https-port> <chain-dir>");
+    console.error("usage: PSIBASE_CA=<the CA's directory> [HASHED_USER=1] node production-faucet.mjs <build-dir> <https-port> <chain-dir> [the person's name]");
     process.exit(2);
 }
+const name = nameGiven ?? (process.env.HASHED_USER === "1" ? hashedName("min") : readableName("min"));
+console.log(`the person: ${kindOf(name)}${nameGiven ? ", given on the command line" : process.env.HASHED_USER === "1" ? ", drawn hashed on purpose (HASHED_USER=1)" : ", drawn readable"}`);
 const POT = process.env.POT ?? "1000000";
 const MINE_SECONDS = Number(process.env.MINE_SECONDS ?? 60);
 const DELAY_MS = Number(process.env.DELAY_MS ?? 0);
@@ -52,9 +69,8 @@ if (handOff.walk.failed.length || !handOff.signup.open) {
 process.argv[2] = String(handOff.network.httpsPort);
 process.env.PSIBASE_HOST = handOff.network.host;
 process.env.PSIBASE_CA = path.dirname(handOff.network.caCert);
-const { person, step, check, carryOn, frameOf, root, T, rand, done } = await import("./lib.mjs");
+const { person, step, check, carryOn, frameOf, root, T, done } = await import("./lib.mjs");
 
-const name = `m${rand()}pw`;
 const p = await person({ width: 1280, height: 1000 });
 const { page } = p;
 const measured = {};
