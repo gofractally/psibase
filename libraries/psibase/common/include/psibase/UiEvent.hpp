@@ -14,7 +14,9 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <psibase/AccountNumber.hpp>
+#include <psibase/check.hpp>
 #include <psibase/crypto.hpp>
 #include <psio/nested.hpp>
 #include <psio/reflect.hpp>
@@ -84,6 +86,12 @@ namespace psibase
    inline constexpr unsigned      eventSoonShift = 60;
    inline constexpr std::uint64_t eventSoonBits  = std::uint64_t{0xf} << eventSoonShift;
    inline constexpr std::uint64_t eventMarkBits  = eventNotifyBit | eventSoonBits;
+   // A KIND'S BIT IS NEVER A BIT OF THE MARK. A kind's bit is
+   // 1 << (56 + kind): a third kind would be bit 58, the notify bit, and
+   // every event of it would read as marked. Whoever adds a kind moves
+   // the mark first (and its twin: rust/node/psinode-native/src/ui_events.rs).
+   static_assert((eventRealKindBits & (eventMarkBits | eventSpareBit)) == 0,
+                 "an event kind's bit is a bit of the notify mark");
    /// The longest each how-soon step lets a notice wait, in seconds: now,
    /// 5 s, 15 s, 30 s, 1 min, 2 min, 5 min, 10 min, 15 min, 30 min, 1 h,
    /// 2 h, 6 h, 12 h, 1 day. Step 15 has no time of its own: the notice
@@ -95,9 +103,15 @@ namespace psibase
    inline constexpr unsigned eventSoonNeverAlone = 15;
    /// The mark for a how-soon step (0 to 15): what a service adds to the
    /// event bit of a UI event it wants its readers told of.
+   ///
+   /// A STEP THERE IS NOT IS REFUSED, NOT WRAPPED (16 would read as 0,
+   /// "now", the step that interrupts most): as a constant it does not
+   /// compile, and at run time it aborts.
    constexpr std::uint64_t eventMark(unsigned soon)
    {
-      return eventNotifyBit | (std::uint64_t{soon & 0xf} << eventSoonShift);
+      if (soon > 15)
+         abortMessage("a UI event's how-soon step is 0 to 15");
+      return eventNotifyBit | (std::uint64_t{soon} << eventSoonShift);
    }
    /// What the node keeps of the top byte a service wrote in an event's
    /// type (the privacy rule above): the notify bit and the how-soon step,
@@ -109,14 +123,18 @@ namespace psibase
                  ? written & eventMarkBits
                  : 0;
    }
-   /// Whether an event's type, as a subscriber is sent it, is marked, and
-   /// its how-soon step if it is.
+   /// Whether an event's type, as a subscriber is sent it, is marked.
    constexpr bool eventIsMarked(std::uint64_t type)
    {
       return (type & eventNotifyBit) != 0;
    }
-   constexpr unsigned eventSoon(std::uint64_t type)
+   /// The how-soon step of an event's type as a subscriber is sent it, if
+   /// the event is marked; nothing if it is not (the how-soon bits without
+   /// the notify bit are not a step). The Rust SDK's `ui_event_soon`.
+   constexpr std::optional<unsigned> eventSoon(std::uint64_t type)
    {
+      if (!eventIsMarked(type))
+         return std::nullopt;
       return static_cast<unsigned>((type & eventSoonBits) >> eventSoonShift);
    }
 

@@ -128,8 +128,19 @@ TEST_CASE("the notify mark is kept only on a UI event with named readers")
    t.takeEvents();
 
    REQUIRE(emitter.notify(3, std::vector<AccountNumber>{"alice"_a}, 4).succeeded());
-   // A step there is not is refused by the SDK before anything is emitted
+   // WHAT THE SDK REFUSES BEFORE ANYTHING IS EMITTED, in the order and the
+   // words of the Rust SDK (rust/psibase/src/history_event.rs,
+   // ui_event_notify_refusal): the type, the readers, the step.
+   const std::vector<AccountNumber> tooMany(65, "alice"_a);
+   // A type that is not one bit of the low 56: a bit of the top byte (a
+   // kind's, the notify bit, a how-soon bit: step 8 with soon 4 would have
+   // been emitted as step 12)
+   for (std::uint8_t bit : {56, 57, 58, 59, 60, 63})
+      REQUIRE(emitter.notify(bit, tooMany, 16).failed("one bit of the low 56"));
+   REQUIRE(emitter.notify(3, tooMany, 16).failed("at most 64 accounts"));
+   // A step there is not
    REQUIRE(emitter.notify(3, std::vector<AccountNumber>{"alice"_a}, 16).failed("0 to 15"));
+   REQUIRE(emitter.notify(3, std::vector<AccountNumber>{"alice"_a}, 255).failed("0 to 15"));
    t.startBlock();
    auto seen = read(t.takeEvents());
    REQUIRE(seen.size() == 5);

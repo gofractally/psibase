@@ -4,6 +4,7 @@
 #include <psibase/EventIndexer.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <psio/pssz.hpp>
 
 #include <algorithm>
@@ -778,12 +779,33 @@ TEST_CASE("the notify mark is kept only on a UI event with named readers", "[uie
    CHECK(eventMarkBits == std::uint64_t{0xf4} << 56);
    CHECK(eventRealKindBits == std::uint64_t{0x03} << 56);
    CHECK(eventMark(4) == ((std::uint64_t{1} << 58) | (std::uint64_t{4} << 60)));
-   CHECK(eventSoonSeconds[4] == 60);
-   CHECK(eventSoonSeconds[15] == 0xffffffffu);
+   static_assert(eventMark(0) == std::uint64_t{0x04} << 56);
+   static_assert(eventMark(15) == std::uint64_t{0xf4} << 56);
+   // A step there is not is refused, not wrapped to "now". (As a constant
+   // it does not compile; here it throws, in a service it aborts.)
+   for (unsigned step : {16u, 17u, 31u, 32u, 0xffffffffu})
+      CHECK_THROWS_WITH(eventMark(step), Catch::Matchers::ContainsSubstring("0 to 15"));
+   // The steps, every one: THE SAME LIST IS IN THE RUST SDK'S TEST
+   // (rust/psibase/src/history_event.rs,
+   // a_marked_event_has_the_mark_in_the_top_byte_of_its_type). A change
+   // here without the same change there is a disagreement of the two.
+   CHECK(eventSoonSeconds == std::array<std::uint32_t, 16>{0, 5, 15, 30, 60, 120, 300, 600, 900,
+                                                           1800, 3600, 7200, 21600, 43200, 86400,
+                                                           0xffffffffu});
    for (std::size_t i = 1; i < eventSoonSeconds.size(); ++i)
       CHECK(eventSoonSeconds[i - 1] < eventSoonSeconds[i]);
-   // What a marked emit packs: the bytes the Rust SDK's test expects of
-   // its own (rust/psibase/src/history_event.rs, MARKED_TO_ALICE)
+   // The step of a type as a subscriber is sent it: nothing without the
+   // notify bit (the Rust SDK's ui_event_soon)
+   CHECK(eventSoon(1 | ui) == std::nullopt);
+   CHECK(eventSoon(1 | soon(4)) == std::nullopt);
+   CHECK(eventSoon(1 | ui | eventSpareBit | soon(4)) == std::nullopt);
+   for (unsigned step = 0; step < 16; ++step)
+      CHECK(eventSoon(1 | ui | eventMark(step)) == std::optional<unsigned>{step});
+   // What a marked event's bytes are. THEY ARE PACKED BY THIS TEST'S OWN
+   // ENCODER, not by the SDK's emitUiEventNotify (which needs a service's
+   // host: test_emitted_events.cpp runs it on a chain). The Rust SDK's
+   // test expects the same bytes of its encoder
+   // (rust/psibase/src/history_event.rs).
    {
       auto bytes = packed({}, (1 << 3) | eventMark(4), "ABC", false,
                           {AccountNumber{0x09178f0000000000ull}});

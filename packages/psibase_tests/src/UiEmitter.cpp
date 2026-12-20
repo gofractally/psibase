@@ -50,8 +50,10 @@ void UiEmitter::notify(std::uint8_t bit, std::vector<AccountNumber> audience, st
 {
    using namespace std::string_view_literals;
    const auto type = std::uint64_t{1} << bit;
-   const auto mark = eventMark(soon);
+   // (The SDK's emit goes first: what it refuses, it refuses in its own
+   // words, before eventMark is asked for a step there is not.)
    emitUiEventNotify(type, audience, "named"sv, soon);
+   const auto mark = eventMark(soon);
    emitPublicEvent(EventKind::ui, type | mark, "public"sv);
    emitEvent(EventKind::ui, type | (mark & eventSoonBits), audience, "soon only"sv);
    emitEvent(EventKind::ui, type | eventSpareBit, audience, "spare"sv);
