@@ -209,3 +209,30 @@ describe("signing out of the dock minutes after a sign-up, while the arrival's n
         expect((await settleArrivals("https://transact.example/guest-login", forget)).map((a) => `${a.app}:${a.account}`)).toEqual(["home:bob"]);
     });
 });
+
+// THE APP AN ACCOUNT ARRIVED AT IS AN APP, BY THE TREE'S SHARED RULE (gofractally/psibase#2845; `appNamePattern`: a
+// letter first), as the arriving frame holds it (arrive.ts). The account is an account's: it may begin with a digit.
+describe("the app of an arrival, by the tree's shared rule for an app's name (#2845)", () => {
+    const LONGEST = "abcdefghijklmnopqrstuvwx";
+    const NOT_APPS = ["4app", "app-", "a--pp", `${LONGEST}y`, ""];
+    const noted = (app: string, account: string) => `ARRIVED=${btoa(JSON.stringify([{ app, account, credentialId: "" }])).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}; Path=/; SameSite=Strict; Max-Age=300`;
+    it("what is no app's name was noted as the app an account arrived at (a digit first): nothing is noted for it, nor for a hyphen at its end, two together, more than 24 characters or none; an app of the longest name, and an account whose name begins with a digit, are noted as ever", async () => {
+        node();
+        for (const app of NOT_APPS) {
+            noteArrival({ app, account: "bob", credentialId: "" });
+            // (No note at all: the cookie is not there, or is there with nothing in it.)
+            expect(document.cookie, app).not.toMatch(/ARRIVED=[^;]/);
+        }
+        noteArrival({ app: LONGEST, account: "4you", credentialId: "" });
+        expect((await settleArrivals("/guest-login")).map((a) => `${a.account}@${a.app}`)).toEqual([`4you@${LONGEST}`]);
+    });
+    it("a note that names what is no app's name (a digit first) was taken up by the next sign-in page, and the account chosen for it: it is not taken up, nor is one with a hyphen at its end, two together, more than 24 characters or none; a note of an app of the longest name is, as ever", async () => {
+        node();
+        for (const app of NOT_APPS) {
+            document.cookie = noted(app, "bob");
+            expect({ settled: await settleArrivals("/guest-login"), kept: device() }, app).toEqual({ settled: [], kept: null });
+        }
+        document.cookie = noted(LONGEST, "4you");
+        expect({ settled: (await settleArrivals("/guest-login")).map((a) => `${a.account}@${a.app}`), apps: device()?.apps }).toEqual({ settled: [`4you@${LONGEST}`], apps: { [LONGEST]: "4you" } });
+    });
+});
