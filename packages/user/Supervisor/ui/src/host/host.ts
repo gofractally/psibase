@@ -671,7 +671,8 @@ export class ClientHost {
      * pressed), or a page's window came to the front (`pageFront`: the frame's word). A plugin's own call
      * (`hostCall`) is none, whatever it asks. What waits for one, with no timer in its place:
      *   - THE APP'S SUBSCRIPTIONS THAT ARE HELD since one of its came to nothing (`passOn`): a moment of THAT app,
-     *     not sooner than the wait, passes them on. A moment of another app's page does nothing for them.
+     *     not sooner than the wait, passes them on. A moment of another app's page does nothing for them; but see
+     *     `momentFor`, for an app that has no channel here.
      *   - THE EVENT SOCKET, for every app together: where the node said it has no place for this host (1013), it
      *     is asked its queries again THEN (events.ts `moment`), and no timer asks them (the socket's one timer
      *     there makes a bare probe, which asks nothing until the node keeps it): at once for a page that connected,
@@ -681,8 +682,29 @@ export class ClientHost {
      * floor bound what that can cause.
      */
     private moment(app: string, page = false) {
-        this.passOn(app);
+        for (const one of this.momentFor(app)) this.passOn(one);
         this.socket?.moment(page);
+    }
+
+    /**
+     * THE APPS A MOMENT OF `app`'s PAGE IS ONE FOR: `app`, and EVERY APP THAT HAS NO CHANNEL OF ITS OWN IN THIS HOST
+     * (no page of it, and not the dock's channel to its plugin) and has something waiting for a moment.
+     *
+     * Such an app's plugin runs here because ANOTHER app's plugin addressed it (`load_plugin`: the names another
+     * app's plugin asks it for, the balances an exchange reads): a person uses it through the pages of the apps
+     * that do, and no moment is ever its own. Held for its own, its subscription was never asked for again after it
+     * failed once, and what it gives was stale for as long as the host lived. WHICH app's plugin addressed it the
+     * host cannot see: the broker routes a plugin's call to another inside itself, and tells the host only of host
+     * calls, of what goes to a page, and of its log (`Outcome`); the addressed plugin is seen only when it makes a
+     * host call of its own in that chain, and one that answers from what it holds makes none. So a moment of ANY
+     * page here is taken for it, and its own wait bounds that as ever. An app that HAS a channel here is passed on
+     * by a moment on a channel of its own and by no other.
+     */
+    private momentFor(app: string): string[] {
+        const waiting = new Set([...this.failedSubs.keys(), ...Array.from(this.held.values(), (held) => held.app)]);
+        waiting.delete(app);
+        for (const channel of this.channels) waiting.delete(channel.app);
+        return [app, ...waiting];
     }
 
     /**

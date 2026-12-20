@@ -11,10 +11,14 @@
 // and it is passed on at a moment of THAT APP that comes not sooner than that wait: a page of the app connects, calls
 // its plugin, opens a live query on it, or its window comes to the front. The two loops the wait was put in for (a
 // request in every turn of a plugin that asks again at once) still do not turn: the turns are counted here.
+//
+// AN APP THAT HAS NO CHANNEL OF ITS OWN IN THE HOST (its plugin runs because another app's plugin addressed it) has no
+// moment of its own: a moment of any page in the host is taken for it, after its own wait (host.ts `momentFor`).
 import { describe, expect, it } from "vitest";
 
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps, KEPT_MS, toHex } from "./host";
+import { DOCK_APP } from "./origin";
 import { memorySubscribed } from "./subscribed";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
@@ -82,16 +86,17 @@ const made = (user: string) => {
     let requests = 0;
     const taken = () => ({ ...nothing, error: null, request: ++requests });
     const inner = host as unknown as { start(): Promise<void>; broker: unknown; hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
-    inner.start = async () => void (inner.broker = { listen: () => undefined, addPlugin: () => nothing, setFuelApp: () => undefined, call: taken, live: taken, cancel: () => nothing });
+    inner.start = async () => void (inner.broker = { listen: () => undefined, addPlugin: () => nothing, setFuelApp: () => undefined, call: taken, callShown: taken, live: taken, cancel: () => nothing });
     inner.answer = (id, method, json) => {
         const reply = { id, method, value: JSON.parse(json) };
         replies.push(reply);
         plugin.heard?.(reply);
     };
     let last = 100;
-    /** The plugin of tokens makes a host call, of its own accord. */
-    const call = (method: string, args: unknown, id = ++last) => {
-        inner.hostCall({ id, from: "tokens", app: "tokens", origin: "tokens", root: 0, notification: false, confirm: false, method, json: JSON.stringify(args) } as unknown as HostCall);
+    /** The plugin of `app` makes a host call, OF ITS OWN ACCORD (no page's call is at its root: `root` 0). */
+    const call = (method: string, args: unknown, app = "tokens") => {
+        const id = ++last;
+        inner.hostCall({ id, from: app, app, origin: app, root: 0, notification: false, confirm: false, method, json: JSON.stringify(args) } as unknown as HostCall);
         return id;
     };
     /**
@@ -191,21 +196,20 @@ describe.each([
         await turns();
     });
 
-    it.each(MOMENTS)("INSIDE THE WAIT, when $kind: nothing is asked and nothing is scheduled; the wait over, nothing happens until the next moment, which asks", async ({ comes }) => {
+    it.each(MOMENTS)("INSIDE THE WAIT, when $kind: nothing is asked and nothing is scheduled (so the wait's end is no event); the next moment after it asks", async ({ comes }) => {
         const h = made(user);
         const { wallet } = await refused(h);
         await h.pass(1999);
         comes(h, wallet);
         expect(h.asked()).toEqual([1]);
         expect(h.timers).toEqual([]);
-        await h.pass(DAY);
-        expect(h.asked()).toEqual([1]);
+        await h.pass(1);
         comes(h, wallet);
         expect(h.asked()).toEqual([1, 2]);
         await turns();
     });
 
-    it.each(MOMENTS)("a moment of ANOTHER app ($kind) asks nothing", async ({ comes }) => {
+    it.each(MOMENTS)("a moment of ANOTHER app ($kind) asks nothing for an app that has a page of its own here: its own page's moment decides", async ({ comes }) => {
         const h = made(user);
         const shop = h.page("echo");
         h.host.attach(shop);
@@ -279,8 +283,6 @@ describe.each([
         for (let i = 0; i < 200; ++i) again();
         await turns();
         expect(h.asked()).toEqual([1]);
-        // The one that was asked for was stopped at the node (the socket is told): none stays open on it.
-        expect(h.stopped()).toHaveLength(1);
         expect(h.timers).toEqual([]);
         // From here the loop turns with the person: once at each moment, and not before the wait since the last turn is over.
         for (const [i, wait] of [2000, 4000, 8000, 16_000, 32_000, 60_000, 60_000].entries()) {
@@ -293,10 +295,11 @@ describe.each([
             h.said({ type: "result", sub: h.asked().at(-1), block: 10, status: 200, body: refusal });
             again();
         }
+        // AND EACH ONE THAT WAS ASKED FOR AND DROPPED WAS STOPPED AT THE NODE (the socket is told, once for each): none stays open on it.
         expect(h.stopped()).toHaveLength(8);
     });
 
-    it("a subscription that was KEPT is the end of it: the next is asked for at once, and what failed before is forgotten", async () => {
+    it("a subscription that was KEPT is the end of the count: let go of later, the next is asked for at once; and after a new failure the wait is the first one again (2 s), not the next longer", async () => {
         const h = made(user);
         const wallet = h.page("tokens");
         h.host.attach(wallet);
@@ -310,14 +313,74 @@ describe.each([
         const second = h.call("subscribe", { request });
         await h.pass(2000);
         h.host.call(wallet, h.number(), "balance", "{}");
-        expect(h.asked()).toEqual([1, 2]);
         // This one is of use: the plugin keeps it, and lets go of it later (its query changed).
         h.said({ type: "result", sub: 2, block: 11, status: 200, body: new TextEncoder().encode("{}") });
         await h.pass(KEPT_MS);
         h.dropped(second);
-        h.call("subscribe", { request });
-        await turns();
+        const third = h.call("subscribe", { request });
         expect(h.asked()).toEqual([1, 2, 3]);
+        // A new failure is the first again.
+        h.said({ type: "result", sub: 3, block: 12, status: 200, body: refusal });
+        h.dropped(third);
+        h.call("subscribe", { request });
+        await h.pass(2000);
+        h.host.call(wallet, h.number(), "balance", "{}");
+        expect(h.asked()).toEqual([1, 2, 3, 4]);
+        await turns();
+    });
+
+    // AN APP WITH NO CHANNEL OF ITS OWN IN THIS HOST (host.ts `momentFor`): the plugin of profiles runs because the
+    // plugin of chat, whose page is open, asks it for names. No moment is ever its own.
+    /** A page of chat is open. The plugin of profiles, which has no page here, subscribes, and THE SERVICE REFUSES THE QUERY (403); it subscribes again at once. */
+    const addressed = async (h: Made) => {
+        const chat = h.page("chat");
+        h.host.attach(chat);
+        await turns();
+        h.call("subscribe", { request }, "profiles");
+        await turns();
+        h.sockets[0].onopen!({});
+        h.said({ type: "subscribed", block: 10 });
+        h.said({ type: "result", sub: 1, block: 10, status: 403, body: new TextEncoder().encode("permission denied") });
+        h.call("subscribe", { request }, "profiles");
+        await turns();
+        return chat;
+    };
+
+    it.each(MOMENTS)("AN APP WITH NO CHANNEL OF ITS OWN HERE (another app's plugin addressed its plugin): inside its wait a moment of the other app's page asks nothing; after it, when $kind there: the node is asked, once", async ({ comes }) => {
+        const h = made(user);
+        const chat = await addressed(h);
+        await h.pass(1999);
+        comes(h, chat);
+        expect(h.asked()).toEqual([1]);
+        await h.pass(1);
+        comes(h, chat);
+        expect(h.asked()).toEqual([1, 2]);
+        comes(h, chat);
+        expect(h.asked()).toEqual([1, 2]);
+        await turns();
+    });
+
+    it("THE DOCK'S CHANNEL TO AN APP'S PLUGIN is a channel of its own: a moment of another app's page asks nothing for that app, and a call on that channel does", async () => {
+        const h = made(user);
+        const chat = await addressed(h);
+        const dock: Channel = { app: "profiles", shell: DOCK_APP, send: () => undefined };
+        h.host.attach(dock);
+        await h.pass(2000);
+        h.host.call(chat, h.number(), "names", "{}");
+        expect(h.asked()).toEqual([1]);
+        h.host.call(dock, h.number(), "names", "{}");
+        expect(h.asked()).toEqual([1, 2]);
+        await turns();
+    });
+
+    it("A PLUGIN'S OWN CALL (no page's call at its root) is no moment for anyone: not another app's plugin's, and not the app's own", async () => {
+        const h = made(user);
+        await addressed(h);
+        await h.pass(2000);
+        h.call("sleep", { ms: 1 }, "chat");
+        expect(h.asked()).toEqual([1]);
+        h.call("sleep", { ms: 1 }, "profiles");
+        expect(h.asked()).toEqual([1]);
     });
 });
 

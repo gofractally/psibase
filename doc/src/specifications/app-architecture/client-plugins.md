@@ -2017,7 +2017,9 @@ tests):
   passed. Its call stays open until a person's moment in that app (a page of the app
   connects, calls its plugin, opens a live query on it, or comes to the front) that comes
   not sooner than the wait (2 s, doubling, at most a minute); a moment of another app's page
-  passes nothing on. A stream a plugin lets go of is cancelled at the node (`cancel`).
+  passes nothing on, except for an app that has no page and no dock channel of its own in
+  that host (its plugin runs because another app's plugin addressed it): a moment of any
+  page there is taken for it. A stream a plugin lets go of is cancelled at the node (`cancel`).
 - The vault takes both curves the chain's signature service accepts: P-256 (PEM) and secp256k1
   (PEM or WIF), keeping a secp256k1 public key's point in the form the key says; `clpsi key
   import` / `export [--pem|--wif]`. Signing in is signed through the broker like everything
