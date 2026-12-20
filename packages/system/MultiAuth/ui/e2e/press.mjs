@@ -16,12 +16,35 @@ export const red = (tag, what) => {
 const inWindow = (box, vp) => !!box && box.y >= 0 && box.y + box.height <= vp.height + 0.5 && box.x >= 0 && box.x + box.width <= vp.width + 0.5;
 /** No longer than this is waited for a thing to come to rest: one that has not by then is judged where it is drawn. */
 export const REST_MS = 3000;
+/**
+ * WHETHER A THING IS STILL TO MOVE, by what its page says: an animation or a transition of it, or of anything it is
+ * drawn inside (its ancestors in its own document, and the frame elements its document is shown in), is running
+ * and has an end. One that has NOT BEGUN counts: a panel told to open is drawn at its closed place for its first
+ * frames, and for as long as its transition's delay, and two looks that find it at the same place say nothing
+ * there. One that never ends (an icon that wiggles), one that has ended and is kept, and a paused one do not count:
+ * nothing is waited for that would not come.
+ */
+const toFinish = (el) => {
+    for (let at = el; at; at = at.parentElement) if (at.getAnimations().some((one) => one.playState === "running" && one.effect.getComputedTiming().endTime !== Infinity)) return true;
+    return false;
+};
+const stillToMove = async (loc) => {
+    if (await loc.evaluate(toFinish)) return true;
+    for (let frame = await (await loc.elementHandle()).ownerFrame(); frame?.parentFrame(); frame = frame.parentFrame()) if (await (await frame.frameElement()).evaluate(toFinish)) return true;
+    return false;
+};
+/**
+ * WHERE A THING IS DRAWN ONCE IT IS AT REST: two looks, two drawn frames apart, find it at the same place, and
+ * nothing is still to move it. Waited for by what the page shows, and no longer than REST_MS.
+ */
 export const atRest = async (page, loc) => {
     let box = await loc.boundingBox();
     for (const end = Date.now() + REST_MS; Date.now() < end; ) {
         await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
+        // (Asked before the second look: the place that look finds is one it has with nothing left to move it.)
+        const moving = await stillToMove(loc);
         const next = await loc.boundingBox();
-        const still = !!box && !!next && box.x === next.x && box.y === next.y && box.width === next.width && box.height === next.height;
+        const still = !moving && !!box && !!next && box.x === next.x && box.y === next.y && box.width === next.width && box.height === next.height;
         box = next;
         if (still) break;
     }
