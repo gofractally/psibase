@@ -1,0 +1,68 @@
+# THE APP OF HOME'S NODE WALK OF "BACKGROUND TRANSACTIONS" (../../background.mjs), and of nothing else: a package of
+# its own account, `stampcard1`, that no default set names. It is put on the walk's own chain by hand (the walk's
+# head says how) and is in no build.
+#
+#   the page      ../site: plain files, no bundler. One button has the app's plugin ask the person whether it may
+#                 submit transactions in the background; the page shows what the host says of the switch, and what
+#                 became of the one stamp its plugin tried to add by itself at each visit.
+#   the plugin    ../plugin: the four `bg_*` methods of clpsi's test plugin (rust/clpsi/tests/echo-plugin). Built
+#                 from its own manifest and copied to ../dist/client/client-plugin.wasm (a build output, not
+#                 tracked) BEFORE this package is made.
+#   this service  one action anybody may send, `stamp`, so that the transaction the plugin sends of its own accord is
+#                 the app's OWN service's (Supervisor BACKGROUND-SEND.md, condition 10) and is applied; and `stamps`,
+#                 by which the walk reads from the chain how many of them were.
+#
+# The site is kept in Files (`site-store = "files"`), and the package lists itself in the App Store
+# (packages/user/AppStore/STORE.md, "A package that lists itself"), so that a person adds it as any app is added.
+[package]
+name = "stampcard1"
+description = "Home's node walk of background transactions: the app that asks, and its one action"
+version = "0.29.0"
+edition = "2021"
+publish = false
+
+# A workspace of its own: it is a member of none of the tree's, and is built from this manifest.
+[workspace]
+
+[package.metadata.psibase]
+package-name = "BackgroundApp"
+site-store = "files"
+data = [
+    { src = "../site", dst = "/" },
+    # The plugin, built from ../plugin: ../dist/client/client-plugin.wasm (see above).
+    { src = "../dist", dst = "/" },
+    { src = "../site-settings", dst = "/" },
+    # The store's listing rides in the site.
+    { src = "../listing", dst = "/" },
+]
+postinstall = [
+    { sender = "stampcard1", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Stamp Card", line = "A test app: it adds a stamp to your card by itself.", category = "tools" } },
+]
+postboot = [
+    { sender = "stampcard1", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Stamp Card", line = "A test app: it adds a stamp to your card by itself.", category = "tools" } },
+]
+
+[package.metadata.psibase.dependencies]
+Accounts = "0.29.0"
+AppStore = "0.29.0"
+CommonApi = "0.29.0"
+HttpServer = "0.29.0"
+Ipfs = "0.29.0"
+Supervisor = "0.29.0"
+Transact = "0.29.0"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+psio = { path = "../../../../../../../external/psio/rust/psio" }
+psibase = { path = "../../../../../../../rust/psibase", version = "0.29.0" }
+psibase_service = { path = "../../../../../../../rust/psibase_service", version = "0.29.0" }
+serde = { version = "1.0.208", features = ["derive"] }
+
+[profile.release]
+codegen-units = 1
+opt-level = "s"
+debug = false
+strip = true
+lto = true
