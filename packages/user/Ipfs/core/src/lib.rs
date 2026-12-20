@@ -2938,6 +2938,59 @@ mod tests {
         assert!(split_path(&"/x".repeat(17)).is_err());
         assert!(split_path(&format!("/{}", "n".repeat(256))).is_err());
     }
+
+    /// A name that begins with `#` (the text of an account's number where
+    /// its name is hashed: `#` and 13 characters) or has one in it is a
+    /// name like any other HERE: the rule for a name, a path's names, a
+    /// tree's folders and a folder's stored form take it as it is. (`#`
+    /// begins a URL's fragment: it is whoever writes a name INTO AN
+    /// ADDRESS that must escape it. `site_policy::sent_path` does not: it
+    /// is a policy's key and is made of the names as they are.)
+    #[test]
+    fn a_name_that_begins_with_a_hash_sign_or_has_one_in_it_is_a_name() {
+        let names = ["#lahl5g6q6hxia", "a#b", "#", "##"];
+        for name in names {
+            assert_eq!(name_fault(name), None, "{name}");
+            let path = format!("/to/{name}");
+            assert_eq!(split_path(&path).unwrap(), vec!["to", name], "{name}");
+            assert_eq!(
+                site_policy::sent_path(&split_path(&path).unwrap()),
+                path,
+                "{name}"
+            );
+            // Its type is read from its end, as any name's.
+            assert_eq!(content_type_of(name), "application/octet-stream");
+        }
+        // A tree with such files, and a folder of such a name: `to` names them all, in the order of their bytes.
+        let x = Cid::of_chunk(b"x");
+        let files: Vec<(String, Cid, u64)> = ["/to/a#b", "/to/#lahl5g6q6hxia", "/to/#box/inner"]
+            .iter()
+            .map(|path| (path.to_string(), x, 1))
+            .collect();
+        let folders = build_folders(&files, &[]).unwrap();
+        let to = folders
+            .iter()
+            .find(|folder| folder.entries.iter().any(|e| e.name == "a#b"))
+            .unwrap();
+        assert_eq!(
+            to.entries
+                .iter()
+                .map(|e| (e.name.as_str(), e.kind))
+                .collect::<Vec<_>>(),
+            vec![("#box", FOLDER), ("#lahl5g6q6hxia", FILE), ("a#b", FILE)]
+        );
+        assert_eq!(folder_fault(&to.entries), None);
+        // Stored and read back, and each found by its name.
+        let stored = folder_pack(&to.entries);
+        assert_eq!(folder_unpack(&stored), to.entries);
+        let view = folder_view(&stored);
+        for (i, name) in ["#box", "#lahl5g6q6hxia", "a#b"].iter().enumerate() {
+            assert_eq!(find(&view, name), Some(i), "{name}");
+        }
+        assert_eq!(find(&view, "lahl5g6q6hxia"), None);
+        // The IPFS form of the folder (what its id is of) has the names as they are.
+        assert_eq!(to.cid, folder_id(&to.entries).0);
+    }
 }
 
 /// The rows the store writes, as storage is billed: WHICH rows, and how

@@ -46,6 +46,31 @@ describe("the page's addresses", () => {
         expect(linkByName(origin, "alice", "/site/img", "folder")).toBe(`${origin}/@alice/site/img/`);
         expect(linkByContent(origin, entry("a", 1))).toBe(`${origin}/ipfs/bafyexample`);
     });
+    // "#" begins a URL's fragment: a name with one is in an address only as %23, or a browser cuts the address there
+    // and the server is asked for the folder above. Read back as a browser reads the address (`new URL`).
+    it("writes a name that begins with # or has one in it as %23, so that the address is not cut at it", () => {
+        const origin = "https://ipfs.files.lvh.me:8741";
+        for (const name of ["#lahl5g6q6hxia", "a#b"]) {
+            expect(nameFault(name)).toBeNull();
+            expect(pathFault(`/to/${name}`)).toBeNull();
+            expect(join("/to", name)).toBe(`/to/${name}`);
+            expect(nameOf(`/to/${name}`)).toBe(name);
+            expect(parentOf(`/to/${name}`)).toBe("/to");
+            const escaped = name.replace("#", "%23");
+            // A file's link by its name: nothing is after a "#", and the path's last name reads back as the name.
+            const file = new URL(linkByName(origin, "alice", `/to/${name}`, "file"));
+            expect(file.href).toBe(`${origin}/@alice/to/${escaped}`);
+            expect([file.hash, file.pathname]).toEqual(["", `/@alice/to/${escaped}`]);
+            expect(decodeURIComponent(file.pathname.split("/").pop()!)).toBe(name);
+            // A folder of that name: its address in the page, and the page reading it again.
+            const folder = new URL(linkByName(origin, "alice", `/to/${name}`, "folder"));
+            expect([folder.hash, folder.pathname]).toEqual(["", folderAddress("alice", `/to/${name}`)]);
+            expect(folderAddress("alice", `/to/${name}`)).toBe(`/@alice/to/${escaped}/`);
+            expect(placeOf(folder.pathname)).toEqual({ account: "alice", path: `/to/${name}` });
+        }
+        // Written without the escape, the same address names the folder above: what the escape is for.
+        expect(new URL(`${origin}/@alice/to/#lahl5g6q6hxia`).pathname).toBe("/@alice/to/");
+    });
     it("names the account's website", () => {
         expect(siteOf("alice", { protocol: "https:", host: "ipfs.files.lvh.me:8741" })).toEqual({
             name: "alice.files.lvh.me",

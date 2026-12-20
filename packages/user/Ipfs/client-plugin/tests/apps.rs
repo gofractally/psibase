@@ -539,6 +539,74 @@ fn an_app_writes_and_reads_only_its_own_folder_under_the_users_grant_with_no_que
     assert_eq!(other, None);
 }
 
+/// A file of an app's folder whose name begins with `#` (the text of an
+/// account's number where its name is hashed: what Mail names a file by)
+/// or has one in it. The plugin puts a path in a query as a quoted string
+/// and in an action as PSSZ, never in an address: the name goes as it is.
+#[test]
+fn an_apps_file_whose_name_begins_with_a_hash_sign_or_has_one_in_it_is_written_listed_read_and_removed_by_that_name(
+) {
+    let mut host = Host::start();
+    host.grants.insert("mail".into(), 1000);
+    let names = ["#lahl5g6q6hxia", "a#b"];
+    for name in names {
+        let path = format!("to/{name}");
+        host.write("mail", &path, name.as_bytes()).unwrap();
+        assert!(
+            host.files.contains_key(&format!("/apps/mail/to/{name}")),
+            "{:?}",
+            host.files.keys()
+        );
+        assert_eq!(host.read("mail", &path).as_deref(), Some(name.as_bytes()));
+        // The same file by the account it is in (`app_read_of`), named by its name.
+        let of: Option<Vec<u8>> = psio::from_pssz(
+            &host
+                .app(
+                    "mail",
+                    "app_read_of",
+                    psio::to_pssz(&("alice".to_string(), path.clone())),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(of.as_deref(), Some(name.as_bytes()), "{name}");
+        // The name with nothing before the `#`, and the name cut at it, are other names: nothing is there.
+        assert_eq!(host.read("mail", "to/"), None);
+        assert_eq!(host.read("mail", &format!("to/{}", &name[1..])), None);
+    }
+    // Listed: the folder `to` names both.
+    let listed: Option<Vec<ipfs_client_plugin::api::apps::AppEntry>> = psio::from_pssz(
+        &host
+            .app("mail", "app_list", psio::to_pssz(&("to".to_string(),)))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        listed
+            .unwrap()
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect::<Vec<_>>(),
+        names
+    );
+    // Removed, each by its name: the other stays.
+    host.app(
+        "mail",
+        "app_remove",
+        psio::to_pssz(&("to/#lahl5g6q6hxia".to_string(),)),
+    )
+    .unwrap();
+    assert_eq!(host.files.keys().collect::<Vec<_>>(), ["/apps/mail/to/a#b"]);
+    assert_eq!(host.read("mail", "to/#lahl5g6q6hxia"), None);
+    host.app(
+        "mail",
+        "app_remove",
+        psio::to_pssz(&("to/a#b".to_string(),)),
+    )
+    .unwrap();
+    assert!(host.files.is_empty());
+}
+
 #[test]
 fn who_calls_is_the_hosts_word_and_a_view_is_not_an_app() {
     let mut host = Host::start();
