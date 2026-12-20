@@ -758,6 +758,8 @@ impl Book {
     }
 
     /// The interest booked to the pool, whole atoms (counted in a share's worth).
+    /// Interest charged so far, whole atoms: the pool's, outside the curve. A
+    /// share's worth counts it as it counts the fee pot (rules 4, 4b, 4c).
     pub fn earned(&self, market: u32, token: u32) -> u64 {
         self.debts
             .get(&(market, token))

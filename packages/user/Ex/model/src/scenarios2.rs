@@ -267,6 +267,17 @@ fn margins() -> Vec<(String, Value)> {
             .step("dave", sell_m(3_333_333))
             .done(),
     );
+    out.push(
+        s2("margin-interest-share", &["MG7", "4b", "4c"], "WHO IS PAID THE INTEREST: the pool (the tested model books it to the pool's equity, outside the curve). A share's worth counts the interest charged so far as it counts the fee pot: after a year of interest on bob's loan, rule 4b's read answers less quote for a base atom than the reserves and pots alone would give, and dave's entry by rule 4c pays for his part of the interest into the fee pot. What a leaver is handed of it is not in this part.", M)
+            .usual()
+            .step("bob", mv("toMargin", 2, 1_000_000_000))
+            .step("bob", sell_m(10_000_000))
+            .wait(31_536_000)
+            .step("carol", poke(1))
+            .step("dave", proportion(1, 1, 100_000_000))
+            .step("dave", enter_in(1, 1, 100_000_000, u64::MAX))
+            .done(),
+    );
     out.push(far("margin-far-near-one", 1, "THE LADDER BEYOND THE TESTED ONE (the coordinator's decision of 20 Dec). A whole-unit token against one of 8 decimals at a price near 1: an atom of the one is 100,000,000 atoms of the other, outside the tested ladder's factor of 1,059. Bob owes base (step 1,890), carol owes quote (step -1,818): each is filed at the step at or under their collateral, by the tested recurrence carried on."));
     out.push(far("margin-far-atom-ratio", 33_333, "THE LADDER BEYOND THE TESTED ONE, far out: 3.3e12 atoms of the one token for an atom of the other, the atom ratio of tokens of 18 and 2 decimals at a price of 3,000 (Tokens allows at most 8 decimals, so the pair here is 0 and 8 decimals at 33,333). Bob owes base (step 2,936), carol owes quote (step -2,864)."));
     out

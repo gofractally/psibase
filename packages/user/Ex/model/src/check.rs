@@ -450,6 +450,12 @@ fn entered_in_proportion(
         &first
     };
     let (rx, ry) = read.markets[&market].totals();
+    // Margin, part 2: a share's worth counts the interest charged so far.
+    let pool = &read.markets[&market];
+    let (rx, ry) = (
+        rx + read.s2.margin.earned(market, pool.base) as u128,
+        ry + read.s2.margin.earned(market, pool.quote) as u128,
+    );
     let (g, o) = if from_base { (rx, ry) } else { (ry, rx) };
     if amount == 0 || g == 0 {
         return fail(format!(

@@ -948,3 +948,65 @@ fn the_ladder_is_the_tested_recurrence_carried_on() {
         )],
     );
 }
+
+// ----- who is paid the interest: the pool, and a share's worth counts it ------------------
+
+fn interest_is_in_a_shares_worth(f: Faults) -> Play {
+    let mut w = World::new(f);
+    w.act("ann", to_margin(QUOTE, 2_000_000_000))?;
+    w.act("ann", take(1, SELL, 10_000_000))?;
+    // A year of interest, charged a week at a time.
+    for _ in 0..52 {
+        w.now += 7 * 86_400;
+        w.poke("interest is counted in a share's worth")?;
+    }
+    let earned = w.m.s2.margin.earned(MK, BASE) as u128;
+    // What the shares are worth in each token, the interest charged counted (none in quote).
+    let worth = |w: &World| {
+        let m = &w.m.markets[&MK];
+        (
+            m.x as u128 + m.fx as u128 + earned,
+            m.y as u128 + m.fy as u128,
+            m.t as u128,
+        )
+    };
+    let (base0, quote0, shares0) = worth(&w);
+    // A newcomer enters with the two amounts in the proportion of what the
+    // shares are worth (rule 4; nothing to convert).
+    let base = w.m.markets[&MK].x / 10;
+    let quote = (base as u128 * quote0).div_ceil(base0) as u64;
+    w.ok(
+        "interest is counted in a share's worth",
+        "dan",
+        Action::EnterPool {
+            market: MK,
+            base,
+            quote,
+            at_least: 0,
+        },
+    )?;
+    let (base1, quote1, shares1) = worth(&w);
+    // A share is worth no less than before in either token: the newcomer
+    // paid for its part of the interest.
+    check(
+        "interest is counted in a share's worth",
+        earned > 0 && base1 * shares0 >= base0 * shares1 && quote1 * shares0 >= quote0 * shares1,
+        || {
+            format!(
+                "{earned} of interest; {base0} base and {quote0} quote for {shares0} shares before, {base1} and {quote1} for {shares1} after"
+            )
+        },
+    )
+}
+
+#[test]
+fn interest_charged_is_counted_in_a_shares_worth_at_entry() {
+    red(
+        "a share's worth",
+        interest_is_in_a_shares_worth,
+        &[(
+            Fault::MgEarnedNotCounted,
+            "interest is counted in a share's worth",
+        )],
+    );
+}

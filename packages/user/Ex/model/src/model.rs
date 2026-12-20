@@ -693,7 +693,14 @@ impl Model {
         let (rx, ry) = if f.has(Fault::ProportionWithoutPot) {
             (pool.x as u128, pool.y as u128)
         } else {
-            pool.totals()
+            // Margin, part 2: with the interest charged so far.
+            // PLANTED (MgEarnedNotCounted): without it.
+            let (rx, ry) = pool.totals();
+            let earned = |token| match f.has(Fault::MgEarnedNotCounted) {
+                true => 0,
+                false => self.s2.margin.earned(market, token) as u128,
+            };
+            (rx + earned(pool.base), ry + earned(pool.quote))
         };
         let (of_token, of_other) = if token == asked.base {
             (rx, ry)
@@ -2115,7 +2122,20 @@ impl Run {
         let mut to_paid = 0u64;
         let mut delivered = Pair::default();
         let mut pool_base = 0u64;
-        let rows = |m: &Market| m.totals();
+        // Margin, part 2: the interest charged so far is the pool's, outside
+        // the curve; a share's worth counts it as it counts the fee pot, and
+        // the entrant pays for its part of it into the pot.
+        // PLANTED (MgEarnedNotCounted): left out.
+        let earned = if f.has(Fault::MgEarnedNotCounted) {
+            (0, 0)
+        } else {
+            let book = &self.m.s2.margin;
+            (book.earned(mk, before.base), book.earned(mk, before.quote))
+        };
+        let rows = |m: &Market| {
+            let (rx, ry) = m.totals();
+            (rx + earned.0 as u128, ry + earned.1 as u128)
+        };
         let (rx0, ry0) = rows(&before);
         let excess = w(a).mul(w(ry0)).cmp(&w(b).mul(w(rx0)));
         let max = self.m.max_levels;
@@ -2334,7 +2354,8 @@ impl Run {
             }
         };
         let fits = |sh: u64| {
-            part(m.x, sh) + part(fx, sh) <= a as u128 && part(m.y, sh) + part(fy, sh) <= b as u128
+            part(m.x, sh) + part(fx, sh) + part(earned.0, sh) <= a as u128
+                && part(m.y, sh) + part(fy, sh) + part(earned.1, sh) <= b as u128
         };
         let sh = largest(u64::MAX - m.t, fits);
         if sh == 0 || (sh < at_least && !f.has(Fault::EnterAtLeastIgnored)) {
@@ -2342,9 +2363,9 @@ impl Run {
         }
         let (px, pfx, py, pfy) = (
             part(m.x, sh) as u64,
-            part(fx, sh) as u64,
+            (part(fx, sh) + part(earned.0, sh)) as u64,
             part(m.y, sh) as u64,
-            part(fy, sh) as u64,
+            (part(fy, sh) + part(earned.1, sh)) as u64,
         );
         out.shares = sh;
         out.paid_in = Pair {

@@ -164,6 +164,7 @@ faults! {
     MgRestCounted = "", "what rests in a margin order is counted as collateral";
     MgClaimToSpot = "", "a margin order's proceeds are paid to the spot row";
     MgBorrowsAll = "", "a margin take borrows all it hands over, whatever its row holds";
+    MgEarnedNotCounted = "", "interest charged so far is left out of a share's worth at entry";
     MgLadderFigureOff = "", "the ladder's figure of step 300 is one more than the tested model's";
     MgStepNotLeft = "", "a position filed again stays counted on the step it left";
     MgCostStaysAtPayment = "", "a payment leaves what the position cost as it was";

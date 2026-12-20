@@ -8568,3 +8568,20 @@ tested model action by action). The random runs (`tests/fuzz2.rs`) do not open b
   With part 1's `speedPpm` of 50,000 a second sale of 10,000,000 in the same block is no
   longer stopped at the band, so `margin-loan-refusals` refuses dave's whole loan of
   10,010,011 at each of its three steps; the texts are the same.
+
+## 20 Dec, 17:20: MARGIN PART 2: THE INTEREST IS THE POOL'S, AND A SHARE'S WORTH COUNTS IT
+
+The coordinator's ruling of 20 Dec on who is paid the interest: it is the tested model's rule
+and r4 section 7's, the pool's (relay equity). `Debt.earned` stays as declared, and wherever
+this model works out a share's worth it counts the interest charged so far, in whole atoms
+(`floor(earned / 2^32)` of each token), as it counts the fee pot:
+- rule 4b's read and rule 4c's figure: the proportion is `X + FX + E` to `Y + FY + E'`;
+- rule 4's entry: the same proportion decides what is converted, the shares minted are the
+  most for which `ceil(X * sh / T) + ceil(FX * sh / T) + ceil(E * sh / T)` fits the base held
+  (and the same in quote), and the entrant's payment for `E` goes into the fee pot beside its
+  payment for the pot. `earned` itself does not move.
+- Planted: `MgEarnedNotCounted`. `tests/margin.rs`: after a year of interest a newcomer's
+  entry leaves a share worth no less in either token (red with the fault); the checker's own
+  statement of 4c counts it too. Vector `margin-interest-share`.
+CARRIED, not built: what a LEAVER is handed of the interest (leaving while lent, part 5). An
+exit today pays reserve and fee pot by shares as before; the interest stays the pool's.
