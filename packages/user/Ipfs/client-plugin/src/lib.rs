@@ -210,6 +210,18 @@ fn account_of(account: &str) -> Result<String> {
         .to_string())
 }
 
+/// Whether `account` (a name, or the `#` text of a number) is the
+/// signed-in account: BY NUMBER. The host signs the plugin in with the
+/// NAME, and [`account_of`] gives a named account as the text of its
+/// number, which for an account whose name does not fit the number (a
+/// hashed one) is `#...` and never that name: the two texts are not
+/// compared (`psibase_client_plugin::names`, gofractally/psibase#2718).
+/// Nobody signed in: nothing is anybody's own.
+fn is_users(account: &str) -> bool {
+    let me = pcp::rt::user_number();
+    me.value != 0 && pcp::AccountNumber::from_text(account) == Some(me)
+}
+
 /// A path as the service takes it: `/a/b`; the top folder is `/`.
 fn clean(path: &str) -> Result<String> {
     let names = core::split_path(path).map_err(Error::new)?;
@@ -544,7 +556,7 @@ impl ApiHandler for Files {
         own_view()?;
         let account = account_of(&account)?;
         let path = clean(&path)?;
-        let mine = account == host::user();
+        let mine = is_users(&account);
         let site = path == "/site" || path.starts_with("/site/");
         STATE.with(|s| {
             s.borrow_mut().opened = Opened {

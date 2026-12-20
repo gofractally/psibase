@@ -109,11 +109,25 @@ impl Root {
         }
     }
 
+    /// The signed-in account; None: nobody.
+    ///
+    /// AN ACCOUNT IS A NUMBER, AND IS COMPARED AS ONE. `user` is the NAME
+    /// the host says is signed in; an account asked about is known by its
+    /// number, whose text for an account whose name does not fit it (a
+    /// hashed account) is `#…` and never the name. Whether an account is
+    /// the user's own is therefore said by the two numbers, never by two
+    /// texts (`psibase_client_plugin::names`, gofractally/psibase#2718).
+    fn user_account(&self) -> Option<AccountNumber> {
+        AccountNumber::from_exact(&self.user)
+            .ok()
+            .filter(|user| user.value != 0)
+    }
+
     /// The account's profile as it is held, with the user's own
     /// unconfirmed changes over it. None: it has made none (or nothing is
     /// held yet: noted, and read before the next run).
-    fn held(&self, account: &str) -> Option<Profile> {
-        self.reads.borrow_mut().profiles.insert(account.to_string());
+    fn held(&self, account: AccountNumber) -> Option<Profile> {
+        self.reads.borrow_mut().profiles.insert(account);
         let row = picture::row(account);
         let mut profile = row.filter(|row| row.found).map(|row| Profile {
             account: account.to_string(),
@@ -122,7 +136,7 @@ impl Root {
             picture: row.picture,
             picture_block: row.picture_block,
         });
-        if account == self.user {
+        if Some(account) == self.user_account() {
             if let Some(change) = picture::unconfirmed() {
                 if let Some(words) = change.words {
                     self.pending.set(true);
@@ -144,12 +158,9 @@ impl Root {
         profile
     }
 
-    fn provider_held(&self, account: &str) -> String {
-        self.reads
-            .borrow_mut()
-            .providers
-            .insert(account.to_string());
-        if account == self.user {
+    fn provider_held(&self, account: AccountNumber) -> String {
+        self.reads.borrow_mut().providers.insert(account);
+        if Some(account) == self.user_account() {
             if let Some(origin) = picture::unconfirmed().and_then(|change| change.provider) {
                 self.pending.set(true);
                 return origin;
@@ -159,8 +170,9 @@ impl Root {
     }
 }
 
-fn account(name: &str) -> Option<String> {
-    AccountNumber::from_exact(name).ok().map(|n| n.to_string())
+/// The account a query names, by one of its texts.
+fn account(name: &str) -> Option<AccountNumber> {
+    AccountNumber::from_exact(name).ok()
 }
 
 // THE `///` LINES OF THE RESOLVERS BELOW ARE PUBLISHED: each is its field's
@@ -176,8 +188,9 @@ impl Root {
     /// with `not-signed-in` if nobody is signed in.
     fn profile(&self, account: String) -> Result<Option<Profile>, String> {
         self.may_read()?;
-        let name = self::account(&account).ok_or_else(|| format!("{account} is not an account"))?;
-        Ok(self.held(&name))
+        let asked =
+            self::account(&account).ok_or_else(|| format!("{account} is not an account"))?;
+        Ok(self.held(asked))
     }
 
     /// The profiles of several accounts in one answer: one entry for each,
@@ -195,7 +208,7 @@ impl Root {
         }
         Ok(accounts
             .into_iter()
-            .map(|asked| self::account(&asked).and_then(|name| self.held(&name)))
+            .map(|asked| self::account(&asked).and_then(|asked| self.held(asked)))
             .collect())
     }
 
@@ -204,8 +217,9 @@ impl Root {
     /// it, and how it fails, is as for `profile`.
     fn provider(&self, account: String) -> Result<String, String> {
         self.may_read()?;
-        let name = self::account(&account).ok_or_else(|| format!("{account} is not an account"))?;
-        Ok(self.provider_held(&name))
+        let asked =
+            self::account(&account).ok_or_else(|| format!("{account} is not an account"))?;
+        Ok(self.provider_held(asked))
     }
 
     /// Whether the asking app may read `what` (`profiles`), and since when.
@@ -230,20 +244,21 @@ impl Root {
     /// may select it; it fails with `not-signed-in` if nobody is signed in.
     fn me(&self) -> Result<Mine, String> {
         self.own()?;
-        if self.user.is_empty() {
+        // (What is held of the user is held by the account's number; the
+        // user is said by the name signed in with.)
+        let Some(user) = self.user_account() else {
             return Err(live::NOT_SIGNED_IN.to_string());
-        }
-        let user = self.user.clone();
-        self.reads.borrow_mut().profiles.insert(user.clone());
-        let row = picture::row(&user).unwrap_or_default();
+        };
+        self.reads.borrow_mut().profiles.insert(user);
+        let row = picture::row(user).unwrap_or_default();
         let mut mine = Mine {
-            account: user.clone(),
+            account: self.user.clone(),
             display_name: row.display_name,
             bio: row.bio,
             picture: row.picture,
             picture_block: row.picture_block,
             unsaved_picture: None,
-            provider: self.provider_held(&user),
+            provider: self.provider_held(user),
         };
         if let Some(change) = picture::unconfirmed() {
             self.pending.set(true);

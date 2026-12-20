@@ -26,15 +26,54 @@ const atHome = (who) => async () => new URL(page.url()).host === `home.${root}` 
  * note; the note is answered once, and only then is the page looked at.
  */
 /**
- * THE PERSON'S PRESS ON AN APP IN THE BAR (as Home/ui/e2e/home.mjs presses it): the network's button, the bar's
- * first, and the app's row in what drops down: among the favourites, or under "All apps".
+ * WHERE A PERSON PRESSES A THING: its middle, once it is at rest, if it is IN VIEW (drawn, whole inside the window,
+ * and on top at its middle); else why it is not. Looked at for 3 s: a menu that was closed fades over what is under it.
+ */
+const inView = async (selector) => {
+    for (const end = Date.now() + 3000; ; await page.waitForTimeout(100)) {
+        const at = await page.evaluate(async (selector) => {
+            const node = document.querySelector(selector);
+            if (!node) return { why: "it is not in the page" };
+            let box = node.getBoundingClientRect();
+            for (let still = 0, n = 0; still < 2 && n < 120; n += 1) {
+                await new Promise((drawn) => (requestAnimationFrame(drawn), setTimeout(drawn, 100)));
+                const now = node.getBoundingClientRect();
+                still = now.left === box.left && now.top === box.top && now.width === box.width && now.height === box.height ? still + 1 : 0;
+                box = now;
+            }
+            if (!box.width || !box.height) return { why: "it is not drawn" };
+            if (box.left < 0 || box.top < 0 || box.right > innerWidth || box.bottom > innerHeight) return { why: `it is not whole inside the window (${Math.round(box.left)} to ${Math.round(box.right)} of ${innerWidth} across, ${Math.round(box.top)} to ${Math.round(box.bottom)} of ${innerHeight} down)` };
+            const x = box.left + box.width / 2, y = box.top + box.height / 2; // prettier-ignore
+            const top = document.elementFromPoint(x, y);
+            return top && node.contains(top) ? { x, y } : { why: `${top ? `${top.tagName.toLowerCase()}${top.id ? `#${top.id}` : ""}` : "nothing of the page"} is drawn over it` };
+        }, selector);
+        if (at.why === undefined || Date.now() > end) return at;
+    }
+};
+/**
+ * THE PERSON'S PRESS ON AN APP: its icon on the dock's home screen. The home screen is brought to the front first
+ * where it is not (the store's list is up: its "‹ Home"; an app is in front: the network's button, then "Home"). The
+ * icon is pressed where it is drawn and ONLY IN VIEW: one that is not (on another page of the home screen, in a
+ * folder, not among the person's apps) stops the step with the reason; this walk's person has few apps and arranges
+ * none. An app that is in front already, with its page in its frame, is not pressed for.
  */
 const pressApp = async (app) => {
-    await page.click("#net");
-    await page.waitForSelector("#panel-net.open", { timeout: T });
-    const row = page.locator(`#panel-net.open [data-open="${app}"]:visible`).first();
-    if (!(await row.isVisible().catch(() => false))) await page.locator('#panel-net.open [data-do="net-all"]:visible').first().click();
-    await row.click({ timeout: T });
+    if ((await page.evaluate(() => window.__home?.active)) === app && frameOf(page, app)) return;
+    // (What the dock's own page shows is settled once it has read the person's apps and knows whether a welcome is theirs.)
+    await page.waitForFunction(() => window.__home?.store?.read === true && window.__home.welcomeKnown !== "undecided", null, { timeout: T });
+    const screen = page.locator("#launcher-root:not([hidden]) #track");
+    if (await page.locator("#store-screen:not([hidden]) #store-back").isVisible()) await page.click("#store-back");
+    else if (!(await screen.isVisible())) {
+        await page.click("#net");
+        await page.waitForSelector("#panel-net.open", { timeout: T });
+        await page.locator('#panel-net.open [data-do="desktop"]:visible').first().click({ timeout: T });
+    }
+    await screen.waitFor({ state: "visible", timeout: T });
+    const icon = `#track .slot[data-key="${app}"] .launch`;
+    await page.waitForSelector(icon, { state: "attached", timeout: T });
+    const at = await inView(icon);
+    check(at.why === undefined, `the icon of ${app} is not in view on the home screen: ${at.why}`);
+    await page.mouse.click(at.x, at.y);
 };
 /**
  * THE DOCK OPENS ONLY AN ACCOUNT'S OWN APPS: one that is not among them yet is added first, from the store's list
