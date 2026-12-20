@@ -7,14 +7,26 @@
 // AN ACCOUNT IS A NUMBER (gofractally/psibase#2718). The record names every account by the text of its number;
 // somebody signs in with a NAME. For most the two are one text; for an account whose name does not fit the number
 // the record's text is `#` and 13 characters. The model keeps the record's texts and knows which name says which
-// (`WRITTEN`: it has no names coder), as the query service and the client plugin know it by number.
+// (`WRITTEN`, checked against the tree's own names coder before anything is walked), as the query service and the
+// client plugin know it by number.
+//
+// WHICH TEXT A PAGE IS HANDED DEPENDS ON WHO ANSWERS (seen on a node, 20 Dec 2026; this walk had it wrong before,
+// and so did not see the fault). The page's own request to the query service (`/graphql`) is answered with the text
+// of each account's NUMBER, and an event names a union so. What the CLIENT PLUGIN answers comes through the
+// network's host, which words every account of the plugin's reads by its NAME where the service has the packed door
+// (it has), and hands on the service's own text, the number's, where a question goes by the text door. The walk
+// answers each as the node does: `answer` in the record's texts; `client` in names or (`model.words`) in the
+// record's texts, with the text of the number beside (`number`), which is the plugin's own word. A page is to hold
+// under both: the steps about an account whose name does not fit its number are walked once for each.
 //
 //   cd <a directory with node_modules/playwright-core> && node <this file> [site-dir]
-//   SHOTS=<dir> for the pictures; CHROME=<path> for another browser.
+//   SHOTS=<dir> for the pictures; CHROME=<path> for another browser; CODEC=<path> for the names coder
+//   (packages/shared-ui/lib/account-codec.ts), where this file is not run from its place in the tree.
 import fs from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "playwright-core";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -25,6 +37,9 @@ const ROOT = "uvwalk.localhost";
 const APP = `https://union-vote.${ROOT}`;
 const HOME = `https://home.${ROOT}`;
 const exe = process.env.CHROME ?? path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
+/** The names coder: the tree's own, which the network's library exports to a page (node runs it as it is; a page is served it with its types taken out). */
+const CODEC = path.resolve(process.env.CODEC ?? path.join(here, "../../../shared-ui/lib/account-codec.ts"));
+const { accountName, accountNumber } = await import(pathToFileURL(CODEC).href);
 
 // ---------------------------------------------------------------- the model
 
@@ -34,8 +49,18 @@ const iso = (s) => new Date(s * 1000).toISOString().replace(".000Z", "Z");
 const WRITTEN = { tkbznonku: "#lahl5g6q6hxia", mhcfhrdpw: "#ofv5wkvollsqa" };
 /** An account as the record writes it, whichever of its texts says it. */
 const written = (text) => WRITTEN[text] ?? text;
+/** An account by its name, whichever of its texts says it. */
+const NAMED = Object.fromEntries(Object.entries(WRITTEN).map(([name, text]) => [text, name]));
+const named = (text) => NAMED[text] ?? text;
+/** An account as the network's host words it in what the client plugin reads: by its name, or by the record's text (`model.words`). */
+const worded = (text) => (model.words === "names" ? named(text) : written(text));
 /** Whether two texts say one account. */
 const same = (a, b) => !!a && !!b && written(a) === written(b);
+// (The walk's names are what it takes them for, by the coder: every other name it uses reads back as itself.)
+for (const name of ["tradeunion", "larimerllc", "dave", "erin", "franksons", "harborcoop", "mallory", ...Object.keys(WRITTEN)]) {
+    const text = accountName(accountNumber(name));
+    if (text !== written(name)) throw new Error(`the walk takes ${name} to be written ${written(name)}; the names coder says ${JSON.stringify(text)}`);
+}
 const union = { account: "tradeunion", period: 3 * 86400, changes: 1, changed: NOW() - 86400 * 30, members: [["larimerllc", 12], ["dave", 20], ["erin", 16], ["franksons", 6], ["harborcoop", 6]].map(([account, votes]) => ({ account, votes })) };
 const motions = [];
 /**
@@ -79,7 +104,8 @@ const plugin = ({ method, params, user }) => {
         case "describe":
             return { value: m.actions.map((a) => ({ service: a.service, method: a.method, headline: "Pay 500 psi to printer", detail: null })) };
         case "seats":
-            return { value: params[1].map((member) => (member === "larimerllc" && model.llcDeciding ? { member, state: "deciding", headline: "1 more manager needed", service: "auth-multi", link: "/?waiting=7" } : { member, state: "none", headline: null, service: null, link: null })) };
+            // (A member is said as it was asked about: by the record's text of it.)
+            return { value: params[1].map((member) => ((member === "larimerllc" && model.llcDeciding) || (!!model.alsoDeciding && member === model.alsoDeciding) ? { member, state: "deciding", headline: "1 more manager needed", service: "auth-multi", link: "/?waiting=7" } : { member, state: "none", headline: null, service: null, link: null })) };
         case "vote":
             if (!union.members.some((x) => same(x.account, user))) return { error: "not authorized: only a member of the union" };
             if (m.votes.some((v) => same(v.member, user))) return { error: "already voted" };
@@ -100,23 +126,25 @@ const plugin = ({ method, params, user }) => {
             return { error: `no such method: ${method}` };
     }
 };
-const model = { user: null, llcDeciding: false, sendFails: false, inRole: null };
+const model = { user: null, llcDeciding: false, alsoDeciding: null, sendFails: false, inRole: null, words: "names" };
 /**
- * THE APP'S CLIENT PLUGIN, as a page calls it (`clientPlugin().call`): a union as `user` reads it. Which member
- * the reader is (`you`), the votes it holds (`yours`), what it voted (`voted`) and whether it moved a motion
- * (`you_moved`) are said BY NUMBER; a union is answered under the text it was asked for by, its members and its
- * motions' movers as the record writes them. (`packages/user/UnionVote/client-plugin`, whose own tests check it.)
+ * THE APP'S CLIENT PLUGIN, as a page calls it (`clientPlugin().call`), THROUGH THE NETWORK'S HOST: a union as `user`
+ * reads it. Which member the reader is (`you`), the votes it holds (`yours`), what it voted (`voted`) and whether it
+ * moved a motion (`you_moved`) are said BY NUMBER. A union is answered under the text it was asked for by. Its
+ * members and its motions' movers are worded as the host words them (`worded`), and each member and the union has
+ * the text of its number beside it (`number`). (`packages/user/UnionVote/client-plugin`, whose own tests check it.)
  */
 const unionAs = (account, user) => {
-    if (!same(account, union.account)) return { account, found: false, members: [], total: 0, needed: 0, period: 0, yours: 0, motions: [] };
+    if (!same(account, union.account)) return { account, found: false, members: [], total: 0, needed: 0, period: 0, yours: 0, motions: [], number: written(account) };
     const u = unionView();
-    const members = union.members.map((x) => ({ account: x.account, votes: x.votes, you: same(x.account, user) }));
+    const members = union.members.map((x) => ({ account: worded(x.account), votes: x.votes, you: same(x.account, user), number: x.account }));
     const said = (m) => ((vote) => (vote ? (vote.yes ? "yes" : "no") : ""))(m.votes.find((v) => same(v.member, user)));
-    return { account, found: true, members, total: Number(u.totalVotes), needed: Number(u.needed), period: union.period, yours: members.find((x) => x.you)?.votes ?? 0, motions: motions.map(view).reverse().map((m) => ({ id: Number(m.id), title: m.title, proposer: m.proposer, state: m.state, passed: m.passed, yes: Number(m.yes), no: Number(m.no), total: Number(m.total), needed: Number(m.needed), closes: m.closes, seconds_left: m.secondsLeft, voted: said(m), you_moved: same(m.proposer, user) })) };
+    return { account, found: true, members, total: Number(u.totalVotes), needed: Number(u.needed), period: union.period, yours: members.find((x) => x.you)?.votes ?? 0, motions: motions.map(view).reverse().map((m) => ({ id: Number(m.id), title: m.title, proposer: worded(m.proposer), state: m.state, passed: m.passed, yes: Number(m.yes), no: Number(m.no), total: Number(m.total), needed: Number(m.needed), closes: m.closes, seconds_left: m.secondsLeft, voted: said(m), you_moved: same(m.proposer, user) })), number: union.account };
 };
 const client = ({ method, args, user }) => {
     if (method === "union") return typeof args?.account === "string" && /^#?[a-z0-9-]+$/.test(args.account) ? { value: unionAs(args.account, user) } : { error: `${JSON.stringify(args?.account)} is not an account name` };
-    if (method === "unions") return !user ? { error: "sign in first" } : { value: union.members.some((x) => same(x.account, user)) ? [unionAs(union.account, user)] : [] };
+    // (The reader's unions: each asked for by the text the host worded it with.)
+    if (method === "unions") return !user ? { error: "sign in first" } : { value: union.members.some((x) => same(x.account, user)) ? [unionAs(worded(union.account), user)] : [] };
     return { error: `no such method: ${method}` };
 };
 
@@ -140,6 +168,8 @@ const browser = await chromium.launch({ executablePath: exe, headless: true });
 const visitor = async ({ width, scheme }) => {
     const context = await browser.newContext({ viewport: width === "narrow" ? { width: 390, height: 844 } : { width: 1200, height: 900 }, deviceScaleFactor: 2, colorScheme: scheme });
     const problems = [];
+    // (Everything is answered here, at once: what has not come after a few seconds is not coming.)
+    context.setDefaultTimeout(8000);
     await context.route("**/*", async (route) => {
         const url = new URL(route.request().url());
         const json = (value) => route.fulfill({ contentType: "application/json", body: JSON.stringify(value) });
@@ -172,6 +202,8 @@ const visitor = async ({ width, scheme }) => {
         if (url.pathname === "/__walk/who") return json({ user: model.user });
         if (url.pathname === "/__walk/plugin") return json(plugin(JSON.parse(route.request().postData())));
         if (url.pathname === "/common/common-lib.js") return route.fulfill({ contentType: "text/javascript", body: fs.readFileSync(path.join(here, "stub-common-lib.js")) });
+        // (The names coder and the files beside it that it imports: the tree's own, the types taken out.)
+        if (/^\/common\/account-[a-z]+\.ts$/.test(url.pathname) && fs.existsSync(path.join(path.dirname(CODEC), path.basename(url.pathname)))) return route.fulfill({ contentType: "text/javascript", body: stripTypeScriptTypes(fs.readFileSync(path.join(path.dirname(CODEC), path.basename(url.pathname)), "utf8")) });
         if (url.pathname === "/common/preferences.js") return route.fulfill({ contentType: "text/javascript", body: "" });
         const file = path.join(SITE, url.pathname === "/" ? "index.html" : url.pathname);
         if (!file.startsWith(SITE) || !fs.existsSync(file)) return problems.push(`not in the site: ${url.pathname}`), route.fulfill({ status: 404, body: "" });
@@ -207,7 +239,7 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
     const v = await visitor({ width, scheme });
     motions.length = 0;
     sent.length = 0;
-    Object.assign(model, { llcDeciding: true, sendFails: false, inRole: null });
+    Object.assign(model, { llcDeciding: true, alsoDeciding: null, sendFails: false, inRole: null, words: "names" });
     const old = open("erin", "Rent the hall for May", [["dave", true], ["erin", true]], 86400 * 5);
     (old.state = "executed"), (old.ended = NOW() - 86400 * 4);
     const pay = open("dave", "Strike leaflets for Saturday", [], 3600);
@@ -411,13 +443,19 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
     });
 
     // A MEMBER WHOSE NAME DOES NOT FIT ITS NUMBER (gofractally/psibase#2718). It signs in as `tkbznonku`; the record
-    // names it `#lahl5g6q6hxia`. The pages compare neither with the other: which row is the reader's, the votes it
-    // votes with, what it voted and whether a motion is its own are the client plugin's words. Each step below is
-    // one place a page shows them; a member whose name reads back (dave) is walked through the same places, and
-    // another account whose name is hashed, not a member, is shown nothing as its own.
-    {
+    // names it `#lahl5g6q6hxia`; the client plugin's answer, worded by the host, names it `tkbznonku` again and says
+    // the record's text beside it. The pages compare no name with the record: which row is the reader's, the votes it
+    // votes with, what it voted and whether a motion is its own are the client plugin's words, and an account of the
+    // plugin's is found in the record by the text of its number. Each step below is one place a page shows or relates
+    // them; a member whose name reads back (dave) is walked through the same places, and another account whose name is
+    // hashed, not a member, is shown nothing as its own. All of it twice: with the plugin's answer worded by NAMES (as
+    // the node's host words it), and by the record's texts; `shown` is an account as a page then shows it.
+    for (const words of ["names", "numbers"]) {
+        const under = `${look}, the plugin's answer worded by ${words}`;
+        model.words = words;
         const HASHED = "tkbznonku";
         const OTHER = "mhcfhrdpw";
+        const shown = (name) => (words === "names" ? name : written(name));
         const row = (account) => `.uv-row[data-member="${account}"]`;
         const mineOn = () => v.page.locator(".uv-row.mine").evaluateAll((rows) => rows.map((r) => r.dataset.member));
         // (It takes franksons' place, with its 6 votes: the union's totals stay as the steps above read them.)
@@ -426,41 +464,61 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
         const theirs = open("dave", "Hire the hall for June", [], 600);
         const own = open(written(HASHED), "Print the banner", [], 600);
 
-        await step(`${look}: on its union's page a member is shown which row is its own and the votes it votes with, whether its name is hashed or reads back`, async () => {
-            for (const [who, text, votes] of [[HASHED, written(HASHED), "6"], ["dave", "dave", "20"]]) {
+        await step(`${under}: on its union's page a member is shown which row is its own and the votes it votes with, whether its name is hashed or reads back`, async () => {
+            for (const [who, votes] of [[HASHED, "6"], ["dave", "20"]]) {
                 await go(v, who, "?union=tradeunion");
-                is(await mineOn(), [text], `${who}: the rows marked as its own`);
-                is(await v.page.locator(".uv-row .uv-who i").evaluateAll((marks) => marks.map((i) => [i.closest(".uv-row").dataset.member, i.textContent])), [[text, "you"]], `${who}: the rows that say "you"`);
+                is(await mineOn(), [shown(who)], `${who}: the rows marked as its own (a row names its member as the client plugin does)`);
+                is(await v.page.locator(".uv-row .uv-who i").evaluateAll((marks) => marks.map((i) => [i.closest(".uv-row").dataset.member, i.textContent])), [[shown(who), "you"]], `${who}: the rows that say "you"`);
                 is(await v.page.locator(".uv-as").evaluateAll((as) => as.map((a) => [a.dataset.votes, a.querySelector("b").textContent])), [[votes, who]], `${who}: the votes it is voting with, and as whom (the name signed in with)`);
             }
         });
 
-        await step(`${look}: on a motion a member whose name is hashed has its own row, is offered its vote, and nobody is asked what it is doing itself`, async () => {
+        await step(`${under}: on a motion a member whose name is hashed has its own row, is offered its vote, and nobody is asked what it is doing itself`, async () => {
             const before = sent.length;
             await go(v, HASHED, `?motion=${theirs.id}`);
-            is(await mineOn(), [written(HASHED)], "the rows marked as its own");
-            is(await v.page.locator(`${row(written(HASHED))} .uv-say`).allInnerTexts(), ["You have not voted"], "its own row");
+            is(await mineOn(), [shown(HASHED)], "the rows marked as its own");
+            is(await v.page.locator(`${row(shown(HASHED))} .uv-say`).allInnerTexts(), ["You have not voted"], "its own row");
             is(await v.page.locator(".uv-as").evaluateAll((as) => as.map((a) => a.dataset.votes)), ["6"], "the votes it is voting with");
             is(await v.page.locator("button[data-act^=vote]").count(), 2, "vote buttons");
             if (/You are not a member/.test(await text(v))) throw new Error("it is told it is not a member");
             if (!/Your vote counts for 6 votes/.test(await text(v))) throw new Error("the votes its vote counts for are not said");
             is(await v.page.locator("button[data-act=withdraw]").count(), 0, "the withdrawing of a motion that is dave's");
-            is(sent.slice(before).filter((s) => s.method === "seats").map((s) => s.params[1]), [["larimerllc", "dave", "erin", "harborcoop"]], "whose seats were asked about");
+            is(sent.slice(before).filter((s) => s.method === "seats").map((s) => s.params[1]), [["larimerllc", "dave", "erin", "harborcoop"]], "whose seats were asked about (the record's texts; not the reader's own)");
         });
 
-        await step(`${look}: a member whose name is hashed votes once and is told what it voted, with the votes it holds`, async () => {
+        await step(`${under}: a member whose name is hashed, deciding through its own service, is shown so on its row to another member, with the way to its page`, async () => {
+            model.alsoDeciding = written(HASHED);
+            try {
+                const before = sent.length;
+                await go(v, "dave", `?motion=${own.id}`);
+                is(sent.slice(before).filter((s) => s.method === "seats").map((s) => s.params[1]), [["larimerllc", "erin", written(HASHED), "harborcoop"]], "whose seats were asked about (the record's texts)");
+                is(await v.page.locator(row(shown(HASHED))).getAttribute("data-seat"), "deciding", "the seat on the row of the member whose name is hashed");
+                if (!/deciding — 1 more manager needed/.test(await v.page.locator(`${row(shown(HASHED))} .uv-say`).innerText())) throw new Error(`its line: ${await v.page.locator(`${row(shown(HASHED))} .uv-say`).innerText()}`);
+                is(await v.page.locator(`${row(shown(HASHED))} a.open`).innerText(), `Open ${shown(HASHED)}'s page ›`, "the way to its page, named as the client plugin names the member");
+                is(await v.page.locator(row("erin")).getAttribute("data-seat"), "none", "a member that is deciding nothing");
+            } finally {
+                model.alsoDeciding = null;
+            }
+        });
+
+        await step(`${under}: a member whose name is hashed votes once and is told what it voted, with the votes it holds, and its own row says the vote to it and to another member`, async () => {
             const before = sent.length;
             await go(v, HASHED, `?motion=${theirs.id}`);
             is(await v.page.locator("button[data-act=vote-yes]").count(), 1, "the vote offered to it");
             await v.page.locator("button[data-act=vote-yes]").click();
-            await v.page.waitForSelector(`${row(written(HASHED))}[data-vote="yes"]`);
+            await v.page.waitForSelector("#said");
             is(sent.slice(before).filter((s) => !["describe", "seats"].includes(s.method)), [{ method: "vote", params: [theirs.id, true], user: HASHED }], "what was sent");
             if (!/You voted yes with 6 votes/.test(await text(v))) throw new Error("it does not say the vote");
             is(await v.page.locator("button[data-act^=vote]").count(), 0, "vote buttons after voting");
             is(await v.page.locator(".uv-tally").getAttribute("data-yes"), "6", "yes votes");
+            // (The vote is in the motion's record under the text of the member's number; the row is the plugin's member.)
+            is(await v.page.locator(".uv-row").evaluateAll((rows) => rows.map((r) => [r.dataset.member, r.dataset.vote])), [["larimerllc", ""], ["dave", ""], ["erin", ""], [shown(HASHED), "yes"], ["harborcoop", ""]], "each member's row and the vote on it, as the member itself reads the motion");
+            is(await v.page.locator(`${row(shown(HASHED))} .uv-say`).innerText(), "Yes", "its own row");
+            await go(v, "dave", `?motion=${theirs.id}`);
+            is(await v.page.locator(".uv-row").evaluateAll((rows) => rows.map((r) => [r.dataset.member, r.dataset.vote])), [["larimerllc", ""], ["dave", ""], ["erin", ""], [shown(HASHED), "yes"], ["harborcoop", ""]], "the same as dave reads it");
         });
 
-        await step(`${look}: the motion a member whose name is hashed moved offers it the withdrawing, and offers it to nobody else`, async () => {
+        await step(`${under}: the motion a member whose name is hashed moved offers it the withdrawing, and offers it to nobody else`, async () => {
             await go(v, HASHED, `?motion=${own.id}`);
             is(await v.page.locator("button[data-act=withdraw]").count(), 1, "the withdrawing, to its mover");
             for (const other of ["dave", OTHER]) {
@@ -469,14 +527,14 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
             }
         });
 
-        await step(`${look}: the start page lists a member's union with the votes it holds there, whether its name is hashed or reads back`, async () => {
+        await step(`${under}: the start page lists a member's union with the votes it holds there, whether its name is hashed or reads back`, async () => {
             for (const [who, votes] of [[HASHED, "6 votes"], ["dave", "20 votes"]]) {
                 await go(v, who, "");
                 is(await v.page.locator(".uv-item[data-union]").evaluateAll((items) => items.map((i) => [i.dataset.union, i.querySelector(".uv-chip").textContent])), [["tradeunion", votes]], `${who}: its unions, each with the votes it holds there`);
             }
         });
 
-        await step(`${look}: another account whose name is hashed, not a member, is shown no row, no votes and no vote as its own`, async () => {
+        await step(`${under}: another account whose name is hashed, not a member, is shown no row, no votes and no vote as its own`, async () => {
             await go(v, OTHER, "?union=tradeunion");
             is(await mineOn(), [], "the rows marked as its own, on the union's page");
             is(await v.page.locator(".uv-as").count(), 0, "votes to vote with");
@@ -489,21 +547,64 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
             is(await v.page.locator(".uv-item[data-union]").count(), 0, "unions listed as its own");
         });
 
-        await step(`${look}: a union whose name is hashed is opened from the list by the record's text, and its page, opened by the name, reads again when the record's text is said to have changed`, async () => {
+        await step(`${under}: the ask page tells a member whose name is hashed the votes its yes goes with, as it tells one whose name reads back; and somebody who is not a member that it is not one`, async () => {
+            const asked = async (parent) => {
+                await v.page.goto(`${HOME}/`);
+                await v.page.evaluate((p) => window.show(p), parent);
+                const ask = v.page.frameLocator("#ask");
+                await ask.locator("form.uv-body").waitFor();
+                return [await ask.locator(".uv-check").innerText(), await ask.locator(".uv-fee").innerText()];
+            };
+            // (Home says the member by its name; the record the page reads says `#…`.)
+            for (const [parent, votes] of [[HASHED, 6], ["dave", 20]]) is(await asked(parent), [`Vote yes with ${parent}'s ${votes} votes as the motion opens`, `Members vote by votes held. ${parent} holds ${votes} of 60 votes; a motion passes at 31.`], `what ${parent} is told`);
+            for (const parent of [OTHER, "mallory"]) is(await asked(parent), [`Vote yes for ${parent} as the motion opens`, `${parent} is not a member of tradeunion: only a member opens a motion.`], `what ${parent}, not a member, is told`);
+        });
+
+        await step(`${under}: a union whose name is hashed is listed as the client plugin names it and opened by that; the start page and its own page read again when the record's text of it is said to have changed; and a motion's way back, by the record's text, leads to it`, async () => {
             const name = union.account;
+            const dave = union.members.find((x) => x.account === "dave");
+            const erin = union.members.find((x) => x.account === "erin");
+            const chip = () => v.page.locator(".uv-item[data-union] .uv-chip").allInnerTexts();
             // (The union is now the account `mhcfhrdpw`, which the record names by the text of its number.)
             union.account = written(OTHER);
+            const moved = open("dave", "Move the office", [], 600);
             try {
                 await go(v, "dave", "");
-                await v.page.locator(`.uv-item[data-union="${written(OTHER)}"]`).click();
+                is(await v.page.locator(".uv-item[data-union]").evaluateAll((items) => items.map((i) => i.dataset.union)), [shown(OTHER)], "the union in the list, as the client plugin names it");
+                // The start page reads again when an event names that union, by the text of its number; and not
+                // for another account whose name is hashed.
+                is(await chip(), ["20 votes"], "dave's votes there before");
+                try {
+                    dave.votes = 21;
+                    chain.block++;
+                    await v.page.evaluate(([account, block]) => window.__tell("roles_members_changed", { account }, block), [written(OTHER), chain.block]);
+                    await v.page.waitForFunction(() => document.querySelector(".uv-item[data-union] .uv-chip")?.textContent === "21 votes", null, { timeout: 5000 }).catch(() => {
+                        throw new Error("the start page still says 20 votes: it did not read again when the union's members were said to have changed");
+                    });
+                    dave.votes = 22;
+                    await v.page.evaluate(([account, block]) => window.__tell("roles_members_changed", { account }, block), [written(HASHED), chain.block]);
+                    await v.page.waitForTimeout(500);
+                    is(await chip(), ["21 votes"], "dave's votes after another account's change (the start page was not read again)");
+                } finally {
+                    dave.votes = 20;
+                }
+                await go(v, "dave", "");
+                await v.page.locator(`.uv-item[data-union="${shown(OTHER)}"]`).click();
                 await v.page.waitForSelector(`.uv-body[data-union="${written(OTHER)}"]`, { timeout: 5000 }).catch(() => {
                     throw new Error(`the list's way to the union led to ${v.page.url()}, which does not show it`);
                 });
-                is(new URL(v.page.url()).searchParams.get("union"), written(OTHER), "the address the list led to");
+                is(new URL(v.page.url()).searchParams.get("union"), shown(OTHER), "the address the list led to");
+                is(await mineOn(), ["dave"], "dave's row there");
+                // A motion names its union as the record does: its way back has `#` in it.
+                await go(v, "dave", `?motion=${moved.id}`);
+                await v.page.locator("a.uv-back").click();
+                await v.page.waitForSelector(`.uv-body[data-union="${written(OTHER)}"]`, { timeout: 5000 }).catch(() => {
+                    throw new Error(`the motion's way back to its union led to ${v.page.url()}, which does not show it`);
+                });
+                is(new URL(v.page.url()).searchParams.get("union"), written(OTHER), "the address the motion's way back led to");
                 is(await mineOn(), ["dave"], "dave's row there");
                 await go(v, "erin", `?union=${OTHER}`);
                 is(await v.page.locator(".uv-top h1").innerText(), written(OTHER), "the head, as the record writes the union");
-                const erin = union.members.find((x) => x.account === "erin");
                 try {
                     erin.votes = 19;
                     chain.block++;
@@ -516,10 +617,12 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
                 }
             } finally {
                 union.account = name;
+                motions.splice(motions.indexOf(moved), 1);
             }
         });
 
         place.account = "franksons";
+        model.words = "names";
     }
 
     await step(`${look}: nothing the pages asked for was outside the site, and no script failed`, async () => is(v.problems, [], "problems"));

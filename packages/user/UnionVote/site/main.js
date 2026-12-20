@@ -14,6 +14,12 @@
 // record. The client plugin knows who is signed in and says it by number: `you` on a member's row, `yours` (the
 // votes held), and on a motion `voted` and `you_moved` (`seen`, `partIn`). `me` is only shown, and put into a
 // question as the name it is.
+//
+// AN ACCOUNT HAS TWO TEXTS, AND THIS PAGE IS HANDED BOTH. What the client plugin answers (`seen`, `unions`) comes
+// through the network's host, which words an account by its NAME; what this page asks the query service itself
+// (`ask`), and what an event says, is the text of the account's NUMBER. For most accounts the two are one text. So
+// an account of the plugin's is never looked for in the record by `account` (that is for showing), but by `number`:
+// the text of its number, which the plugin says beside it.
 import { account, clientPlugin, ownsTab } from "/common/common-lib.js";
 import { MOTION, SERVICE, UNION, ask, redrawsOn, count, details, f, face, h, plugin, proposedNotice, reasonOf, span, standing, time, top, when } from "/lib.js";
 
@@ -76,10 +82,10 @@ const does = async (m) => {
     return h("div", { class: "uv-says", data: { says: "" } }, lines.map((l) => h("div", { text: l.headline }, h("small", { text: `sent as ${m.account} · described by ${l.service}` }))));
 };
 
-/** What each member who has not voted is doing about it, by its own service's answer. Not the reader: `yours` is the reader's own row, if it has one. */
+/** What each member who has not voted is doing about it, by its own service's answer, under the record's text of the member. Not the reader: `yours` is the reader's own row, if it has one. */
 const seatsOf = async (m, yours) => {
     const seats = new Map();
-    const asked = m.notVoted.map((x) => x.account).filter((a) => a !== yours?.account);
+    const asked = m.notVoted.map((x) => x.account).filter((a) => a !== yours?.number);
     if (m.closed || asked.length === 0) return seats;
     try {
         for (const s of await plugin("seats", [Number(m.id), asked])) seats.set(f(s, "member"), { state: f(s, "state"), headline: f(s, "headline"), service: f(s, "service"), link: f(s, "link") });
@@ -91,10 +97,11 @@ const seatsOf = async (m, yours) => {
 
 const appAddress = (service, path) => `${location.protocol}//${service}.${location.host.split(".").slice(1).join(".")}${path}`;
 
+/** `m`: the motion's record; `x`: a member as the client plugin says it; `seats`: by the record's text of each member. */
 const memberRow = (m, x, seats) => {
-    const vote = m.votes.find((v) => v.member === x.account);
+    const vote = m.votes.find((v) => v.member === x.number);
     const you = x.you;
-    const seat = seats.get(x.account);
+    const seat = seats.get(x.number);
     const sayIt = vote
         ? h("span", { class: `uv-v ${vote.yes ? "yes" : "no"}`, text: vote.yes ? "Yes" : "No" })
         : seat && seat.state !== "none"
@@ -255,7 +262,8 @@ const homePage = async () => {
     if (!me) return [top(null, me), h("div", { class: "uv-body" }, h("p", { class: "uv-note", text: "Sign in to see the unions you are a member of and what waits for your vote." }), h("h2", { class: "uv-h", text: "Open a union" }), finder)];
     // (The reader's unions are the client plugin's to say, each with the votes the reader holds in it.)
     const [{ awaiting }, unions] = await Promise.all([ask(`query { awaiting(member: "${me}") { ${MOTION} } }`), clientPlugin().call("unions", {})]);
-    shows = unions.map((u) => u.account);
+    // (By the text of each union's number: an event names it so.)
+    shows = unions.map((u) => u.number);
     return [
         top(null, me),
         h(

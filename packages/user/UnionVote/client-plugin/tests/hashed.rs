@@ -8,12 +8,21 @@
 //! a member is the reader, and whether a union is the one asked about are
 //! therefore said by comparing numbers, and the text of a number is an
 //! account's text like a name is. A view (the union's page, the terminal)
-//! compares no texts: which member the reader is and whether the reader
+//! compares no names: which member the reader is and whether the reader
 //! moved a motion are the plugin's words too (`you`, `you_moved`).
 //!
+//! WHICH TEXT AN ANSWER WRITES IS THE ANSWERER'S. The browser's host does
+//! not hand the plugin the query service's text: it asks the service in
+//! its packed form and words the answer's accounts with their NAMES (seen
+//! on a node, 20 Dec 2026: a member whose name is hashed came to the page
+//! by its name from the plugin and as `#…` in the page's own request).
+//! So the plugin also says the text of each account's number (`number`),
+//! which is the same whichever way its answer was written.
+//!
 //! No node and no broker: a host is played here, with a chain that
-//! answers as `packages/user/UnionVote/query-service` does. Each test
-//! names the fault it is there to catch.
+//! answers as `packages/user/UnionVote/query-service` does, in the
+//! service's own text or (`Chain::names`) worded as the browser's host
+//! words it. Each test names the fault it is there to catch.
 
 use psibase_client_plugin::envelope::{Envelope, HOST, OK};
 use psibase_client_plugin::host::api::args;
@@ -77,6 +86,18 @@ struct Chain {
     /// A node that answers `union` with THIS union's row, whichever was
     /// asked about.
     answers_with: Option<&'static str>,
+    /// The answers are worded as the browser's host words them: every
+    /// account by its NAME. (False: as the query service's own text says
+    /// them, by the text of the number.)
+    names: bool,
+}
+
+/// An account in an answer: its name, or the text of its number.
+fn worded(name: &str, names: bool) -> String {
+    match names {
+        true => name.to_string(),
+        false => written(name),
+    }
 }
 
 /// The value of the argument `name` in a query's text.
@@ -90,20 +111,21 @@ fn argument(query: &str, name: &str) -> String {
 }
 
 impl Kept {
-    /// `UnionView`: every account is the text of its number.
-    fn view(&self) -> Value {
+    /// `UnionView`: every account is the text of its number, or (`names`)
+    /// its name.
+    fn view(&self, names: bool) -> Value {
         let total: u64 = self.members.iter().map(|(_, votes)| *votes as u64).sum();
         json!({
-            "account": written(self.account), "totalVotes": total.to_string(),
+            "account": worded(self.account, names), "totalVotes": total.to_string(),
             "needed": (total / 2 + 1).to_string(), "period": 259200,
             "members": self.members.iter()
-                .map(|(member, votes)| json!({ "account": written(member), "votes": votes }))
+                .map(|(member, votes)| json!({ "account": worded(member, names), "votes": votes }))
                 .collect::<Vec<_>>()
         })
     }
 
     /// `MotionView` of its one motion.
-    fn motions(&self) -> Value {
+    fn motions(&self, names: bool) -> Value {
         let total: u64 = self.members.iter().map(|(_, votes)| *votes as u64).sum();
         let held = |who: &str| -> u64 {
             self.members
@@ -119,12 +141,12 @@ impl Kept {
                 .sum()
         };
         json!([{
-            "id": "2", "title": "Pay 500 to printer", "proposer": written(self.members[0].0),
+            "id": "2", "title": "Pay 500 to printer", "proposer": worded(self.members[0].0, names),
             "state": "open", "passed": false, "yes": said(true).to_string(), "no": said(false).to_string(),
             "total": total.to_string(), "needed": (total / 2 + 1).to_string(),
             "closes": "2026-12-17T09:48:00Z", "secondsLeft": 1000,
             "votes": self.votes.iter()
-                .map(|(member, yes)| json!({ "member": written(member), "yes": yes }))
+                .map(|(member, yes)| json!({ "member": worded(member, names), "yes": yes }))
                 .collect::<Vec<_>>()
         }])
     }
@@ -141,14 +163,17 @@ impl Chain {
                 .unions
                 .iter()
                 .filter(|union| union.members.iter().any(|(m, _)| number(m) == member))
-                .map(|union| json!({ "account": written(union.account) }))
+                .map(|union| json!({ "account": worded(union.account, self.names) }))
                 .collect();
             json!({ "unionsOf": of })
         } else if query.contains(" union(account:") {
             let asked = number(&argument(query, "account"));
             let of = self.answers_with.map(number).unwrap_or(asked);
             match self.unions.iter().find(|union| number(union.account) == of) {
-                Some(union) => json!({ "union": union.view(), "motionsOf": union.motions() }),
+                Some(union) => json!({
+                    "union": union.view(self.names),
+                    "motionsOf": union.motions(self.names)
+                }),
                 None => json!({ "union": null, "motionsOf": [] }),
             }
         } else {
@@ -420,6 +445,7 @@ fn the_unions_of_a_member_are_read_where_one_has_a_name_that_is_hashed() {
             votes: vec![],
         }],
         answers_with: Some(HASHED),
+        ..Chain::default()
     };
     let refused = union(&wrong, &written(OTHER_HASHED)).expect_err("another account's union");
     assert!(
@@ -589,12 +615,180 @@ fn another_accounts_vote_votes_and_union_are_not_the_readers() {
         let chain = Chain {
             unions: vec![kept(answered)],
             answers_with: Some(answered),
+            ..Chain::default()
         };
         let refused = union(&chain, asked_for)
             .expect_err(&format!("{asked_for} answered with {answered}'s union"));
         assert!(
             refused.contains("not the union that was asked about"),
             "{asked_for} answered with {answered}'s union: {refused}"
+        );
+    }
+}
+
+/// The fault this catches (gofractally/psibase#2718, the union's page:
+/// `site/main.js`, a member's row on a motion, whose seats are asked
+/// about, which union an event is about): the page took a member from the
+/// plugin, which the browser's host had worded with the member's NAME, and
+/// looked for it in the motion's record, which the page had read itself
+/// and which says the text of the member's NUMBER. For a member whose name
+/// is hashed the two are different texts: its vote was on no row, it was
+/// asked about its own seat, and a union whose name is hashed was not read
+/// again when its members changed. The plugin says the text of the number
+/// beside the account (`number`): the same however its answer was worded.
+#[test]
+fn an_account_is_said_with_the_text_of_its_number_however_the_answer_wrote_it() {
+    the_names_are_what_the_tests_take_them_for();
+    for names in [false, true] {
+        let chain = Chain {
+            unions: vec![
+                tradeunion(),
+                Kept {
+                    account: OTHER_HASHED,
+                    members: vec![(READABLE, 5), (HASHED, 7)],
+                    votes: vec![],
+                },
+            ],
+            names,
+            ..Chain::default()
+        };
+        sign_in(HASHED);
+        let read = union(&chain, "tradeunion").unwrap();
+        // Each member: as the answer wrote it, and the text of its number.
+        assert_eq!(
+            read.members
+                .iter()
+                .map(|m| (m.account.clone(), m.number.clone()))
+                .collect::<Vec<_>>(),
+            vec![
+                (READABLE.to_string(), READABLE.to_string()),
+                (worded(HASHED, names), written(HASHED)),
+                (worded(OTHER_HASHED, names), written(OTHER_HASHED)),
+            ],
+            "the answer worded with names: {names}"
+        );
+        assert_eq!(
+            (read.account.as_str(), read.number.as_str()),
+            ("tradeunion", "tradeunion")
+        );
+        // A union whose name is hashed: under the text it was asked for
+        // by, and with the one text of its number.
+        for asked_by in [OTHER_HASHED.to_string(), written(OTHER_HASHED)] {
+            let read = union(&chain, &asked_by).unwrap();
+            assert_eq!(
+                (read.found, read.account, read.number),
+                (true, asked_by, written(OTHER_HASHED)),
+                "the answer worded with names: {names}"
+            );
+        }
+        // The same where the reader's unions are listed.
+        assert_eq!(
+            unions(&chain)
+                .unwrap()
+                .iter()
+                .map(|u| (u.account.clone(), u.number.clone()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("tradeunion".to_string(), "tradeunion".to_string()),
+                (worded(OTHER_HASHED, names), written(OTHER_HASHED)),
+            ],
+            "the answer worded with names: {names}"
+        );
+        // An account with no union is still an account.
+        let none = union(&chain, HASHED).unwrap();
+        assert_eq!((none.found, none.number), (false, written(HASHED)));
+    }
+    // A member whose text is no account's has no number to say.
+    let chain = Chain {
+        unions: vec![tradeunion()],
+        ..Chain::default()
+    };
+    let answer = chain.answer(&union_query("tradeunion").unwrap());
+    let garbled = answer.replace(&written(OTHER_HASHED), "No Account");
+    assert_ne!(garbled, answer);
+    let read = read_union("tradeunion", HASHED, &garbled).unwrap();
+    assert_eq!(
+        read.members
+            .iter()
+            .map(|m| (m.account.as_str(), m.number.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (READABLE, READABLE),
+            (written(HASHED).as_str(), written(HASHED).as_str()),
+            ("No Account", "")
+        ]
+    );
+}
+
+/// The fault this catches (the mirror of the first one here): the plugin
+/// taking it that an answer always writes the text of a number, and
+/// finding the reader by comparing that with the text of the reader's own
+/// number. Through the browser's host the answer says NAMES, and a member
+/// whose name is hashed would again be nobody. What the reader is told is
+/// the same however the answer was worded.
+#[test]
+fn what_the_reader_is_told_is_the_same_however_the_answer_wrote_the_accounts() {
+    the_names_are_what_the_tests_take_them_for();
+    // (dockers' motion is moved by the member whose name is hashed.)
+    let dockers = || Kept {
+        account: "dockers",
+        members: vec![(HASHED, 3), (READABLE, 4)],
+        votes: vec![(HASHED, true)],
+    };
+    for names in [false, true] {
+        let chain = Chain {
+            unions: vec![tradeunion(), dockers()],
+            names,
+            ..Chain::default()
+        };
+        for (reader, row, yours, voted, moved) in [
+            (HASHED, 1, 16, "no", false),
+            (READABLE, 0, 12, "yes", true),
+            (OTHER_HASHED, 2, 20, "", false),
+        ] {
+            let mut marks = vec![false; 3];
+            marks[row] = true;
+            let told = |read: &Union| {
+                (
+                    read.members.iter().map(|m| m.you).collect::<Vec<_>>(),
+                    read.yours,
+                    read.motions[0].voted.clone(),
+                    read.motions[0].you_moved,
+                )
+            };
+            sign_in(reader);
+            assert_eq!(
+                told(&union(&chain, "tradeunion").unwrap()),
+                (marks.clone(), yours, voted.to_string(), moved),
+                "{reader}, the answer worded with names: {names}"
+            );
+            assert_eq!(
+                told(&unions(&chain).unwrap()[0]),
+                (marks, yours, voted.to_string(), moved),
+                "{reader}, in the list of its unions, the answer worded with names: {names}"
+            );
+        }
+        sign_in(HASHED);
+        let read = union(&chain, "dockers").unwrap();
+        assert_eq!(
+            (
+                read.yours,
+                read.motions[0].voted.as_str(),
+                read.motions[0].you_moved
+            ),
+            (3, "yes", true),
+            "the answer worded with names: {names}"
+        );
+        sign_in(READABLE);
+        let read = union(&chain, "dockers").unwrap();
+        assert_eq!(
+            (
+                read.yours,
+                read.motions[0].voted.as_str(),
+                read.motions[0].you_moved
+            ),
+            (4, "", false),
+            "the answer worded with names: {names}"
         );
     }
 }

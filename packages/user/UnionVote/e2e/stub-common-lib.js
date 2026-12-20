@@ -5,6 +5,9 @@ const who = new URLSearchParams(location.search).get("as") ?? (await said("/__wa
 export const account = { ready: Promise.resolve(who), current: who };
 export const ownsTab = () => window.parent === window;
 export const dockOrigin = () => `${location.protocol}//home.${location.host.split(".").slice(1).join(".")}`;
+// THE NAMES CODER is not played: it is the tree's own (packages/shared-ui/lib/account-codec.ts, the one the network's
+// library exports), which the walk serves, with what it imports, with the types taken out.
+export { accountName, accountNumber } from "/common/account-codec.ts";
 export const getSupervisor = () => ({
     functionCall: async ({ service, plugin, intf, method, params }) => {
         const reply = await said("/__walk/plugin", { service, plugin, intf, method, params, user: who });

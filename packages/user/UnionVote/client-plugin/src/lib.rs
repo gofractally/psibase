@@ -16,16 +16,29 @@ struct UnionVote;
 /// account's number (`#` and 13 characters), either with `+N`. None: text
 /// that is no account's, and nothing.
 ///
-/// AN ACCOUNT IS A NUMBER, AND IS COMPARED AS ONE. The query service
-/// writes an account (a union, a member, who voted) as the text of its
-/// number, which for an account whose name does not fit the number (a
-/// hashed account) is `#…` and never the name; the host says who is
-/// signed in by the NAME. Two texts of one account: so an account's text
-/// from the chain is never compared with the text a caller or the host
-/// named it by, and never held to the rule for a NAME
-/// (`psibase_client_plugin::names`, gofractally/psibase#2718).
+/// AN ACCOUNT IS A NUMBER, AND IS COMPARED AS ONE. An account has two
+/// texts where its name does not fit the number (a hashed account): the
+/// NAME, and the text of the number, `#…`, which is never the name. Which
+/// of them an answer writes (a union, a member, who voted) is the
+/// answerer's: the query service's own text says the number's, the
+/// browser's host words the same answer with the names; the host says who
+/// is signed in by the NAME. So an account's text from an answer is never
+/// compared with the text a caller or the host named it by, and never held
+/// to the rule for a NAME (`psibase_client_plugin::names`,
+/// gofractally/psibase#2718).
 pub fn account_number(text: &str) -> Option<u64> {
     Some(psibase_names::account_number_from_str(text)).filter(|number| *number != 0)
+}
+
+/// The text of the NUMBER of the account `text` says: `text` again for a
+/// name that fits its number, `#` and 13 characters for one that does not,
+/// and the same whichever of the account's texts `text` is. Empty: `text`
+/// says no account. (What a view finds an account by in a record it read
+/// itself: `api::Member::number`.)
+pub fn number_text(text: &str) -> String {
+    account_number(text)
+        .map(psibase_names::account_number_to_string)
+        .unwrap_or_default()
 }
 
 /// Whether `text` says an account ([`account_number`]): checked before it
@@ -158,14 +171,17 @@ fn motion_of(row: &Value, reader: Option<u64>) -> Result<Motion> {
 /// (`you`, `yours`), which vote is the reader's and whether the reader
 /// moved a motion are said by the accounts' NUMBERS ([`account_number`]);
 /// the union is answered under the text it was asked for by, its members
-/// as the chain wrote them. A view takes these words and compares no
-/// texts: the text of a member is not the name its account signs in with.
+/// as the answer wrote them, and each with the text of its number beside
+/// it ([`number_text`]). A view takes these words and compares no name:
+/// the text of a member is not always the name its account signs in with,
+/// nor the text another answer writes for it.
 pub fn read_union(account: &str, user: &str, answer: &str) -> Result<Union> {
     let data = data(answer)?;
     let row = &data["union"];
     if row.is_null() {
         return Ok(Union {
             account: account.to_string(),
+            number: number_text(account),
             ..Union::default()
         });
     }
@@ -180,6 +196,7 @@ pub fn read_union(account: &str, user: &str, answer: &str) -> Result<Union> {
             let account = text(m, "account")?;
             Ok(Member {
                 you: reader.is_some() && account_number(&account) == reader,
+                number: number_text(&account),
                 account,
                 votes: small(m, "votes")?,
             })
@@ -191,6 +208,7 @@ pub fn read_union(account: &str, user: &str, answer: &str) -> Result<Union> {
         .collect::<Result<Vec<_>>>()?;
     Ok(Union {
         account: account.to_string(),
+        number: number_text(account),
         found: true,
         yours: members
             .iter()
@@ -204,8 +222,8 @@ pub fn read_union(account: &str, user: &str, answer: &str) -> Result<Union> {
     })
 }
 
-/// The answer to `unions_query`: the unions, each as the chain wrote it
-/// (the text of its number: `#…` for a union whose name does not fit it).
+/// The answer to `unions_query`: the unions, each as the answer wrote it
+/// (its name, or the text of its number).
 pub fn read_unions(answer: &str) -> Result<Vec<String>> {
     list(&data(answer)?, "unionsOf")?
         .iter()

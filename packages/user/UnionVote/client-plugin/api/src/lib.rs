@@ -3,6 +3,18 @@
 //! It reads: the unions the signed-in account is a member of, and one
 //! union by name, each with its members, the votes they hold and its
 //! motions. Every read is of the chain; nothing is kept, nothing is sent.
+//!
+//! AN ACCOUNT HAS TWO TEXTS (gofractally/psibase#2718). The plugin's
+//! questions are answered through its host, and the browser's host words
+//! an answer's accounts with their NAMES; a page's own request to the
+//! query service is answered with the text of each account's NUMBER, which
+//! for an account whose name does not fit the number is `#` and 13
+//! characters and never the name. So what is said here of an account says
+//! both: `account`, as the answer read wrote it, to show; and `number`,
+//! the text of its number, by which a view finds the same account in a
+//! record that it read itself. Who the signed-in account is among them is
+//! said by numbers (`you`, `yours`, `voted`, `you_moved`): a view compares
+//! no name.
 //! It also follows the service's events, and tells its views when a
 //! union's members changed (`events`).
 //! (Voting is done on Union Vote's page in the browser, through the
@@ -15,13 +27,16 @@ pub const SERVICE: &str = "union-vote";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Member {
+    /// The member, as the answer read wrote it (see the head of this file).
     pub account: String,
     pub votes: u32,
     /// This member is the signed-in account. (Said by the accounts'
-    /// numbers: `account` is the text of the member's number, which for an
-    /// account whose name does not fit it is not the name signed in with.
-    /// A view takes this word and compares no texts.)
+    /// numbers. A view takes this word and compares no names.)
     pub you: bool,
+    /// The text of the member's number: `account` again for a name that
+    /// fits its number, `#` and 13 characters for one that does not.
+    /// Empty: `account` is no account's text.
+    pub number: String,
 }
 
 /// One motion, counted as the union is now.
@@ -52,8 +67,10 @@ pub struct Motion {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Union {
+    /// The union, as it was asked for.
     pub account: String,
-    /// False: the account has no union here. Nothing else is then said.
+    /// False: the account has no union here. Of the rest only `number` is
+    /// then said.
     pub found: bool,
     pub members: Vec<Member>,
     pub total: u64,
@@ -64,6 +81,9 @@ pub struct Union {
     pub yours: u32,
     /// The newest first.
     pub motions: Vec<Motion>,
+    /// The text of the union's number (as `Member::number`): what the
+    /// service's member-change event names it by.
+    pub number: String,
 }
 
 interface! {
