@@ -44,6 +44,8 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
+import { addFromLink } from "../../../AppStore/ui/e2e/add-from-link.mjs";
+import { appIn } from "../../../Home/ui/e2e/in-home.mjs";
 import { carryOn } from "../../../Supervisor/ui/e2e/signup-steps.mjs";
 
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
@@ -93,6 +95,13 @@ const listen = (page) => {
         if (r.status() >= 400) log.push(`[http ${r.status()}] ${r.request().method()} ${r.url().slice(0, 150)}`);
     });
 };
+/**
+ * EXPLORER IS USED IN HOME (gofractally/psibase#2892): its own address typed into a tab ends at
+ * home.<network>/@explorer/<path> with the page in Home's frame. `page` below is the tab answering as Explorer's
+ * document while it shows it, in Home's frame or as the tab itself, and as the tab's own document otherwise (www,
+ * the sign-in pages): ../../../Home/ui/e2e/in-home.mjs `asPage`. `page.tab` is the tab itself.
+ */
+const inExplorer = (tab) => appIn(tab, "explorer", root).asPage();
 const enter = async (viewport) => {
     const context = await browser.newContext({ viewport });
     const page = await context.newPage();
@@ -102,7 +111,7 @@ const enter = async (viewport) => {
     const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
         options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, hasLargeBlob: true, automaticPresenceSimulation: true },
     });
-    return { context, page, device: { cdp, authenticatorId } };
+    return { context, page: inExplorer(page), device: { cdp, authenticatorId } };
 };
 
 // `page` is whoever the step at hand is about: the visitor, then the account. `device`: the passkeys of that page.
@@ -193,14 +202,17 @@ const signUp = async (name) => {
     await page.waitForSelector("#view-welcome:not([hidden]) #start-providers button", { timeout: T });
     await page.click("#start-providers button >> nth=0");
     // The sign-up service's first page, its provider, the invite's own page, where the name is chosen, the vault's
-    // window, where the passkey is made, Home, and on to www (signup-steps.mjs; gofractally/psibase#2532).
-    const visitor = { context, page, ...device, log: [], visited: [], hasPrf: true, handle: name };
-    await carryOn(visitor, name, { host: `www.${root}` });
+    // window, where the passkey is made, and Home, where a sign-up ends (signup-steps.mjs; gofractally/psibase#2532).
+    const visitor = { context, page: page.tab, ...device, log: [], visited: [], hasPrf: true, handle: name };
+    await carryOn(visitor, name, { host: `home.${root}` });
+    await visitor.invitePage?.close().catch(() => {});
     // THE ACCOUNT'S PAGE IS THE VAULT'S WINDOW FROM HERE, and the passkey is on that window's device.
-    page = visitor.page;
+    listen(visitor.page);
+    page = inExplorer(visitor.page);
     device = { cdp: visitor.cdp, authenticatorId: visitor.authenticatorId };
-    listen(page);
-    await page.waitForSelector(`#account-button[data-user="${name}"]`, { timeout: T });
+    // (Home names the account. The front page has no account button to wait for any more, and the sign-up does
+    // not go back to it.)
+    await page.tab.waitForFunction((who) => window.__home?.account === who, name, { timeout: T });
 };
 /**
  * Opens Explorer as the account that is signed in at www. On the way the
@@ -212,9 +224,12 @@ const openAs = async (name) => {
     await page.goto(`${APP}/`);
     const end = Date.now() + T;
     let asked = false, pressed = false;
+    // (Home opens only an app on the account's dock: where it shows the store's page of Explorer, "Add app".)
+    const add = addFromLink("explorer", root);
     const there = async () => hostOf() === `explorer.${root}` && has(await shown().catch(() => ""), "My dashboard");
     while (!(await there())) {
         if (Date.now() > end) throw new Error(`Explorer did not show ${name} signed in`);
+        await add(page.tab);
         const button = page.locator("button.si-btn", { hasText: `Continue as ${name}` });
         if (!asked && hostOf() === `supervisor.${root}` && (await button.isVisible().catch(() => false))) {
             await button.click();

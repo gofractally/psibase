@@ -14,9 +14,9 @@ export type Methods = {
     bid: { args: { term: number; amount: Units }; result: string };
     /** Takes a closed pool's bonds as tokens, held at psi. */
     claim: { args: { closing: number; term: number }; result: string };
-    /** Redeems a matured pool's bonds that were never taken as tokens. */
+    /** Redeems a matured pool's bonds that were never taken as tokens: one psi each, sent to the person's own balance. */
     redeem: { args: { closing: number; term: number }; result: string };
-    /** Redeems matured bond tokens held at psi, one psi each. */
+    /** Redeems matured bond tokens held at psi: one psi each, sent to the person's own balance. */
     redeem_bonds: { args: { maturity: number; amount: Units }; result: string };
     /** Pays btc into today's pool. Not taken back. */
     bid_btc: { args: { amount: Units }; result: string };

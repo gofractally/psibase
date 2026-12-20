@@ -13,7 +13,8 @@
 // AN ADDRESS IS WRITTEN BY ANYBODY, so the request is taken only whole and only as follows; anything else and the
 // page is its ordinary self, as if the three had not been there:
 //
-// - `handover` is an account's name;
+// - `handover` is an account's name (by the tree's one rule, packages/shared-ui/lib/account-form.ts: it may begin
+//   with a digit);
 // - `state` is 16 to 64 characters of A-Z a-z 0-9 _ - (the admin page's own value, handed back untouched);
 // - `return` is, to the character, `https://x-admin.<this page's root, port and all>/`: the admin page's one path
 //   for a return, no query, no fragment of its own. The fragment that goes back is built here. A sibling of
@@ -31,7 +32,7 @@
 // the address as soon as they are read. A request that is not taken, for any reason, leaves the page its ordinary
 // self, with one line said: [`NOT_FROM_ADMIN`].
 
-import { ACCOUNT_NAME } from "./destination";
+import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 
 /** The parameters of the request. */
 export const REQUEST = { account: "handover", back: "return", state: "state" } as const;
@@ -98,7 +99,7 @@ export const readHandoverRequest = (query: URLSearchParams, protocol: string, ro
     // (Each of the three once: a second `return` is not chosen between.)
     for (const name of Object.values(REQUEST)) if (query.getAll(name).length !== 1) return undefined;
     if (protocol !== "https:" || root === "") return undefined;
-    if (!ACCOUNT_NAME.test(account) || account.endsWith("-")) return undefined;
+    if (!accountNamePattern.test(account)) return undefined;
     if (!STATE.test(state)) return undefined;
     if (back !== adminReturn(root)) return undefined;
     // (And as a browser reads it, so that the text and the place it names cannot differ.)

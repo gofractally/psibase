@@ -92,8 +92,9 @@ fn files() -> files::apps::api::Proxy<Remote> {
 
 /// `notify(to)`.
 pub fn notify_action(to: &str) -> Result<Vec<u8>> {
-    let to = letters::number_of(to).ok_or_else(|| Error::new("not an account's name"))?;
-    Ok(psio::to_pssz(&(to,)))
+    // (The receiver by its NUMBER, whichever way it was written.)
+    let to = letters::account(to).ok_or_else(|| Error::new("not an account's name"))?;
+    Ok(psio::to_pssz(&(to.value,)))
 }
 
 pub fn notices_query(after: &str) -> String {
@@ -220,11 +221,10 @@ impl ApiHandler for Mail {
         // WHO LEFT A NOTICE, and each one's file for this account, from THEIR files.
         let mut boxes: Vec<(String, Vec<u8>)> = Vec::new();
         let mut unopened = 0u32;
+        // (This account's file in each sender's files: named from its NUMBER, however the host writes it.)
+        let path = api::outbox_path(&user).ok_or_else(|| Error::new("not an account"))?;
         for from in senders().await? {
-            let Some(bytes) = files()
-                .app_read_of(from.clone(), api::outbox_path(&user))
-                .await?
-            else {
+            let Some(bytes) = files().app_read_of(from.clone(), path.clone()).await? else {
                 continue;
             };
             match psio::from_pssz::<Outbox>(&bytes) {
@@ -275,7 +275,12 @@ impl ApiHandler for Mail {
         };
         let mut boxes: Vec<(String, Vec<u8>)> = Vec::new();
         for entry in entries.into_iter().filter(|entry| entry.kind == "file") {
-            let Some(bytes) = files().app_read(api::outbox_path(&entry.name)).await? else {
+            // WHOSE FILE IT IS, from its name; a file no account's letters are in is not read.
+            let Some(to) = api::outbox_account(&entry.name) else {
+                continue;
+            };
+            let path = format!("{}/{}", api::OUT_FOLDER, entry.name);
+            let Some(bytes) = files().app_read(path).await? else {
                 continue;
             };
             if let Ok(outbox) = psio::from_pssz::<Outbox>(&bytes) {
@@ -283,7 +288,7 @@ impl ApiHandler for Mail {
                     outbox
                         .letters
                         .into_iter()
-                        .map(|sealed| (entry.name.clone(), sealed.own_box)),
+                        .map(|sealed| (to.clone(), sealed.own_box)),
                 );
             }
         }
@@ -363,7 +368,7 @@ impl ApiHandler for Mail {
             transaction.submit().await?;
         }
         // THE FILE for this receiver, with the letter added: one write.
-        let path = api::outbox_path(&to);
+        let path = api::outbox_path(&to).ok_or_else(|| Error::new("not an account's name"))?;
         let held = files().app_read(path.clone()).await?;
         let file = letters::added(held.as_deref(), sealed).map_err(Error::new)?;
         files().app_write(path, file).await?;

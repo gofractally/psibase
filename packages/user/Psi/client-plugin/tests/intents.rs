@@ -355,6 +355,9 @@ fn what_is_taken_leaves_at_once_and_comes_back_if_the_chain_refuses() {
         .or_default()
         .insert(90, 1_000);
     host.hold_transactions = true;
+    // (Alice's wallet lets psi in: what psi pays her lands, and her wallet is asked nothing.
+    // A wallet that asks first: the test after this one.)
+    host.node.lands = true;
 
     // Taken as tokens: the service's `claim(closing, term)`, and the row is gone at once.
     let sent = host.intent("claim", &(0u32, 12u8));
@@ -401,6 +404,127 @@ fn what_is_taken_leaves_at_once_and_comes_back_if_the_chain_refuses() {
     );
     // None of them is the wallet's to do.
     assert!(host.wallet.payments.is_empty());
+}
+
+// WHAT PSI PAYS THE PERSON GOES HOME IN THE SAME TRANSACTION, THE WALLET
+// ASKING FIRST (the owner, 2026-12-20: "psi -> wallet plugin ->
+// acceptFromPsi? Yes | No; psi -> user:user or psi -> psi:user. All one
+// transaction, but confirmation before withdraw").
+//
+// THE FAULTS THIS CATCHES: the wallet not asked, or asked for another
+// amount, source or destination than what the service's action pays; the
+// person's transfer put before the action that pays (nothing is there to
+// move yet); a "no" that sends nothing (the redemption is the person's
+// whatever they answer); a "no" or a wait that leaves a transaction open or
+// submits half; a wallet that lets psi in asked all the same.
+#[test]
+fn what_psi_pays_goes_home_in_the_same_transaction_where_the_person_says_yes() {
+    // A pool of 300 psi, 100 of them alice's; a day of 4,000 of btc, 1,000 of them hers; and
+    // psi's view open, so that her own payments are held.
+    let mut host = Host::start();
+    host.node.pools.insert((0, 12), (300 * UNIT, FOR_SALE));
+    host.node
+        .bids
+        .entry("alice".into())
+        .or_default()
+        .insert((0, 12), 100 * UNIT);
+    host.node.days.insert(90, (4_000, BTC_RATE));
+    host.node
+        .btc_bids
+        .entry("alice".into())
+        .or_default()
+        .insert(90, 1_000);
+    let page = host.open(&Prepared::new(POOL));
+    host.shown(page);
+    // Alice's wallet asks first (how a wallet starts): psi's query says her payment would not land.
+    assert!(!host.node.lands);
+
+    // YES. A third of the pool's bonds are hers, one psi a bond: the service's action, and after
+    // it the wallet's transfer of exactly that out of what psi holds for her into her balance.
+    let hers = (FOR_SALE as u128 * 100 / 300) as u64;
+    assert_eq!(host.does("redeem", &(0u32, 12u8)), Ok("cd".repeat(32)));
+    assert_eq!(
+        steps(&host, 0),
+        vec![
+            ("psi", "redeem".to_string()),
+            ("tokens", "transfer".to_string())
+        ]
+    );
+    assert_eq!(host.submitted[0][0], psi_step("redeem", &(0u32, 12u8)));
+    let asked = &host.wallet.payments[0];
+    assert_eq!(
+        (
+            asked.token,
+            asked.amount.as_str(),
+            &asked.from,
+            &asked.to,
+            &asked.standing
+        ),
+        (
+            PSI,
+            written(hers, 4).as_str(),
+            &held_at_psi("alice"),
+            &Address::own("alice"),
+            &None
+        )
+    );
+
+    // NO. The service's action alone, in a transaction all the same: what it pays stays held at psi.
+    host.wallet.decision = Decision::Decline;
+    assert_eq!(
+        host.does("redeem_bonds", &(12u32, 5 * UNIT)),
+        Ok("cd".repeat(32))
+    );
+    assert_eq!(steps(&host, 1), vec![("psi", "redeemBonds".to_string())]);
+    assert_eq!(
+        (
+            host.wallet.payments.len(),
+            host.wallet.payments[1].amount.as_str()
+        ),
+        (2, "5.0000")
+    );
+
+    // THE WALLET NEEDS THE PERSON FIRST: the call fails as the wallet said it, naming its
+    // request; nothing was sent and no transaction is left open.
+    host.wallet.decision = Decision::NeedsUser;
+    assert_eq!(
+        host.does("claim_day", &(90u32,)),
+        Err("needs-user: tokens tokens-17: approve this in your wallet".to_string())
+    );
+    assert_eq!(
+        (host.submitted.len(), host.dropped, host.open_transactions()),
+        (2, 1, 0)
+    );
+    // Asked again once they said yes: the day's psi, a quarter of what the day sold.
+    host.wallet.decision = Decision::Approve;
+    assert_eq!(host.does("claim_day", &(90u32,)), Ok("cd".repeat(32)));
+    assert_eq!(
+        steps(&host, 2),
+        vec![
+            ("psi", "claimDay".to_string()),
+            ("tokens", "transfer".to_string())
+        ]
+    );
+    assert_eq!(
+        host.wallet.payments.last().unwrap().amount,
+        written(BTC_RATE / 4, 4)
+    );
+
+    // A WALLET THAT LETS PSI IN is asked nothing: the service pays her balance itself.
+    host.node.lands = true;
+    let asked = host.wallet.payments.len();
+    assert_eq!(
+        host.does("redeem_bonds", &(12u32, 5 * UNIT)),
+        Ok("cd".repeat(32))
+    );
+    assert_eq!(steps(&host, 3), vec![("psi", "redeemBonds".to_string())]);
+    assert_eq!(host.wallet.payments.len(), asked);
+
+    // A payment that is not among hers as held (the service will say so): its action alone.
+    host.node.lands = false;
+    assert_eq!(host.does("redeem", &(7u32, 12u8)), Ok("cd".repeat(32)));
+    assert_eq!(steps(&host, 4), vec![("psi", "redeem".to_string())]);
+    assert_eq!(host.wallet.payments.len(), asked);
 }
 
 #[test]

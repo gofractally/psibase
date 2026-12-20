@@ -65,6 +65,9 @@ pub struct Node {
     pub btc_bids: BTreeMap<String, BTreeMap<u32, u64>>,
     /// The node takes the session for nobody's: an account's own is refused.
     pub no_session: bool,
+    /// What psi pays an account lands in its own balance (its wallet lets
+    /// psi in): the query's `lands`. False: it would be held at psi.
+    pub lands: bool,
 }
 
 const TOTALS: [&str; 9] = [
@@ -381,6 +384,9 @@ impl Host {
                 .map(|(term, since)| json!({ "term": term, "since": since }))
                 .collect();
             data.insert("carry".into(), json!(carry));
+        }
+        if query.contains(" lands(") {
+            data.insert("lands".into(), json!(node.lands));
         }
         for (alias, from, to) in ranges(query, "pools") {
             assert!(

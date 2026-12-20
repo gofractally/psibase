@@ -7,6 +7,8 @@
 //
 // NO APP IS NAMED IN HOME FOR THIS: an account's "Sign-in & security" page lives at the account's own auth service,
 // whichever the accounts service says that is (`authServiceOf`). The names below are the dummy story's data.
+import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
+import { accountNumberFromString } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 import { type Who, throughHome } from "./asks";
 import type { Watch } from "./hooks";
 import { type WorkingState, couldNotAsk, roleUse } from "./roles-core";
@@ -227,9 +229,20 @@ export const standingAsked = async (account: string, authOf: (account: string) =
 // ---------------------------------------------------------------------
 // THE CHAIN'S ANSWERS.
 
-const ACCOUNT = /^[a-z][a-z0-9-]{0,23}$/;
-/** An account's name as an owner may have it: a service's second account has a `+` and a digit after its name. */
-const OWNED_NAME = /^[a-z][a-z0-9-]{0,23}(\+[0-9])?$/;
+/**
+ * NAMES, BY THE TREE'S SHARED RULES (packages/shared-ui/lib/account-form.ts: no pattern is written beside them).
+ * AN ACCOUNT (a person, a role, the account a role is reached through) is `accountNamePattern`: a name may begin with
+ * a digit. A SERVICE (an account's auth service; the one that answered `working-on`) is held to an app's name
+ * (`appNamePattern`: the same, and a letter first): the dock asks its plugin and frames its page at its own address.
+ */
+const ACCOUNT = accountNamePattern;
+const SERVICE = appNamePattern;
+/**
+ * An account's text as an owner may have it: a name, or a name with a sub-account's number after a `+` (a service's
+ * further accounts: `name+1` to `name+255`), as the tree's codec reads the two (packages/shared-ui/lib/account-codec.ts
+ * `accountNumberFromString`). The text of a number (`#...`) is no name, and is put into no question.
+ */
+const isOwnedName = (text: string): boolean => !text.startsWith("#") && accountNumberFromString(text) !== 0n;
 const LEVELS: ReadonlySet<string> = new Set(["none", "view", "propose", "approve"]);
 /**
  * A query service asked in GraphQL text through the dock's own host, FOR the signed-in account (asks.ts: there is no
@@ -251,7 +264,7 @@ const roleOf = (row: unknown): Role | undefined => {
     const given = row as (Partial<Record<keyof Role, unknown>> & { auth_service?: unknown }) | null;
     // (A client plugin writes its field names in snake case; the query service's own are camel case. Either is read.)
     const r = given && { ...given, authService: given.authService ?? given.auth_service };
-    if (!r || typeof r.account !== "string" || !ACCOUNT.test(r.account) || typeof r.authService !== "string" || !ACCOUNT.test(r.authService) || typeof r.level !== "string" || !LEVELS.has(r.level)) return undefined;
+    if (!r || typeof r.account !== "string" || !ACCOUNT.test(r.account) || typeof r.authService !== "string" || !SERVICE.test(r.authService) || typeof r.level !== "string" || !LEVELS.has(r.level)) return undefined;
     const via = typeof r.via === "string" && ACCOUNT.test(r.via) ? r.via : undefined;
     return { account: r.account, authService: r.authService, level: r.level as Level, public: r.public === true, owned: r.owned === true, ...(via ? { via } : {}), deeper: r.deeper === true, waiting: typeof r.waiting === "number" && r.waiting > 0 ? Math.floor(r.waiting) : 0, ready: typeof (r as { ready?: unknown }).ready === "number" && ((r as { ready: number }).ready) > 0 ? Math.floor((r as { ready: number }).ready) : 0 };
 };
@@ -311,7 +324,7 @@ const working = async (account: string, action: Action): Promise<{ service: stri
     const late = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), WORKING_WAIT_MS)));
     const said = (await Promise.race([request("roles-working", { account, actions: [wire(action)] }).catch(() => undefined), late])) as { service?: unknown; state?: unknown; headline?: unknown; link?: unknown } | null | undefined;
     clearTimeout(timer);
-    if (!said || typeof said.service !== "string" || !ACCOUNT.test(said.service) || typeof said.state !== "string" || !STATES.has(said.state)) return undefined;
+    if (!said || typeof said.service !== "string" || !SERVICE.test(said.service) || typeof said.state !== "string" || !STATES.has(said.state)) return undefined;
     return { service: said.service, state: said.state as WorkingState, headline: typeof said.headline === "string" ? said.headline.slice(0, 160) : "", link: typeof said.link === "string" && said.link.startsWith("/") && !said.link.startsWith("//") ? said.link : undefined };
 };
 
@@ -327,16 +340,16 @@ export const roles: RolesHooks = {
     authServiceOf: async (account) => {
         if (!ACCOUNT.test(account)) return undefined;
         const named = ((await asked("accounts", `{ getAccount(accountName: "${account}") { authService } }`)).getAccount as { authService?: unknown } | null | undefined)?.authService;
-        return typeof named === "string" && ACCOUNT.test(named) ? named : undefined;
+        return typeof named === "string" && SERVICE.test(named) ? named : undefined;
     },
     standingOf: (account) =>
         standingAsked(account, roles.authServiceOf, async (of) => {
             // (An account's name as the chain writes one, an owner's included: nothing else is put into a question.)
-            if (!OWNED_NAME.test(of)) return undefined;
+            if (!isOwnedName(of)) return undefined;
             const said = await asked(OWNED_AUTH, `{ owner(account: "${of}") { owner } ownerAuth(account: "${of}") }`);
             const owner = (said.owner as { owner?: unknown } | null | undefined)?.owner;
             const auth = said.ownerAuth;
-            return typeof owner === "string" && OWNED_NAME.test(owner) && typeof auth === "string" && ACCOUNT.test(auth) ? { owner, auth } : undefined;
+            return typeof owner === "string" && isOwnedName(owner) && typeof auth === "string" && SERVICE.test(auth) ? { owner, auth } : undefined;
         }),
     // NOT BUILT: the account service's event 6 is not subscribed to yet. The dock asks the registry again each time
     // a role is entered and each time the panel is opened; a removal between those is not heard.
