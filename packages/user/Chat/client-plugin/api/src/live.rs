@@ -13,8 +13,8 @@
 //! ```graphql
 //! type Query {
 //!   status: Status
-//!   conversations(first: Int, after: String): ConvLineConnection
-//!   requests(first: Int, after: String): ConvLineConnection
+//!   conversations(first: Int, after: Place): ConvLineConnectionByPlace
+//!   requests(first: Int, after: Place): ConvLineConnectionByPlace
 //!   knocks: [String!]
 //! }
 //! ```
@@ -37,10 +37,12 @@
 //! one order: the conversation whose last line says the latest time first.
 //! A page is `first` rows (at most [`MAX_PAGE`]; [`DEFAULT_PAGE`] where it
 //! is not given) after the place `after`. A CURSOR IS A PLACE IN THE
-//! ORDER, not a row: the time and the conversation of the row it came
-//! with, 48 hex digits. A conversation that moves (a new line puts it
-//! first) or goes does not make a cursor wrong: what comes after the place
-//! is what stands after it now.
+//! ORDER, not a row, and it is typed ([`Place`]): the time and the
+//! conversation of the row it came with, 24 bytes. A conversation that
+//! moves (a new line puts it first) or goes does not make a cursor wrong:
+//! what comes after the place is what stands after it now. What is not 24
+//! bytes is no `Place`: a query that gives such an `after` is refused
+//! where it is prepared, and the plugin is not asked.
 //!
 //! EACH ITEM: `block` is 0 (a conversation is sealed mail and what devices
 //! say to each other, and nothing of it is as of a block); `pending`: a
@@ -48,6 +50,8 @@
 //! that is on its way to the chain (`sending`); `followed`: the node sends
 //! this plugin the service's events now, so what others send arrives by
 //! itself.
+
+use psio::{PsszPack, PsszUnpack, ToPsszSchema};
 
 /// The schema the plugin publishes: what queries are prepared against.
 /// (Kept the plugin's own by a test of the plugin's crate.)
@@ -61,5 +65,42 @@ pub const DEFAULT_PAGE: usize = 30;
 /// How every field but `status` fails while the seed of the signed-in
 /// account is not open on this device.
 pub const LOCKED: &str = "locked";
-/// How `after` fails where it is not a cursor these lists gave.
-pub const NOT_A_CURSOR: &str = "not a cursor of this list";
+
+/// A place in the order of the two lists: the time a conversation's last
+/// line says (milliseconds, eight bytes, the most significant first) and
+/// then the conversation's id (sixteen bytes). It is the cursor each row
+/// of `conversations` and of `requests` comes with, and what `after`
+/// takes. It names no list: a place of one list is a place of the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
+#[psio(transparent)]
+pub struct Place {
+    bytes: [u8; 24],
+}
+psio::graphql_scalar!(
+    Place,
+    doc = "A place in the order of `conversations` and of `requests`, 24 bytes: the time a conversation's last line says (milliseconds, the most significant byte first), then the conversation's id (16 bytes). It names no list."
+);
+
+impl Place {
+    /// The place of the conversation `conv` whose last line says `at_ms`.
+    pub fn new(at_ms: u64, conv: [u8; 16]) -> Place {
+        let mut bytes = [0; 24];
+        bytes[..8].copy_from_slice(&at_ms.to_be_bytes());
+        bytes[8..].copy_from_slice(&conv);
+        Place { bytes }
+    }
+
+    /// The time it says, in milliseconds.
+    pub fn at_ms(&self) -> u64 {
+        let mut at = [0; 8];
+        at.copy_from_slice(&self.bytes[..8]);
+        u64::from_be_bytes(at)
+    }
+
+    /// The conversation it says.
+    pub fn conv(&self) -> [u8; 16] {
+        let mut conv = [0; 16];
+        conv.copy_from_slice(&self.bytes[8..]);
+        conv
+    }
+}

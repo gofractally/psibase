@@ -1,3 +1,6 @@
+"A place in the order of `conversations` and of `requests`, 24 bytes: the time a conversation's last line says (milliseconds, the most significant byte first), then the conversation's id (16 bytes). It names no list."
+scalar Place
+
 scalar UInt64
 
 type Query {
@@ -13,14 +16,14 @@ type Query {
   list or of `requests`; not given: from the beginning). Fails with
   `locked` while the account's seed is not open on this device.
   """
-  conversations(first: Int, after: String): ConvLineConnection
+  conversations(first: Int, after: Place): ConvLineConnectionByPlace
   """
   The conversations of somebody the person has not accepted, in the
   same order and by the same pages as `conversations`. One that is
   accepted is in `conversations` from then on; one that is declined
   is in neither. Fails with `locked` as `conversations` does.
   """
-  requests(first: Int, after: String): ConvLineConnection
+  requests(first: Int, after: Place): ConvLineConnectionByPlace
   """
   The accounts that knocked since the plugin started: each wants to
   write to the person, who has no chat key yet. Answered also before
@@ -61,15 +64,15 @@ type Status {
   pending: Int!
 }
 
-type ConvLineConnection {
-  edges: [ConvLineEdge!]!
-  pageInfo: PageInfo!
+type ConvLineConnectionByPlace {
+  edges: [ConvLineEdgeByPlace!]!
+  pageInfo: PageInfoByPlace!
   nodes: [ConvLine!]!
 }
 
-type ConvLineEdge {
+type ConvLineEdgeByPlace {
   node: ConvLine!
-  cursor: String!
+  cursor: Place!
 }
 
 "A conversation as a list shows it."
@@ -120,9 +123,9 @@ type ConvLine {
   picture: String
 }
 
-type PageInfo {
+type PageInfoByPlace {
   hasPreviousPage: Boolean!
   hasNextPage: Boolean!
-  startCursor: String
-  endCursor: String
+  startCursor: Place
+  endCursor: Place
 }

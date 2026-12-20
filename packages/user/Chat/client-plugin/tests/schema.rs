@@ -52,11 +52,14 @@ fn the_schema_text_says_what_the_plugin_says_of_its_schema() {
     loaded.describe(&file).unwrap();
     assert_eq!(psio::graphql::to_sdl(&loaded), file);
     // Every field of the root, and every field of every type the plugin itself declares, is described.
+    // (The types of a connection are not the plugin's: `..Connection`, `..Edge` and `PageInfo`,
+    // each with `By<the cursor's scalar>` after its name where the cursor is typed.)
     for object in &loaded.objects {
-        if object.name.ends_with("Connection")
-            || object.name.ends_with("Edge")
-            || object.name == "PageInfo"
-        {
+        let name = object
+            .name
+            .rsplit_once("By")
+            .map_or(object.name.as_str(), |(name, _)| name);
+        if name.ends_with("Connection") || name.ends_with("Edge") || name == "PageInfo" {
             continue;
         }
         for field in object.slots.iter().flatten() {

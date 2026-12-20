@@ -3,9 +3,9 @@
 //! waits, asks nobody and does nothing. When an open query is run again
 //! is [`crate::live`].
 
-use crate::api::live::{DEFAULT_PAGE, LOCKED, MAX_PAGE, NOT_A_CURSOR};
+use crate::api::live::{Place, DEFAULT_PAGE, LOCKED, MAX_PAGE};
 use crate::api::{ConvLine, Status};
-use crate::engine::{self, hex, with};
+use crate::engine::{self, with};
 use crate::store::{code, ConvRow};
 use chat_core::Id;
 use psio::graphql::Connection;
@@ -13,32 +13,25 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
-/// A conversation's place in the order of the lists: the list it is in
-/// (false: the conversations; true: the requests), the time its last line
-/// says, turned over so that the latest stands first, and its id.
-type Place = (bool, u64, Id);
+/// Where a conversation stands in the order of the lists: the list it is
+/// in (false: the conversations; true: the requests), the time its last
+/// line says, turned over so that the latest stands first, and its id.
+type Spot = (bool, u64, Id);
 
-fn place_of(row: &ConvRow) -> Place {
+fn spot_of(row: &ConvRow) -> Spot {
     (row.request, !row.last_at_ms, row.id)
 }
 
-/// A place as a cursor says it: the time and the conversation, 48 hex digits.
-fn cursor_of(place: &Place) -> String {
-    let mut bytes = (!place.1).to_be_bytes().to_vec();
-    bytes.extend_from_slice(&place.2);
-    hex(&bytes)
+/// A spot as a cursor says it: the time and the conversation, and not the
+/// list.
+fn cursor_of(spot: &Spot) -> Place {
+    Place::new(!spot.1, spot.2)
 }
 
-/// The place a cursor says, in the list `request`.
-fn place_at(request: bool, cursor: &str) -> Result<Place, String> {
-    let bytes: [u8; 24] = psio::hex::from_hex(cursor)
-        .ok()
-        .and_then(|bytes| bytes.try_into().ok())
-        .ok_or_else(|| NOT_A_CURSOR.to_string())?;
-    let (mut at, mut conv) = ([0; 8], [0; 16]);
-    at.copy_from_slice(&bytes[..8]);
-    conv.copy_from_slice(&bytes[8..]);
-    Ok((request, !u64::from_be_bytes(at), conv))
+/// The spot a cursor says, in the list `request`: a place of one list is
+/// a place of the other.
+fn spot_at(request: bool, cursor: &Place) -> Spot {
+    (request, !cursor.at_ms(), cursor.conv())
 }
 
 /// THE TWO LISTS IN THEIR ORDER, so that a page is a range and not a sort
@@ -50,16 +43,16 @@ fn place_at(request: bool, cursor: &str) -> Result<Place, String> {
 #[derive(Default)]
 pub struct Lists {
     made: bool,
-    order: BTreeSet<Place>,
+    order: BTreeSet<Spot>,
     /// Where each conversation stands in `order`.
-    at: BTreeMap<Id, Place>,
+    at: BTreeMap<Id, Spot>,
 }
 
 impl Lists {
     fn put(&mut self, row: &ConvRow) {
-        let place = place_of(row);
-        self.order.insert(place);
-        self.at.insert(row.id, place);
+        let spot = spot_of(row);
+        self.order.insert(spot);
+        self.at.insert(row.id, spot);
     }
 
     /// Puts the order right: `moved` are the conversations that were
@@ -114,32 +107,32 @@ impl Root {
         &self,
         request: bool,
         first: Option<i32>,
-        after: Option<String>,
-    ) -> Result<Connection<ConvLine>, String> {
+        after: Option<Place>,
+    ) -> Result<Connection<ConvLine, Place>, String> {
         if !Root::open() {
             return Err(LOCKED.to_string());
         }
         let size = first.map_or(DEFAULT_PAGE, |first| (first.max(0) as usize).min(MAX_PAGE));
         let from = match &after {
-            Some(cursor) => Bound::Excluded(place_at(request, cursor)?),
+            Some(cursor) => Bound::Excluded(spot_at(request, cursor)),
             None => Bound::Included((request, 0, [0; 16])),
         };
         let to = Bound::Included((request, u64::MAX, [0xff; 16]));
         let (rows, more, sending) = with(|core| {
             core.lists.settle(&core.convs, crate::live::moved());
-            let mut places = core.lists.order.range((from, to));
-            let page: Vec<Place> = places.by_ref().take(size).copied().collect();
-            let more = places.next().is_some();
+            let mut spots = core.lists.order.range((from, to));
+            let page: Vec<Spot> = spots.by_ref().take(size).copied().collect();
+            let more = spots.next().is_some();
             let mut sending = false;
-            let rows: Vec<(String, ConvLine)> = page
+            let rows: Vec<(Place, ConvLine)> = page
                 .iter()
-                .filter_map(|place| Some((place, core.convs.get(&place.2)?)))
-                .map(|(place, row)| {
+                .filter_map(|spot| Some((spot, core.convs.get(&spot.2)?)))
+                .map(|(spot, row)| {
                     sending |= core
                         .outbox
                         .values()
                         .any(|out| out.conv == row.id && out.state == code::SENDING);
-                    (cursor_of(place), crate::conv_line(core, row))
+                    (cursor_of(spot), crate::conv_line(core, row))
                 })
                 .collect();
             (rows, more, sending)
@@ -191,8 +184,8 @@ impl Root {
     fn conversations(
         &self,
         first: Option<i32>,
-        after: Option<String>,
-    ) -> Result<Connection<ConvLine>, String> {
+        after: Option<Place>,
+    ) -> Result<Connection<ConvLine, Place>, String> {
         self.page(false, first, after)
     }
 
@@ -203,8 +196,8 @@ impl Root {
     fn requests(
         &self,
         first: Option<i32>,
-        after: Option<String>,
-    ) -> Result<Connection<ConvLine>, String> {
+        after: Option<Place>,
+    ) -> Result<Connection<ConvLine, Place>, String> {
         self.page(true, first, after)
     }
 

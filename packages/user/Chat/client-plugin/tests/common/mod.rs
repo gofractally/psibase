@@ -1216,6 +1216,11 @@ pub struct Prepared {
 
 impl Prepared {
     pub fn new(text: &str) -> Prepared {
+        Prepared::fitting(text).unwrap_or_else(|why| panic!("{text}: {why}"))
+    }
+
+    /// The same of a text that may not fit the schema: then, why it does not.
+    pub fn fitting(text: &str) -> Result<Prepared, String> {
         let schema = psio::graphql::GqlSchema::from_bytes(chat_client_plugin::api::live::SCHEMA)
             .expect("the published schema");
         let query = psio::graphql::Query::prepare(
@@ -1225,14 +1230,22 @@ impl Prepared {
             &psio::graphql::Variables::new(),
             None,
         )
-        .unwrap_or_else(|e| panic!("{text}: {e:?}"));
-        Prepared { schema, query }
+        .map_err(|e| format!("{e:?}"))?;
+        Ok(Prepared { schema, query })
     }
 
     /// The request's bytes, with these values of its parameters (JSON).
     pub fn request(&self, values: &str) -> Vec<u8> {
-        let values = psio::graphql::variables_from_json(values).unwrap();
-        self.query.request(&self.schema, &values, None).unwrap()
+        self.request_of(values)
+            .unwrap_or_else(|why| panic!("{values}: {why}"))
+    }
+
+    /// The same of values that may not be of the parameters' types: then, why they are not.
+    pub fn request_of(&self, values: &str) -> Result<Vec<u8>, String> {
+        let values = psio::graphql::variables_from_json(values).map_err(|e| format!("{e:?}"))?;
+        self.query
+            .request(&self.schema, &values, None)
+            .map_err(|e| format!("{e:?}"))
     }
 
     /// What an answer says, as the GraphQL response it is.

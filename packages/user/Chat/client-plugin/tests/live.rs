@@ -47,8 +47,19 @@ struct Open {
 }
 
 fn open_from(peer: &Peer, origin: &'static str, from: &'static str, text: &str) -> Open {
+    open_with(peer, origin, from, text, "{}")
+}
+
+/// The same, of a query with parameters: `values` are theirs (JSON).
+fn open_with(
+    peer: &Peer,
+    origin: &'static str,
+    from: &'static str,
+    text: &str,
+    values: &str,
+) -> Open {
     let query = Prepared::new(text);
-    let bytes = query.request("{}");
+    let bytes = query.request(values);
     let request = peer.on(move |host| host.open(origin, from, bytes));
     Open { request, query }
 }
@@ -374,10 +385,11 @@ fn the_lists_are_pages_of_an_order_that_follows_each_conversation() {
             json!({"hasPreviousPage": false, "hasNextPage": false,
                 "startCursor": page["edges"][0]["cursor"], "endCursor": page["edges"][1]["cursor"]})
         );
-        // A CURSOR IS THE PLACE: the time the last line says and the conversation, 48 hex digits.
+        // A CURSOR IS THE PLACE: the time the last line says and the conversation, 24 bytes (as JSON
+        // shows bytes: 48 hex digits, the letters capital).
         let carols = page["edges"][0]["cursor"].as_str().unwrap().to_string();
         let time = page["nodes"][0]["lastAtMs"].as_u64().unwrap();
-        assert_eq!(carols, format!("{time:016x}{with_carol}"));
+        assert_eq!(carols, format!("{time:016X}{}", with_carol.to_uppercase()));
 
         // BY PAGES: the first row, and what stands after its place.
         let top = open(&me, &list("conversations", "(first: 1)"));
@@ -480,18 +492,45 @@ fn the_lists_are_pages_of_an_order_that_follows_each_conversation() {
             Vec::<String>::new()
         );
 
-        // WHAT IS NO CURSOR is that field's failure, in these words.
+        // AS A VIEW PAGES: one query with a parameter, of the cursor's type; each page is asked with
+        // the place the page before it ended at, handed back as it came.
+        let paged = format!(
+            "query($after: Place) {}",
+            list("conversations", "(first: 2, after: $after)")
+        );
+        let (mut seen, mut after, mut pages) = (Vec::new(), Value::Null, 0);
+        loop {
+            let values = json!({ "after": after }).to_string();
+            let page = open_with(&me, "chat", VIEW, &paged, &values).said(&me)["data"]
+                ["conversations"]
+                .clone();
+            seen.extend(convs_of(&page));
+            pages += 1;
+            if page["pageInfo"]["hasNextPage"] != json!(true) {
+                break;
+            }
+            after = page["pageInfo"]["endCursor"].clone();
+            assert!(pages < 5, "{seen:?}");
+        }
+        assert_eq!(
+            (seen, pages),
+            (
+                vec![from_dana.clone(), with_bobby.clone(), with_carol.clone()],
+                2
+            )
+        );
+
+        // WHAT IS NOT 24 BYTES IS NO PLACE: such a query is refused where it is prepared, written
+        // in its text or given as the parameter's value, and the plugin is not asked.
+        let paged = Prepared::new(&paged);
         for wrong in ["zz", &carols[2..], &format!("{carols}00")] {
-            let refused = open(
-                &me,
-                &list("conversations", &format!("(after: \"{wrong}\")")),
-            );
-            let said = refused.said(&me);
-            assert_eq!(said["data"]["conversations"], Value::Null, "{wrong}");
-            assert_eq!(
-                said["errors"][0]["message"],
-                json!("not a cursor of this list"),
-                "{wrong}"
+            let text = list("conversations", &format!("(after: \"{wrong}\")"));
+            let values = json!({ "after": wrong }).to_string();
+            assert!(
+                Prepared::fitting(&text).is_err() && paged.request_of(&values).is_err(),
+                "{wrong}: in the text {:?}, as a value {:?}",
+                Prepared::fitting(&text).err(),
+                paged.request_of(&values).err()
             );
         }
     });
