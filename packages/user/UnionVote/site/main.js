@@ -8,10 +8,15 @@
 // service is asked, through the host, whether it is deciding on its vote, and its answer is shown in its words
 // with a way to its page.
 //
-// WHAT IS LIVE AND WHAT IS NOT. A union's members and votes are kept current for its members: a change shows with
-// nothing pressed. Nothing tells the plugin of a MOTION: a tally that moved by another member's vote, a new
-// motion, a motion's end are seen when the person does something here or opens a page. Where an answer is not
-// kept current the page's head says "not live", quietly, and nothing else.
+// WHAT IS LIVE AND WHAT IS NOT. A union's members and votes, and its motions (a new motion, another member's
+// vote, a motion's end), are kept current for its members and for the union itself: a change shows with nothing
+// pressed. Anybody else's answer is as of when the person last did something here or opened a page. The plugin
+// says which it is (`followed`); where an answer is not kept current the page's head says "not live", quietly,
+// and nothing else. A voting period that ends with nobody doing anything shows when the plugin next hears from
+// the chain, or reads.
+//
+// A MOTION'S ID IS A 64-BIT NUMBER. It is kept as the text the plugin says it by, and is sent as a BigInt: a
+// JavaScript number holds no whole number above 2^53 exactly, and would name another motion.
 //
 // NO CLOCK. A motion shows when it closes, as the answer says it, and "Closed" only when the answer says so. The
 // page counts nothing down, has no timer and never reads this device's clock.
@@ -86,7 +91,7 @@ let seated;
 const describe = (m) => {
     if (described?.of === m.id) return;
     described = { of: m.id, lines: undefined };
-    plugin("describe", [Number(m.id)])
+    plugin("describe", [BigInt(m.id)])
         .then((lines) => lines.map((d) => ({ headline: f(d, "headline"), service: f(d, "service") })))
         .catch(() => null)
         .then((lines) => {
@@ -103,7 +108,7 @@ const seat = (m) => {
     const before = seated?.seats;
     seated = { of, seats: asked.length ? undefined : new Map() };
     if (!asked.length) return;
-    plugin("seats", [Number(m.id), asked])
+    plugin("seats", [BigInt(m.id), asked])
         .then((all) => new Map(all.map((s) => [f(s, "member"), { state: f(s, "state"), headline: f(s, "headline"), service: f(s, "service"), link: f(s, "link") }])))
         // No answer: each member simply has not voted.
         .catch(() => new Map())
@@ -173,13 +178,13 @@ const yourPart = (m, mine) => {
     const parts = [];
     if (m.closed) {
         // (Past its voting period and not filed yet: it reads `expired` already, and has no time of ending.)
-        if (!m.executed && !m.ended) parts.push(h("p", { class: "uv-fee", text: "Voting is over. Closing it files it under past motions." }), h("div", { class: "uv-acts one" }, act("uv-btn", "close", "File it as closed", "Closing…", "close", [Number(m.id)], "Filed as closed.")));
+        if (!m.executed && !m.ended) parts.push(h("p", { class: "uv-fee", text: "Voting is over. Closing it files it under past motions." }), h("div", { class: "uv-acts one" }, act("uv-btn", "close", "File it as closed", "Closing…", "close", [BigInt(m.id)], "Filed as closed.")));
         else parts.push(h("p", { class: "uv-fee", text: "Nothing is left to do here." }));
         return parts;
     }
     if (m.passed) {
         parts.push(h("p", { class: "uv-note", text: `This motion has passed: ${m.yes} of ${m.total} votes said yes. It is carried out by sending it, which anybody may do.` }));
-        parts.push(h("div", { class: "uv-acts one" }, act("uv-btn yes", "execute", "Send it now", "Sending…", "execute", [m.union, Number(m.id)], "Sent. The motion was carried out.")));
+        parts.push(h("div", { class: "uv-acts one" }, act("uv-btn yes", "execute", "Send it now", "Sending…", "execute", [m.union, BigInt(m.id)], "Sent. The motion was carried out.")));
         parts.push(h("p", { class: "uv-fee", text: `Sending is charged to ${m.union}, not to you.` }));
         return parts;
     }
@@ -188,10 +193,10 @@ const yourPart = (m, mine) => {
     else if (m.voted) parts.push(h("p", { class: "uv-fee", text: `You voted ${m.voted} with ${count(mine.votes, "vote")}. Nothing more is needed from you.` }));
     else {
         if ((Number(m.yes) + mine.votes) * 2 > Number(m.total)) parts.push(h("p", { class: "uv-note" }, h("b", { text: `Your ${count(mine.votes, "vote")} would pass this motion.` })));
-        parts.push(h("div", { class: "uv-acts" }, act("uv-btn", "vote-no", "Vote no", "Voting…", "vote", [Number(m.id), false], "You voted no."), act("uv-btn yes", "vote-yes", "Vote yes", "Voting…", "vote", [Number(m.id), true], "You voted yes.")));
+        parts.push(h("div", { class: "uv-acts" }, act("uv-btn", "vote-no", "Vote no", "Voting…", "vote", [BigInt(m.id), false], "You voted no."), act("uv-btn yes", "vote-yes", "Vote yes", "Voting…", "vote", [BigInt(m.id), true], "You voted yes.")));
         parts.push(h("p", { class: "uv-fee", text: `Voting uses your own network allowance. Your vote counts for ${count(mine.votes, "vote")} and cannot be changed.` }));
     }
-    if (m.youMoved) parts.push(h("div", { class: "uv-acts one" }, act("uv-btn", "withdraw", "Withdraw this motion", "Withdrawing…", "close", [Number(m.id)], "Withdrawn.")));
+    if (m.youMoved) parts.push(h("div", { class: "uv-acts one" }, act("uv-btn", "withdraw", "Withdraw this motion", "Withdrawing…", "close", [BigInt(m.id)], "Withdrawn.")));
     return parts;
 };
 
@@ -223,7 +228,7 @@ const motionPage = (id) => {
     const mine = everyone.find((x) => x.you);
     document.title = `${m.title} · ${m.union}`;
     return [
-        // (A motion is never kept current: `followed` is false on its answer.)
+        // (Kept current only for the union's members and the union: the plugin says so on each answer.)
         top(union, me, mine, item.followed && got.members.followed),
         h(
             "div",
@@ -313,7 +318,7 @@ const homePage = () => {
     const unions = item.data.unions ?? [];
     const awaiting = item.data.awaiting ?? [];
     return [
-        // (What waits is motions, which nothing keeps current: `followed` is false on this answer.)
+        // (What waits is motions of the reader's own unions: the plugin says whether the answer is kept current.)
         top(null, me, undefined, item.followed),
         h(
             "div",

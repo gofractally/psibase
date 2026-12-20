@@ -10,8 +10,10 @@
 // ../queries/*.graphql). So:
 //   - a change of a union's members reaches a page of one of the reader's own unions with nothing pressed (the
 //     walk says it as the chain would: `window.__membersChanged(account)`, and `/__walk/told` says who is told);
-//   - nothing tells of a motion: another member's vote shows only after the page said `check` (when it is opened,
-//     and after a send) or when a query first selects what is not held;
+//   - a motion that was opened, voted on or ended reaches the pages of the union's members, and of the union,
+//     with nothing pressed (`window.__motionSaid(account)`); to anybody else another member's vote shows only
+//     after the page said `check` (when it is opened, and after a send);
+//   - a motion's id is sent as a 64-bit number (a BigInt), never as a JavaScript number;
 //   - what is held outlives a page load, as the plugin does: a navigation is first drawn from what was held, and
 //     the page's `check` at its opening makes it current. `go` therefore waits until the page is SETTLED (nothing
 //     asked of the walk is under way, and nothing says "Reading…") before a step looks at it. `restart` starts
@@ -84,6 +86,8 @@ for (const name of ["tradeunion", "larimerllc", "dave", "erin", "franksons", "ha
 const union = { account: "tradeunion", period: 3 * 86400, changes: 1, changed: NOW() - 86400 * 30, members: [["larimerllc", 12], ["dave", 20], ["erin", 16], ["franksons", 6], ["harborcoop", 6]].map(([account, votes]) => ({ account, votes })) };
 const motions = [];
 const sent = []; // what the pages sent through the plugin
+/** A motion's id as a page is to send it: a 64-bit number, which reaches the walk as its digits and `n`. */
+const u64 = (id) => `${id}n`;
 const asks = []; // what the plugin (stub-live.js) read: { name, variables, user, why } ("first", "check" or "told")
 const open = (proposer, title, votes = [], age = 3600) => (motions.push({ id: motions.length + 11, account: union.account, proposer, title, actions: [{ sender: union.account, service: "tokens", method: "credit", rawData: [0, 255] }], votes: votes.map(([member, yes]) => ({ member, yes, when: NOW() - 60 })), opened: NOW() - age, closes: NOW() - age + union.period, state: "open", ended: 0 }), motions.at(-1));
 /**
@@ -130,7 +134,8 @@ const motionAs = (m, user) => ({
 const LISTED = "id title proposer state passed executed closed yes total needed closes ended secondsLeft";
 /**
  * ONE ANSWER OF A LIVE QUERY (../queries/<name>.graphql), as a page is handed it (`itemOf` of the site's read.js):
- * `{ data, followed }` or `{ error, followed: false }`. `followed` is true only for an answer that holds no motion
+ * `{ data, followed }` or `{ error, followed: false }`. `followed` is true for an answer whose union the reader is a
+ * member of (or is), and for the start page's (it holds only the reader's own unions); false for anybody else's:
  * and whose union is one the reader is a member of (or is): so never for `home`, `union`, `motion`.
  */
 const live = ({ name, variables, user }) => {
@@ -140,14 +145,14 @@ const live = ({ name, variables, user }) => {
     switch (name) {
         case "home":
             if (!user) return { error: "Sign in first.", followed: false };
-            return { data: { unions: isMember(user) ? [{ ...only(unionAs(union.account, user), "account number yours totalVotes needed"), members: union.members.map((x) => ({ account: worded(x.account) })) }] : [], awaiting: isMember(user) ? listed(motions.filter((m) => m.state === "open" && NOW() < m.closes && !m.votes.some((v) => same(v.member, user)))) : [] }, followed: false };
+            return { data: { unions: isMember(user) ? [{ ...only(unionAs(union.account, user), "account number yours totalVotes needed"), members: union.members.map((x) => ({ account: worded(x.account) })) }] : [], awaiting: isMember(user) ? listed(motions.filter((m) => m.state === "open" && NOW() < m.closes && !m.votes.some((v) => same(v.member, user)))) : [] }, followed: true };
         case "union": {
             const u = unionOf("account number totalVotes needed period governed changes changed yours", "account number votes you");
-            return { data: { union: u, motions: u ? listed(motions) : [] }, followed: false };
+            return { data: { union: u, motions: u ? listed(motions) : [] }, followed: !!u && ownUnion(user) };
         }
         case "motion": {
             const m = motions.find((x) => String(x.id) === String(variables?.id));
-            return { data: { motion: m ? motionAs(m, user) : null }, followed: false };
+            return { data: { motion: m ? motionAs(m, user) : null }, followed: !!m && ownUnion(user) };
         }
         case "members": {
             const u = unionOf("account number yours", "account number votes you");
@@ -166,7 +171,10 @@ const told = ({ account, user }) => typeof account === "string" && same(account,
 /** The plugin's `api`, as the pages call it. */
 const plugin = ({ method, params, user }) => {
     sent.push({ method, params, user });
-    const m = motions.find((x) => x.id === Number(params[method === "execute" ? 1 : 0]));
+    // (A motion is named by a 64-bit number, which reaches the walk as its digits and `n`: see stub-common-lib.js.)
+    const named = params[method === "execute" ? 1 : 0];
+    const m = typeof named === "string" ? motions.find((x) => u64(x.id) === named) : undefined;
+    if (!m && ["vote", "execute", "close"].includes(method)) return { error: `no such motion: ${JSON.stringify(named)}` };
     // In a role the host turns every send into a proposal and answers it as NOT sent, kind `proposed`: nothing changes.
     if (model.inRole && SENDS.includes(method)) return { error: `proposed: Proposed for ${model.inRole} — waiting for approval` };
     switch (method) {
@@ -380,7 +388,7 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
         await v.page.locator("button[data-act=vote-yes]").click();
         await v.page.waitForSelector('.uv-row[data-member="dave"][data-vote="yes"]');
         await settled(v);
-        is(sends(before), [{ method: "vote", params: [pay.id, true], user: "dave" }], "what was sent");
+        is(sends(before), [{ method: "vote", params: [u64(pay.id), true], user: "dave" }], "what was sent");
         is(await v.page.locator(".uv-tally").getAttribute("data-yes"), "20", "yes votes");
         is(await v.page.locator("button[data-act^=vote]").count(), 0, "vote buttons after voting");
         if (!/You voted yes with 20 votes/.test(await text(v))) throw new Error("it does not say the vote");
@@ -428,7 +436,7 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
         await v.page.locator("button[data-act=execute]").click();
         await v.page.waitForSelector('.uv-body[data-state="executed"]');
         await settled(v);
-        is(sends(before), [{ method: "execute", params: ["tradeunion", pay.id], user: "erin" }], "what was sent");
+        is(sends(before), [{ method: "execute", params: ["tradeunion", u64(pay.id)], user: "erin" }], "what was sent");
         is(await v.page.locator(".uv-clock b").innerText(), "Carried out", "the clock");
         is(await v.page.locator("button.uv-btn").count(), 0, "buttons on an ended motion");
         await shot(v, "motion-carried-out", look);
@@ -527,7 +535,8 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
 
     // FAULT: main.js reads again by itself (says `check` when the window is shown or gets the focus, as the page did before): a tally then moves under the reader with nothing pressed.
     // FAULT: main.js `send` does not say `check` after a send: neither the reader's own vote nor what others did meanwhile is shown.
-    await step(`${look}: another member's vote is not shown on an open motion until the reader does something there; the reader's own vote then shows both`, async () => {
+    // (The plugin is told nothing here: the walk does not say `__motionSaid`. What the chain tells a member is in a step of its own, further down.)
+    await step(`${look}: a vote the plugin was not told of is not shown on an open motion until the reader does something there (the page reads nothing by itself); the reader's own vote then shows both`, async () => {
         const quiet = open("larimerllc", "Paint the door", [], 600);
         try {
             await go(v, "dave", `?motion=${quiet.id}`);
@@ -599,7 +608,7 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
             await press(v, "button[data-act=vote-no]");
             letCheck();
             await settled(v);
-            is(sends(before), [{ method: "vote", params: [twice.id, true], user: "harborcoop" }], "everything that was sent");
+            is(sends(before), [{ method: "vote", params: [u64(twice.id), true], user: "harborcoop" }], "everything that was sent");
             is(await v.page.locator(".uv-tally").getAttribute("data-yes"), "6", "yes votes once the plugin has read again");
             is(await buttons(), [], "the buttons after the vote");
         } finally {
@@ -610,15 +619,57 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
 
     // FAULT: lib.js `top` does not draw the mark for an answer that is not followed, or main.js does not hand `followed` to it: nothing says that a tally is as of the last read.
     // FAULT: lib.js `top` draws the mark whenever an answer is not known to be followed (`!live`): it then stands on pages that show no answer.
-    await step(`${look}: the head says "not live" on the start page, a union's page and a motion's page, and not where no answer is shown`, async () => {
-        for (const [as, query, what] of [["dave", "", "the start page"], ["dave", "?union=tradeunion", "a member's union"], ["mallory", "?union=tradeunion", "a union to somebody who is no member"], ["dave", `?motion=${pay.id}`, "a motion, to a member"], [null, `?motion=${pay.id}`, "a motion, to nobody"]]) {
+    // FAULT: main.js takes a motion's or a union's page for never kept current (hands `top` false): a member is told "not live" of a tally that changes by itself.
+    await step(`${look}: the head says "not live" to somebody the chain tells nothing of the union (no member, or nobody), and not to a member, nor where no answer is shown`, async () => {
+        for (const [as, query, what] of [["mallory", "?union=tradeunion", "a union to somebody who is no member"], ["mallory", `?motion=${pay.id}`, "a motion, to somebody who is no member"], [null, `?motion=${pay.id}`, "a motion, to nobody"]]) {
             await go(v, as, query);
             is(await notLive(v), [["no", "not live"]], `the mark on ${what}`);
             is(await v.page.locator(".uv-top .uv-notlive").isVisible(), true, `the mark is to be seen on ${what}`);
         }
-        for (const [as, query, what] of [[null, "", "the start page with nobody signed in"], ["dave", "?union=nosuchunion", "the page of a union there is none of"]]) {
+        for (const [as, query, what] of [["dave", "", "a member's start page"], ["dave", "?union=tradeunion", "a member's union"], ["dave", `?motion=${pay.id}`, "a motion, to a member"], ["mallory", "", "the start page of somebody who is in no union"], [null, "", "the start page with nobody signed in"], ["dave", "?union=nosuchunion", "the page of a union there is none of"]]) {
             await go(v, as, query);
             is(await notLive(v), [], `the mark on ${what}`);
+        }
+    });
+
+    // FAULT: main.js sends a motion's id as a JavaScript number (`Number(m.id)`): above 2^53 that is another number, and the vote goes to another motion or to none.
+    await step(`${look}: a motion whose number is above 2^53 is voted on by exactly that number`, async () => {
+        const big = open("erin", "Count the ballots");
+        big.id = "9007199254740993";
+        try {
+            await go(v, "dave", `?motion=${big.id}`);
+            const before = sent.length;
+            await v.page.locator("button[data-act=vote-yes]").click();
+            await v.page.waitForSelector('.uv-row[data-member="dave"][data-vote="yes"]');
+            await settled(v);
+            is(sends(before), [{ method: "vote", params: ["9007199254740993n", true], user: "dave" }], "what was sent");
+        } finally {
+            motions.splice(motions.indexOf(big), 1);
+        }
+    });
+
+    // FAULT: main.js draws a motion's page from its first answer only, or only after `check`: another member's vote does not show until the person does something.
+    await step(`${look}: another member's vote shows on a member's open motion page with nothing pressed; somebody who is no member sees it when the page is opened again`, async () => {
+        const shared = open("erin", "Hire a hall");
+        try {
+            await go(v, "dave", `?motion=${shared.id}`);
+            const said = await checks(v);
+            shared.votes.push({ member: "erin", yes: true, when: NOW() });
+            is(await v.page.evaluate(() => window.__motionSaid("tradeunion")), true, "the walk's own: dave is told of a motion of his union");
+            await v.page.waitForSelector('.uv-row[data-member="erin"][data-vote="yes"]');
+            await settled(v);
+            is(await v.page.locator(".uv-tally").getAttribute("data-yes"), "16", "yes votes, with nothing pressed");
+            is(await checks(v), said, "how often the page said `check`");
+            is(await notLive(v), [], "the mark, to a member");
+            await go(v, "mallory", `?motion=${shared.id}`);
+            shared.votes.push({ member: "franksons", yes: true, when: NOW() });
+            is(await v.page.evaluate(() => window.__motionSaid("tradeunion")), false, "the walk's own: mallory is told nothing of a union she is not in");
+            await settled(v);
+            is(await v.page.locator(".uv-tally").getAttribute("data-yes"), "16", "yes votes to somebody who is no member, with nothing pressed");
+            await go(v, "mallory", `?motion=${shared.id}`);
+            is(await v.page.locator(".uv-tally").getAttribute("data-yes"), "22", "yes votes once the page was opened again");
+        } finally {
+            motions.splice(motions.indexOf(shared), 1);
         }
     });
 
@@ -839,7 +890,7 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
             await v.page.locator("button[data-act=vote-yes]").click();
             await v.page.waitForSelector("#said");
             await settled(v);
-            is(sends(before), [{ method: "vote", params: [theirs.id, true], user: HASHED }], "what was sent");
+            is(sends(before), [{ method: "vote", params: [u64(theirs.id), true], user: HASHED }], "what was sent");
             if (!/You voted yes with 6 votes/.test(await text(v))) throw new Error("it does not say the vote");
             is(await v.page.locator("button[data-act^=vote]").count(), 0, "vote buttons after voting");
             is(await v.page.locator(".uv-tally").getAttribute("data-yes"), "6", "yes votes");

@@ -11,7 +11,12 @@
 //     changed". The chain tells a reader only of its own unions (the walk says whether: `/__walk/told`). If told,
 //     everything held is read again and the open queries are answered, with nothing pressed. If not, nothing
 //     happens. It answers whether the reader was told.
-//   - NOTHING ELSE reads: no timer, no event of the window. Another member's vote is seen after `check`.
+//   - `window.__motionSaid(account)` is the walk saying "the chain told the plugin of a motion of this union" (one
+//     was opened, voted on or ended). It is told to the same readers. The real plugin brings what it holds up to
+//     what was said and reads nothing; this stub, which holds only answers, asks the walk for them again ("told").
+//     What a page is handed is the same. To somebody who is not told, nothing happens.
+//   - NOTHING ELSE reads: no timer, no event of the window. To somebody who is not a member, another's vote is
+//     seen after `check`.
 //   - An answer that failed (`{ error }`) is handed to the open queries and is NOT kept: what was held stays held.
 //   - `window.__ended(why)` is the walk saying "the open queries ended": see there.
 //
@@ -136,3 +141,4 @@ window.__membersChanged = (union) =>
         if (told) await again("told");
         return told;
     });
+window.__motionSaid = window.__membersChanged;

@@ -3,7 +3,8 @@
 //
 // What a page READS is not here: the pages read only `/live.js`, which the walk plays with stub-live.js. Here is who
 // is signed in, the names coder, and the supervisor's `functionCall` (a send, `describe`, `seats`, `ask-said`).
-const said = async (path, body) => (await fetch(path, { method: "POST", body: JSON.stringify(body) })).json();
+// (A 64-bit number, which a page hands the supervisor as a BigInt, is said to the walk as its digits and `n`: JSON has no such number.)
+const said = async (path, body) => (await fetch(path, { method: "POST", body: JSON.stringify(body, (_, v) => (typeof v === "bigint" ? `${v}n` : v)) })).json();
 /** For the walk's waiting: `busy` counts what was asked of the walk and is not yet handed to the page (here and in stub-live.js). */
 const walk = (window.__walk ??= { busy: 0, checks: 0 });
 const who = new URLSearchParams(location.search).get("as") ?? (await said("/__walk/who", {})).user;
