@@ -20,6 +20,10 @@
 //      Home asks nothing. Opened by TWO at its own address it is TWO's.
 //   6. ONE comes back: "Log in to another account" in Home's menu, the row "Log in as ONE", ONE touch of the
 //      passkey. Home is ONE's again, and the wallet opened from Home then shows ONE's.
+//   7. THE SUPERVISOR'S OWN HOST, which the sign-in pages' record never lists. A log-in by passkey (6) signs that host
+//      in as ONE; a sign-up (1) does not, so the sign-out of 3 says nothing of it. 7a: that host holds a session as
+//      ONE, and names ONE when asked with the browser's cookies and with the token alone. 7b: ONE presses "Sign out"
+//      again. 7c: the three things of step 4, held of the supervisor's own host, before any other page is opened.
 //
 // Every press is made where the thing is drawn, once it is at rest; one that is not inside the window without
 // scrolling, or has something else drawn over it, is a RED (said, and the walk fails). Each step says how many
@@ -714,4 +718,73 @@ await step(`6. the wallet ${ONE} then opens from Home shows ${ONE}'s, not ${TWO}
     check(!text.includes(TWO), `the wallet's page in ${ONE}'s Home shows ${TWO}: "${text.slice(0, 200)}"`);
     return `"${text.slice(0, 120)}"`;
 });
+
+// ====================================================================== 7. the supervisor's own host
+// THE HOST NO RECORD LISTS. ONE came back in 6 by the sign-in page and the passkey, and a sign-in page signs THE
+// SUPERVISOR'S OWN HOST in as the account it brings to the browser that way (sign-in/device.ts `claimByName`); the
+// sign-up of 1 does not, which is why the sign-out of 3 could say nothing of that host. Now it holds a session as
+// ONE: that is held FIRST (7a: without it, what follows would pass with nothing ended). Then ONE signs out of Home
+// again (7b), and the three things of step 4 are held of the supervisor's own host (7c), before any page is opened.
+// ON A NODE WHOSE SUPERVISOR IS FROM BEFORE host/sign-out.ts ENDED THAT HOST (bytemaster/head 1a5a44bcba) 7a and 7b
+// pass and each line of 7c is a FAIL: this step runs to its end against either, and says each line.
+const OWN = "supervisor";
+/** The token the supervisor's own host's cookie held as ONE, before the sign-out of 7b. */
+let ownToken;
+await step(`7a. after ${ONE}'s log-in by passkey the supervisor's own host holds a session as ${ONE}: asked with the browser's cookies, and with that token alone, it names ${ONE}`, async () => {
+    const all = await sessions();
+    const own = all.find((s) => s.app === OWN);
+    // FAULT CAUGHT: a walk in which this host was never signed in as ONE (a sign-in page that no longer does it, or
+    // this step moved before the log-in by passkey): every line of 7c would then pass with nothing having been ended.
+    check(own?.sub === ONE, `the supervisor's own host holds ${own ? `a session as ${own.sub}` : "no session"}, not one as ${ONE}: 7c would prove nothing. Every session cookie the browser holds: ${all.map((s) => `${s.app}=${s.sub}`).join(", ")}`);
+    const now = await whoami(OWN, await cookiesFor(OWN));
+    check(now === `200 {"account":"${ONE}"}`, `the supervisor's own host, asked with the browser's cookies before the sign-out, says ${now}`);
+    // FAULT CAUGHT: a node that names nobody for a token put in the cookie by this program (the question 7c ends
+    // with would then answer {"account":null} whether or not the token was retired).
+    const alone = await whoami(OWN, `${SESSION}=${own.token}`);
+    check(alone === `200 {"account":"${ONE}"}`, `the supervisor's own host, asked with the token its cookie holds and nothing else, says ${alone}`);
+    ownToken = own.token;
+    return `with the browser's cookies: ${now}; with the token alone: ${alone}`;
+});
+await step(`7b. ${ONE} presses Home's "Sign out" again, from Home's first page: Home is nobody's, and the sign-in page asked nothing`, async () => {
+    // (Home's first page, as in 3: with an app that is not public in front, a dock that is nobody's takes the tab to
+    // the sign-in page, and a sign-in page, as it starts, ends what a sign-out left noted.)
+    await page.goto(`${HOME}/`);
+    await until(`Home as ${ONE}`, () => atHomeAs(page, ONE));
+    await press(page, "#me", "Home's bar, the account's menu");
+    await press(page, '#panel-me.open [data-do="sign-out"] >> visible=true', "the account's menu");
+    let asks = 0;
+    await until(`Home as nobody after "Sign out"`, async () => {
+        if (await signedOutHome(page)) return true;
+        if (hostOf(page) === `supervisor.${root}` && (await page.locator("#leave-go").isVisible().catch(() => false))) {
+            asks += 1;
+            await press(page, "#leave-go", "the sign-in page's question, Log out?");
+        }
+        return false;
+    });
+    check(asks === 0, `the sign-out was not done in Home: the sign-in page asked ${asks} time(s)`);
+    return `Home: ${JSON.stringify(await homeState(page))}`;
+});
+// 7c. Each line is said, and any one fails the walk. (Nothing is opened meanwhile.)
+await step(`7c. the supervisor's own host: GET /common/whoami with the browser's cookies answers {"account":null}`, async () => {
+    // FAULT CAUGHT: the dock's sign-out ending only the apps the sign-in pages' record lists (host/sign-out.ts
+    // without `SUPERVISOR_APP` among them; bytemaster/head 1a5a44bcba): this host goes on answering as ONE.
+    const now = await whoami(OWN, await cookiesFor(OWN));
+    check(now === NOBODY, `it answers ${now}`);
+    return now;
+}, { fatal: false });
+await step(`7c. the supervisor's own host: the browser holds no session cookie for it`, async () => {
+    // FAULT CAUGHT: the same; and a sign-out that gives the token up at the node and leaves this host's cookie in
+    // the browser (the host not told to drop it).
+    const now = (await sessions()).find((s) => s.app === OWN);
+    if (now) throw new Error(`the browser still holds a session cookie for the supervisor's own host (${now.token === ownToken ? "the one it had" : "another"}), and it is ${now.sub}'s`);
+}, { fatal: false });
+await step(`7c. the supervisor's own host: GET /common/whoami with the token the cookie held answers {"account":null}`, async () => {
+    // FAULT CAUGHT: a sign-out that only has this host drop its cookie and never gives the token up at the node (no
+    // key store's part for the app \`supervisor\`): a copy of the token still opens this host as ONE. (7a held that
+    // the node names ONE for this very question before the sign-out.)
+    check(ownToken, `no token was read in 7a: nothing to ask with`);
+    const now = await whoami(OWN, `${SESSION}=${ownToken}`);
+    check(now === NOBODY, `the token ${ONE}'s cookie held at the supervisor's own host is still taken: it answers ${now}`);
+    return now;
+}, { fatal: false });
 await finish();
