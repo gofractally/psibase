@@ -2169,8 +2169,6 @@ psibase_package(
         SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Workshop/ui/dist/* /
         SITE ${Plugins_OUTPUT_FILE_workshop} /plugin.wasm
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Workshop/site-settings/_spa /_spa
-        # The site's policy: the default, and Home may frame the page (the page is used in Home, gofractally/psibase#2892).
-        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Workshop/site-settings/_csp /_csp
     DEPENDS ${Workshop_js_DEP}
     DEPENDS ${Plugins_DEP}
 )
