@@ -7858,3 +7858,130 @@ CORRECTION to the section of 23:57, F (iii), and to my message at its commit. It
 quote atom a bid taken whole leaves in the level "goes to the fee pot when the generation is
 swept (E5)". The run shows it goes back to the maker: a claim on a closed level gives the
 order what is left of it (`settle`, model.rs:1843-1881). The text there is corrected.
+
+## 20 Dec, 16:07: THE TESTED SHAPE, JOB 1: the merge, the old stage 2 margin removed, the judge exact
+
+THE OWNER'S WORDS OF 20 DEC, as the coordinator passed them on (verbatim, his spelling):
+- about 12:47: "you close the least collateralized borrowers until the least collateralized
+  borrower's position moves enough that the market depth and pool can cover it..."
+- about 13:10: "ok, and all new positions must open up above 1.25x for maitenance margin." and
+  "Creatign a loan is implicit in a sell, covering is implicit in a buy, no one ever just
+  "borrows" right... ?" (the inner quotation marks are his)
+- about 14:20: "ok, lets get margin margin working fully... do you have all questions
+  answered?"
+- about 14:27, on custody: "collateral is in ex:user:market-margin  balance which is a one
+  way... ex is trustee"
+- about 14:40: "no collateral backing the loan is the user's market account.. only thing that
+  is held pools is open limit orders.  The total debt position is tracked and must be backed
+  by 1.25x collatearl after any movement from the margin balance.  Below 1.25x the margin
+  balance cannot be removed (except to open limit orders)... which means that attempts to
+  take margin balances and the calculation of your collateral position would require moving
+  matched margin limit orders into the user's margin balance... Margin limit orders cannot
+  earn interest... or alternatively we only allow fill or return market orders if the amount
+  taken to fund the order reduces your margin position... I think this simplifies things...
+  We would need an index that tracks debt/collatearl by account so we can quickly find least
+  collateralized, then use of limit orders from your margin account must borrow the assert
+  before posting the limit order.."
+- earlier, still his: "you total up the sum that needs to be liquidated, and then do one
+  bancor covering ... the least collateralized person doesn't get the best price by going
+  first"; one position per person as the person sees it; no level picker; no minimum reserve;
+  nobody ever loses; lend-order rules A and B; his rule for leaving a pool (below).
+
+THE COORDINATOR'S DIRECTIVE AND READINGS (his, not the owner's; none is a new rule of mine):
+- Margin is built in the TESTED shape: exchange-rules-r4.md and its tested model
+  (`exchange-model/packages/user/Exchange/margin-model` at 43d171db86, `Params::r4()`). What
+  the earlier stage 2 model built from his rulings is REMOVED where the tested rule replaces
+  it, not kept beside it. A hole is answered by the tested rule; a real gap goes to him as a
+  play, and nothing is built from it until the owner answers.
+- Defaults, each a parameter: opening margin 1.25; the tested rate (toward 10.6% of the pool
+  lent, at most 5% of the rate an hour, 0.5% to 500% a year, starting at 5%); opening counts
+  the pool alone and lending orders count for staying open; no reserve floor.
+- Custody: collateral stays in each person's own one-way row PER MARKET (trustee ex,
+  beneficiary the person, kind = that market's margin; one row a token), also while it backs
+  a loan. The position is filed at the tested ladder's step at or under its collateral per
+  debt; the rest is the person's and uncounted.
+- An order whose funding would lower the margin position is fill-or-return only; 1.25 is the
+  test after anything leaves the margin balance; a resting order from margin is funded from
+  free funds or from a loan taken at posting; no lend order from margin funds.
+- Forced closing "price once, collect after" (the model, when reached, marked "designed, not
+  tested (custody of 20 Dec)"): a record per market, token and step with a running factor;
+  an action never fails for the pool row being short; three collectors bounded by one
+  parameter N (16 to start) and a bare `collect`; nobody is paid; a stranger's deposit is free
+  money, uncounted; leftover atoms to the fee pot; the judge's allowance stated and never
+  widened; the cap is not built.
+- RULE 32 (resting margin orders that count their held funds as collateral) is STRUCK:
+  "opposite to the tested model, not built". An order is funded from free funds only;
+  counted collateral never rests. r4's close-early line stays "designed, not modelled".
+- The parts: P1 the clock and trade protections; P2 positions on the tested ladder with
+  interest and the rate (its first commit is the declared shapes); P3 forced closing; P4
+  lending by people; P5 leaving the pool while lent, and the removal of what is left.
+
+CARRIED INTO P5, so it is not lost with the old exit queue's surroundings: THE OWNER'S OWN
+RULE FOR LEAVING A POOL IS HIS AND STAYS: gradual, 5% of the shares a day, pro rata,
+cancellable, new money nets first. Only the coordinator's additions around it left (the debt
+limit and the floors of what is lent in the slice, the leaver's wait).
+
+THE COMMITS (none pushed by me):
+1. 89a4cf5ade: the merge of `claude/exchange` e838a5b92f. Stage 1's point 6 arrives: the fee
+   on top (`ceil(a * ppm / (1e6 - ppm))`), the kept product `Market.k` (set at creation,
+   entry and exit; a trade does not move it), a least reserve of one atom, the least take of
+   10,000 atoms (`order too small`), accounts ordered by account number. Red at that commit,
+   said in its message: the old stage 2 margin's tests (adv 13, hand2 45, k2 6, fuzz2 8,
+   vectors 2), because stage 1's arithmetic changed under them.
+2. cc74f2cf0b: THE STEP CHECK'S OWN FAULT. I6 said "the kept product moved in a trade" where
+   an entry bought leavers out (4n's netting slice sets the product as an exit does). The
+   check now lets a netting slice set it; `ProductNotSetAtExit` is its plant; scenario
+   `exit-net-entry-rounded`, hand test `a_buy_out_sets_the_product_again`. Seen red before,
+   green after. It stands BEFORE the removal because its test needs the queue, which stays.
+3. 59ab68729f: THE OLD STAGE 2 MARGIN LEAVES (the coordinator's Way B: no re-tuning of tests
+   whose rules leave, no dead code carried). All of it stays readable at 46ddd102b8.
+   LEFT: 2a (margin rows and moves, openMargin, credit, margin takes, positions), 2c and 2d
+   (`src/debt.rs`: borrowing, the line, the covers, payBack, cover, interest, the rate,
+   claimDue), 2e (`src/lend.rs`: lend orders, notice); events 7, 9, 10, 11, 13, 15, 18, 19;
+   159 planted faults; 107 vector files; tests adv, k2, lend whole and the margin parts of
+   hand2 and fuzz2. `pool is lent out` (the take's and the exit claim's, the one text the
+   coverage table had left uncovered) LEFT WITH LENDING, its rule; it comes back with its
+   vector in the part that owns it.
+   STAYS: stage 1 whole; the clock (slow average), the band, `stopped`, poke (19), setOpen
+   (20; bits BAND 2 and QUEUE 32), setParams (21; `MarginParams` with the six fields its code
+   reads: speedPpm, slowWindow, exitRatePpm, exitDay, exitGapCap, exitGenerationsMax); the
+   exit queue (the owner's leaving rule) with its slice cut at one atom of each reserve;
+   events 8, 12, 14, 16, 17; a take's result gains `stopped` alone. Everything of margin
+   answers stage 1's `margin not open`. P1 replaces this clock and band with the tested ones.
+   New or re-scripted for what stays: `proportion-enter-clock` (a slice of the queue moves
+   rule 4b's figure by 7 atoms between a read and the entry: 1,060,930,942 then
+   1,060,930,949), `exit-queue-floors` (the floor of one atom), `timeless-2` (a level fill
+   past the year 2033, so TimeMatters is red at step 13).
+4. b1fd913442: THE CLOCK STEP OF AN EMPTIED POOL REFUSES `overflow`; it stopped the program
+   in the logarithm's assertion. No play empties a reserve; stage 1's planted MinPoolIgnored
+   does, and the stress crate plays it. Red in stress since the merge (seen at cc74f2cf0b and
+   at 59ab68729f), green now; hand test `the_clock_step_of_an_emptied_pool_refuses`, seen red
+   with the line off.
+5. 1f363bf5c6: THE JUDGE EXACT. The four carried differences are out (stage 1 is aligned).
+   PINNED, each from a run:
+   - several makers at one price: asks of 100,003 and 200,004 at 150.25, a buy of 1,000,000
+     and a buy of 200,000 that fills the level whole: the last maker holds 30,050,602 quote
+     here, 30,050,600 there (there each part of each fill is rounded down and the market
+     keeps the atoms; here the last in the generation is paid what is left). After the first
+     take, a part fill, every balance is equal. (The coordinator's figures for this kind,
+     1,301/1,402 + 1 kept against 1,301/1,403, are of another stream; these are of mine.)
+   - the protections: 23 steps of eight streams (27 of ten before): the two plain streams
+     `tested-ask-filled-whole` and `tested-bid-filled-whole` agree at every step now;
+   - a leaver's last base atom; a newcomer and the fee pot: as before.
+   A take handing under ten thousand atoms is refused by both now (no finding any more).
+   Lend orders left the judge with the model's; the file `tested-lend-orders-in-part` left
+   with them and comes back with lending. The eight tested files that read the protections
+   say `config.open` 2 (the protections' bit alone) where they said 63.
+
+GATES AT THE TIP (1f363bf5c6): the model's suite 103 tests, 0 failed; `ex-vec check` 140
+vectors, 0 failed; coverage 36 rules and 27 refusal texts, 0 not covered; faults 130 caught,
+11 with no family (each named by a test), 0 still passing; the judge 25, 0 failed; rustfmt
+clean. THE CRATES THAT DEPEND ON THE MODEL, each built in a target folder of this tree:
+plugin and mock 123 tests, 0 failed; the terminal view 23, 0 failed; stress 4, 0 failed; the
+service `ex` with its chain tests and the join type-checked for wasm32-wasip1 (a placeholder
+stood in for the built page `ui/dist/index.html` and was removed). NOT RUN: the service's
+chain suite (`tests/run.sh` builds and runs in another tree with that tree's psitest).
+
+NOT TOUCHED, AND STALE BY ONE WORD: `packages/user/Ex/README.md`, "Not built", says rule 4c is
+built "without what stage 2 puts before its figure, the action's own clock step and its
+covers": the covers are gone from this model; the line is the service's to change.
