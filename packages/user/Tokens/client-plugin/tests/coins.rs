@@ -240,6 +240,11 @@ fn asked_coins() -> Vec<(String, u32, String, u8, u8, u64)> {
                 "{e:?}"
             );
             assert!(!String::from_utf8_lossy(&e.body).contains("alice"));
+            // ON THE WALLET'S OWN, FOR NO REQUEST IT SERVES: with no view's
+            // call above it, no host signs, shows a view or contacts an
+            // outside host for what the asked plugin does while it answers
+            // (`psibase_client_plugin::coin::ask`).
+            assert_eq!(e.on_behalf_of, None, "{e:?}");
             (e.to, token, name, side, detail, e.request)
         })
         .collect()
@@ -895,6 +900,8 @@ fn the_issuer_names_the_account_it_keeps_and_no_other_keeper_is_asked() {
         [("psi", psio::to_pssz(&()))],
         "psi is asked, with no argument"
     );
+    // (And on the wallet's own, for no request it serves: as a coin is.)
+    assert!(asked.iter().all(|e| e.on_behalf_of.is_none()), "{asked:?}");
     // psi's plugin answers: the open page is worded again by itself.
     reply(
         asked[0].request,

@@ -201,7 +201,30 @@ fn send(envelope: &Envelope) {
 }
 
 /// Sends a request and registers the wait for its reply. Returns its id.
+/// It is sent for the request the running task serves, if it serves one.
 pub(crate) fn send_request(to: &str, method: &str, body: Vec<u8>, timeout_ms: u64) -> u64 {
+    let on_behalf_of = Some(current_request()).filter(|r| *r != 0);
+    send_request_for(on_behalf_of, to, method, body, timeout_ms)
+}
+
+/// The same, AS A REQUEST OF THE MODULE'S OWN: it names no request the
+/// running task serves, whichever task sends it (as a request sent by a
+/// task started with [`spawn`] does). The broker then keeps no request
+/// above it, so nothing the callee does while it serves this one has a
+/// view's request at its root (the broker's `HostCall::root` is 0), and a
+/// host signs a transaction, brings a view to the front and contacts an
+/// outside host only for a view's open call. See `call::Remote::on_its_own`.
+pub(crate) fn send_own_request(to: &str, method: &str, body: Vec<u8>, timeout_ms: u64) -> u64 {
+    send_request_for(None, to, method, body, timeout_ms)
+}
+
+fn send_request_for(
+    on_behalf_of: Option<u64>,
+    to: &str,
+    method: &str,
+    body: Vec<u8>,
+    timeout_ms: u64,
+) -> u64 {
     let (id, instance) = RT.with(|rt| {
         let mut rt = rt.borrow_mut();
         rt.next_request += 1;
@@ -221,7 +244,6 @@ pub(crate) fn send_request(to: &str, method: &str, body: Vec<u8>, timeout_ms: u6
         );
         (id, rt.instance)
     });
-    let on_behalf_of = Some(current_request()).filter(|r| *r != 0);
     send(&Envelope {
         instance,
         request: id,

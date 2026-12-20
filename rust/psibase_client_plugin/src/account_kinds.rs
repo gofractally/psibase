@@ -130,8 +130,14 @@ pub fn read(answered: Vec<AccountKind>) -> Vec<AccountKind> {
 /// The wallet's side: asks the client plugin of the app `app` what it
 /// calls its kinds of account. NOTHING IS PASSED. A failure is "this app
 /// names none", whatever it was.
+///
+/// ASKED ON THE WALLET'S OWN, OUTSIDE EVERY VIEW'S CALL, whichever task
+/// asks, for the reason `coin::ask` gives: the asked plugin is any
+/// account's code, and a host signs, shows a view and contacts an outside
+/// host only for a view's open call at the root of the chain.
 pub async fn ask(app: &str) -> Result<Vec<AccountKind>> {
     let answer = Remote::to(app.to_string())
+        .on_its_own()
         .timeout(WAIT_MS)
         .call_raw(METHOD, psio::to_pssz(&()))
         .await?;

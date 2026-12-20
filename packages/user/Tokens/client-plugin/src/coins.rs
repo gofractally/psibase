@@ -33,6 +33,12 @@
 //! - NOTHING WAITS FOR IT: a list is answered at once from what is kept;
 //!   the asking is a task of its own, and the open queries are answered
 //!   again when a coin comes.
+//! - OUTSIDE EVERY VIEW'S CALL: the ask names no request this plugin is
+//!   serving (the forms' own `ask` sends it so, whichever task asks). A
+//!   host signs a transaction, brings a view to the front and contacts an
+//!   outside host only for a view's open call at the root of the chain of
+//!   requests, and here there is none: an issuer's plugin that asks for
+//!   any of the three while it draws is refused.
 //!
 //! WHAT COMES BACK IS UNTRUSTED. An answer that
 //! `psibase_client_plugin::coin::held_to` does not pass (a drawing that

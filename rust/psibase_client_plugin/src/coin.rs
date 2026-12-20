@@ -632,9 +632,22 @@ pub fn halves(token: u32, side: u8, detail: u8, left: u32, right: u32) -> Result
 /// token ([`held_to`]: a drawing that is not allowed, halves that are not
 /// two other tokens), which is refused whole. The caller draws its own
 /// disc.
+///
+/// ASKED ON THE WALLET'S OWN, OUTSIDE EVERY VIEW'S CALL, whichever task
+/// asks ([`Remote::on_its_own`]): the request names no request the wallet's
+/// plugin is serving. An issuer's plugin is any account's code, and while
+/// it serves a request it may ask the host for anything. What a host does
+/// for a plugin it ties to the VIEW'S open call at the root of the chain:
+/// it signs a transaction, brings a view to the front and contacts an
+/// outside host only for one. Asked inside the wallet's page's call, an
+/// issuer's plugin could have had a transaction of its own service signed
+/// as the person on its own word that a standing permission covers it,
+/// and its own page put over the wallet's in the dock. Asked on its own,
+/// there is no view's call at the root, and each of those is refused.
 pub async fn ask(issuer: &str, token: u32, name: &str, side: u8, detail: u8) -> Result<Coin> {
     let body = psio::to_pssz(&(token, name.to_string(), side, detail));
     let answer = Remote::to(issuer.to_string())
+        .on_its_own()
         .timeout(WAIT_MS)
         .call_raw(METHOD, body)
         .await?;

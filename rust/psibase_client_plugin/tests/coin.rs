@@ -378,6 +378,9 @@ mod wallet {
             fn shown(issuer: String, token: u32, name: String, side: u8, detail: u8) -> String;
             /// The kinds `app` names.
             fn kinds(app: String) -> Vec<AccountKind>;
+            /// THE CONTROL: an ordinary call to `app`'s plugin, made while
+            /// this request is served.
+            fn plain(app: String) -> bool;
         }
     }
 
@@ -403,6 +406,12 @@ mod wallet {
         }
         async fn kinds(&self, app: String) -> Result<Vec<AccountKind>> {
             Ok(account_kinds::ask(&app).await.unwrap_or_default())
+        }
+        async fn plain(&self, app: String) -> Result<bool> {
+            Ok(pcp::call::Remote::to(app)
+                .call_raw("anything", Vec::new())
+                .await
+                .is_ok())
         }
     }
 
@@ -444,6 +453,58 @@ fn wallet_answers(asked: &Envelope, method: &str, body: Vec<u8>) -> Vec<u8> {
         (Some(3), OK)
     );
     sent[0].body.clone()
+}
+
+/// THE ASK IS THE WALLET'S OWN, OUTSIDE THE CALL OF THE VIEW IT IS SERVING.
+/// An issuer's plugin is any account's code. A host signs a transaction,
+/// brings a view to the front and contacts an outside host only for a
+/// VIEW'S open call at the root of the chain of requests; the broker finds
+/// that root by the request each request was made for. So the wallet's ask
+/// names none, even when the wallet's plugin asks while it serves its own
+/// view (as here: request 3). The fault this catches: an ask made for the
+/// view's request, under which an issuer's plugin has a transaction of its
+/// own service signed as the person on its own word, and its page put over
+/// the wallet's. The control: an ordinary call from the same place IS made
+/// for the view's request.
+#[test]
+fn the_wallet_asks_on_its_own_and_not_for_the_view_it_is_serving() {
+    let shown = psio::to_pssz(&(
+        "mint".to_string(),
+        7u32,
+        "x".to_string(),
+        coin::FRONT,
+        coin::LIST,
+    ));
+    let asked = wallet_asks("shown", shown);
+    assert_eq!(
+        (asked.to.as_str(), asked.method.as_str()),
+        ("mint", coin::METHOD)
+    );
+    assert_eq!(
+        asked.on_behalf_of, None,
+        "a coin is asked for the view's request"
+    );
+
+    let asked = wallet_asks("kinds", psio::to_pssz(&("mint".to_string(),)));
+    assert_eq!(
+        (asked.to.as_str(), asked.method.as_str()),
+        ("mint", account_kinds::METHOD)
+    );
+    assert_eq!(
+        asked.on_behalf_of, None,
+        "the kinds are asked for the view's request"
+    );
+
+    let control = wallet_asks("plain", psio::to_pssz(&("mint".to_string(),)));
+    assert_eq!(
+        (control.to.as_str(), control.method.as_str()),
+        ("mint", "anything")
+    );
+    assert_eq!(
+        control.on_behalf_of,
+        Some(3),
+        "the control is not made for the request served"
+    );
 }
 
 #[test]
