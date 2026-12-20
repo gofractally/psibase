@@ -459,6 +459,19 @@ each("a draft kept for a channel that is not in the team now: it is listed with 
     assert.equal(titleOf(page), "# general");
     assert.deepEqual(dropped, []);
     assert.deepEqual(page.failures, []);
+    // (Where it goes is where an address that names no conversation goes: general, wherever it is in the list;
+    // with no general, the first channel.)
+    const layer = layerOf(me, {}, { drafts: async () => kept });
+    const from = async () => {
+        const page = await open(layer);
+        await page.page.openList("drafts");
+        await page.press(page.all(".main .entries > li > button")[0]);
+        return titleOf(page);
+    };
+    (await layer.team()).channels.reverse();
+    assert.equal(await from(), "# general");
+    (await layer.team()).channels.pop();
+    assert.equal(await from(), "# plans");
 });
 
 each("a channel that is open, with a thread, and is not in what the team answers next: the team's first conversation is shown, and a narrow screen is handed to it", async (me) => {
