@@ -24,7 +24,9 @@
 // WHAT THIS CANNOT SHOW: Home's page on a network (an app's own client plugin answering as that app's view, the
 // chain's time as a node's blocks say it, an app's real page at the notice's place): the page here holds stand-ins.
 // A notice with no place inside its app (the reader refuses such a value whole, so none is ever listed here). The
-// system's own notifications. A real finger. Real Safari: Playwright's WebKit is not Safari.
+// system's own notifications and their switches: this walk's browser has no such notifications (taken away before the
+// page's own code runs, the same in both engines), and notify-mock.mjs walks them. A real finger. Real Safari:
+// Playwright's WebKit is not Safari.
 import { existsSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -137,6 +139,10 @@ const ready = async (page, counting) => {
 /** A person's browser at the page, in the state its address opens (`hash`), and what the steps need of this runner. */
 const open = async (browser, { width, height, scheme = "light", touch = false, hash = "", counting = 0, tag, who = {} }) => {
     const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, deviceScaleFactor: 2, hasTouch: touch, isMobile: false });
+    // (A browser with no notifications of the system's: the list of alerts then has no switch for them, in either engine.)
+    await context.addInitScript(() => {
+        delete window.Notification;
+    });
     const page = await context.newPage();
     const errors = [];
     let dialogs = 0;

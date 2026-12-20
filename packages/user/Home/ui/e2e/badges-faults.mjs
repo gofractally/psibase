@@ -38,7 +38,7 @@ const TWO_LINES = `el("b", { class: "alert-title" }, row.title), el("span", { cl
 const COUNT_AT = "top: 0; right: calc(50% - var(--mark) / 2 - 9px);";
 const COUNT_INK = "background: var(--count); color: var(--on-count); font-size: 12.5px;";
 const BELL_BOX = "#alerts { position: relative; flex: none; justify-content: center; min-width: 36px; padding: 0 8px; }";
-const ROW_PRESS = "        closePanel();\n        showAt(app, place);";
+const ROW_PRESS = "    closePanel();\n    showAt(app, place);";
 
 /** `find` stands exactly once in `file`; `put` takes its place. */
 const FAULTS = [
@@ -73,7 +73,7 @@ const FAULTS = [
     { name: "the notice at the mark counts as not seen", file: CORE, find: "notices.filter((notice) => notice.id > seen).length", put: "notices.filter((notice) => notice.id >= seen).length" },
     { name: "once something was seen nothing counts as not seen", file: CORE, find: ": notices.filter((notice) => notice.id > seen).length);", put: ": 0);" },
     { name: "nobody signed in: the bar has a bell all the same", file: MOCK, find: `: el("div", { class: "r" }, el("button", { id: "me", class: "btn", type: "button", "data-call": "" }, el("b", {}, "Sign in"))),`, put: `: el("div", { class: "r" }, alertsBell(el, 0, false), el("button", { id: "me", class: "btn", type: "button", "data-call": "" }, el("b", {}, "Sign in"))),` },
-    { name: "nobody signed in: the apps are asked all the same", file: MOCK, find: "keeper.follow(SIGNED_IN ? dummy.data.account : null, apps.map((one) => one.app));", put: "keeper.follow(dummy.data.account, apps.map((one) => one.app));" },
+    { name: "nobody signed in: the apps are asked all the same", file: MOCK, find: "keeper.follow(SIGNED_IN ? dummy.data.account : null, followedOf(", put: "keeper.follow(dummy.data.account, followedOf(" },
 
     // ---- the list: where it is, what it lists, how it is drawn ----
     { name: "a wide window: the list is not hung at the window's right", file: DOCK, find: "#panel-me, #panel-intro, #panel-alerts { right:", put: "#panel-me, #panel-intro { right:" },
@@ -86,6 +86,7 @@ const FAULTS = [
     { name: "a row has no mark", file: PANEL, find: "                  mark(row.app, name(row.app)),\n", put: "" },
     { name: "a notice's two lines are the other way round", file: PANEL, find: TWO_LINES, put: `el("b", { class: "alert-title" }, row.text), el("span", { class: "alert-text" }, row.title)` },
     { name: "an app's title is put in the page as markup", file: PANEL, find: `el("b", { class: "alert-title" }, row.title)`, put: `Object.assign(el("b", { class: "alert-title" }), { innerHTML: row.title })` },
+    { name: "an app's text is put in the page as markup", file: PANEL, find: `el("span", { class: "alert-text" }, row.text)`, put: `Object.assign(el("span", { class: "alert-text" }), { innerHTML: row.text })` },
     { name: "an app's long lines are not wrapped", file: DOCK, find: ".alert-title, .alert-text { min-width: 0; overflow-wrap: anywhere; }", put: ".alert-title, .alert-text { min-width: 0; white-space: nowrap; }" },
     { name: "a row's words are the colour of the page's ground", file: DOCK, find: "border-radius: 10px; background: none; color: var(--text); text-align: left; }", put: "border-radius: 10px; background: none; color: var(--bg); text-align: left; }" },
 
@@ -122,9 +123,9 @@ const FAULTS = [
 
     // ---- a press on a row; what puts the list away ----
     { name: "a press opens the app at its first page, not at the notice's place", file: KEEPER, find: "return notice ? placeOf(deps.origin(app), notice.path) : null;", put: `return notice ? placeOf(deps.origin(app), "/") : null;` },
-    { name: "a row's press brings its app forward where it was, not at the notice's place", file: MOCK, find: ROW_PRESS, put: "        closePanel();\n        show(app);" },
-    { name: "a row's press leaves the list open", file: MOCK, find: ROW_PRESS, put: "        showAt(app, place);" },
-    { name: "a row's press has its app say its notices no longer", file: MOCK, find: "        showAt(app, place);\n        return $(view", put: "        showAt(app, place);\n        dummy.badgeSay(app, { count: 0, notices: [] });\n        return $(view" },
+    { name: "a row's press brings its app forward where it was, not at the notice's place", file: MOCK, find: ROW_PRESS, put: "    closePanel();\n    show(app);" },
+    { name: "a row's press leaves the list open", file: MOCK, find: ROW_PRESS, put: "    showAt(app, place);" },
+    { name: "a row's press has its app say its notices no longer", file: MOCK, find: "    showAt(app, place);\n    $(view", put: "    showAt(app, place);\n    dummy.badgeSay(app, { count: 0, notices: [] });\n    $(view" },
     { name: "a press beside the list does not put it away", file: MOCK, find: "if (!inPanel && !strip && panel && !target.closest(`#${ALERTS_PANEL}`)) closePanel();", put: 'if (!inPanel && !strip && panel === "net" && !target.closest(`#${ALERTS_PANEL}`)) closePanel();' },
     { name: "the bell does not put its own list away", file: MOCK, find: 'if (target.closest(`#${ALERTS_BELL}`)) return panel === "alerts" ? closePanel() : openPanel("alerts");', put: 'if (target.closest(`#${ALERTS_BELL}`)) return openPanel("alerts");' },
     { name: "the list stays open under a question of Home's own", file: MOCK, find: `    if (up && panel === "alerts") closePanel();\n`, put: "" },
