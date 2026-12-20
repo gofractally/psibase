@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 
 import { isNetworksOwn, mayFrame } from "./arrive";
-import { MAX_OWNERS, NEW_ACCOUNT_PATH, OWNED_AUTH, SHARED_AUTH, connectRoles, makeAccountWays, menuOffers, roles, standingAsked } from "./roles-hooks";
+import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
+import { MAX_OWNERS, NEW_ACCOUNT_PATH, OWNED_AUTH, SHARED_AUTH, connectRoles, makeAccountWays, menuOffers, roles, rolesAnswered, standingAsked } from "./roles-hooks";
 import { COULD_NOT_ASK } from "./roles-core";
 import { hooksLive } from "./hooks-live";
 
@@ -191,5 +192,127 @@ describe("the rows that make an account (roles-hooks makeAccountWays)", () => {
         expect(main).toContain('class: "item make", type: "button", id: row.id, "data-do": "make-account", "data-make": row.id }, row.label)');
         expect(main).toContain("return show(make.app, make.path, true, undefined, \"pressed\");");
         expect(main).toContain("accountWays(isListed(INVITE_APP), makeAccountWays())");
+    });
+});
+
+// NAMES, BY THE TREE'S SHARED RULES (gofractally/psibase#2845). An account's name may begin with a digit (a bought
+// name); a service's is held to an app's. The two kinds of name a person may be signed in under: one whose number
+// reads back as the name, and one whose number is a hash of it (#2608). And one of the longest an account's may be.
+const READABLE = "4you";
+const HASHED = "2fast4u-9";
+const LONGEST = "4bcdefghijklmnopqrstuvwx";
+const LONGEST_APP = "abcdefghijklmnopqrstuvwx";
+const isHashed = (name: string) => accountNumber(name) >= 1n << 63n;
+if (isHashed(READABLE) || !isHashed(HASHED) || LONGEST.length !== 24 || LONGEST_APP.length !== 24) throw new Error("the names these tests use are not of the kinds they say");
+const NO_ACCOUNT = ["larimer-", "larimer--llc", "a".repeat(25), ""];
+const NO_SERVICE = ["auth-", "auth--multi", "4auth", "a".repeat(25), ""];
+const row = (more: object) => ({ account: "union", auth_service: "auth-multi", level: "approve", ...more });
+
+describe("the registry's rows and who is asked about, by the tree's shared rules (#2845)", () => {
+    for (const who of [READABLE, HASHED, LONGEST])
+        it(`a person whose name begins with a digit was shown no account to act as (the registry was not asked): ${who} (${isHashed(who) ? "hashed" : "readable"}) is asked about, and gets its rows as a letter-leading person does`, async () => {
+            const asked: unknown[] = [];
+            const live = hooksLive();
+            live.connect({ ask: (_app: string, _method: string, args: unknown) => (asked.push(args), Promise.resolve([row({}), row({ account: "payroll", via: "union" })])), on: () => undefined, listen: () => undefined, live: () => () => undefined, backgroundHeard: () => () => undefined, backgroundAnswer: () => Promise.resolve({ ok: true }), backgroundList: () => () => undefined, backgroundSet: () => Promise.resolve({ ok: true }), signedHeard: () => () => undefined, signedAnswer: () => Promise.resolve({ ok: true }), signedList: () => () => undefined, signedSet: () => Promise.resolve({ ok: true }), signedMissed: () => Promise.resolve({ ok: true, missed: [], more: false }), signedTold: () => Promise.resolve({ ok: true }) } as Parameters<typeof live.connect>[0]);
+            connectRoles(live.rolesOf, () => who);
+            expect({ rows: (await roles.rolesOf(who)).map((r) => r.account), asked }).toEqual({ rows: ["union"], asked: [{ who }] });
+        });
+    it("what is no account's name was asked about: a hyphen at its end, two together; more than 24 characters has none either, and the registry is not asked", async () => {
+        let asked = 0;
+        connectRoles(registry(async () => (asked++, [row({})])), () => "alice");
+        for (const who of NO_ACCOUNT.slice(0, 3)) expect(await roles.rolesOf(who), who).toEqual([]);
+        expect(asked).toBe(0);
+    });
+    it("a shared account whose name begins with a digit was not among the accounts a person may act as: its row is read as a letter-leading account's is", () => {
+        for (const account of [READABLE, HASHED, LONGEST]) expect(rolesAnswered([row({ account })], "alice").map((r) => r.account), account).toEqual([account]);
+        for (const account of NO_ACCOUNT) expect(rolesAnswered([row({ account })], "alice"), account).toEqual([]);
+    });
+    it("an account reached only through one whose name begins with a digit was listed as the person's own (the way to it was dropped): it is that account's row, and nobody else's", () => {
+        for (const via of [READABLE, HASHED, LONGEST]) {
+            const said = [row({ account: "payroll", via, owned: true })];
+            expect({ alices: rolesAnswered(said, "alice").length, its: rolesAnswered(said, via).map((r) => [r.account, r.via, r.owned]) }, via).toEqual({ alices: 0, its: [["payroll", via, true]] });
+        }
+        // (What is no account's name is no way to an account: the row is read as reached directly, as before.)
+        for (const via of NO_ACCOUNT.slice(0, 3)) expect(rolesAnswered([row({ via })], "alice").map((r) => r.via), via).toEqual([undefined]);
+    });
+    it("a row's auth service is held to an app's name: a hyphen at its end or two together was taken for one; a digit first, more than 24 characters or none is no row, as before", () => {
+        for (const auth_service of NO_SERVICE) expect(rolesAnswered([row({ auth_service })], "alice"), auth_service).toEqual([]);
+        expect(rolesAnswered([row({ auth_service: LONGEST_APP })], "alice").map((r) => r.authService)).toEqual([LONGEST_APP]);
+    });
+});
+
+describe("which service is an account's own, by the tree's shared rules (#2845)", () => {
+    afterEach(() => vi.unstubAllGlobals());
+    const answering = (authService: unknown) => {
+        const asked: string[] = [];
+        vi.stubGlobal("fetch", async (at: string, init: { body: string }) => (asked.push(`${at} ${init.body}`), json({ data: { getAccount: { authService } } })));
+        return asked;
+    };
+    for (const person of [READABLE, HASHED])
+        it(`an account whose name begins with a digit had no "Sign-in & security" page and could not be entered (its service was never asked for): it is asked for, signed in as ${person} (${isHashed(person) ? "hashed" : "readable"})`, async () => {
+            connectRoles(registry(noPlugin), () => person);
+            for (const account of [READABLE, HASHED, LONGEST]) {
+                const asked = answering("auth-sig");
+                expect({ service: await roles.authServiceOf(account), asked }, account).toEqual({ service: "auth-sig", asked: [`/proxy/accounts/graphql { getAccount(accountName: "${account}") { authService } }`] });
+            }
+        });
+    it("what is no account's name was put into the question: a hyphen at its end, two together; more than 24 characters or none is not asked either", async () => {
+        connectRoles(registry(noPlugin), () => "alice");
+        const asked = answering("auth-sig");
+        for (const account of NO_ACCOUNT) expect(await roles.authServiceOf(account), account).toBeUndefined();
+        expect(asked).toEqual([]);
+    });
+    it("the service answered is held to an app's name: a hyphen at its end or two together was taken for one; a digit first, more than 24 characters, none or what is not text is no service, as before", async () => {
+        connectRoles(registry(noPlugin), () => "alice");
+        for (const service of [...NO_SERVICE, null]) {
+            answering(service);
+            expect(await roles.authServiceOf("alice"), String(service)).toBeUndefined();
+        }
+        answering(LONGEST_APP);
+        expect(await roles.authServiceOf("alice")).toBe(LONGEST_APP);
+    });
+});
+
+describe("where an account stands: an owner's name, by the tree's shared rules (#2845)", () => {
+    afterEach(() => vi.unstubAllGlobals());
+    /** The chain: `accounts` is owned by `middle`, which is owned by `top`, an account of the producers' own. Every question is noted. */
+    const owned = (middle: unknown, top: unknown) => {
+        const asked: string[] = [];
+        vi.stubGlobal("fetch", async (at: string, init: { body: string }) => {
+            asked.push(init.body);
+            if (at === "/proxy/accounts/graphql") return json({ data: { getAccount: { authService: "auth-delg" } } });
+            return init.body.includes('"accounts"') ? json({ data: { owner: { owner: middle }, ownerAuth: "auth-delg" } }) : json({ data: { owner: { owner: top }, ownerAuth: "producers" } });
+        });
+        connectRoles(registry(noPlugin), () => "alice");
+        return asked;
+    };
+    it("AN OWNER THAT IS A SUB-ACCOUNT NUMBERED 10 TO 255 WAS NO OWNER (the producers were not taken to speak for what it owns, and its page was not framed as the network's own): `name+1` to `name+255` are owners", async () => {
+        for (const top of ["producers+1", "producers+12", "producers+255"]) {
+            owned("root", top);
+            expect(await roles.standingOf("accounts"), top).toEqual({ there: true, producers: true });
+        }
+        // (And on the way: the owner above it is asked of it by that name.)
+        const asked = owned("root+12", "producers+3");
+        expect({ standing: await roles.standingOf("accounts"), last: asked.at(-1) }).toEqual({ standing: { there: true, producers: true }, last: '{ owner(account: "root+12") { owner } ownerAuth(account: "root+12") }' });
+    });
+    it("an owner whose name begins with a digit, or is of the longest, was no owner: it is one, on the way or at the top", async () => {
+        for (const name of [READABLE, HASHED, LONGEST]) {
+            const asked = owned(name, `${name}+7`);
+            expect({ standing: await roles.standingOf("accounts"), last: asked.at(-1) }, name).toEqual({ standing: { there: true, producers: true }, last: `{ owner(account: "${name}") { owner } ownerAuth(account: "${name}") }` });
+        }
+    });
+    it("what is no account's text was taken for an owner (`name+0`, a hyphen at its end, two together): it, a number over 255 or with a leading zero, two numbers, a longer name, none, and the text of a number are put into no question", async () => {
+        for (const not of ["root+0", "root-", "ro--ot", "root+256", "root+07", "root+", "root+1+2", "a".repeat(25), "+7", "", "#nxrm5mstz3saa"]) {
+            // (As the owner on the way: nothing is asked of it. As the owner at the top: it is no owner, so not the producers'.)
+            const onTheWay = owned(not, "producers+3");
+            expect({ standing: await roles.standingOf("accounts"), questions: onTheWay.length }, `${not} on the way`).toEqual({ standing: { there: true, producers: false }, questions: 2 });
+            owned("root", not);
+            expect(await roles.standingOf("accounts"), `${not} at the top`).toEqual({ there: true, producers: false });
+        }
+        // (Nor is what is not text an owner, whatever its text would spell.)
+        for (const not of [7, null]) {
+            owned("root", not);
+            expect(await roles.standingOf("accounts"), `${not} at the top`).toEqual({ there: true, producers: false });
+        }
     });
 });

@@ -67,19 +67,30 @@ interface! {
         fn claim(closing: u32, term: u8) -> String;
         /// The bonds of a pool, never taken as tokens, redeemed for psi
         /// at or after their maturity (the service's `redeem(closing,
-        /// term)`). The transaction's id.
+        /// term)`), AND THE PSI BROUGHT HOME IN THE SAME TRANSACTION:
+        /// where psi's payment would not land in the person's balance by
+        /// itself (the service then holds it at psi), the person's own
+        /// transfer of it into their balance is asked of the wallet,
+        /// which asks them in its own view before anything is sent. Yes:
+        /// both are one transaction. No: the redemption alone, and the
+        /// psi stays held at psi. A wallet that lets psi in is not
+        /// asked: the service pays its balance directly. Where the
+        /// wallet needs the person first, its failure (`needs-user`) is
+        /// passed on and nothing is sent. The transaction's id.
         fn redeem(closing: u32, term: u8) -> String;
         /// `amount` of the bond tokens that matured at the closing
         /// `maturity`, out of what the person holds at psi, redeemed for
-        /// as much psi (the service's `redeemBonds(maturity, amount)`).
-        /// The transaction's id.
+        /// as much psi (the service's `redeemBonds(maturity, amount)`),
+        /// brought home in the same transaction as `redeem`'s is. The
+        /// transaction's id.
         fn redeem_bonds(maturity: u32, amount: u64) -> String;
         /// PAYS `amount` OF BTC INTO TODAY'S POOL: the person's own
         /// transfer into what they hold at psi (asked of the wallet),
         /// then the service's `bidBtc(amount)`, in one transaction. Its id.
         fn bid_btc(amount: u64) -> String;
         /// The person's part of the psi of a day that is over (the
-        /// service's `claimDay(day)`). The transaction's id.
+        /// service's `claimDay(day)`), brought home in the same
+        /// transaction as `redeem`'s is. The transaction's id.
         fn claim_day(day: u32) -> String;
         /// Has a budget line paid what it is due for the time that has
         /// passed (the service's `payLine(id)`): anybody signed in may.

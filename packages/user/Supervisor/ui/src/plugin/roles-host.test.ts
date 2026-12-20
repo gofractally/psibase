@@ -66,3 +66,15 @@ describe("what the host passes on of a plugin's words", () => {
         expect(sitePath("/" + "a".repeat(300))).toBeUndefined();
     });
 });
+
+// NAMES, BY THE TREE'S SHARED RULE (gofractally/psibase#2845): the sender is an account, and its name may begin with
+// a digit. One name that reads back from its number, one that is hashed, one of the longest.
+describe("push-pre-approved: the sender is an account, by the tree's shared rule (#2845)", () => {
+    const sent = (sender: string) => whyNotPushed({ ...ok, actions: [{ ...ok.actions[0], sender }] });
+    it('(2) an account whose name begins with a digit could not have its own auth plugin push for it ("the sender or the method is not a name"): it may be sent, as a letter-leading account\'s', () => {
+        for (const sender of ["4you", "2fast4u-9", "4bcdefghijklmnopqrstuvwx"]) expect(sent(sender), sender).toBeUndefined();
+    });
+    it("(2) what is no account's name was taken for a sender: a hyphen at its end, two together; more than 24 characters or none is refused by name", () => {
+        for (const sender of ["larimer-", "larimer--llc", "a".repeat(25), ""]) expect(sent(sender), sender).toMatchObject({ code: REFUSED.sender.code, message: "sender: the sender or the method is not a name" });
+    });
+});
