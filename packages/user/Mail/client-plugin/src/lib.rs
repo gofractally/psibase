@@ -29,6 +29,7 @@ pub use mail_client_api as api;
 
 pub mod badge;
 pub mod letters;
+pub mod query;
 
 use api::{ApiHandler, Inbox, Message, Outbox, ReadState, Sent, MAX_READ, OWN_COPY, OWN_KEY};
 use ipfs_client_api as files;

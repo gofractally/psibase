@@ -1,0 +1,72 @@
+scalar UInt64
+
+type Query {
+  """
+  The letters written to the signed-in account, opened by its vault;
+  null where they were not read yet. As of the last read: nothing
+  tells the plugin of a new letter. It fails with `not-signed-in` if
+  nobody is signed in, with `vault-locked` if the vault cannot open
+  a letter now, else with why the read failed.
+  """
+  inbox: Inbox
+  """
+  The letters the signed-in account wrote, from its own files, with
+  those it sent here that are not stored yet before them; null where
+  they were not read yet. It fails as `inbox` does.
+  """
+  sent: Sent
+  """
+  One letter with its text, by its id (32 hex digits): of the inbox,
+  of the letters sent, or one not stored yet. null: no such letter
+  is held, or nobody is signed in.
+  """
+  letter(id: String!): Letter
+}
+
+"The letters written to the signed-in account, as of the last read."
+type Inbox {
+  "The newest first."
+  letters: [Row!]!
+  "Letters that are there and could not be opened (not sealed to this account's key, changed, or not a letter)."
+  unopened: Int!
+  "When it was read, by this device's clock: milliseconds since 1970."
+  readMs: UInt64!
+}
+
+"A letter as a list shows it: without its text."
+type Row {
+  "The letter's id: 32 hex digits."
+  id: String!
+  "The account that wrote it."
+  from: String!
+  "The account it was written to."
+  to: String!
+  "What the letter is about, as its writer put it."
+  subject: String!
+  "How the letter begins: its first line with words, shortened."
+  firstLine: String!
+  "When it was written, by the sender's clock: milliseconds since 1970."
+  timeMs: UInt64!
+  "The id of the letter it answers; empty: none."
+  inReplyTo: String!
+  "Not opened on this device yet (a letter of the inbox; always false for one the account sent)."
+  unread: Boolean!
+  "The account sent it here and it is not stored yet: it is replaced when it is, and removed if it could not be."
+  pending: Boolean!
+}
+
+"The letters the signed-in account wrote, as of the last read and with what it sent here since."
+type Sent {
+  "The newest first."
+  letters: [Row!]!
+  "When it was read, by this device's clock: milliseconds since 1970."
+  readMs: UInt64!
+}
+
+"One letter, whole."
+type Letter {
+  "What a list shows of it."
+  row: Row!
+  "Plain text. It is shown as text and never rendered."
+  body: String!
+}

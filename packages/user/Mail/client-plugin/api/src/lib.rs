@@ -14,6 +14,8 @@
 use psibase_client_plugin::interface;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
+pub mod live;
+
 pub const SERVICE: &str = "mail";
 
 /// What a letter's box to the receiver is, and its schema's version: bound into the box.
