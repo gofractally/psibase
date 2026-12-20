@@ -42,12 +42,16 @@ const type = async (input: HTMLInputElement, text: string) => {
     });
 };
 
+/** The order form's Advanced fold is opened (pressed again: closed) as a person does it: by a press of its line. */
+const fold = (doc: Document) => act(async () => (doc.querySelector("#adv") as HTMLButtonElement).click());
+
 describe("the page", () => {
     it("stage 1: spot, the pool and its shares; nothing of margin, lending or stops", async () => {
         const doc = await page("");
         expect(doc.querySelector("#pair")?.textContent).toBe("BTC/USD");
         expect(texts(doc, "#mode button")).toEqual(["Price", "Depth", "Pool"]);
         expect(texts(doc, ".types button")).toEqual(["Limit", "Market"]);
+        await fold(doc);
         expect(texts(doc, "#kind option")).toEqual(["Standard", "Post only"]);
         expect(texts(doc, "#atabs button")).toEqual(["Open orders", "Balances", "History", "Pool"]);
         expect(doc.querySelector("#modes")).toBeNull();
@@ -62,6 +66,7 @@ describe("the page", () => {
         const doc = await page("stage2=on");
         expect(texts(doc, "#mode button")).toEqual(["Price", "Depth", "Rate", "Pool"]);
         expect(texts(doc, ".types button")).toEqual(["Limit", "Market", "Stop"]);
+        await fold(doc);
         expect(texts(doc, "#kind option")).toEqual(["Standard", "Post only", "Lend"]);
         expect(texts(doc, "#atabs button")).toEqual(["Open orders", "Balances", "Lending", "History", "Pool"]);
         expect(texts(doc, "#modes button")).toEqual(["Spot", "Margin"]);
@@ -407,6 +412,7 @@ describe("the page", () => {
     it("placing with a time, or a stop, says in the form what the app will do then; a stop's row says it in the contract's words", async () => {
         const doc = await page("stage2=on");
         expect(doc.querySelector("#exp-does")).toBeNull();
+        await fold(doc);
         const expires = doc.querySelector("#expires") as HTMLSelectElement;
         await act(async () => {
             expires.value = "3600";
@@ -428,6 +434,7 @@ describe("the page", () => {
         const placed: (number | null)[] = [];
         const place = mock.place_limit.bind(mock);
         mock.place_limit = (o) => (placed.push(o.expires), place(o));
+        await fold(doc);
         const expires = doc.querySelector("#expires") as HTMLSelectElement;
         await act(async () => {
             expires.value = "custom";
@@ -463,19 +470,32 @@ describe("the page", () => {
     type Readings = { parse_price(...a: unknown[]): Live<unknown>; quote(...a: unknown[]): Live<unknown> };
     /**
      * THE PLUGIN ANSWERS A MOMENT AFTER IT IS ASKED, as a real one does: its readings of what is typed (the price, what
-     * the order would do) are not there at once. `waiting`: how many have been asked and are not answered yet.
+     * the order would do) are not there at once. HERE THE MOMENT IS THE TEST'S: a reading asked is held, and answered
+     * when the test lets the answers come (`come`), however long the page took to draw in between. `waiting`: how
+     * many have been asked and are not answered yet.
      */
     const lateReadings = (mock: Readings) => {
-        const readings = { waiting: 0 };
+        const held: (() => void)[] = [];
         const late = (ask: (...a: unknown[]) => Live<unknown>) => (...a: unknown[]): Live<unknown> => (handler) => {
-            let stop: (() => void) | null = null, over = false; // prettier-ignore
-            readings.waiting++;
-            const timer = setTimeout(() => { over = true; readings.waiting--; stop = ask(...a)(handler); }, 40); // prettier-ignore
-            return () => { if (!over) { over = true; readings.waiting--; clearTimeout(timer); } stop?.(); }; // prettier-ignore
+            let stop: (() => void) | null = null;
+            const answer = () => void (stop = ask(...a)(handler));
+            held.push(answer);
+            return () => { if (held.includes(answer)) held.splice(held.indexOf(answer), 1); stop?.(); }; // prettier-ignore
         }; // prettier-ignore
         mock.parse_price = late(mock.parse_price.bind(mock));
         mock.quote = late(mock.quote.bind(mock));
-        return readings;
+        return {
+            get waiting() {
+                return held.length;
+            },
+            /** Every reading asked is answered, and those that their answers ask for in turn; what waited for one has gone on. */
+            come: async () => {
+                do {
+                    await act(async () => held.splice(0).forEach((answer) => answer()));
+                    await act(async () => new Promise((r) => setTimeout(r, 0)));
+                } while (held.length);
+            },
+        };
     };
     /** The order form, as the tests below type into it and read it. `says`: the button's words, what stands under it, and whether it is off. */
     const orderForm = (doc: Document) => {
@@ -513,11 +533,7 @@ describe("the page", () => {
         };
         // (An order that has gone empties the form.)
         const gone = () => until(() => field("amount").value === "");
-        // (Every reading asked has been answered, and what waited for one has gone on.)
-        const come = async () => {
-            await until(() => readings.waiting === 0);
-            await act(async () => new Promise((r) => setTimeout(r, 0)));
-        };
+        const come = readings.come;
         const rows = () => doc.querySelectorAll("#acct tr[data-mark]").length;
         const before = rows();
 
@@ -527,7 +543,8 @@ describe("the page", () => {
         expect([doc.querySelector("#rests"), ...says()]).toEqual([null, "Buy BTC", "", false]);
         await act(async () => go.click());
         // (while the press waits for the reading the button is off, and says what it does)
-        expect([placed.length, ...says()]).toEqual([0, "Buy BTC", "", true]);
+        expect([placed.length, readings.waiting > 0, ...says()]).toEqual([0, true, "Buy BTC", "", true]);
+        await come();
         await gone();
         expect(says()).toEqual(["Enter an amount", "", true]);
         expect(placed.map((o) => [o.market, o.side, o.amount, o.kind])).toEqual([[1, "BUY", 10n ** BigInt(b.precision - 2), "STANDARD"]]);
@@ -556,9 +573,11 @@ describe("the page", () => {
         // A market order the same: pressed at once, it is sent at the worst price shown.
         await act(async () => (doc.querySelectorAll(".types button")[1] as HTMLButtonElement).click());
         await type(field("amount"), "0.01");
+        await fold(doc);
         const worst = field("worst").value;
         expect(says()).toEqual(["Buy BTC", "", false]);
         await act(async () => go.click());
+        await come();
         await gone();
         expect(says()).toEqual(["Enter an amount", "", true]);
         expect(taken.map((a) => [a[0], a[1], a[2], a[3], a[4]])).toEqual([[1, "BUY", 10n ** BigInt(b.precision - 2), parsePrice(worst, b.precision, q.precision, "BUY"), 0n]]);
@@ -613,6 +632,7 @@ describe("the page", () => {
         const taken = vi.spyOn(mock, "take");
         const { field, press, says, until } = orderForm(doc);
         await press(".types button:nth-child(2)");
+        await fold(doc);
         // (64,010: just over the pool's price and under the best offer. Some of 0.3 BTC is there, and not all of it.)
         await type(field("worst"), "64010");
         await type(field("amount"), "0.3");
@@ -652,6 +672,7 @@ describe("the page", () => {
         expect(says()).toEqual(["Buy BTC", "", false]);
         await press(".types button:nth-child(2)");
         expect(says()).toEqual(["Buy BTC", "", false]);
+        await fold(doc);
         await type(field("worst"), "0");
         expect(says()).toEqual(["Enter a worst price", "", true]);
         await press("#go");
@@ -682,8 +703,8 @@ describe("the page", () => {
     it("between two keys the grey and its words stay as the last reading left them: an amount over what she has, typed digit by digit, is never to press in between; they go with the side and with the amount emptied, and when the reading of an amount she has has come", async () => {
         const doc = await page("");
         const readings = lateReadings((globalThis as unknown as { exMock: Readings }).exMock);
-        const { field, press, says, until } = orderForm(doc);
-        const come = () => until(() => readings.waiting === 0);
+        const { field, press, says } = orderForm(doc);
+        const come = readings.come;
         await type(field("price"), "60000.5");
         await come();
         // THE FIRST DIGIT: no reading has come and none was before it. The button is to press (a press would wait for the reading).
@@ -721,6 +742,217 @@ describe("the page", () => {
         expect([readings.waiting > 0, ...says()]).toEqual([true, "Not enough BTC", "", true]);
         await come();
         expect(says()).toEqual(["Sell BTC", "", false]);
+    });
+    // ---- THE ADVANCED FOLD of the order form
+    /** [what the fold's line says, open or closed as a screen reader is told (null: no fold), which of the fold's controls are on the page] */
+    const foldShows = (doc: Document) => [doc.querySelector("#adv")?.textContent ?? null, doc.querySelector("#adv")?.getAttribute("aria-expanded") ?? null, ["kind", "kindinfo", "expires", "worst", "whole"].filter((id) => doc.querySelector("#" + id)).join(" ")];
+    const choose = (doc: Document, id: string, value: string) =>
+        act(async () => {
+            const list = doc.querySelector("#" + id) as HTMLSelectElement;
+            list.value = value;
+            list.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+    it("what an order seldom needs is behind Advanced, closed to begin with: a limit order's kind and its time, a market order's worst price and All or nothing. The price, the amount, the total, what the order does and the button are outside it", async () => {
+        const doc = await page("stage2=on");
+        const { press } = orderForm(doc);
+        const box = () => doc.querySelector("#advbox") as HTMLElement;
+        /** Of these, which are not on the page, or are inside the fold. */
+        const notOutside = (ids: string[]) => ids.filter((id) => !doc.querySelector(id) || doc.querySelector(id)?.closest("#advbox"));
+        /** Of the fold's controls on the page, which are not inside it. */
+        const notInside = () => ["#kind", "#kindinfo", "#expires", "#worst", "#whole"].filter((id) => doc.querySelector(id) && !doc.querySelector(id)?.closest("#advbox"));
+        // CLOSED: one line that says Advanced; a screen reader is told it is closed and what it opens; none of its controls is on the page.
+        expect([...foldShows(doc), doc.querySelector("#adv")?.tagName, doc.querySelector("#adv")?.getAttribute("aria-controls"), box().hidden]).toEqual(["Advanced", "false", "", "BUTTON", "advbox", true]);
+        expect(notOutside(["#price", "#amount", ".pct", "#total", "#avail", "#rests", "#est", "#go", "#msg"])).toEqual([]);
+        // OPEN, a limit order: its kind with the (i), and its time.
+        await press("#adv");
+        expect([...foldShows(doc), box().hidden, notInside()]).toEqual(["Advanced", "true", "kind kindinfo expires", false, []]);
+        expect(notOutside(["#price", "#amount", ".pct", "#total", "#avail", "#rests", "#est", "#go", "#msg"])).toEqual([]);
+        // A market order: its worst price and All or nothing.
+        await press(".types button:nth-child(2)");
+        expect([...foldShows(doc), box().hidden, notInside()]).toEqual(["Advanced", "true", "worst whole", false, []]);
+        expect(notOutside(["#amount", ".pct", "#total", "#avail", "#avg", "#est", "#go", "#msg"])).toEqual([]);
+        await press("#adv");
+        expect([...foldShows(doc), box().hidden]).toEqual(["Advanced", "false", "", true]);
+        // A stop has none of them: no fold.
+        await press(".types button:nth-child(3)");
+        expect(foldShows(doc)).toEqual([null, null, ""]);
+    });
+    it("the (i) by the order's kinds says what they are; its note is closed by a press anywhere else, whether or not the browser gave the pressed (i) the focus, and by a second press of the (i)", async () => {
+        const doc = await page("");
+        const { press } = orderForm(doc);
+        const note = () => [...doc.querySelectorAll("#kindpop b")].map((b) => b.textContent).join(" ");
+        /** A press as a browser tells it that gives the pressed thing no focus: the pointer goes down on it, and then (the page drawn in between) it is clicked. */
+        const pressed = async (selector: string) => {
+            const e = doc.querySelector(selector) as HTMLElement;
+            await act(async () => void e.dispatchEvent(new Event("pointerdown", { bubbles: true })));
+            await act(async () => e.click());
+        };
+        await press("#adv");
+        await pressed("#kindinfo");
+        expect([note(), doc.querySelector("#kindinfo")?.getAttribute("aria-expanded")]).toEqual(["Standard Post only", "true"]);
+        await pressed("#amount");
+        expect([note(), doc.querySelector("#kindinfo")?.getAttribute("aria-expanded")]).toEqual(["", "false"]);
+        // (a second press of the (i) closes it too: it is not closed by the pointer and opened again by the click)
+        await pressed("#kindinfo");
+        expect(note()).toBe("Standard Post only");
+        await pressed("#kindinfo");
+        expect(note()).toBe("");
+    });
+    it("closed, the fold's line says each thing set inside it that an order does not have by itself; with nothing set, and while it is open, it says Advanced alone", async () => {
+        const doc = await page("stage2=on");
+        const { field, press } = orderForm(doc);
+        const line = () => doc.querySelector("#adv")?.textContent ?? "";
+        /** The fold is opened, `set` is done inside it, and it is closed: what its line said open, and says closed. */
+        const closedAfter = async (set: () => Promise<void>) => {
+            await press("#adv");
+            await set();
+            const open = line();
+            await press("#adv");
+            return [open, line()];
+        };
+        // A LIMIT ORDER: its kind, its time.
+        expect(await closedAfter(() => choose(doc, "kind", "POST_ONLY"))).toEqual(["Advanced", "Advanced · Post only"]);
+        expect(await closedAfter(() => choose(doc, "expires", "86400"))).toEqual(["Advanced", "Advanced · Post only · expires in 1 day"]);
+        expect(await closedAfter(() => choose(doc, "kind", "LEND"))).toEqual(["Advanced", "Advanced · Lend · expires in 1 day"]);
+        expect(await closedAfter(() => choose(doc, "kind", "STANDARD"))).toEqual(["Advanced", "Advanced · expires in 1 day"]);
+        expect(await closedAfter(() => choose(doc, "expires", "3600"))).toEqual(["Advanced", "Advanced · expires in 1 hour"]);
+        expect(await closedAfter(() => choose(doc, "expires", "604800"))).toEqual(["Advanced", "Advanced · expires in 1 week"]);
+        expect(await closedAfter(() => choose(doc, "expires", "2592000"))).toEqual(["Advanced", "Advanced · expires in 30 days"]);
+        // (a date: the day and the time of day as the device writes them, here 25 Dec, 8:00, with no year)
+        const dated = await closedAfter(async () => {
+            await choose(doc, "expires", "custom");
+            await type(field("expat"), "202612250800");
+        });
+        expect([dated[0], dated[1].startsWith("Advanced · expires "), numbers(dated[1])]).toEqual(["Advanced", true, [0, 8, 25]]);
+        expect(await closedAfter(() => choose(doc, "expires", "none"))).toEqual(["Advanced", "Advanced"]);
+        // A MARKET ORDER: a worst price of the person's own, All or nothing.
+        await press(".types button:nth-child(2)");
+        expect(line()).toBe("Advanced");
+        expect(await closedAfter(() => type(field("worst"), "64010"))).toEqual(["Advanced", "Advanced · worst price 64,010.00"]);
+        expect(await closedAfter(() => press("#whole"))).toEqual(["Advanced", "Advanced · worst price 64,010.00 · all or nothing"]);
+        // (the field emptied, the order goes by the price worked out again: no price of the person's own is named)
+        expect(await closedAfter(() => type(field("worst"), ""))).toEqual(["Advanced", "Advanced · all or nothing"]);
+        expect(await closedAfter(() => press("#whole"))).toEqual(["Advanced", "Advanced"]);
+    });
+    it("an order at the form's own choices goes with the fold never opened; what is set inside the fold stays set when it is closed, and the order sent carries it", async () => {
+        const doc = await page("");
+        const mock = (globalThis as unknown as { exMock: Dummy }).exMock;
+        const placed = vi.spyOn(mock, "place_limit");
+        const { field, press, says, until } = orderForm(doc);
+        const sent = () => placed.mock.calls.map(([o]) => [o.kind, o.expires === null ? null : Math.round((o.expires - mock.now()) / 60)]);
+        // (60,000: under the market, so the order waits)
+        await type(field("price"), "60000");
+        await type(field("amount"), "0.01");
+        expect([...foldShows(doc), ...says()]).toEqual(["Advanced", "false", "", "Buy BTC", "", false]);
+        await press("#go");
+        await until(() => field("amount").value === "");
+        expect(sent()).toEqual([["STANDARD", null]]);
+        // Post only, for an hour, set inside the fold; the fold closed again.
+        await press("#adv");
+        await choose(doc, "kind", "POST_ONLY");
+        await choose(doc, "expires", "3600");
+        await press("#adv");
+        expect(foldShows(doc)).toEqual(["Advanced · Post only · expires in 1 hour", "false", ""]);
+        await type(field("amount"), "0.01");
+        expect(says()).toEqual(["Buy BTC", "", false]);
+        await press("#go");
+        await until(() => field("amount").value === "");
+        expect(sent()).toEqual([["STANDARD", null], ["POST_ONLY", 60]]); // prettier-ignore
+        // (the order gone, the fold is as it was: closed, and saying what the next order has)
+        expect(foldShows(doc)).toEqual(["Advanced · Post only · expires in 1 hour", "false", ""]);
+    });
+    it("the fold opens by itself when the button goes off for a reason whose cause is inside it; closed again by the person it stays closed while that reason stands, key after key; a reason from outside it leaves it closed", async () => {
+        const doc = await page("");
+        const readings = lateReadings((globalThis as unknown as { exMock: Readings }).exMock);
+        const { field, press, says } = orderForm(doc);
+        const come = readings.come;
+        const open = () => doc.querySelector("#adv")?.getAttribute("aria-expanded");
+        // POST ONLY, set and the fold closed; at a price under the market the order goes, and the fold stays closed.
+        await press("#adv");
+        await choose(doc, "kind", "POST_ONLY");
+        await press("#adv");
+        await type(field("price"), "60000");
+        await type(field("amount"), "0.01");
+        await come();
+        expect([open(), ...says()]).toEqual(["false", "Buy BTC", "", false]);
+        // A PRICE THAT WOULD TRADE NOW: the button is off, and the fold is open on the kind that is the cause.
+        await type(field("price"), "70000");
+        await come();
+        expect([open(), !!doc.querySelector("#kind"), ...says()]).toEqual(["true", true, "This price would trade now", "", true]);
+        // CLOSED BY THE PERSON, it stays closed while the reason stands: at each key after it, before and after its reading.
+        await press("#adv");
+        for (const typed of ["70001", "70002", "7000"]) {
+            await type(field("price"), typed);
+            expect([typed, readings.waiting > 0, open()]).toEqual([typed, true, "false"]);
+            await come();
+            expect([typed, open(), ...says()]).toEqual([typed, "false", typed === "7000" ? "Buy BTC" : "This price would trade now", ...(typed === "7000" ? ["", false] : ["", true])]);
+        }
+        // (the reason gone with 7,000, and come anew: open again)
+        await type(field("price"), "70000");
+        await come();
+        expect([open(), ...says()]).toEqual(["true", "This price would trade now", "", true]);
+        // A REASON FROM OUTSIDE THE FOLD (more than she has, of a standard order): the fold, closed, stays closed.
+        await choose(doc, "kind", "STANDARD");
+        await press("#adv");
+        await type(field("price"), "60000");
+        await type(field("amount"), "900000");
+        await come();
+        expect([open(), ...says()]).toEqual(["false", "Not enough USD", "", true]);
+        // A MARKET ORDER, ALL OR NOTHING, of more than is there inside its worst price: open, on the tick and the price.
+        await press(".types button:nth-child(2)");
+        await type(field("amount"), "");
+        await press("#adv");
+        await type(field("worst"), "64010");
+        await press("#whole");
+        await press("#adv");
+        await come();
+        expect([open(), ...says()]).toEqual(["false", "Enter an amount", "", true]);
+        await type(field("amount"), "0.3");
+        await come();
+        expect([open(), !!doc.querySelector("#whole"), /^Only [\d.]+ BTC available$/.test(String(says()[0])), says()[2]]).toEqual(["true", true, true, true]);
+        // NOTHING IS OFFERED INSIDE THE WORST PRICE (60,000: under the pool's price), not ticked: the price is the cause.
+        const closedWith = async (worst: string) => {
+            await type(field("amount"), "");
+            await type(field("worst"), worst);
+            await press("#adv");
+            await come();
+            expect([worst, open(), ...says()]).toEqual([worst, "false", "Enter an amount", "", true]);
+            await type(field("amount"), "0.01");
+            await come();
+        };
+        await press("#whole");
+        await closedWith("60000");
+        expect([open(), !!doc.querySelector("#worst"), ...says()]).toEqual(["true", true, "Nothing to trade at this price", "", true]);
+        // A WORST PRICE THAT IS NONE: the field to type one in is shown.
+        await closedWith("0");
+        expect([open(), !!doc.querySelector("#worst"), ...says()]).toEqual(["true", true, "Enter a worst price", "", true]);
+    });
+    it("an amount under the minimum is the reason, whatever else the exchange would refuse the order for: a Post only order under it, at a price that would trade now, leaves the fold closed", async () => {
+        const doc = await page("");
+        const mock = (globalThis as unknown as { exMock: Dummy }).exMock;
+        // (Played as an exchange that looks at the price before it looks at the size.)
+        const ask = mock.quote.bind(mock);
+        mock.quote = (order, atLeast) => (handler) => ask(order, atLeast)((does) => handler(order.kind === "POST_ONLY" && does.refused === "order too small" ? { ...does, refused: "would cross" } : does));
+        const { field, press, says } = orderForm(doc);
+        await press("#adv");
+        await choose(doc, "kind", "POST_ONLY");
+        await press("#adv");
+        await type(field("price"), "70000");
+        await type(field("amount"), "0.0001");
+        expect([doc.querySelector("#adv")?.getAttribute("aria-expanded"), /^Minimum [\d.]+ BTC$/.test(String(says()[0])), says()[2]]).toEqual(["false", true, true]);
+        // (of the minimum or more, the price is the reason, and the fold opens on the kind)
+        await type(field("amount"), "0.01");
+        expect([doc.querySelector("#adv")?.getAttribute("aria-expanded"), ...says()]).toEqual(["true", "This price would trade now", "", true]);
+    });
+    it("at another market the fold is closed again, and its line says what the form still has set", async () => {
+        const doc = await page("");
+        const { press } = orderForm(doc);
+        await press("#adv");
+        await choose(doc, "kind", "POST_ONLY");
+        expect(foldShows(doc)).toEqual(["Advanced", "true", "kind kindinfo expires"]);
+        await press("#pick");
+        await press('button.row[data-mk="2"]');
+        expect([doc.querySelector("#pair")?.textContent === "BTC/USD", ...foldShows(doc)]).toEqual([false, "Advanced · Post only", "false", ""]);
     });
     it("the button of somebody it does not trade for is never off, and nothing is said of what they have: signed out it is Sign in, with nothing held Deposit; a minimum is said to them as to anybody", async () => {
         let doc = await page("show=signedout");

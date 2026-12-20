@@ -144,6 +144,13 @@ tr[data-mark]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 #kindpop{position:absolute;right:0;bottom:52px;z-index:20;width:min(300px,calc(100vw - 48px));background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);padding:10px 12px;font-size:13px}
 #kindpop div{display:grid;grid-template-columns:76px 1fr;gap:8px;padding:5px 0} #kindpop b{font-weight:600}
 #lendchip{margin:8px 12px 0;min-height:24px}
+/* The Advanced fold of the order form: its whole line is the control; closed, it says what is set inside it. */
+.fold{position:relative;display:block;width:calc(100% - 24px);margin:6px 12px 0;min-height:44px;padding:6px 26px 6px 0;text-align:left;font-size:13px;font-weight:550;color:var(--ink2);border-radius:6px}
+.fold:hover{color:var(--ink)}
+.fold span{white-space:nowrap} .fold .set{color:var(--ink)}
+.fold::after{content:"";position:absolute;right:8px;top:50%;width:7px;height:7px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:translateY(-70%) rotate(45deg)}
+.fold[aria-expanded=true]::after{transform:translateY(-30%) rotate(225deg)}
+#advbox>.fld{margin-top:4px} #advbox>.fld+.fld{margin-top:8px}
 .tag.warn{background:var(--warn-soft);color:var(--warn);font-weight:600}
 .check input{width:20px;height:20px;accent-color:var(--accent);margin:0}
 .sum{margin:10px 12px 0;padding-top:10px;border-top:1px solid var(--line2);display:grid;gap:5px;font-size:13px}
@@ -175,6 +182,8 @@ td.act .mini{padding:0 7px}
 #trades .cols,.tr{grid-template-columns:1.35fr 1fr 1fr} .tr span{white-space:nowrap}
 .tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:var(--chip);color:var(--ink2);white-space:nowrap}
 .tag.long{white-space:normal;border-radius:10px;text-align:left}
+/* An open order's row that is tight (a kind's tag by the name, and "Cancelling" or a long price beside it): the tag goes under the market's name, and the table stays as wide as its pane. */
+@media (min-width:701px){ #acct tr[data-mark]>td:first-child{white-space:normal} #acct tr[data-mark]>td:first-child>.pairname{white-space:nowrap} }
 .tag.wait{background:var(--warn-soft);color:var(--warn)}
 .tag.b{background:var(--up-soft);color:var(--up-ink)} .tag.s{background:var(--down-soft);color:var(--down-ink)}
 .bar{display:inline-block;width:54px;height:6px;border-radius:3px;background:var(--chip);vertical-align:middle;margin-right:8px;overflow:hidden}

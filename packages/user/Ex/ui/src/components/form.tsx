@@ -4,10 +4,10 @@
 // from what was typed), what is returned. Refusals are the service's own,
 // shown in a person's words: while an order would be refused now the button
 // is off and says why itself, before any press.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 
 import type { Balance, Level, MarginBalance, Market, Mode, OrderInput, OrderKind, Price, Quote, Ratio, Side } from "../hooks";
-import { clean, fieldText, parseAmount, pct, stamp, typedStamp, typedTime } from "../lib/num";
+import { clean, fieldText, parseAmount, pct, shortStamp, stamp, typedStamp, typedTime } from "../lib/num";
 import { quoteCeil, quoteFloor, withinReach } from "../lib/price";
 import { first } from "../lib/history";
 import { useKept, useLive } from "../lib/use";
@@ -56,6 +56,8 @@ export function OrderForm(props: {
     const [kind, setKind] = useState<OrderKind>("STANDARD");
     const [info, setInfo] = useState(false);
     const [expires, setExpires] = useState(settings.default_expiry === null ? "none" : String(settings.default_expiry));
+    /** The Advanced fold is open: the person's choice for this visit to the market (kept nowhere). */
+    const [adv, setAdv] = useState(false);
     const [expAt, setExpAt] = useState("");
     const [msg, setMsg] = useState("");
     const [busy, setBusy] = useState(false);
@@ -74,7 +76,7 @@ export function OrderForm(props: {
     const known = book.length > 0;
     useEffect(() => {
         typed.current = false;
-        setAmount(""); setTotal(""); setMsg(""); setWorstTyped(false); // prettier-ignore
+        setAmount(""); setTotal(""); setMsg(""); setWorstTyped(false); setAdv(false); // prettier-ignore
     }, [market.id]);
     useEffect(() => {
         if (typed.current) return;
@@ -92,6 +94,16 @@ export function OrderForm(props: {
         if (a) setTotal(totalField(a * v));
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [props.picked?.n]);
+    // The (i)'s note is closed by a press anywhere else. (Not every browser gives a pressed button the focus: that the
+    // (i) loses it is not enough, and the note would stay over the fold's line.)
+    useEffect(() => {
+        if (!info) return;
+        const close = (e: Event) => {
+            if (!(e.target instanceof Element && e.target.closest("#kindinfo"))) setInfo(false);
+        };
+        document.addEventListener("pointerdown", close);
+        return () => document.removeEventListener("pointerdown", close);
+    }, [info]);
     // Margin is not for a market on pool shares; a stop is the Spot account's.
     useEffect(() => {
         if (mg && type === "stop") setType("limit");
@@ -204,6 +216,11 @@ export function OrderForm(props: {
         const there = fits && (!fits.refused || fits.refused === "insufficient funds") ? fits.base : 0n;
         return there > 0n ? `Only ${px.base(there)} ${base} available` : words("nothing done");
     };
+    /**
+     * Whether what that reason comes of is a control INSIDE THE ADVANCED FOLD: an order's kind (one that only waits, at
+     * a price that would trade now), a market order's worst price and its All or nothing (what is there inside that price).
+     */
+    const causeFolded = (does: Quote): boolean => !tooSmall(does) && (type === "market" ? does.refused === "filled too little" || does.refused === "nothing done" : does.refused === "would cross");
 
     const full = type === "limit" && props.orderCount >= MAX_ORDERS;
     let goText = (buy ? "Buy " : "Sell ") + base, goClass = buy ? "" : "s", action: "trade" | "signin" | "deposit" | "transfer" = "trade"; // prettier-ignore
@@ -225,10 +242,33 @@ export function OrderForm(props: {
     const priceText = type === "market" ? worstText : price, noPrice = type === "market" ? "Enter a worst price" : "Enter a price"; // prettier-ignore
     const read = type === "market" ? worstParsed : parsed;
     // (undefined: a reading has not come. A stop has a price to be read and no reading of what it would do.)
-    const says = read === undefined ? undefined : read === null ? noPrice : type === "stop" ? null : !q || (q.refused === "filled too little" && !part) ? undefined : whyNot(q, part ?? null);
-    const verdict = useKept(`${page.user}:${market.id}:${mode}:${side}:${type}:${kind}:${amount === 0n}`, says);
+    // (With the words: whether their cause is inside the fold. A market order's price is its worst price, which is.)
+    const priceAsked: [string, boolean] = [noPrice, type === "market"];
+    const says: [string | null, boolean] | undefined = read === undefined ? undefined : read === null ? priceAsked : type === "stop" ? [null, false] : !q || (q.refused === "filled too little" && !part) ? undefined : [whyNot(q, part ?? null), causeFolded(q)];
+    const scope = `${page.user}:${market.id}:${mode}:${side}:${type}:${kind}:${amount === 0n}`;
+    const verdict = useKept(scope, says?.[0]), verdictFolded = useKept(scope, says?.[1]); // prettier-ignore
     const trade = action === "trade";
-    const off: string | null = !trade ? null : full ? "Order limit reached" : amount === 0n ? "Enter an amount" : !priceText ? noPrice : (verdict ?? null);
+    const [off, offFolded]: [string | null, boolean] = !trade ? [null, false] : full ? ["Order limit reached", false] : amount === 0n ? ["Enter an amount", false] : !priceText ? priceAsked : [verdict ?? null, !!verdict && !!verdictFolded];
+
+    /**
+     * THE ADVANCED FOLD holds what an order seldom needs: a limit order's kind and its time, a market order's worst
+     * price and All or nothing. It is closed to begin with, at every market and every load. CLOSED, ITS LINE SAYS WHAT
+     * IS SET INSIDE IT that a plain order does not have (a kind that is not Standard, a time, a worst price of the
+     * person's own, All or nothing), so nothing a person chose is out of sight; with none of them it says "Advanced"
+     * alone. IT OPENS ITSELF when the button goes off for a reason whose cause is inside it (once, as the reason comes:
+     * closed again by the person it stays closed while that reason stands).
+     */
+    const setInside: string[] =
+        type === "limit"
+            ? [kind === "POST_ONLY" ? "Post only" : kind === "LEND" ? "Lend" : "", expires === "none" ? "" : expires === "custom" ? `expires ${shortStamp(expiry() ?? 0)}` : `expires in ${(EXPIRIES.find(([v]) => v === expires)?.[1] ?? "").toLowerCase()}`]
+            : type === "market"
+              ? [worstTyped && worst && worst !== autoWorst ? `worst price ${px.text(Number(worst))}` : "", whole ? "all or nothing" : ""]
+              : [];
+    // (the line's words: each a piece that is not broken in two, where the line is too short for all of them)
+    const advSays = ["Advanced", ...(adv ? [] : setInside.filter((s) => s))];
+    useEffect(() => {
+        if (offFolded) setAdv(true);
+    }, [offFolded]);
 
     /**
      * THE PRESS GOES BY WHAT IS TYPED. What the form shows of it is the plugin's reading (the price as the fraction it
@@ -316,55 +356,62 @@ export function OrderForm(props: {
                     <div className="inp"><input id="total" inputMode="decimal" autoComplete="off" placeholder="0" value={total} onChange={(e) => typeTotal(e.target.value)} /><em>{quote}</em></div>
                 </label>
             )}
-            {type === "limit" && (
-                <div className="fld" id="f-kind">
-                    <span>Order</span>
-                    <div className="kind">
-                        <select id="kind" aria-label="Order" value={kind} onChange={(e) => { setKind(e.target.value as OrderKind); setMsg(""); }}>
-                            <option value="STANDARD">Standard</option>
-                            <option value="POST_ONLY">Post only</option>
-                            {features.stage2 && <option value="LEND" disabled={mg}>Lend</option>}
-                        </select>
-                        <button className="info" id="kindinfo" aria-label="About these" aria-expanded={info} onClick={() => setInfo(!info)} onBlur={() => setInfo(false)}>i</button>
-                        {info && (
-                            <div id="kindpop" role="note">
-                                <div><b>Standard</b><span>Trades what it can now; the rest waits.</span></div>
-                                <div><b>Post only</b><span>Only waits. Not placed if it would trade now.</span></div>
-                                {features.stage2 && <div><b>Lend</b><span>What waits can be borrowed and earns interest while inside the earning threshold. Moving it away or taking it back can need 24 h notice.</span></div>}
-                            </div>
+            {type !== "stop" && (
+                <>
+                    <button className="fold" id="adv" aria-expanded={adv} aria-controls="advbox" onClick={() => setAdv(!adv)}>{advSays.map((s, i) => <Fragment key={s}>{i > 0 && " "}<span className={i ? "set" : undefined}>{s}{i < advSays.length - 1 && " ·"}</span></Fragment>)}</button>
+                    <div id="advbox" hidden={!adv}>
+                        {adv && type === "limit" && (
+                            <>
+                                <div className="fld" id="f-kind">
+                                    <span>Order</span>
+                                    <div className="kind">
+                                        <select id="kind" aria-label="Order" value={kind} onChange={(e) => { setKind(e.target.value as OrderKind); setMsg(""); }}>
+                                            <option value="STANDARD">Standard</option>
+                                            <option value="POST_ONLY">Post only</option>
+                                            {features.stage2 && <option value="LEND" disabled={mg}>Lend</option>}
+                                        </select>
+                                        <button className="info" id="kindinfo" aria-label="About these" aria-expanded={info} onClick={() => setInfo(!info)} onBlur={() => setInfo(false)}>i</button>
+                                        {info && (
+                                            <div id="kindpop" role="note">
+                                                <div><b>Standard</b><span>Trades what it can now; the rest waits.</span></div>
+                                                <div><b>Post only</b><span>Only waits. Not placed if it would trade now.</span></div>
+                                                {features.stage2 && <div><b>Lend</b><span>What waits can be borrowed and earns interest while inside the earning threshold. Moving it away or taking it back can need 24 h notice.</span></div>}
+                                            </div>
+                                        )}
+                                    </div>
+                                </div>
+                                <div className="fld" id="f-exp">
+                                    <span>Expires</span>
+                                    <div className="kind">
+                                        <select id="expires" aria-label="Expires" value={expires} onChange={(e) => { setExpires(e.target.value); if (e.target.value === "custom" && !expAt) setExpAt(typedStamp(hooks.now() + 86400)); }}>
+                                            {EXPIRIES.map(([v, text]) => <option key={v} value={v}>{text}</option>)}
+                                        </select>
+                                    </div>
+                                    {expires === "custom" && (
+                                        <div className="inp" id="f-expat" style={{ marginTop: 8 }}>
+                                            <input id="expat" inputMode="numeric" autoComplete="off" placeholder="YYYY-MM-DD HH:MM" aria-label="Expires at" value={expAt} onChange={(e) => setExpAt(dateTyped(e.target.value))} onBlur={() => setExpAt(typedStamp(expiry() ?? hooks.now() + 86400))} />
+                                        </div>
+                                    )}
+                                </div>
+                            </>
+                        )}
+                        {adv && type === "market" && (
+                            <>
+                                <label className="fld" id="f-worst">
+                                    <span>Worst price</span>
+                                    <div className="inp"><input id="worst" inputMode="decimal" autoComplete="off" placeholder="0" value={worstShown} onChange={(e) => { setWorst(clean(e.target.value, px.typed)); setWorstTyped(true); setMsg(""); }} /><em>{quote}</em></div>
+                                </label>
+                                <label className="check" id="f-whole">
+                                    <input id="whole" type="checkbox" checked={whole} onChange={(e) => { setWhole(e.target.checked); setMsg(""); }} />
+                                    <span>All or nothing</span>
+                                </label>
+                            </>
                         )}
                     </div>
-                </div>
+                </>
             )}
             {mq && mq.earning !== null && kind === "LEND" && type === "limit" && (
                 <div id="lendchip">{mq.earning ? <span className="tag b" data-earning="true">● Earning</span> : <span className="tag warn" data-earning="false">▲ Not earning at this price</span>}</div>
-            )}
-            {type === "market" && (
-                <>
-                    <label className="fld" id="f-worst">
-                        <span>Worst price</span>
-                        <div className="inp"><input id="worst" inputMode="decimal" autoComplete="off" placeholder="0" value={worstShown} onChange={(e) => { setWorst(clean(e.target.value, px.typed)); setWorstTyped(true); setMsg(""); }} /><em>{quote}</em></div>
-                    </label>
-                    <label className="check" id="f-whole">
-                        <input id="whole" type="checkbox" checked={whole} onChange={(e) => { setWhole(e.target.checked); setMsg(""); }} />
-                        <span>All or nothing</span>
-                    </label>
-                </>
-            )}
-            {type === "limit" && (
-                <div className="fld" id="f-exp">
-                    <span>Expires</span>
-                    <div className="kind">
-                        <select id="expires" aria-label="Expires" value={expires} onChange={(e) => { setExpires(e.target.value); if (e.target.value === "custom" && !expAt) setExpAt(typedStamp(hooks.now() + 86400)); }}>
-                            {EXPIRIES.map(([v, text]) => <option key={v} value={v}>{text}</option>)}
-                        </select>
-                    </div>
-                    {expires === "custom" && (
-                        <div className="inp" id="f-expat" style={{ marginTop: 8 }}>
-                            <input id="expat" inputMode="numeric" autoComplete="off" placeholder="YYYY-MM-DD HH:MM" aria-label="Expires at" value={expAt} onChange={(e) => setExpAt(dateTyped(e.target.value))} onBlur={() => setExpAt(typedStamp(expiry() ?? hooks.now() + 86400))} />
-                        </div>
-                    )}
-                </div>
             )}
             <div className="sum">
                 {/* what the app does later with no press: the person's permission is this choice in this form */}

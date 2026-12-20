@@ -151,6 +151,38 @@ function walker(page, narrow) {
         async goes(what) {
             await w.until(`the button to press: ${what}`, async () => /^(Buy|Sell) /.test(await w.text("#go")) && (await w.text("#msg")) === "" && !(await page.isDisabled("#go")));
         },
+        /**
+         * THE ORDER FORM'S ADVANCED FOLD, `state`: "closed" or "open", and its line saying `says`. The line is a button
+         * a screen reader is told the state of, as wide as the form's fields and at least 44 px high, its words whole
+         * inside it; it stands under the form's fields and over what the order does and the button. Closed, none of
+         * the fold's controls is on the page; open, those of the order's type are shown inside it.
+         */
+        async fold(state, says) {
+            const open = state === "open";
+            await w.until(`the Advanced fold ${state}, saying: ${says}`, async () => (await w.count("#adv")) === 1 && (await page.getAttribute("#adv", "aria-expanded")) === String(open) && (await page.locator("#adv").evaluate((e) => e.textContent)) === says);
+            const r = await page.evaluate(() => {
+                const line = document.querySelector("#adv"), b = line.getBoundingClientRect(), box = document.querySelector("#advbox"), words = document.createRange(); // prettier-ignore
+                words.selectNodeContents(line);
+                const text = words.getBoundingClientRect(), field = document.querySelector("#amount").closest(".inp").getBoundingClientRect(); // prettier-ignore
+                const shown = (e) => { const q = e.getBoundingClientRect(); return q.width > 0 && q.height > 0; }; // prettier-ignore
+                const market = !document.querySelector("#f-price");
+                return {
+                    tag: line.tagName, controls: line.getAttribute("aria-controls"), boxHidden: box.hidden, boxShown: shown(box), // prettier-ignore
+                    w: b.width, h: b.height, field: field.width, cut: text.left < b.left - 0.5 || text.right > b.right + 0.5 || text.top < b.top - 0.5 || text.bottom > b.bottom + 0.5, // prettier-ignore
+                    under: b.top >= document.querySelector("#amount").getBoundingClientRect().bottom - 0.5 && b.top >= document.querySelector(".pct").getBoundingClientRect().bottom - 0.5, // prettier-ignore
+                    over: b.bottom <= document.querySelector("#avail").getBoundingClientRect().top + 0.5 && b.bottom <= document.querySelector("#go").getBoundingClientRect().top + 0.5, // prettier-ignore
+                    there: ["#kind", "#kindinfo", "#expires", "#worst", "#whole"].filter((s) => document.querySelector(s)).join(" "),
+                    inside: (market ? ["#worst", "#whole"] : ["#kind", "#kindinfo", "#expires"]).filter((s) => { const e = document.querySelector(s); return e && shown(e) && box.contains(e); }).join(" "),
+                    want: market ? "#worst #whole" : "#kind #kindinfo #expires",
+                };
+            });
+            ok(r.tag === "BUTTON" && r.controls === "advbox", `the fold's line is no button that names what it opens (${r.tag}, ${r.controls})`);
+            ok(r.h >= 43.5 && Math.abs(r.w - r.field) <= 1, `the fold's line is ${Math.round(r.w)}x${Math.round(r.h)} px: not as wide as a field (${Math.round(r.field)}) or under 44 px high`);
+            ok(!r.cut, `the fold's words are cut off: "${says}"`);
+            ok(r.under && r.over, "the fold's line is not between the form's fields and what the order does");
+            if (open) ok(!r.boxHidden && r.boxShown && r.there === r.want && r.inside === r.want, `the fold is open and shows inside it "${r.inside}" (on the page: "${r.there}"), not "${r.want}"`);
+            else ok(r.boxHidden && !r.boxShown && r.there === "", `the fold is closed, and on the page are: ${r.there || "its box"}`);
+        },
         /** Narrow: the section's tab is pressed first. */
         async section(name) {
             if (narrow) await w.press(`#ntabs [data-ntab="${name}"]`);
@@ -231,7 +263,7 @@ async function stage1(context, narrow, scheme, tag) {
     ok((await w.text("#live")).includes("Live"), "not marked Live");
     ok(/Today/.test(await w.text("#strip")) && /^(▲ \+|▼ -?)\d+\.\d\d%$/.test((await w.text("#chg")).trim()), "the change since 00:00 UTC is not shown as Today");
     // stage 2 is off: none of it is on the page
-    for (const s of ["#modes", "#marginbox", '[data-atab="lending"]', '[data-atab="positions"]', "#kind option[value=LEND]"]) ok((await w.count(s)) === 0, `stage 2 is off but ${s} is on the page`);
+    for (const s of ["#modes", "#marginbox", '[data-atab="lending"]', '[data-atab="positions"]']) ok((await w.count(s)) === 0, `stage 2 is off but ${s} is on the page`);
     ok(!(await w.text(".types")).includes("Stop"), "stage 2 is off but Stop is offered");
     ok(!(await w.text("#mode")).includes("Rate"), "stage 2 is off but the Rate chart is offered");
     await w.targets("the first view");
@@ -337,28 +369,69 @@ async function stage1(context, narrow, scheme, tag) {
     ok((await w.value("#amount")) === "0.01", `the amount is "${await w.value("#amount")}", not 0.01`);
     await w.goes("0.01 BTC, which she has");
     const before =(await w.count("#n-orders")) ? Number(await w.text("#n-orders")) : 0;
-    // expiration: "Until cancelled" is what is chosen to begin with
+    // ---- THE ADVANCED FOLD. Closed to begin with: its line says Advanced alone, and the order's kind and its time are
+    // not on the page. An order at the form's own choices is placed with the fold never opened.
+    await w.fold("closed", "Advanced");
+    await w.press("#go");
+    await w.toast("Order placed");
+    await w.until("one more open order", async () => Number(await w.text("#n-orders")) === before + 1);
+    // the whole line is the control: pressed at its left end it opens, at its right end it closes
+    const line = await page.locator("#adv").boundingBox();
+    await page.mouse.click(line.x + 5, line.y + line.height / 2);
+    await w.fold("open", "Advanced");
+    await page.mouse.click(line.x + line.width - 5, line.y + line.height / 2);
+    await w.fold("closed", "Advanced");
+    // opened: the order's kinds, with the (i) that says what they are, and its time: "Until cancelled" to begin with
+    await w.press("#adv");
+    await w.fold("open", "Advanced");
     ok((await w.value("#expires")) === "none" && (await page.locator("#expires option:checked").innerText()) === "Until cancelled", "Until cancelled is not preselected");
     ok((await page.locator("#kind option").allInnerTexts()).join("|") === "Standard|Post only", "the order kinds are not Standard and Post only");
     await w.press("#kindinfo");
     ok((await w.count("#kindpop div")) === 2 && (await w.text("#kindpop")).includes("Only waits"), "the (i) does not say what the kinds are");
+    // (the note is closed by a press anywhere else: it does not stay over the fold's line, whatever the browser does with the focus)
+    await w.press("#amount");
+    ok((await w.count("#kindpop")) === 0, "the (i)'s note stays open after a press elsewhere");
+    await w.targets("the limit form, its fold open");
+    // POST ONLY, FOR A DAY, set through the fold. Closed again, its line says both, and the order placed is that one:
+    // its row says Post only and when it is cancelled
+    const postOnly = async () => {
+        await w.atab("orders");
+        const rows = await page.locator("#acct tr[data-mark]").filter({ hasText: "Post only" }).filter({ hasText: "cancels at" }).count();
+        await w.section("order");
+        return rows;
+    };
+    const were = await postOnly();
+    await w.choose("#kind", "POST_ONLY");
     await w.choose("#expires", "86400");
-    // the order is placed
-    await w.goes("0.01 BTC for a day");
+    await w.press("#adv");
+    await w.fold("closed", "Advanced · Post only · expires in 1 day");
+    await shot(w, `${tag} order advanced set`);
+    await w.type("#amount", "0.01");
+    await w.goes("0.01 BTC, post only, for a day");
+    await w.targets("the limit form, its fold closed");
     await w.press("#go");
     await w.toast("Order placed");
-    await w.until("one more open order", async () => Number(await w.text("#n-orders")) === before + 1);
-    // post only at a price that would trade now cannot be placed: said, with no press
-    await w.choose("#kind", "POST_ONLY");
+    await w.until("one more open order", async () => Number(await w.text("#n-orders")) === before + 2);
+    ok((await postOnly()) === were + 1, "the order placed with the fold closed is not a Post only order with a time");
+    await w.fold("closed", "Advanced · Post only · expires in 1 day");
+    // post only at a price that would trade now cannot be placed: said, with no press. The cause is inside the fold,
+    // which opens by itself on it
     await w.type("#price", "70000");
     await w.type("#amount", "0.01");
     await w.refused("This price would trade now", { scrolled: true });
+    await w.fold("open", "Advanced");
     await w.choose("#kind", "STANDARD");
+    await w.choose("#expires", "none");
     await w.goes("the same as a standard order");
-    await w.targets("the limit form");
+    await w.press("#adv");
+    await w.fold("closed", "Advanced");
 
     // ---- a market order: fill what fits, unless ticked
     await w.press(".types button:nth-child(2)");
+    // (its worst price and All or nothing are inside the fold, closed as it was left)
+    await w.fold("closed", "Advanced");
+    await w.press("#adv");
+    await w.fold("open", "Advanced");
     ok((await w.count("#f-price")) === 0 && Number(await w.value("#worst")) > 64000, "a market order has no worst price filled in");
     ok(/^[\d,.]+ now$/.test(await w.text("#reach")), `"One order reaches to <price> now" is not shown: ${await w.text("#reach")}`);
     ok(!(await page.isChecked("#whole")), "All or nothing is ticked to begin with");
@@ -375,6 +448,11 @@ async function stage1(context, narrow, scheme, tag) {
     ok(await page.isChecked("#whole"), "the tick did not take");
     const only = await w.refused(/^Only [\d.]+ BTC available$/);
     ok(Math.abs(num(only) + back - 0.3) < 1e-9, `"${only}", and ${back} of 0.3 would come back`);
+    // (closed, the fold's line says the price and the tick that the button's reason comes of)
+    await w.press("#adv");
+    await w.fold("closed", "Advanced · worst price 64,010.00 · all or nothing");
+    await w.refused(/^Only [\d.]+ BTC available$/);
+    await w.press("#adv");
     await w.press("#whole");
     await w.type("#worst", "64400");
     await w.type("#amount", "0.05");
@@ -389,16 +467,35 @@ async function stage1(context, narrow, scheme, tag) {
     await w.press(".sides .b");
     await w.press(".types button:nth-child(1)");
 
-    // keys alone reach the form's controls (the button, when the order as typed would go)
+    // keys alone reach the form's controls (the button, when the order as typed would go): the fold's line, and while
+    // the fold is open what is inside it
     await w.type("#amount", "0.01");
     await w.type("#price", "64000");
     await w.goes("0.01 BTC at 64,000");
+    await w.fold("open", "Advanced");
+    const tab = context.browser().browserType().name() === "webkit" ? "Alt+Tab" : "Tab";
+    const focused = () => page.evaluate(() => document.activeElement?.id || document.activeElement?.textContent?.trim().slice(0, 12));
     const reached = [];
     for (let i = 0; i < 12; i++) {
-        await page.keyboard.press(context.browser().browserType().name() === "webkit" ? "Alt+Tab" : "Tab");
-        reached.push(await page.evaluate(() => document.activeElement?.id || document.activeElement?.textContent?.trim().slice(0, 12)));
+        await page.keyboard.press(tab);
+        reached.push(await focused());
     }
-    ok(reached.includes("amount") && reached.includes("go") && reached.includes("kind") && reached.includes("expires"), `the keys reach only: ${reached.join(", ")}`);
+    ok(["amount", "adv", "kind", "expires", "go"].every((id) => reached.includes(id)), `the keys reach only: ${reached.join(", ")}`);
+    // THE FOLD BY KEYS. Enter on its line closes it, and the next key is on the button: nothing of the fold is there
+    // to be reached. Space opens it, and the next key is on the order's kind.
+    await page.focus("#adv");
+    await page.keyboard.press("Enter");
+    await w.fold("closed", "Advanced");
+    await page.keyboard.press(tab);
+    ok((await focused()) === "go", `with the fold closed the key after its line is on "${await focused()}", not on the button`);
+    await page.focus("#adv");
+    await page.keyboard.press("Space");
+    await w.fold("open", "Advanced");
+    await page.keyboard.press(tab);
+    ok((await focused()) === "kind", `with the fold open the key after its line is on "${await focused()}", not on the order's kind`);
+    await page.focus("#adv");
+    await page.keyboard.press("Enter");
+    await w.fold("closed", "Advanced");
 
     // ---- open orders
     await w.atab("orders");
@@ -645,6 +742,8 @@ async function stage2(context, narrow, tag) {
     const { page } = w;
     await w.section("order");
     ok((await w.count("#modes button")) === 2, "stage 2 is on but Spot / Margin is not offered");
+    await w.fold("closed", "Advanced");
+    await w.press("#adv");
     ok((await page.locator("#kind option").allInnerTexts()).join("|") === "Standard|Post only|Lend", "stage 2 is on but Lend is not offered");
     ok((await w.text(".types")).includes("Stop"), "stage 2 is on but Stop is not offered");
     await w.targets("the form with stage 2");
@@ -652,6 +751,11 @@ async function stage2(context, narrow, tag) {
     await w.choose("#kind", "LEND");
     await w.type("#amount", "0.01");
     await w.until("earning or not is said", async () => (await w.count("#lendchip [data-earning]")) === 1);
+    // (closed, the fold's line says Lend, and whether the order would earn stays in view under it)
+    await w.press("#adv");
+    await w.fold("closed", "Advanced · Lend");
+    ok((await w.count("#lendchip [data-earning]")) === 1, "with the fold closed a lend order no longer says whether it would earn");
+    await w.press("#adv");
     await w.choose("#kind", "STANDARD");
     // a stop
     await w.press(".types button:nth-child(3)");

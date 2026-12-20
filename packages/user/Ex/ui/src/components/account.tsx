@@ -184,7 +184,8 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
                         return (
                             <tr key={String(o.id)} data-mark={String(o.id)} tabIndex={0} aria-pressed={props.marked === o.id} onClick={mark} onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) mark(); }}>
                                 <td>
-                                    {pairName(m, page.markets)}
+                                    {/* (the name is never broken; where the row is tight its tag goes under it: ex.css) */}
+                                    <span className="pairname">{pairName(m, page.markets)}</span>
                                     {x?.mode === "MARGIN" ? <> <span className="tag">Margin</span></> : o.kind === "LEND" ? <> <span className="tag">Lend</span></> : o.kind === "POST_ONLY" ? <> <span className="tag">Post only</span></> : null}
                                     <span className="show-n l2">{sideTag(sell)}</span>
                                     {/* narrow: the order's time is under the market's name, and is pressed there to change it */}
