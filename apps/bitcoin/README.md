@@ -9,9 +9,9 @@ One app, the account `btc`, with two holdings that are never shown as one
 - **Bridge**: bitcoin held in a 2-of-3 wallet, a token here, every deposit
   and payment proven through the Bitcoin relay.
 - **Relay**: the Bitcoin block headers this network has, as they arrive,
-  and which of them a proof may name. A person brings their own proof:
-  the page does it for the account's own deposits, and for a payment out
-  it also sends the signed transaction to Bitcoin itself.
+  and which of them a proof may name. A person brings their own proof
+  from the page, at a press: for the account's own deposits, and for a
+  payment out, whose signed transaction the page also sends to Bitcoin.
 
 They were two apps (`apps/btc-wallet`, pages only, and `apps/btc-bridge`,
 services only). They are one because a deposit IS a payment from the
@@ -101,7 +101,8 @@ Three screens for three things, and Settings:
    Confirmations a proof needs    2
    Headers kept                   1,205, from block 90,000
    Your part  (i)
-     Bring my own proofs                    ( on )
+     Send my proofs without asking          ( off )
+       Off: each waits for your press.
      Bitcoin, as your server says           block 91,206
      The relay                              2 blocks behind
      [ Bring 2 headers ]
@@ -133,19 +134,40 @@ where the relay's headers and a person's part in it were. Since then:
   relay takes it, this app's plugin hands it on, and the screen reads
   nothing. The relay keeps every header from its trusted block on; the
   screen lists the newest 100 and says so.
-- **Each person brings their own proof** ("Your part" on the Relay screen;
-  on unless turned off). When a deposit of the account's is deep enough on
-  Bitcoin, the page reads from the wallet's own Bitcoin server the headers
-  the relay lacks and the payment's place in its block, and the plugin
-  sends them as ONE transaction signed as the account (`prove_deposit`:
-  the bridge's `relayHeaders`, then `deposit`). Nobody's relayer or
-  publisher is waited for. Nothing the server says is believed: the relay
+- **Nothing is sent with nobody pressing, unless the person switched that
+  on.** A proof is a transaction signed as the person, on their fuel.
+  The network's rule for a transaction nobody pressed for is "off by
+  default, the person is asked, and told each time"
+  (`packages/user/Supervisor/BACKGROUND-SEND.md`), and the host cannot
+  hold a page to it: a call a page makes of its own plugin is signed as
+  the person's own, press or no press. So the page holds itself to it.
+  By default it only LOOKS (it reads the wallet's Bitcoin server) and the
+  line says what waits: "waiting for you to prove it (uses your fuel)"
+  with "Prove it now"; for a payment out "waiting for you to send it to
+  Bitcoin" with "Send it now", then "confirmed on Bitcoin, waiting for
+  you to prove it (uses your fuel)". "Send my proofs without asking"
+  ("Your part" on the Relay screen; OFF unless switched on, kept in the
+  browser's storage) has the page send each as soon as it can be made,
+  for as long as it is open; the words under the switch say so. NOT YET
+  THE HOST'S SWITCH: with the proper shape the plugin would send of its
+  own accord under the person's "Background transactions" switch, which
+  the host asks for and tells of; see "What does not fit the shape yet".
+  One place sends (`lib/proofs.ts`: `tryDeposit`, `tryPayout`, which take
+  `send`), and its tests have a person who never chose send nothing.
+- **Each person brings their own proof.** When a deposit of the account's
+  is deep enough on Bitcoin, the page reads from the wallet's own Bitcoin
+  server the headers the relay lacks and the payment's place in its
+  block, and at the person's press the plugin sends them as ONE
+  transaction signed as the account (`prove_deposit`: the bridge's
+  `relayHeaders`, then `deposit`). Nobody's relayer or publisher is
+  waited for. Nothing the server says is believed: the relay
   checks each header's proof of work and the bridge the payment's place in
   its block, so a server that lies can only make the transaction fail.
-  The deposit's line says how far its proof is, and has "Prove it now" or
-  "Try again" where the page is not doing it by itself. Nothing runs on a
-  clock: a proof is tried when the wallet found the payment deep enough or
-  the relay said another block, once for each such state. "Bring N
+  The deposit's line says how far its proof is, and has "Prove it now",
+  "Bring headers" or "Try again" where the page is not sending it by
+  itself. Nothing runs on a clock: a proof is looked at when the wallet
+  found the payment deep enough or the relay said another block, once
+  for each such state. "Bring N
   headers" brings the relay the blocks it lacks, for whoever wants it
   current (`bring_headers`). Not on Signet, where a header needs its
   block's signature.
@@ -154,34 +176,41 @@ where the relay's headers and a person's part in it were. Since then:
   on this network. The bridge says the transaction's id with each count
   of signatures (`Signed`, to the accounts the batch pays); the page then
   reads the whole transaction (its `payout` query: one read, at that
-  word), SENDS IT TO BITCOIN through the wallet's own server where
-  Bitcoin does not have it, and when Bitcoin has confirmed it brings the
-  headers the relay lacks and the payment's proof as ONE transaction
-  (`prove_payout`: `relayHeaders`, then `complete`), which settles every
-  withdrawal of the batch. The withdrawal's line says each step ("Sent
-  to Bitcoin, waiting for a block") and has "Send it now", "Look again"
-  or "Try again" where the page is not doing it by itself. It is looked
+  word). At a press it is SENT TO BITCOIN through the wallet's own server
+  where Bitcoin does not have it, and when Bitcoin has confirmed it, at
+  another press, the headers the relay lacks and the payment's proof are
+  brought as ONE transaction (`prove_payout`: `relayHeaders`, then
+  `complete`), which settles every withdrawal of the batch. (Switched
+  on, the page does both without asking.) The withdrawal's line says
+  each step ("Sent to Bitcoin, waiting for a block") and has "Send it
+  now", "Look again", "Prove it now" or "Try again" where the page is not
+  sending by itself; "Look again" only looks. It is looked
   for again when the wallet saw another Bitcoin block, the relay said
   one, or the bridge said the payment was signed: no clock. The page
   works on the account's oldest signed batch first.
-- **A payment out is started by the person's page, and nobody gathers
+- **A payment out is started from the person's page, and nobody gathers
   anything.** (BUILT TO A PROPOSAL THE OWNER HAS NOT RULED ON YET; see
   "The signers are asked and heard by the bridge itself" below.) A
   withdrawal that waits for its batch says FROM WHEN THE BRIDGE WILL MAKE
   ONE (`Request.due`: at once when the queue is full, otherwise
-  `batch_seconds` after it was asked for). The page of whoever asked
-  sends `make_batch` then: at once if the time has come, otherwise at
-  that time. THAT IS THE ONE TIMER IN THE BRIDGE HALF OF THE PAGE: it is
-  set once, to the time the bridge named, it reads nothing, and what it
-  does is send one intent. `makeBatch` fixes the payment and asks all
+  `batch_seconds` after it was asked for). From then the line says
+  "waiting for you to start it (uses your fuel)" with "Start it now",
+  and the press sends `make_batch`. WHERE THE PERSON SWITCHED "SEND MY
+  PROOFS WITHOUT ASKING" ON, the page of whoever asked sends it itself:
+  at once if the time has come, otherwise at that time. THAT IS THE ONE
+  TIMER IN THE BRIDGE HALF OF THE PAGE: it is set once, to the time the
+  bridge named, and it reads nothing. When it fires the line changes,
+  and with the switch on the page sends the one intent. (A timer of the
+  page's own does not board as it is: the ways without it are in pull
+  request 2706, for the owner to choose.) `makeBatch` fixes the payment and asks all
   three signers for their signatures in that same transaction. Each
   provider's daemon signs once its request is final and publishes the
   signature at the signing app, which tells the bridge in the provider's
   own transaction; when a signer has published one for every input the
   bridge checks them and keeps them, and with two signers the payment is
-  whole. The line says "waiting for the next batch, from 14:05" (or "it
-  can be made now", with "Start it now" where the page is not doing it by
-  itself: "Your part" off, or another account's turn), then "batch 12,
+  whole. The line says "waiting for the next batch, from 14:05" (then
+  "waiting for you to start it (uses your fuel)" with "Start it now",
+  or "having it made is next" where the page does it), then "batch 12,
   signed 0 of 3", and from "signed 2 of 3" the page's own part above.
   WHAT IS STILL SOMEBODY ELSE'S, and must be: the signing. Two of the
   three providers' daemons have to be running.
@@ -394,6 +423,13 @@ held for the owner, and the service fee to what is held for the treasury.
 
 ## What does not fit the shape yet, and why "needs work"
 
+- **"Send my proofs without asking" is the app's own switch**, kept in
+  the browser's storage, and what the page sends under it is signed as
+  the person's own: the host asks nothing and tells nothing, and a refill
+  may be bought with it. It should be the host's "Background
+  transactions" switch, with the plugin sending of its own accord
+  (gofractally/psibase#2772). That the host cannot tell a page's call
+  with no press from a press is the platform's (gofractally/psibase#2771).
 - **A step on the vault's own page** (the recovery phrase, bringing a
   wallet in, unlocking) takes the tab to the app's own address and back
   (`site/src/slots.tsx`, gofractally/psibase#2514).
@@ -424,14 +460,15 @@ held for the owner, and the service fee to what is held for the treasury.
   it. The pql door answers an account its own rows only.
 - **The relay's `protect` is called by this account by name.**
 - **The first half of a payment out is built to a proposal, not to a
-  decision.** The page has the batch made, the bridge asks its signers
+  decision.** The batch is made from the page (at a press, or by the
+  page where the person switched that on), the bridge asks its signers
   and is told of each signature by the signing app ("Custody and
   signing"). Three things in it are for the owner to rule on: that the
   signing app CALLS a key's owner in the publisher's transaction (a new
   kind of door between two apps: an owner that aborts there stops its own
   signatures from being published); that the page sets ONE timer, to the
-  time the bridge named, to send `make_batch`; and that whoever's page is
-  open first pays for making a batch that also pays others. Nobody is
+  time the bridge named, at which a switched-on page sends `make_batch`;
+  and that whoever starts a batch pays for one that also pays others. Nobody is
   paid for making a batch, and if nobody's page is open when one is due
   it waits until somebody's is (or anyone sends `makeBatch`).
 - **A fee that was raised is not sent by the page.** `bump` is still

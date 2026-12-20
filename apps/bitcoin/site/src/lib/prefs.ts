@@ -55,9 +55,12 @@ export const saveReceiveIndex = (
 ) => set(receiveKey(network, type, xpub), String(index));
 
 /**
- * Whether this page brings the account's own proofs to the bridge (a
- * deposit's, with the Bitcoin headers the relay lacks) as soon as each can
- * be made. On unless the person turned it off.
+ * Whether this page sends the account's own proofs to the bridge (a
+ * deposit's or a payment out's, with the Bitcoin headers the relay lacks)
+ * as soon as each can be made, WITHOUT ASKING EACH TIME. OFF UNLESS THE
+ * PERSON SWITCHED IT ON: each is a transaction signed as them, on their
+ * fuel, and one nobody pressed for is not the page's to send by default.
+ * Off, each waits for a press on the Bridge screen.
  */
-export const loadOwnProofs = (): boolean => get("btcwallet.ownProofs") !== "off";
+export const loadOwnProofs = (): boolean => get("btcwallet.ownProofs") === "on";
 export const saveOwnProofs = (on: boolean) => set("btcwallet.ownProofs", on ? "on" : "off");

@@ -149,7 +149,88 @@ export const payoutStep = async (source: ProofSource, relay: RelaySeen, txid: st
 export type ProofState =
     | { kind: "working"; what: string }
     | { kind: "waiting"; why: string }
+    /** It can be done now, and waits for the person's press: Bitcoin was looked at, nothing was sent. */
+    | { kind: "ready"; what: "send" | "prove" | "headers" }
     | { kind: "failed"; why: string };
+
+/**
+ * What one try may send. Each is the caller's to do: `headers` and
+ * `prove` are a transaction of this network signed as the account (the
+ * plugin's `bring_headers`; `prove_deposit` or `prove_payout`), on the
+ * account's fuel; `broadcast` hands a signed payment out to Bitcoin.
+ */
+export interface Sends {
+    headers: (headers: string[]) => Promise<void>;
+    prove: (proof: DepositProof) => Promise<void>;
+    broadcast: (raw: string) => Promise<void>;
+}
+
+const count = (headers: string[]) => `${headers.length} Bitcoin header${headers.length === 1 ? "" : "s"}`;
+
+/** The two steps that are a transaction here: the headers first, or the proof with the headers it stands on. */
+const bring = async (step: Exclude<Step, { kind: "wait" }>, sends: Pick<Sends, "headers" | "prove">, say: (state: ProofState) => void, proven: string) => {
+    if (step.kind === "headers") {
+        say({ kind: "working", what: `bringing ${count(step.headers)} to the relay…` });
+        await sends.headers(step.headers);
+        // (The relay's next word is what has the rest looked at.)
+        say({ kind: "working", what: "more Bitcoin headers to bring…" });
+    } else {
+        say({ kind: "working", what: step.proof.headers.length ? `bringing ${count(step.proof.headers)} and its proof…` : "bringing its proof…" });
+        await sends.prove(step.proof);
+        // (The bridge's own word of it takes the line away.)
+        say({ kind: "working", what: proven });
+    }
+};
+
+/**
+ * ONE TRY toward proving the payment in `txid`. It reads the Bitcoin
+ * server, and then, WITH `send` ONLY, sends what is next (one
+ * transaction). Without `send` NOTHING IS SENT: it says what waits for the
+ * person's press (`ready`). `send` is the person's press, or their word
+ * that the page need not ask each time ("Your part"; off unless they
+ * switched it on).
+ */
+export const tryDeposit = async (
+    source: ProofSource,
+    relay: RelaySeen,
+    txid: string,
+    send: boolean,
+    sends: Pick<Sends, "headers" | "prove">,
+    say: (state: ProofState) => void,
+) => {
+    const step = await depositStep(source, relay, txid);
+    if (step.kind === "wait") say({ kind: "waiting", why: step.why });
+    else if (!send) say({ kind: "ready", what: step.kind });
+    else await bring(step, sends, say, "proven, being credited…");
+};
+
+/**
+ * ONE TRY toward settling the signed payment out `txid` (`raw`: the whole
+ * transaction as the bridge has it). As `tryDeposit`: without `send` it
+ * looks and sends nothing, not to this network and not to Bitcoin.
+ */
+export const tryPayout = async (
+    source: ProofSource,
+    relay: RelaySeen,
+    txid: string,
+    raw: string | undefined,
+    send: boolean,
+    sends: Sends,
+    say: (state: ProofState) => void,
+) => {
+    const step = await payoutStep(source, relay, txid, raw);
+    if (step.kind === "wait") say({ kind: "waiting", why: step.why });
+    else if (!send) say({ kind: "ready", what: step.kind });
+    else if (step.kind === "send") {
+        say({ kind: "working", what: "sending it to Bitcoin…" });
+        await sends.broadcast(step.raw);
+        // (The wallet's next look at Bitcoin, or the relay's next block, is what has it looked at again.)
+        say({ kind: "waiting", why: "Sent to Bitcoin, waiting for a block." });
+    } else await bring(step, sends, say, "proven, being settled…");
+};
+
+/** What a proof costs the person, said wherever one waits for their press. */
+export const COSTS = "(uses your fuel)";
 
 /** How a payment out that is signed is named among the proofs' states: by its batch. */
 export const payoutKey = (batch: number) => `payout:${batch}`;
@@ -171,7 +252,7 @@ export const batchStateText = (state: ProofState | undefined, own: boolean, due:
             ? `from ${at(due)}`
             : own
               ? "having it made is next"
-              : "it can be made now";
+              : `waiting for you to start it ${COSTS}`;
 
 /** How far a signed payment out is on its way to Bitcoin and back, as the Bridge screen says it. */
 export const payoutStateText = (state: ProofState | undefined, own: boolean) =>
@@ -181,9 +262,16 @@ export const payoutStateText = (state: ProofState | undefined, own: boolean) =>
           ? state.why.replace(/\.$/, "")
           : state?.kind === "failed"
             ? `it failed: ${state.why}`
-            : own
-              ? "sending it to Bitcoin is next"
-              : "ready to send to Bitcoin";
+            : state?.kind === "ready"
+              ? state.what === "send"
+                  ? "waiting for you to send it to Bitcoin"
+                  : `confirmed on Bitcoin, ${waitsForYou(state.what)}`
+              : own
+                ? "sending it to Bitcoin is next"
+                : "waiting for you to send it to Bitcoin";
+
+/** What a proof that waits for the person's press says, with what it costs them. */
+const waitsForYou = (what: "prove" | "headers") => `waiting for you to ${what === "prove" ? "prove it" : "bring Bitcoin headers"} ${COSTS}`;
 
 /** "proving it here…", or why it waits, or why it failed. */
 export const proofStateText = (state: ProofState | undefined, own: boolean) =>
@@ -193,6 +281,29 @@ export const proofStateText = (state: ProofState | undefined, own: boolean) =>
           ? `waiting: ${state.why}`
           : state?.kind === "failed"
             ? `its proof failed: ${state.why}`
-            : own
-              ? "its proof is next"
-              : "waiting for its proof here";
+            : state?.kind === "ready" && state.what !== "send"
+              ? waitsForYou(state.what)
+              : own
+                ? "its proof is next"
+                : waitsForYou("prove");
+
+/** What the button beside a payment in says. */
+export const proofButtonText = (state: ProofState | undefined) =>
+    state?.kind === "failed" ? "Try again" : state?.kind === "ready" && state.what === "headers" ? "Bring headers" : "Prove it now";
+
+/** What the button beside a signed payment out says. */
+export const payoutButtonText = (state: ProofState | undefined) =>
+    state?.kind === "failed"
+        ? "Try again"
+        : state?.kind === "waiting"
+          ? "Look again"
+          : state?.kind === "ready" && state.what !== "send"
+            ? proofButtonText(state)
+            : "Send it now";
+
+/**
+ * Whether a press on a signed payment out's button may send. "Look again"
+ * (it waits for Bitcoin) only looks where the page is not to send unasked:
+ * what it finds then waits for a press of a button that says what it does.
+ */
+export const payoutPressSends = (state: ProofState | undefined, own: boolean) => own || state?.kind !== "waiting";

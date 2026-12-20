@@ -27,7 +27,8 @@ const headingClass = "text-muted-foreground text-xs font-semibold uppercase trac
 /**
  * YOUR PART: what the signed-in account brings here itself. Its own
  * deposits' proofs and its signed payments out (sent to Bitcoin, then
- * proven), by the page, unless turned off (hooks/use-own-proofs);
+ * proven): each at a press on the Bridge screen, or by the page without
+ * asking where the person switched that on here (hooks/use-own-proofs);
  * and, for whoever wants the relay current, the Bitcoin headers it lacks,
  * at a press. Bitcoin's newest block is asked of the wallet's own server,
  * as the wallet asks it everything else of Bitcoin.
@@ -72,10 +73,14 @@ const YourPart = ({ relay }: { relay: Relay }) => {
                 <h3 className={headingClass}>Your part</h3>
                 <InfoNote label="About your part" more="/about#relay" testId="your-part-info">
                     <p>
-                        When a deposit of yours is deep enough on Bitcoin, this page proves it here itself, with any headers
-                        the relay lacks, in one transaction signed as you. A payment out it starts as soon as the bridge
-                        allows (its batch is made), and once two signers have signed it sends it to Bitcoin and proves it
-                        the same way. None of it waits for anybody&apos;s relayer.
+                        When a deposit of yours is deep enough on Bitcoin, you prove it here yourself, with any headers the
+                        relay lacks, in one transaction signed as you. A payment out you start from here as soon as the
+                        bridge allows (its batch is made), and once two signers have signed you send it to Bitcoin and prove
+                        it the same way. None of it waits for anybody&apos;s relayer.
+                    </p>
+                    <p>
+                        Each waits for your press on the Bridge screen, and each transaction uses your fuel. Switched on,
+                        this page sends them itself as soon as it can, without asking each time, while it is open.
                     </p>
                     <p>Headers and proofs are read from your wallet&apos;s Bitcoin servers, and every one is checked on the chain.</p>
                 </InfoNote>
@@ -83,7 +88,10 @@ const YourPart = ({ relay }: { relay: Relay }) => {
             <div className="mt-2 max-w-xl divide-y">
                 <div className="flex items-center justify-between gap-4 py-2.5 text-sm">
                     <label htmlFor="own-proofs" className="text-muted-foreground">
-                        Bring my own proofs
+                        Send my proofs without asking
+                        <span className="block text-xs" data-testid="own-proofs-says">
+                            {own.own ? "On: sent as soon as each can be made, while this page is open, on your fuel." : "Off: each waits for your press."}
+                        </span>
                     </label>
                     <Switch id="own-proofs" checked={own.own} onCheckedChange={own.setOwn} data-testid="own-proofs" />
                 </div>
