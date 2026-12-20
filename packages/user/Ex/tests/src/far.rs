@@ -297,6 +297,105 @@ fn an_order_worse_than_the_pool_never_changes_a_cover() {
     }
 }
 
+/// NO FALSE EVENT 19 (the model's
+/// `under_the_service_rule_a_far_ask_says_no_shortfall`, the sale alone):
+/// the same state, with nothing on the book and with an ask of 3,000 at
+/// the grid's top. Tak sells 1,000 base at the spot: its K1 makes two
+/// steps that sell nothing and SAYS NO SHORTFALL, then K1a ends the sale
+/// before its first leg (`covers` 2, `stopped` 2, nothing moved); the
+/// model's answer is the same with the ask as without.
+///
+/// THE SALE IS SENT BY HAND (the driver plays the state before it), so
+/// that what is asked FIRST is the event: a service with the reading
+/// before 19 Dec makes no step there and says event 19 with ann's WHOLE
+/// debt, 63,760, as the shortfall, for a position worth more than it owes.
+#[test]
+fn a_far_ask_says_no_shortfall() {
+    let mut without: Option<Value> = None;
+    for far_ask in [false, true] {
+        let what = if far_ask {
+            "an ask at the grid's top"
+        } else {
+            "no ask"
+        };
+        let mut steps = short();
+        let exit_paid = 5 + steps.len() + 2;
+        steps.extend(out_and_exit());
+        if far_ask {
+            steps.push(at(1600, "mal", "placeLimit", ask(3_000, TOP, "1")));
+        }
+        steps.push(at(1601, "tak", "take", take(0, 1, 1_000, ANY_SELL)));
+        let play = market(steps);
+        let (mut answers, off) = modelled(&play, exit_paid);
+        // The model's sale: two empty steps, no shortfall, nothing sold; the same with the ask.
+        let mut last = answers["steps"]
+            .as_array_mut()
+            .unwrap()
+            .pop()
+            .expect("the sale");
+        let sold = last["expect"].take();
+        assert_eq!(
+            (
+                &sold["refused"],
+                &sold["result"]["covers"],
+                &sold["result"]["stopped"],
+                sold["transfers"].as_array().map(|t| t.len()),
+                events_named(&sold, "covered"),
+                events_named(&sold, "coverShort"),
+            ),
+            (&Value::Null, &json!(2), &json!(2), Some(0), 2, 0),
+            "{what}: the model's sale: {sold}"
+        );
+        match &without {
+            None => without = Some(sold["result"].clone()),
+            Some(result) => assert_eq!(result, &sold["result"], "{what} changes the model's sale"),
+        }
+        // The state, by the driver; then the sale.
+        let (b, people) = played(&answers, off, what);
+        let tak = acct(people.name("tak").unwrap());
+        super::events::taken2(&b.chain);
+        b.chain.start_block_at(BlockTime::from_ticks(SHIFT + 1601));
+        let sale = crate::Wrapper::pack_from(tak).take(
+            1,
+            0,
+            1,
+            1_000,
+            crate::Ratio {
+                quote: 1,
+                base: u64::MAX,
+            },
+            0,
+        );
+        let trace = push(&b.chain, sale);
+        b.chain.finish_block();
+        let said = super::events::taken2(&b.chain);
+        let named = |name: &str| -> Vec<&Value> {
+            said.iter()
+                .map(|(_, _, e)| e)
+                .filter(|e| e["name"] == name)
+                .collect()
+        };
+        assert_eq!(
+            named("coverShort"),
+            Vec::<&Value>::new(),
+            "{what}: A FALSE EVENT 19: a shortfall is said of a position worth more than it owes"
+        );
+        assert_eq!(named("covered").len(), 2, "{what}: K1's two steps");
+        assert_eq!(refusal(&trace), None, "{what}");
+        let result = super::driver2::returned::<crate::TakeResult>(&trace)
+            .map(|t| super::driver2::take_json(&t))
+            .expect("the sale's answer");
+        assert!(
+            super::driver::same(&sold["result"], &result),
+            "{what}: the sale answers {result}, the model {}",
+            sold["result"]
+        );
+        let mut sent = Vec::new();
+        collect(&trace.action_traces, &mut sent);
+        assert!(sent.is_empty(), "{what}: the sale moved {sent:?}");
+    }
+}
+
 /// The play of ruling B's other side and of ruling D (the model's
 /// `a_level_whose_figures_would_not_fit_is_no_level_for_a_cover`): ann's
 /// short; mal asks 100,000 base at 99.5; tak buys 60,000 up to that price

@@ -1536,6 +1536,10 @@ the margin limit; the provider leaves; one clock step leaves the pool at its bas
   at the grid's top, at 10,000,000, at 600,000, and 100,000 at 105. In each `cover` answers 2 with
   two steps that sell nothing, a spot sale's K1 makes the same two and K1a ends the sale, and no
   event 19 is said; the model's answers of the cover and of the sale are THE SAME in all five.
+- `a_far_ask_says_no_shortfall` (the same model test, the sale alone): with nothing on the book and
+  with the ask at the grid's top, a spot sale of 1,000 base is sent BY HAND on the state the driver
+  played, so that the first thing asked is the event: no event 19; then K1's two steps that sell
+  nothing, the model's answer (`covers` 2, `stopped` 2), nothing moved.
 - `a_level_the_pools_price_has_reached_is_taken`: an ask at 99.5 that a take has brought the
   pool's price to; at the floor `cover` buys 24,919 atoms of it for 2,479,441.
 - `a_level_whose_figures_would_not_fit_is_no_level_for_a_cover`: that state with ONE THING SET BY
