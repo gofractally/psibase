@@ -3,7 +3,7 @@
 `ethbridge`: ETH held in a 2-of-3 vault on Ethereum, a token here, every
 deposit and payment proven through the Ethereum relay.
 
-Owner: unassigned. State: needs work (see the end). Not installed by default.
+Owner: btc-eth session. State: needs work (see the end). Not installed by default.
 Brought from `claude/ethbridge-stack-4` (3a94d28640) onto today's ledger.
 
 ```

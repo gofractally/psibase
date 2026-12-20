@@ -4,7 +4,7 @@
 something happened on Ethereum (the Ethereum bridge). A service other apps
 depend on; it has no page.
 
-Owner: unassigned. State: live. Not installed by default.
+Owner: btc-eth session. State: live. Not installed by default.
 
 ```
 apps/eth-relay/
