@@ -1,0 +1,205 @@
+/* THE MARKETS HOME and the market menu (components/markets.tsx). The exchange's own palette and type (ex.css): the one
+   colour added is a star's. Up and down are never said by colour alone: an arrow and a sign go with it. */
+:root{--star:#c08400}
+@media (prefers-color-scheme:dark){
+  :root:not([data-scheme=light]){--star:#f0c14b}
+}
+:root[data-scheme=dark]{--star:#f0c14b}
+
+/* ---- a token's disc, a change, a line, a star ---- */
+.disc{--d:28px;flex:none;display:inline-grid;place-items:center;width:var(--d);height:var(--d);border-radius:50%;color:#fff;
+  font-weight:700;font-size:calc(var(--d)*.46);line-height:1;overflow:hidden;user-select:none}
+img.disc{display:inline-block;object-fit:cover}
+/* a pool's shares: its two tokens, small, one over the other */
+.disc.pool{position:relative;overflow:visible;background:none}
+.disc.pool>.disc{position:absolute;left:0;top:0}
+.disc.pool>.disc+.disc{left:auto;top:auto;right:0;bottom:0;box-shadow:0 0 0 1.5px var(--panel)}
+.discs{flex:none;display:inline-flex;align-items:center}
+.discs>.disc+.disc{margin-left:calc(var(--d)*-.22);box-shadow:0 0 0 2px var(--panel)}
+.discs>.disc.pool+.disc{margin-left:calc(var(--d)*-.1)}
+
+.arr{flex:none;width:9px;height:9px;fill:currentColor}
+.chg{display:inline-flex;align-items:center;gap:4px;font-weight:600;white-space:nowrap}
+.chg.up{color:var(--up-ink)} .chg.down{color:var(--down-ink)} .chg.flat{color:var(--ink2)} .chg.none{color:var(--ink3);font-weight:500}
+
+.spark{display:block;width:100%;height:100%;overflow:visible}
+.spark.up{color:var(--up)} .spark.down{color:var(--down)} .spark.flat,.spark.none{color:var(--ink3)}
+.spark .ln{fill:none;stroke:currentColor;stroke-width:1.75;stroke-linejoin:round;stroke-linecap:round;vector-effect:non-scaling-stroke}
+.spark .area{fill:currentColor;opacity:.1}
+.spark .base{stroke:currentColor;stroke-width:1;stroke-dasharray:2 3;opacity:.5;vector-effect:non-scaling-stroke}
+
+.star{flex:none;display:inline-grid;place-items:center;width:40px;height:40px;border-radius:50%;color:var(--ink3)}
+.star svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linejoin:round}
+.star:hover:not(:disabled){background:var(--chip);color:var(--ink)}
+.star[aria-pressed=true],.star[aria-pressed=true]:hover:not(:disabled){color:var(--star)}
+.star[aria-pressed=true] svg{fill:currentColor}
+.star:disabled{cursor:default}
+/* a star that is kept for the person (orders, shares, a position): a small lock on it */
+.star{position:relative}
+.star svg.lock{position:absolute;left:50%;top:50%;width:11px;height:11px;margin:2px 0 0 3px;fill:var(--ink2);stroke:none;filter:drop-shadow(0 0 1.5px var(--panel)) drop-shadow(0 0 1.5px var(--panel))}
+.star svg.lock .bow{fill:none;stroke:var(--ink2);stroke-width:1.5}
+.tag.mine{margin-left:6px;padding:1px 7px;font-size:11px;font-weight:550;box-shadow:inset 0 0 0 1px var(--line)}
+.ttl small>.tag.mine:first-child{margin-left:0}
+
+.ttl{min-width:0;display:flex;flex-direction:column;line-height:1.25;text-align:left}
+.ttl b{font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ttl small{display:flex;align-items:center;flex-wrap:wrap;row-gap:2px;min-width:0;font-size:12px;font-weight:400;color:var(--ink3);white-space:nowrap}
+
+/* ---- the home ---- */
+#app[data-at=home]{display:block}
+#app[data-at=home]>*+*{margin-top:8px}
+#hometop{display:flex;align-items:center;gap:10px;padding:6px 12px;min-height:58px}
+#hometop h1{margin:0;font-size:20px;font-weight:650;letter-spacing:-.01em}
+#hometop .count{padding:2px 9px;border-radius:999px;background:var(--chip);color:var(--ink2);font-size:12px;font-weight:550}
+#hometop #live{margin-left:auto}
+
+#tiles{display:grid;grid-template-columns:repeat(var(--tiles,3),minmax(0,1fr));gap:8px}
+#tilepick{display:none}
+.tile .phead{min-height:38px}
+.tile .phead small{font-size:11px;color:var(--ink3)}
+.trow{display:grid;grid-template-columns:auto minmax(0,1fr) auto 74px;gap:8px;align-items:center;width:100%;min-height:48px;padding:0 12px;text-align:left}
+.trow+.trow{border-top:1px solid var(--line2)}
+.trow:hover{background:var(--line2)}
+.trow .ttl b{font-size:13px}
+.trow .ttl small{font-size:11.5px}
+.trow .val{font-size:13px;font-weight:550;white-space:nowrap;text-align:right}
+.trow .chg{justify-content:flex-end;font-size:13px}
+.val em,table.mk em{font-style:normal;font-weight:400;color:var(--ink3);font-size:12px}
+
+#hometools{display:flex;align-items:center;gap:8px 12px;padding:6px 12px;flex-wrap:wrap}
+.pills{display:flex;gap:4px;flex-wrap:wrap;min-width:0}
+.pills button{display:inline-flex;align-items:center;gap:6px;min-height:40px;padding:0 14px;border-radius:999px;font-size:13.5px;font-weight:550;color:var(--ink2);white-space:nowrap}
+.pills button:hover{background:var(--chip);color:var(--ink)}
+.pills button[aria-pressed=true]{background:color-mix(in srgb,var(--accent) 15%,transparent);color:var(--accent);font-weight:650}
+.pills .s{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linejoin:round}
+.pills button[aria-pressed=true] .s{fill:currentColor}
+.search{display:flex;align-items:center;gap:8px;flex:0 1 250px;min-width:150px;min-height:40px;margin-left:auto;padding:0 14px;border:1px solid var(--line);border-radius:999px;background:var(--field);cursor:text}
+.search:focus-within{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 25%,transparent)}
+.search svg{flex:none;width:16px;height:16px;color:var(--ink3)}
+.search input{flex:1;min-width:0;height:38px;padding:0;border:0;outline:0;background:none;font-size:14px}
+.search input::placeholder{color:var(--ink3)}
+#homeview button{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 12px}
+#homeview svg{width:15px;height:15px}
+#homebody .empty{min-height:240px}
+#homebody .empty svg{width:40px;height:40px}
+
+/* layout a: a shelf an asset, a card a market */
+#groups{display:grid;gap:8px;grid-auto-flow:row dense;align-items:start}
+.group{min-width:0;padding:8px;border:1px solid var(--line);border-radius:14px}
+.group h3{display:flex;align-items:center;gap:8px;min-height:30px;margin:0 0 8px;padding:0 4px;font-size:14.5px;font-weight:650}
+.group h3 b{font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.group h3 small{font-size:12px;font-weight:500;color:var(--ink3)}
+.group h3 .n{margin-left:auto;font-size:12px;font-weight:500;color:var(--ink3);white-space:nowrap}
+.cards{display:grid;gap:8px}
+/* layout b: a card an asset */
+#assets{display:grid;gap:8px;grid-template-columns:repeat(auto-fill,minmax(288px,1fr));align-items:start}
+
+.card{position:relative;display:flex;flex-direction:column;min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:10px}
+.card:hover{border-color:var(--ink3)}
+.card .open{display:block;width:100%;min-width:0;padding:10px 12px 0;text-align:left;border-radius:10px 10px 0 0}
+.card .head{display:flex;align-items:center;gap:10px;min-height:40px;padding-right:26px}
+.card .ttl b{font-size:14.5px}
+.card .px{display:flex;align-items:baseline;gap:6px;margin-top:10px}
+.card .px b{font-size:22px;font-weight:650;letter-spacing:-.01em;white-space:nowrap}
+.card .px em{font-style:normal;font-size:12px;color:var(--ink3);white-space:nowrap}
+.card .day{margin-left:auto;display:inline-flex;align-items:baseline;gap:5px}
+.card .day .chg{font-size:14px}
+.card .day small{font-size:11px;color:var(--ink3)}
+.sparkbox{position:relative;display:block;height:46px;margin-top:8px}
+.sparkbox i{position:absolute;inset:0;display:grid;place-items:center;font-style:normal;font-size:12px;color:var(--ink3)}
+.card .stats{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1.25fr) minmax(0,.7fr);gap:8px;margin:10px 0}
+.card .stats .stat b{font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card .star{position:absolute;top:10px;right:6px}
+.acts{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:0 12px 12px}
+.buy,.sell{min-height:40px;border-radius:8px;font-weight:650}
+.buy{background:var(--up-soft);color:var(--up-ink)} .buy:hover{background:var(--up);color:#fff}
+.sell{background:var(--down-soft);color:var(--down-ink)} .sell:hover{background:var(--down);color:#fff}
+
+.card.asset .ttl b{font-size:16px}
+.card.asset .open+.star+.quotes+.open{padding-top:0;border-radius:0}
+.quotes{display:flex;flex-wrap:wrap;gap:4px;padding:8px 12px 0}
+.quotes button{display:inline-flex;align-items:center;gap:5px;min-height:30px;padding:0 10px;border-radius:999px;background:var(--chip);color:var(--ink2);font-size:12.5px;font-weight:600}
+.quotes button small{font-size:11px;font-weight:500;color:var(--ink3)}
+.quotes button.up .arr{color:var(--up-ink)} .quotes button.down .arr{color:var(--down-ink)}
+.quotes button:hover{color:var(--ink)}
+.quotes button[aria-pressed=true]{background:var(--ink);color:var(--panel)}
+.quotes button[aria-pressed=true] small,.quotes button[aria-pressed=true] .arr{color:inherit}
+
+/* the list */
+#mklist{overflow:clip}
+table.mk th{height:40px;padding-top:0;padding-bottom:0}
+table.mk th button{display:inline-flex;align-items:center;gap:4px;min-height:40px;font-size:11px;font-weight:500;color:var(--ink3);white-space:nowrap}
+table.mk th button:hover{color:var(--ink)}
+table.mk th[aria-sort=ascending] button,table.mk th[aria-sort=descending] button{color:var(--ink);font-weight:650}
+table.mk th .arr{width:8px;height:8px}
+table.mk td{height:58px}
+table.mk tbody tr{cursor:pointer}
+table.mk tbody tr:hover{background:var(--line2)}
+table.mk tbody tr:last-child td{border-bottom:0}
+table.mk .st{width:46px;padding:0 0 0 6px}
+table.mk .rk{width:30px;padding-left:0;padding-right:4px;color:var(--ink3);text-align:right}
+table.mk th.nm,table.mk td.nm{text-align:left}
+.mkname{display:flex;align-items:center;gap:10px;min-height:44px;min-width:0;max-width:100%;text-align:left}
+.mkname .ttl b{font-size:14px}
+table.mk td.pr{font-weight:600}
+table.mk th.sp{width:128px}
+table.mk td.sp .spark{width:104px;height:34px;margin-left:auto}
+table.mk td.go{width:1%;padding-right:12px}
+table.mk td.go .buy{min-height:36px;padding:0 18px}
+
+/* ---- the market menu, and the strip's star ---- */
+#pick .pairbox{display:flex;flex-direction:column;align-items:flex-start;line-height:1.15;text-align:left}
+#pick .pairbox small{font-size:11px;font-weight:500;color:var(--ink3)}
+#strip>.star{margin-left:-16px;margin-right:-8px}
+#strip #picker{width:min(440px,calc(100vw - 24px));max-height:min(74vh,640px);overflow:auto}
+#picker .all{display:flex;align-items:center;gap:10px;width:100%;min-height:46px;padding:0 10px;border-radius:8px;font-weight:600;text-align:left}
+#picker .all svg{width:18px;height:18px;color:var(--ink2)}
+#picker .all:hover{background:var(--chip)}
+#picker .all .chev{width:7px;height:7px;margin:0 6px 0 auto;border:solid var(--ink3);border-width:1.6px 1.6px 0 0;transform:rotate(45deg)}
+#picker h4{margin:6px 0 2px;padding:10px 10px 4px;border-top:1px solid var(--line2);font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--ink3)}
+#picker .frow{display:flex;align-items:center;border-radius:8px}
+#picker .frow:hover,#picker .frow:has([aria-current=true]){background:var(--chip)}
+#picker .frow .star{width:40px;height:44px}
+#picker .frow .row{flex:1;min-width:0;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;min-height:54px;padding:0 10px 0 2px;background:none}
+#picker .frow .row span{text-align:left}
+#picker .frow .row .ttl b{font-weight:600}
+#picker .frow .row .num{display:flex;flex-direction:column;align-items:flex-end;line-height:1.3;font-weight:550}
+#picker .frow .row .num .chg{font-size:12px}
+
+@media (max-width:700px){
+  #app[data-at=home]>*+*{margin-top:0}
+  #hometop{padding:6px 10px;border-top:0}
+  #tiles{display:block}
+  #tilepick{display:flex;margin:8px}
+  #tilepick button{flex:1;padding:0 6px}
+  .tile[data-shown=false]{display:none}
+  .tile .phead{display:none}
+  #hometools{padding:8px;margin-top:8px!important}
+  .pills button{min-height:44px}
+  .search{flex:1 1 150px;min-height:46px;margin-left:0}
+  .search input{height:44px;font-size:16px}
+  #homeview button{min-height:44px}
+  #homebody{padding:8px 8px 0}
+  #homebody:has(#mklist){padding:8px 0 0}
+  #groups{gap:14px}
+  .group{padding:0;border:0;border-radius:0}
+  .group h3{padding:0 4px}
+  .card .star{top:8px;right:4px;width:44px;height:44px}
+  .card .head{padding-right:34px}
+  .buy,.sell{min-height:44px}
+  .quotes button{min-height:44px;padding:0 14px}
+  /* the list on a narrow window: star, market, price over its change. (Its line is on the cards.) */
+  table.mk{table-layout:fixed}
+  table.mk th.st{width:50px} table.mk .sp{display:none}
+  table.mk th:nth-child(4){width:128px}
+  table.mk .st{padding-left:4px} table.mk .st .star{width:44px;height:44px}
+  table.mk td{height:64px}
+  table.mk td.pr{white-space:normal;line-height:1.3}
+  table.mk td.pr .chg{font-size:12px;justify-content:flex-end}
+  table.mk th button{min-height:44px;min-width:44px}
+  table.mk th:not(.nm) button{justify-content:flex-end}
+  .mkname .ttl b{white-space:normal}
+  #strip>.star{width:44px;height:44px;margin-left:-12px;margin-right:-6px}
+  #strip #picker{left:8px;width:calc(100vw - 16px)}
+  #picker .frow .star{width:44px}
+}

@@ -74,7 +74,13 @@ export type Pair = { base: Quantity; quote: Quantity };
 /** Every live answer carries these. */
 export type Stamp = { block: number; live: boolean };
 
-export type TokenInfo = { id: TokenId; name: string | null; precision: number; listable: boolean };
+/**
+ * `name`: the token's HANDLE, its true identifier among people; null: it has none (a pool's shares, named by their market).
+ * HOW A TOKEN IS NAMED (the owner, 2026-12-20; lib/markets.ts `named`): the person's `own` private name for it where they
+ * have one, else the issuer's `display` name, else the handle; the handle is shown near a name that is not it. `icon`:
+ * the issuer's picture (an address); none: a lettered disc. The three are answered by the dummy only so far.
+ */
+export type TokenInfo = { id: TokenId; name: string | null; precision: number; listable: boolean; display?: string | null; own?: string | null; icon?: string | null };
 
 export type Pool = { base: Quantity; quote: Quantity; fee_base: Quantity; fee_quote: Quantity; shares: Quantity };
 export type Market = {
@@ -419,3 +425,27 @@ export interface Stage2Hooks {
 }
 
 export interface ExHooks extends PluginQueries, PluginIntents, PageHooks, Stage2Hooks {}
+
+// =============================================================== PART 4
+// THE MARKETS HOME (phase 1, 2026-12-20: a mock-up over the dummy hooks). What the home asks beside the list of
+// markets. NOT PART OF `ExHooks` YET: the live hooks do not answer these, and the home draws a figure only where
+// it is answered (lib/markets.ts `home`). Nothing here is a figure the exchange does not have: a market's 24 hours
+// are its hourly candles (the index keeps 1,440 of each interval and counts the trades of each), its 7 days its
+// daily ones. No market cap, no supply, no sentiment.
+
+/**
+ * One market's figures for a list of markets. "24 hours": the open hour and the 23 before it. `line`: the price at
+ * the close of each of them, oldest first, an hour without a trade at the price before it; empty: never traded.
+ * `was_24h`, `was_7d`: the last price 24 hours and 7 days ago; null: no trade that old. `volume`: traded in the 24
+ * hours, of each token; `trades`: how many trades.
+ */
+export type MarketStat = { market: MarketId; line: Ratio[]; was_24h: Ratio | null; was_7d: Ratio | null; volume: Pair; trades: number };
+
+export interface HomeHooks {
+    /** By id and paged as `markets` is. */
+    market_stats(first: number, after: string | null): Live<MarketStat[]>;
+    /** The markets the person starred: a setting of theirs. Nobody signed in: none. */
+    favourites: Live<MarketId[]>;
+    /** A star set or taken off. No transaction: nothing is signed. */
+    set_favourite(market: MarketId, on: boolean): Promise<Receipt>;
+}

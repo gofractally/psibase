@@ -4,19 +4,22 @@
 import { useMemo, useState } from "react";
 
 import type { Level, MarginMarket, Market, Order, OrderExtra, Stamp } from "../hooks";
+import { type Favs, pairNamed } from "../lib/markets";
 import { about, clock, fixed, pct, shortStamp, trim, units } from "../lib/num";
 import { levelBase } from "../lib/pool";
 import { useLive, useNarrow } from "../lib/use";
-import { pairName, prices, tokenLabel, usePage } from "../view";
+import { prices, tokenLabel, usePage } from "../view";
 import { DepthChart, PoolChart, PriceChart, RateChart } from "./charts";
+import { MarketMenu, Star } from "./markets";
 
 export const INTERVALS: [number, string][] = [[60, "1m"], [300, "5m"], [900, "15m"], [3600, "1h"], [14400, "4h"], [86400, "1d"]]; // prettier-ignore
 export type ChartMode = "price" | "depth" | "rate" | "pool";
 
 // ------------------------------------------------------------------ strip
-export function Strip({ market, stamp, punit, margin, marginMode }: { market: Market; stamp: Stamp | undefined; punit: number; margin: MarginMarket | null; marginMode: boolean }) {
-    const page = usePage(), px = prices(market); // prettier-ignore
-    const [picking, setPicking] = useState(false);
+export function Strip({ market, stamp, punit, margin, marginMode, favs, toHome }: { market: Market; stamp: Stamp | undefined; punit: number; margin: MarginMarket | null; marginMode: boolean; favs: Favs; toHome: () => void }) {
+    const page = usePage(), px = prices(market), pair = pairNamed(market, page.markets); // prettier-ignore
+    // (`?menu=open`: the mock shows the menu as it opens)
+    const [picking, setPicking] = useState(() => typeof location !== "undefined" && new URLSearchParams(location.search).get("menu") === "open");
     // since the service's day began (00:00 UTC, said in the device's time): the last price against the last one before it, and the day's candle
     const day = market.day, was = market.prev_close ? px.ratio(market.prev_close) : 0, clockNow = page.hooks.now(); // prettier-ignore
     const since = day?.start ?? clockNow - (clockNow % 86400);
@@ -27,9 +30,10 @@ export function Strip({ market, stamp, punit, margin, marginMode }: { market: Ma
     return (
         <section className="panel" id="strip">
             <button id="pick" aria-haspopup="listbox" aria-expanded={picking} onClick={() => setPicking(!picking)}>
-                <span id="pair">{pairName(market, page.markets)}</span>
+                <span className="pairbox"><span id="pair">{pair.title}</span>{pair.handles && <small>{pair.handles}</small>}</span>
                 <span className="car" />
             </button>
+            <Star market={market.id} favs={favs} />
             <div id="last" className={up ? "up" : "down"}>{px.text(px.last)}</div>
             <div className="stat" id="today" title={"Since " + shortStamp(since)}><small>Today</small><b id="chg" className={up ? "up" : "down"}>{(up ? "▲ +" : "▼ ") + (change / 1e4).toFixed(2) + "%"}</b></div>
             <div className="stat wideonly"><small>High</small><b id="hi">{high === null ? "—" : px.text(high)}</b></div>
@@ -55,17 +59,10 @@ export function Strip({ market, stamp, punit, margin, marginMode }: { market: Ma
             </div>
             {picking && (
                 <div id="picker" role="listbox">
-                    {page.markets.map((m) => {
-                        const p = prices(m), of = m.side_pool_of !== null ? page.markets.find((x) => x.id === m.side_pool_of) : undefined; // prettier-ignore
-                        return (
-                            <button key={m.id} className="row" role="option" aria-selected={m.id === market.id} aria-current={m.id === market.id} data-mk={m.id} onClick={() => { setPicking(false); page.go(m.id); }}>
-                                <b>{pairName(m, page.markets)}{of && <span className="sidetag">Side pool of {pairName(of, page.markets)}</span>}</b>
-                                <span>{p.text(p.last)}</span>
-                                <span className="dim">{pct(m.fee_ppm)}</span>
-                            </button>
-                        ); // prettier-ignore
-                    })}
-                    <button className="new" id="newmk" onClick={() => { setPicking(false); if (page.user) page.open({ kind: "new" }); else page.hooks.sign_in(); }}>+ New market</button>
+                    <MarketMenu
+                        current={market.id} favs={favs} pick={(m) => { setPicking(false); page.go(m); }} toHome={() => { setPicking(false); toHome(); }}
+                        newMarket={() => { setPicking(false); if (page.user) page.open({ kind: "new" }); else page.hooks.sign_in(); }}
+                    />
                 </div>
             )}
         </section>

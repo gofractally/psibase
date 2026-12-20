@@ -17,7 +17,8 @@ type Happy = { happyDOM: { setURL(url: string): void } };
 
 let root: Root | null = null;
 async function page(query: string) {
-    (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&" + query);
+    // (These are the tests of a MARKET's page, on the four markets: the address names one unless the test's own does. The markets home is not tested yet.)
+    (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&" + query + "&market=1&markets=few");
     vi.resetModules();
     const { App } = await import("./app");
     document.body.innerHTML = '<div id="root"></div>';

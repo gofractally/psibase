@@ -12,9 +12,12 @@ import { zoomFor } from "./components/charts";
 import { NewMarket, Sheets } from "./components/dialogs";
 import { OrderForm } from "./components/form";
 import { Book, ChartPanel, type ChartMode, Details, Strip, Trades } from "./components/market";
-import type { Level, MarketId, Mode, OrderId, Price, Receipt, Settings } from "./hooks";
+import { MarketsHome } from "./components/markets";
+import type { Level, MarketId, Mode, OrderId, Price, Receipt, Settings, Side } from "./hooks";
 import { accountKey } from "./lib/account";
 import { HistoryPages, first, isUnread, rowsOf } from "./lib/history";
+import { type Favs, autoFavourites, home } from "./lib/markets";
+import { type Place, readPlace, writePlace } from "./lib/place";
 import { useLive, useNarrow } from "./lib/use";
 import { type Page, PageContext, type Pending, type Sheet, words } from "./view";
 
@@ -22,6 +25,7 @@ type NarrowTab = "chart" | "book" | "trades" | "order" | "account";
 const NTABS: [NarrowTab, string][] = [["chart", "Chart"], ["book", "Book"], ["trades", "Trades"], ["order", "Order"], ["account", "Account"]]; // prettier-ignore
 const DEFAULTS: Settings = { scheme: "auto", default_expiry: null, tolerance: 5000 };
 const NO_FEATURES = { stage2: false };
+const NO_STARS: MarketId[] = [];
 const asked = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
 const oneOf = <T extends string>(v: string | null, all: readonly T[], or: T): T => (all.includes(v as T) ? (v as T) : or);
 
@@ -36,7 +40,25 @@ export function App() {
     const who = accountKey(user);
     const narrow = useNarrow();
 
-    const [marketId, setMarketId] = useState<MarketId | null>(() => (asked.get("market") ? Number(asked.get("market")) : null));
+    // WHERE THE PAGE IS: the markets home, or a market (lib/place.ts: the address says which, and Back returns).
+    const [place, setPlace] = useState<Place>(readPlace);
+    const marketId = place.market;
+    const go = useCallback((market: MarketId | null, side: Side | null = null) => {
+        if (side || readPlace().market !== market) {
+            writePlace({ market, side });
+            // (another place is read from its top)
+            if (typeof scrollTo === "function") scrollTo(0, 0);
+        }
+        setPlace({ market, side });
+        // (narrow: the order form is a tab of its own)
+        if (side) setNtab("order");
+    }, []);
+    const setMarketId = useCallback((market: MarketId) => go(market), [go]);
+    useEffect(() => {
+        const read = () => setPlace(readPlace());
+        addEventListener("popstate", read);
+        return () => removeEventListener("popstate", read);
+    }, []);
     const [ntab, setNtab] = useState<NarrowTab>(() => oneOf(asked.get("tab"), ["chart", "book", "trades", "order", "account"], "chart"));
     const [atab, setAtab] = useState<AccountTab>(() => oneOf(asked.get("atab"), ["orders", "positions", "balances", "lending", "history", "pool"], "orders"));
     const [chart, setChart] = useState<ChartMode>(() => oneOf(asked.get("view"), ["price", "depth", "pool", "rate"], "price"));
@@ -52,7 +74,7 @@ export function App() {
     const [toast, setToast] = useState<{ text: string; n: number } | null>(null);
     const [wanted, setWanted] = useState<{ base: number; quote: number; fee: number } | null>(null);
 
-    const market = markets?.find((m) => m.id === marketId) ?? markets?.[0] ?? null;
+    const market = (marketId !== null && markets?.find((m) => m.id === marketId)) || null;
     const id = market?.id ?? null;
     const stage2 = features.stage2;
     const book = useLive(`book:${id}`, id !== null ? () => hooks.book(id) : null) ?? [];
@@ -69,6 +91,23 @@ export function App() {
     const tail = useLive(`history:${who}`, user ? () => hooks.history(null, null, null, HISTORY_PAGE, null) : null);
     const unread = tail && isUnread(tail) ? tail.unread : null;
     const kept = useLive(`kept:${who}`, user ? () => hooks.history_state : null) ?? { behind: false, failed: null };
+
+    // THE PERSON'S FAVOURITES: the markets they starred (a setting of theirs), and by themselves the markets in which
+    // they have orders, shares of the pool or a position.
+    const stars = useLive(`stars:${who}`, user && home.favourites ? () => home.favourites! : null) ?? NO_STARS;
+    const auto = autoFavourites(markets ?? [], orders, balances, positions);
+    const favs: Favs = {
+        stars, auto, signedIn: !!user,
+        toggle(m) {
+            if (!user) return hooks.sign_in();
+            if (!auto.has(m)) void home.set_favourite?.(m, !stars.includes(m));
+        },
+    }; // prettier-ignore
+    // A market opened by a card's Sell (or Buy): the order form is on that side. (The form keeps its side itself.)
+    const side = market ? place.side : null;
+    useEffect(() => {
+        if (side) document.querySelector<HTMLButtonElement>(`#form .sides .${side === "SELL" ? "s" : "b"}:not([aria-pressed=true])`)?.click();
+    }, [side, market?.id]);
 
     // Dark, light or the device's: the person's setting.
     useEffect(() => {
@@ -101,7 +140,7 @@ export function App() {
         if (!made) return;
         setMarketId(made.id);
         setWanted(null);
-    }, [wanted, markets]);
+    }, [wanted, markets, setMarketId]);
 
     const hide = useRef<ReturnType<typeof setTimeout> | null>(null);
     const say = useCallback((text: string) => {
@@ -137,14 +176,14 @@ export function App() {
             goWhenListed: (base, quote, fee) => setWanted({ base, quote, fee }),
             open: setSheet,
         }),
-        [features, settings, user, markets, say],
+        [features, settings, user, markets, say, setMarketId],
     );
 
     const toasted = toast && <div id="toast" role="status" key={toast.n}>{toast.text}</div>;
     // (No answer yet: nothing is said of the markets.)
     if (!markets) return <main id="app" data-ntab={ntab} />;
     // A NETWORK WITH NO MARKET YET: said, with the one thing to do about it.
-    if (!market)
+    if (!markets.length)
         return (
             <PageContext.Provider value={page}>
                 <main id="app" data-markets="none">
@@ -160,6 +199,15 @@ export function App() {
                 {toasted}
             </PageContext.Provider>
         ); // prettier-ignore
+    // THE HOME: the markets, until one is chosen.
+    if (!market)
+        return (
+            <PageContext.Provider value={page}>
+                <MarketsHome favs={favs} stamp={stamp} go={go} />
+                {sheet?.kind === "new" && <NewMarket close={() => setSheet(null)} balances={balances} listed={listed} />}
+                {toasted}
+            </PageContext.Provider>
+        );
 
     const pick = (l: Level) => {
         setPicked((p) => ({ price: l.price, n: (p?.n ?? 0) + 1 }));
@@ -182,7 +230,7 @@ export function App() {
     return (
         <PageContext.Provider value={page}>
             <main id="app" data-ntab={ntab} data-stage2={stage2 ? "on" : "off"}>
-                <Strip market={market} stamp={stamp} punit={punit} margin={margin} marginMode={mode === "MARGIN"} />
+                <Strip market={market} stamp={stamp} punit={punit} margin={margin} marginMode={mode === "MARGIN"} favs={favs} toHome={() => go(null)} />
                 <nav id="ntabs" aria-label="Sections">
                     {NTABS.map(([t, text]) => <button key={t} data-ntab={t} aria-pressed={t === ntab} onClick={() => setNtab(t)}>{text}</button>)}
                 </nav>
