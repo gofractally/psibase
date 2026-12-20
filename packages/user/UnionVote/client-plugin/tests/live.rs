@@ -1245,3 +1245,42 @@ fn a_host_with_no_stamped_read_is_asked_the_plain_way() {
         );
     }
 }
+
+// FAULT: with nobody signed in a union or a motion, which anybody may read, is not read; somebody is said to be
+// the reader; it says it is kept current; `check` refuses or reads nothing.
+#[test]
+fn what_is_public_is_answered_with_nobody_signed_in() {
+    let mut world = World::start("");
+    let (union, motion) = (union_query("tradeunion"), motion_query("2"));
+    let (a, b) = (world.open(&union), world.open(&motion));
+    let item = world.item(a);
+    let said = union.field(&item.answer, "union");
+    assert_eq!(
+        (&said["account"], &said["totalVotes"], &said["yours"]),
+        (&json!("tradeunion"), &json!(48), &json!(0))
+    );
+    let you: Vec<bool> = said["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|member| member["you"].as_bool().unwrap())
+        .collect();
+    assert_eq!(you, [false, false, false]);
+    assert!(!item.followed);
+    let item = world.item(b);
+    let said = motion.field(&item.answer, "motion");
+    assert_eq!(
+        (&said["id"], &said["yes"], &said["voted"], &said["youMoved"]),
+        (&json!("2"), &json!(20), &json!(""), &json!(false))
+    );
+    // (The motion is one the union lists: it was read with its union.)
+    assert_eq!(world.read(), ["union tradeunion"]);
+    // Nothing is followed for nobody.
+    assert_eq!(world.subscriptions.len(), 0);
+    // A view says to read again: what is held is, and a vote since then is seen.
+    world.motions[1].votes.push((HASHED, true));
+    assert_eq!(world.check(), Ok(()));
+    assert_eq!(world.read(), ["union tradeunion"]);
+    let again = motion.field(&world.item(b).answer, "motion");
+    assert_eq!(again["yes"], json!(36));
+}

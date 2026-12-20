@@ -296,7 +296,8 @@ async fn evaluate(query: &[u8], opened: &Cell<bool>) -> Result<Live> {
     let mut root = query::Root::of(&user);
     let mut answer = psio::graphql::service::answer(&root, query, &limits);
     let needs = root.needs();
-    if !needs.is_empty() && !user.is_empty() {
+    // (With nobody signed in too: a union and a motion are public.)
+    if !needs.is_empty() {
         picture::ensure(&user, &needs).await;
         root = query::Root::of(&user);
         answer = psio::graphql::service::answer(&root, query, &limits);
@@ -332,11 +333,7 @@ impl ApiHandler for UnionVote {
     }
 
     async fn check(&self) -> Result<()> {
-        let user = host::user();
-        if user.is_empty() {
-            return Err(Error::of(kind::NOT_SIGNED_IN, "sign in first"));
-        }
-        picture::check(&user).await
+        picture::check(&host::user()).await
     }
 
     async fn unions(&self) -> Result<Vec<Union>> {

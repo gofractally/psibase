@@ -558,8 +558,9 @@ async fn load_mine(user: u64, name: &str) -> Result<()> {
 /// Has `needs` read, each once: one that is being read already is left to
 /// that read. `name`: the signed-in account as the host says it.
 pub async fn ensure(name: &str, needs: &BTreeSet<Need>) {
+    // (0: nobody is signed in. What is public is read for nobody too.)
     let user = account_number(name).unwrap_or(0);
-    if user == 0 || with(|held| held.user != user) {
+    if with(|held| held.user != user) {
         return;
     }
     let mut read = false;
@@ -599,9 +600,6 @@ pub fn forget_failures() {
 /// is the call's.
 pub async fn check(name: &str) -> Result<()> {
     let user = account_number(name).unwrap_or(0);
-    if user == 0 {
-        return Ok(());
-    }
     signed_in(name);
     let (mine, unions, motions) = with(|held| {
         let listed: BTreeSet<u64> = held.motions_of.values().flatten().copied().collect();
