@@ -2132,6 +2132,12 @@ cd packages/user/CommonApi/common/packages/common-lib && yarn test
 # `node e2e/notify-faults.mjs chromium` (PLAYWRIGHT_CORE: a folder that holds node_modules/playwright-core).
 # A node at its limit on that page: the strip's "Network" switch (off: the dock's host is not connected, and
 # nothing comes by itself), or the address `#not-live` (the page starts at such a node).
+# In the dock's own page on the keeper's chain (as `e2e/address-reload.mjs` is; the chain must hold an app that
+# says a badge, the wallet's is #2795): `[ENGINE=webkit] [VIEW=1280x900|390x844] [HASHED_USER=1]
+# [HASHED_ACCOUNT=1] node e2e/badges-node.mjs` (its head says its eleven points, the one table of apps, and what
+# it cannot show). WRITTEN BY READING AND NOT YET RUN ON A CHAIN. Its point 11, `AT_LIMIT=1`, needs a node with
+# no place for the browser's sockets: `--max-websockets <N>` with N other sockets subscribed first (the file's
+# head says why 0 is not that state); the keeper has no switch for the option.
 # a browser against a chain booted by tools/tokens-demo/demo-chain.sh with the Home package installed;
 # from a directory that holds lib.mjs, chain-tool.mjs, home.mjs and node_modules/playwright-core:
 PSIBASE_HOST=<name>.lvh.me NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca-lvh/ca.pem PSIBASE=<build>/rust/release/psibase \
