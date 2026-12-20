@@ -15,14 +15,21 @@
 //! broker: the host of `common` is played, which answers as the service
 //! does (an account is read by its number, whichever text names it).
 //! Each test names the fault it is there to catch.
+//!
+//! AN APP IS AN ACCOUNT TOO (the last part of this file). The broker
+//! names the app that calls by its NAME; what the user decided about an
+//! app is kept under the text of the app's NUMBER. An app whose name is
+//! hashed is the same app under both, and is looked for by its number.
 
 mod common;
 
 use common::{changed, Host, Prepared, VIEW};
 use profiles_client_plugin::api::{Profile, Words};
+use profiles_client_plugin::Asked;
 use psibase::AccountNumber;
 use psibase_client_plugin::envelope::OK;
 use psibase_client_plugin::live::Live;
+use psibase_client_plugin::store::Write;
 use serde_json::{json, Value};
 
 /// The names of issue 2718's rule: one that is hashed, one that reads back.
@@ -595,6 +602,374 @@ fn another_accounts_change_and_profile_are_not_the_signed_in_accounts_own() {
             expected["pa"] = json!("https://a2.example");
             expected["pb"] = json!("https://b2.example");
             assert_eq!(said(&last), expected, "{user}");
+        },
+    );
+}
+
+// ------------------------------------------- an app whose name is hashed
+
+/// The profiles of some accounts, and whether the asking app may read them.
+const PEOPLE: &str = "query($accounts: [String!]!) { permission(what: \"profiles\") { state since } profiles(accounts: $accounts) { displayName } }";
+/// What the user decided about apps, as Profiles' own view lists it.
+const DECISIONS: &str = "{ permissions { app } declined { app } requests { id app } }";
+
+fn named(text: &str) -> Vec<u8> {
+    psio::to_pssz(&(text.to_string(),))
+}
+
+/// Whether the plugin keeps a row of `table` under `key`.
+fn keeps(host: &Host, table: &str, key: &str) -> bool {
+    host.store
+        .get(table, &psio::to_key(&key.to_string()))
+        .is_some()
+}
+
+/// What the plugin of `app` is answered when it asks for bob's display
+/// name: the name, or the refusal's words.
+fn bob_as_read_by(host: &mut Host, app: &str) -> Result<String, String> {
+    host.call_on(app, app, "profile", named("bob"))
+        .map(|bytes| {
+            psio::from_pssz::<Option<Profile>>(&bytes)
+                .unwrap()
+                .map(|profile| profile.display_name)
+                .unwrap_or_default()
+        })
+}
+
+/// The request a refusal names (`needs-user: <service> <id>: ...`).
+fn request_of(refusal: &str) -> String {
+    assert!(refusal.starts_with("needs-user: "), "{refusal}");
+    refusal
+        .split(' ')
+        .nth(2)
+        .unwrap()
+        .trim_end_matches(':')
+        .to_string()
+}
+
+/// What Profiles' own view lists of the user's decisions.
+fn listed(host: &mut Host) -> Value {
+    let decisions = Prepared::new(DECISIONS);
+    let page = host.open("profiles", VIEW, decisions.request("{}"));
+    decisions.read(&host.item(page).answer)["data"].clone()
+}
+
+/// The fault this catches (`lib.rs` `allowed`, with `grant`): the
+/// permission that `grant` keeps under the text of the app's NUMBER looked
+/// for under the NAME the broker gives. An app whose name is hashed, let
+/// read in Profiles' own view, was not found when it asked: the user was
+/// asked about it again.
+#[test]
+fn an_app_let_read_in_profiles_own_view_is_found_when_it_asks() {
+    the_names_are_what_the_tests_take_them_for();
+    each([HASHED, READABLE], |app| {
+        let mut host = Host::start();
+        host.node_has("bob", "Bob", "");
+        host.view("grant", named(app)).unwrap();
+        // (Kept under the text of the app's number, as it always was.)
+        assert!(keeps(&host, "Permission", &written(app)), "{app}");
+        assert_eq!(
+            bob_as_read_by(&mut host, app),
+            Ok("Bob".to_string()),
+            "{app}"
+        );
+        // The user was asked nothing, and nothing was written down of a
+        // question.
+        assert_eq!(host.other, Vec::<String>::new(), "{app}");
+        assert_eq!(
+            (host.store.len("Asked"), host.store.len("Raised")),
+            (0, 0),
+            "{app}"
+        );
+        // Taken back, by the name: the row is gone, and the app is asked
+        // about again.
+        host.view("revoke", named(app)).unwrap();
+        assert!(!keeps(&host, "Permission", &written(app)), "{app}");
+        let refused = bob_as_read_by(&mut host, app).expect_err("taken back");
+        assert!(refused.starts_with("needs-user: "), "{app}: {refused}");
+    });
+}
+
+/// The fault this catches (`lib.rs` `answer_request`, with `grant`): the
+/// user's NO kept under the app's NAME, as the broker named it, and a yes
+/// given in Profiles' own view under the text of the NUMBER: two rows for
+/// one app whose name is hashed. A no the user changed to yes where it is
+/// listed stayed a no.
+#[test]
+fn a_no_changed_to_yes_where_it_is_listed_lets_the_app_read() {
+    the_names_are_what_the_tests_take_them_for();
+    each([HASHED, READABLE], |app| {
+        let mut host = Host::start();
+        host.node_has("bob", "Bob", "");
+        // The app asks, and the user says no.
+        let asked = bob_as_read_by(&mut host, app).expect_err("the user has not said");
+        host.view(
+            "answer_request",
+            psio::to_pssz(&(request_of(&asked), false)),
+        )
+        .unwrap();
+        let refused = bob_as_read_by(&mut host, app).expect_err("the user said no");
+        assert!(refused.starts_with("declined: "), "{app}: {refused}");
+        // The no is listed, once; the user changes it to yes there.
+        let nos = listed(&mut host)["declined"].clone();
+        assert_eq!(nos.as_array().map(Vec::len), Some(1), "{app}: {nos}");
+        let app_listed = nos[0]["app"].as_str().unwrap().to_string();
+        host.view("grant", named(&app_listed)).unwrap();
+        assert_eq!(
+            bob_as_read_by(&mut host, app),
+            Ok("Bob".to_string()),
+            "{app}"
+        );
+        // One decision about the app is kept: the yes.
+        let now = listed(&mut host);
+        assert_eq!(
+            (
+                now["permissions"].as_array().map(Vec::len),
+                now["declined"].as_array().map(Vec::len)
+            ),
+            (Some(1), Some(0)),
+            "{app}: {now}"
+        );
+        assert_eq!(
+            (host.store.len("Permission"), host.store.len("Declined")),
+            (1, 0),
+            "{app}"
+        );
+    });
+}
+
+/// The fault this catches (`lib.rs` `answer_request`): a yes given to a
+/// request kept under the app's NAME and a taking back in Profiles' own
+/// view looking under the text of the NUMBER (or the other way about), so
+/// that for an app whose name is hashed the one does not undo the other.
+#[test]
+fn a_yes_given_to_a_request_is_kept_where_every_other_decision_is() {
+    the_names_are_what_the_tests_take_them_for();
+    each([HASHED, READABLE], |app| {
+        let mut host = Host::start();
+        host.node_has("bob", "Bob", "");
+        let asked = bob_as_read_by(&mut host, app).expect_err("the user has not said");
+        // (The request names the app as the broker did: its name.)
+        assert_eq!(listed(&mut host)["requests"][0]["app"], app, "{app}");
+        host.view("answer_request", psio::to_pssz(&(request_of(&asked), true)))
+            .unwrap();
+        assert!(keeps(&host, "Permission", &written(app)), "{app}");
+        assert_eq!(
+            bob_as_read_by(&mut host, app),
+            Ok("Bob".to_string()),
+            "{app}"
+        );
+        // Taken back by the text it is listed under, and by the name.
+        let app_listed = listed(&mut host)["permissions"][0]["app"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(app_listed, written(app), "{app}");
+        host.view("revoke", named(&app_listed)).unwrap();
+        assert_eq!(host.store.len("Permission"), 0, "{app}");
+        assert!(bob_as_read_by(&mut host, app).is_err(), "{app}");
+    });
+}
+
+/// The fault this catches (`query.rs` `decided`): what the user decided
+/// about the asking app found by comparing the text a row is kept under
+/// with the NAME the broker gives. An app whose name is hashed, let read,
+/// was told on its own page that it has no permission.
+#[test]
+fn an_app_let_read_is_told_so_on_its_own_page() {
+    the_names_are_what_the_tests_take_them_for();
+    each([HASHED, READABLE], |app| {
+        let mut host = Host::start();
+        host.node_has("bob", "Bob", "");
+        let people = Prepared::new(PEOPLE);
+        let values = json!({ "accounts": ["bob"] }).to_string();
+        let said = |host: &mut Host| {
+            let page = host.open(app, app, people.request(&values));
+            let answer = people.read(&host.item(page).answer);
+            (
+                answer["data"]["permission"]["state"].clone(),
+                answer["data"]["profiles"][0]["displayName"].clone(),
+            )
+        };
+        // The user said no: its page is told so.
+        let asked = bob_as_read_by(&mut host, app).expect_err("the user has not said");
+        assert_eq!(said(&mut host), (json!("asked"), Value::Null), "{app}");
+        host.view(
+            "answer_request",
+            psio::to_pssz(&(request_of(&asked), false)),
+        )
+        .unwrap();
+        assert_eq!(said(&mut host), (json!("declined"), Value::Null), "{app}");
+        // The user lets it read: its page is told so, and reads.
+        host.view("grant", named(app)).unwrap();
+        assert_eq!(said(&mut host), (json!("granted"), json!("Bob")), "{app}");
+    });
+}
+
+/// The fault this catches (`lib.rs` `grant`): the requests of the app that
+/// waited looked for by comparing the NAME a request has with the text of
+/// the NUMBER the yes is kept under. An app whose name is hashed, let read
+/// in Profiles' own view while its request waited, stayed on the list of
+/// requests to decide.
+#[test]
+fn a_yes_in_profiles_own_view_ends_the_request_of_the_app_that_waited() {
+    the_names_are_what_the_tests_take_them_for();
+    each([HASHED, READABLE], |app| {
+        let mut host = Host::start();
+        host.node_has("bob", "Bob", "");
+        bob_as_read_by(&mut host, app).expect_err("the user has not said");
+        let waits = listed(&mut host)["requests"].clone();
+        assert_eq!(waits.as_array().map(Vec::len), Some(1), "{app}: {waits}");
+        host.view("grant", named(app)).unwrap();
+        // Off the list the user reads, and off the record.
+        assert_eq!(listed(&mut host)["requests"], json!([]), "{app}");
+        assert_eq!(host.store.len("Asked"), 0, "{app}");
+    });
+}
+
+/// The faults this catches (`lib.rs` `request_of`): the request of an app
+/// that is on record (it names the app as the broker did) looked for under
+/// another text of the app than the one it is kept by, in what the plugin
+/// holds or in its rows. An app whose name is hashed got a new request
+/// each time it asked, or had the rows read again each time.
+#[test]
+fn a_request_on_record_is_the_apps_own_each_time_it_asks() {
+    the_names_are_what_the_tests_take_them_for();
+    each([HASHED, READABLE], |app| {
+        let mut host = Host::start();
+        host.node_has("bob", "Bob", "");
+        // Written down before this program started.
+        let waiting = Asked {
+            id: "ab".to_string(),
+            app: app.to_string(),
+            origin: app.to_string(),
+            what: "profiles".to_string(),
+            account: String::new(),
+            asked_at: 7,
+            why: None,
+        };
+        assert!(host.store.apply(&[Write {
+            table: "Asked".to_string(),
+            key: psio::to_key(&waiting.id),
+            value: Some(psio::to_pssz(&waiting)),
+            check: false,
+            expect: None,
+        }]));
+        let first = bob_as_read_by(&mut host, app).expect_err("the user has not said");
+        assert_eq!(request_of(&first), "ab", "{app}");
+        // Found in the rows once; after that it is held.
+        assert_eq!(host.ranged("Asked"), 1, "{app}");
+        let second = bob_as_read_by(&mut host, app).expect_err("the user has not said");
+        assert_eq!(request_of(&second), "ab", "{app}");
+        assert_eq!(
+            (host.ranged("Asked"), host.store.len("Asked")),
+            (0, 1),
+            "{app}"
+        );
+    });
+}
+
+/// The fault this catches (`lib.rs` `ask_again`, with `answer_request`
+/// and `raises`): a no, or what is kept of the question, looked for under
+/// another text of the app than the one it is kept under. A no to an app
+/// whose name is hashed could not be taken back.
+#[test]
+fn a_no_taken_back_puts_the_app_to_the_user_again() {
+    the_names_are_what_the_tests_take_them_for();
+    each(
+        [
+            (HASHED, true),
+            (HASHED, false),
+            (READABLE, true),
+            (READABLE, false),
+        ],
+        |(app, by_name)| {
+            let mut host = Host::start();
+            host.node_has("bob", "Bob", "");
+            let asked = bob_as_read_by(&mut host, app).expect_err("the user has not said");
+            host.view(
+                "answer_request",
+                psio::to_pssz(&(request_of(&asked), false)),
+            )
+            .unwrap();
+            // Decided: nothing is kept of the question.
+            assert_eq!(
+                (host.store.len("Asked"), host.store.len("Raised")),
+                (0, 0),
+                "{app}"
+            );
+            assert!(keeps(&host, "Declined", &written(app)), "{app}");
+            // Taken back, by the name or by the text the no is listed under.
+            let app_listed = listed(&mut host)["declined"][0]["app"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            assert_eq!(app_listed, written(app), "{app}");
+            let text = if by_name { app } else { &app_listed };
+            host.view("ask_again", named(text)).unwrap();
+            assert_eq!(host.store.len("Declined"), 0, "{app} by {text}");
+            assert_eq!(listed(&mut host)["declined"], json!([]), "{app} by {text}");
+            let refused = bob_as_read_by(&mut host, app).expect_err("to be decided again");
+            assert!(
+                refused.starts_with("needs-user: "),
+                "{app} by {text}: {refused}"
+            );
+        },
+    );
+}
+
+/// The faults this catches: the app left out of a lookup (a permission
+/// given to one app lets every app read); every app whose name is hashed
+/// taken for every other; a no to one app kept for another; a request of
+/// one app taken for another's.
+#[test]
+fn what_the_user_decided_about_one_app_is_not_decided_about_another() {
+    the_names_are_what_the_tests_take_them_for();
+    each(
+        [
+            (HASHED, OTHER_HASHED, READABLE),
+            (READABLE, HASHED, OTHER_HASHED),
+        ],
+        |(app, a, b)| {
+            let mut host = Host::start();
+            host.node_has("bob", "Bob", "");
+            let people = Prepared::new(PEOPLE);
+            let values = json!({ "accounts": ["bob"] }).to_string();
+            host.view("grant", named(app)).unwrap();
+            // Not let read by the other's permission: its page is told it
+            // has none.
+            for other in [a, b] {
+                let page = host.open(other, other, people.request(&values));
+                let answer = people.read(&host.item(page).answer);
+                assert_eq!(
+                    answer["data"]["permission"]["state"], "none",
+                    "{other} beside {app}: {answer}"
+                );
+            }
+            // The user is to decide about it. Its request, that waits, is
+            // its own: the other's page is not told that it asked, and the
+            // other's request is another.
+            let asked = bob_as_read_by(&mut host, a).expect_err("not let read");
+            assert!(asked.starts_with("needs-user: "), "{a}: {asked}");
+            let page = host.open(b, b, people.request(&values));
+            let answer = people.read(&host.item(page).answer);
+            assert_eq!(
+                answer["data"]["permission"]["state"], "none",
+                "{b} beside the request of {a}: {answer}"
+            );
+            let asked_b = bob_as_read_by(&mut host, b).expect_err("not let read");
+            assert_ne!(request_of(&asked_b), request_of(&asked), "{b} beside {a}");
+            // A no to one of them is that one's: the other is still to be
+            // decided.
+            host.view(
+                "answer_request",
+                psio::to_pssz(&(request_of(&asked), false)),
+            )
+            .unwrap();
+            let refused = bob_as_read_by(&mut host, b).expect_err("not let read");
+            assert!(refused.starts_with("needs-user: "), "{b}: {refused}");
+            let refused = bob_as_read_by(&mut host, a).expect_err("the user said no");
+            assert!(refused.starts_with("declined: "), "{a}: {refused}");
         },
     );
 }

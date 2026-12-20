@@ -103,6 +103,25 @@ table!(Raised, persistent, String, |row| row.app.clone());
 /// A question that was put off is not raised again sooner than this.
 pub const RAISE_AGAIN_MS: u64 = 24 * 60 * 60 * 1000;
 
+/// THE KEY WHAT THE USER DECIDED ABOUT AN APP IS KEPT UNDER (`Permission`,
+/// `Declined`, `Raised`): the text of the app's NUMBER, as `grant` has
+/// always written it.
+///
+/// An app is an account, and an account is a number. The broker names the
+/// app that calls by its NAME, and for an app whose name does not fit the
+/// number the text of the number is `#…` and never the name
+/// (`psibase_client_plugin::names`, gofractally/psibase#2718). So every
+/// text that names an app (the broker's, a view's, a row's) is turned
+/// into this one before anything is kept or looked for under it, and two
+/// texts of an app are never compared. (A text that is no account's is
+/// its own key: nothing is ever kept for it by `grant`.)
+pub(crate) fn app_key(app: &str) -> String {
+    match AccountNumber::from_exact(app) {
+        Ok(number) => number.to_string(),
+        Err(_) => app.to_string(),
+    }
+}
+
 /// The calls of one page as it opens (an app asks for every account it
 /// shows, at once) are ONE question: each that comes this soon after the
 /// question was raised joins it (the host holds them all for the one
@@ -364,7 +383,10 @@ fn new_id() -> Result<String> {
 /// an app, however often and however many at once it asks before the user
 /// decided.
 async fn request_of(app: &str, origin: &str, account: &str, why: Option<&str>) -> Result<String> {
-    if let Some(id) = STATE.with(|s| s.borrow().asked.get(app).cloned()) {
+    // (The request names the app as the broker did, for the user to read;
+    // whose request it is, is said by the app's key.)
+    let key = app_key(app);
+    if let Some(id) = STATE.with(|s| s.borrow().asked.get(&key).cloned()) {
         // The request is on record. The reason the app gives now is added
         // to it where it had none.
         if let Some(why) = why {
@@ -383,7 +405,10 @@ async fn request_of(app: &str, origin: &str, account: &str, why: Option<&str>) -
     let waiting = Table::<Asked>::new()
         .range(Page::first(pcp::page::MAX_PAGE))
         .await?;
-    let on_record = waiting.nodes().find(|row| row.app == app).cloned();
+    let on_record = waiting
+        .nodes()
+        .find(|row| app_key(&row.app) == key)
+        .cloned();
     if let (Some(row), Some(why)) = (&on_record, why) {
         if row.why.is_none() {
             put_asked(&Asked {
@@ -402,11 +427,11 @@ async fn request_of(app: &str, origin: &str, account: &str, why: Option<&str>) -
     };
     let (id, new) = STATE.with(|s| {
         let mut s = s.borrow_mut();
-        match s.asked.get(app) {
+        match s.asked.get(&key) {
             Some(id) => (id.clone(), false),
             None => {
                 let (id, new) = made.expect("one of the two");
-                s.asked.insert(app.to_string(), id.clone());
+                s.asked.insert(key.clone(), id.clone());
                 (id, new)
             }
         }
@@ -431,19 +456,20 @@ async fn request_of(app: &str, origin: &str, account: &str, why: Option<&str>) -
 /// the calls that come together with one that raised it (they join the
 /// same question). Otherwise the request waits in Profiles and the caller
 /// is told so at once: an app cannot ask until it wears the user down.
-async fn raises(app: &str) -> Result<bool> {
+/// (`key`: the app's, [`app_key`].)
+async fn raises(key: &str) -> Result<bool> {
     let kept = Table::<Raised>::new()
-        .get(&app.to_string())
+        .get(&key.to_string())
         .await?
         .map(|row| row.at)
         .unwrap_or(0);
     let now = pcp::now_ms();
     let (raise, write) = STATE.with(|s| {
         let mut s = s.borrow_mut();
-        let last = kept.max(s.raised.get(app).copied().unwrap_or(0));
+        let last = kept.max(s.raised.get(key).copied().unwrap_or(0));
         let since = now.saturating_sub(last);
         if last == 0 || since >= RAISE_AGAIN_MS {
-            s.raised.insert(app.to_string(), now);
+            s.raised.insert(key.to_string(), now);
             (true, true)
         } else {
             (since < SAME_QUESTION_MS, false)
@@ -452,7 +478,7 @@ async fn raises(app: &str) -> Result<bool> {
     if write {
         Table::<Raised>::new()
             .put(&Raised {
-                app: app.to_string(),
+                app: key.to_string(),
                 at: now,
             })
             .await?;
@@ -460,15 +486,15 @@ async fn raises(app: &str) -> Result<bool> {
     Ok(raise)
 }
 
-/// What is kept of a question about `app` is forgotten: it was decided, or
-/// the user wants to be asked again.
-async fn forget_question(app: &str) -> Result<()> {
+/// What is kept of a question about the app of `key` ([`app_key`]) is
+/// forgotten: it was decided, or the user wants to be asked again.
+async fn forget_question(key: &str) -> Result<()> {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
-        s.asked.remove(app);
-        s.raised.remove(app);
+        s.asked.remove(key);
+        s.raised.remove(key);
     });
-    Table::<Raised>::new().erase(&app.to_string()).await?;
+    Table::<Raised>::new().erase(&key.to_string()).await?;
     Ok(())
 }
 
@@ -479,18 +505,12 @@ async fn forget_question(app: &str) -> Result<()> {
 /// once. Nothing waits here. Both answers are kept (`Permission`,
 /// `Declined`) and neither is asked about again.
 async fn allowed(app: &str, origin: &str, account: &str, why: Option<&str>) -> Result<()> {
-    if Table::<Permission>::new()
-        .get(&app.to_string())
-        .await?
-        .is_some()
-    {
+    // (The broker's name for the app, turned into the app's key.)
+    let key = app_key(app);
+    if Table::<Permission>::new().get(&key).await?.is_some() {
         return Ok(());
     }
-    if Table::<Declined>::new()
-        .get(&app.to_string())
-        .await?
-        .is_some()
-    {
+    if Table::<Declined>::new().get(&key).await?.is_some() {
         return Err(Error::of(
             kind::DECLINED,
             format!("you did not let {app} read profiles"),
@@ -498,7 +518,7 @@ async fn allowed(app: &str, origin: &str, account: &str, why: Option<&str>) -> R
     }
     let id = request_of(app, origin, account, why).await?;
     let service = host::service();
-    if raises(app).await? {
+    if raises(&key).await? {
         // Shown now, or not (nobody is there; a client that cannot switch
         // views now): the request is on record either way.
         let _ = host::present("request", id.clone()).await;
@@ -810,6 +830,7 @@ impl ApiHandler for Profiles {
 
     async fn revoke(&self, app: String) -> Result<()> {
         own_view_only()?;
+        let app = app_key(&app);
         erase_permission(&app).await?;
         // Taken back on purpose: the app is asked about again the next
         // time it wants a profile.
@@ -831,12 +852,12 @@ impl ApiHandler for Profiles {
         // waited: one write with the permission.
         let waiting = decisions().await?.asked;
         let mut all = Batch::new().put(&permission).erase::<Declined>(&app);
-        for row in waiting.iter().filter(|row| row.app == app) {
+        for row in waiting.iter().filter(|row| app_key(&row.app) == app) {
             all = all.erase::<Asked>(&row.id);
         }
         all.commit().await?;
         wrote(|held| {
-            held.asked.retain(|r| r.app != app);
+            held.asked.retain(|r| app_key(&r.app) != app);
             held.declined.retain(|r| r.app != app);
             place(&mut held.granted, granted(&permission), |r| &r.app);
         });
@@ -845,6 +866,7 @@ impl ApiHandler for Profiles {
 
     async fn ask_again(&self, app: String) -> Result<()> {
         own_view_only()?;
+        let app = app_key(&app);
         erase_declined(&app).await?;
         forget_question(&app).await
     }
@@ -858,28 +880,31 @@ impl ApiHandler for Profiles {
         };
         // THE DECISION IS ONE WRITE: the request is done and the answer is
         // on record together, and every open query says both at once.
+        // (The answer is kept under the app's key, the request named the
+        // app as the broker did.)
+        let app = app_key(&row.app);
         let since = pcp::now_ms() / 1000;
         let done = Batch::new().erase::<Asked>(&id);
         if allow {
             let permission = Permission {
-                app: row.app.clone(),
+                app: app.clone(),
                 what: row.what.clone(),
                 since,
             };
             done.put(&permission)
-                .erase::<Declined>(&row.app)
+                .erase::<Declined>(&app)
                 .commit()
                 .await?;
             wrote(|held| {
                 held.asked.retain(|r| r.id != id);
-                held.declined.retain(|r| r.app != row.app);
+                held.declined.retain(|r| r.app != app);
                 place(&mut held.granted, granted(&permission), |r| &r.app);
             });
         } else {
             // Refused: kept, as a permission is. The app is not asked
             // about again until the user says so in Profiles' own view.
             let no = Declined {
-                app: row.app.clone(),
+                app: app.clone(),
                 what: row.what.clone(),
                 since,
             };
@@ -889,7 +914,7 @@ impl ApiHandler for Profiles {
                 place(&mut held.declined, refused(&no), |r| &r.app);
             });
         }
-        forget_question(&row.app).await?;
+        forget_question(&app).await?;
         // Done: the client goes back to where the user was, and the call
         // that needed this is delivered once more.
         host::dismiss(id).await

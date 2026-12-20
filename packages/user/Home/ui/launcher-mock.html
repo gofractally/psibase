@@ -4,8 +4,9 @@
     Home's own launcher (src/launcher.tsx), Home's question when an app asks to act in the background
     (src/background.tsx) with its switches in Home's settings frame (src/settings.ts), and Home's own style sheet,
     with sample data in memory (src/hooks-dummy.ts): no node, no plugin, and nothing here asks anybody for anything.
-    The bar is a picture of Home's bar: its two buttons open nothing. The strip at the foot is the mock's own, not
-    Home's. The states an address opens: src/launcher-mock.tsx.
+    The network's button in the bar opens Home's own panel (src/net-panel.ts): the open apps, each with its close
+    (src/open-apps.ts). The account's button is a picture: it opens nothing. The strip at the foot is the mock's own,
+    not Home's. The states an address opens: src/launcher-mock.tsx.
 -->
 <html lang="en" data-ready="0">
     <head>
@@ -17,6 +18,9 @@
     </head>
     <body data-width="wide" data-signed="in" data-view="desktop">
         <header id="top"></header>
+        <!-- What the network's button opens: it drops down from under the bar (src/net-panel.ts). -->
+        <div id="scrim"></div>
+        <section id="panel-net" class="panel" aria-label="Apps of this network" inert></section>
         <main id="stage">
             <!-- Home's question when an app asks to act in the background: the stage's first child (src/background.tsx). -->
             <div id="bg-root"></div>
@@ -36,10 +40,12 @@
             </section>
             <!-- Home's settings frame (src/settings.ts). -->
             <section id="settings" hidden></section>
-            <!-- An open app, in the mock: its mark, its name, the way back. -->
+            <!-- The app in front, in the mock: its mark, its name, the way back; and under them the stand-in for each
+                 open app's page (one for an app, kept while the app is open: the one in front is shown). -->
             <section id="mock-app" hidden>
                 <button id="mock-app-back" class="st-back" type="button"><span aria-hidden="true">‹</span> Home</button>
                 <div id="mock-app-body"></div>
+                <div id="mock-frames"></div>
             </section>
         </main>
         <footer id="mock-foot">
