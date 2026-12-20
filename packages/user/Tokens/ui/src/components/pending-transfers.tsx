@@ -1,3 +1,4 @@
+import type { Tag } from "@/lib/addresses";
 import type { PendingTransfer, Wallet } from "@/lib/schemas";
 
 import { useRef, useState } from "react";
@@ -144,17 +145,21 @@ export const AlwaysAcceptOffer = ({
 
 /**
  * Transfers others sent that wait for the user: accept or decline. Of one
- * token, on that token's screen; of every token, on Activity.
+ * token, on that token's screen; of every token, on Activity; ONE transfer
+ * (`only`: its number), at that transfer's own place (pages/waiting.tsx).
  */
 export const WaitingForYou = ({
     wallet,
     user,
     tokenId,
+    only,
     refused = false,
 }: {
     wallet: Wallet;
     user: string;
     tokenId?: number;
+    /** The one transfer to show: no other, and no "Accept all". */
+    only?: Tag;
     /**
      * On one token's screen: its issuer has rejected the user, who has
      * not accepted it. A payment of it can only be sent back.
@@ -198,7 +203,10 @@ export const WaitingForYou = ({
     const busy = accept.isPending || decline.isPending;
     const mine = (id: number) => tokenId === undefined || id === tokenId;
     const incoming = wallet.pending.filter(
-        (p) => p.debitor === user && mine(p.tokenId),
+        (p) =>
+            p.debitor === user &&
+            mine(p.tokenId) &&
+            (only === undefined || p.tag === only),
     );
     // Asked only while it is still a question: not once the user accepts
     // or refuses the token some other way.
@@ -220,7 +228,9 @@ export const WaitingForYou = ({
             ))}
             {incoming.length > 0 && (
                 <div className="space-y-2.5" data-testid="waiting-for-you">
-                    <AcceptAll wallet={wallet} user={user} tokenId={tokenId} verb="Accept" />
+                    {only === undefined && (
+                        <AcceptAll wallet={wallet} user={user} tokenId={tokenId} verb="Accept" />
+                    )}
                     {incoming.map((p) => {
                         const first = isFirst(p.tokenId);
                         // The issuer's terms are on the token's own
@@ -315,10 +325,13 @@ export const AwaitingAcceptance = ({
     wallet,
     user,
     tokenId,
+    only,
 }: {
     wallet: Wallet;
     user: string;
     tokenId?: number;
+    /** The one transfer to show, and no other. */
+    only?: Tag;
 }) => {
     const cancel = useCommand(commands.cancel, {
         toast: {
@@ -330,7 +343,8 @@ export const AwaitingAcceptance = ({
     const outgoing = wallet.pending.filter(
         (p) =>
             p.creditor === user &&
-            (tokenId === undefined || p.tokenId === tokenId),
+            (tokenId === undefined || p.tokenId === tokenId) &&
+            (only === undefined || p.tag === only),
     );
     if (outgoing.length === 0) return null;
 

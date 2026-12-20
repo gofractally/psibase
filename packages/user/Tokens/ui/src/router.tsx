@@ -15,10 +15,12 @@ import { Request } from "@/pages/request";
 import { Send } from "@/pages/send";
 import { SettingsPage } from "@/pages/settings";
 import { TokenPage } from "@/pages/token";
+import { WaitingPage } from "@/pages/waiting";
 
 import { Layout } from "@/components/layout";
 
 import { leavingOnViewChange } from "@/lib/quiet";
+import { WAITING_ROUTE } from "@/lib/waiting-place";
 
 /**
  * The approval page is a document of its own, /approve.html (see that
@@ -59,6 +61,8 @@ export const router = createBrowserRouter([
                 element: <PermissionRequestPage />,
             },
             { path: "history", element: <History /> },
+            // One waiting transfer: where a notice of the badge leads.
+            { path: WAITING_ROUTE, element: <WaitingPage /> },
             { path: "token", element: <TokenPage /> },
             { path: "token/:id", element: <TokenPage /> },
             { path: "token/:id/addresses", element: <AddressesPage /> },
