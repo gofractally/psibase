@@ -34,6 +34,17 @@
 //!   carries), so it is the same on every device and after the plugin is
 //!   started again. NEVER from the device's clock, and never from a counter
 //!   kept on the device.
+//!   THE ONE EXCEPTION is an item that is not on the chain and whose
+//!   author's time is LATER than the moment this device first saw it (a
+//!   time no clock had reached then). For such an item the plugin takes the
+//!   moment it first saw it in place of the author's word, for the id and
+//!   for `at` alike, and KEEPS that moment in its saved state, so that it
+//!   is the same after the plugin is started again. It is not the same on
+//!   two devices; an item whose author told the truth still has its
+//!   author's time on every device. (The case it is for: a letter in Mail
+//!   dated ahead would otherwise stay the newest notice for ever.) No other
+//!   use of the device's clock is allowed, and a plugin does not make up a
+//!   second exception of its own.
 //! - `at`: the time, in seconds, of what the notice is about: the block
 //!   time of the chain event, or for data that is not on the chain the time
 //!   the item carries. Never the device's clock, never "when the plugin
@@ -118,7 +129,9 @@ pub struct Badge {
 pub struct Notice {
     /// The app's own order of its notices for the account on the chain: a
     /// later notice has a greater id. Made from the data itself, never from
-    /// the device's clock or a counter kept on the device.
+    /// the device's clock or a counter kept on the device (but for the one
+    /// exception in this module's words: an item dated later than it was
+    /// first seen).
     pub id: u64,
     /// Plain text, at most [`LINE_MAX`] characters.
     pub title: String,
@@ -128,7 +141,8 @@ pub struct Notice {
     /// ([`path_allowed`]); empty: the app's front.
     pub path: String,
     /// The time, in seconds, of what the notice is about: the block's, or
-    /// the time the item carries. Never the device's clock.
+    /// the time the item carries. Never the device's clock (but for the
+    /// same one exception as `id`).
     pub at: u32,
 }
 
