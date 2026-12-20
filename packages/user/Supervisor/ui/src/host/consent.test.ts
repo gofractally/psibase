@@ -347,6 +347,23 @@ describe("A WRITE INTO THE APP'S FOLDER WITH THE APP'S OWN ACTIONS: the file sto
         );
         expect(await check([put(), mine, act("tokens", "transfer")], { joined: [{ service: "tokens", how: "once" }, ...files.joined] })).toMatch(/^app-folder: a write into an app's folder rides/);
     });
+    it("refused: A SECOND JOINED SERVICE THAT HAS NO ACTION OF ITS OWN (the file store is the ONE joined service: the actions alone would be signed)", async () => {
+        const { stores } = await world();
+        const actions = [put(), mine];
+        for (const how of ["once", "standing"]) {
+            for (const joined of [
+                [...files.joined, { service: "tokens", how }],
+                [{ service: "tokens", how }, ...files.joined],
+            ]) {
+                // (Refused, whatever the words: nothing is answered that may be signed.)
+                const result = await checkHostTransaction(packed(actions), claims(actions, { joined }), stores);
+                expect(result.ok, JSON.stringify(joined)).toBe(false);
+                expect(await check(actions, { joined }), JSON.stringify(joined)).toBe("app-folder: a write into an app's folder rides the page's own app's actions, and no other app's");
+            }
+        }
+        // (The same actions with the file store alone: signed. What refuses the above is the second name.)
+        expect(await check(actions, files)).toBe(SHAPE);
+    });
     it("refused: THE WRITE AFTER THE APP'S ACTIONS, or between them", async () => {
         expect(await check([mine, chunk, put()], files)).toBe("app-folder: the write into the app's folder comes first");
         expect(await check([mine, put(), mine], files)).toBe("app-folder: the write into the app's folder comes first");
