@@ -1,11 +1,72 @@
 # An app's page in the dock: what to build against
 
-gofractally/psibase#2444. For the builders of app pages (wallet,
-bridge). The same page must work in a frame of `home.<network>` and
-at the top of its own host. Everything below is in common-lib
-(`@psibase/common-lib`); an app adds no message code of its own.
+gofractally/psibase#2444, gofractally/psibase#2892. For the builders of app
+pages (wallet, bridge). AN APP IS USED IN HOME, NEVER AT ITS OWN ADDRESS: a
+page runs in a frame of `home.<network>`; at the top of a tab at its own host
+it hands the tab to Home and does nothing else (the next section). Everything
+below is in common-lib (`@psibase/common-lib`); an app adds no message code of
+its own.
 
 Every part below is on `claude/home-dock`.
+
+## Used in Home, never at its own address
+
+```ts
+import { onlyInHome } from "@psibase/common-lib"; // or "/common/common-lib.js", or "…/account"
+
+const start = () => {
+    // the plugin, the account, the first picture
+};
+if (!onlyInHome()) start();
+```
+
+`onlyInHome()` is the first thing a page's entry does, before it draws, asks
+or frames anything. At the top of a tab on `<app>.<network>` it puts
+`home.<network>/@<app><path>?<query>#<fragment>` in place of the page (the same
+place, in Home) and answers `true`: the page is leaving and starts NOTHING. No
+plugin, no account, no key, no frame of the supervisor's, no "Sign in". It
+answers `false`, and the page starts, in a frame, on a host with no network
+above it (a developer's `localhost`: there is no Home for it) and on Home's
+own page.
+
+- Nothing may start before the question. A plugin made at the top level of an
+  imported file is made before the entry's first line: make it when it is
+  first asked for (`Profiles/ui/src/plugin-live.ts`, `livePlugin()`).
+- A site with no build asks in a first script of its own, which loads the
+  page's script only on `false` (`UnionVote/site/entry.js`).
+- A page that is the body of one of Home's windows, and no place in the app
+  (a plugin's question, `ask.html`; an approval sheet, `approve.html`, section
+  6), starts only in a frame. At the top of a tab it draws nothing, and the
+  tab goes to Home with the app's FRONT page (`UnionVote/site/ask-entry.js`,
+  `Profiles/ui/src/approve.ts`).
+- Its test runs the entry as a browser does at load, with a played window
+  (`packages/entry-at-load.mjs`): at its own address nothing started and the
+  tab sent to exactly that address; framed, it starts. No test reads the
+  entry's text.
+
+**THE PAGES THAT KEEP AN ADDRESS OF THEIR OWN.** This is the one list. A page
+that is not on it hands over.
+
+| Page | Why it is at its own address |
+|---|---|
+| Home `index.html`, `ways.html` | Home itself, and "Ways to use this network" beside it (for anyone; holds no session). |
+| Home `opener.html` | A frame of Home's own page: it opens the window of another network (section 7) and shows nothing. |
+| Home `launcher-mock.html` | A mock on sample data (`yarn mock`). Not in the build. |
+| Supervisor `sign-in.html`, `switch.html` | The network's sign-in round and the page between two accounts: where a person is sent to use a passkey. Home frames `sign-in.html` as "Account & keys". |
+| Supervisor `cli-login.html` | Signs a terminal in: the link a terminal shows names it. |
+| Supervisor `prompt.html` | The old plugin prompt: the top of the tab, around the asked app's `/plugin/web/prompt/<name>`. |
+| Supervisor `index.html`, `host.html`, `arrive.html`, `outside.html`, `signed-in.html` | Frames that draw nothing: the supervisor under a page, the host, the arriving frame, the one page that contacts hosts outside the network, the front page's "signed in?". |
+| Supervisor `password-field-test.html`, `name-field-test.html` | Test pages: a person opens them by hand in a real browser to see what its password manager does. No walk and no tool opens them. |
+| Vault `index.html`, `passkey.html`, `grant.html`, `cli-login.html` | The key ceremonies. At the Vault's own address by design: the passkey belongs to that origin, and these pages refuse to be framed. |
+| Vault `frame.html`, `enter.html` | Frames with no page: the vault as the supervisor reaches it. |
+| Www `index.html`, `signing.html` | The network's front page and its case files: the same for everyone, static, no session. |
+| Invite `/i/<id>` (`Invite/ui/src/accept.ts`) | An invitation's page: for somebody who has no account yet, at the top of the tab and never in a frame. (Invite's own page hands over.) |
+| Bridge `check.html`, Relay `offer.html` | Windows for ANOTHER network (section 7): the other network's Home opens them, and they run as the person signed in on this one. |
+| Permissions `index.html` and its `plugin/web/prompt/permissions` | The first says only that nothing is used there; the second is the body of the old plugin prompt, framed by the supervisor's `prompt.html`. |
+| Identity `index.html` | A drawing of sample data: no plugin, no account, no key. |
+| `x-admin`, `x-proxy`, `x-signup` (and its `ready.html`) | A node's own services, answered by the node itself: not apps of the network, and Home frames none of them. |
+| The plugin tester (`CommonApi/common/packages/plugin-tester/ui`) | A legacy tool with a sign-in bar of its own at an app's address (`LoginBar`, on the old `Supervisor` class). Not changed here: it leaves with gofractally/psibase#2585. |
+| TEMPORARY: `approve.html` of the Wallet, Contacts, Files and Relay | Sheets that still start at the top of a tab. Nothing leads there any more: the host's trip to them is gone (commit 625d6b193e). Each is to start only in a frame, as Profile's does (commit d3e4a81d7a), and then leaves this list. |
 
 ## 1. Let the dock frame your pages — there
 
@@ -47,9 +108,11 @@ const plugin = clientPlugin();
 await plugin.call("method", args);
 ```
 
-Unchanged. In the dock the library sends the call to the dock, which carries
-it to the network's one supervisor; on its own host it makes its own
-supervisor frame as today.
+In the dock the library sends the call to the dock, which carries it to the
+network's one supervisor. An app's page makes no supervisor frame of its own:
+at its own address it has handed the tab to Home before this line is reached.
+(Only a page that keeps an address of its own, the list above, is given a
+supervisor's frame under it by the library.)
 
 **In the dock your own host has no session for the account** (2026-12-10: the
 dock's session serves every app in it, and nobody is "opened as" the account
@@ -59,17 +122,18 @@ from its own host: `/common/whoami` there says `null`, and a query of your
 own service made with `fetch` is answered as to anybody. So what is the
 account's own comes through your plugin, which the supervisor calls as the
 dock's account. A page that fetches with its own host's session shows a
-signed-out page in the dock (or, if the person once entered your app at its
-own address as somebody else, that other account's data under the dock's
-name: do not do it).
+signed-out page in the dock (or, where that host still holds a session from
+the time apps were entered at their own address, another account's data
+under the dock's name: do not do it).
 
 A page that still calls the legacy supervisor directly (`getSupervisor()`:
 Favor) does work in the dock, in browsers that list a frame's ancestors
 (Chromium, Safari): the legacy frame under your page enters your app as the
 dock's account itself, before it serves the page (Supervisor
-`ui/src/supervisor.ts`, `seedFromDock`). That record is the device's: your
-app at its own address is then entered as that account too. In Firefox such
-a page is not served in the dock at all. Move to `clientPlugin()`.
+`ui/src/supervisor.ts`, `seedFromDock`). That record is the device's, at your
+app's host; nothing uses it at your app's own address, where the page hands
+the tab to Home. In Firefox such a page is not served in the dock at all.
+Move to `clientPlugin()`.
 
 ## 3. Ask the library who is signed in — there
 
@@ -92,10 +156,11 @@ put a title, a breadcrumb or its sections into it. So inside the dock your
 page has no strip across its top: put where the person is and your sections
 in the page itself (the top of a side list; on a phone the first line of the
 page, and a 49 pt tab bar at the bottom of your frame with an icon over a
-10 pt label, each tab at least 44 x 44 pt). At your own address keep your
-header. `ownsTab()` from common-lib says which it is; a style can use
-`html[data-dock]`, and marking the whole header `data-dock-hide` is enough
-when nothing in it is needed. Forum is the example
+10 pt label, each tab at least 44 x 44 pt). There is no header to keep for
+your own address: the page is not drawn there. What is left of a header of
+your own is for a host with no network above it (a developer's: no Home, so
+`onlyInHome()` answers false and `ownsTab()` true): mark it `data-dock-hide`;
+a style can use `html[data-dock]`. Forum is the example
 (`packages/user/Forum/ui/src/lib/own-chrome.ts`, `components/community-shell.tsx`).
 
 ## 4. Never navigate to another app — there
@@ -112,7 +177,7 @@ when nothing in it is needed. Forum is the example
 - Do not build another app's address and do not call `location.assign` with
   one, framed or not.
 - A page of YOUR OWN that is shown at the top and never in a frame (an
-  invite's accept page): `dock.leave(href)`, or a link to it with
+  invite's accept page; it is on the list above): `dock.leave(href)`, or a link to it with
   `target="_top"`. The frame cannot move the tab (its sandbox); the dock
   does, for the app in front, to that app's own host only.
 
@@ -120,30 +185,38 @@ when nothing in it is needed. Forum is the example
 
 Call your own plugin as usual; your plugin asks the other app's plugin.
 
-**In the dock** there is nothing to handle. If the person has to decide, the
-dock shows the OWNING app's approval page on top of yours, and your call is
-answered when they have decided: with the result, or with the owning app's
-"declined". Your page stays loaded; keep no draft for this.
+There is nothing to handle. If the person has to decide, the dock shows the
+OWNING app's approval page on top of yours, and your call is answered when
+they have decided: with the result, or with the owning app's "declined". Your
+page stays loaded; keep no draft for this.
 
-**On your own host** the call fails with a refusal that names a hop:
+NO PAGE IS SENT TO ANOTHER APP'S APPROVAL PAGE. The trip a page at its own
+address made there and back (the refusal's hop, `proceed`, the host's `go`)
+is removed with the rule above: the host offers none.
+
+A call can still fail with WORDS FOR THE PERSON, a failure that begins
+`needs-user: `:
+
+- the supervisor's signing step, where the account's vault is locked or this
+  browser keeps no key for the account ("Use your passkey to unlock it, then
+  try again."): in Home too;
+- another app's question, on a page Home does not carry (a page of the list
+  above, the terminal page): it is not shown, and the owning plugin's refusal
+  is the answer at once.
 
 ```ts
 try {
     await plugin.call("buy", args);
 } catch (e) {
-    const need = needsUser(e);          // { app, sentence, hop } or null; from "@psibase/common-lib"
+    const need = needsUser(e);          // null for any other failure; from "@psibase/common-lib"
     if (!need) throw e;
-    // show need.sentence and ONE button; on the press:
-    plugin.proceed(need);               // the library is told where to go, and goes
+    // show need.sentence where the person pressed. It leads nowhere.
 }
 ```
 
-`needsUser` and `proceed` are the library's. The page does not read the id out
-of the message and does not build the address. Keep the person's draft before
-`proceed`; when the page loads again, ask again.
-
-One code path serves both: in the dock `needsUser(e)` is never non-null for a
-request the dock could show.
+(`Supervisor/ui/src/host/host-sign-in-again.test.ts` holds what the page is
+answered. That Home hears "sign in again" and leads to the passkey itself is
+gofractally/psibase#2905.)
 
 ## 6. Being asked (the owning side) — there
 
@@ -162,18 +235,17 @@ request the dock could show.
   to the account it was made as.
 - After the person decides, the page calls its plugin's decision method and
   then does nothing: it does not navigate. The plugin tells the host the
-  request is decided (`host::dismiss`), and
-  - in the dock, the dock takes the frame away and the asker's call goes on;
-  - on its own host, the library is told where to go back to and goes.
-- For the trip back on its own host the plugin says where, from its record,
-  right after `host::dismiss(request)`:
-  `host::dismiss_to(request, asker, back)`. `asker` is the app that asked, as
-  the broker stamped it when the request was made; `back` is a path on that
-  app's site (one leading `/`). The host builds the address; the plugin never
-  hands over an origin. In the dock and in a terminal it does nothing.
-- Until a page has moved to this, its own `location.assign` after the
-  decision still works on its own host and is harmless in the dock (the
-  frame is taken away).
+  request is decided (`host::dismiss`); the dock takes the frame away and the
+  asker's call goes on.
+- It is the body of the dock's window and not a place in your app: it starts
+  only in a frame. At the top of a tab it draws nothing and the tab goes to
+  Home with your app's front page. It has nothing to press but the answer: no
+  sign-in, no choice of account, no link out. Profile's is the example
+  (`Profiles/ui/src/approve.ts`; `approve-entry.test.ts` and `approve.test.ts`
+  hold it). The sheets that do not do this yet are named in the list above.
+- `host::dismiss_to(request, asker, back)` is still taken and answered by the
+  host, and does nothing: nobody is sent back anywhere. It served the trip
+  from a page at its own address, which is gone; a plugin need not call it.
 
 ## 7. A window of another network — there
 
@@ -195,8 +267,9 @@ await w.closed;                       // also when the person closes the window
   open <host> in a new window" and Open) and opens the window on that press.
   The promise resolves then, and rejects if the person says "Not now", if the
   browser opens nothing, or if another such window is open.
-- **On its own host** the library opens the window at once, so the call must
-  be made inside the click handler.
+- **Outside the dock** (a host with no network above it: a developer's) the
+  library opens the window at once, so the call must be made inside the click
+  handler. An app's page on a network is never there.
 - Only `https` addresses that are not this network's own; one at a time.
 
 **What the other network's window sees, and must do:**
@@ -209,10 +282,10 @@ await w.closed;                       // also when the person closes the window
   `{ dock: 1, type: "from", app: "<app>" }`, in answer to its first message.
   Under the dock that is the dock's own word (the dock knows the app by the
   frame it made for it), and it is the only way to tell apps apart there.
-- **It checks `event.origin` on every message, and accepts exactly two origins
-  of a network**: `home.<network>` (the dock: every message arrives from there,
-  whichever app asked) and the asking app's own host (the app on a page of
-  its own).
+- **It checks `event.origin` on every message**: on a network every message
+  arrives from `home.<network>` (the dock, whichever app asked). The asking
+  app's own host was a second origin, for the app on a page of its own; an app
+  is not used there any more, and nothing arrives from it.
 - It answers with `event.source.postMessage(data, event.origin)`.
 
 The dock passes the app's messages through unchanged and reads none of them.
@@ -230,8 +303,9 @@ that frame and not the dock's page. Measured with a window of another site
 | Firefox 159 (Playwright's build) | **yes**, through `opener.top` and `opener.parent` | no |
 | Safari | not measured | not measured |
 
-Opened by the page itself (an app on its own host), the window can send that
-page away in both browsers. So the frame removes the risk in Chromium and not
+Opened by a page itself, the window can send that page away in both browsers
+(an app's page on a network no longer opens one itself: it is in the dock).
+So the frame removes the risk in Chromium and not
 in Firefox. Where it remains it is accepted, for these reasons: a page that
 replaced the dock is at another address, which the browser shows; a passkey is
 bound to its own host and signs nothing there; and whatever the other
@@ -258,8 +332,8 @@ another address in its own frame. The library sees to it for a plain link to
 another page of the app (a press the page did not handle itself) and for a
 route the dock names on a page without `onRoute`: it asks the dock, which
 loads the page in the frame. Where the page's own script would call
-`location.assign` for a page of the app, call `dock.go(href)`: on a page of
-its own it is `location.assign`; in the dock it asks the dock and, if the dock
+`location.assign` for a page of the app, call `dock.go(href)`: outside the
+dock it is `location.assign`; in the dock it asks the dock and, if the dock
 refuses, rejects with a `DockRefused` whose `message` is a sentence to show.
 A refusal nobody awaits (a link) is shown by the library as one line on the
 page, or handed to `dock.onRefused(handler)`.
@@ -283,8 +357,8 @@ shown once at the fixed path `/welcome.html?inviter=<account>&invite=<id>`
 - WHEN IT IS DONE, whatever the person chose, it asks the dock for Home:
   `dock.open(dock.app)`. The dock goes on to the next step, or shows its
   landing page. It tells the dock no answer.
-- It works at the app's own address too: there `await dock.ready` is null,
-  and done goes to the app's own page.
+- At the app's own address it hands the tab to Home, as every page of the
+  app does (`onlyInHome()` first: Profile's `src/welcome.ts`).
 - It offers nothing twice (what was already done is said, with "Continue").
 - THE INVITER'S NAME IN THE ADDRESS IS A CLAIM. Before the page names an
   inviter it reads the invite's record (`giftInvite(id)` of the invite
@@ -305,7 +379,7 @@ Profile, Contacts and Favor are the examples (`<App>/ui/welcome.html`,
 in the dock's Settings (the account panel, "Settings", "Appearance": Dark,
 Auto or Light; Auto is what the device prefers, live). It is THEIR
 preference, per account, and EVERY PAGE OF THE NETWORK IS EXPECTED TO HONOUR
-IT, in the dock and at its own address. `appearance` is the first key of
+IT, in the dock and on a page that keeps an address of its own. `appearance` is the first key of
 `UserPreferences`; a later one (reduced motion, a language) is one more key,
 read and told the same way.
 
@@ -342,7 +416,7 @@ wait: the preferences are read as the library is read. Put
 `<script src="/common/preferences.js"></script>` in the page's `<head>`,
 before its style sheet (a plain script, not a module, so that it is read
 before the first picture): the page's first frame is then already in the
-person's scheme at its own address too. In the dock a frame is not shown
+person's scheme on a page that keeps an address of its own too. In the dock a frame is not shown
 until its page has said hello, by which time the library has run. Declare
 `<meta name="color-scheme" content="dark light">`, never one scheme.
 A page that leaves the script out and has the library only as a module is
@@ -356,7 +430,7 @@ and colours a script asks the device for.
 *Whose, and where from.* The preferences of the account in front on this
 device; signed out, nobody's: Auto. The dock keeps them for every page of
 the network in a cookie of the network's own domain (`psibase-preferences`),
-which is how a page at its own address has them before it draws, and it
+which is how a page that keeps an address of its own has them before it draws, and it
 says its account's to each page under the bar (its hello, and a
 `preferences` message), which is what a page in the dock goes by. An app
 does not set them (`keepPreferences` is the dock's): the one place a person
@@ -366,7 +440,7 @@ anybody's safety, because any page of the network can write that cookie.
 words with the dock (the sign-in page).
 
 **No header.** The dock's bar already says which app this is and who is
-signed in. In a frame (`!ownsTab()`) a page draws no strip of its own across
+signed in. An app's page is in the dock's frame and draws no strip of its own across
 the top: no app name, no account, no sign-in button, no link home. Mark what
 goes with `data-dock-hide` (the library hides it in the dock), and move any
 control the strip held that a person needs into the page. A phone's section
@@ -475,7 +549,7 @@ const settings = openSettings({
    (`@<user>/apps/home/preferences`: the dock's Settings is the one place
    they are chosen). Another app cannot read that file, by design; it asks
    the library. On a device where the dock has not run for the account, a
-   page at its own address has no cookie: THE SUPERVISOR'S FRAME under that
+   page that keeps an address of its own has no cookie: THE SUPERVISOR'S FRAME under that
    page learns them itself, as soon as the page is the account's (it
    fetches the dock's file, has the vault open it as the dock's data of the
    account the page is signed in as, takes ONLY the preferences,
@@ -513,8 +587,8 @@ the platform).
 
 `dock.peer` (common-lib `dock.ts`) passes a small message between YOUR app's page under one account's dock and
 YOUR app's page under another's, while both are online: the offer and the answer of a direct connection, say. No
-action, no block, nothing stored. It exists only in the dock: at your app's own address every call rejects with
-`PeerError` code `not-in-dock`.
+action, no block, nothing stored. It exists only in the dock: outside it (a page that keeps an address of its own, a
+developer's host) every call rejects with `PeerError` code `not-in-dock`.
 
 ```ts
 import { dock, PeerError, PEER_MAX_BYTES } from "@psibase/common-lib/account";
@@ -590,7 +664,7 @@ timers run at full rate. A page that went by the document hashed, polled
 and drew behind another app (found in Mining, 2026-12-12). The dock knows
 which app is in front and tells every page (Home's README, decision 40).
 
-HOW TO ASK. One helper, in the dock and at your own address alike:
+HOW TO ASK. One helper:
 
 ```ts
 import { dock } from "@psibase/common-lib"; // or "/common/common-lib.js", or "…/account"
@@ -608,8 +682,9 @@ const end = dock.every(30_000, refresh);  // in place of setInterval: runs only 
   page: the app it was put on top of is) AND the dock's own tab is visible.
   Another app brought forward, the dock's landing page, the tab hidden, the
   installed app put away: all one thing to you, `false`.
-- AT YOUR OWN ADDRESS there is no dock, and the same calls answer by the
-  document's own visibility. Write the one code path.
+- OUTSIDE THE DOCK (a page that keeps an address of its own, a developer's
+  host) the same calls answer by the document's own visibility. Write the one
+  code path.
 - DO NOT read `document.visibilityState`, `document.hidden` or listen for
   `visibilitychange` yourself, and do not call `setInterval` for work that
   is for the person's eyes.
