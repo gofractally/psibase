@@ -15,7 +15,7 @@
 //   moveOn(app)    the app in front goes on to another place of its own (the person's press in its page)
 //   firstPlace(app) the place the app's page is at when it is loaded anew
 //   homeShown()    the home screen is what the stage shows
-//   storeShown()   the store's list is what the stage shows
+//   storeShown()   the store is what the stage shows (the dummy page: its list; Home itself: the store's own page)
 import { icon, pressOn, seen, toScreenOf, until } from "./launcher-steps.mjs";
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);

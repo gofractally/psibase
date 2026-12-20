@@ -143,6 +143,14 @@ const storeListUp = () =>
             return !!screen && !screen.hidden && screen.getClientRects().length > 0 && !!screen.querySelector(".store-row");
         })
         .catch(() => false);
+/** THE STORE'S OWN PAGE IS IN FRONT, come up in its frame: what the panel's "Get more apps" brings in Home itself (the store's icon brings Home's own list of it). */
+const storePageUp = () =>
+    p.page
+        .evaluate((store) => {
+            const slot = window.__home?.slots?.[store];
+            return window.__home?.active === store && !!slot && slot.greeted === true && slot.cover === "";
+        }, STORE_APP)
+        .catch(() => false);
 /** Asked again until it is so, five seconds at the most: whether it came to be. */
 const comes = async (ask) => {
     for (const end = Date.now() + 5000; ; ) {
@@ -199,7 +207,8 @@ const t = {
     firstPlace: (app) => firsts[app],
     moveOn: (app) => moveOn(app),
     homeShown: () => comes(homeScreenUp),
-    storeShown: () => comes(storeListUp),
+    // (A page is loaded for it: waited on as an app's page is, not five seconds.)
+    storeShown: () => until("the store's own page in front", storePageUp, 20000).then(() => true, () => false), // prettier-ignore
 };
 
 /** A press of this runner's own in Home's own document, under the steps' rule; one that cannot be made ends the step. */
