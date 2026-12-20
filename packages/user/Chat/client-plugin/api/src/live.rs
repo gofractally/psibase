@@ -15,13 +15,15 @@
 //!   status: Status
 //!   conversations(first: Int, after: Place): ConvLineConnectionByPlace
 //!   requests(first: Int, after: Place): ConvLineConnectionByPlace
+//!   conversation(conv: String!): ConvInfo
+//!   messages(conv: String!, last: Int, before: Int): MessageLineConnectionByInt
 //!   knocks: [String!]
 //! }
 //! ```
 //!
 //! (A field that can fail is null where it failed, and its reason is
-//! among the answer's errors: the two lists. `status` and `knocks` are
-//! always answered.)
+//! among the answer's errors: the two lists, `conversation` and
+//! `messages`. `status` and `knocks` are always answered.)
 //!
 //! WHO MAY OPEN ONE: Chat's own view, for a signed-in account. A query
 //! ASKS NOBODY AND DOES NOTHING: it is answered from what the plugin holds
@@ -43,6 +45,23 @@
 //! what comes after the place is what stands after it now. What is not 24
 //! bytes is no `Place`: a query that gives such an `after` is refused
 //! where it is prepared, and the plugin is not asked.
+//!
+//! ONE CONVERSATION, `conversation(conv)`, is what the call of that name
+//! answers, from what the plugin holds and from nothing else: a member's
+//! name and picture are what Profiles last said of the account, however
+//! long ago. The work the call starts (what is held for the other
+//! account's first chat key looked at again, a direct channel wanted,
+//! Profiles asked) is the view's to ask for, with the intent
+//! `opened(conv)`; what that brings is said by the open queries.
+//!
+//! ITS LINES, `messages(conv, last, before)`: the `last` lines (at most
+//! [`MAX_PAGE`]; [`DEFAULT_PAGE`] where it is not given) before the line
+//! numbered `before`, the oldest first. A cursor is a line's number in its
+//! conversation, typed (an unsigned 32-bit number); one past the newest
+//! line is the end. The lines are in the device's store, not in memory:
+//! each open query keeps the chunks it read, and reads them again only
+//! when ITS conversation changed. A change in another conversation reads
+//! nothing of them.
 //!
 //! EACH ITEM: `block` is 0 (a conversation is sealed mail and what devices
 //! say to each other, and nothing of it is as of a block); `pending`: a

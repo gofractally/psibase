@@ -4,14 +4,15 @@
 //! is [`crate::live`].
 
 use crate::api::live::{Place, DEFAULT_PAGE, LOCKED, MAX_PAGE};
-use crate::api::{ConvLine, Status};
+use crate::api::{self, ConvInfo, ConvLine, MessageLine, Status};
 use crate::engine::{self, with};
-use crate::store::{code, ConvRow};
+use crate::store::{code, ChunkRow, ConvRow, CHUNK};
 use chat_core::Id;
-use psio::graphql::Connection;
-use std::cell::Cell;
+use psio::graphql::{Connection, Edge, PageInfo};
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
+use std::rc::Rc;
 
 /// Where a conversation stands in the order of the lists: the list it is
 /// in (false: the conversations; true: the requests), the time its last
@@ -74,6 +75,47 @@ impl Lists {
     }
 }
 
+/// WHAT ONE OPEN QUERY READ OF THE STORE, kept between its evaluations:
+/// the chunks of the lines it shows. A conversation's chunks stand for as
+/// long as no view was told to read THAT conversation again
+/// ([`crate::live::count_of`]): a change anywhere else reads nothing of
+/// them, and a change in it reads again the chunks the query shows.
+#[derive(Default)]
+pub struct Reader {
+    /// The engine's memory they were read under (`Core::epoch`): `unlock`
+    /// makes that anew, and for another account perhaps.
+    epoch: u64,
+    /// Of each conversation: the count it stood at, and its chunks by number.
+    convs: BTreeMap<Id, (u64, BTreeMap<u32, ChunkRow>)>,
+}
+
+impl Reader {
+    /// Lets go of what was read of every conversation that changed since.
+    pub fn look(&mut self) {
+        let epoch = with(|core| core.epoch);
+        if std::mem::replace(&mut self.epoch, epoch) != epoch {
+            self.convs.clear();
+        }
+        self.convs
+            .retain(|conv, held| held.0 == crate::live::count_of(conv));
+    }
+
+    /// The chunk `n` of `conv`, read while the conversation stood at
+    /// `count`. Beside chunks that were read at an earlier count it stands
+    /// at theirs: old with them.
+    pub fn keep(&mut self, conv: Id, count: u64, n: u32, chunk: ChunkRow) {
+        self.convs
+            .entry(conv)
+            .or_insert_with(|| (count, BTreeMap::new()))
+            .1
+            .insert(n, chunk);
+    }
+
+    fn chunk(&self, conv: &Id, n: u32) -> Option<&ChunkRow> {
+        self.convs.get(conv)?.1.get(&n)
+    }
+}
+
 pub struct Root {
     /// Who is signed in.
     user: String,
@@ -84,15 +126,22 @@ pub struct Root {
     pub wants_device: Cell<bool>,
     /// Whether the answer includes what is on its way to the chain.
     pub pending: Cell<bool>,
+    /// What this query read of the store.
+    reader: Rc<RefCell<Reader>>,
+    /// The chunks (conversation, number) a resolver needs and `reader`
+    /// does not have: the evaluation reads them and runs the query again.
+    pub wanted: RefCell<BTreeSet<(Id, u32)>>,
 }
 
 impl Root {
-    pub fn new(user: String, device: Option<String>) -> Root {
+    pub fn new(user: String, device: Option<String>, reader: Rc<RefCell<Reader>>) -> Root {
         Root {
             user,
             device,
             wants_device: Cell::new(false),
             pending: Cell::new(false),
+            reader,
+            wanted: RefCell::new(BTreeSet::new()),
         }
     }
 
@@ -199,6 +248,92 @@ impl Root {
         after: Option<Place>,
     ) -> Result<Connection<ConvLine, Place>, String> {
         self.page(true, first, after)
+    }
+
+    /// One conversation: who is in it and how it stands, from what the
+    /// plugin holds. A member's name and picture are what Profiles last
+    /// said of the account, however long ago (the view says `opened` when
+    /// it opens a conversation, and what that brings is answered here).
+    /// Null: there is no such conversation. Fails with `locked` as
+    /// `conversations` does.
+    fn conversation(&self, conv: String) -> Result<Option<ConvInfo>, String> {
+        if !Root::open() {
+            return Err(LOCKED.to_string());
+        }
+        let Some((id, row)) = crate::held_conv(&conv) else {
+            return Ok(None);
+        };
+        Ok(Some(crate::conv_info(conv, &id, &row, |account| {
+            with(|core| core.names.get(account).cloned())
+                .map(|held| (held.0, held.1))
+                .unwrap_or_default()
+        })))
+    }
+
+    /// The lines of one conversation, the oldest first: the `last` of
+    /// them (at most 100; 30 where it is not given) before the line whose
+    /// number is `before` (not given, or past the newest line: the
+    /// newest). A cursor is a line's number in its conversation; a line
+    /// that was deleted for the user keeps its number and is not among
+    /// the lines. Null: there is no such conversation. Fails with
+    /// `locked` as `conversations` does.
+    fn messages(
+        &self,
+        conv: String,
+        last: Option<i32>,
+        before: Option<u32>,
+    ) -> Result<Option<Connection<MessageLine, u32>>, String> {
+        if !Root::open() {
+            return Err(LOCKED.to_string());
+        }
+        let Some((id, row)) = crate::held_conv(&conv) else {
+            return Ok(None);
+        };
+        let size = last.map_or(DEFAULT_PAGE, |last| (last.max(0) as usize).min(MAX_PAGE)) as u32;
+        let end = before.map_or(row.count, |seq| seq.min(row.count));
+        let start = end.saturating_sub(size);
+        let page_info = PageInfo {
+            has_previous_page: start > 0,
+            has_next_page: end < row.count,
+            start_cursor: (start < end).then_some(start),
+            end_cursor: (start < end).then(|| end - 1),
+        };
+        // THE CHUNKS OF THESE LINES are the store's. What this query has not read of them is noted,
+        // and the query is run again when it has been.
+        let reader = self.reader.borrow();
+        let missing: Vec<(Id, u32)> = (start..end)
+            .map(|seq| seq / CHUNK)
+            .filter(|n| reader.chunk(&id, *n).is_none())
+            .map(|n| (id, n))
+            .collect();
+        if !missing.is_empty() {
+            self.wanted.borrow_mut().extend(missing);
+            return Ok(Some(Connection {
+                edges: Vec::new(),
+                page_info,
+            }));
+        }
+        let me = with(|core| core.me);
+        let edges: Vec<Edge<MessageLine, u32>> = (start..end)
+            .filter_map(|seq| {
+                // (What was deleted for the user keeps its number and is not a line.)
+                let msg = reader
+                    .chunk(&id, seq / CHUNK)?
+                    .messages
+                    .get((seq % CHUNK) as usize)
+                    .filter(|msg| !msg.deleted)?;
+                let node =
+                    crate::message_line(msg.clone(), engine::time_of(&id, msg), me, row.request);
+                Some(Edge { node, cursor: seq })
+            })
+            .collect();
+        if edges
+            .iter()
+            .any(|edge| edge.node.state == api::state::SENDING)
+        {
+            self.pending.set(true);
+        }
+        Ok(Some(Connection { edges, page_info }))
     }
 
     /// The accounts that knocked since the plugin started: each wants to

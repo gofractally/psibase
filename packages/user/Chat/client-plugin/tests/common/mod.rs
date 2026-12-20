@@ -406,6 +406,8 @@ pub struct Host {
     parked: Vec<(u64, Vec<Action>)>,
     /// The next transaction is not answered by the node, and the host says so (not the chain's no).
     pub no_reply_next: bool,
+    /// Every row the plugin asked this device's store for, in order: (table, key).
+    pub reads: Vec<(String, Vec<u8>)>,
     /// The call of the page that is being served; 0: none.
     serving: u64,
     /// What Contacts' plugin resolves: text -> account. None: the user has not let Chat look names up
@@ -456,6 +458,7 @@ impl Host {
             park: false,
             parked: Vec::new(),
             no_reply_next: false,
+            reads: Vec::new(),
             serving: 0,
             contacts: Some(BTreeMap::new()),
             contacts_asked: 0,
@@ -611,6 +614,7 @@ impl Host {
                 let body = match envelope.method.as_str() {
                     "table_get" => {
                         let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
+                        self.reads.push((a.table.clone(), a.key.clone()));
                         psio::to_pssz(&self.store.get(&a.table, &a.key))
                     }
                     "table_range" => {

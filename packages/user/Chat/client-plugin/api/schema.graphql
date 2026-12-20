@@ -25,6 +25,25 @@ type Query {
   """
   requests(first: Int, after: Place): ConvLineConnectionByPlace
   """
+  One conversation: who is in it and how it stands, from what the
+  plugin holds. A member's name and picture are what Profiles last
+  said of the account, however long ago (the view says `opened` when
+  it opens a conversation, and what that brings is answered here).
+  Null: there is no such conversation. Fails with `locked` as
+  `conversations` does.
+  """
+  conversation(conv: String!): ConvInfo
+  """
+  The lines of one conversation, the oldest first: the `last` of
+  them (at most 100; 30 where it is not given) before the line whose
+  number is `before` (not given, or past the newest line: the
+  newest). A cursor is a line's number in its conversation; a line
+  that was deleted for the user keeps its number and is not among
+  the lines. Null: there is no such conversation. Fails with
+  `locked` as `conversations` does.
+  """
+  messages(conv: String!, last: Int, before: Int): MessageLineConnectionByInt
+  """
   The accounts that knocked since the plugin started: each wants to
   write to the person, who has no chat key yet. Answered also before
   the seed is open.
@@ -128,4 +147,146 @@ type PageInfoByPlace {
   hasNextPage: Boolean!
   startCursor: Place
   endCursor: Place
+}
+
+"One conversation: who is in it and how it stands."
+type ConvInfo {
+  "The conversation's id, 32 hex digits."
+  conv: String!
+  "A group; false: a conversation of two (or of the user alone)."
+  group: Boolean!
+  """
+  A group's name, the other account's name, or "Notes to self".
+  """
+  title: String!
+  "A group's admin; none for a conversation of two."
+  admin: String
+  """
+  A group's members, the user among them; of a conversation of two,
+  the other account.
+  """
+  members: [Member!]!
+  """
+  Somebody the user has not accepted wrote first: it is shown as a
+  request until the user accepts or declines.
+  """
+  request: Boolean!
+  """
+  The chat keys of somebody in it changed and the user has not
+  acknowledged that.
+  """
+  safetyChanged: Boolean!
+  "What the user wrote here and has not sent."
+  draft: String!
+  "A group the user is no longer a member of: nothing can be sent."
+  left: Boolean!
+  "As `ConvLine::picture`."
+  picture: String
+  """
+  EVERY other member has a verified direct channel to this device
+  now: what is written goes over it, with no transaction. False
+  where there is nobody else.
+  """
+  direct: Boolean!
+}
+
+"One member of a conversation."
+type Member {
+  "The member's account."
+  account: String!
+  "What the account says of itself in Profiles; empty: not known."
+  name: String!
+  "The user's own name for it in Contacts; empty: not known."
+  nickname: String!
+  "A path of the Profiles app's site; empty: none."
+  avatar: String!
+  """
+  The account is here: a verified direct channel to one of its
+  devices is open, or the page said so lately (`presence`). Never
+  true of the user.
+  """
+  online: Boolean!
+}
+
+type MessageLineConnectionByInt {
+  edges: [MessageLineEdgeByInt!]!
+  pageInfo: PageInfoByInt!
+  nodes: [MessageLine!]!
+}
+
+type MessageLineEdgeByInt {
+  node: MessageLine!
+  cursor: Int!
+}
+
+"One line of a conversation."
+type MessageLine {
+  "The message's id, 32 hex digits."
+  id: String!
+  """
+  The account that wrote it (of a line that is no message: the
+  account it is about, see `kind`).
+  """
+  from: String!
+  "The user wrote it."
+  mine: Boolean!
+  """
+  The time the line stands at, in milliseconds: its sender's, never
+  one that had not come yet when it arrived.
+  """
+  sentMs: UInt64!
+  """
+  `text`: a message. `missed`: a call that was not answered (`note`:
+  `video` or `voice`). `group`: a membership operation (`note`: what
+  was done; `text`: what it was done to). `safety`: the chat keys of
+  `from` changed.
+  """
+  kind: String!
+  "What it says."
+  text: String!
+  "The id of the message it replies to, where it replies to one."
+  replyTo: String
+  "The beginning of the message replied to, where it is on this device."
+  replyPreview: String
+  "The reactions it was given."
+  reactions: [Reaction!]!
+  "Empty in a conversation that is still a request."
+  attachments: [AttachmentLine!]!
+  """
+  Of the user's own message: `sending` (its transaction is on its
+  way), `waiting` (kept here and not sent yet: `note` says why),
+  `sent` (the chain has it), `delivered` (every recipient's device
+  has it), `read` (every recipient read it), `failed` (`note` says
+  why). A line of somebody else says `sent`.
+  """
+  state: String!
+  "What `kind` and `state` say it is."
+  note: String!
+}
+
+"One reaction to a message, and who gave it."
+type Reaction {
+  "The reaction, as it was typed."
+  emoji: String!
+  "The accounts that gave it."
+  by: [String!]!
+}
+
+"One file of a message: what it is, not its bytes (`attachment` gives them)."
+type AttachmentLine {
+  "Which of the message's files it is, from 0."
+  index: Int!
+  "The file's name, as its sender gave it."
+  name: String!
+  "The file's media type, as its sender gave it."
+  mime: String!
+  "How many bytes it is."
+  size: Int!
+}
+
+type PageInfoByInt {
+  hasPreviousPage: Boolean!
+  hasNextPage: Boolean!
+  startCursor: Int
+  endCursor: Int
 }

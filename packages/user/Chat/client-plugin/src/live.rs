@@ -27,7 +27,8 @@ use crate::{query, store};
 use chat_core::Id;
 use psibase_client_plugin::{self as pcp, host, live::Live, Result, Signal};
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 thread_local! {
     /// Notified whenever what a query can select may be another.
@@ -39,6 +40,10 @@ thread_local! {
     static WAITED: Cell<u32> = const { Cell::new(0) };
     /// The node sends this plugin the service's events now.
     static FOLLOWED: Cell<bool> = const { Cell::new(false) };
+    /// How often a view was told to read each conversation again. What an
+    /// open query read of a conversation's lines stands for as long as
+    /// this is the count it was read at ([`query::Reader`]).
+    static COUNTS: RefCell<BTreeMap<Id, u64>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 /// What a query can select may be another now.
@@ -49,7 +54,13 @@ pub fn say() {
 /// A view was told to read a conversation again.
 pub fn touched(conv: &Id) {
     MOVED.with(|moved| moved.borrow_mut().insert(*conv));
+    COUNTS.with(|counts| *counts.borrow_mut().entry(*conv).or_default() += 1);
     say();
+}
+
+/// How often a view was told to read `conv` again.
+pub fn count_of(conv: &Id) -> u64 {
+    COUNTS.with(|counts| counts.borrow().get(conv).copied().unwrap_or(0))
 }
 
 /// The conversations that were touched since this was last asked.
@@ -79,30 +90,54 @@ pub fn following(now: bool) {
 /// one more whenever it is another.
 pub async fn serve(query: Vec<u8>) -> Result<Live> {
     let changed = CHANGED.with(Signal::clone);
-    pcp::live::serve(&changed, || evaluate(&query)).await
+    // (What this query read of the store, kept for as long as it is open.)
+    let reader = Rc::new(RefCell::new(query::Reader::default()));
+    pcp::live::serve(&changed, || evaluate(&query, &reader)).await
 }
 
-/// One answer: the query run over what is held.
-async fn evaluate(query: &[u8]) -> Result<Live> {
+/// One answer: the query run over what is held. A resolver cannot wait,
+/// so what the query shows and is not in memory (a locked device's id, the
+/// chunks of a conversation's lines) is noted by the resolver, read here,
+/// and the query is run again, until a run lacks nothing.
+async fn evaluate(query: &[u8], reader: &Rc<RefCell<query::Reader>>) -> Result<Live> {
     let user = host::user();
     let limits = psio::graphql::Limits::default();
-    let mut root = query::Root::new(user.clone(), None);
-    let mut answer = psio::graphql::service::answer(&root, query, &limits);
-    if root.wants_device.get() {
-        // (`status`, where the seed is not open: the device's id is kept from the first unlock on, in
-        // one row of this device's own table. It is read, and the query is run once more.)
-        let device = pcp::Table::<store::Device>::new()
-            .get(&user)
-            .await?
-            .map(|row| hex(&row.id))
-            .unwrap_or_default();
-        root = query::Root::new(user, Some(device));
-        answer = psio::graphql::service::answer(&root, query, &limits);
+    let mut device = None;
+    // BEFORE ANYTHING IS READ: what was read of a conversation stands unless THAT conversation changed.
+    reader.borrow_mut().look();
+    loop {
+        let root = query::Root::new(user.clone(), device.clone(), reader.clone());
+        let answer = psio::graphql::service::answer(&root, query, &limits);
+        let chunks = root.wanted.take();
+        if !root.wants_device.get() && chunks.is_empty() {
+            return Ok(Live {
+                block: 0,
+                pending: root.pending.get(),
+                followed: FOLLOWED.get(),
+                answer,
+            });
+        }
+        if root.wants_device.get() {
+            // (`status`, where the seed is not open: the device's id is kept from the first unlock on, in
+            // one row of this device's own table.)
+            device = Some(
+                pcp::Table::<store::Device>::new()
+                    .get(&user)
+                    .await?
+                    .map(|row| hex(&row.id))
+                    .unwrap_or_default(),
+            );
+        }
+        if !chunks.is_empty() {
+            let identity = engine::identity()?;
+            for (conv, n) in chunks {
+                // (With the count its conversation stands at NOW, before the store is asked: a change
+                // that comes while it is read makes what was read old, and the evaluation after this
+                // one, which that change asks for, reads it again.)
+                let count = count_of(&conv);
+                let chunk = engine::read_chunk(&identity, &conv, n).await?;
+                reader.borrow_mut().keep(conv, count, n, chunk);
+            }
+        }
     }
-    Ok(Live {
-        block: 0,
-        pending: root.pending.get(),
-        followed: FOLLOWED.get(),
-        answer,
-    })
 }

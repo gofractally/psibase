@@ -10,12 +10,14 @@
 
 mod common;
 
-use chat_client_api::{ConvLine, PeerOut, Status};
-use common::{account, name, Peer, Prepared, World, VIEW};
+use chat_client_api::{ConvInfo, ConvLine, MessageLine, PeerOut, Status};
+use common::{account, name, seed, Peer, Prepared, World, VIEW};
 use psibase_client_plugin::host::Action;
 use psibase_client_plugin::live::Live;
 use psibase_client_plugin::store::Store;
+use psibase_client_plugin::{Connection, Page};
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 
 const READABLE: &str = "alice-4821";
 const HASHED: &str = "alexandra-longname-4821";
@@ -76,17 +78,20 @@ impl Open {
         peer.on(move |host| host.items(request))
     }
     /// THE ONE item that came since this was last asked.
+    #[track_caller]
     fn item(&self, peer: &Peer) -> Live {
         let mut items = self.items(peer);
         assert_eq!(items.len(), 1, "one answer: {items:?}");
         items.remove(0)
     }
     /// What that one item says.
+    #[track_caller]
     fn said(&self, peer: &Peer) -> Value {
         self.query.read(&self.item(peer).answer)
     }
     /// The last of the items that came since this was last asked (a call that does several things
     /// may be answered at each), and that no two of them in a row say the same.
+    #[track_caller]
     fn last(&self, peer: &Peer) -> (Live, Value) {
         let items = self.items(peer);
         assert!(
@@ -97,6 +102,7 @@ impl Open {
         let says = self.query.read(&last.answer);
         (last, says)
     }
+    #[track_caller]
     fn nothing(&self, peer: &Peer) {
         let items = self.items(peer);
         assert!(
@@ -810,5 +816,400 @@ fn an_item_says_whether_the_node_sends_the_services_events_now() {
         me.on(|host| host.resume_subscription());
         assert!(query.item(&me).followed);
         query.nothing(&me);
+    });
+}
+
+// ------------------------------------------------------- one conversation
+
+const INFO: &str = "conv group title admin members { account name nickname avatar online } request safetyChanged draft left picture direct";
+const MESSAGE: &str = "id from mine sentMs kind text replyTo replyPreview reactions { emoji by } attachments { index name mime size } state note";
+
+fn info_json(info: &ConvInfo) -> Value {
+    json!({
+        "conv": info.conv,
+        "group": info.group,
+        "title": info.title,
+        "admin": info.admin,
+        "members": info.members.iter().map(|member| json!({
+            "account": member.account,
+            "name": member.name,
+            "nickname": member.nickname,
+            "avatar": member.avatar,
+            "online": member.online,
+        })).collect::<Vec<_>>(),
+        "request": info.request,
+        "safetyChanged": info.safety_changed,
+        "draft": info.draft,
+        "left": info.left,
+        "picture": info.picture,
+        "direct": info.direct,
+    })
+}
+
+fn message_json(line: &MessageLine) -> Value {
+    json!({
+        "id": line.id,
+        "from": line.from,
+        "mine": line.mine,
+        "sentMs": line.sent_ms,
+        "kind": line.kind,
+        "text": line.text,
+        "replyTo": line.reply_to,
+        "replyPreview": line.reply_preview,
+        "reactions": line.reactions.iter().map(|reaction| json!({
+            "emoji": reaction.emoji,
+            "by": reaction.by,
+        })).collect::<Vec<_>>(),
+        "attachments": line.attachments.iter().map(|file| json!({
+            "index": file.index,
+            "name": file.name,
+            "mime": file.mime,
+            "size": file.size,
+        })).collect::<Vec<_>>(),
+        "state": line.state,
+        "note": line.note,
+    })
+}
+
+fn messages_json(lines: &[MessageLine]) -> Value {
+    Value::Array(lines.iter().map(message_json).collect())
+}
+
+/// A query of one conversation.
+fn info_of(conv: &str) -> String {
+    format!("{{ conversation(conv: \"{conv}\") {{ {INFO} }} }}")
+}
+
+/// A query of a conversation's lines.
+fn thread(conv: &str, arguments: &str) -> String {
+    format!(
+        "{{ messages(conv: \"{conv}\"{arguments}) {{ nodes {{ {MESSAGE} }} edges {{ cursor node {{ id }} }} \
+         pageInfo {{ hasPreviousPage hasNextPage startCursor endCursor }} }} }}"
+    )
+}
+
+/// What a query of a conversation's lines says where they are `lines`, numbered from `first`.
+fn thread_json(lines: &[MessageLine], first: u32, above: bool, below: bool) -> Value {
+    let edges: Vec<Value> = lines
+        .iter()
+        .enumerate()
+        .map(|(at, line)| json!({"cursor": first + at as u32, "node": {"id": line.id}}))
+        .collect();
+    let (start, end) = if lines.is_empty() {
+        (Value::Null, Value::Null)
+    } else {
+        (json!(first), json!(first + lines.len() as u32 - 1))
+    };
+    json!({"data": {"messages": {
+        "nodes": messages_json(lines),
+        "edges": edges,
+        "pageInfo": {"hasPreviousPage": above, "hasNextPage": below, "startCursor": start, "endCursor": end},
+    }}})
+}
+
+#[test]
+fn a_conversation_is_answered_from_what_is_held_and_again_when_it_is_another() {
+    both(|user| {
+        let world = World::new();
+        let (me, _others) = me_and(&world, user, &[BOBBY, CAROL]);
+        let with_bobby = me.open_dm(BOBBY);
+        let club: String = me.call(
+            "create_group",
+            (
+                "Club".to_string(),
+                vec![BOBBY.to_string(), CAROL.to_string()],
+                None::<chat_client_plugin::api::OutPicture>,
+            ),
+        );
+        let (info, group) = (open(&me, &info_of(&with_bobby)), open(&me, &info_of(&club)));
+        let (of_two, of_group) = (info.said(&me), group.said(&me));
+        // Each as the call says it.
+        assert_eq!(
+            (
+                &of_two["data"]["conversation"],
+                &of_group["data"]["conversation"]
+            ),
+            (
+                &info_json(&me.info(&with_bobby)),
+                &info_json(&me.info(&club))
+            )
+        );
+        // Of two: the other account. A group: its members, the user among them, and its admin.
+        assert_eq!(
+            of_two["data"]["conversation"]["members"][0]["account"],
+            json!(BOBBY)
+        );
+        let members = of_group["data"]["conversation"]["members"]
+            .as_array()
+            .unwrap();
+        assert_eq!(members.len(), 3);
+        assert_eq!(
+            of_group["data"]["conversation"]["admin"],
+            json!(worded(user))
+        );
+
+        // What the person writes and has not sent is said.
+        me.done("set_draft", (with_bobby.clone(), "Half a li".to_string()));
+        assert_eq!(
+            info.last(&me).1["data"]["conversation"]["draft"],
+            json!("Half a li")
+        );
+        // The group renamed: said again.
+        me.done("rename_group", (club.clone(), "Hiking club".to_string()));
+        assert_eq!(
+            group.last(&me).1["data"]["conversation"]["title"],
+            json!("Hiking club")
+        );
+
+        // No such conversation, and a text that is no id: null, and no failure.
+        for conv in ["0".repeat(32), "the one with bobby".to_string()] {
+            let none = open(&me, &info_of(&conv));
+            assert_eq!(
+                none.said(&me),
+                json!({"data": {"conversation": null}}),
+                "{conv}"
+            );
+        }
+    });
+}
+
+#[test]
+fn opening_a_conversation_is_the_views_word_and_what_it_brings_is_said() {
+    both(|user| {
+        let world = World::new();
+        let (me, _others) = me_and(&world, user, &[BOBBY]);
+        let with_bobby = me.open_dm(BOBBY);
+        me.send(&with_bobby, "Hello");
+        // Profiles answers Chat (the list of people the account talks to is the first read).
+        me.on(|host| host.profiles = Some([(BOBBY.to_string(), "Bobby".to_string())].into()));
+        let _: Vec<chat_client_plugin::api::Person> = me.call("people", (String::new(),));
+        let asked = me.on(|host| host.profiles_asked);
+
+        let info = open(&me, &info_of(&with_bobby));
+        assert_eq!(
+            info.said(&me)["data"]["conversation"]["members"],
+            json!([{"account": BOBBY, "name": "Bobby", "nickname": "", "avatar": format!("/avatar/{BOBBY}"), "online": false}])
+        );
+
+        // Profiles says another name later, and what is held is no longer fresh. The view says
+        // that it opened the conversation: Profiles is asked, and the open query says the name.
+        me.on(|host| host.profiles = Some([(BOBBY.to_string(), "Robert".to_string())].into()));
+        me.wait(120_000);
+        me.done("opened", (with_bobby.clone(),));
+        assert_eq!(me.on(|host| host.profiles_asked), asked + 1);
+        assert_eq!(
+            info.last(&me).1["data"]["conversation"]["members"][0]["name"],
+            json!("Robert")
+        );
+
+        // Only for a conversation there is.
+        assert!(me.try_done("opened", ("0".repeat(32),)).is_err());
+        // And only by Chat's own view.
+        let conv = with_bobby.clone();
+        let refused = me
+            .on(move |host| host.raw_from("shop", "shop/view", "opened", psio::to_pssz(&(conv,))));
+        assert_eq!(
+            refused.err().as_deref(),
+            Some("this is for the Chat app's own view")
+        );
+    });
+}
+
+// ------------------------------------------------------------------ lines
+
+#[test]
+fn the_lines_are_pages_by_their_numbers() {
+    both(|user| {
+        let world = World::new();
+        let (me, _others) = me_and(&world, user, &[BOBBY]);
+        let conv = me.open_dm(BOBBY);
+        // (105 lines: four chunks, and more than a page holds.)
+        for n in 0..105 {
+            me.send(&conv, &format!("Line {n}"));
+        }
+        let all: Vec<MessageLine> = me
+            .call::<_, Connection<MessageLine>>("messages", (conv.clone(), Page::first(100)))
+            .edges
+            .into_iter()
+            .map(|edge| edge.node)
+            .chain(me.lines(&conv).into_iter().skip(95))
+            .collect();
+
+        // No number: the thirty newest, the oldest of them first.
+        let newest = open(&me, &thread(&conv, ""));
+        assert_eq!(newest.said(&me), thread_json(&all[75..], 75, true, false));
+        // The page above it: before its first line.
+        let above = open(&me, &thread(&conv, ", last: 40, before: 75"));
+        assert_eq!(above.said(&me), thread_json(&all[35..75], 35, true, true));
+        // Never more than a hundred.
+        let most = open(&me, &thread(&conv, ", last: 1000"));
+        assert_eq!(most.said(&me), thread_json(&all[5..], 5, true, false));
+        // The first lines: nothing above them.
+        let oldest = open(&me, &thread(&conv, ", last: 100, before: 3"));
+        assert_eq!(oldest.said(&me), thread_json(&all[..3], 0, false, true));
+        // None, and a negative number is none.
+        for arguments in [", last: 0", ", last: -3"] {
+            let none = open(&me, &thread(&conv, arguments));
+            assert_eq!(none.said(&me), thread_json(&[], 0, true, false));
+        }
+
+        // A number past the newest line is the end: the newest lines.
+        let past = open(&me, &thread(&conv, ", before: 4000000000"));
+        assert_eq!(past.said(&me), thread_json(&all[75..], 75, true, false));
+        // No such conversation: null, and no failure.
+        let nowhere = open(&me, &thread(&"0".repeat(32), ""));
+        assert_eq!(nowhere.said(&me), json!({"data": {"messages": null}}));
+
+        // A line deleted for the person keeps its number and is not among the lines.
+        me.done("delete_for_me", (conv.clone(), all[1].id.clone()));
+        let mut left = all[..3].to_vec();
+        left.remove(1);
+        let (_, said) = oldest.last(&me);
+        assert_eq!(
+            said["data"]["messages"],
+            json!({
+                "nodes": messages_json(&left),
+                "edges": [{"cursor": 0, "node": {"id": all[0].id}}, {"cursor": 2, "node": {"id": all[2].id}}],
+                "pageInfo": {"hasPreviousPage": false, "hasNextPage": true, "startCursor": 0, "endCursor": 2},
+            })
+        );
+    });
+}
+
+#[test]
+fn a_thread_says_a_line_on_its_way_and_then_that_the_chain_has_it() {
+    both(|user| {
+        let world = World::new();
+        let (me, _others) = me_and(&world, user, &[BOBBY]);
+        let conv = me.open_dm(BOBBY);
+        let lines = open(&me, &thread(&conv, ""));
+        assert_eq!(lines.said(&me), thread_json(&[], 0, false, false));
+
+        // A line on its way to the chain: said, and the item is marked.
+        let held = me.send_held(&conv, "Are you there?");
+        let (item, says) = lines.last(&me);
+        assert_eq!(
+            (&says["data"]["messages"]["nodes"][0]["state"], item.pending),
+            (&json!("sending"), true)
+        );
+        // The chain has it: the line as the call says it now, and the item is not marked.
+        me.release(held).unwrap();
+        let (item, says) = lines.last(&me);
+        assert_eq!(
+            (
+                says == thread_json(&me.lines(&conv), 0, false, false),
+                &says["data"]["messages"]["nodes"][0]["state"],
+                item.pending
+            ),
+            (true, &json!("sent"), false),
+            "{says}"
+        );
+    });
+}
+
+#[test]
+fn what_changes_in_another_conversation_reads_nothing_of_this_one() {
+    both(|user| {
+        let world = World::new();
+        let (me, others) = me_and(&world, user, &[BOBBY, CAROL]);
+        let carol = &others[1];
+        let (with_bobby, with_carol) = (me.open_dm(BOBBY), me.open_dm(CAROL));
+        // (Carol has opened hers too: she is no stranger and may write.)
+        carol.open_dm(user);
+        // (Seventy lines: three chunks.)
+        for n in 0..70 {
+            me.send(&with_bobby, &format!("Line {n}"));
+        }
+        me.send(&with_carol, "And you?");
+
+        // The thread with Bobby is opened, its thirty newest lines: the rows the plugin reads for
+        // it are the two chunks those lines are in, and not the conversation's first.
+        let before = me.on(|host| host.reads.len());
+        let lines = open(&me, &thread(&with_bobby, ""));
+        lines.said(&me);
+        let chunks: BTreeSet<(String, Vec<u8>)> =
+            me.on(move |host| host.reads[before..].iter().cloned().collect());
+        assert_eq!(chunks.len(), 2, "{chunks:?}");
+
+        // THE CONVERSATION WITH CAROL CHANGES (a line is written there, one comes, it is read): the
+        // open thread is evaluated again and reads none of its rows again.
+        let before = me.on(|host| host.reads.len());
+        me.send(&with_carol, "Still there?");
+        carol.level_with(&me);
+        world.settle(&[carol, &me]);
+        carol.send(&with_carol, "Yes.");
+        world.settle(&[carol, &me]);
+        me.mark_read(&with_carol);
+        let again: Vec<(String, Vec<u8>)> = {
+            let chunks = chunks.clone();
+            me.on(move |host| {
+                host.reads[before..]
+                    .iter()
+                    .filter(|read| chunks.contains(read))
+                    .cloned()
+                    .collect()
+            })
+        };
+        assert!(
+            again.is_empty(),
+            "a change in another conversation read this one's rows again: {again:?}"
+        );
+
+        // ITS OWN CONVERSATION CHANGES: its lines are read again and said.
+        me.send(&with_bobby, "Line 70");
+        let (_, says) = lines.last(&me);
+        let nodes = says["data"]["messages"]["nodes"].as_array().unwrap();
+        assert_eq!((nodes.len(), &nodes[29]["text"]), (30, &json!("Line 70")));
+    });
+}
+
+#[test]
+fn the_lines_fail_as_locked_and_another_account_that_opens_its_seed_reads_its_own() {
+    both(|user| {
+        let world = World::new();
+        let (me, _others) = me_and(&world, user, &[BOBBY]);
+        let conv = me.open_dm(BOBBY);
+        let id = me.send(&conv, "For Bobby");
+        // BOBBY ON THIS DEVICE: he signs in to the same instance and opens his seed. The mail is in his
+        // inbox: this device of his has the conversation now, with the line.
+        me.on(|host| host.sign_in(BOBBY));
+        let _: Status = me.call("unlock", (seed(BOBBY),));
+        world.settle(&[&me]);
+        let his: Vec<MessageLine> = me.lines(&conv);
+
+        // The first account again. It deletes the line for itself: its thread has no line.
+        let owner = user.to_string();
+        me.on(move |host| host.sign_in(&owner));
+        let _: Status = me.call("unlock", (seed(user),));
+        me.done("delete_for_me", (conv.clone(), id.clone()));
+        let lines = open(&me, &thread(&conv, ""));
+        let info = open(&me, &info_of(&conv));
+        assert_eq!(
+            (
+                &lines.said(&me)["data"]["messages"]["nodes"],
+                &info.said(&me)["data"]["conversation"]["conv"]
+            ),
+            (&json!([]), &json!(conv))
+        );
+
+        // Bobby signs in: the seed that is open is not his, and nothing is said of the conversation.
+        me.on(|host| host.sign_in(BOBBY));
+        for open in [&lines, &info] {
+            let (_, says) = open.last(&me);
+            assert_eq!(says["errors"][0]["message"], json!("locked"));
+        }
+        // And no work is started in it for him.
+        assert_eq!(
+            me.try_done("opened", (conv.clone(),)).err().as_deref(),
+            Some("locked")
+        );
+        // He opens his seed: the open thread says HIS lines, read from his rows (the first account's
+        // chunk, which this query read, has no line).
+        let _: Status = me.call("unlock", (seed(BOBBY),));
+        let (_, says) = lines.last(&me);
+        assert_eq!(
+            (&says["data"]["messages"]["nodes"], his.len()),
+            (&messages_json(&his), 1)
+        );
     });
 }

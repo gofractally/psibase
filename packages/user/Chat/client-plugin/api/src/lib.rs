@@ -206,8 +206,21 @@ pub struct ConvLine {
     pub picture: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+/// One member of a conversation.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
 pub struct Member {
+    /// The member's account.
     pub account: String,
     /// What the account says of itself in Profiles; empty: not known.
     pub name: String,
@@ -215,19 +228,44 @@ pub struct Member {
     pub nickname: String,
     /// A path of the Profiles app's site; empty: none.
     pub avatar: String,
+    /// The account is here: a verified direct channel to one of its
+    /// devices is open, or the page said so lately (`presence`). Never
+    /// true of the user.
     pub online: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+/// One conversation: who is in it and how it stands.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
 pub struct ConvInfo {
+    /// The conversation's id, 32 hex digits.
     pub conv: String,
+    /// A group; false: a conversation of two (or of the user alone).
     pub group: bool,
+    /// A group's name, the other account's name, or "Notes to self".
     pub title: String,
     /// A group's admin; none for a conversation of two.
     pub admin: Option<String>,
+    /// A group's members, the user among them; of a conversation of two,
+    /// the other account.
     pub members: Vec<Member>,
+    /// Somebody the user has not accepted wrote first: it is shown as a
+    /// request until the user accepts or declines.
     pub request: bool,
+    /// The chat keys of somebody in it changed and the user has not
+    /// acknowledged that.
     pub safety_changed: bool,
+    /// What the user wrote here and has not sent.
     pub draft: String,
     /// A group the user is no longer a member of: nothing can be sent.
     pub left: bool,
@@ -260,37 +298,96 @@ pub struct Channel {
     pub verified_ms: u64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+/// One reaction to a message, and who gave it.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
 pub struct Reaction {
+    /// The reaction, as it was typed.
     pub emoji: String,
+    /// The accounts that gave it.
     pub by: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+/// One file of a message: what it is, not its bytes (`attachment` gives them).
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
 pub struct AttachmentLine {
+    /// Which of the message's files it is, from 0.
     pub index: u32,
+    /// The file's name, as its sender gave it.
     pub name: String,
+    /// The file's media type, as its sender gave it.
     pub mime: String,
+    /// How many bytes it is.
     pub size: u32,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+/// One line of a conversation.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
 pub struct MessageLine {
+    /// The message's id, 32 hex digits.
     pub id: String,
+    /// The account that wrote it (of a line that is no message: the
+    /// account it is about, see `kind`).
     pub from: String,
+    /// The user wrote it.
     pub mine: bool,
+    /// The time the line stands at, in milliseconds: its sender's, never
+    /// one that had not come yet when it arrived.
     pub sent_ms: u64,
-    /// One of [`kind`].
+    /// `text`: a message. `missed`: a call that was not answered (`note`:
+    /// `video` or `voice`). `group`: a membership operation (`note`: what
+    /// was done; `text`: what it was done to). `safety`: the chat keys of
+    /// `from` changed.
     pub kind: String,
+    /// What it says.
     pub text: String,
+    /// The id of the message it replies to, where it replies to one.
     pub reply_to: Option<String>,
     /// The beginning of the message replied to, where it is on this device.
     pub reply_preview: Option<String>,
+    /// The reactions it was given.
     pub reactions: Vec<Reaction>,
     /// Empty in a conversation that is still a request.
     pub attachments: Vec<AttachmentLine>,
-    /// One of [`state`].
+    /// Of the user's own message: `sending` (its transaction is on its
+    /// way), `waiting` (kept here and not sent yet: `note` says why),
+    /// `sent` (the chain has it), `delivered` (every recipient's device
+    /// has it), `read` (every recipient read it), `failed` (`note` says
+    /// why). A line of somebody else says `sent`.
     pub state: String,
+    /// What `kind` and `state` say it is.
     pub note: String,
 }
 
@@ -381,6 +478,16 @@ interface! {
         /// and another item follows whenever that answer is another. It
         /// asks nobody and does nothing. Only this app's own view opens one.
         fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
+        /// THE VIEW OPENED A CONVERSATION. A query starts nothing, so the
+        /// view says it: what is held in it for the other account's first
+        /// chat key is looked at again, a direct channel to the people in
+        /// it is wanted (through the dock's introducer only: this never
+        /// costs a transaction), and Profiles is asked for the names that
+        /// are not known or not fresh (never as its first question to the
+        /// user). What that brings is said by the open queries. Fails
+        /// with `locked` where the queries do, and where there is no such
+        /// conversation.
+        fn opened(conv: String);
         /// Whether the account has no chat keys on the chain: a view that
         /// finds no seed file then makes a seed. (With a key row and no
         /// seed file, the seed is on another device or lost.)
