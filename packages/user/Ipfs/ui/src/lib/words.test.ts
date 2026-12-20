@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 
+import addressNames from "../../../vectors/address-names.json";
 import {
     copyName,
     folderAddress,
+    inAddress,
     join,
     kindOf,
     linkByContent,
@@ -70,6 +72,38 @@ describe("the page's addresses", () => {
         }
         // Written without the escape, the same address names the folder above: what the escape is for.
         expect(new URL(`${origin}/@alice/to/#lahl5g6q6hxia`).pathname).toBe("/@alice/to/");
+    });
+    // An account whose name does not fit its number ("tkbznonku") has "#lahl5g6q6hxia" as the number's text, which
+    // is the account the plugin answers. THE FAULT THIS CATCHES: the account was written into an address as it is.
+    it("writes an account whose text begins with # as %23 and reads it back (gofractally/psibase#2718)", () => {
+        const origin = "https://ipfs.files.lvh.me:8741";
+        const account = "#lahl5g6q6hxia";
+        expect(folderAddress(account, "/")).toBe("/@%23lahl5g6q6hxia/");
+        expect(folderAddress(account, "/docs")).toBe("/@%23lahl5g6q6hxia/docs/");
+        for (const kind of ["file", "folder"]) {
+            const link = new URL(linkByName(origin, account, "/docs/a b", kind));
+            expect([link.hash, link.pathname]).toEqual(["", `/@%23lahl5g6q6hxia/docs/a%20b${kind === "folder" ? "/" : ""}`]);
+            // As a browser reads it and the page then does: the same account.
+            expect(placeOf(link.pathname)).toEqual({ account, path: "/docs/a b" });
+        }
+        expect(placeOf("/@%23lahl5g6q6hxia")).toEqual({ account, path: "/" });
+        // A numbered account's "+" is escaped too, and read back.
+        expect(folderAddress("alice+3", "/")).toBe("/@alice%2B3/");
+        expect(placeOf("/@alice%2B3/")).toEqual({ account: "alice+3", path: "/" });
+        expect(placeOf("/@alice+3/")).toEqual({ account: "alice+3", path: "/" });
+        // An account that cannot be read is no place.
+        expect(placeOf("/@%zz/")).toBeNull();
+        // Written without the escape, a browser has no account at all: what the escape is for.
+        expect(placeOf(new URL(`${origin}/@#lahl5g6q6hxia/docs/`).pathname)).toEqual({ account: "", path: "/" });
+    });
+    // The store's gateway and the terminal view write a name by the same rule (core, `in_address`): one file of vectors.
+    it("writes every name of ../../../vectors/address-names.json as the file says, and reads it back", () => {
+        expect(addressNames.names.length).toBeGreaterThanOrEqual(10);
+        for (const [name, written] of addressNames.names) {
+            expect(inAddress(name)).toBe(written);
+            expect(folderAddress("alice", `/to/${name}`)).toBe(`/@alice/to/${written}/`);
+            expect(placeOf(`/@alice/to/${written}/`)).toEqual({ account: "alice", path: `/to/${name}` });
+        }
     });
     it("names the account's website", () => {
         expect(siteOf("alice", { protocol: "https:", host: "ipfs.files.lvh.me:8741" })).toEqual({

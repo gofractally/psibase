@@ -395,3 +395,44 @@ describe("nobody signed in", () => {
         expect(document.querySelector('[data-testid="upload-files"]')).toBeNull();
     });
 });
+
+describe("an account whose name is hashed (gofractally/psibase#2718)", () => {
+    // `tkbznonku` is a name that does not fit an account's number: the number's own text is "#lahl5g6q6hxia", which
+    // is what the plugin answers as the account opened, whichever of the two it was asked by. The page writes the
+    // account it was answered into its addresses. THE FAULT THIS CATCHES: written as it is, `/@#lahl5g6q6hxia/docs/`
+    // is the path `/@` and a fragment, and read again it is NO account: the page opens the signed-in user's own files.
+    const theirs = () =>
+        new FakePlugin("alice")
+            .file("alice", "/mine.txt", 1)
+            .file("#lahl5g6q6hxia", "/docs/deep/a.txt", 5)
+            .file("#lahl5g6q6hxia", "/docs/b.txt", 5);
+    const tree = () =>
+        Array.from(document.querySelectorAll<HTMLElement>('[data-testid="tree-folder"]'), (el) => el.dataset.path);
+
+    for (const written of ["tkbznonku", "%23lahl5g6q6hxia"])
+        it(`is opened at /@${written}/, and a folder of its files has an address that reads back to it`, async () => {
+            const plugin = theirs();
+            await show(plugin, `/@${written}/`);
+            expect(plugin.made("open_folder").pop()).toEqual({ account: decodeURIComponent(written), path: "/" });
+            expect(rows()).toEqual(["docs"]);
+            await act(async () => { row("docs").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+            await settle();
+            expect([...rows()].sort()).toEqual(["b.txt", "deep"]);
+            // The account is in the address escaped: nothing is after a "#".
+            expect([window.location.pathname, window.location.hash]).toEqual(["/@%23lahl5g6q6hxia/docs/", ""]);
+            // The address, loaded again (a reload, a link followed), is the same account's folder.
+            const address = window.location.pathname;
+            await act(async () => root.unmount());
+            const again = theirs();
+            await show(again, address);
+            expect(again.made("open_folder").pop()).toEqual({ account: "#lahl5g6q6hxia", path: "/docs" });
+            expect([...rows()].sort()).toEqual(["b.txt", "deep"]);
+            expect(text()).not.toContain("mine.txt");
+        });
+
+    it("keeps the folders above in the tree when it is opened by its name, deep (the account is one, by number)", async () => {
+        await show(theirs(), "/@tkbznonku/docs/deep/");
+        expect(rows()).toEqual(["a.txt"]);
+        expect(tree()).toEqual(["/", "/docs", "/docs/deep"]);
+    });
+});
