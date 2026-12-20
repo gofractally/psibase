@@ -511,6 +511,9 @@ struct Seat {
     app: App,
     connection: u64,
     out: mpsc::UnboundedSender<Vec<u8>>,
+    /// The task that writes to the terminal what `out` is sent. It ends
+    /// when `out` is let go of and all of it is written (or cannot be).
+    written: tokio::task::JoinHandle<()>,
     shown: Option<Grid>,
     /// Input records handled, and how many the last frame sent answered.
     input: u64,
@@ -522,9 +525,9 @@ fn serve_connection(
     mut read: OwnedReadHalf,
     mut write: OwnedWriteHalf,
     inbox: mpsc::UnboundedSender<(u64, In)>,
-) -> mpsc::UnboundedSender<Vec<u8>> {
+) -> (mpsc::UnboundedSender<Vec<u8>>, tokio::task::JoinHandle<()>) {
     let (out, mut outbox) = mpsc::unbounded_channel::<Vec<u8>>();
-    tokio::spawn(async move {
+    let written = tokio::spawn(async move {
         while let Some(bytes) = outbox.recv().await {
             if write.write_all(&bytes).await.is_err() {
                 break;
@@ -547,7 +550,38 @@ fn serve_connection(
             }
         }
     });
-    out
+    (out, written)
+}
+
+/// How long a broker process that is about to end waits, at most, until
+/// what it told its terminals last is written to them
+/// ([`last_words_written`]).
+const LAST_WORD_WAIT: Duration = Duration::from_secs(1);
+
+/// WHAT A TERMINAL WAS TOLD LAST IS WRITTEN BEFORE THE PROCESS ENDS: the
+/// tasks of a process that has ended write nothing more. Each terminal's
+/// sender is let go of here. Its writer then writes what was sent,
+/// closes its half of the connection and ends, and THAT END IS WAITED
+/// FOR: not a time in which it was probably written. With a limit for
+/// all of them together ([`LAST_WORD_WAIT`]): a terminal that does not
+/// read does not keep the process. `true`: all of it was written, or
+/// could not be (the terminal is gone).
+async fn last_words_written(
+    to: Vec<(mpsc::UnboundedSender<Vec<u8>>, tokio::task::JoinHandle<()>)>,
+) -> bool {
+    let writers: Vec<_> = to
+        .into_iter()
+        .map(|(out, written)| {
+            drop(out);
+            written
+        })
+        .collect();
+    let all = async {
+        for writer in writers {
+            let _ = writer.await;
+        }
+    };
+    tokio::time::timeout(LAST_WORD_WAIT, all).await.is_ok()
 }
 
 /// `clpsi broker serve`: the broker process of `driver`'s user. `dir` is
@@ -741,9 +775,13 @@ async fn serve_on(
                             "the broker process was stopped (`clpsi broker stop`)".to_string(),
                         ));
                     }
-                    if !seats.is_empty() {
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                    }
+                    // (What they were told is written before this
+                    // process ends, and whoever stopped it is told last.)
+                    let told = std::mem::take(&mut seats)
+                        .into_values()
+                        .map(|seat| (seat.out, seat.written))
+                        .collect();
+                    last_words_written(told).await;
                     let _ = write.write_all(&bare(kind::ENDED)).await;
                     break 'serve;
                 }
@@ -787,13 +825,14 @@ async fn serve_on(
                             "the broker process: terminal {number} attached ({} now)",
                             seats.len() + 1
                         ));
-                        let out = serve_connection(number, read, write, inbox.clone());
+                        let (out, written) = serve_connection(number, read, write, inbox.clone());
                         seats.insert(
                             number,
                             Seat {
                                 app,
                                 connection: number,
                                 out,
+                                written,
                                 shown: None,
                                 input: 0,
                                 answered: None,
@@ -946,11 +985,14 @@ async fn serve_on(
                     // leave when their person says; the process ends with
                     // the last of them.
                     session_over = true;
-                    if seats.is_empty() {
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                    }
                 }
                 seat.app.leave(&mut driver);
+                // THIS PROCESS ENDS NOW, at the next turn and with no
+                // grace: its session is over and no terminal is attached
+                // any more. What this terminal was told is written first.
+                if session_over && seats.is_empty() {
+                    last_words_written(vec![(seat.out, seat.written)]).await;
+                }
                 crate::dev_log(&format!(
                     "the broker process: terminal {number} ended ({}; {} now)",
                     outcome.outcome,
@@ -2233,6 +2275,219 @@ mod tests {
             drop((read, write));
         };
         tokio::task::LocalSet::new().run_until(outside).await;
+    }
+
+    /// What is in a terminal's socket NOW, read without waiting for
+    /// anything: what was written to it before this moment and not read.
+    fn in_the_socket_now(read: OwnedReadHalf, write: OwnedWriteHalf) -> Vec<u8> {
+        use std::io::Read;
+        let mut stream = read.reunite(write).unwrap().into_std().unwrap();
+        let (mut bytes, mut buffer) = (Vec::new(), vec![0u8; 1 << 16]);
+        loop {
+            match stream.read(&mut buffer) {
+                Ok(0) | Err(_) => return bytes,
+                Ok(count) => bytes.extend_from_slice(&buffer[..count]),
+            }
+        }
+    }
+
+    /// The whole records in `bytes`.
+    fn records_of(mut bytes: &[u8]) -> Vec<Record> {
+        let mut records = Vec::new();
+        while bytes.len() >= 4 {
+            let length = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+            if bytes.len() < 4 + length {
+                break;
+            }
+            records.push(psio::from_pssz::<Record>(&bytes[4..4 + length]).unwrap());
+            bytes = &bytes[4 + length..];
+        }
+        records
+    }
+
+    /// WHAT A TERMINAL HAS OF ITS BROKER PROCESS AT THE MOMENT THE PROCESS
+    /// HAS ENDED: the records it read while the process ran (a terminal
+    /// reads), and those that were in its socket at that moment. The
+    /// process is run here, in this task, to its end: between its last
+    /// step and the look into the socket nothing else runs, as nothing
+    /// of a process runs after it has ended. (Ten seconds at most.)
+    async fn sent_until_the_end(
+        process: std::pin::Pin<&mut impl std::future::Future<Output = ()>>,
+        mut read: OwnedReadHalf,
+        write: OwnedWriteHalf,
+    ) -> Vec<Record> {
+        let mut bytes = Vec::new();
+        {
+            let reads = async {
+                let mut buffer = vec![0u8; 1 << 16];
+                loop {
+                    match read.read(&mut buffer).await {
+                        Ok(0) | Err(_) => std::future::pending::<()>().await,
+                        Ok(count) => bytes.extend_from_slice(&buffer[..count]),
+                    }
+                }
+            };
+            let ended = tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::select! {
+                    biased;
+                    _ = process => {}
+                    _ = reads => {}
+                }
+            });
+            assert!(ended.await.is_ok(), "the process did not end");
+        }
+        bytes.extend(in_the_socket_now(read, write));
+        records_of(&bytes)
+    }
+
+    /// A BROKER PROCESS THAT IS TOLD TO STOP HAS WRITTEN ITS TERMINAL'S
+    /// LAST WORD WHEN IT ENDS: the terminal is told that the process was
+    /// stopped, and that record is in its socket at the moment the
+    /// process has ended. The process waits for that write and for no
+    /// time of its own: with a terminal that reads it ends at once, and
+    /// whoever stopped it is answered.
+    ///
+    /// FAULTS CAUGHT: no wait for the write; a wait that the write does
+    /// not end (the full limit, every time).
+    #[tokio::test]
+    async fn a_broker_process_told_to_stop_has_written_its_terminals_last_word_when_it_ends() {
+        let (driver, listener, _home, socket) = a_process_of_alice("sw");
+        let mut process = std::pin::pin!(serve_on(
+            driver,
+            listener,
+            Vec::new(),
+            "psibase.test".to_string(),
+            Duration::from_secs(60),
+        ));
+        let (read, write) = tokio::select! {
+            _ = &mut process => panic!("the broker process ended under its terminal"),
+            terminal = a_terminal_attaches(&socket) => terminal,
+        };
+        let mut stopper = UnixStream::connect(&socket).await.unwrap();
+        let began = Instant::now();
+        stopper.write_all(&bare(kind::STOP)).await.unwrap();
+        let records = sent_until_the_end(process.as_mut(), read, write).await;
+        let took = began.elapsed();
+        let last = records.last().expect("the terminal was told nothing");
+        assert_eq!(last.kind, kind::ENDED, "the terminal's last word");
+        let said: Ended = psio::from_pssz(&last.body).unwrap();
+        assert_eq!(said.outcome, ended::FAILED);
+        assert!(said.why.contains("was stopped"), "{}", said.why);
+        assert!(
+            took < LAST_WORD_WAIT,
+            "the terminal read, and the process took {took:?} to end"
+        );
+        // Whoever stopped it was answered, last.
+        let mut answer = Vec::new();
+        let read = tokio::time::timeout(Duration::from_secs(10), stopper.read_to_end(&mut answer));
+        assert!(read.await.is_ok(), "the stopper's connection was not ended");
+        let answer = records_of(&answer);
+        assert_eq!(answer.len(), 1);
+        assert_eq!(answer[0].kind, kind::ENDED);
+    }
+
+    /// A TERMINAL THAT DOES NOT READ KEEPS A BROKER PROCESS THAT IS TOLD
+    /// TO STOP ONLY SO LONG: the process waits for the write of that
+    /// terminal's last word, which cannot be done (its socket is full of
+    /// screens it did not read), as long as [`LAST_WORD_WAIT`], and ends
+    /// then. Not sooner: it waits for the write, and not for a time in
+    /// which a write is probably done.
+    ///
+    /// FAULTS CAUGHT: no wait for the write; a wait of 50 ms in its
+    /// place (as it was); a wait with no limit.
+    #[tokio::test]
+    async fn a_terminal_that_does_not_read_keeps_a_broker_process_told_to_stop_only_so_long() {
+        use crate::driver::tests::{at_rest, Polled};
+        let (driver, listener, _home, socket) = a_process_of_alice("sl");
+        let (process, polls) = Polled::of(serve_on(
+            driver,
+            listener,
+            Vec::new(),
+            "psibase.test".to_string(),
+            Duration::from_secs(60),
+        ));
+        let outside = async {
+            let process = tokio::task::spawn_local(process);
+            let (read, mut write) = a_terminal_attaches(&socket).await;
+            // ITS PERSON PRESSES KEYS, AND THE TERMINAL READS NOTHING ANY MORE. Each key is answered
+            // with a screen (42 kB for 100 x 30): forty are far more than a socket holds, and the
+            // process's writer to this terminal is stuck. The process itself is not: it comes to rest.
+            for _ in 0..40 {
+                presses(&mut write, "Down").await;
+            }
+            assert!(at_rest(&polls).await, "the process did not come to rest");
+            // TOLD TO STOP.
+            let mut stopper = UnixStream::connect(&socket).await.unwrap();
+            let began = Instant::now();
+            stopper.write_all(&bare(kind::STOP)).await.unwrap();
+            let ended = tokio::time::timeout(Duration::from_secs(10), process).await;
+            let took = began.elapsed();
+            assert!(
+                ended.is_ok(),
+                "the process waits without end for a terminal that does not read"
+            );
+            assert!(
+                took >= LAST_WORD_WAIT,
+                "the process ended after {took:?}: it did not wait for the write"
+            );
+            drop((read, write));
+        };
+        tokio::task::LocalSet::new().run_until(outside).await;
+    }
+
+    /// A BROKER PROCESS WHOSE LAST TERMINAL FOLLOWS THE HOME'S NEW SESSION
+    /// ENDS AT ONCE, AND HAS WRITTEN THAT TERMINAL'S LAST WORD WHEN IT
+    /// ENDS: the last screen and how its time there ended (`follow`) are
+    /// with the terminal at the moment the process has ended. The process
+    /// waits for that write, and for no time of its own. (The home is
+    /// signed in as bob elsewhere; a key makes the process look; the
+    /// terminal says so, and its person goes on with Enter.)
+    ///
+    /// FAULT CAUGHT: no wait for the write.
+    #[tokio::test]
+    async fn a_broker_process_whose_last_terminal_follows_has_written_its_last_word_when_it_ends() {
+        let (driver, listener, home, socket) = a_process_of_alice("sf");
+        let mut process = std::pin::pin!(serve_on(
+            driver,
+            listener,
+            Vec::new(),
+            "psibase.test".to_string(),
+            Duration::from_secs(60),
+        ));
+        let attached = async {
+            let (mut read, mut write) = a_terminal_attaches(&socket).await;
+            let bob = r#"{"api":"http://psibase.localhost:1/","chain":"c0ffee","user":"bob","token":"the-token-of-bob","key":"bob"}"#;
+            std::fs::write(home.0.join("session.json"), bob).unwrap();
+            presses(&mut write, "Down").await;
+            let notice = "clpsi: this home is now signed in as bob (changed in another terminal).";
+            if let Err(last) = shown(&mut read, notice).await {
+                panic!("the terminal was not told of the home's new session; it shows: {last}")
+            }
+            // (An Enter counts 0.7 s after the notice came up, so that a key that was on its way
+            // does not answer it: that time is let pass.)
+            tokio::time::sleep(Duration::from_millis(750)).await;
+            presses(&mut write, "Enter").await;
+            (read, write)
+        };
+        let (read, write) = tokio::select! {
+            _ = &mut process => panic!("the broker process ended under its terminal"),
+            terminal = attached => terminal,
+        };
+        let began = Instant::now();
+        let records = sent_until_the_end(process.as_mut(), read, write).await;
+        let took = began.elapsed();
+        let last = records.last().expect("the terminal was sent nothing more");
+        assert_eq!(last.kind, kind::ENDED, "the terminal's last word");
+        let said: Ended = psio::from_pssz(&last.body).unwrap();
+        assert_eq!(said.outcome, ended::FOLLOW);
+        assert!(
+            records.len() >= 2 && records[records.len() - 2].kind == kind::FRAME,
+            "its last screen comes before that"
+        );
+        assert!(
+            took < LAST_WORD_WAIT,
+            "the terminal read, and the process took {took:?} to end"
+        );
     }
 
     /// WITH NOTHING HAPPENING, THE LOOP OF A TERMINAL ON A BROKER PROCESS
