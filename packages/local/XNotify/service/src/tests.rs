@@ -1715,6 +1715,56 @@ fn an_app_nobody_answers_for_is_named_and_nothing_more(
     Ok(())
 }
 
+/// "MARKED" IS NOT "HAS A READER". The node keeps the mark on an event
+/// whose list of readers is empty or names only the empty account, and its
+/// hand-off drops such an event. x-notify does not count on that: an event
+/// that names nobody, or nobody who has a device, keeps nothing and wakes
+/// nobody; a reader among nobodies is told as any other.
+#[psibase::test_case(packages("Tokens"))]
+fn an_event_that_names_nobody_keeps_nothing(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    let device = register(
+        &chain,
+        &people.alice,
+        &format!("{FCM}alice-1"),
+        &secret,
+        WALLET,
+    );
+    let nobody = AccountNumber::new(0);
+    let trace = hand_as(
+        &chain,
+        AccountNumber::new(0),
+        100,
+        now(&chain),
+        vec![
+            event(WALLET, 0, &[], b"no list"),
+            event(WALLET, 0, &[nobody], b"the empty account"),
+            event(WALLET, 0, &[nobody, nobody], b"twice"),
+            // (An account with no device.)
+            event(WALLET, 0, &[BOB], b"no device"),
+        ],
+    );
+    assert!(trace.error.is_none(), "{:?}", trace.error);
+    assert!(test(&chain)["notices"].as_array().unwrap().is_empty());
+    assert!(sent(&chain).is_empty());
+    let day = figures(&chain);
+    assert_eq!(day["events"], 4, "{day}");
+    assert_eq!(day["kept"], 0, "{day}");
+    assert_eq!(day["wakes"], 0, "{day}");
+
+    let hers = event(WALLET, 0, &[nobody, ALICE, nobody], b"transfer");
+    hand(&chain, 101, vec![hers.clone()]);
+    assert_eq!(sent(&chain).len(), 1);
+    let given = notices(&pending(&chain, &device, &secret));
+    assert_eq!(given.len(), 1);
+    assert_eq!(given[0]["id"], id_of(101, &hers).as_str());
+    assert_eq!(figures(&chain)["kept"], 1);
+    Ok(())
+}
+
 // ---- how a notice reads ----------------------------------------------------
 
 /// The test app (`../test/app`): its registered server is itself.
