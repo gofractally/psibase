@@ -1297,13 +1297,24 @@ async fn sign_in(context: &mut Context_, account: &str, key: &str) -> Result<Str
 /// the node, which signs it in; but what was typed is what this terminal
 /// keeps as the user (the session's, the broker's, the folder of what the
 /// user allowed), so that account would be two users here: the name's and
-/// the number's.
+/// the number's. A number's text is told what it is and what to type
+/// instead; any other text is only refused.
 fn signs_in_as(account: &str) -> Result<psibase::AccountNumber> {
     account
         .parse::<psibase::AccountName>()
         .map(|name| name.number())
-        .map_err(|_| anyhow!("not an account name: {account}"))
+        .map_err(|_| {
+            let a_number =
+                account.starts_with('#') && psibase::AccountNumber::from_exact(account).is_ok();
+            match a_number {
+                true => anyhow!("not an account name: {account} ({A_NUMBERS_TEXT})"),
+                false => anyhow!("not an account name: {account}"),
+            }
+        })
 }
+
+/// What a sign-in says of a text that is an account's number.
+const A_NUMBERS_TEXT: &str = "that is an account's number: sign in with its name";
 
 /// The sign-in itself: the context's session is the signed-in one
 /// afterwards, and is returned; it is saved nowhere.
@@ -2187,6 +2198,41 @@ mod tests {
         (context, crate::driver::tests::OwnHome(dir))
     }
 
+    /// What a person reads who signs in with tkbznonku's number's text.
+    const NUMBER_REFUSED: &str =
+        "not an account name: #lahl5g6q6hxia (that is an account's number: sign in with its name)";
+
+    /// At both doors a number's text is told what it is and what to type;
+    /// a text that is neither a name nor a number is only refused.
+    #[tokio::test]
+    async fn a_numbers_text_is_told_to_sign_in_with_the_name_and_no_other_text_is() {
+        let (mut context, _home) = a_new_home("number-said");
+        let options = Cli::try_parse_from(["clpsi", "whoami"])
+            .unwrap_or_else(|e| panic!("{e}"))
+            .node;
+        // (The last: a `#` text that is no account's number.)
+        for (text, said) in [
+            ("#lahl5g6q6hxia", NUMBER_REFUSED),
+            ("No Such Name!", "not an account name: No Such Name!"),
+            ("", "not an account name: "),
+            ("#lahl5g6q6hxi", "not an account name: #lahl5g6q6hxi"),
+        ] {
+            let at_login = sign_in_to(&mut context, text, "k1").await.unwrap_err();
+            assert_eq!(format!("{at_login:#}"), said, "login {text:?}");
+            let beside = sign_in_beside(
+                &options,
+                &context.home,
+                &context.session,
+                text,
+                "k1",
+                "closed.localhost:1",
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(format!("{beside:#}"), said, "login --network {text:?}");
+        }
+    }
+
     /// What a home holds, by name.
     fn held_by(home: &Home) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(&home.0)
@@ -2249,13 +2295,12 @@ mod tests {
     async fn a_sign_in_is_for_an_accounts_name_and_a_numbers_text_is_refused_before_the_vault_is_asked(
     ) {
         let (mut context, _home) = a_new_home("login-name");
-        for text in ["#lahl5g6q6hxia", ""] {
+        for (text, said) in [
+            ("#lahl5g6q6hxia", NUMBER_REFUSED),
+            ("", "not an account name: "),
+        ] {
             let refused = sign_in_to(&mut context, text, "k1").await.unwrap_err();
-            assert_eq!(
-                format!("{refused:#}"),
-                format!("not an account name: {text}"),
-                "{text:?}"
-            );
+            assert_eq!(format!("{refused:#}"), said, "{text:?}");
         }
         // The account's name gets past that, to the vault (which a test's
         // program does not have): what was refused above is the text, and
@@ -2290,10 +2335,7 @@ mod tests {
             )
         };
         let refused = beside("#lahl5g6q6hxia").await.unwrap_err();
-        assert_eq!(
-            format!("{refused:#}"),
-            "not an account name: #lahl5g6q6hxia"
-        );
+        assert_eq!(format!("{refused:#}"), NUMBER_REFUSED);
         // The account's name gets past that, to this home's vault, which
         // holds no key: the advice that follows names a key that can be
         // imported.
