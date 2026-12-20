@@ -270,14 +270,45 @@ async fn reload(at_least: Option<u32>) -> Result<Opened> {
     Ok(opened)
 }
 
-/// Hears the service's events for the signed-in user (its files changed,
-/// here or on another device) and reads the open folder again then.
+/// Whether an event, as a subscriber is sent it, says that what is shown
+/// changed: it is the file store's "this account's files changed"
+/// (`ipfs::UI_FILES_CHANGED`: the account, 8 bytes little-endian) of the
+/// signed-in user, and the open folder is one of theirs.
+///
+/// NOTHING ELSE IS A REASON TO READ (gofractally/psibase#2705). "An
+/// account's site changed" (`ipfs::UI_SITE_CHANGED`) is told to everybody,
+/// of every account's site: a read for it would be a read any account
+/// could make every open Files app do. It is none for the user's own site
+/// either: every action that changes a site changes the account's files
+/// and emits the files event in the same transaction, and nothing the
+/// page shows comes from the site event (the open folder's entries and
+/// its id are read with the folder).
+fn concerns_open_folder(body: &[u8]) -> bool {
+    let Some((service, index, data)) = event_wire::unpack_body(body) else {
+        return false;
+    };
+    let number = |name: &str| AccountNumber::from_exact(name).ok().map(|a| a.value);
+    let Some(account) = data
+        .get(..8)
+        .map(|bytes| u64::from_le_bytes(bytes.try_into().unwrap()))
+    else {
+        return false;
+    };
+    Some(service) == number(&host::service())
+        && index == ipfs::UI_FILES_CHANGED
+        && Some(account) == number(&host::user())
+        && Some(account) == number(&STATE.with(|s| s.borrow().opened.account.clone()))
+}
+
+/// Hears the service's events (the signed-in user's files changed, here
+/// or on another device) and reads the open folder again for those that
+/// concern it (`concerns_open_folder`): once for a block, however many.
 async fn follow() -> Result<()> {
     loop {
         let mut updates = host::subscribe(node::HEAD_QUERY);
         while let Some(update) = updates.next().await {
             let Ok(update) = update else { break };
-            if !update.events.is_empty() {
+            if update.events.iter().any(|body| concerns_open_folder(body)) {
                 let _ = reload(Some(update.block)).await;
             }
         }

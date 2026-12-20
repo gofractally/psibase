@@ -217,8 +217,16 @@ pub enum Msg {
     /// A plugin's call that waited to learn how its service takes a
     /// query ([`crate::pql`]): that is known now.
     DoorKnown(HostCall),
-    /// The modules that are no longer what their app has: (service, file).
-    Modules(Vec<(String, String)>),
+    /// What asking for `app`'s client plugin file again came to
+    /// ([`Driver::entered`]). `seen`: the highest block the node had told
+    /// of when it was asked (`Driver::sites_seen`); `forks`: how often the
+    /// chain had switched forks by then.
+    Asked {
+        app: String,
+        seen: u32,
+        forks: u64,
+        answer: Result<crate::apps::Again>,
+    },
     /// A transaction of this session was applied: what its reply said.
     AppliedAt(LastApplied),
     /// Whether the node still takes this client's key for the signed-in
@@ -1151,10 +1159,10 @@ pub struct Terminal {
     /// until the terminal acts on them.
     pub presentations: VecDeque<Presentation>,
     pub dismissed: VecDeque<Presentation>,
-    /// Apps whose client plugin was started again because it changed
-    /// (`true`), or whose view is to be (`false`): until the terminal
-    /// acts on it (each terminal starts its own view again).
-    pub restarted: VecDeque<(String, bool)>,
+    /// Apps whose client plugin was started again because it changed:
+    /// until the terminal acts on it (each terminal starts its own view
+    /// of the app again).
+    pub restarted: VecDeque<String>,
     /// The network no longer takes this client's key for the signed-in
     /// account (it was replaced): until the terminal acts on it.
     pub key_replaced: bool,
@@ -1244,12 +1252,6 @@ pub struct Driver {
     /// By app: how many of its subscriptions in a row came to nothing, and
     /// when the last did. See [`retry_after`].
     failed_subs: HashMap<String, (u32, Instant)>,
-    /// How often the running modules are compared with what their apps
-    /// have now (`CLPSI_MODULE_CHECK_MS`; default a minute), when that was
-    /// last done, and whether it is being done.
-    module_check: Duration,
-    last_module_check: Instant,
-    checking_modules: bool,
     /// The network no longer takes this client's key for the signed-in
     /// account (it was replaced): every terminal there is was told
     /// (`Terminal::key_replaced`), and one that comes later is.
@@ -1277,6 +1279,22 @@ pub struct Driver {
     /// The highest block the node told this client of on the event
     /// socket: see `push_after`.
     told_of: u32,
+    /// FROM WHICH BLOCK ON EACH SERVICE THAT TELLS OF CHANGED SITES IS
+    /// HEARD ([`crate::site_changed`], `events::Event::Heard`); a service
+    /// that is not heard now has no entry. See `heard_from`.
+    sites_heard: HashMap<AccountNumber, u32>,
+    /// The block of the last change of its site that the node told, for
+    /// each app whose client plugin runs here (`site_changed`).
+    sites_changed: HashMap<String, u32>,
+    /// The apps whose client plugin file is being asked for again
+    /// (`entered`).
+    asking: std::collections::HashSet<String>,
+    /// How often the chain switched forks or the event connection was
+    /// lost (`sites_of_another_branch`).
+    forks: u64,
+    /// The highest block the node told of on the event socket since then:
+    /// an answer the node gives now is of that block at least.
+    sites_seen: u32,
     /// For tests (`CLPSI_BREAK_QUERY=<service>:<n>`): the next `n`
     /// subscriptions of that service are sent with a query its service
     /// does not answer.
@@ -2030,15 +2048,6 @@ impl Driver {
             subs: HashMap::new(),
             next_sub: 0,
             failed_subs: HashMap::new(),
-            module_check: Duration::from_millis(
-                std::env::var("CLPSI_MODULE_CHECK_MS")
-                    .ok()
-                    .and_then(|ms| ms.parse().ok())
-                    .unwrap_or(60_000u64)
-                    .max(200),
-            ),
-            last_module_check: Instant::now(),
-            checking_modules: false,
             key_was_replaced: false,
             second_view: false,
             broker_lock: None,
@@ -2047,6 +2056,11 @@ impl Driver {
             session_over_said: false,
             last_applied: None,
             told_of: 0,
+            sites_heard: HashMap::new(),
+            sites_changed: HashMap::new(),
+            asking: std::collections::HashSet::new(),
+            forks: 0,
+            sites_seen: 0,
             break_queries: std::env::var("CLPSI_BREAK_QUERY")
                 .ok()
                 .and_then(|text| {
@@ -2429,23 +2443,6 @@ impl Driver {
     /// timeout), at most `limit`, and handles it. `false`: the time passed.
     pub async fn step(&mut self, limit: Duration) -> bool {
         self.settle();
-        // From time to time: is each running module still what its app
-        // has? Asked on a thread of its own; the answer comes as a message.
-        if !self.checking_modules && self.last_module_check.elapsed() >= self.module_check {
-            self.checking_modules = true;
-            let (apps, tx) = (self.apps.clone(), self.tx.clone());
-            std::thread::spawn(move || {
-                let _ = tx.send(Msg::Modules(apps.changed()));
-            });
-        }
-        let limit = match self.checking_modules {
-            true => limit,
-            false => limit.min(
-                self.module_check
-                    .saturating_sub(self.last_module_check.elapsed())
-                    + Duration::from_millis(1),
-            ),
-        };
         let now = self.now();
         // THE NEXT DEADLINE IS WAITED FOR, whatever limit the caller gave,
         // and also while a question is open. A wait has no end then: it
@@ -2614,13 +2611,12 @@ impl Driver {
                 }
             }
             Msg::Socket(event) => self.socket_event(event),
-            Msg::Modules(changed) => {
-                self.checking_modules = false;
-                self.last_module_check = Instant::now();
-                for (app, file) in changed {
-                    self.module_changed(&app, &file);
-                }
-            }
+            Msg::Asked {
+                app,
+                seen,
+                forks,
+                answer,
+            } => self.asked(&app, seen, forks, answer),
             Msg::DoorKnown(call) => self.host_call(call),
             Msg::Subscribe(command) => {
                 // Still wanted (its asker may have ended meanwhile)?
@@ -2655,11 +2651,32 @@ impl Driver {
                     // And an account's row may not be there on another
                     // branch: the spellings are read again, for every app.
                     self.names.forget();
+                    // What the node tells of changed sites from here on is
+                    // not heard, until a connection says from which block
+                    // it is; and the next connection may be to another
+                    // branch.
+                    self.sites_heard.clear();
+                    self.sites_of_another_branch();
                 }
                 self.connection = state;
             }
+            events::Event::Heard { service, from } => match from {
+                Some(block) => {
+                    self.sites_seen = self.sites_seen.max(block);
+                    self.sites_heard.insert(service, block);
+                }
+                None => {
+                    self.sites_heard.remove(&service);
+                }
+            },
+            events::Event::Listened { block, body } => {
+                self.sites_seen = self.sites_seen.max(block);
+                self.site_changed(block, &body);
+            }
+            events::Event::Reset => self.sites_of_another_branch(),
             events::Event::Head(head) => {
                 self.told_of = self.told_of.max(head.block);
+                self.sites_seen = self.sites_seen.max(head.block);
                 self.head = Some(head);
                 // A subscription that has lived a while is a good one.
                 let proven: Vec<String> = self
@@ -3787,31 +3804,20 @@ impl Driver {
         .map_err(|why| anyhow!("{why}"))
     }
 
-    /// A running module is no longer what its app has. A client plugin is
-    /// started again from the new bytes: a new instance, which gets its
-    /// `login` and rebuilds what it holds from the node (linear memory is
-    /// a cache; its persistent tables are the host's and stay). What the
-    /// old instance was asked fails with `instance-ended`; what it had
-    /// asked for is forgotten, and its subscriptions are ended at the
-    /// node. The terminal is told, and starts the app's view again so
-    /// that it reads everything anew. A view that changed is started again
-    /// by the terminal.
-    fn module_changed(&mut self, app: &str, file: &str) {
-        if file != crate::apps::PLUGIN_FILE {
-            crate::dev_log(&format!(
-                "{app}: its view changed on the network: it is started again"
-            ));
-            for terminal in self.terminals.values_mut() {
-                terminal.restarted.push_back((app.to_string(), false));
-            }
-            return;
-        }
-        if !self.broker.has(app) {
-            return;
-        }
+    /// `app`'s client plugin is another file on the network, and a plugin
+    /// was started from it (`started`): a new instance, which takes the
+    /// place of the one that runs. It gets its `login` and rebuilds what
+    /// it holds from the node (linear memory is a cache; its persistent
+    /// tables are the host's and stay). What the old instance was asked
+    /// fails with `instance-ended`; what it had asked for is forgotten,
+    /// and its subscriptions are ended at the node. Every terminal is
+    /// told, and starts its view of the app again so that it reads
+    /// everything anew (the view's file is fetched again there, so a new
+    /// view comes with a new plugin). One that did not start changes
+    /// nothing: what runs keeps running.
+    fn plugin_started_again(&mut self, app: &str, started: Result<crate::wasm::Running>) {
         // Another module: what the chain says of the app's package is read again.
         self.broker.forget_allowed_verifiers(app);
-        let started = self.apps.plugin(app).and_then(|code| code.start());
         match started {
             Ok(module) => {
                 crate::dev_log(&format!(
@@ -3831,12 +3837,203 @@ impl Driver {
                     }
                 }
                 for terminal in self.terminals.values_mut() {
-                    terminal.restarted.push_back((app.to_string(), true));
+                    terminal.restarted.push_back(app.to_string());
                 }
             }
-            // What runs keeps running; asked again at the next check.
+            // What runs keeps running; the next view that is entered asks.
             Err(error) => crate::dev_log(&format!(
                 "{app}: its client plugin changed, and the new one does not start: {error:#}"
+            )),
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // A plugin that was upgraded on the network (issue 2717). This is the
+    // browser host's `packages/user/Supervisor/ui/src/host/host.ts`
+    // (`siteChanged`, `mayHaveChanged`, `fresh`, `askAgain`), for a terminal.
+
+    /// WHAT THE TERMINAL ITSELF LISTENS FOR on its event socket: that an
+    /// account's site changed ([`crate::site_changed`]). Only with an
+    /// account's session: the node tells a guest of blocks only, and
+    /// closes the socket of one that asks for more.
+    fn own_listeners(&self) -> Vec<events::Listener> {
+        match self.node.has_session() && !self.user.is_empty() {
+            true => crate::site_changed::LISTENERS.to_vec(),
+            false => Vec::new(),
+        }
+    }
+
+    /// THE CHAIN SWITCHED FORKS, or the connection the node spoke on is
+    /// gone: the block each app's file was known to be of, and what was
+    /// told of its site, were of a branch that may not be the chain's any
+    /// more. Nothing is known of any file then, so each is asked for when
+    /// a view is next entered (`may_have_changed`); and an answer that
+    /// was asked for before settles nothing (`asked`).
+    fn sites_of_another_branch(&mut self) {
+        self.forks += 1;
+        self.sites_seen = 0;
+        self.apps.forget_blocks();
+        self.sites_changed.clear();
+    }
+
+    /// FROM WHICH BLOCK ON THIS TERMINAL HEARS OF CHANGED SITES: what the
+    /// node tells of a later block reaches it. None: it hears of none now
+    /// (it has no event connection, which a terminal has once a plugin
+    /// subscribed; or that has not spoken yet; or it dropped; or the node
+    /// stopped sending for one of the services). IT HEARS ONLY WHILE EVERY
+    /// SERVICE THAT TELLS OF THEM IS HEARD: an app's plugin is served by
+    /// either store, and what one of them could not tell is not assumed
+    /// because the other is heard.
+    fn heard_from(&self) -> Option<u32> {
+        let mut from = 0;
+        for listener in &crate::site_changed::LISTENERS {
+            from = from.max(*self.sites_heard.get(&listener.service)?);
+        }
+        Some(from)
+    }
+
+    /// The block an answer about `app`'s plugin file must be of, at
+    /// least, for everything the node told (or could not tell this
+    /// terminal) to be in it.
+    fn need(&self, app: &str) -> u32 {
+        let told = self.sites_changed.get(app).copied().unwrap_or(0);
+        self.heard_from().unwrap_or(0).max(told)
+    }
+
+    /// WHETHER THE NODE MAY GIVE ANOTHER FILE for `app`'s client plugin
+    /// than the one that runs here. It may where the node TOLD that the
+    /// app's site changed in a block after the one the file is known to
+    /// be of. And WHAT THIS TERMINAL COULD NOT HEAR IT DOES NOT ASSUME: it
+    /// may while the terminal hears of no changed site at all
+    /// (`heard_from`), and for a file of a block before the one the
+    /// terminal hears from. A file of a `--dev` directory always may:
+    /// nothing tells of a file on disk. Not for an app no plugin of which
+    /// was started here.
+    fn may_have_changed(&self, app: &str) -> bool {
+        if !self.broker.has(app) {
+            return false;
+        }
+        let Some(running) = self.apps.running(app) else {
+            return false;
+        };
+        self.apps.dev.contains_key(app)
+            || self.heard_from().is_none()
+            || running.as_of < self.need(app)
+    }
+
+    /// THE NODE TOLD OF A CHANGED SITE ([`crate::site_changed`]). FOR AN
+    /// APP WHOSE PLUGIN DOES NOT RUN HERE, NOTHING: the event is read and
+    /// nothing is kept (every terminal that listens is told of every such
+    /// change on the network, and anybody can cause one by writing to
+    /// their own site). For one that runs, nothing is fetched and nothing
+    /// is started again either: the block is noted, so that the app's
+    /// file is asked for again when a view is next opened or entered
+    /// (`entered`).
+    fn site_changed(&mut self, block: u32, body: &[u8]) {
+        let Some(account) = crate::site_changed::plugin_may_have_changed(body) else {
+            return;
+        };
+        let runs = |app: &String| AccountNumber::from_exact(app).ok() == Some(account);
+        let Some(app) = self.apps.with_plugin().into_iter().find(runs) else {
+            return;
+        };
+        if !self.broker.has(&app) {
+            return;
+        }
+        let told = self.sites_changed.entry(app).or_insert(0);
+        *told = (*told).max(block);
+    }
+
+    /// Whether a view of `app` is open on a terminal (or this run stands
+    /// in for one).
+    fn has_view(&self, app: &str) -> bool {
+        self.stands_in.contains(app)
+            || self
+                .terminals
+                .values()
+                .any(|terminal| terminal.open_apps.iter().any(|open| open == app))
+    }
+
+    /// A VIEW OF `app` IS OPENED OR ENTERED on a terminal
+    /// (`tui::App::open`): THE ONLY MOMENT A PLUGIN IS ASKED FOR AGAIN.
+    /// Never because an event came, and never on a clock. Where the node
+    /// may give another file than the one that runs (`may_have_changed`),
+    /// the file is asked for, once and conditionally (`Apps::plugin_again`,
+    /// with the block the answer must be of: `need`):
+    ///   - for THE APP ITSELF;
+    ///   - for every app whose plugin runs here WITH NO VIEW OF ITS OWN on
+    ///     any terminal: one that another app's plugin addressed, the fuel
+    ///     app's. It has no view that could be entered, so any view's
+    ///     entry is its moment. A plugin that has a view is left to that
+    ///     view's entry.
+    /// The terminal does not wait for the node: the request is made on a
+    /// thread of its own and its answer comes as a message (`asked`). A
+    /// file that is being asked for is not asked for again meanwhile.
+    pub fn entered(&mut self, app: &str) {
+        let mut apps = vec![app.to_string()];
+        let others = self.apps.with_plugin().into_iter();
+        apps.extend(others.filter(|other| other != app && !self.has_view(other)));
+        for app in apps {
+            if !self.may_have_changed(&app) || !self.asking.insert(app.clone()) {
+                continue;
+            }
+            let (loader, tx) = (self.apps.clone(), self.tx.clone());
+            let (need, seen, forks) = (self.need(&app), self.sites_seen, self.forks);
+            std::thread::spawn(move || {
+                let answer = loader.plugin_again(&app, need);
+                let _ = tx.send(Msg::Asked {
+                    app,
+                    seen,
+                    forks,
+                    answer,
+                });
+            });
+        }
+    }
+
+    /// THE NODE ANSWERED about `app`'s client plugin file (`entered`), or
+    /// could not be asked:
+    ///   - THE SAME FILE: nothing is started again and nothing a plugin
+    ///     holds is touched; the file is only known to be of a later block
+    ///     now, and under the tag the answer names (the same bytes may
+    ///     have come under a new one: that one is sent from now on). (A
+    ///     "not modified" comes without a block: it counts as of the block
+    ///     the node had told of when it was asked, `seen`. An answer asked
+    ///     for before a fork switch settles nothing: the next view that is
+    ///     entered asks.)
+    ///   - ANOTHER FILE: a plugin is started from it in the place of the
+    ///     one that runs (`plugin_started_again`). If it does not start,
+    ///     the one that runs keeps running.
+    ///   - THE NODE COULD NOT BE ASKED: nothing is known, so nothing
+    ///     changes, and the next view that is entered asks.
+    fn asked(&mut self, app: &str, seen: u32, forks: u64, answer: Result<crate::apps::Again>) {
+        self.asking.remove(app);
+        let same_branch = forks == self.forks;
+        let as_of = |block: u32| match (same_branch, block) {
+            (false, _) => 0,
+            (true, 0) => seen,
+            (true, block) => block,
+        };
+        match answer {
+            Ok(crate::apps::Again::Same { etag, block }) => {
+                self.apps.same_as_of(app, etag, as_of(block))
+            }
+            Ok(crate::apps::Again::Other { bytes, mut running }) => {
+                if !self.broker.has(app) {
+                    return;
+                }
+                running.as_of = as_of(running.as_of);
+                let started = self
+                    .apps
+                    .plugin_of(app, &bytes)
+                    .and_then(|code| code.start());
+                if started.is_ok() {
+                    self.apps.runs(app, running);
+                }
+                self.plugin_started_again(app, started);
+            }
+            Err(error) => crate::dev_log(&format!(
+                "{app}: its client plugin could not be asked for again: {error:#}"
             )),
         }
     }
@@ -3894,7 +4091,12 @@ impl Driver {
         if self.socket.is_none() {
             let (commands, receiver) = mpsc::unbounded_channel();
             let (events_tx, mut events_rx) = mpsc::unbounded_channel();
-            tokio::spawn(events::run(self.node.clone(), receiver, events_tx));
+            tokio::spawn(events::run(
+                self.node.clone(),
+                self.own_listeners(),
+                receiver,
+                events_tx,
+            ));
             let tx = self.tx.clone();
             tokio::spawn(async move {
                 while let Some(event) = events_rx.recv().await {
@@ -5271,6 +5473,7 @@ pub(crate) mod tests {
     // -----------------------------------------------------------------
     // Several terminals on one driver (a broker process)
 
+    use crate::apps::tests::Sites;
     use crate::events::Head;
     use crate::views::tests::Fake;
     use psibase_broker::broker::{Asker, Joined};
@@ -5347,6 +5550,17 @@ pub(crate) mod tests {
 
     /// The same for `user`, with the plugin of `app`.
     fn a_driver_of(name: &str, outside: bool, user: &str, app: &str) -> (Driver, Fake, OwnHome) {
+        a_driver_at(name, outside, user, app, Sites::default())
+    }
+
+    /// The same, with `sites` as the node that answers for the apps' sites.
+    pub(crate) fn a_driver_at(
+        name: &str,
+        outside: bool,
+        user: &str,
+        app: &str,
+        sites: Sites,
+    ) -> (Driver, Fake, OwnHome) {
         let dir =
             std::env::temp_dir().join(format!("clpsi-driver-test-{}-{name}", std::process::id()));
         a_driver_at(dir, outside, user, app)
@@ -5366,6 +5580,7 @@ pub(crate) mod tests {
         let apps = Apps {
             engine: crate::wasm::engine().unwrap(),
             dev: HashMap::new(),
+            site: std::sync::Arc::new(sites),
             node: crate::apps::NodeArgs {
                 api: api.to_string(),
                 proxy: None,
@@ -9672,5 +9887,419 @@ pub(crate) mod tests {
             );
             assert!(why.contains(says), "{answer}: {why}");
         }
+    }
+
+    // -----------------------------------------------------------------
+    // A plugin that was upgraded on the network (issue 2717)
+
+    use crate::apps::tests::{plugin_asked, Ask};
+    use crate::site_changed::tests::{files_say, sites_say};
+
+    const PLUGIN: &str = "/client/client-plugin.wasm";
+
+    /// One of the files an app's site may have for a module: 1 and 2
+    /// start, 3 is of a contract this client does not run.
+    pub(crate) fn file(version: u8) -> Vec<u8> {
+        crate::wasm::tests::module(Some(version))
+    }
+
+    /// alice's driver with terminal 1, on which `shop`'s view is open.
+    /// `shop`'s client plugin was started from the file its site has
+    /// under the tag "v1", which came in an answer of block 40. With it:
+    /// the node, for the apps' sites. (No event connection yet:
+    /// `hears_from`.)
+    pub(crate) fn shop_runs(name: &str) -> (Driver, Sites, OwnHome) {
+        let sites = Sites::default();
+        sites.has("shop", PLUGIN, &file(1), Some("v1"));
+        sites.has("shop", "/cli/cli.wasm", &file(1), Some("view"));
+        sites.at(40);
+        let (mut driver, _plugin, home) = a_driver_at(name, true, "alice", "shop", sites.clone());
+        driver.apps.plugin("shop").unwrap();
+        assert_eq!(sites.asked(), [plugin_asked("shop", None, 0)]);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        driver.open_view(1, "shop", Box::new(Fake::default()));
+        driver.terminal(1).open_apps = vec!["shop".to_string()];
+        driver.settle();
+        (driver, sites, home)
+    }
+
+    /// The event socket answered its first request on a connection: both
+    /// services that tell of changed sites are heard from `block` on.
+    pub(crate) fn hears_from(driver: &mut Driver, block: u32) {
+        driver.socket_event(events::Event::State(Connection::Live));
+        for listener in &crate::site_changed::LISTENERS {
+            driver.socket_event(events::Event::Heard {
+                service: listener.service,
+                from: Some(block),
+            });
+        }
+    }
+
+    /// The node told, in `block`, the event `body`.
+    pub(crate) fn node_told(driver: &mut Driver, block: u32, body: Vec<u8>) {
+        driver.socket_event(events::Event::Listened { block, body });
+    }
+
+    /// Hands the driver what its requests for the apps' files came to
+    /// (they are made on threads of their own), until none is open.
+    pub(crate) fn answered(driver: &mut Driver) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !driver.asking.is_empty() {
+            match driver.rx.try_recv() {
+                Ok(msg) => driver.handle(msg),
+                Err(_) => {
+                    assert!(Instant::now() < deadline, "no answer came");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        }
+        driver.settle();
+    }
+
+    /// A view of `app` is entered: what the node was asked for it, in
+    /// the order of the apps' names.
+    fn entering(driver: &mut Driver, sites: &Sites, app: &str) -> Vec<Ask> {
+        driver.entered(app);
+        answered(driver);
+        let mut asked = sites.asked();
+        asked.sort();
+        asked
+    }
+
+    /// AN EVENT FOR AN APP THAT DOES NOT RUN HERE IS READ AND DROPPED:
+    /// every terminal that listens is told of every changed site on the
+    /// network, and anybody can cause such an event. So is one for a file
+    /// that is not the plugin's, and bytes that are no event. Nothing is
+    /// kept, and nothing is asked when a view is entered.
+    #[test]
+    fn an_event_for_an_app_that_does_not_run_here_or_for_another_file_marks_nothing() {
+        let (mut driver, sites, _home) = shop_runs("site-not-mine");
+        hears_from(&mut driver, 30);
+        let events = [
+            files_say("mall"),
+            sites_say("mall", PLUGIN),
+            sites_say("mall", ""),
+            sites_say("shop", "/index.html"),
+            sites_say("shop", "/cli/cli.wasm"),
+            b"no event".to_vec(),
+        ];
+        for body in events {
+            node_told(&mut driver, 57, body);
+        }
+        assert!(driver.sites_changed.is_empty());
+        driver.entered("shop");
+        assert!(driver.asking.is_empty());
+        assert_eq!(sites.asked(), []);
+    }
+
+    /// AN EVENT FOR AN APP THAT RUNS HERE ONLY MARKS IT: nothing is
+    /// fetched on an event. WHEN A VIEW OF IT IS NEXT ENTERED its plugin
+    /// file is asked for ONCE, with the tag of the file that runs and the
+    /// block of the last event. THE SAME FILE: the plugin that runs keeps
+    /// running, no view is started again, and the mark is gone.
+    #[test]
+    fn an_event_for_a_running_app_asks_nothing_until_a_view_is_entered_and_then_once() {
+        let (mut driver, sites, _home) = shop_runs("site-marked");
+        hears_from(&mut driver, 30);
+        let instance = driver.broker.instance_of("shop");
+        node_told(&mut driver, 57, files_say("shop"));
+        node_told(&mut driver, 55, sites_say("shop", ""));
+        driver.settle();
+        assert!(driver.asking.is_empty(), "nothing is fetched on an event");
+        assert_eq!(sites.asked(), []);
+
+        // Entered, and entered again before the node answered.
+        driver.entered("shop");
+        driver.entered("shop");
+        answered(&mut driver);
+        // (A second request would have been made by now.)
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(sites.asked(), [plugin_asked("shop", Some("v1"), 57)]);
+        assert!(driver.rx.try_recv().is_err());
+
+        assert_eq!(driver.broker.instance_of("shop"), instance);
+        assert!(driver.term(1).restarted.is_empty());
+        assert_eq!(entering(&mut driver, &sites, "shop"), []);
+        // An event it has had already (the node may give one twice)
+        // marks nothing; a later one does.
+        node_told(&mut driver, 57, files_say("shop"));
+        assert_eq!(entering(&mut driver, &sites, "shop"), []);
+        node_told(&mut driver, 61, sites_say("shop", PLUGIN));
+        assert_eq!(
+            entering(&mut driver, &sites, "shop"),
+            [plugin_asked("shop", Some("v1"), 61)]
+        );
+    }
+
+    /// THE SAME BYTES UNDER A NEW TAG (the app's site was stored again
+    /// with the file it had): the whole file comes, it is still the file
+    /// that runs, and nothing is started again. THE TAG HELD IS REPLACED:
+    /// the next ask names the new one, and the node says "not modified"
+    /// to it again. (With the old tag held, every ask from then on would
+    /// be answered with the whole file.)
+    #[test]
+    fn the_same_bytes_under_a_new_tag_start_nothing_and_the_new_tag_is_asked_with_from_then_on() {
+        let (mut driver, sites, _home) = shop_runs("site-new-tag");
+        hears_from(&mut driver, 30);
+        let instance = driver.broker.instance_of("shop");
+        let held = |driver: &Driver| {
+            let running = driver.apps.running("shop").unwrap();
+            (running.etag, running.as_of)
+        };
+        sites.has("shop", PLUGIN, &file(1), Some("v1b"));
+        sites.at(58);
+        node_told(&mut driver, 57, sites_say("shop", PLUGIN));
+        assert_eq!(
+            entering(&mut driver, &sites, "shop"),
+            [plugin_asked("shop", Some("v1"), 57)]
+        );
+        assert_eq!(driver.broker.instance_of("shop"), instance);
+        assert!(driver.term(1).restarted.is_empty());
+        assert_eq!(held(&driver), (Some("v1b".to_string()), 58));
+        assert_eq!(entering(&mut driver, &sites, "shop"), []);
+
+        // The next event marks it, and it is asked for under the new tag.
+        // The node says "not modified": such an answer names no block, so
+        // the file is known as of the event's block (63) and not as of
+        // the block a whole file would have come with (70).
+        sites.at(70);
+        node_told(&mut driver, 63, files_say("shop"));
+        assert_eq!(
+            entering(&mut driver, &sites, "shop"),
+            [plugin_asked("shop", Some("v1b"), 63)]
+        );
+        assert_eq!(held(&driver), (Some("v1b".to_string()), 63));
+        assert_eq!(driver.broker.instance_of("shop"), instance);
+        assert!(driver.term(1).restarted.is_empty());
+    }
+
+    /// ANOTHER FILE: a plugin is started from it in the place of the one
+    /// that runs, the views of the app are to be started again, and what
+    /// is asked about from then on is the new file.
+    #[test]
+    fn another_file_is_started_in_the_place_of_the_plugin_that_runs_and_its_views_again() {
+        let (mut driver, sites, _home) = shop_runs("site-another");
+        hears_from(&mut driver, 30);
+        let instance = driver.broker.instance_of("shop");
+        sites.has("shop", PLUGIN, &file(2), Some("v2"));
+        sites.at(58);
+        node_told(&mut driver, 57, sites_say("shop", PLUGIN));
+        assert_eq!(
+            entering(&mut driver, &sites, "shop"),
+            [plugin_asked("shop", Some("v1"), 57)]
+        );
+        assert_ne!(driver.broker.instance_of("shop"), instance);
+        assert_eq!(driver.term(1).restarted, ["shop".to_string()]);
+        assert_eq!(entering(&mut driver, &sites, "shop"), []);
+        node_told(&mut driver, 63, files_say("shop"));
+        assert_eq!(
+            entering(&mut driver, &sites, "shop"),
+            [plugin_asked("shop", Some("v2"), 63)]
+        );
+    }
+
+    /// WHAT THE TERMINAL COULD NOT HEAR IT DOES NOT ASSUME: with no event
+    /// connection, after a connection dropped, after a gap in what the
+    /// node sent and after a fork switch, every plugin that runs counts
+    /// as marked.
+    #[test]
+    fn what_the_terminal_could_not_hear_marks_every_running_app() {
+        let (mut driver, sites, _home) = shop_runs("site-unheard");
+        let v1 = |at_least: u32| [plugin_asked("shop", Some("v1"), at_least)];
+        // NO EVENT CONNECTION (no plugin subscribed yet): asked at every
+        // entry, for nothing would tell.
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(0));
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(0));
+        // A connection, which hears from block 45: the file was of block
+        // 40. Asked once, of block 45 at least; then it is known.
+        hears_from(&mut driver, 45);
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(45));
+        assert_eq!(entering(&mut driver, &sites, "shop"), []);
+
+        // THE CONNECTION DROPPED: as with none.
+        let dropped = Connection::Reconnecting("the connection dropped".to_string());
+        driver.socket_event(events::Event::State(dropped.clone()));
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(0));
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(0));
+        // The next one is to a node that is at an earlier block (another
+        // branch, or a node behind): what was known of block 45 is not
+        // known of this one.
+        hears_from(&mut driver, 39);
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(39));
+        assert_eq!(entering(&mut driver, &sites, "shop"), []);
+
+        // A GAP: the node stopped sending for one of the two services.
+        driver.socket_event(events::Event::Heard {
+            service: psibase::services::sites::SERVICE,
+            from: None,
+        });
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(0));
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(0));
+        driver.socket_event(events::Event::State(dropped));
+        hears_from(&mut driver, 70);
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(70));
+        assert_eq!(entering(&mut driver, &sites, "shop"), []);
+
+        // A FORK SWITCH, to a branch whose head is an earlier block: the
+        // file was known as of a block of the branch that is gone.
+        driver.socket_event(events::Event::Reset);
+        for listener in &crate::site_changed::LISTENERS {
+            driver.socket_event(events::Event::Heard {
+                service: listener.service,
+                from: Some(66),
+            });
+        }
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(66));
+        assert_eq!(entering(&mut driver, &sites, "shop"), []);
+    }
+
+    /// WHOSE ENTRY ASKS FOR WHICH PLUGIN. The app's own, at the entry of
+    /// its view. A plugin with NO VIEW on any terminal (one another app's
+    /// plugin addressed) at the entry of any view: it has none of its
+    /// own to be entered. One whose view is open on some terminal is left
+    /// to that view's entry.
+    #[test]
+    fn a_plugin_with_no_view_is_asked_for_at_any_entry_and_one_with_a_view_at_its_own() {
+        let (mut driver, sites, _home) = shop_runs("site-whose");
+        for app in ["mall", "bank"] {
+            sites.has(app, PLUGIN, &file(1), Some(app));
+            assert!(driver.broker.add_plugin(app, Box::new(Fake::default())));
+            driver.apps.plugin(app).unwrap();
+        }
+        sites.asked();
+        driver.attach(2, None, None, crate::keep::Kept::Nothing, 0);
+        driver.open_view(2, "bank", Box::new(Fake::default()));
+        driver.terminal(2).open_apps = vec!["bank".to_string()];
+        hears_from(&mut driver, 30);
+        for app in ["shop", "mall", "bank"] {
+            node_told(&mut driver, 57, files_say(app));
+        }
+        assert_eq!(
+            entering(&mut driver, &sites, "shop"),
+            [
+                plugin_asked("mall", Some("mall"), 57),
+                plugin_asked("shop", Some("v1"), 57)
+            ]
+        );
+        assert_eq!(
+            entering(&mut driver, &sites, "bank"),
+            [plugin_asked("bank", Some("bank"), 57)]
+        );
+        assert_eq!(entering(&mut driver, &sites, "shop"), []);
+    }
+
+    /// WHAT SETTLES NOTHING: an answer that was asked for before a fork
+    /// switch (it was of the branch that is gone), a node that could not
+    /// be asked, and another file that does not start. The plugin that
+    /// runs keeps running, and the next view that is entered asks again.
+    #[test]
+    fn an_answer_from_before_a_fork_switch_and_no_answer_and_a_file_that_does_not_start_settle_nothing(
+    ) {
+        let (mut driver, sites, _home) = shop_runs("site-unsettled");
+        hears_from(&mut driver, 30);
+        let instance = driver.broker.instance_of("shop");
+        let v1 = |at_least: u32| [plugin_asked("shop", Some("v1"), at_least)];
+
+        // Asked as of block 57; the chain switches to a branch at block
+        // 50 before the answer ("the same file") is handled.
+        node_told(&mut driver, 57, files_say("shop"));
+        driver.entered("shop");
+        driver.socket_event(events::Event::Reset);
+        for listener in &crate::site_changed::LISTENERS {
+            driver.socket_event(events::Event::Heard {
+                service: listener.service,
+                from: Some(50),
+            });
+        }
+        answered(&mut driver);
+        assert_eq!(sites.asked(), v1(57));
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(50));
+        assert_eq!(entering(&mut driver, &sites, "shop"), []);
+        // (And "the same file" was said of this branch's block 50, not of
+        // the 57 the other had reached: a change in its block 53 counts.)
+        node_told(&mut driver, 53, files_say("shop"));
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(53));
+
+        // The node cannot be reached.
+        sites.down(true);
+        node_told(&mut driver, 61, files_say("shop"));
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(61));
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(61));
+        sites.down(false);
+
+        // Another file, of a contract this client does not run.
+        sites.has("shop", PLUGIN, &file(3), Some("v3"));
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(61));
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(61));
+
+        assert_eq!(driver.broker.instance_of("shop"), instance);
+        assert!(driver.term(1).restarted.is_empty());
+    }
+
+    /// A PLUGIN OF A `--dev` DIRECTORY is a file on disk, and nothing
+    /// tells of one: it is read again at every entry, and the node is
+    /// asked nothing for it.
+    #[test]
+    fn a_dev_directorys_plugin_is_read_again_at_every_entry_and_the_node_is_asked_nothing() {
+        let sites = Sites::default();
+        let (mut driver, _plugin, home) =
+            a_driver_at("site-dev", true, "alice", "shop", sites.clone());
+        let dir = home.0.join("dev-shop");
+        std::fs::create_dir_all(dir.join("client")).unwrap();
+        let on_disk = dir.join(crate::apps::PLUGIN_FILE);
+        std::fs::write(&on_disk, file(1)).unwrap();
+        driver.apps.dev.insert("shop".to_string(), dir);
+        driver.apps.plugin("shop").unwrap();
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        driver.open_view(1, "shop", Box::new(Fake::default()));
+        driver.terminal(1).open_apps = vec!["shop".to_string()];
+        hears_from(&mut driver, 30);
+        let instance = driver.broker.instance_of("shop");
+
+        assert_eq!(entering(&mut driver, &sites, "shop"), []);
+        assert_eq!(driver.broker.instance_of("shop"), instance);
+        std::fs::write(&on_disk, file(2)).unwrap();
+        assert_eq!(entering(&mut driver, &sites, "shop"), []);
+        assert_ne!(driver.broker.instance_of("shop"), instance);
+        assert_eq!(driver.term(1).restarted, ["shop".to_string()]);
+    }
+
+    /// NOTHING IS ASKED ON A CLOCK. With nothing marked the node is asked
+    /// nothing, however long the driver runs; and a mark asks nothing
+    /// either until a view is entered. (The check that was made from time
+    /// to time, `$CLPSI_MODULE_CHECK_MS`, is gone.)
+    #[tokio::test]
+    async fn as_time_passes_the_node_is_asked_for_no_file_marked_or_not() {
+        let (mut driver, sites, _home) = shop_runs("site-quiet");
+        hears_from(&mut driver, 30);
+        async fn runs_for(driver: &mut Driver, ms: u64) {
+            let until = Instant::now() + Duration::from_millis(ms);
+            while Instant::now() < until {
+                driver.step(Duration::from_millis(40)).await;
+            }
+        }
+        runs_for(&mut driver, 700).await;
+        assert_eq!(sites.asked(), []);
+        node_told(&mut driver, 57, files_say("shop"));
+        runs_for(&mut driver, 300).await;
+        assert_eq!(sites.asked(), []);
+        // (The mark is there: the entry asks.)
+        assert_eq!(
+            entering(&mut driver, &sites, "shop"),
+            [plugin_asked("shop", Some("v1"), 57)]
+        );
+    }
+
+    /// ONLY AN ACCOUNT'S SESSION LISTENS FOR CHANGED SITES: a node that
+    /// asks who is asking closes the socket of a guest that asks for a
+    /// service's events.
+    #[test]
+    fn only_an_accounts_session_listens_for_changed_sites() {
+        let (mut driver, _sites, _home) = shop_runs("site-guest");
+        assert_eq!(driver.own_listeners(), []);
+        driver.node.token = Some("a-token".to_string());
+        assert_eq!(driver.own_listeners(), crate::site_changed::LISTENERS);
+        driver.user = String::new();
+        assert_eq!(driver.own_listeners(), []);
     }
 }

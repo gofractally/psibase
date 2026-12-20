@@ -67,8 +67,23 @@ const EventSocketMessage = variant({
 const EVENT_TYPE_BITS = (1n << 56n) - 1n;
 /** psibase::blockEventBit, as a mask and as an event's type bits. */
 export const BLOCK_EVENT_BIT = 1n << 55n;
+/** psibase::eventKindShift: the top 8 bits of an event's type say its kind, one bit for each kind. */
+const EVENT_KIND_SHIFT = 56n;
 /** psibase::EventKind::ui as a `kinds` bit. */
 export const KIND_UI = 1;
+/** psibase::EventKind::history as a `kinds` bit. */
+export const KIND_HISTORY = 2;
+
+/**
+ * Any event's body: whose it is (the NODE's word: no service writes another's name there), of which kind (its
+ * kind bit, as in a filter's `kinds`), which of that service's events (its event bit), and its data. None: the
+ * bytes are no body.
+ */
+export const eventOf = (body: Uint8Array): { service: bigint; kinds: number; event: bigint; data: Uint8Array } | undefined => {
+    if (!(body instanceof Uint8Array) || !UiEventBody.validate(body).ok) return undefined;
+    const { service, type, data } = UiEventBody.decode(body);
+    return { service, kinds: Number(type >> EVENT_KIND_SHIFT), event: type & EVENT_TYPE_BITS, data };
+};
 
 /** What may be sent. The node applies the members in this order. */
 export type SocketRequest = {

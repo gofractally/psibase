@@ -278,6 +278,9 @@ impl App {
     /// Brings an app to the front, starting its client plugin and its view
     /// if this is the first time. What was in front stays live behind it.
     pub fn open(&mut self, driver: &mut Driver, service: &str) -> Result<()> {
+        // A view is opened or entered: the moment the plugins that run
+        // are asked for again, where the node may have another.
+        driver.entered(service);
         if !self.open.iter().any(|open| open == service) {
             let modules = (|| -> Result<_> {
                 let plugin = match driver.broker.has(service) {
@@ -614,10 +617,10 @@ impl App {
             let signin = self.sign_in_screen(driver, driver.accounts(), "").again();
             self.signin = Some(signin);
         }
-        // A module changed on the network. Its plugin was started again by
-        // the driver; the view is started again here, so that it reads
-        // everything anew (and is itself the new one, if it changed).
-        while let Some((app, plugin)) = driver.terminal(self.seat).restarted.pop_front() {
+        // An app's client plugin is another on the network, and was
+        // started again by the driver; the view is started again here, so
+        // that it reads everything anew (and is itself the app's new one).
+        while let Some(app) = driver.terminal(self.seat).restarted.pop_front() {
             if !self.open.iter().any(|open| *open == app) {
                 continue;
             }
@@ -627,10 +630,7 @@ impl App {
                     let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
                     driver.tell_view(self.seat, &app, "resize", psio::to_pssz(&(cols, rows)));
                     driver.settle();
-                    self.notice = format!(
-                        "{app} was updated on the network: {} started again",
-                        if plugin { "it was" } else { "its view was" }
-                    );
+                    self.notice = format!("{app} was updated on the network: it was started again");
                 }
                 Err(error) => {
                     self.notice =
@@ -1793,6 +1793,58 @@ mod tests {
                 },
             );
         }
+    }
+
+    /// WHERE A VIEW IS "OPENED OR ENTERED": `App::open`, the one door of
+    /// every way to an app (named on the command line, picked from the
+    /// list, come back to with the home key, opened at a view's request).
+    /// There its plugin is asked for again if it was marked, and not
+    /// before: the view the person is looking at keeps its plugin. Another
+    /// file there: the plugin and the view are started again, and the
+    /// terminal says so.
+    #[test]
+    fn coming_back_to_an_app_asks_for_its_marked_plugin_and_another_file_starts_it_again() {
+        use crate::apps::tests::plugin_asked;
+        use crate::driver::tests::{answered, file, hears_from, node_told, shop_runs};
+        use crate::site_changed::tests::files_say;
+        let (mut driver, sites, _home) = shop_runs("tui-site");
+        hears_from(&mut driver, 30);
+        let mut app = App::new(&mut driver, 1, false, Vec::new(), "psibase.test", (100, 20));
+        app.open.push("shop".to_string());
+        app.front = Some("shop".to_string());
+        app.settle(&mut driver);
+        let instance = driver.broker.instance_of("shop");
+
+        // Its site has another plugin file, and the node tells so, while
+        // shop is in front: nothing is asked, and nothing is started.
+        sites.has("shop", "/client/client-plugin.wasm", &file(2), Some("v2"));
+        sites.at(58);
+        node_told(&mut driver, 57, files_say("shop"));
+        app.settle(&mut driver);
+        // The home key leads home: still nothing.
+        press(&mut app, &mut driver, &["F1"]);
+        assert_eq!(app.front, None);
+        assert_eq!(sites.asked(), []);
+        assert_eq!(driver.broker.instance_of("shop"), instance);
+
+        // And back to shop: its view is entered.
+        press(&mut app, &mut driver, &["F1"]);
+        assert_eq!(app.front.as_deref(), Some("shop"));
+        answered(&mut driver);
+        app.settle(&mut driver);
+        let view = "/cli/cli.wasm".to_string();
+        assert_eq!(
+            sites.asked(),
+            [
+                plugin_asked("shop", Some("v1"), 57),
+                ("shop".to_string(), view, None, 0)
+            ]
+        );
+        assert_ne!(driver.broker.instance_of("shop"), instance);
+        assert_eq!(
+            app.notice,
+            "shop was updated on the network: it was started again"
+        );
     }
 
     /// What clpsi tells of a transaction an app sent in the background is

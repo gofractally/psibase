@@ -652,24 +652,28 @@ impl Node {
     }
 
     /// An app's file with the tag its site gives it, unless it is still
-    /// what `etag` names (the node's 304): then `None`, and nothing was
-    /// sent but headers.
+    /// what `etag` names (the node's 304): then no file, and nothing was
+    /// sent but headers. `at_least`: the block the answer is to be of, or
+    /// a later one ([`conditions`]). With it the block the answer says it
+    /// is of (`Psibase-Block`; 0: it says none, and a 304 never does).
     pub async fn fetch_if_changed(
         &self,
         service: &str,
         path: &str,
         etag: Option<&str>,
-    ) -> Result<Option<(Vec<u8>, Option<String>)>> {
+        at_least: u32,
+    ) -> Result<crate::apps::Answered> {
         let mut request = self
             .client
             .get(self.url(service, path)?)
             .header("Accept-Encoding", SITE_ENCODINGS);
-        if let Some(etag) = etag {
-            request = request.header("If-None-Match", etag);
+        for (name, value) in conditions(etag, at_least) {
+            request = request.header(name, value);
         }
         let reply = self.authorized(request).send().await?;
+        let block = stamp_of(reply.headers()).map_or(0, |stamp| stamp.number);
         if reply.status().as_u16() == 304 {
-            return Ok(None);
+            return Ok(crate::apps::Answered { file: None, block });
         }
         if !reply.status().is_success() {
             bail!("{service}{path}: {}", reply.status());
@@ -679,7 +683,8 @@ impl Node {
             .get("etag")
             .and_then(|value| value.to_str().ok())
             .map(str::to_string);
-        Ok(Some((site_file(service, path, reply).await?, etag)))
+        let file = Some((site_file(service, path, reply).await?, etag));
+        Ok(crate::apps::Answered { file, block })
     }
 
     /// Where the `packages` service gives a service's schema.
@@ -955,6 +960,25 @@ fn hex_bytes(text: &str) -> Vec<u8> {
         .collect()
 }
 
+/// What a request for a site's file says beside the file's address, as
+/// headers. `If-None-Match`: not if the file is still what `etag` names.
+/// `Psibase-At-Least-Block`: the answer is to be of block `at_least` or a
+/// later one (0: of whichever). That is a request to wait, as for a
+/// query, and never a condition: a node that honours it waits for the
+/// block, for a bounded time, and answers with what it then has; one that
+/// does not know the header answers at once. Either way the answer says
+/// its real block.
+fn conditions(etag: Option<&str>, at_least: u32) -> Vec<(&'static str, String)> {
+    let mut headers = Vec::new();
+    if let Some(etag) = etag {
+        headers.push(("If-None-Match", etag.to_string()));
+    }
+    if at_least != 0 {
+        headers.push(("Psibase-At-Least-Block", at_least.to_string()));
+    }
+    headers
+}
+
 /// The block a reply says it is of (`Psibase-Block`, `Psibase-Block-Id`).
 fn stamp_of(headers: &reqwest::header::HeaderMap) -> Option<psibase_client_plugin::stamp::Stamp> {
     let number = headers
@@ -977,6 +1001,25 @@ fn stamp_of(headers: &reqwest::header::HeaderMap) -> Option<psibase_client_plugi
 mod tests {
     use super::*;
     use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+
+    /// A site's file is asked for again with the tag that is held and the
+    /// block the answer is to be of; without either, with neither header.
+    #[test]
+    fn a_files_request_names_the_tag_that_is_held_and_the_block_it_is_to_be_of() {
+        let said = |etag, at_least| -> Vec<String> {
+            let headers = conditions(etag, at_least).into_iter();
+            headers
+                .map(|(name, value)| format!("{name}: {value}"))
+                .collect()
+        };
+        assert_eq!(
+            said(Some("\"v1\""), 57),
+            ["If-None-Match: \"v1\"", "Psibase-At-Least-Block: 57"]
+        );
+        assert_eq!(said(Some("\"v1\""), 0), ["If-None-Match: \"v1\""]);
+        assert_eq!(said(None, 57), ["Psibase-At-Least-Block: 57"]);
+        assert_eq!(said(None, 0), [] as [&str; 0]);
+    }
 
     /// A certificate of nobody's (self-signed, made for these tests).
     const AUTHORITY: &str = "-----BEGIN CERTIFICATE-----\n\
