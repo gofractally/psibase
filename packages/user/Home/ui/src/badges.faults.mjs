@@ -1,9 +1,10 @@
 // Plants faults, one at a time, in what makes the apps' badges, and says which tests each turns red: the count as it
 // is written and what a device keeps (badge-core.ts), who is followed and what a person is shown (badges.ts), the bell
-// and the list as drawn (alerts-panel.ts), when the list gives way to a notice of Home's own (alerts-page.ts), and the
-// dummy hooks' apps and chain (hooks-dummy.ts).
+// and the list as drawn (alerts-panel.ts), when the list gives way to a notice of Home's own (alerts-page.ts), the
+// dummy hooks' apps and chain (hooks-dummy.ts), the system's notifications and their switch (notify-core.ts), and the
+// switches as drawn (notify-settings.ts).
 //
-//   node src/badges.faults.mjs [badge-core|badges|alerts-panel|alerts-page|hooks-dummy]      (from packages/user/Home/ui; Node 22, offline)
+//   node src/badges.faults.mjs [badge-core|badges|alerts-panel|alerts-page|hooks-dummy|notify-core|notify-settings]      (from packages/user/Home/ui; Node 22, offline)
 //
 // A fault here is what a careless edit makes: every function keeps its name and what it takes, and does the wrong
 // thing. Each part and its tests are copied to a scratch folder of this run's own, inside this package and outside
@@ -26,6 +27,10 @@ const NOW = `if (!(ago >= MINUTE)) return "now";`;
 const MARK_OF = `if (typeof kept !== "string" || !/^(-1|0|[1-9][0-9]{0,19})$/.test(kept)) return undefined;\n    const mark = BigInt(kept);`;
 const SET_MARKS = "if (shown !== undefined || (seen !== undefined && seen >= 0n)) marks.set(app, { ...(shown !== undefined ? { shown } : {}), ...(seen !== undefined && seen >= 0n ? { seen } : {}) });";
 const PUT = "    if (Object.keys(mine).length) ofChain[account] = mine;\n    else delete ofChain[account];";
+const FOLLOWS = "switches?.[app] !== false;";
+const TURNED = "return on ? others : { ...others, [app]: false };";
+const OTHERS = "filter(([name, value]) => name !== app && value === false)";
+const TAKEN = ".filter(([app, value]) => isApp(app) && value === false)";
 /** [what goes wrong, the text as it is (it must be there exactly once), the text with the fault]. */
 const CORE_FAULTS = [
     ["no count is written as 0", "(!Number.isSafeInteger(count) || count <= 0 ?", "(!Number.isSafeInteger(count) || count < 0 ?"],
@@ -63,6 +68,18 @@ const CORE_FAULTS = [
     ["how far an app was shown is not kept", "{ ...(shown !== undefined ? { shown: String(shown) } : {}), ...(seen !== undefined ? { seen: String(seen) } : {}) }]));", "{ ...(seen !== undefined ? { seen: String(seen) } : {}) }]));"],
     ["more apps than the most are kept", "[...marks].slice(0, MARKS_MOST).map(", "[...marks].map("],
     ["the most apps kept for is 8", "export const MARKS_MOST = 512;", "export const MARKS_MOST = 8;"],
+    ["an app that is not named is not followed", FOLLOWS, "switches?.[app] === true;"],
+    ["an app that was switched off is followed all the same", FOLLOWS, "true;"],
+    ["a name every object has counts as switched off", FOLLOWS, "!(switches && app in switches && switches[app] !== true);"],
+    ["turning an app on keeps an entry for it", TURNED, "return on ? { ...others, [app]: true } : { ...others, [app]: false };"],
+    ["turning an app off does not name it", TURNED, "return others;"],
+    ["turning an app on leaves it off", OTHERS, "filter(([, value]) => value === false)"],
+    ["turning one app's switch drops every other's", `Object.fromEntries(Object.entries(switches ?? {}).${OTHERS});`, "{};"],
+    ["an app that is kept as switched on is taken as switched off", TAKEN, ".filter(([app]) => isApp(app))"],
+    ["a name that is no app's is taken as a switch", TAKEN, ".filter(([, value]) => value === false)"],
+    ["what is kept and is no record breaks the reading", "    isRecord(kept)\n        ? Object.fromEntries(", "    kept !== undefined\n        ? Object.fromEntries("],
+    ["more apps than the most are taken as switched off", "                  .slice(0, SWITCHES_MOST)\n", ""],
+    ["beyond the most, the first apps are dropped and not the last", ".slice(0, SWITCHES_MOST)", ".slice(-SWITCHES_MOST)"],
 ];
 
 const DRAWN = `JSON.stringify([picture.count, picture.refused ?? "", picture.notices.map((notice) => [String(notice.id), notice.at, notice.title, notice.text])]);`;
@@ -77,7 +94,13 @@ const ROWS = "return mergeNotices(said).map((notice) => ({ app: notice.app, id: 
 const OPENED_FRESH = "                for (const notice of notices) if (was.seen === undefined || notice.id > was.seen) fresh.add(keyOf(app, notice.id));\n";
 const OPENED_SEEN = "marks.set(app, { ...was, seen: notices[0].id });";
 const PLACE = "return notice ? placeOf(deps.origin(app), notice.path) : null;";
+const ANNOUNCE = "        if (picture.announced.length) deps.announce?.(app, picture.announced);\n";
 const BADGES_FAULTS = [
+    ["what is new at a step is not handed on to be announced", ANNOUNCE, ""],
+    ["every notice an app says is handed on as new", ANNOUNCE, ANNOUNCE.replace("(app, picture.announced)", "(app, picture.notices)")],
+    ["a step with nothing new is handed on too", ANNOUNCE, ANNOUNCE.replace("if (picture.announced.length) ", "")],
+    ["what is new is handed on under no app's name", ANNOUNCE, ANNOUNCE.replace("(app, picture.announced)", `("", picture.announced)`)],
+    ["what is new is handed on the oldest first", ANNOUNCE, ANNOUNCE.replace("(app, picture.announced)", "(app, [...picture.announced].reverse())")],
     ["two spellings of one account are two accounts", "return one !== 0n && one === other;", "return false;"],
     ["what is kept is kept under the account's text, not its number", WRITE_KEPT, WRITE_KEPT.replace("String(number)", "account")],
     ["what is kept is read under the account's text, not its number", READ_KEPT, READ_KEPT.replace("String(number)", "account")],
@@ -92,8 +115,8 @@ const BADGES_FAULTS = [
     ["what comes while the list is open is not seen", WHILE_OPEN, WHILE_OPEN.replace("            if (was.seen === undefined || picture.notices[0].id > was.seen) now.seen = picture.notices[0].id;\n", "")],
     ["what comes while the list is open is not drawn as new", WHILE_OPEN, WHILE_OPEN.replace("            for (const notice of picture.notices) if (was.seen === undefined || notice.id > was.seen) fresh.add(keyOf(app, notice.id));\n", "")],
     ["what comes while the list is CLOSED is seen as it comes", WHILE_OPEN, WHILE_OPEN.replace("if (open && picture.notices.length) {", "if (picture.notices.length) {")],
-    ["nobody is told to draw when an app's value comes", "            keep();\n        }\n        if (another) emit();\n    };", "            keep();\n        }\n    };"],
-    ["whoever draws is told at every value and every block, changed or not", "            keep();\n        }\n        if (another) emit();\n    };", "            keep();\n        }\n        emit();\n    };"],
+    ["nobody is told to draw when an app's value comes", "        if (another) emit();\n    };", "    };"],
+    ["whoever draws is told at every value and every block, changed or not", "        if (another) emit();\n    };", "        emit();\n    };"],
     ["a value with the same count is taken to draw the same", DRAWN, "JSON.stringify([picture.count]);"],
     ["a value with the same count and notices' ids is taken to draw the same, whatever its words", DRAWN, DRAWN.replace("[String(notice.id), notice.at, notice.title, notice.text]", "[String(notice.id), notice.at]")],
     ["a notice's text alone is not held to change what is drawn", DRAWN, DRAWN.replace("notice.title, notice.text]", "notice.title]")],
@@ -153,6 +176,8 @@ const BELL_COUNT = `        ...(countText(unseen) ? [el("span", { class: "count"
 const ROW_WORDS = `el("span", { class: "alert-words" }, el("span", { class: "alert-from" }, el("span", { class: "alert-app" }, name(row.app)), el("span", { class: "alert-ago" }, row.ago)), el("b", { class: "alert-title" }, row.title), el("span", { class: "alert-text" }, row.text)),`;
 const ROW_MARK = "                  mark(row.app, name(row.app)),\n";
 const NONE = `        : [el("p", { class: "alerts-none" }, ALERTS_NONE)]),\n];`;
+const HEADING = `    el("h2", { class: "alerts-head" }, ALERTS_HEAD),\n`;
+const ASK_ROW = `    ...(ask ? [notifySwitch(el, "ask", ALERTS_ASK)] : []),\n`;
 const PANEL_FAULTS = [
     ["the bell has another id", `export const ALERTS_BELL = "alerts";`, `export const ALERTS_BELL = "bell";`],
     ["the bell names another list as its own", `"aria-controls": ALERTS_PANEL }`, `"aria-controls": ALERTS_BELL }`],
@@ -184,6 +209,12 @@ const PANEL_FAULTS = [
     ["with nothing to list nothing is said", NONE, "        : []),\n];"],
     ["No alerts is said under a list that has rows", NONE, `        : []),\n    el("p", { class: "alerts-none" }, ALERTS_NONE),\n];`],
     ["with nothing to list it says Nothing new", `export const ALERTS_NONE = "No alerts";`, `export const ALERTS_NONE = "Nothing new";`],
+    ["the switch Notifications stands at the top of the list whether or not the person was asked", ASK_ROW, `    notifySwitch(el, "ask", ALERTS_ASK),\n`],
+    ["the switch Notifications is never at the top of the list", ASK_ROW, ""],
+    ["the switch Notifications stands over the list's heading", `${HEADING}${ASK_ROW}`, `${ASK_ROW}${HEADING}`],
+    ["the switch at the top of the list is drawn on", ASK_ROW, ASK_ROW.replace(`"ask"`, `"on"`)],
+    ["the switch at the top of the list is drawn as one that cannot be pressed", ASK_ROW, ASK_ROW.replace(`"ask"`, `"refused"`)],
+    ["the switch at the top of the list has the id of the one in Settings", `export const ALERTS_ASK = "alerts-ask";`, `export const ALERTS_ASK = "notify-switch";`],
 ];
 
 const MORE = "now.some((line) => !before.includes(line));";
@@ -221,6 +252,130 @@ const DUMMY_FAULTS = [
     ["the sample's wallet tells of one notice", `                { id: 38, title: "5.0000 psi from bob22", text: "Waiting for you to accept", path: "/pending/38", at: SAMPLE_TIME - 3 * DAY - 2 * HOUR },\n`, ""],
 ];
 
+const STATE_ASK = `if (device.permission !== "granted") return "ask";`;
+const KEPT_OFF = `return storage.getItem(NOTIFY_KEY) === "off";`;
+const PRESS_ON = `if (state === "on") return kept.turn(false);`;
+const PRESS_OFF = `if (state === "off") return kept.turn(true);`;
+const ASKED = "const answer = await device.requestPermission();";
+const GRANTED = `if (answer === "granted") kept.turn(true);`;
+const NOT_KEPT = "        } catch {\n            // (Nothing is kept.)\n        }";
+const WILL_NOT_ASK = "    } catch {\n        // (A browser that will not ask: nothing changed.)\n    }";
+const ON_ONLY = `notifyState(device, deps.switchedOff()) !== "on"`;
+const ONCE = "                if (raised.has(of)) continue;\n                raised.add(of);";
+const FORGET = "if (raised.size > RAISED_MOST) raised.delete(raised.values().next().value as string);";
+const OPENS = "if (deps.who() === who) deps.open(app, String(notice.id));";
+const NOT_RAISED = "                } catch {\n                    // (A browser that raises them only through its service worker: nothing is raised.)\n                }";
+const NOTIFY_FAULTS = [
+    ["a browser with no such notifications is shown a switch that asks", `if (!device) return "none";`, `if (!device) return "ask";`],
+    ["a browser with no such notifications counts as allowed", `if (!device) return "none";`, `if (!device) return "on";`],
+    ["refused is shown as never asked", `if (device.permission === "denied") return "refused";`, `if (device.permission === "denied") return "ask";`],
+    ["a word no browser says counts as allowed", STATE_ASK, `if (device.permission === "default") return "ask";`],
+    ["never asked counts as allowed", STATE_ASK, `if (device.permission === "") return "ask";`],
+    ["what the device keeps is not looked at: allowed is on", `return switchedOff ? "off" : "on";`, `return "on";`],
+    ["switched off is shown on, and on is shown off", `return switchedOff ? "off" : "on";`, `return switchedOff ? "on" : "off";`],
+    ["the device keeps the switch under another name", `export const NOTIFY_KEY = "home.notify.v1";`, `export const NOTIFY_KEY = "home.notify.v2";`],
+    ["anything kept under the name counts as switched off", KEPT_OFF, "return storage.getItem(NOTIFY_KEY) !== null;"],
+    ["with nothing kept it counts as switched off", KEPT_OFF, `return storage.getItem(NOTIFY_KEY) !== "on";`],
+    ["switched off is kept as another word than is read", `else storage.setItem(NOTIFY_KEY, "off");`, `else storage.setItem(NOTIFY_KEY, "no");`],
+    ["on again is kept as a word, not as nothing", "if (on) storage.removeItem(NOTIFY_KEY);", `if (on) storage.setItem(NOTIFY_KEY, "on");`],
+    ["a browser that keeps nothing counts as switched off", `${KEPT_OFF}\n        } catch {\n            return false;`, `${KEPT_OFF}\n        } catch {\n            return true;`],
+    ["turning the switch in a browser that keeps nothing throws", NOT_KEPT, "        } catch (failed) {\n            throw failed;\n        }"],
+    ["a press while it is on asks the browser", PRESS_ON, `if (state === "on") return void (await device?.requestPermission());`],
+    ["a press while it is on switches nothing", PRESS_ON, `if (state === "on") return;`],
+    ["a press while it is off leaves it off", PRESS_OFF, `if (state === "off") return;`],
+    ["a press while it is refused asks the browser again", `if (state !== "ask" || !device) return;`, `if (state === "none" || !device) return;`],
+    ["the browser is asked after a wait, not in the press's own turn", ASKED, `await Promise.resolve();\n        ${ASKED}`],
+    ["allowed now does not clear what was kept before", GRANTED, ""],
+    ["whatever the person answers, what was kept is cleared", GRANTED, "kept.turn(true);"],
+    ["an answer that is not yes is kept as switched off", GRANTED, `${GRANTED}\n        else kept.turn(false);`],
+    ["a question that cannot be asked throws out of the press", WILL_NOT_ASK, "    } catch (failed) {\n        throw failed;\n    }"],
+    ["a notification says the notice's text over its title", "[notice.title, notice.text].filter(", "[notice.text, notice.title].filter("],
+    ["a notice with one line is given an empty one", `.filter((line) => line !== "").join("\\n")`, `.join("\\n")`],
+    ["the notice's two lines are run together", `.join("\\n");`, `.join(" ");`],
+    ["raised while the window is in sight too", "            if (!deps.hidden()) return;\n", ""],
+    ["raised only while the window is in sight", "if (!deps.hidden()) return;", "if (deps.hidden()) return;"],
+    ["the switch kept on this device is not looked at when a notice comes", ON_ONLY, `notifyState(device, false) !== "on"`],
+    ["raised where the person was never asked", ON_ONLY, `notifyState(device, deps.switchedOff()) === "refused"`],
+    ["raised though the person refused", ON_ONLY, `notifyState(device, deps.switchedOff()) === "ask"`],
+    ["raised with nobody signed in", `if (!device || who === "" || `, "if (!device || "],
+    ["of several, the newest is raised first", "for (const notice of [...notices].reverse()) {", "for (const notice of notices) {"],
+    ["a notification is titled with the app's account, not its listed name", "new device(deps.name(app), {", "new device(app, {"],
+    ["a notification is titled with the app's own words", "new device(deps.name(app), {", "new device(notice.title, {"],
+    ["a notification says the notice's title alone", "{ body: bodyOf(notice), tag:", "{ body: notice.title, tag:"],
+    ["a notification's tag names no app", "tag: `badge ${of}` }", "tag: `badge ${who} ${notice.id}` }"],
+    ["a notice handed on again is raised again", ONCE, "                raised.add(of);"],
+    ["what was raised is remembered by the notice's id alone", ONCE, ONCE.replaceAll("(of)", "(String(notice.id))")],
+    ["what was raised is remembered without the account", ONCE, ONCE.replaceAll("(of)", "(`${app} ${notice.id}`)")],
+    ["nothing raised is ever forgotten", FORGET, ""],
+    ["past the most, the newest is forgotten and not the oldest", FORGET, "if (raised.size > RAISED_MOST) raised.delete(of);"],
+    ["one more is remembered than the most", FORGET, FORGET.replace("raised.size > RAISED_MOST", "raised.size > RAISED_MOST + 1")],
+    ["half as many are remembered", "export const RAISED_MOST = 512;", "export const RAISED_MOST = 256;"],
+    ["a press opens the notice and leaves the window where it is", "                        deps.focus();\n", ""],
+    ["a press brings the window forward and opens nothing", OPENS, ""],
+    ["a press opens the notice whoever is signed in now", OPENS, "deps.open(app, String(notice.id));"],
+    ["a press names the notice by a page's number", OPENS, OPENS.replace("String(notice.id)", "String(Number(notice.id))")],
+    ["a press leaves the notification up", "                        made.close?.();\n", ""],
+    ["a notice is opened as it is raised, before any press", "                        made.close?.();\n                    };\n", "                        made.close?.();\n                    };\n                    (made.onclick as () => void)();\n"],
+    ["a browser that raises them only another way stops the page", NOT_RAISED, "                } catch (failed) {\n                    throw failed;\n                }"],
+];
+
+const DEVICE_ID = `type: "button", id, role: "switch", "aria-checked": String(state === "on"), "data-do": NOTIFY_DO,`;
+const DEVICE_SWITCH = "el(\"span\", { class: `switch${state === \"on\" ? \" on\" : \"\"}`, \"aria-hidden\": \"true\" }),";
+const DEVICE_NAME = `        el("div", {}, NOTIFY_NAME),\n`;
+const DEVICE_BELL = `el("span", { class: "notify-mark", "aria-hidden": "true" }, el("span", { class: "bell" })),`;
+const REFUSED_HOW = `...(refused ? { disabled: "", "aria-disabled": "true" } : {})`;
+const DEVICE_ROWS = `...(state === "none" ? [] : [el("div", { class: "rule" }), notifySwitch(el, state, NOTIFY_SWITCH)]),`;
+const GROUP = `              el("div", { class: "head", id: BADGES_GROUP }, el("span", {}, BADGES_NAME)),\n`;
+const IF_APPS = "    ...(apps.length\n        ? [";
+const FOLLOWED = "const on = followsBadge(switches, app);";
+const APP_ROW = "return el(\"button\", { class: \"item switch-row badge-row\", type: \"button\", role: \"switch\", \"aria-checked\": String(on), \"data-do\": BADGE_DO, \"data-app\": app }, mark, el(\"div\", {}, name), el(\"span\", { class: `switch${on ? \" on\" : \"\"}`, \"aria-hidden\": \"true\" }));";
+const SETTINGS_FAULTS = [
+    ["the device's switch is pressed by another word", `export const NOTIFY_DO = "notify";`, `export const NOTIFY_DO = "notifications";`],
+    ["the device's switch is named Alerts", `export const NOTIFY_NAME = "Notifications";`, `export const NOTIFY_NAME = "Alerts";`],
+    ["the device's switch is no button", "        \"button\",\n        { class: `item switch-row notify-row", "        \"div\",\n        { class: `item switch-row notify-row"],
+    ["the device's switch is not of the kind a row of Settings is", "{ class: `item switch-row notify-row", "{ class: `switch-row notify-row"],
+    ["the device's switch is no switch to who does not see it", DEVICE_ID, DEVICE_ID.replace(` role: "switch",`, "")],
+    ["the device's switch has its id of Settings wherever it is drawn", DEVICE_ID, DEVICE_ID.replace(" id, ", " id: NOTIFY_SWITCH, ")],
+    ["never asked is said on", DEVICE_ID, DEVICE_ID.replace(`String(state === "on")`, `String(state !== "off")`)],
+    ["switched off is drawn on", DEVICE_SWITCH, DEVICE_SWITCH.replace(`state === "on" ?`, `state !== "ask" ?`)],
+    ["on is drawn off", DEVICE_SWITCH, DEVICE_SWITCH.replace("`switch${state === \"on\" ? \" on\" : \"\"}`", `"switch"`)],
+    ["the drawn switch is read out beside the row's own word", DEVICE_SWITCH, DEVICE_SWITCH.replace(`, "aria-hidden": "true" }`, " }")],
+    ["a refused switch can be pressed", REFUSED_HOW, `...(refused ? { "aria-disabled": "true" } : {})`],
+    ["a refused switch is not said to be one that cannot be pressed", REFUSED_HOW, `...(refused ? { disabled: "" } : {})`],
+    ["a refused switch has the shape of one that is off", "${refused ? \" cant\" : \"\"}", ""],
+    ["a switch never asked for is drawn as refused", `const refused = state === "refused";`, `const refused = state !== "on" && state !== "off";`],
+    ["a sentence stands by the refused switch", DEVICE_NAME, `        el("div", {}, NOTIFY_NAME, ...(refused ? [el("small", {}, "Blocked in this browser's settings")] : [])),\n`],
+    ["the device's switch has a second thing to press: its name is a link", DEVICE_NAME, `        el("div", {}, el("a", { href: "#" }, NOTIFY_NAME)),\n`],
+    ["the bell of the device's switch is read out", DEVICE_BELL, DEVICE_BELL.replace(`, "aria-hidden": "true" }`, " }")],
+    ["the device's switch has no bell", DEVICE_BELL, `el("span", { class: "notify-mark", "aria-hidden": "true" }),`],
+    ["the drawn switch stands before the name", `${DEVICE_NAME}        ${DEVICE_SWITCH}`, `        ${DEVICE_SWITCH}\n${DEVICE_NAME.replace(/\n$/, "")}`],
+    ["a browser with no such notifications is shown the device's switch", DEVICE_ROWS, `...[el("div", { class: "rule" }), notifySwitch(el, state === "none" ? "ask" : state, NOTIFY_SWITCH)],`],
+    ["the device's switch joins the frame of the rows before it", DEVICE_ROWS, DEVICE_ROWS.replace(`[el("div", { class: "rule" }), notifySwitch(`, "[notifySwitch(")],
+    ["the device's switch in Settings has the id of the one in the list of alerts", `export const NOTIFY_SWITCH = "notify-switch";`, `export const NOTIFY_SWITCH = "alerts-ask";`],
+    ["the device's switch in Settings is drawn on whatever the state", DEVICE_ROWS, DEVICE_ROWS.replace("notifySwitch(el, state, NOTIFY_SWITCH)", `notifySwitch(el, "on", NOTIFY_SWITCH)`)],
+    ["the apps' switches have no name over them", GROUP, ""],
+    ["the apps' switches are named Notifications", `export const BADGES_NAME = "Badges and alerts";`, `export const BADGES_NAME = "Notifications";`],
+    ["the name over the apps' switches has no id", GROUP, GROUP.replace(`, id: BADGES_GROUP }`, " }")],
+    ["the apps' switches are in the order of the alphabet", "...apps.map(({ app, name, mark }) => {", "...[...apps].sort((a, b) => a.name.localeCompare(b.name)).map(({ app, name, mark }) => {"],
+    ["with no app the group's name stands alone", IF_APPS, "    ...(apps.length >= 0\n        ? ["],
+    ["the apps' switches are gone where the device's is refused", IF_APPS, `    ...(apps.length && state !== "refused"\n        ? [`],
+    ["the apps' switches are gone where the browser has no such notifications", IF_APPS, `    ...(apps.length && state !== "none"\n        ? [`],
+    ["every app's switch is drawn on", FOLLOWED, "const on = true;"],
+    ["an app's switch is off until it is switched on", FOLLOWED, "const on = switches?.[app] === true;"],
+    ["an app named as a member every object has is drawn off", FOLLOWED, "const on = !(app in (switches ?? {}));"],
+    ["an app's switch is pressed as the device's is", APP_ROW, APP_ROW.replace(`"data-do": BADGE_DO`, `"data-do": NOTIFY_DO`)],
+    ["an app's switch names its app by the listed name", APP_ROW, APP_ROW.replace(`"data-app": app }`, `"data-app": name }`)],
+    ["an app's switch is no button", APP_ROW, APP_ROW.replace(`el("button", { class: "item`, `el("div", { class: "item`)],
+    ["an app's switch is not of the kind a row of Settings is", APP_ROW, APP_ROW.replace(`"item switch-row badge-row"`, `"switch-row badge-row"`)],
+    ["an app's switch is no switch to who does not see it", APP_ROW, APP_ROW.replace(` role: "switch",`, "")],
+    ["an app is named by its account, not as Home lists it", APP_ROW, APP_ROW.replace(`el("div", {}, name)`, `el("div", {}, app)`)],
+    ["an app's switch has no mark", APP_ROW, APP_ROW.replace(` }, mark, el("div"`, ` }, el("div"`)],
+    ["an app's switch has a second thing to press: its name is a link", APP_ROW, APP_ROW.replace(`el("div", {}, name)`, `el("div", {}, el("a", { href: "#" }, name))`)],
+    ["an app switched off is said on to who does not see it", APP_ROW, APP_ROW.replace(`"aria-checked": String(on)`, `"aria-checked": "true"`)],
+    ["an app switched off is drawn on", APP_ROW, APP_ROW.replace("`switch${on ? \" on\" : \"\"}`", `"switch on"`)],
+    ["the app's name stands before its mark", APP_ROW, APP_ROW.replace(`mark, el("div", {}, name)`, `el("div", {}, name), mark`)],
+];
+
 /** The parts: the file the faults go into, and its tests. */
 const SETS = [
     { name: "badge-core", model: "badge-core.ts", tests: "badge-core.test.ts", faults: CORE_FAULTS },
@@ -228,6 +383,8 @@ const SETS = [
     { name: "alerts-panel", model: "alerts-panel.ts", tests: "alerts-panel.test.ts", faults: PANEL_FAULTS },
     { name: "alerts-page", model: "alerts-page.ts", tests: "alerts-page.test.ts", faults: PAGE_FAULTS },
     { name: "hooks-dummy", model: "hooks-dummy.ts", tests: "hooks-dummy-badges.test.ts", faults: DUMMY_FAULTS },
+    { name: "notify-core", model: "notify-core.ts", tests: "notify-core.test.ts", faults: NOTIFY_FAULTS },
+    { name: "notify-settings", model: "notify-settings.ts", tests: "notify-settings.test.ts", faults: SETTINGS_FAULTS },
 ];
 /** `node src/badges.faults.mjs badges`: one part only. */
 const only = process.argv[2];
