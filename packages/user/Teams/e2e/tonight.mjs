@@ -296,9 +296,12 @@ const teamThenNames = async (p, name) => {
 const addFromStore = async (p) => {
     const page = p.page;
     const way = page.locator('[data-open="appstore"]');
+    // (Home's own list of the store, with its way to the store itself, is behind the App Store's icon on the home screen.)
+    const icon = page.locator('#track .slot[data-key="appstore"] .launch');
     // A NEW ACCOUNT'S FIRST SCREEN IS A WELCOME PAGE (Profile's: a name and a picture, or "Not now"). The person
     // answers it as it offers, "Not now", and each one after it the same way, until Home shows its own screen.
     const shows = async () => {
+        if (await icon.isVisible().catch(() => false)) return true;
         for (let i = 0; i < (await way.count()); i++) if (await way.nth(i).isVisible().catch(() => false)) return true;
         return false;
     };
@@ -318,6 +321,10 @@ const addFromStore = async (p) => {
         30000,
     ).catch(() => undefined);
     if (welcomes.length) console.log(`     note ${p.name} answered the welcome: ${welcomes.join(", ")}`);
+    if (await icon.isVisible().catch(() => false)) {
+        await press(p, icon, "Home, the App Store's icon");
+        await page.waitForSelector("#store-screen:not([hidden])", { timeout: T }).catch(() => undefined);
+    }
     let shown;
     for (let i = 0; i < (await way.count()); i++) if (await way.nth(i).isVisible().catch(() => false)) shown ??= way.nth(i);
     if (shown) await press(p, shown, "Home, the App Store");

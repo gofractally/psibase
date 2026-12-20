@@ -1,8 +1,6 @@
 //! The merkle service: a service's provable events
 //! (gofractally/psibase#2447, `packages/user/Merkle`).
 
-use crate as psibase;
-
 #[crate::service(name = "merkle", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 mod service {

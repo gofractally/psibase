@@ -115,7 +115,9 @@ describe("where Home's own sources open a tab or move the tab", () => {
             .replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, ""))
             .split("\n")
             .map((line) => line.replace(/^\s*\/\/.*$/, "").replace(/\s\/\/ .*$/, "").trim());
-    const found = (what: RegExp) => readdirSync(src).filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts")).flatMap((file) => lines(file).filter((line) => what.test(line)).map((line) => `${file}: ${line}`));
+    // (Every source under `src/`, in whatever folder: `*.ts` and `*.tsx`, the tests apart; named by its path under `src/`.)
+    const sources = (readdirSync(src, { recursive: true }) as string[]).filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file)).sort();
+    const found = (what: RegExp) => sources.flatMap((file) => lines(file).filter((line) => what.test(line)).map((line) => `${file}: ${line}`));
     it("ONE tab is opened by the dock's page, at the address `tabAddress` makes; the other is the small frame's, for another network", () => {
         expect(found(/window\.open\(/)).toEqual(['main.ts: if (to) window.open(to, "_blank", "noopener,noreferrer");', 'opener.ts: const opened = window.open(href, "_blank");']);
         expect(lines("main.ts").join("\n")).toContain('const ownTab = (href: string) => {\nconst to = tabAddress(href, here);\nif (to) window.open(to, "_blank", "noopener,noreferrer");\n};');

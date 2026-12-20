@@ -139,7 +139,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use storage::memory::adb::{
     KvDatabase as _, KvTransaction as _, KvWriteSession as _, KvWriter as _,
 };
@@ -639,10 +639,6 @@ struct SharedDatabaseImpl {
     subjective: Arc<Published<IndependentRevision>>,
     /// `session` and `nativeSession` (root 0 and 1).
     memory: memory::MemDatabase,
-}
-
-fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// One thread's copy of a published value: taken again only when a newer
