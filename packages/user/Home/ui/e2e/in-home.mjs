@@ -1,0 +1,267 @@
+// AN APP'S PAGE WHEREVER IT IS, for a walk: the tab's own document, or Home's frame of the app.
+//
+// An app is used in Home, never at its own address (gofractally/psibase#2892): a tab sent to
+// `https://<app>.<network>/<path>` ends at `https://home.<network>/@<app>/<path>` with the app's page in Home's
+// frame. A walk written for an app at its own address drove the TAB'S document, and finds nothing there now. What
+// is here lets one walk drive the app's page in either place, so the same file passes on a network whose app still
+// draws at its own address and on one whose app hands its tab to Home.
+//
+//   import { appIn } from "<...>/Home/ui/e2e/in-home.mjs";
+//   const wallet = appIn(page, "tokens", root);     // `root`: the network's host, "psibase.localhost:8080"
+//   await wallet.open("/token/3");                  // the address as a person types it; waits for the app's page
+//   await wallet.locator("main").waitFor();         // in the app's document, wherever it is
+//   wallet.at()                                     // the app's own address now (a URL), or undefined: not open here
+//   wallet.where()                                  // "home" | "tab" | undefined
+//
+//   const page = appIn(tab, "tokens", root).asPage();   // FOR A LONG WALK: `tab`, answering as the app's document
+//
+// `asPage()` is the tab with one difference: what a DOCUMENT answers (a locator, `evaluate`, `url()`, a wait for a
+// selector) is answered by the app's document while the tab shows it, in Home's frame or as the tab itself, and by
+// the tab's own document otherwise (the sign-in page, another site). What a TAB answers (a screenshot, the
+// keyboard, the window's size, its events, its frames) is the tab's as ever, and `page.tab` is the tab itself.
+// `goto` of the app's own address is the address typed into the tab; it returns when the app's page has drawn,
+// in either place, or the tab has come to rest somewhere else (the sign-in page).
+//
+// A LOCATOR IS BOUND WHERE IT IS MADE: one made while the tab is Home is in Home's frame of the app and is found
+// again whenever Home makes that frame again; one made while the tab is anywhere else is in the tab. So make a
+// locator after the page is open, not before the `goto` that opens it.
+//
+// It needs a Playwright Page and nothing else: no library of Home's and no browser of its own.
+
+const hostOf = (url) => {
+    try {
+        return new URL(url).host;
+    } catch {
+        return "";
+    }
+};
+const pathOf = (url) => {
+    try {
+        return new URL(url).pathname;
+    } catch {
+        return "";
+    }
+};
+
+/** How long `open` and a `goto` wait for the app's page before saying where the tab is instead. */
+const OPEN_MS = 60000;
+/** How often the tab is looked at while waiting. */
+const LOOK_MS = 150;
+
+// What a document answers, of a Playwright Page: made in it (a locator) ...
+const MADE_IN_IT = new Set(["locator", "getByRole", "getByText", "getByTestId", "getByLabel", "getByPlaceholder", "getByTitle", "getByAltText", "frameLocator"]);
+// ... or asked of it.
+const ASKED_OF_IT = new Set([
+    "evaluate",
+    "evaluateHandle",
+    "waitForFunction",
+    "waitForSelector",
+    "waitForLoadState",
+    "$",
+    "$$",
+    "$eval",
+    "$$eval",
+    "content",
+    "title",
+    "click",
+    "dblclick",
+    "tap",
+    "fill",
+    "type",
+    "press",
+    "check",
+    "uncheck",
+    "hover",
+    "focus",
+    "selectOption",
+    "setInputFiles",
+    "dispatchEvent",
+    "textContent",
+    "innerText",
+    "innerHTML",
+    "inputValue",
+    "getAttribute",
+    "isVisible",
+    "isHidden",
+    "isEnabled",
+    "isDisabled",
+    "isChecked",
+    "isEditable",
+    "addScriptTag",
+    "addStyleTag",
+]);
+
+/**
+ * `app`'s page in the tab `page`, on the network whose host is `root`.
+ *
+ * `home`: the account of the network's Home (its dock), `"home"` unless the network was set up otherwise.
+ */
+export const appIn = (page, app, root, { home = "home" } = {}) => {
+    const appHost = `${app}.${root}`;
+    const homeHost = `${home}.${root}`;
+    // Home's frame of an app (Home/ui/src/main.ts: `frame.dataset.app`, appended to `#stage`). The sheet Home shows
+    // for a question (`/approve.html`) is not under `#stage` by that mark, and is never this.
+    const FRAME = `#stage > iframe[data-app="${app}"]`;
+
+    /** Home's frame of the app (a Playwright Frame), while the tab is Home and has it. */
+    const frame = () => {
+        if (hostOf(page.url()) !== homeHost) return undefined;
+        const ofApp = page.frames().filter((f) => f.parentFrame() === page.mainFrame() && !f.isDetached() && hostOf(f.url()) === appHost);
+        // (The app's own page before a question's sheet of the same app, which is at /approve.html.)
+        return ofApp.find((f) => pathOf(f.url()) !== "/approve.html") ?? ofApp[0];
+    };
+
+    /** Where the app's document is: in Home's frame, the tab itself, or (undefined) not in this tab now. */
+    const where = () => {
+        const host = hostOf(page.url());
+        if (host === homeHost) return frame() ? "home" : undefined;
+        // (`/common/...` at an app's host is the node's own page, on the way in: not the app's.)
+        if (host === appHost && !pathOf(page.url()).startsWith("/common/")) return "tab";
+        return undefined;
+    };
+
+    /** The app's document (a Frame, or the tab), or undefined. */
+    const view = () => {
+        const at = where();
+        return at === "home" ? frame() : at === "tab" ? page : undefined;
+    };
+
+    /** The app's own address now, or undefined. */
+    const at = () => {
+        const shown = view();
+        try {
+            return shown ? new URL(shown.url()) : undefined;
+        } catch {
+            return undefined;
+        }
+    };
+
+    /** Where a locator is made: Home's frame of the app while the tab is Home, the tab otherwise. */
+    const scope = () => (hostOf(page.url()) === homeHost ? page.frameLocator(FRAME) : page);
+
+    /** Whether the app's page has drawn anything, where it is. */
+    const drawn = async () => {
+        const shown = view();
+        if (!shown) return false;
+        return shown.evaluate(() => document.readyState === "complete" && (document.body?.innerText ?? "").trim().length > 0).catch(() => false);
+    };
+
+    /**
+     * Waits until the app's page has drawn, in either place, and answers its document. `between(tab)`: called each
+     * time the tab is looked at and the page is not there yet (a caller answers the sign-in page with it).
+     */
+    const shown = async ({ ms = OPEN_MS, between } = {}) => {
+        const end = Date.now() + ms;
+        for (;;) {
+            if (await drawn()) return view();
+            if (Date.now() > end) throw new Error(`${app}'s page was not shown in ${ms} ms; the tab is at ${page.url()}`);
+            if (between) await between(page);
+            await page.waitForTimeout(LOOK_MS);
+        }
+    };
+
+    /**
+     * After the tab was sent somewhere: returns when the app's page has drawn (in either place), or the tab has
+     * come to rest on another site (the sign-in page), or `ms` have passed. It does not fail: what the walk waits
+     * for next says what is missing.
+     */
+    const settled = async (ms = OPEN_MS) => {
+        const end = Date.now() + ms;
+        let elsewhere = 0;
+        while (Date.now() < end) {
+            if (await drawn()) return;
+            const host = hostOf(page.url());
+            const resting = host !== appHost && host !== homeHost && (await page.evaluate(() => document.readyState === "complete").catch(() => false));
+            elsewhere = resting ? elsewhere + 1 : 0;
+            // (Seen at rest on another site several times running: nothing is taking the tab on.)
+            if (elsewhere >= 8) return;
+            await page.waitForTimeout(LOOK_MS);
+        }
+    };
+
+    /** The tab is sent to `address`. A load that another navigation takes over (the hand-over is one) is not an error. */
+    const send = (address, options) =>
+        page.goto(address, options).catch((e) => {
+            if (/interrupted by another navigation|net::ERR_ABORTED|NS_BINDING_ABORTED|Navigation.*superseded|frame was detached/i.test(String(e?.message))) return null;
+            throw e;
+        });
+
+    /**
+     * The app's own address typed into the tab, `https://<app>.<network><path>`, unless the app's page is already
+     * at that path. Waits until the app's page has drawn at that path, wherever it is, and answers its document.
+     */
+    const open = async (path = "/", { ms = OPEN_MS, between } = {}) => {
+        const to = new URL(`https://${appHost}${path.startsWith("/") ? path : `/${path}`}`);
+        const there = () => at()?.pathname === to.pathname;
+        if (!there()) await send(to.href);
+        const end = Date.now() + ms;
+        for (;;) {
+            if (there() && (await drawn())) return view();
+            if (Date.now() > end) throw new Error(`${app}'s page was not shown at ${to.pathname} in ${ms} ms; the tab is at ${page.url()}${at() ? ` and ${app} at ${at().href}` : ""}`);
+            if (between) await between(page);
+            await page.waitForTimeout(LOOK_MS);
+        }
+    };
+
+    const matches = (want, url) => (typeof want === "string" ? url === want : want instanceof RegExp ? want.test(url) : !!want(new URL(url)));
+
+    const asPage = () => {
+        const here = () => view() ?? page;
+        const own = {
+            /** The tab itself. */
+            tab: page,
+            /** The app's own address while the tab shows the app, the tab's otherwise. */
+            url: () => here().url(),
+            goto: async (address, options) => {
+                if (hostOf(address) !== appHost) return page.goto(address, options);
+                const response = await send(address, options);
+                await settled();
+                return response;
+            },
+            reload: async (options) => {
+                const response = await page.reload(options).catch(() => null);
+                await settled();
+                return response;
+            },
+            goBack: async (options) => {
+                const response = await page.goBack(options).catch(() => null);
+                await settled();
+                return response;
+            },
+            waitForURL: async (want, { timeout = 30000 } = {}) => {
+                const end = Date.now() + timeout;
+                while (!matches(want, here().url())) {
+                    if (Date.now() > end) throw new Error(`the address waited for was not reached in ${timeout} ms; at ${here().url()}`);
+                    await page.waitForTimeout(LOOK_MS);
+                }
+            },
+        };
+        return new Proxy(page, {
+            get: (tab, key) => {
+                if (typeof key === "string") {
+                    if (key in own) return own[key];
+                    if (MADE_IN_IT.has(key)) return (...said) => scope()[key](...said);
+                    if (ASKED_OF_IT.has(key)) return (...said) => here()[key](...said);
+                }
+                const member = Reflect.get(tab, key, tab);
+                return typeof member === "function" ? member.bind(tab) : member;
+            },
+        });
+    };
+
+    return {
+        where,
+        view,
+        frame,
+        at,
+        shown,
+        open,
+        asPage,
+        /** A locator in the app's document: see "A LOCATOR IS BOUND WHERE IT IS MADE" above. */
+        locator: (selector, options) => scope().locator(selector, options),
+        getByRole: (role, options) => scope().getByRole(role, options),
+        getByText: (text, options) => scope().getByText(text, options),
+        getByTestId: (id) => scope().getByTestId(id),
+        getByLabel: (text, options) => scope().getByLabel(text, options),
+    };
+};
