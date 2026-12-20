@@ -27,7 +27,7 @@ const start = () => {
     const plugin = clientPlugin<Methods, Events>();
     createRoot(document.getElementById("root")!).render(
         <StrictMode>
-            <App plugin={plugin} every={(ms, work) => dock.every(ms, work)} />
+            <App plugin={plugin} every={(ms, work) => dock.every(ms, work)} place={window.location.pathname} />
         </StrictMode>,
     );
 };

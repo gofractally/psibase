@@ -26,7 +26,7 @@ const settle = async () => {
     for (let turn = 0; turn < 5; turn++) await act(async () => void (await Promise.resolve()));
 };
 
-const draw = async () => {
+const draw = async (place = "") => {
     await act(async () => {
         root.render(
             <App
@@ -37,6 +37,7 @@ const draw = async () => {
                     return () => void (entry.stopped = true);
                 }}
                 now={() => NOON}
+                place={place}
             />,
         );
     });
@@ -153,6 +154,49 @@ describe("a letter", () => {
         expect(view()).toBe("list");
         await press($(".row"));
         expect(plugin.count("mark_read")).toBe(1);
+    });
+});
+
+describe("a letter's own place", () => {
+    it("opens that letter when the inbox is read, as a press on its row does, and once", async () => {
+        plugin.inboxLetters = [letter(1, "alice", "Lunch", "at noon"), letter(2, "carol", "Maps", "bring one")];
+        await draw(`/l/${id(2)}`);
+        expect(view()).toBe("letter");
+        expect($(".letter")?.getAttribute("data-letter")).toBe(id(2));
+        expect($(".letter h1")?.textContent).toBe("Maps");
+        // Opened: it is marked read on the device, that one and no other.
+        expect(plugin.calls.map((call) => call.method)).toEqual(["inbox", "mark_read"]);
+        expect(plugin.calls[1].args).toEqual({ id: id(2) });
+        expect($$(".row").map((row) => row.hasAttribute("data-unread"))).toEqual([true, false]);
+        // Back to the list, and the inbox is read again by the dock's clock: the address does not open it again.
+        await press(button("Back"));
+        expect(view()).toBe("list");
+        await act(async () => void (await periodic[0].work()));
+        await settle();
+        expect(view()).toBe("list");
+        expect(plugin.count("mark_read")).toBe(1);
+    });
+
+    it("is the list where the account has no such letter, and nothing is marked or said", async () => {
+        plugin.inboxLetters = [letter(1, "alice", "Lunch", "at noon")];
+        await draw(`/l/${id(7)}`);
+        expect(view()).toBe("list");
+        expect(plugin.calls.map((call) => call.method)).toEqual(["inbox"]);
+        expect($$(".row").map((row) => row.hasAttribute("data-unread"))).toEqual([true]);
+        expect($(".trouble")).toBeNull();
+    });
+
+    it("is the app's front at any other address", async () => {
+        plugin.inboxLetters = [letter(1, "alice", "Lunch", "at noon")];
+        for (const place of ["/", "", `/l/${id(1).slice(1)}`, `/x/${id(1)}`, `/l/${id(1)}/more`]) {
+            // (A page drawn anew each time: the address is read when the page opens.)
+            await act(async () => root.unmount());
+            root = createRoot(host);
+            plugin.calls = [];
+            await draw(place);
+            expect(view(), place).toBe("list");
+            expect(plugin.count("mark_read"), place).toBe(0);
+        }
     });
 });
 
