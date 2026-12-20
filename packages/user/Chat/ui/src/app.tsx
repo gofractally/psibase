@@ -12,7 +12,7 @@ import { type RouteObject, RouterProvider } from "react-router-dom";
 
 import { ChatProvider } from "@/hooks/use-chat";
 import { type Identity, type Memo, type SeedStore, bootstrap, publishThisDevice } from "@/identity";
-import { ConversationPage } from "@/pages/conversation";
+import { ConversationPage, Opened } from "@/pages/conversation";
 import { Gate, Starting } from "@/pages/gate";
 import { InfoPage } from "@/pages/info";
 import { NewGroup, NewMessage } from "@/pages/new";
@@ -30,8 +30,14 @@ export const routes: RouteObject[] = [
             { path: "", element: <Nothing /> },
             { path: "new", element: <NewMessage /> },
             { path: "new-group", element: <NewGroup /> },
-            { path: "c/:conv", element: <ConversationPage /> },
-            { path: "c/:conv/info", element: <InfoPage /> },
+            {
+                path: "c/:conv",
+                element: <Opened />,
+                children: [
+                    { path: "", element: <ConversationPage /> },
+                    { path: "info", element: <InfoPage /> },
+                ],
+            },
             { path: "*", element: <Nothing /> },
         ],
     },

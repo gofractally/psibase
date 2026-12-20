@@ -16,11 +16,15 @@ import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts
 import type { ClientPluginState } from "@psibase/common-lib";
 
 import type { ChatPlugin, Connection, ConvInfo, ConvLine, Events, Hex, Member, MessageLine, Methods, Page, Person, PersonState, Status } from "@/plugin";
-import type { ChatReads, ListName, ListPage, Live, Place, Standing } from "@/reads";
+import type { ChatReads, ListName, ListPage, Live, Place, Standing, ThreadPage } from "@/reads";
 
 export type Call = { method: keyof Methods; args: Record<string, unknown> };
 /** A live query the page opened: which, and with what. */
-export type Asked = { query: "standing" } | { query: ListName; first: number; after: Place | null };
+export type Asked =
+    | { query: "standing" }
+    | { query: ListName; first: number; after: Place | null }
+    | { query: "conversation"; conv: Hex }
+    | { query: "messages"; conv: Hex; last: number; before: number | null };
 
 /** How the plugin words an account: its number's own text (the name where it is readable, `#` and 13 letters where it is hashed). */
 export const worded = (account: string) => accountName(accountNumber(account));
@@ -39,7 +43,10 @@ type Conv = {
     /** A group's picture: what was set, by its (played) hash. */
     picture: { hash: string; mime: string; bytes: Hex } | null;
     read_to: number;
-    messages: (MessageLine & { bytes?: Hex[] })[];
+    /** How many lines it ever had: the next line's number. (A line that is deleted keeps its number.) */
+    count: number;
+    /** `n`: the line's number in the conversation, the cursor of `messages`. */
+    messages: (MessageLine & { n: number; bytes?: Hex[] })[];
 };
 
 export const hex16 = (n: number): Hex => n.toString(16).padStart(32, "0");
@@ -68,6 +75,8 @@ export class FakePlugin implements ChatPlugin, ChatReads {
     private watches = new Set<() => void>();
     /** Each open live query: ends it, saying why. */
     private endings = new Set<(why: string) => void>();
+    /** How often the page said that the person opened Chat or came back to the list (`refresh`). */
+    refreshed = 0;
     private session = 1;
     private stateHandlers = new Set<(state: ClientPluginState) => void>();
     convs: Conv[] = [];
@@ -143,18 +152,18 @@ export class FakePlugin implements ChatPlugin, ChatReads {
     }
     dm(n: number, peer: string, more: Partial<Conv> = {}) {
         if (!this.accounts.has(peer)) this.account(peer);
-        this.convs.push({ conv: hex16(n), group: false, title: this.shown(peer), admin: null, members: [this.me, peer], request: false, safety_changed: false, waiting: false, left: false, draft: "", picture: null, read_to: 0, messages: [], ...more });
+        this.convs.push({ conv: hex16(n), group: false, title: this.shown(peer), admin: null, members: [this.me, peer], request: false, safety_changed: false, waiting: false, left: false, draft: "", picture: null, read_to: 0, count: 0, messages: [], ...more });
         return this;
     }
     group(n: number, title: string, members: string[], admin = this.me, more: Partial<Conv> = {}) {
         members.forEach((m) => this.accounts.has(m) || this.account(m));
-        this.convs.push({ conv: hex16(n), group: true, title, admin, members, request: false, safety_changed: false, waiting: false, left: false, draft: "", picture: null, read_to: 0, messages: [], ...more });
+        this.convs.push({ conv: hex16(n), group: true, title, admin, members, request: false, safety_changed: false, waiting: false, left: false, draft: "", picture: null, read_to: 0, count: 0, messages: [], ...more });
         return this;
     }
     /** A line of conversation `n`. `at`: ms; a text of somebody else's counts as unread until `mark_read`. */
     say(n: number, from: string, text: string, at: number, more: Partial<MessageLine & { bytes: Hex[] }> = {}) {
         const conv = this.conv(hex16(n));
-        const line = { id: hex16(this.nextId++), from, mine: from === this.me, sent_ms: at, kind: "text" as const, text, reply_to: null, reply_preview: null, reactions: [], attachments: [], state: "sent" as const, note: "", ...more };
+        const line = { n: conv.count++, id: hex16(this.nextId++), from, mine: from === this.me, sent_ms: at, kind: "text" as const, text, reply_to: null, reply_preview: null, reactions: [], attachments: [], state: "sent" as const, note: "", ...more };
         conv.messages.push(line);
         return line;
     }
@@ -288,6 +297,55 @@ export class FakePlugin implements ChatPlugin, ChatReads {
         );
     }
 
+    conversation(conv: Hex, tell: (now: Live<ConvInfo | null>) => void) {
+        return this.watch<ConvInfo | null>(
+            { query: "conversation", conv },
+            () => {
+                if (this.seed === null) return undefined;
+                const c = this.convs.find((x) => x.conv === conv);
+                return c ? this.infoOf(c) : null;
+            },
+            tell,
+        );
+    }
+    /** As the plugin: a page is the NUMBERS `[before - last, before)`, and what was deleted of them is not a line. */
+    messages(conv: Hex, last: number, before: number | null, tell: (now: Live<ThreadPage>) => void) {
+        return this.watch<ThreadPage>(
+            { query: "messages", conv, last, before },
+            () => {
+                if (this.seed === null) return undefined;
+                const c = this.convs.find((x) => x.conv === conv);
+                if (!c) return { rows: [], more: false, next: null };
+                const end = before === null ? c.count : Math.min(before, c.count);
+                const start = Math.max(0, end - Math.min(last, 100));
+                // (A request's attachments are not told of at all.)
+                const rows = c.messages.filter((m) => m.n >= start && m.n < end).map(({ bytes: _bytes, n, ...line }) => ({ n, line: c.request ? { ...line, attachments: [] } : line }));
+                return { rows, more: start > 0, next: start < end ? start : null };
+            },
+            tell,
+        );
+    }
+    refresh() {
+        this.refreshed++;
+    }
+    /** As the plugin says who is in a conversation: a group's members, the person among them; of a conversation of two, the other account (of the one with oneself, the account itself). */
+    private infoOf(c: Conv): ConvInfo {
+        const members = c.group ? c.members : [c.members.find((m) => m !== this.me) ?? this.me];
+        return {
+            conv: c.conv,
+            group: c.group,
+            title: c.title,
+            admin: c.admin,
+            members: members.map((m) => this.memberOf(m)),
+            request: c.request,
+            safety_changed: c.safety_changed,
+            draft: c.draft,
+            left: c.left,
+            picture: c.group && !c.request ? (c.picture?.hash ?? null) : null,
+            direct: c.members.some((m) => m !== this.me) && c.members.every((m) => m === this.me || this.direct.has(m)),
+        };
+    }
+
     /** A page of `all`, with the row's place in it as the cursor. */
     private page<T>(all: T[], page: Page): Connection<T> {
         let from = 0;
@@ -387,16 +445,14 @@ export class FakePlugin implements ChatPlugin, ChatReads {
                         this.convs.map((c) => this.lineOf(c)).sort((x, y) => Number(y.last_at_ms) - Number(x.last_at_ms)),
                         (args as Methods["conversations"]["args"]).page,
                     );
-                case "conversation": {
-                    const c = this.conv(a.conv);
-                    return { conv: c.conv, group: c.group, title: c.title, admin: c.admin, members: c.members.map((m) => this.memberOf(m)), request: c.request, safety_changed: c.safety_changed, draft: c.draft, left: c.left, picture: c.group && !c.request ? (c.picture?.hash ?? null) : null, direct: c.members.some((m) => m !== this.me) && c.members.every((m) => m === this.me || this.direct.has(m)) } satisfies ConvInfo;
-                }
-                case "messages": {
-                    const c = this.conv(a.conv);
-                    // (A request's attachments are not told of at all.)
-                    const lines = c.messages.map(({ bytes: _bytes, ...line }) => (c.request ? { ...line, attachments: [] } : line));
-                    return this.page(lines, (args as Methods["messages"]["args"]).page);
-                }
+                case "conversation":
+                case "messages":
+                    // (The page shows these by live queries of the same names.)
+                    throw new Error(`${method}: the page asks this by a live query`);
+                case "opened":
+                    if (this.seed === null) throw new Error("locked");
+                    this.conv(a.conv);
+                    return null;
                 case "attachment": {
                     const { conv, id, index } = args as Methods["attachment"]["args"];
                     const c = this.conv(conv);
@@ -454,6 +510,8 @@ export class FakePlugin implements ChatPlugin, ChatReads {
                 }
                 case "set_draft":
                     this.conv(a.conv).draft = a.text;
+                    // (An open query that shows the conversation says its draft.)
+                    this.told();
                     return null;
                 case "knocks_out":
                     return [];

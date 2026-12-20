@@ -9,11 +9,13 @@
 // Nothing here asks twice, hears an event, keeps a timer or keeps an answer.
 import type { PqlTypedQuery } from "psio/pql-runtime";
 
+import { type ConversationData, conversationQuery } from "@/generated/conversation.pql";
 import { type ConversationsData, conversationsQuery } from "@/generated/conversations.pql";
+import { type MessagesData, messagesQuery } from "@/generated/messages.pql";
 import { requestsQuery } from "@/generated/requests.pql";
 import { standingQuery } from "@/generated/standing.pql";
-import { type ConvLine, fromHex, toHex, why } from "@/plugin";
-import type { ChatReads, ListPage, Live } from "@/reads";
+import { type ConvInfo, type ConvLine, type MessageKind, type MessageLine, type MessageState, fromHex, toHex, why } from "@/plugin";
+import type { ChatReads, ListPage, Live, ThreadPage } from "@/reads";
 
 /** One answer as common-lib hands it over (`LiveItem`). */
 type Item = { block: number; pending: boolean; followed: boolean; answer: Uint8Array };
@@ -103,6 +105,49 @@ const pageOf = (list: Listed): ListPage | undefined =>
               next: list.pageInfo.endCursor === null ? null : toHex(list.pageInfo.endCursor),
           };
 
+/** One conversation's facts as the page's record. */
+const infoOf = (info: NonNullable<ConversationData["conversation"]>): ConvInfo => ({
+    conv: info.conv,
+    group: info.group,
+    title: info.title,
+    admin: info.admin,
+    members: info.members,
+    request: info.request,
+    safety_changed: info.safetyChanged,
+    draft: info.draft,
+    left: info.left,
+    picture: info.picture,
+    direct: info.direct,
+});
+
+type Lines = NonNullable<MessagesData["messages"]>;
+
+/** A line of a thread as the page's record. */
+const messageOf = (node: Lines["edges"][number]["node"]): MessageLine => ({
+    id: node.id,
+    from: node.from,
+    mine: node.mine,
+    sent_ms: Number(node.sentMs),
+    // (The plugin's words: ../plugin.ts says which there are.)
+    kind: node.kind as MessageKind,
+    text: node.text,
+    reply_to: node.replyTo,
+    reply_preview: node.replyPreview,
+    reactions: node.reactions,
+    attachments: node.attachments,
+    state: node.state as MessageState,
+    note: node.note,
+});
+
+const threadOf = (lines: Lines): ThreadPage => ({
+    rows: lines.edges.map((edge) => ({ n: edge.cursor, line: messageOf(edge.node) })),
+    more: lines.pageInfo.hasPreviousPage,
+    next: lines.pageInfo.startCursor,
+});
+
+/** A thread of no lines: what is said of a conversation the plugin has not. */
+const NO_LINES: ThreadPage = { rows: [], more: false, next: null };
+
 export const liveReads = (plugin: LivePlugin): ChatReads => ({
     standing: (tell) =>
         watch(
@@ -121,4 +166,11 @@ export const liveReads = (plugin: LivePlugin): ChatReads => ({
             ? watch(plugin, requestsQuery, variables, (data) => pageOf(data.requests), tell)
             : watch(plugin, conversationsQuery, variables, (data) => pageOf(data.conversations), tell);
     },
+    // (A field that is null and did not fail: the plugin has no such conversation.)
+    conversation: (conv, tell) => watch(plugin, conversationQuery, { conv }, (data, failed) => (data.conversation === null ? (failed === undefined ? null : undefined) : infoOf(data.conversation)), tell),
+    messages: (conv, last, before, tell) =>
+        watch(plugin, messagesQuery, { conv, last, before }, (data, failed) => (data.messages === null ? (failed === undefined ? NO_LINES : undefined) : threadOf(data.messages)), tell),
+    // THE LIST INTENT: the plugin has no method for it yet (it reads its inbox when the seed is opened and when the
+    // node's events come again). Until it has, nothing is said.
+    refresh: () => undefined,
 });

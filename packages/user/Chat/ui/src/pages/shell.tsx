@@ -14,8 +14,11 @@
 // NOT LIVE: where what is shown is not being kept current (the plugin's
 // state says so, or the lists' answers say the node sends the plugin no
 // events now), ONE MARK says it, on every screen. Why is the mark's title;
-// no sentence is drawn.
+// no sentence is drawn. What came meanwhile is looked for when the person
+// does something: opens Chat, comes back to the list (`refresh`, here),
+// opens a conversation (`opened`, pages/conversation.tsx). NEVER BY A TIMER.
 import { MessageCircle, MessageSquarePlus, UsersRound } from "lucide-react";
+import { useEffect, useRef } from "react";
 import { Link, Outlet, useLocation } from "react-router-dom";
 
 import { CallBar } from "@/components/call-bar";
@@ -26,10 +29,16 @@ import { ConversationList } from "@/pages/list";
 const UNFOLLOWED = "What others send does not arrive by itself right now.";
 
 export const Shell = () => {
-    const { narrow, behind } = useChat();
+    const { narrow, behind, reads } = useChat();
     const { pathname } = useLocation();
     const list = useConversations();
     const atList = pathname === "/";
+    // THE PERSON OPENED CHAT, OR CAME BACK TO THE LIST: said to the plugin then, and at no other time (../reads.ts `refresh`).
+    const came = useRef(false);
+    useEffect(() => {
+        if (atList || !came.current) reads.refresh();
+        came.current = true;
+    }, [reads, atList]);
     const inConversation = pathname.startsWith("/c/");
     const unread = list.lines.reduce((n, line) => n + line.unread, 0);
     const requests = list.requests.length;

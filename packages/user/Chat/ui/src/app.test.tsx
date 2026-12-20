@@ -19,7 +19,8 @@ import { REACTIONS } from "@/components/message";
 import { LIST_PAGE, THREAD_MAX, THREAD_PAGE } from "@/hooks/use-chat";
 import { type Vault, vaultSeedStore } from "@/identity";
 import { ATTACHMENT_CAP } from "@/lib/attachments";
-import type { CallLine, Hex } from "@/plugin";
+import type { CallLine, ConvInfo, Hex } from "@/plugin";
+import type { Live, ThreadPage } from "@/reads";
 import type { CallMedia, Rtc } from "@/rtc/types";
 import { DAY, FakePlugin, NOON, hex16, pictureHash } from "@/test/fake-plugin";
 
@@ -166,6 +167,11 @@ const bubbles = () => all("message");
 const bubble = (id: Hex) => document.querySelector<HTMLElement>(`[data-testid="message"][data-mid="${id}"]`);
 const composer = () => find<HTMLTextAreaElement>("composer-text");
 const accountsIn = (within: Element | null) => Array.from(within?.querySelectorAll<HTMLElement>("[data-account]") ?? [], (el) => el.dataset.account);
+const texts = () => bubbles().map((b) => text(b.querySelector(".text")));
+/** The pages of threads the page asked for, in order: how many lines, below which number. */
+const pagesOf = (plugin: FakePlugin) => plugin.asked.flatMap((a) => (a.query === "messages" ? [[a.last, a.before]] : []));
+/** The calls of the plugin but the marking as read (which every line that comes to an open conversation makes). */
+const commands = (plugin: FakePlugin) => plugin.calls.filter((call) => call.method !== "mark_read");
 
 /** alice, with her keys, who knows bob ("Bobby"), carol and dave (who never opened Chat); erin is an account she does not know. */
 const alice = () =>
@@ -263,19 +269,24 @@ describe("the list", () => {
         await press(button("Earlier conversations"));
         expect(rowsOf()).toEqual(all.slice(0, 100));
         await press(button("Earlier conversations"));
-        // The third fifty is another page, from where the first hundred's answer ended.
-        expect(plugin.asked.at(-1)).toEqual({ query: "conversations", first: 50, after: placeOf(100) });
+        // Each press: one more page, from where the page before it ended. The pages before it are not asked for again.
+        expect(plugin.asked.filter((a) => a.query === "conversations")).toEqual([
+            { query: "conversations", first: 50, after: null },
+            { query: "conversations", first: 50, after: placeOf(50) },
+            { query: "conversations", first: 50, after: placeOf(100) },
+        ]);
         expect(rowsOf()).toEqual(all);
         expect(button("Earlier conversations")).toBeUndefined();
-        // (The account's standing, two pages of conversations, one of requests: what was open before is closed.)
-        expect(plugin.open).toBe(4);
-        // The last conversation's line arrives: it is first now, and the first page ends one line earlier.
+        // (The account's standing, three pages of conversations, one of requests.)
+        expect(plugin.open).toBe(5);
+        // The last conversation's line arrives: it is first now, and the first page ends one line earlier. What comes
+        // after that page is asked for anew from where it ends now, in one page; the two of before are closed.
         await say(() => {
             plugin.say(130, "p130", "now", NOON + 1000);
             plugin.told();
         });
         expect(rowsOf()).toEqual([hex16(130), ...all.slice(0, 129)]);
-        expect(plugin.asked.at(-1)).toEqual({ query: "conversations", first: 50, after: placeOf(99) });
+        expect(plugin.asked.at(-1)).toEqual({ query: "conversations", first: 100, after: placeOf(49) });
         expect(plugin.open).toBe(4);
     });
 
@@ -336,6 +347,35 @@ describe("what is shown is not being kept current", () => {
         expect(find("conversation")).toBeTruthy();
         expect(text(mark())).toBe("Not live");
     });
+
+    it("is looked after when the person does something: the plugin is told when Chat is opened and each time they come back to the list, and at no other time", async () => {
+        narrow = true;
+        const plugin = talking();
+        plugin.followed = false;
+        // Opened in a conversation: said once.
+        await show(plugin, `/c/${hex16(1)}`);
+        expect(plugin.refreshed).toBe(1);
+        await go("/new");
+        expect(plugin.refreshed).toBe(1);
+        await go("/");
+        expect(plugin.refreshed).toBe(2);
+        // What the plugin answers meanwhile, and time that passes, say nothing.
+        await say(() => {
+            plugin.say(2, "carol", "new plan", NOON + 1000);
+            plugin.told();
+        });
+        await wait(60);
+        expect(plugin.refreshed).toBe(2);
+        await go(`/c/${hex16(2)}`);
+        expect(plugin.refreshed).toBe(2);
+        await press(find("back"));
+        expect(plugin.refreshed).toBe(3);
+        // Opened at the list: once, not once for the opening and once for the list.
+        await act(async () => root.unmount());
+        const again = talking();
+        await show(again);
+        expect(again.refreshed).toBe(1);
+    });
 });
 
 /** Two accounts' names made anew at each run: one whose number gives the name back, one whose number is a hash (the plugin words that account as `#` and 13 letters, not as it was typed). */
@@ -356,6 +396,56 @@ describe.each(NAMES)("signed in with a %s name", (kind, user) => {
         expect(text(row(1))).toContain("You: yes");
         expect(text(row(2))).not.toContain("You:");
     });
+
+    it("knows the other account of a conversation of two, the conversation with oneself, and the person's own reaction", async () => {
+        const plugin = new FakePlugin(user).ready().contact("bob", "Bobby").dm(1, "bob");
+        plugin.dm(5, plugin.me, { title: "Notes to self", members: [plugin.me] });
+        const lunch = plugin.say(1, "bob", "lunch?", NOON - 5000, { reactions: [{ emoji: REACTIONS[0], by: ["bob", plugin.me] }] });
+        plugin.say(5, plugin.me, "buy milk", NOON - 4000, { state: "read" });
+        await show(plugin, `/c/${hex16(1)}`);
+        expect(text(find("conv-title"))).toBe("Bobby");
+        expect(accountsIn(document.querySelector(".conv-head"))).toEqual(["bob"]);
+        expect(find("call-audio")).toBeTruthy();
+        expect(find("notes-bar")).toBeNull();
+        // Their own reaction is theirs: the chip is pressed, and pressing it takes the reaction away.
+        const chip = find("reaction", bubble(lunch.id)!)!;
+        expect(chip.getAttribute("aria-pressed")).toBe("true");
+        await press(chip);
+        expect(plugin.made("react")).toEqual([{ conv: hex16(1), target: lunch.id, emoji: REACTIONS[0], on: false }]);
+        // Their own typing is nobody else's.
+        await say(() => plugin.emit("typing", { conv: hex16(1), account: plugin.me, on: true }));
+        expect(find("typing")).toBeNull();
+        await say(() => plugin.emit("typing", { conv: hex16(1), account: "bob", on: true }));
+        expect(text(find("typing"))).toBe("@bob is typing…");
+        // The conversation with oneself: nobody to call, and it says who reads it.
+        await go(`/c/${hex16(5)}`);
+        expect(text(find("notes-bar"))).toContain("only you read these");
+        expect(find("call-audio")).toBeNull();
+    });
+
+    it("knows the person in a group: marked You (and Admin) on its sheet, never offered for removal, and a relay to their own other device is no relay of the conversation", async () => {
+        const plugin = new FakePlugin(user).ready().contact("bob").contact("carol");
+        plugin.group(3, "Garden", ["bob", plugin.me, "carol"]);
+        plugin.direct.add("bob").add("carol");
+        const shown = await show(plugin, `/c/${hex16(3)}`);
+        await say(() => shown.routed(plugin.me, "relayed"));
+        expect(text(find("route"))).toBe("Direct");
+        await say(() => shown.routed("carol", "relayed"));
+        expect(text(find("route"))).toBe("Relayed");
+        await press(find("open-info"));
+        const marks = (account: string) => all("member-mark", document.querySelector(`[data-member="${account}"]`)!).map((m) => text(m));
+        expect(marks(plugin.me)).toEqual(["You", "Admin"]);
+        expect(marks("bob")).toEqual([]);
+        expect(all("member-remove").map((b) => b.closest<HTMLElement>("[data-member]")!.dataset.member)).toEqual(["bob", "carol"]);
+        // Somebody else is the admin: nobody is offered for removal, and the mark is theirs.
+        await say(() => {
+            plugin.conv(hex16(3)).admin = "bob";
+            plugin.told();
+        });
+        expect(marks(plugin.me)).toEqual(["You"]);
+        expect(marks("bob")).toEqual(["Admin"]);
+        expect(all("member-remove")).toEqual([]);
+    });
 });
 
 // ----------------------------------------------------------- a conversation
@@ -367,7 +457,12 @@ describe("a conversation", () => {
         states.forEach((state, i) => plugin.say(1, "alice", `mine ${state}`, NOON - 3000 + i, { state, note: state === "failed" ? "bob has no chat key" : "" }));
         await show(plugin, `/c/${hex16(1)}`);
         expect(plugin.made("mark_read")).toContainEqual({ conv: hex16(1) });
-        expect(plugin.made("messages")[0]).toEqual({ conv: hex16(1), page: { first: null, after: null, last: THREAD_PAGE, before: null } });
+        // What is drawn of it is the answer of two live queries, each opened once (the thread: a page's worth from its end): no call reads it.
+        expect(plugin.asked.filter((a) => a.query === "conversation" || a.query === "messages")).toEqual([
+            { query: "conversation", conv: hex16(1) },
+            { query: "messages", conv: hex16(1), last: THREAD_PAGE, before: null },
+        ]);
+        expect([...plugin.made("conversation"), ...plugin.made("messages")]).toEqual([]);
         // Read: the list beside it has no count for bob any more.
         expect(find("unread", row(1)!)).toBeNull();
         expect(all("day").map((d) => text(d))).toEqual(["Yesterday", "Today"]);
@@ -381,7 +476,54 @@ describe("a conversation", () => {
         expect(accountsIn(document.querySelector(".conv-head"))).toEqual(["bob"]);
     });
 
-    it("sends what was written, and the bubble goes from sending to sent when the plugin says it changed", async () => {
+    it("says to the plugin once that it was opened: not again for its sheet and the way back, and once for the next one", async () => {
+        const plugin = talking().dm(9, "erin", { request: true });
+        await show(plugin, `/c/${hex16(1)}`);
+        expect(plugin.made("opened")).toEqual([{ conv: hex16(1) }]);
+        await press(find("open-info"));
+        await press(find("info-back"));
+        expect(find("conversation")!.dataset.conv).toBe(hex16(1));
+        expect(plugin.made("opened")).toEqual([{ conv: hex16(1) }]);
+        // The sheet of another, by its address: that conversation is open. A request is one too.
+        await go(`/c/${hex16(3)}/info`);
+        await go(`/c/${hex16(9)}`);
+        // (Open: the account's standing, the two lists, and the one conversation with its one page of lines.)
+        expect(plugin.open).toBe(5);
+        await go("/");
+        // (No conversation is on the screen: its queries are closed.)
+        expect(plugin.open).toBe(3);
+        await go("/c/nonsense");
+        expect(plugin.made("opened")).toEqual([{ conv: hex16(1) }, { conv: hex16(3) }, { conv: hex16(9) }]);
+        // Opened again later: said again.
+        await go(`/c/${hex16(1)}`);
+        expect(plugin.made("opened").at(-1)).toEqual({ conv: hex16(1) });
+        expect(plugin.made("opened")).toHaveLength(4);
+    });
+
+    it("shows a line that arrives in the open thread, and one in another conversation, while the person does nothing: nothing is asked again", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(1)}`);
+        const asked = plugin.asked.length;
+        const called = commands(plugin).length;
+        await say(() => {
+            plugin.say(1, "bob", "are you coming?", NOON + 1000);
+            plugin.told();
+        });
+        expect(texts().at(-1)).toBe("are you coming?");
+        // (It is on the screen: read, on this device.)
+        expect(find("unread", row(1)!)).toBeNull();
+        await say(() => {
+            plugin.say(2, "carol", "new plan", NOON + 2000);
+            plugin.told();
+        });
+        expect(rowsOf()).toEqual([hex16(2), hex16(1), hex16(3)]);
+        expect(text(find("unread", row(2)!))).toBe("1");
+        expect(texts()).not.toContain("new plan");
+        expect(plugin.asked).toHaveLength(asked);
+        expect(commands(plugin)).toHaveLength(called);
+    });
+
+    it("sends what was written, and the bubble goes from sending to sent when the plugin answers its lines again", async () => {
         const plugin = talking();
         await show(plugin, `/c/${hex16(1)}`);
         await type(composer(), "on my way");
@@ -391,16 +533,19 @@ describe("a conversation", () => {
         const sent = plugin.conv(hex16(1)).messages.at(-1)!;
         expect(bubble(sent.id)!.dataset.state).toBe("sending");
         expect(text(find("state", bubble(sent.id)!))).toBe("Sending");
+        const asked = plugin.asked.length;
         await say(() => {
             sent.state = "sent";
-            plugin.emit("changed", { conv: hex16(1) });
+            plugin.told();
         });
         expect(bubble(sent.id)!.dataset.state).toBe("sent");
         await say(() => {
             sent.state = "delivered";
-            plugin.emit("changed", { conv: hex16(1) });
+            plugin.told();
         });
         expect(text(find("state", bubble(sent.id)!))).toBe("Delivered");
+        // (Nothing was read for it: not after the command, not at the answers.)
+        expect(plugin.asked).toHaveLength(asked);
     });
 
     it("sends with Enter and makes a line with Shift+Enter on a wide frame; on a phone Enter makes a line", async () => {
@@ -531,18 +676,61 @@ describe("a conversation", () => {
         const plugin = talking();
         await show(plugin, `/c/${hex16(1)}`);
         expect(composer()!.value).toBe("");
+        const asked = plugin.asked.length;
         await say(() => {
             plugin.conv(hex16(1)).draft = "from my phone";
-            plugin.emit("changed", { conv: hex16(1) });
+            plugin.told();
         });
         expect(composer()!.value).toBe("from my phone");
         // Typed here and not given to the plugin yet: what the other device wrote meanwhile does not replace it.
         await type(composer(), "from my phone, and more");
         await say(() => {
             plugin.conv(hex16(1)).draft = "something else";
-            plugin.emit("changed", { conv: hex16(1) });
+            plugin.told();
         });
         expect(composer()!.value).toBe("from my phone, and more");
+        // (It came with the answers of the conversation's open query: nothing was read for it.)
+        expect(plugin.asked).toHaveLength(asked);
+        expect(plugin.made("conversation")).toEqual([]);
+        // Typed back to what the plugin last said, and that not given yet either: still what is being written.
+        await type(composer(), "something else");
+        await say(() => {
+            plugin.conv(hex16(1)).draft = "a third thing";
+            plugin.told();
+        });
+        expect(composer()!.value).toBe("something else");
+        await wait(DRAFT_MS + 60);
+        expect(plugin.conv(hex16(1)).draft).toBe("something else");
+        expect(composer()!.value).toBe("something else");
+    });
+
+    it("keeps what is written when the plugin's answers to its own drafts come late: an older draft of this composer replaces nothing", async () => {
+        const plugin = talking();
+        // The conversation's answers are held back from here on, and handed over one at a time.
+        const late: (() => void)[] = [];
+        let held = false;
+        const conversation = plugin.conversation.bind(plugin);
+        plugin.conversation = (conv: Hex, tell: (now: Live<ConvInfo | null>) => void) => conversation(conv, (now) => (held ? void late.push(() => tell(now)) : tell(now)));
+        await show(plugin, `/c/${hex16(1)}`);
+        held = true;
+        await type(composer(), "a");
+        await wait(DRAFT_MS + 60);
+        await type(composer(), "ab");
+        await wait(DRAFT_MS + 60);
+        expect(plugin.made("set_draft").map((d) => d.text)).toEqual(["a", "ab"]);
+        expect(late).toHaveLength(2);
+        // The answer to the first draft comes after the second was given: "ab" stays.
+        await say(() => late[0]());
+        expect(composer()!.value).toBe("ab");
+        await say(() => late[1]());
+        expect(composer()!.value).toBe("ab");
+        // And what another device writes after that is taken as before.
+        held = false;
+        await say(() => {
+            plugin.conv(hex16(1)).draft = "from my phone";
+            plugin.told();
+        });
+        expect(composer()!.value).toBe("from my phone");
     });
 
     it("says Direct in the conversation's head while every other member has a verified channel, Relayed where a server carries it, and nothing otherwise", async () => {
@@ -551,14 +739,14 @@ describe("a conversation", () => {
         expect(find("route")).toBeNull();
         await say(() => {
             plugin.direct.add("bob");
-            plugin.emit("changed", { conv: hex16(1) });
+            plugin.told();
         });
         expect(text(find("route"))).toBe("Direct");
         await say(() => shown.routed("bob", "relayed"));
         expect(text(find("route"))).toBe("Relayed");
         await say(() => {
             plugin.direct.delete("bob");
-            plugin.emit("changed", { conv: hex16(1) });
+            plugin.told();
         });
         expect(find("route")).toBeNull();
     });
@@ -640,30 +828,94 @@ describe("a conversation", () => {
         expect(find("safety-banner")).toBeNull();
     });
 
-    it("reads earlier messages a page at a time with the plugin's cursors, and never draws more than the bound", async () => {
+    it("takes earlier messages a page at a time with the plugin's cursors, and never draws more than the bound", async () => {
         const plugin = alice().dm(1, "bob");
         for (let i = 0; i < 300; i++) plugin.say(1, i % 2 ? "bob" : "alice", `line ${i}`, NOON - (300 - i) * 1000);
         await show(plugin, `/c/${hex16(1)}`);
         expect(bubbles()).toHaveLength(THREAD_PAGE);
-        expect(text(bubbles().at(-1)!.querySelector(".text"))).toBe("line 299");
+        expect(texts().at(-1)).toBe("line 299");
         expect(find("latest")).toBeNull();
         await press(find("earlier"));
-        expect(plugin.made("messages").at(-1)).toEqual({ conv: hex16(1), page: { first: null, after: null, last: THREAD_PAGE, before: "260" } });
+        // One more page, below the number the first page's answer begins at: the first page is not asked for again.
+        expect(pagesOf(plugin)).toEqual([
+            [THREAD_PAGE, null],
+            [THREAD_PAGE, 260],
+        ]);
         expect(bubbles()).toHaveLength(2 * THREAD_PAGE);
-        expect(text(bubbles()[0].querySelector(".text"))).toBe("line 220");
+        expect(texts()[0]).toBe("line 220");
         for (let i = 0; i < 4; i++) await press(find("earlier"));
-        // 240 read: the 40 newest are not drawn any more, and there is a way back to them.
+        // 240 asked for: the 40 newest are not drawn any more, and there is a way back to them.
         expect(bubbles()).toHaveLength(THREAD_MAX);
-        expect(text(bubbles()[0].querySelector(".text"))).toBe("line 60");
-        expect(text(bubbles().at(-1)!.querySelector(".text"))).toBe("line 259");
-        // A change while the window is moved up: the same rows are read again.
-        await say(() => plugin.emit("changed", { conv: hex16(1) }));
+        expect(texts()[0]).toBe("line 60");
+        expect(texts().at(-1)).toBe("line 259");
+        expect(pagesOf(plugin).slice(-2)).toEqual([
+            [100, 260],
+            [100, 160],
+        ]);
+        // (Open now: the account's standing, the two lists, the conversation, and those two pages. What was open before is closed.)
+        expect(plugin.open).toBe(6);
+        // A line that comes while the window is moved up: the same lines are drawn, and nothing is asked for it.
+        const asked = plugin.asked.length;
+        await say(() => {
+            plugin.say(1, "bob", "line 300", NOON + 1000);
+            plugin.told();
+        });
         expect(bubbles()).toHaveLength(THREAD_MAX);
-        expect(text(bubbles()[0].querySelector(".text"))).toBe("line 60");
+        expect(texts()[0]).toBe("line 60");
+        expect(texts().at(-1)).toBe("line 259");
+        expect(plugin.asked).toHaveLength(asked);
         await press(find("latest"));
         expect(bubbles()).toHaveLength(THREAD_PAGE);
-        expect(text(bubbles().at(-1)!.querySelector(".text"))).toBe("line 299");
-        for (const asked of plugin.made("messages")) expect((asked.page as { last: number }).last).toBeLessThanOrEqual(100);
+        expect(texts().at(-1)).toBe("line 300");
+        expect(find("latest")).toBeNull();
+        expect(pagesOf(plugin).at(-1)).toEqual([THREAD_PAGE, null]);
+        for (const [last] of pagesOf(plugin)) expect(last).toBeLessThanOrEqual(100);
+    });
+
+    it("stays at its end as lines come, the window as long as it was; and reaches the lines before a line that was deleted", async () => {
+        const plugin = alice().dm(1, "bob");
+        for (let i = 0; i < 100; i++) plugin.say(1, "bob", `line ${i}`, NOON - (100 - i) * 1000);
+        // (Deleted on this device before: the numbers 20 ... 59 are no lines any more.)
+        plugin.conv(hex16(1)).messages = plugin.conv(hex16(1)).messages.filter((m) => m.n < 20 || m.n >= 60);
+        await show(plugin, `/c/${hex16(1)}`);
+        expect(texts()).toEqual(Array.from({ length: 40 }, (_, i) => `line ${60 + i}`));
+        await say(() => {
+            plugin.say(1, "bob", "line 100", NOON + 1000);
+            plugin.told();
+        });
+        expect(texts()).toEqual(Array.from({ length: 40 }, (_, i) => `line ${61 + i}`));
+        // Earlier: the forty numbers before the window hold one line (60); the twenty before those are asked for, and the thread begins there.
+        await press(find("earlier"));
+        expect(texts()).toEqual([...Array.from({ length: 20 }, (_, i) => `line ${i}`), ...Array.from({ length: 41 }, (_, i) => `line ${60 + i}`)]);
+        expect(find("earlier")).toBeNull();
+    });
+
+    it("finds the message a reply answers further up than is drawn, a page at a time; and says so when it is not there", async () => {
+        const plugin = alice().dm(1, "bob");
+        for (let i = 0; i < 400; i++) plugin.say(1, "bob", `line ${i}`, NOON - (400 - i) * 1000);
+        const lines = plugin.conv(hex16(1)).messages;
+        const near = plugin.say(1, "alice", "about line 290", NOON + 1000, { state: "read", reply_to: lines[290].id, reply_preview: "line 290" });
+        const far = plugin.say(1, "alice", "about line 10", NOON + 2000, { state: "read", reply_to: lines[10].id, reply_preview: "line 10" });
+        await show(plugin, `/c/${hex16(1)}`);
+        expect(bubble(lines[290].id)).toBeNull();
+        await press(find("reply-quote", bubble(near.id)!));
+        // Two pages further up it is drawn, and no page more was asked for.
+        expect(bubble(lines[290].id)!.classList.contains("found")).toBe(true);
+        expect(pagesOf(plugin)).toEqual([
+            [THREAD_PAGE, null],
+            [THREAD_PAGE, 362],
+            [THREAD_PAGE, 322],
+        ]);
+        expect(find("conversation-error")).toBeNull();
+        // One that is further up than is looked for (five pages from where the window stands): said, and no page more is asked for.
+        await press(find("reply-quote", bubble(far.id)!));
+        expect(text(find("conversation-error"))).toBe("That message is not on this device any more.");
+        expect(bubble(lines[10].id)).toBeNull();
+        // (Five times a page's worth further up: 282 - 5 * 40.)
+        expect(texts()[0]).toBe("line 82");
+        const asked = plugin.asked.length;
+        await settle();
+        expect(plugin.asked).toHaveLength(asked);
     });
 
     it("offers to try a message again that was not sent", async () => {
@@ -716,6 +968,65 @@ describe("a conversation", () => {
         expect(text(find("conversation-missing"))).toContain("There is no such conversation.");
         await go(`/c/${hex16(77)}`);
         expect(text(find("conversation-missing"))).toContain("There is no such conversation.");
+        // (Its sheet says the same.)
+        await go(`/c/${hex16(77)}/info`);
+        expect(text(find("info"))).toBe("There is no such conversation.");
+    });
+
+    it("draws a conversation the plugin did not have when its address was opened, once it has it", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(77)}`);
+        expect(find("conversation-missing")).toBeTruthy();
+        await say(() => {
+            plugin.dm(77, "erin");
+            plugin.say(77, "erin", "hello", NOON + 1000);
+            plugin.told();
+        });
+        expect(find("conversation-missing")).toBeNull();
+        expect(find("conversation")!.dataset.conv).toBe(hex16(77));
+        expect(texts()).toEqual(["hello"]);
+    });
+
+    it("says that there are no messages only once the plugin answered that there are none; and its words where it does not answer the lines", async () => {
+        const plugin = talking().dm(4, "erin");
+        // The thread's answers are held back, and handed over when the test says.
+        const late: (() => void)[] = [];
+        const messages = plugin.messages.bind(plugin);
+        plugin.messages = (conv: Hex, last: number, before: number | null, tell: (now: Live<ThreadPage>) => void) => messages(conv, last, before, (now) => void late.push(() => tell(now)));
+        await show(plugin, `/c/${hex16(4)}`);
+        expect(text(find("conv-title"))).toBe("Erin Vale");
+        expect(text(find("log"))).toBe("");
+        await say(() => late.shift()!());
+        expect(text(find("log"))).toBe("No messages yet.");
+        // Another conversation, whose lines the plugin does not answer: its words, under who it is with.
+        plugin.messages = (_conv: Hex, _last: number, _before: number | null, tell: (now: Live<ThreadPage>) => void) => {
+            tell({ data: undefined, error: "Chat could not read these messages.", pending: false, followed: false });
+            return () => undefined;
+        };
+        await go(`/c/${hex16(1)}`);
+        expect(text(find("conv-title"))).toBe("Bobby");
+        expect(text(find("log")!.querySelector('[role="alert"]'))).toBe("Chat could not read these messages.");
+        expect(text(find("log"))).not.toContain("No messages yet.");
+    });
+
+    it("says the plugin's words when it stops answering a conversation, in place of what it showed of it", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(1)}`);
+        await say(() => {
+            plugin.ends = "Chat was updated. Reload this page.";
+            plugin.told();
+        });
+        expect(text(find("conversation-missing"))).toContain("Chat was updated. Reload this page.");
+        expect(find("composer")).toBeNull();
+        // Its sheet: the same words.
+        plugin.ends = "";
+        await go(`/c/${hex16(3)}/info`);
+        expect(text(find("group-count"))).toBe("3 members");
+        await say(() => {
+            plugin.ends = "Chat was updated. Reload this page.";
+            plugin.told();
+        });
+        expect(text(find("info")!.querySelector('[role="alert"]'))).toBe("Chat was updated. Reload this page.");
     });
 });
 
@@ -807,13 +1118,11 @@ describe("a request", () => {
 
     it("draws no attachment of a request even if the plugin's line names one", async () => {
         const plugin = asked();
-        const call = plugin.call.bind(plugin);
+        const messages = plugin.messages.bind(plugin);
         // A plugin that tells of the attachment anyway.
-        plugin.call = (async (method: string, args: never) => {
-            const answer = await call(method as "status", args);
-            if (method === "messages") (answer as unknown as { edges: { node: { attachments: unknown[] } }[] }).edges[0].node.attachments = [{ index: 0, name: "me.png", mime: "image/png", size: 3 }];
-            return answer;
-        }) as typeof plugin.call;
+        const named = [{ index: 0, name: "me.png", mime: "image/png", size: 3 }];
+        plugin.messages = (conv, last, before, tell) =>
+            messages(conv, last, before, (now) => tell(now.data ? { ...now, data: { ...now.data, rows: now.data.rows.map((row) => ({ ...row, line: { ...row.line, attachments: named } })) } } : now));
         await show(plugin, `/c/${hex16(9)}`);
         expect(bubbles()).toHaveLength(1);
         expect(find("attachment-picture")).toBeNull();
@@ -856,6 +1165,33 @@ describe("a request", () => {
         expect(plugin.made("decline_request")).toEqual([{ conv: hex16(9) }]);
         expect(find("requests")).toBeNull();
         expect(rowsOf()).not.toContain(hex16(9));
+    });
+
+    it("is accepted or deleted where it is open: the composer comes by the plugin's answer, and a deletion says nothing of a missing conversation on its way to the list", async () => {
+        const plugin = asked().dm(8, "frank", { request: true });
+        plugin.say(8, "frank", "hi", NOON - 400);
+        await show(plugin, `/c/${hex16(9)}`);
+        const asking = plugin.asked.length;
+        await press(button("Accept", find("request-bar")!));
+        expect(plugin.made("accept_request")).toEqual([{ conv: hex16(9) }]);
+        expect(find("request-bar")).toBeNull();
+        expect(find("composer")).toBeTruthy();
+        expect(find("attachment-picture")).toBeTruthy();
+        // (No query was opened for it: the open ones answered.)
+        expect(plugin.asked).toHaveLength(asking);
+        // The other one, deleted: the plugin has it no more at once, and its call answers later.
+        await go(`/c/${hex16(8)}`);
+        const call = plugin.call.bind(plugin);
+        let answer = () => undefined as void;
+        plugin.call = ((method: string, args: never) =>
+            method === "decline_request" ? call(method as "decline_request", args).then((result) => new Promise((done) => (answer = () => done(result)))) : call(method as "status", args)) as typeof plugin.call;
+        await press(button("Delete", find("request-bar")!));
+        expect(plugin.convs.some((c) => c.conv === hex16(8))).toBe(false);
+        expect(find("conversation-missing")).toBeNull();
+        expect(text(document.body)).not.toContain("There is no such conversation.");
+        await say(() => answer());
+        expect(find("conversation")).toBeNull();
+        expect(find("nothing")).toBeTruthy();
     });
 });
 

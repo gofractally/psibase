@@ -9,6 +9,10 @@
 // grows. Whoever is added sees what is written from then on, never what
 // was written before.
 //
+// What it shows is the conversation's live query (hooks/use-chat.tsx
+// `useInfo`): what a command changed is drawn when the plugin answers it,
+// and so is what somebody else changed meanwhile.
+//
 // The parts are the new-group form's too (components/group-sheet.tsx), and
 // every field is one of components/fields.tsx.
 import { ArrowLeft, LogOut, ShieldAlert, UserMinus } from "lucide-react";
@@ -20,13 +24,15 @@ import { AddRow, Card, GroupTop, PersonRow } from "@/components/group-sheet";
 import { PeoplePicker } from "@/components/people-picker";
 import { PICTURE_SHOWN, PictureChooser } from "@/components/picture-chooser";
 import { useChat, useInfo } from "@/hooks/use-chat";
+import { sameAccount } from "@/lib/account";
+import { NO_SUCH } from "@/pages/conversation";
 import { GROUP_CAP } from "@/pages/new";
 import { type Hex, isConv, toHex, why } from "@/plugin";
 
 const Info = ({ conv }: { conv: Hex }) => {
-    const { plugin, user } = useChat();
+    const { plugin, me } = useChat();
     const navigate = useNavigate();
-    const { info, error: infoError, reload } = useInfo(conv);
+    const { info, missing, error: infoError } = useInfo(conv);
     const [name, setName] = useState<string | null>(null);
     const [adding, setAdding] = useState<string[] | null>(null);
     const [leaving, setLeaving] = useState(false);
@@ -37,23 +43,26 @@ const Info = ({ conv }: { conv: Hex }) => {
         setBusy(true);
         setError("");
         return run()
-            .then(reload, (e) => setError(why(e)))
+            .then(() => undefined)
+            .catch((e) => setError(why(e)))
             .finally(() => setBusy(false));
     };
-    if (!info)
+    if (!info) {
+        const gone = missing ? NO_SUCH : infoError;
         return (
             <div className="sheet" data-testid="info">
-                {infoError ? (
+                {gone ? (
                     <p role="alert" className="error pad">
-                        {infoError}
+                        {gone}
                     </p>
                 ) : (
                     <p className="muted pad">…</p>
                 )}
             </div>
         );
+    }
     const mine = info.group && !info.request && !info.left;
-    const admin = mine && info.admin === user;
+    const admin = mine && me(info.admin);
     const room = GROUP_CAP - info.members.length;
     const renamed = name !== null && name.trim() !== info.title;
     const rename = () => {
@@ -125,10 +134,10 @@ const Info = ({ conv }: { conv: Hex }) => {
                             avatar={member.avatar}
                             online={member.online}
                             words={member.nickname || member.name}
-                            marks={[member.account === user ? "You" : "", info.admin === member.account ? "Admin" : ""].filter(Boolean)}
+                            marks={[me(member.account) ? "You" : "", info.admin !== null && sameAccount(info.admin, member.account) ? "Admin" : ""].filter(Boolean)}
                             action={
                                 admin &&
-                                member.account !== user && (
+                                !me(member.account) && (
                                     <button type="button" className="text-btn danger" data-testid="member-remove" disabled={busy} aria-label={`Remove @${member.account}`} onClick={() => void act(() => plugin.call("remove_members", { conv, members: [member.account] }))}>
                                         <UserMinus aria-hidden /> Remove
                                     </button>
@@ -215,6 +224,6 @@ const Info = ({ conv }: { conv: Hex }) => {
 
 export const InfoPage = () => {
     const { conv } = useParams();
-    if (!isConv(conv)) return <p className="muted pad">There is no such conversation.</p>;
+    if (!isConv(conv)) return <p className="muted pad">{NO_SUCH}</p>;
     return <Info key={conv} conv={conv} />;
 };

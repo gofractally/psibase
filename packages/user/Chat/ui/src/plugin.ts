@@ -1,8 +1,8 @@
 // Chat's client plugin, as this page calls it, and NOTHING ELSE this page
 // talks to. The page is a view of it: every command is one of these
-// methods. What the page SHOWS of the lists, of the account's standing and
-// of who knocked is a live query (./reads.ts); one conversation and its
-// thread are still read by these methods, again when `changed` says so.
+// methods. What the page SHOWS (the lists, one conversation and its
+// thread, the account's standing, who knocked) is a live query
+// (./reads.ts): none of it is read by a method here.
 //
 // THIS IS THE ONE FILE that knows the plugin's signatures: they are those
 // of the plugin's own `../../client-plugin/api/src/lib.rs` (and of
@@ -241,6 +241,12 @@ export type Methods = {
     conversations: In<{ page: Page }, Connection<ConvLine>>;
     conversation: In<OnConv, ConvInfo>;
     messages: In<OnConv & { page: Page }, Connection<MessageLine>>;
+    /**
+     * THE VIEW OPENED A CONVERSATION (a query starts nothing, so the view says it): what is held in it for the other
+     * account's first chat key is looked at again, a direct channel to the people in it is wanted, and names that
+     * are not fresh are asked for. No transaction. What it brings is said by the open queries.
+     */
+    opened: In<OnConv, null>;
     attachment: In<OnConv & { id: Hex; index: number }, Hex>;
     /** The message's id. It is stored at once ("sending"); the call returns when its transaction was applied or refused (the line's `state` says which). */
     send_text: In<OnConv & { text: string; reply_to: Hex | null; attachments: OutAttachment[] }, Hex>;

@@ -1,0 +1,7 @@
+query($conv: String!) {
+  conversation(conv: $conv) {
+    conv group title admin
+    members { account name nickname avatar online }
+    request safetyChanged draft left picture direct
+  }
+}

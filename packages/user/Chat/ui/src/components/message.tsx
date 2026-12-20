@@ -123,7 +123,7 @@ export type MessageProps = {
 };
 
 export const Message = memo(({ conv, line, group, request, onReply, onJump, onError }: MessageProps) => {
-    const { plugin, user } = useChat();
+    const { plugin, me } = useChat();
     const [open, setOpen] = useState(false);
     const [who, setWho] = useState(false);
     const [sure, setSure] = useState(false);
@@ -175,7 +175,7 @@ export const Message = memo(({ conv, line, group, request, onReply, onJump, onEr
             {line.reactions.length > 0 && (
                 <div className="reactions" data-testid="reactions">
                     {line.reactions.map((r) => {
-                        const mine = r.by.includes(user);
+                        const mine = r.by.some(me);
                         return (
                             <button key={r.emoji} type="button" className="reaction" data-testid="reaction" aria-pressed={mine} aria-label={`${r.emoji} ${r.by.length}${mine ? ", yours: remove" : ": add yours"}`} disabled={request} onClick={() => react(r.emoji, !mine)}>
                                 <span>{r.emoji}</span> {r.by.length}
@@ -201,7 +201,7 @@ export const Message = memo(({ conv, line, group, request, onReply, onJump, onEr
                     <span className="pick">
                         <SmilePlus aria-hidden />
                         {REACTIONS.map((emoji) => {
-                            const mine = line.reactions.some((r) => r.emoji === emoji && r.by.includes(user));
+                            const mine = line.reactions.some((r) => r.emoji === emoji && r.by.some(me));
                             return (
                                 <button key={emoji} type="button" className="emoji" aria-pressed={mine} aria-label={`React ${emoji}`} onClick={() => react(emoji, !mine)}>
                                     {emoji}

@@ -1,15 +1,24 @@
 // ONE CONVERSATION: who it is with, the thread, and the composer.
 //
-// Opening it marks it read (`mark_read`), and so does every change of it
-// while it is on the screen: ON THIS DEVICE ONLY. The page is here because
-// its address says so, which is no press, so nothing is signed and nothing
-// is sent for it; the plugin sends the read receipts with the next message
-// the person writes here. A REQUEST (a first message from somebody who
-// is neither a contact nor accepted) is not marked read and shows the text
-// only, with the two answers in place of the composer.
+// What is drawn of it is two live queries (hooks/use-chat.tsx `useInfo`,
+// `useThread`): a line that comes, a state that changes, a draft another
+// device wrote are drawn when the plugin answers them again. Nothing is
+// read after a command.
+//
+// OPENING IT IS SAID TO THE PLUGIN ONCE (`opened`, below `Opened`): a
+// query asks nobody and does nothing, so the work an opening starts is
+// asked for by that.
+//
+// Opening it marks it read (`mark_read`), and so does every line that
+// comes while it is on the screen: ON THIS DEVICE ONLY. The page is here
+// because its address says so, which is no press, so nothing is signed and
+// nothing is sent for it; the plugin sends the read receipts with the next
+// message the person writes here. A REQUEST (a first message from somebody
+// who is neither a contact nor accepted) is not marked read and shows the
+// text only, with the two answers in place of the composer.
 import { ArrowDown, ArrowLeft, Info, Phone, ShieldAlert, Video } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, Outlet, useNavigate, useParams } from "react-router-dom";
 
 import { Account } from "@/components/account";
 import { Composer } from "@/components/composer";
@@ -22,18 +31,19 @@ import { Title } from "@/pages/list";
 
 /** How long somebody is shown as typing after they last said so, if they never say they stopped. */
 const TYPING_SHOWN_MS = 8000;
-/** How many pages are read upwards to find the message a reply answers. */
+/** How many pages are asked for upwards to find the message a reply answers. */
 const JUMP_PAGES = 5;
+export const NO_SUCH = "There is no such conversation.";
 
-/** The other account of a conversation of two. */
-export const peerOf = (info: ConvInfo, user: string) => (info.group ? undefined : (info.members.find((m) => m.account !== user) ?? info.members[0]));
+/** The other account of a conversation of two; of the conversation with oneself, the account itself. (The plugin says of such a conversation that one member and no other.) */
+const peerOf = (info: ConvInfo) => (info.group ? undefined : info.members[0]);
 
 const Typing = ({ conv }: { conv: Hex }) => {
-    const { plugin, user } = useChat();
+    const { plugin, me } = useChat();
     const [typing, setTyping] = useState<string[]>([]);
     const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
     useEvent(plugin, "typing", (said) => {
-        if (said.conv !== conv || said.account === user) return;
+        if (said.conv !== conv || me(said.account)) return;
         const stop = () => {
             clearTimeout(timers.current.get(said.account));
             timers.current.delete(said.account);
@@ -67,12 +77,12 @@ const Typing = ({ conv }: { conv: Hex }) => {
  * channel to this device (the plugin's word), "Relayed" where a server carries one of them (the connection's own
  * statistics). Nothing is said otherwise.
  */
-const Route = ({ info, user }: { info: ConvInfo; user: string }) => {
-    const { rtc } = useChat();
+const Route = ({ info }: { info: ConvInfo }) => {
+    const { rtc, me } = useChat();
     const [, redraw] = useState(0);
     useEffect(() => rtc.subscribe(() => redraw((n) => n + 1)), [rtc]);
     if (!info.direct) return null;
-    const relayed = info.members.some((m) => m.account !== user && rtc.route(m.account) === "relayed");
+    const relayed = info.members.some((m) => !me(m.account) && rtc.route(m.account) === "relayed");
     return (
         <span className="route" data-testid="route" data-route={relayed ? "relayed" : "direct"} title={relayed ? "Sent through a relay, sealed: no transaction" : "Sent straight to their device: no transaction"}>
             {relayed ? "Relayed" : "Direct"}
@@ -81,9 +91,9 @@ const Route = ({ info, user }: { info: ConvInfo; user: string }) => {
 };
 
 const Conversation = ({ conv }: { conv: Hex }) => {
-    const { plugin, user, rtc, narrow } = useChat();
+    const { plugin, me, rtc, narrow } = useChat();
     const navigate = useNavigate();
-    const { info, error: infoError, reload } = useInfo(conv);
+    const { info, missing, error: infoError } = useInfo(conv);
     const thread = useThread(conv);
     const [reply, setReply] = useState<MessageLine | null>(null);
     const [error, setError] = useState("");
@@ -125,10 +135,11 @@ const Conversation = ({ conv }: { conv: Hex }) => {
         const box = log.current;
         if (!box) return;
         stood.current = { height: box.scrollHeight, top: box.scrollTop, atEnd: box.scrollHeight - box.scrollTop - box.clientHeight < 60, first: oldest };
-        if (box.scrollTop < 80 && thread.hasEarlier && !thread.busy) void thread.earlier();
+        if (box.scrollTop < 80 && thread.hasEarlier && !thread.busy) thread.earlier();
     };
 
-    // A REPLY'S "what it answers" is pressed: that message is shown, read from further up if it is not drawn.
+    // A REPLY'S "what it answers" is pressed: that message is shown, asked for from further up if it is not drawn (a
+    // page's worth at a time, each when the one before was answered).
     const [seeking, setSeeking] = useState<{ id: Hex; pages: number } | null>(null);
     useEffect(() => {
         if (!seeking) return;
@@ -146,7 +157,8 @@ const Conversation = ({ conv }: { conv: Hex }) => {
             return setSeeking(null);
         }
         stood.current.atEnd = false;
-        void thread.earlier().then(() => setSeeking((now) => (now?.id === seeking.id ? { id: seeking.id, pages: seeking.pages + 1 } : now)));
+        thread.earlier();
+        setSeeking({ id: seeking.id, pages: seeking.pages + 1 });
     }, [seeking, thread]);
     const jump = useCallback((id: Hex) => setSeeking({ id, pages: 0 }), []);
 
@@ -162,16 +174,19 @@ const Conversation = ({ conv }: { conv: Hex }) => {
         return out;
     }, [thread.messages]);
 
-    if (infoError && !info)
+    // The plugin has no such conversation (any more), or did not say. (Not while a command is on its way: one that
+    // deletes the conversation goes back to the list when it is done.)
+    const gone = missing && !busy ? NO_SUCH : infoError;
+    if (gone && !info)
         return (
             <div className="nothing" data-testid="conversation-missing">
-                <p role="alert">{infoError}</p>
+                <p role="alert">{gone}</p>
                 <Link to="/" className="btn">
                     Back to Chats
                 </Link>
             </div>
         );
-    const peer = info ? peerOf(info, user) : undefined;
+    const peer = info ? peerOf(info) : undefined;
     const call = (video: boolean) =>
         act(() =>
             rtc.startCall(conv, video).catch((e) => {
@@ -180,7 +195,7 @@ const Conversation = ({ conv }: { conv: Hex }) => {
         );
     const left = info?.left ?? false;
     // The conversation with my own account, and a group I am the only member of: nobody else reads what is written.
-    const notes = !!info && !info.group && peer?.account === user;
+    const notes = !!info && !info.group && !!peer && me(peer.account);
     const alone = !!info && info.group && !left && info.members.length === 1;
     return (
         <div className="conversation" data-testid="conversation" data-conv={conv}>
@@ -200,7 +215,7 @@ const Conversation = ({ conv }: { conv: Hex }) => {
                     )}
                     {info && (
                         <small className="muted">
-                            {info.group ? `${info.members.length} ${info.members.length === 1 ? "member" : "members"}` : peer && <>{info.title && info.title !== peer.account && <Account name={peer.account} />} {peer.online ? "online" : ""}</>} <Route info={info} user={user} />
+                            {info.group ? `${info.members.length} ${info.members.length === 1 ? "member" : "members"}` : peer && <>{info.title && info.title !== peer.account && <Account name={peer.account} />} {peer.online ? "online" : ""}</>} <Route info={info} />
                         </small>
                     )}
                 </div>
@@ -227,14 +242,14 @@ const Conversation = ({ conv }: { conv: Hex }) => {
                     <span>
                         Safety info changed{peer ? <> for <Account name={peer.account} /></> : " for somebody in this group"}: they published a new chat key. If you did not expect that, check with them another way before you go on.
                     </span>
-                    <button type="button" className="btn" disabled={busy} onClick={() => void act(() => plugin.call("acknowledge_safety", { conv }).then(reload))}>
+                    <button type="button" className="btn" disabled={busy} onClick={() => void act(() => plugin.call("acknowledge_safety", { conv }))}>
                         Acknowledge
                     </button>
                 </div>
             )}
             <div className="log" ref={log} onScroll={scrolled} data-testid="log">
                 {thread.hasEarlier && (
-                    <button type="button" className="btn wide" data-testid="earlier" disabled={thread.busy} onClick={() => ((stood.current.atEnd = false), void thread.earlier())}>
+                    <button type="button" className="btn wide" data-testid="earlier" disabled={thread.busy} onClick={() => ((stood.current.atEnd = false), thread.earlier())}>
                         Earlier messages
                     </button>
                 )}
@@ -272,7 +287,7 @@ const Conversation = ({ conv }: { conv: Hex }) => {
                     <span>
                         {peer ? <Account name={peer.account} /> : "Somebody"} is not in your contacts. Accept to answer and to see what is attached; they are not told whether you read this.
                     </span>
-                    <button type="button" className="btn primary" disabled={busy} onClick={() => void act(() => plugin.call("accept_request", { conv }).then(reload))}>
+                    <button type="button" className="btn primary" disabled={busy} onClick={() => void act(() => plugin.call("accept_request", { conv }))}>
                         Accept
                     </button>
                     <button type="button" className="btn" disabled={busy} onClick={() => void act(() => plugin.call("decline_request", { conv }).then(() => navigate("/")))}>
@@ -307,7 +322,6 @@ const Conversation = ({ conv }: { conv: Hex }) => {
                     onSent={() => {
                         setReply(null);
                         stood.current.atEnd = true;
-                        thread.reload();
                     }}
                 />
             )}
@@ -315,12 +329,28 @@ const Conversation = ({ conv }: { conv: Hex }) => {
     );
 };
 
+/**
+ * A CONVERSATION IS OPEN, its thread or its sheet: the plugin is told so ONCE for each that is opened (`opened`), and
+ * not again while the person goes between the two. That is the work an opening starts (what waits for the other
+ * account's first chat key is looked at again, a direct channel is wanted, names that are not fresh are asked for);
+ * what it brings is answered by the open queries.
+ */
+export const Opened = () => {
+    const { plugin } = useChat();
+    const { conv } = useParams();
+    const open = isConv(conv) ? conv : null;
+    useEffect(() => {
+        if (open) void plugin.call("opened", { conv: open }).catch(() => undefined);
+    }, [plugin, open]);
+    return <Outlet />;
+};
+
 export const ConversationPage = () => {
     const { conv } = useParams();
     if (!isConv(conv))
         return (
             <div className="nothing" data-testid="conversation-missing">
-                <p>There is no such conversation.</p>
+                <p>{NO_SUCH}</p>
                 <Link to="/" className="btn">
                     Back to Chats
                 </Link>

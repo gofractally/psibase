@@ -9,7 +9,7 @@
 // ./reads-live.ts opens the prepared queries (./queries/*.graphql) on the
 // app's client plugin and reads its bytes; the tests' plugin
 // (./test/fake-plugin.ts) answers from conversations in memory.
-import type { ConvLine, Status } from "@/plugin";
+import type { ConvInfo, ConvLine, Hex, MessageLine, Status } from "@/plugin";
 
 /** What a view holds of one live query, at each answer. */
 export type Live<T> = {
@@ -46,9 +46,34 @@ export type ListPage = Paged<ConvLine, Place>;
 
 export type ListName = "conversations" | "requests";
 
-/** Each opens one live query, tells every answer, and returns what closes it. */
+/** A line of a thread, and its number in its conversation: the plugin's cursor. (A line deleted for the person keeps its number and is not a line.) */
+export type Numbered = { n: number; line: MessageLine };
+
+/**
+ * One page of a thread: the oldest first. `more`: the conversation has lines before this page. `next`: the number
+ * the page before this one ends before; null: there is none. (A page is a range of NUMBERS: it may hold fewer lines
+ * than were asked for, and none, while there are lines before it.)
+ */
+export type ThreadPage = Paged<Numbered, number>;
+
+/** Each but the last opens one live query, tells every answer, and returns what closes it. */
 export interface ChatReads {
     standing(tell: (now: Live<Standing>) => void): () => void;
     /** `first` lines (the plugin gives at most 100 a page) after the place `after` (null: from the beginning). */
     list(which: ListName, first: number, after: Place | null, tell: (now: Live<ListPage>) => void): () => void;
+    /** Who is in one conversation and how it stands. `null`: the plugin has no such conversation. */
+    conversation(conv: Hex, tell: (now: Live<ConvInfo | null>) => void): () => void;
+    /**
+     * The lines of one conversation numbered below `before` (null: up to its newest): the `last` numbers of them (the
+     * plugin gives at most 100 a page). Of a conversation the plugin has not: no line (`conversation` says that there
+     * is none).
+     */
+    messages(conv: Hex, last: number, before: number | null, tell: (now: Live<ThreadPage>) => void): () => void;
+    /**
+     * THE PERSON OPENED CHAT, OR CAME BACK TO THE LIST: where the node sends the plugin no events (`Live.followed`
+     * is false), this is when the plugin looks for what came. It is said by the one who draws the list
+     * (pages/shell.tsx), at those two moments and at no other: NEVER BY A TIMER. What it brings is answered by the
+     * open queries; nothing is answered here.
+     */
+    refresh(): void;
 }
