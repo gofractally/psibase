@@ -75,8 +75,10 @@ const finish = async (appOrigin: string, app: string): Promise<"done" | "nothing
     if (!reply.ok) return "nothing";
     const session = (await reply.json()) as { access_token?: unknown };
     if (typeof session.access_token !== "string" || !session.access_token) return "nothing";
+    // A SESSION WITH NO LIFE LEFT IS NO SESSION: a token that has run out, like one that does not say when it does,
+    // is not set as the host's cookie (the node is not asked), and the page is told nothing waited.
     const maxAge = lifeOf(session.access_token);
-    if (maxAge === undefined) return "nothing";
+    if (maxAge === undefined || maxAge <= 0) return "nothing";
 
     // THE APP HOST'S SESSION, set by the node on this origin's request and no other's.
     const set = await fetch(`${appOrigin}/common/set-host-cookie`, {

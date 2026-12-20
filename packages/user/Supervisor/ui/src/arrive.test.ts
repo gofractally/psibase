@@ -71,20 +71,49 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("AN ARRIVING ACCOUNT'S SESSION: the app host's cookie is set for as long as the token has left", () => {
-    it("the node is asked to keep the session for exactly the seconds the token has left: an hour, a minute and a half, a quarter of a year", async () => {
-        for (const [id, life] of [
+    it("the node is asked to keep the session for exactly the seconds the token has left: an hour, a minute and a half, a quarter of a year, one second", async () => {
+        const lives = [
             ["hour", 3600],
             ["short", 90],
             ["quarter", 90 * 24 * 3600],
-        ] as const) {
+            ["second", 1],
+        ] as const;
+        for (const [id, life] of lives) {
             node.token = jwt({ sub: "alice", exp: SECONDS + life });
             expect((await finish(id)).type, id).toBe("arrive/done");
             expect(cookies().at(-1), id).toEqual({ name: "SESSION", value: node.token, maxAge: life, httpOnly: true });
         }
-        expect(cookies()).toHaveLength(3);
+        expect(cookies()).toHaveLength(lives.length);
         // (The sign-in was exchanged at the node, and the plugins were told who the app is entered as: the round was whole.)
         expect(node.seen.map((s) => s.url).slice(0, 2)).toEqual([`https://transact.${NETWORK}/login`, `${APP_ORIGIN}/common/set-host-cookie`]);
-        expect(entered).toEqual([[APP_ORIGIN, "alice"], [APP_ORIGIN, "alice"], [APP_ORIGIN, "alice"]]);
+        expect(entered).toEqual(lives.map(() => [APP_ORIGIN, "alice"]));
+    });
+
+    /** Tokens with NO LIFE LEFT by the clock: [the token's exp in seconds from NOW, the clock in milliseconds from NOW]. */
+    const OUT: Record<string, [number, number]> = {
+        "runs-out-now": [0, 0],
+        "ran-out-a-second-ago": [-1, 0],
+        "ran-out-a-year-ago": [-365 * 24 * 3600, 0],
+        "less-than-a-second-left": [1, 400],
+    };
+    /** The page's round for each of them, in turn; answers what the page heard. */
+    const arriveOut = async (round: string) => {
+        const told: string[] = [];
+        for (const [id, [exp, clock]] of Object.entries(OUT)) {
+            vi.setSystemTime(NOW + clock);
+            node.token = jwt({ sub: "alice", exp: SECONDS + exp });
+            told.push((await finish(`${round}-${id}`)).type);
+        }
+        return told;
+    };
+    it("a session whose token has NO LIFE LEFT is no session: the page hears that nothing waited, and the plugins are not told", async () => {
+        expect(await arriveOut("told")).toEqual(Object.keys(OUT).map(() => "arrive/nothing"));
+        expect(entered).toEqual([]);
+    });
+    it("for a token with no life left the node is asked for NO COOKIE: the sign-in was exchanged and nothing else was asked", async () => {
+        await arriveOut("asked");
+        expect(cookies()).toEqual([]);
+        expect(node.seen.map((s) => s.url)).toEqual(Object.keys(OUT).map(() => `https://transact.${NETWORK}/login`));
     });
     it("a session whose token does not say when it runs out is not set at all: the node is not asked, the plugins are not told, and the page hears that nothing waited", async () => {
         // (Which tokens say nothing readable: token-life.test.ts.)
