@@ -3874,10 +3874,12 @@ impl Driver {
     /// could not be asked:
     ///   - THE SAME FILE: nothing is started again and nothing a plugin
     ///     holds is touched; the file is only known to be of a later block
-    ///     now. (A "not modified" comes without a block: it counts as of
-    ///     the block the node had told of when it was asked, `seen`. An
-    ///     answer asked for before a fork switch settles nothing: the next
-    ///     view that is entered asks.)
+    ///     now, and under the tag the answer names (the same bytes may
+    ///     have come under a new one: that one is sent from now on). (A
+    ///     "not modified" comes without a block: it counts as of the block
+    ///     the node had told of when it was asked, `seen`. An answer asked
+    ///     for before a fork switch settles nothing: the next view that is
+    ///     entered asks.)
     ///   - ANOTHER FILE: a plugin is started from it in the place of the
     ///     one that runs (`plugin_started_again`). If it does not start,
     ///     the one that runs keeps running.
@@ -3892,7 +3894,9 @@ impl Driver {
             (true, block) => block,
         };
         match answer {
-            Ok(crate::apps::Again::Same { block }) => self.apps.same_as_of(app, as_of(block)),
+            Ok(crate::apps::Again::Same { etag, block }) => {
+                self.apps.same_as_of(app, etag, as_of(block))
+            }
             Ok(crate::apps::Again::Other { bytes, mut running }) => {
                 if !self.broker.has(app) {
                     return;
@@ -9592,6 +9596,48 @@ pub(crate) mod tests {
             entering(&mut driver, &sites, "shop"),
             [plugin_asked("shop", Some("v1"), 61)]
         );
+    }
+
+    /// THE SAME BYTES UNDER A NEW TAG (the app's site was stored again
+    /// with the file it had): the whole file comes, it is still the file
+    /// that runs, and nothing is started again. THE TAG HELD IS REPLACED:
+    /// the next ask names the new one, and the node says "not modified"
+    /// to it again. (With the old tag held, every ask from then on would
+    /// be answered with the whole file.)
+    #[test]
+    fn the_same_bytes_under_a_new_tag_start_nothing_and_the_new_tag_is_asked_with_from_then_on() {
+        let (mut driver, sites, _home) = shop_runs("site-new-tag");
+        hears_from(&mut driver, 30);
+        let instance = driver.broker.instance_of("shop");
+        let held = |driver: &Driver| {
+            let running = driver.apps.running("shop").unwrap();
+            (running.etag, running.as_of)
+        };
+        sites.has("shop", PLUGIN, &file(1), Some("v1b"));
+        sites.at(58);
+        node_told(&mut driver, 57, sites_say("shop", PLUGIN));
+        assert_eq!(
+            entering(&mut driver, &sites, "shop"),
+            [plugin_asked("shop", Some("v1"), 57)]
+        );
+        assert_eq!(driver.broker.instance_of("shop"), instance);
+        assert!(driver.term(1).restarted.is_empty());
+        assert_eq!(held(&driver), (Some("v1b".to_string()), 58));
+        assert_eq!(entering(&mut driver, &sites, "shop"), []);
+
+        // The next event marks it, and it is asked for under the new tag.
+        // The node says "not modified": such an answer names no block, so
+        // the file is known as of the event's block (63) and not as of
+        // the block a whole file would have come with (70).
+        sites.at(70);
+        node_told(&mut driver, 63, files_say("shop"));
+        assert_eq!(
+            entering(&mut driver, &sites, "shop"),
+            [plugin_asked("shop", Some("v1b"), 63)]
+        );
+        assert_eq!(held(&driver), (Some("v1b".to_string()), 63));
+        assert_eq!(driver.broker.instance_of("shop"), instance);
+        assert!(driver.term(1).restarted.is_empty());
     }
 
     /// ANOTHER FILE: a plugin is started from it in the place of the one

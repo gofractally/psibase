@@ -54,9 +54,11 @@ pub trait Site: Send + Sync {
 /// What asking for an app's client plugin AGAIN came to
 /// ([`Apps::plugin_again`]).
 pub enum Again {
-    /// Still the file that runs. The block the answer says it is of (0:
-    /// it says none).
-    Same { block: u32 },
+    /// Still the file that runs. The tag its site gives it NOW: the one
+    /// that was sent, where the node said "not modified"; the answer's,
+    /// where the same bytes came under another tag. And the block the
+    /// answer says it is of (0: it says none).
+    Same { etag: Option<String>, block: u32 },
     /// Another file: its bytes, and what is to be remembered of them once
     /// a plugin was started from them ([`Apps::runs`]).
     Other { bytes: Vec<u8>, running: Running },
@@ -214,11 +216,12 @@ impl Apps {
         let answered = self.fetch(service, PLUGIN_FILE, was.etag.as_deref(), at_least)?;
         let block = answered.block;
         let Some((bytes, etag)) = answered.file else {
-            return Ok(Again::Same { block });
+            let etag = was.etag;
+            return Ok(Again::Same { etag, block });
         };
         let hash: [u8; 32] = Sha256::digest(&bytes).into();
         if hash == was.hash {
-            return Ok(Again::Same { block });
+            return Ok(Again::Same { etag, block });
         }
         let running = Running {
             hash,
@@ -236,9 +239,14 @@ impl Apps {
     }
 
     /// The file `service`'s client plugin runs from is still the app's as
-    /// of `block` (an answer said "the same").
-    pub fn same_as_of(&self, service: &str, block: u32) {
+    /// of `block`, and its site gives it the tag `etag` now (an answer
+    /// said "the same": [`Again::Same`]). THE TAG HELD IS REPLACED: where
+    /// the site was stored again with the bytes it had, the next ask sends
+    /// the new tag, and the node can say "not modified" again. With the
+    /// old one it would send the whole file at every ask from then on.
+    pub fn same_as_of(&self, service: &str, etag: Option<String>, block: u32) {
         if let Some(running) = self.running.lock().unwrap().get_mut(service) {
+            running.etag = etag;
             running.as_of = running.as_of.max(block);
         }
     }
@@ -465,17 +473,39 @@ pub(crate) mod tests {
 
         // Still that file: the node says so with no body and no block.
         sites.at(60);
-        let again = apps.plugin_again("shop", 57);
-        assert!(matches!(again, Ok(Again::Same { block: 0 })));
+        let Ok(Again::Same { etag, block: 0 }) = apps.plugin_again("shop", 57) else {
+            panic!("the same file, of no block");
+        };
+        assert_eq!(etag.as_deref(), Some("v1"));
         assert_eq!(sites.asked(), [plugin_asked("shop", Some("v1"), 57)]);
         assert_eq!(apps.running("shop"), Some(started.clone()));
 
         // The same bytes under another tag (the site was stored again):
-        // the whole file comes, and it is still the file that runs.
+        // the whole file comes, it is still the file that runs, and the
+        // answer names the tag it has now.
         sites.has("shop", "/client/client-plugin.wasm", &one, Some("v1b"));
-        let again = apps.plugin_again("shop", 0);
-        assert!(matches!(again, Ok(Again::Same { block: 60 })));
+        let Ok(Again::Same { etag, block: 60 }) = apps.plugin_again("shop", 0) else {
+            panic!("the same file, of block 60");
+        };
+        assert_eq!(etag.as_deref(), Some("v1b"));
         assert_eq!(sites.asked(), [plugin_asked("shop", Some("v1"), 0)]);
+        assert_eq!(apps.running("shop"), Some(started.clone()));
+        // Whoever is told "the same" says so: the tag held is replaced
+        // and the block only grows. The next ask sends the new tag, and
+        // the node says "not modified" to it.
+        apps.same_as_of("shop", etag, 60);
+        apps.same_as_of("shop", Some("v1b".to_string()), 44);
+        let started = Running {
+            etag: Some("v1b".to_string()),
+            as_of: 60,
+            ..started
+        };
+        assert_eq!(apps.running("shop"), Some(started.clone()));
+        let Ok(Again::Same { etag, block: 0 }) = apps.plugin_again("shop", 0) else {
+            panic!("the same file, of no block");
+        };
+        assert_eq!(etag.as_deref(), Some("v1b"));
+        assert_eq!(sites.asked(), [plugin_asked("shop", Some("v1b"), 0)]);
 
         // Other bytes: another file, with what is to be remembered of it
         // once it runs.
@@ -493,7 +523,7 @@ pub(crate) mod tests {
         apps.runs("shop", running);
         assert_eq!(apps.running("shop"), Some(is));
         let again = apps.plugin_again("shop", 0);
-        assert!(matches!(again, Ok(Again::Same { block: 0 })));
+        assert!(matches!(again, Ok(Again::Same { block: 0, .. })));
         assert_eq!(sites.asked().len(), 2);
 
         // A node that cannot be reached is no answer.

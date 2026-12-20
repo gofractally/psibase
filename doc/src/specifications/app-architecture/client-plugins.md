@@ -1030,7 +1030,10 @@ changed, the host notes it, and the file is asked for when somebody next arrives
     so it keeps the plugin it started. A file that is gone (the node's 404) is no answer
     there: what runs keeps running. A plugin of a `--dev` directory is a file on disk,
     which nothing tells of: it is read again at every entry, and the node is asked nothing
-    for it.
+    for it. The terminal compares the bytes that came with those that run (the browser goes
+    by the tag alone, and starts a whole file that came under another tag). Where they are
+    the same bytes under another tag, that tag is the one held from then on: the next ask
+    is answered with a 304 again, and not with the whole file at every ask.
 
 ## The hosts
 
