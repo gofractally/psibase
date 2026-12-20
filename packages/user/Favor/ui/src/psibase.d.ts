@@ -17,6 +17,11 @@ export function clientPlugin<M = Record<string, { args: object; result: unknown 
 export const account: { signIn(): Promise<void> };
 /** Whether this page is the top of its own tab (not in the dock's frame). */
 export function ownsTab(): boolean;
+/**
+ * An app is used in Home, never at its own address: at the top of its tab the tab is handed to Home with this app open
+ * at the same place, and `true` says the page is leaving and does nothing more. In a frame: `false`.
+ */
+export function onlyInHome(): boolean;
 /** An app's page in the dock (packages/user/Supervisor/DOCK-APPS.md). */
 export const dock: {
     app: string;
