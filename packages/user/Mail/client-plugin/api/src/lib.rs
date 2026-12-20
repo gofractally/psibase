@@ -73,8 +73,11 @@ pub struct Outbox {
 
 /// ON THE DEVICE ONLY: the letters the account opened here. Nothing of it
 /// is sent anywhere, so opening a letter signs nothing and tells nobody.
+/// The row is the account's BY ITS NUMBER, as [`FirstSeen`]'s is: what was
+/// opened is opened whichever way the host writes the account.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct ReadState {
+    /// The text of the account's number.
     pub user: String,
     pub ids: Vec<Vec<u8>>,
 }

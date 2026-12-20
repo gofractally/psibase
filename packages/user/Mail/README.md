@@ -34,7 +34,8 @@ sealed.
              in_reply_to: Option<bytes(16)> }
     Sealed { to_box: bytes, own_box: bytes }     // one letter, two boxes
     Outbox { letters: Vec<Sealed> }              // the file apps/mail/to/<receiver>; the oldest first
-    ReadState { user, ids: Vec<bytes> }          // on the device only
+    ReadState { user (the text of the account's number),
+                ids: Vec<bytes> }                // on the device only
     FirstSeen { user (the text of the account's number),
                 inbox, sent: Vec<Seen { who: u64, id: bytes, ms: u64 }> }   // on the device only
 
@@ -44,6 +45,10 @@ sent) or makes a notice of the badge, it counts as the earlier of that time
 and when this device first saw the letter (`FirstSeen`), so a letter dated in
 the future is a letter first seen now and is on top only until a newer one
 comes. Two devices of one account may order such a letter differently.
+
+Known limit: letters dated ahead that a device first sees at one read, and
+whose ids start with the same 20 bits, share one notice of the badge. The
+count is the truth; a notice may stand for more than one letter.
 
 A box is `eph[33] || AES-256-GCM(pssz(Letter))` as `psibase_app_keys::seal_to`
 makes it, bound to the network, the account it is for, the app `mail` and a
