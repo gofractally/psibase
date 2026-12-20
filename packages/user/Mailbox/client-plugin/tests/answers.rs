@@ -8,6 +8,7 @@ use mailbox_client_plugin::{
     link_query, links_query, read_link, read_links, read_sent, read_slots, sent_query, slots_query,
     Pages,
 };
+use psibase_names::MAX_ACCOUNT_NAME_LENGTH;
 
 const ROOT: &str = "017012200909090909090909090909090909090909090909090909090909090909090909";
 
@@ -25,7 +26,23 @@ fn only_names_go_into_a_query() {
         .unwrap()
         .contains("links(accounts: [\"bob\", \"carol\"])"));
     assert!(links_query(&[]).unwrap().contains("links(accounts: [])"));
-    for bad in ["Bob", "a\"b", "a b", "a.b", "a\\", "waytoolongaccountname"] {
+    // A name is as long as the rule for names says and no longer: the
+    // longest goes into every query, one character more into none.
+    let longest = "a".repeat(MAX_ACCOUNT_NAME_LENGTH as usize);
+    let too_long = format!("{longest}a");
+    assert!(slots_query(&longest)
+        .unwrap()
+        .contains(&format!("mySlots(after: \"{longest}\")")));
+    assert!(sent_query(&longest)
+        .unwrap()
+        .contains(&format!("sentSlot(to: \"{longest}\")")));
+    assert!(link_query(&longest)
+        .unwrap()
+        .contains(&format!("link(account: \"{longest}\")")));
+    assert!(links_query(&["bob".into(), longest.clone()])
+        .unwrap()
+        .contains(&format!("links(accounts: [\"bob\", \"{longest}\"])")));
+    for bad in ["Bob", "a\"b", "a b", "a.b", "a\\", &too_long] {
         assert!(
             slots_query(bad).is_err()
                 && sent_query(bad).is_err()
