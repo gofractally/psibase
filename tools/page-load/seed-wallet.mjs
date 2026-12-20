@@ -38,6 +38,12 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+// What an action returned, from a pushed transaction's trace. (A new tokens
+// token's number is read there: the query that lists an account's tokens
+// answers that account's session only, and this script has none.) The trace
+// names the sender by its number, which is not the name where the name is
+// hashed: names.mjs.
+import { returned } from "./names.mjs";
 
 const args = process.argv.slice(2);
 const opt = (name, fallback) => {
@@ -87,22 +93,6 @@ const push = (actions, sign = true, traced = false) => {
     }
     fs.unlinkSync(file);
     return traced ? JSON.parse(out) : undefined;
-};
-// What `sender`'s action `method` returned, from a pushed transaction's
-// trace. (A new tokens token's number is read here: the query that lists
-// an account's tokens answers that account's session only, and this
-// script has none.)
-const returned = (trace, sender, method) => {
-    const walk = (x) => {
-        if (!x || typeof x !== "object") return undefined;
-        if (x.action?.sender === sender && x.action?.method === method && x.retval != null) return x.retval;
-        for (const v of Object.values(x)) {
-            const found = walk(v);
-            if (found !== undefined) return found;
-        }
-        return undefined;
-    };
-    return walk(trace);
 };
 const pushAll = (actions, what) => {
     for (let i = 0; i < actions.length; i += BATCH) push(actions.slice(i, i + BATCH));
