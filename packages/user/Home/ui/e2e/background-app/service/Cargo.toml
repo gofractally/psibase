@@ -51,9 +51,10 @@ Ipfs = "0.29.0"
 Supervisor = "0.29.0"
 Transact = "0.29.0"
 
-[lib]
-crate-type = ["cdylib", "rlib"]
-
+# NO `[lib] crate-type` (a library, as every service of the tree is): with "cdylib" cargo writes a module of its own
+# at <target>/wasm32-wasip1/release/stampcard1.wasm, the very file cargo-psibase writes the finished service to. The
+# second run of the packaging then finds cargo's bare library there (no `called`, no `start`), takes it for the
+# service it made before, and packs that.
 [dependencies]
 psio = { path = "../../../../../../../external/psio/rust/psio" }
 psibase = { path = "../../../../../../../rust/psibase", version = "0.29.0" }
