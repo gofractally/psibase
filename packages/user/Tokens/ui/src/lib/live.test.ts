@@ -35,12 +35,15 @@ vi.mock("./plugin", () => ({
 
 import { figuresQuery } from "../generated/figures.pql";
 import { groupsQuery } from "../generated/groups.pql";
+import { ownNamesQuery } from "../generated/ownNames.pql";
+import { tokenListQuery } from "../generated/tokenList.pql";
 import { tokensQuery } from "../generated/tokens.pql";
 import { walletQuery } from "../generated/wallet.pql";
 import { figuresOfAnswer } from "../hooks/use-groups";
 import { tokenOfAnswer, walletOfAnswer } from "../hooks/use-live-wallet";
 import { rowsOf, zGroups } from "./groups";
 import { LINGER_MS, watchLive, written } from "./live";
+import { firstShown, tokensOf, zTokenList } from "./token-list";
 
 const fixture = (name: string) => new Uint8Array(fs.readFileSync(path.resolve(__dirname, "../fixtures", `${name}.bin`)));
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
@@ -232,6 +235,62 @@ describe("the token list, of an answer", () => {
         const { rows, more } = figuresOfAnswer(read.data.figures);
         expect(more).toBe(false);
         expect(rows.map((row) => [row.token.id, row.token_name, row.figures[0].figure])).toEqual([[1, "psi", "100.0000"]]);
+    });
+});
+
+describe("the person's own list of their tokens, of an answer", () => {
+    const listOf = (name: string) => {
+        const read = tokenListQuery.read(fixture(name));
+        if (read.kind !== "data" || !read.data?.tokenList) throw new Error("not data");
+        return zTokenList.parse(written(read.data.tokenList));
+    };
+
+    // The fault this catches: the page's query asking otherwise than the
+    // plugin's own test did for the same file (a member the plugin does
+    // not have, the search not sent), or an answer's records not read as
+    // the plugin's.
+    it("is the tokens as the plugin lists them: one list, by their numbers, no line of zeros", () => {
+        expect(hex(tokenListQuery.request({ search: "" }))).toBe(hex(fixture("tokenList.request")));
+        const list = listOf("tokenList.answer");
+        expect([list.by_issuer, list.searchable, list.more, list.no_match]).toEqual([false, false, false, ""]);
+        expect(list.groups.map((group) => [group.issuer, group.folded])).toEqual([["", false]]);
+        expect(tokensOf(list).map((row) => [row.token.id, row.token_name, row.own_name, row.route])).toEqual([
+            [1, "psi", "", "/token/1"],
+            [5, "psi.b2612201530", "", "/token/5"],
+            [7, "bob.gold", "", "/token/7"],
+        ]);
+        // (A balance: "Yours" alone. What psi keeps for the user: "Held for you" alone.)
+        expect(tokensOf(list).map((row) => row.figures.map((figure) => [figure.id, figure.figure]))).toEqual([
+            [["yours", "98.0000"]],
+            [["held-for-you", "90,000.0000"]],
+            [["yours", "1.2500"]],
+        ]);
+        expect(firstShown(list)?.token.id).toBe(1);
+    });
+
+    // The fault this catches: the list drawn in an order or under names
+    // of the page's own once the person arranged it (the plugin's answer
+    // is the order, the names and the groups).
+    it("is as the person arranged it: gold first, by issuer, the bond under the name they gave it", () => {
+        const list = listOf("tokenList.arranged.answer");
+        expect(list.by_issuer).toBe(true);
+        expect(list.groups.map((group) => [group.issuer, group.folded, group.tokens.map((row) => row.token.id)])).toEqual([
+            ["bob", false, [7]],
+            ["psi", false, [1, 5]],
+        ]);
+        expect(tokensOf(list).map((row) => [row.own_name, row.token_name])).toEqual([
+            ["", "bob.gold"],
+            ["", "psi"],
+            ["Roof fund", "psi.b2612201530"],
+        ]);
+        expect(firstShown(list)?.token.id).toBe(7);
+    });
+
+    it("has the person's own names for the tokens asked about, in the order asked", () => {
+        expect(hex(ownNamesQuery.request({ tokens: [5, 1] }))).toBe(hex(fixture("ownNames.request")));
+        const read = ownNamesQuery.read(fixture("ownNames.answer"));
+        if (read.kind !== "data") throw new Error("not data");
+        expect(read.data?.ownNames).toEqual(["Roof fund", ""]);
     });
 });
 

@@ -330,18 +330,37 @@ const waitingRows = (page) => rows(main(page), "held-for-you", { what: "waiting"
 const sentRows = (page) => rows(main(page), "held-by-you", { what: "waiting" });
 /** What somebody keeps for the user (not fuel, not a payment that waits): rows under HELD FOR YOU. */
 const holdingRows = (page) => rows(main(page), "held-for-you", { what: "holding" });
-/** One of a token's three figures on its row of the list: "held-for-you", "held-by-you". */
+/** One of a token's figures on its row of the list: "amount" (yours), "held-for-you", "held-by-you". */
 const rowFigure = (page, id, which) => tokenRow(page, id).locator(`[data-testid="token-${which}"]`);
+/**
+ * That figure of a token is NOT on its row, which is there: the list has
+ * a line only for what is not zero (gofractally/psibase#2848).
+ */
+const noFigure = async (page, id, which, timeout = T) => {
+    await tokenRow(page, id).waitFor({ timeout });
+    await rowFigure(page, id, which).waitFor({ state: "detached", timeout });
+};
 const card = (page, title) => main(page).locator(`[data-testid="${PARTS[title]}"]`);
 /** That part is not on the screen (any more). */
 const none = (page, title, timeout = T) => card(page, title).waitFor({ state: "detached", timeout });
 /**
- * "N tokens" as the home screen counts them: `own` of this script's, and
- * the network's token on a chain that has one (a sign-up starts with it).
+ * The home screen lists exactly this many tokens: `own` of this script's,
+ * and the network's token on a chain that has one (a sign-up starts with
+ * it). It says no number of them (a count at the top read as a balance:
+ * gofractally/psibase#2848), so the rows are counted.
  */
-const tokensText = (own) => {
+const listsTokens = async (page, own, timeout = T) => {
     const n = own + (PSI ? 1 : 0);
-    return n === 1 ? "1 token" : `${n} tokens`;
+    const rows = main(page).locator('[data-testid="token-row"]');
+    const until = Date.now() + timeout;
+    let seen = await rows.count();
+    while (seen !== n && Date.now() < until) {
+        await page.waitForTimeout(100);
+        seen = await rows.count();
+    }
+    if (seen !== n) throw new Error(`${seen} tokens are listed, not ${n}`);
+    const said = (await main(page).innerText()).match(/\b\d+ tokens?\b/);
+    if (said) throw new Error(`the home screen counts the tokens: "${said[0]}"`);
 };
 /** The banner of the home screen: the newest transfer that needs a decision. */
 const banner = (page) => main(page).locator('[data-testid="banner"]');
@@ -555,11 +574,13 @@ if (PSI) {
         if (!psiLabel || /^Token #/.test(psiLabel)) throw new Error(`the network's token is listed as "${psiLabel}"`);
         await row.locator('[data-testid="token-amount"]').getByText("100.0000", { exact: true }).waitFor({ timeout: T });
         if (await row.locator('[data-testid="token-waiting"]').count()) throw new Error(`the row says something waits: "${(await row.locator('[data-testid="token-waiting"]').innerText()).replace(/\s+/g, " ").trim()}"`);
-        // The row's three figures: yours 100.0000; held by you, nothing; and held for you whatever of the fuel
-        // the billing service keeps in escrow (the invite's fuel is a credit with it, which the row does not count:
-        // 0.0000 was seen).
-        const heldForYou = units4((await row.locator('[data-testid="token-held-for-you"]').innerText()).trim());
-        await row.locator('[data-testid="token-held-by-you"]').getByText("0.0000", { exact: true }).waitFor({ timeout: T });
+        // The row's figures: yours 100.0000; held by you, nothing, so no line of it; and held for you whatever of
+        // the fuel the billing service keeps in escrow (the invite's fuel is a credit with it, which the row does not
+        // count: nothing was seen, and then the row has no line of that either).
+        const held = row.locator('[data-testid="token-held-for-you"]');
+        const heldForYou = (await held.count()) ? units4((await held.innerText()).trim()) : 0;
+        if ((await held.count()) && heldForYou === 0) throw new Error("the row has a line for nothing held for the account");
+        await noFigure(page, PSI, "held-by-you");
         if (await banner(page).count()) throw new Error(`something waits for a decision: "${(await banner(page).first().innerText()).replace(/\s+/g, " ").slice(0, 120)}"`);
         return `held for it (fuel in escrow) at sign-up: ${amount4(heldForYou)} ${psiLabel}; ${await snap(b, "new-account")}`;
     });
@@ -716,7 +737,7 @@ await step("3a.3", "A mints 1000 and the home screen lists the token with 1,000.
     await toast(page, "Minted into your balance");
     await nav(page, "Wallet");
     await tokenRow(page, token).getByText("1,000.0000", { exact: true }).waitFor({ timeout: T });
-    await see(page, tokensText(1));
+    await listsTokens(page, 1);
     await see(page, "Nothing is waiting for you");
     if (a.loads) throw new Error(`the page was loaded again ${a.loads} time(s)`);
     return await snap(a, "home-minted");
@@ -1207,8 +1228,9 @@ await step("3c.3a", "A creates and mints a second token and sends B 3 of it", a,
 await liveStep("3c.3", "the transfer of the DIFFERENT token waits for B, live: it is on B's list with nothing in its balance; B has not accepted that token, so B has no setting for it yet; B accepts the token by itself (no payment), then refuses it, which leaves what waits alone, and declines it; then it is off the list", b, async (page, { reloaded } = {}) => {
     const row = tokenRow(page, other);
     await rowFigure(page, other, "held-for-you").getByText("3", { exact: true }).waitFor({ timeout: T });
-    if ((await row.locator('[data-testid="token-amount"]').innerText()).trim() !== "0") throw new Error("the other token went straight into B's balance");
-    await see(page, tokensText(2));
+    // (None of it is B's own yet: the row has no line for B's balance.)
+    if (await row.locator('[data-testid="token-amount"]').count()) throw new Error(`the other token went straight into B's balance: ${(await row.locator('[data-testid="token-amount"]').innerText()).trim()}`);
+    await listsTokens(page, 2);
     if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
     const file = await snap(b, "other-token-waits");
     await row.click();
@@ -1240,7 +1262,7 @@ await liveStep("3c.3", "the transfer of the DIFFERENT token waits for B, live: i
     await main(page).locator('[data-testid="rejected-tokens"]').getByRole("link", { name: `${tn(other)}`, exact: true }).waitFor({ timeout: T });
     await nav(page, "Wallet");
     // A token B refuses, has none of, and of which nothing waits is not one of B's tokens.
-    await see(page, tokensText(1));
+    await listsTokens(page, 1);
     if (await tokenRow(page, other).count()) throw new Error("a token B refuses is listed among B's tokens");
     return file;
 });
@@ -1312,9 +1334,9 @@ await step("3f.1", "the wallet has four places and none of them is for holding t
     }
     await nav(page, "Wallet");
     // (The network's token, where there is one, says what fuel is held.)
-    // The row's three figures: nothing is held for B, and B holds nothing for others.
-    await rowFigure(page, token, "held-for-you").getByText("0.0000", { exact: true }).waitFor({ timeout: T });
-    await rowFigure(page, token, "held-by-you").getByText("0.0000", { exact: true }).waitFor({ timeout: T });
+    // The row's figures: nothing is held for B, and B holds nothing for others, so it has a line of neither.
+    await noFigure(page, token, "held-for-you");
+    await noFigure(page, token, "held-by-you");
     await openToken(page, token);
     // The token's screen has its three groups, each saying the user's
     // part in it; the two that hold nothing are one line each, no table.
@@ -1368,8 +1390,11 @@ await step("3h.1", "one page for a desk and for a phone: wide, the four places a
         // Its "Change" opens where that is changed.
         await figures.getByRole("button", { name: "Change" }).click();
         await page.locator('#token-auto-accept[aria-checked="true"]').waitFor({ timeout: T });
-        // The list beside it shows the token's three figures.
-        for (const which of ["amount", "held-for-you", "held-by-you"]) await beside.locator(`[data-testid="token-row"][data-token="${token}"] [data-testid="token-${which}"]`).waitFor({ timeout: T });
+        // The list beside it shows the token's figures: B's own balance, and
+        // no line for what is nothing (nothing is held for B or by B: 3h).
+        await beside.locator(`[data-testid="token-row"][data-token="${token}"] [data-testid="token-amount"]`).waitFor({ timeout: T });
+        for (const which of ["held-for-you", "held-by-you"])
+            if (await beside.locator(`[data-testid="token-row"][data-token="${token}"] [data-testid="token-${which}"]`).count()) throw new Error(`wide: the list has a line of zeros (${which})`);
         // Under the list, the way to the tokens the account issues.
         await beside.locator('[data-testid="issued-tokens"]').getByRole("link", { name: "Create a token" }).waitFor({ timeout: T });
     };
@@ -1977,7 +2002,7 @@ await step("3j.1", "the plugin's helpers: B's balances with what is needed to sh
         // list is not on it (step 3h.1), so the walk goes there first, as
         // every other check of that figure does.
         await nav(page, "Wallet");
-        await rowFigure(page, token, "held-for-you").getByText("0.0000", { exact: true }).waitFor({ timeout: T });
+        await noFigure(page, token, "held-for-you");
         b.loads = 0;
         return file;
     });
@@ -2049,7 +2074,7 @@ const acceptance = async (id, label, p, fn) => {
                 try {
                     asKeeper("transfer", { token_id: token, from: escrow(keeper, B, LOCKED), to: own(keeper), amount: { value: 20000 }, memo: "back", data: "", flags: 0, terms: 0 });
                     await nav(page, "Wallet");
-                    await rowFigure(page, token, "held-for-you").getByText("0.0000", { exact: true }).waitFor({ timeout: T });
+                    await noFigure(page, token, "held-for-you");
                 } catch (e) {
                     console.log(`     (the keeper's 2 could not be taken back: ${e.message.split("\n")[0]})`);
                 }

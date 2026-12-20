@@ -1,15 +1,20 @@
 import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+// (The node's library, which a page is given by its host: the list's
+// calls to the wallet's plugin go through it, and nothing here calls.)
+vi.mock("@psibase/common-lib", () => ({ account: {}, clientPlugin: () => ({}) }));
 
 import { iconOf } from "../lib/host";
 import type { Wallet } from "../lib/schemas";
 import { iconShownFor } from "../lib/wallet";
-import { figuresOf, piecesOf, rowsOf, withTyped, zForm, zGroups, zPluginToken } from "../lib/groups";
+import { piecesOf, rowsOf, withTyped, zForm, zGroups, zPluginToken } from "../lib/groups";
+import { type TokenList, tokensOf, zTokenList } from "../lib/token-list";
 import { BalanceGroups, GroupNotes, GroupTitle } from "./balance-groups";
 import { ICON_BOX, TokenIcon } from "./token-icon";
-import { TokenList } from "./token-list";
+import { Summary, YourTokens } from "./token-list";
 
 // THE CASES, AS A PAGE IS GIVEN THEM. The file is the plugin's records in
 // psio's plain JSON (every integer a bare number, bytes an array of
@@ -31,7 +36,7 @@ const asAPageGetsIt = (text: string): unknown =>
     );
 const cases = asAPageGetsIt(
     readFileSync(new URL("../../../client-plugin/tests/view-cases.json", import.meta.url), "utf8"),
-) as { groups: unknown; figures: unknown; forms: unknown };
+) as { groups: unknown; figures: unknown; listed: unknown; forms: unknown };
 
 // THE CASES EVERY VIEW IS HELD TO (../client-plugin/tests/view-cases.json,
 // made by the client plugin's own test from its own functions): the page
@@ -83,11 +88,13 @@ type GroupsCase = {
 };
 const GROUPS = cases.groups as unknown as GroupsCase[];
 const FIGURES = cases.figures as unknown as { name: string; row: unknown; says: string[] }[];
+const LISTED = cases.listed as unknown as { name: string; list: unknown; says: string[]; says_not: string[] }[];
 
 describe("one token's balances in three groups, as the plugin answers them", () => {
     it("has the cases of every kind of row", () => {
         expect(GROUPS.length).toBeGreaterThanOrEqual(16);
         expect(FIGURES.length).toBeGreaterThanOrEqual(14);
+        expect(LISTED.length).toBeGreaterThanOrEqual(15);
     });
 
     it.each(GROUPS.map((c) => [c.name, c] as const))("shows every word of: %s", (_, c) => {
@@ -297,16 +304,16 @@ describe("a token's icon", () => {
     // that is there only because something waits.
     it("is the lettered disc on the list's row of a token that waits, and the image on an accepted one's", () => {
         g.window = { location: { href: "https://tokens.open.localhost:8080/" } };
-        const c = FIGURES[0];
-        const { rows } = figuresOf({ edges: [{ node: c.row }], pageInfo: { hasNextPage: false } });
-        const row = { ...rows[0], token: { ...rows[0].token, icon: token(HANDLE).icon, issuer: "mallory" } };
+        const answered = zTokenList.parse(LISTED[0].list);
+        const first = tokensOf(answered)[0];
+        const row = { ...first, token: { ...first.token, icon: token(HANDLE).icon, issuer: "mallory" } };
         const list = (accepted: boolean) =>
             renderToStaticMarkup(
                 <MemoryRouter>
-                    <TokenList
+                    <YourTokens
                         wallet={{ tokens: [row.token], balances: [{ tokenId: row.token.id, accepted }] } as unknown as Wallet}
                         user="alice"
-                        rows={[row]}
+                        list={{ ...answered, groups: [{ ...answered.groups[0], tokens: [row] }] }}
                     />
                 </MemoryRouter>,
             );
@@ -320,23 +327,112 @@ describe("a token's icon", () => {
     });
 });
 
-describe("the list of tokens, as the plugin answers it", () => {
-    it.each(FIGURES.map((c) => [c.name, c] as const))("shows the three figures of: %s", (_, c) => {
-        const { rows } = figuresOf({ edges: [{ node: c.row }], pageInfo: { hasNextPage: false } });
-        const markup = renderToStaticMarkup(
+describe("the person's list of tokens, as the plugin answers it", () => {
+    /** A case's list, as the page holds it. */
+    const read = (at: number) => zTokenList.parse(LISTED[at].list);
+    const drawnList = (list: TokenList, side = false) =>
+        renderToStaticMarkup(
             <MemoryRouter>
-                <TokenList wallet={NO_WALLET} user="alice" rows={rows} />
+                <YourTokens wallet={NO_WALLET} user="alice" list={list} side={side} />
             </MemoryRouter>,
         );
-        const text = words(markup);
-        for (const said of c.says) expect(text).toContain(words(said));
-        // Always the three, under the plugin's labels, in its order.
-        expect([...markup.matchAll(/data-figure="([^"]*)"/g)].map((m) => m[1])).toEqual([
-            "yours",
-            "held-for-you",
-            "held-by-you",
-        ]);
-        expect(markup).toContain(`href="/token/${rows[0].token.id}"`);
+
+    // FAULT: a line of zeros under a token ("Held by you 0.0000"), or a
+    // figure the page works out or leaves out by a rule of its own.
+    it.each(LISTED.map((c) => [c.name, c] as const))("shows a figure only for what is not zero: %s", (_, c) => {
+        const list = zTokenList.parse(c.list);
+        const row = tokensOf(list)[0];
+        for (const markup of [drawnList(list), drawnList(list, true)]) {
+            const text = words(markup);
+            for (const said of c.says) expect(text).toContain(words(said));
+            for (const label of c.says_not) expect(text).not.toContain(label);
+            // The plugin's figures, under its labels, in its order: no other.
+            expect([...markup.matchAll(/data-figure="([^"]*)"/g)].map((m) => m[1])).toEqual(
+                row.figures.map((figure) => figure.id),
+            );
+            expect(row.figures.every((figure) => !figure.zero)).toBe(true);
+            expect(markup).toContain(`href="/token/${row.token.id}"`);
+        }
+    });
+
+    // FAULT: a number at the top that reads as a balance ("3 tokens").
+    it("has no count of the tokens", () => {
+        const markup = renderToStaticMarkup(
+            <>
+                <Summary wallet={{ pending: [], morePending: false } as unknown as Wallet} user="alice" />
+                <MemoryRouter>
+                    <YourTokens wallet={NO_WALLET} user="alice" list={read(1)} />
+                </MemoryRouter>
+            </>,
+        );
+        expect(words(markup)).toContain("Nothing is waiting for you");
+        expect(words(markup)).not.toMatch(/\d+ tokens?\b/);
+    });
+
+    // FAULT: a person's own name standing FOR the token: a name anybody
+    // can type ("psi") shown with no unique name beside it.
+    it("shows a person's own name with the token's unique name under it", () => {
+        const named = read(LISTED.length - 1);
+        const row = tokensOf(named)[0];
+        expect(row.own_name).not.toBe("");
+        const markup = drawnList(named);
+        const own = markup.match(/data-testid="token-own-name"[^>]*>([^<]*)</)?.[1];
+        expect(own).toBe(row.own_name);
+        const unique = markup.slice(markup.indexOf('data-testid="token-unique"'));
+        expect(words(unique.slice(unique.indexOf(">") + 1, unique.indexOf("</div>")))).toBe(row.token_name);
+        // And a token with no name of the person's own: its unique name alone.
+        expect(drawnList(read(0))).not.toContain("token-own-name");
+    });
+
+    const grouped = (folded: boolean, searchable = false) => {
+        const one = read(1);
+        const row = tokensOf(one)[0];
+        const other = { ...row, token: { ...row.token, id: 9, issuer: "#lahl5g6q6hxia" }, token_name: "#lahl5g6q6hxia.gold", route: "/token/9" };
+        return {
+            ...one,
+            by_issuer: true,
+            searchable,
+            groups: [
+                { issuer: row.token.issuer, folded, tokens: [row] },
+                { issuer: "#lahl5g6q6hxia", folded: false, tokens: [other] },
+            ],
+        };
+    };
+
+    it("draws each issuer's group under its issuer, whole, and none of a folded group's tokens", () => {
+        const open = drawnList(grouped(false));
+        expect(open).toContain('aria-pressed="true"');
+        expect([...open.matchAll(/data-issuer="([^"]*)"/g)].map((m) => m[1])).toEqual(["psi", "#lahl5g6q6hxia"]);
+        // (Each with its mark, whole, marked as a name: a readable one, and
+        // one the host has no spelling for, as the text of its number.)
+        expect(open).toContain('<b class="font-medium" data-name="true">@psi</b>');
+        expect(open).toContain('<b class="font-medium" data-name="true">@#lahl5g6q6hxia</b>');
+        expect(open.match(/aria-expanded="true"/g)).toHaveLength(2);
+        expect(open.match(/data-testid="token-row"/g)).toHaveLength(2);
+
+        const folded = drawnList(grouped(true));
+        expect(folded).toContain('aria-expanded="false"');
+        expect(folded.match(/data-testid="token-row"/g)).toHaveLength(1);
+        expect(folded).toContain('href="/token/9"');
+        expect(folded).not.toContain('href="/token/1"');
+    });
+
+    it("has the box to find a token in only where the plugin says the list is long enough", () => {
+        expect(drawnList(grouped(false))).not.toContain("Find a token");
+        const long = drawnList(grouped(false, true));
+        expect(long).toContain('placeholder="Find a token"');
+        expect(long).toContain('aria-label="Find a token"');
+    });
+
+    it("says what the plugin says where nothing matches, and nothing of its own", () => {
+        const none = { ...read(1), groups: [], searchable: true, no_match: "No token of yours matches." };
+        expect(words(drawnList(none))).toContain("No token of yours matches.");
+        expect(words(drawnList(none))).not.toContain("You have no tokens yet");
+        const empty = { ...none, searchable: false, no_match: "" };
+        expect(words(drawnList(empty))).toContain("You have no tokens yet");
+        // (One token: nothing to arrange or to group.)
+        expect(drawnList(read(1))).not.toContain('data-testid="arrange"');
+        expect(drawnList(grouped(false))).toContain('data-testid="arrange"');
     });
 });
 

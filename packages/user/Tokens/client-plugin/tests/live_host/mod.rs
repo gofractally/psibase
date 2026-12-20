@@ -57,6 +57,9 @@ thread_local! {
     /// what it asked the host to show the user.
     static STORE: RefCell<BTreeMap<(String, Vec<u8>), Vec<u8>>> = RefCell::default();
     static PRESENTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// How many rows the plugin asked the host for, by key (`table_get`),
+    /// of each of its kept tables.
+    static TABLE_GETS: RefCell<BTreeMap<String, u32>> = RefCell::default();
     /// The host has the reads that say their block (`read`, `read_at`): a
     /// test answers each ([`reads`], [`stamped`]).
     static STAMPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -272,6 +275,7 @@ fn file(sent: Vec<Envelope>) {
             match e.method.as_str() {
                 "table_get" => {
                     let get = psio::from_pssz::<args::table_get>(&e.body).unwrap();
+                    TABLE_GETS.with(|g| *g.borrow_mut().entry(get.table.clone()).or_default() += 1);
                     let row = STORE.with(|s| s.borrow().get(&(get.table, get.key)).cloned());
                     broker::reply(plugin, e.request, OK, psio::to_pssz(&row));
                     continue;
@@ -377,6 +381,25 @@ fn one(method: &str) -> Envelope {
     let mut found = take(method);
     assert_eq!(found.len(), 1, "one {method}");
     found.remove(0)
+}
+
+/// What the host keeps of one of the plugin's kept tables: each row's key
+/// and the row, as the plugin wrote them.
+pub fn kept_rows(table: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
+    STORE.with(|s| {
+        s.borrow()
+            .iter()
+            .filter(|((of, _), _)| of == table)
+            .map(|((_, key), row)| (key.clone(), row.clone()))
+            .collect()
+    })
+}
+
+/// How many rows of one of its kept tables the plugin asked the host for
+/// by key, since the test began.
+pub fn table_gets(table: &str) -> u32 {
+    settle();
+    TABLE_GETS.with(|g| g.borrow().get(table).copied().unwrap_or(0))
 }
 
 /// The plugin, signed in as alice: its watch list read (empty) and its one
