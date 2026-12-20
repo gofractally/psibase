@@ -25,7 +25,8 @@ the service's events from the next block. `logic::view_from_snapshot` and
 `logic::apply_bodies` fold them into a `View`; after each step the view is
 written out as rows, compared with what the tables hold, and what changed
 is written in one batch and told to the views (`balance_changed`,
-`escrow_changed`, `token_changed`, then `synced(block)`). When the
+`escrow_changed`, `token_changed`, `badge_changed` where the badge is
+another, then `synced(block)`). When the
 subscription ends (the connection dropped, a fork, the node could not keep
 up) it says `stale(reason)` and subscribes again; the host answers when the
 node is reachable. Nothing polls.
@@ -361,6 +362,7 @@ SAYS is answered here, so that no view computes a word. Pure functions in
 | `amount_typed(text, token)` | an amount as typed: ".1" is "0.1", a comma only groups thousands; THE one refusal |
 | `link(route, query, root)`, `link_to(draft)`, `link_back(back, status)` | the wallet's addresses, which are the page's routes: `/`, `/send`, `/receive`, `/request`, `/invoice`, `/deposit`, `/withdraw`, `/permission-request`, `/history`, `/token/<id>` (by number; by what the token is called it is `/token?token=<label>`, never in the path), `/settings`, `/issuer`; and the return-address rule |
 | `liveness()`, event `liveness_changed` | head block, when heard, live / silent / ended / snapshot, in words |
+| `badge()`, event `badge_changed` | the app's badge (`psibase_client_plugin::badge`): `count` is how many transfers wait for the signed-in account to accept them (rows, not amounts; not what it sent, not what a keeper holds for it); a notice for each of the newest eight, "bob sent you 2.5000 psi" / "Waiting for you to accept", `id` the transfer's number, `at` its block's seconds, `path` `/history`; no memo. From the rows the tables hold, with each step of the tables; said only on a difference. Tests: `tests/badge.rs` |
 
 - An account inside a sentence is written `@name`, and the record lists
   those names (`names`): a view marks exactly those. A memo is a member of

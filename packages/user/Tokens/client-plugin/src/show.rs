@@ -1167,6 +1167,82 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
     }
 }
 
+// ---------------------------------------------------------------------
+// The badge
+
+/// WHERE A PRESS ON A NOTICE OF THE WALLET'S BADGE GOES: the place of the
+/// notice's own transfer in the wallet's page, [`badge_place`]. This is
+/// what every such place begins with (the page's route `waiting/:id`,
+/// ui/src/lib/waiting-place.ts: keep the two the same).
+pub const BADGE_PLACE: &str = "/waiting/";
+
+/// THE PLACE OF THE WAITING TRANSFER `tag` IN THE WALLET'S PAGE: its
+/// number in decimal digits, as the page holds a tag. The page shows that
+/// one transfer there with what can be done about it, does nothing by
+/// being opened, and says so where the transfer no longer waits.
+pub fn badge_place(tag: u64) -> String {
+    format!("{BADGE_PLACE}{tag}")
+}
+
+/// THE TRANSFERS OF `waiting` THAT WAIT FOR `me` TO ACCEPT THEM: those
+/// `me` is the receiver of (the account whose acceptance is what is
+/// missing), the NEWEST FIRST. Not those `me` sent, which wait for
+/// another. A waiting transfer's tag is its number in the chain's
+/// sequence: a later one has a greater tag.
+pub fn waiting_for<'a>(
+    me: &str,
+    waiting: &'a [crate::logic::PendingLine],
+) -> Vec<&'a crate::logic::PendingLine> {
+    let mut mine: Vec<&crate::logic::PendingLine> = waiting
+        .iter()
+        .filter(|transfer| !me.is_empty() && api::same_account(&transfer.debitor, me))
+        .collect();
+    mine.sort_by(|a, b| (b.tag, b.token_id, &b.creditor).cmp(&(a.tag, a.token_id, &a.creditor)));
+    mine
+}
+
+/// THE WALLET'S BADGE (`psibase_client_plugin::badge`), of the transfers
+/// that wait for the user (`for_me`: [`waiting_for`], newest first).
+///
+/// - The count is of TRANSFERS, whatever their amounts.
+/// - A notice for each of the newest: who sent how much of what, in the
+///   words of the list (`waiting_shown`: "... sent you", and the amount
+///   as the wallet writes it), and that it waits for the user, or that
+///   its token's issuer froze it. Plain text: the sender by its spelling
+///   and no `@`, since nothing marks a name in a notice. THE SENDER'S
+///   MEMO IS NOT IN IT: a notice is shown outside the wallet, among other
+///   apps' notices, and says only what the wallet itself words.
+/// - `id` is the transfer's number (its tag), `at` the seconds of the
+///   block it was sent in (the number's high half): both from the chain.
+/// - `path` is the transfer's own place in the page ([`badge_place`]).
+///
+/// `token_name`: how a token is called ([`name_of`]).
+pub fn badge(
+    for_me: &[&crate::logic::PendingLine],
+    token_name: impl Fn(u32) -> String,
+) -> psibase_client_plugin::Result<psibase_client_plugin::badge::Badge> {
+    use psibase_client_plugin::badge::{Badge, Notice, NOTICES_MAX};
+    Badge::of(
+        for_me.len() as u32,
+        for_me.iter().take(NOTICES_MAX).map(|transfer| Notice {
+            id: transfer.tag,
+            title: format!(
+                "{} sent you {}",
+                crate::names::written(&transfer.creditor),
+                amount_text(&transfer.amount, &token_name(transfer.token_id))
+            ),
+            text: if transfer.frozen {
+                "Frozen by the token's issuer"
+            } else {
+                "Waiting for you to accept"
+            }
+            .to_string(),
+            path: badge_place(transfer.tag),
+            at: tokens_core::log::seconds(transfer.tag),
+        }),
+    )
+}
+
 /// The words of a transfer that waits. `first`: the user holds none of
 /// the token and has said nothing about it, so accepting it is agreeing to
 /// its terms. `from_now_on`: the view wants "Always accept" offered.
