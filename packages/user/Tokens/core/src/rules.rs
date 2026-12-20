@@ -3533,7 +3533,7 @@ fn a_linked_row_costs_one_get_and_one_put_for_each_pair_and_an_unlinked_row_none
         )
         .unwrap();
     }
-    let mut both = |l: &mut MemLedger, sender, from: fn(u8) -> Addr, to: fn(u8) -> Addr| {
+    let both = |l: &mut MemLedger, sender, from: fn(u8) -> Addr, to: fn(u8) -> Addr| {
         let cost = |l: &mut MemLedger, kind: u8| {
             let (result, gets, writes, calls) =
                 counted(l, sender, &transfer(t, from(kind), to(kind), 3, 0));

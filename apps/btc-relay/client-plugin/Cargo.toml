@@ -1,0 +1,23 @@
+[package]
+name = "btcrelay-client-plugin"
+description = "The Bitcoin relay's client plugin (/client/client-plugin.wasm): the relay's state, kept and answered live for whoever shows it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# cdylib: the wasm file. rlib: so the tests can link it natively.
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+btcrelay-client-api = { path = "api" }
+# The service crate, for one thing: the UI event the service says, as the
+# service itself declares it.
+btcrelay = { path = "../service" }
+psibase.workspace = true
+psibase_client_plugin.workspace = true
+psio.workspace = true
+serde.workspace = true
+serde_json.workspace = true

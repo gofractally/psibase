@@ -24,11 +24,26 @@
 // accounts, each with its people, who is invited (a chip), its N of M and a
 // notice of what waits in it, with [Review].
 //
-// THIS PAGE TAKES NO APPROVAL. What waits is shown as a notice: who proposed
-// it and how many approved. [Review] opens the account's own page, where the
-// proposal is shown as its service describes it, and approved. The
-// proposer's reason is theirs, not the page's: quoted under their name,
-// never the notice's own line.
+// THIS PAGE TAKES NO APPROVAL AND SENDS NOTHING. What waits is shown as a
+// notice: what it waits for (approval; or, with the approvals it needs, to
+// be sent), who proposed it and how many approved. [Review] opens the
+// account's own page, where the proposal is shown as its service describes
+// it, approved and sent. The proposer's reason is theirs, not the page's:
+// quoted under their name, never the notice's own line.
+//
+// WHAT WAITS FOR THE PERSON'S OWN PRESS COMES FIRST. When something in the
+// person's shared accounts is theirs to approve, or has its approvals and
+// is theirs to send, the list is before the form, in the window as the page
+// opens, and stays there while the page is up. In an account, what only the
+// person can do next (their approval) comes before what is theirs to send,
+// and both before what waits for others; the [Review] of each is marked.
+// Which those are is the hooks' to say (`Waiting.yours`, `.sendable`).
+//
+// WHILE THE PAGE IS UP the form is moved from under the person by one thing
+// only: something that comes to be approved by them (it waits until they
+// answer). What comes to have its approvals while the page is up is marked
+// where the list is and moves nothing: most often the press that gave the
+// last approval sends it too, and its notice is gone again at once.
 //
 // NOTHING TYPED IS THE PERSON'S TO FIX: a name is made into what a name may
 // be as it is typed (`cleanName`, `cleanPerson`), by the facts of the rule
@@ -145,8 +160,10 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
     const card = el("div", { id: "card" });
     const invitations = el("div", { id: "invites" });
     const list = el("div", { id: "shared" });
-    /** The list is drawn before the form: something in it waited for the person's approval. */
+    /** The list is drawn before the form: something in it waited for the person's own press. */
     let listFirst = false;
+    /** The person's shared accounts were drawn: the page has opened, and what comes into them now comes while it is up. */
+    let listDrawn = false;
     // An invitation waits for the person's answer: it comes first, in the window as the page opens, not under the form.
     root.replaceChildren(invitations, card, list);
 
@@ -430,19 +447,32 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
     };
 
     /**
-     * Something that waits in a shared account: A NOTICE. Who proposed it, how many approved, and one control,
-     * [Review], which opens its own page on the account's page: there it is said in full and approved, here it is not. The
-     * proposer's reason is THEIR words: quoted, under their name, and never the notice's own line.
+     * WHAT WAITS FOR THE PERSON'S OWN PRESS: an approval that is theirs to give, or, of what has its approvals, a
+     * send that is theirs to make (or to pay for, where the account cannot). What waits for somebody else does not.
+     */
+    const mine = (one: Waiting) => one.yours || one.sendable;
+    /**
+     * IN WHAT ORDER AN ACCOUNT'S NOTICES COME: what only the person can do next (their approval of what is still
+     * short of its approvals), then what is theirs to send, which anybody of its people who may could, then what
+     * waits for others. Within each, as handed over.
+     */
+    const rank = (one: Waiting) => (one.sendable ? 1 : one.yours ? 0 : 2);
+    const inOrder = (waiting: Waiting[]) => [0, 1, 2].flatMap((place) => waiting.filter((one) => rank(one) === place));
+    /**
+     * Something that waits in a shared account: A NOTICE. What it waits for (approval; or, with the approvals it
+     * needs, to be sent), who proposed it, how many approved, and one control, [Review], which opens its own page
+     * on the account's page: there it is said in full, approved and sent, here it is not. The proposer's reason is
+     * THEIR words: quoted, under their name, and never the notice's own line.
      */
     const waitingRow = (account: string, one: Waiting) =>
         el(
             "div",
-            { class: "waiting-row", "data-waiting": String(one.id), "data-yours": String(one.yours) },
+            { class: "waiting-row", "data-waiting": String(one.id), "data-yours": String(one.yours), "data-ready": String(one.ready), "data-sendable": String(one.sendable) },
             el(
                 "div",
                 { class: "line" },
-                el("div", { class: "grow" }, el("span", { class: "what" }, "Waiting for approval"), el("small", {}, handle(one.proposer), ` · ${one.approvals} of ${one.needed} approved`)),
-                hooks.review ? button("Review", "", () => review(account, one.id), `small${one.yours ? " accept" : ""}`, false, `Review what waits in @${account}`) : null,
+                el("div", { class: "grow" }, el("span", { class: "what" }, one.ready ? "Ready to send" : "Waiting for approval"), el("small", {}, handle(one.proposer), ` · ${one.approvals} of ${one.needed} approved`)),
+                hooks.review ? button("Review", "", () => review(account, one.id), `small${mine(one) ? " accept" : ""}`, false, `Review what waits in @${account}`) : null,
             ),
             reviewProblem.has(one.id) ? el("p", { class: "bad", role: "alert" }, reviewProblem.get(one.id)) : null,
             one.reason ? el("blockquote", { class: "said", "data-said-by": one.proposer }, el("q", {}, one.reason), el("cite", {}, handle(one.proposer))) : null,
@@ -451,9 +481,15 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
     /** The person's shared accounts, as last handed over. Drawn apart from the card: an answer never touches what is being typed. */
     const drawShared = () => {
         if (!session.user || !groups.length) return list.replaceChildren();
-        // WHAT WAITS FOR THE PERSON'S APPROVAL COMES BEFORE THE FORM, in the window as it arrives. The list then stays
-        // there while the page is up: a row is not taken from under the press that answered it.
-        if (!listFirst && groups.some((group) => group.waiting.some((one) => one.yours))) {
+        // WHAT WAITS FOR THE PERSON'S OWN PRESS COMES BEFORE THE FORM, in the window. AS THE PAGE OPENS (the first
+        // time their accounts are drawn: an answer with none in it is not that yet): what is theirs to approve, and
+        // what has its approvals and is theirs to send. WHILE THE PAGE IS UP: what comes to be approved by them, as
+        // it arrives. What comes to have its approvals then does not move the form from under the person: it is
+        // marked where the list is. The list then stays where it is while the page is up: a row is not taken from
+        // under the press that answered it.
+        const moves = listDrawn ? (one: Waiting) => one.yours : mine;
+        listDrawn = true;
+        if (!listFirst && groups.some((group) => group.waiting.some(moves))) {
             listFirst = true;
             list.classList.add("first");
             root.insertBefore(list, card);
@@ -475,7 +511,7 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
                             !group.pending && mayAskSwitch(group.account) ? button("Switch", "", () => switchTo(group.account), "small") : null,
                         ),
                         group.people.length || group.invited.length ? faces(group.people, group.invited) : null,
-                        ...group.waiting.map((one) => waitingRow(group.account, one)),
+                        ...inOrder(group.waiting).map((one) => waitingRow(group.account, one)),
                     ),
                 ),
             ),

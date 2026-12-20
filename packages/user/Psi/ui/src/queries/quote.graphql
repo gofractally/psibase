@@ -1,0 +1,15 @@
+# What a payment of `$amount` psi into the pool of `$term`, made at the time
+# `$now`, would come to as that pool stands. Open while a person is typing
+# an amount into that pool's panel: the figures beside it are these.
+query ($now: UInt64!, $term: Int!, $amount: UInt64!) {
+    quote(at: $now, term: $term, amount: $amount) {
+        closing
+        room
+        fits
+        price
+        priceTiny
+        yearly
+        yearlyAtLeast
+        bonds
+    }
+}

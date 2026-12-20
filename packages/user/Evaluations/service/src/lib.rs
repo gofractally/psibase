@@ -5,6 +5,9 @@ mod helpers;
 #[allow(non_snake_case)]
 pub mod service {
     pub use crate::db::tables::*;
+    // (psibase has a `ConfigRow` of its own, with the accessors derived for
+    // it: the service means its table's)
+    pub use crate::db::tables::{ConfigRow, ConfigRowPsszAccessors, ConfigRowPsszMutAccessors};
     use crate::helpers::{self, EvaluationStatus};
     use psibase::services::evaluations::Hooks::hooks_wrapper as EvalHooks;
     use psibase::*;

@@ -1,8 +1,9 @@
 mod explorer;
 mod graphql;
-#[psibase::service(name = "btc+1")]
+#[psibase::service(name = "btc+1", query = "Query")]
 #[allow(non_snake_case)]
 pub mod service {
+    use crate::graphql::Query;
     use btcbridge::{
         AddressTable, BatchTable, ConfigTable, CustodyKeyTable, RequestTable, RevisionTable,
         SignatureTable, SigningLinkTable, UtxoTable,
@@ -50,18 +51,19 @@ pub mod service {
             });
             // `Vary: Origin` is added by the node for a sibling origin; a second one is not needed.
         }
-        // What the app's own page shows (graphql.rs): asked by the app's
-        // client plugin as the signed-in account. `user` is the visitor of
-        // the host the request was sent to: a request passed on from
-        // another app's page carries that app's visitor, and is answered
-        // as nobody.
+        // What the app's own page shows (graphql.rs), served as pql and
+        // nothing else: asked by the app's client plugin as the signed-in
+        // account. `user` is the visitor of the host the request was sent
+        // to: a request passed on from another app's page carries that
+        // app's visitor, and is answered as nobody.
         let passed_on = request
             .headers
             .iter()
             .any(|header| header.matches("X-Psibase-Via"));
         let asking = if passed_on { None } else { user };
-        if let Some(mut reply) = serve_graphql(&request, crate::graphql::Query { user: asking }) {
-            reply.headers.extend(cors);
+        // (Its replies say their own headers: any origin may read them,
+        // and what is one account's is answered by who asks, above.)
+        if let Some(reply) = serve_pql(&request, &Query { user: asking }) {
             return Some(reply);
         }
         let mut reply = answer(&request, user)?;

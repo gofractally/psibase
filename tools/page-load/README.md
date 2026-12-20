@@ -301,6 +301,20 @@ node wallet-activity.mjs --seed /tmp/page-load-seed-8563/seed.json --commit <com
 Pages of `PAGES` for this: `tokens`, `tokens-history` (first page of 25
 and one "Load more") and `www`.
 
+The seeded account's name is a prefix and random letters, so it may be a
+**hashed** name (one whose compressed form does not fit the account's number).
+The chain prints such an account as `#` and thirteen letters, in a trace and in
+the token service's answers, never as the name. `seed-home.mjs`,
+`seed-wallet.mjs` and `wallet-activity.mjs` therefore compare what the chain
+printed with the text of the name's number (`names.mjs`); what they report is
+the name as it was typed. `names.mjs` uses the tree's own coder, a `.ts` file
+that node runs as it is: these three scripts need Node 22.18 or later. Its
+tests need no chain and no `npm install`:
+
+```sh
+npm test        # node --test names.test.mjs
+```
+
 Besides the baseline's columns each run reports, per page: the requests
 before the content **by purpose** (the page's own files; supervisor and plugin
 loading; queries; the preflights of each), how many waves held a query, every
