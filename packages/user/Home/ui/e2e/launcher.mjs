@@ -425,8 +425,8 @@ await step(`1. ${A} signs up by the host's invitation and is in Home: the home s
         const card = (await storeSays(`{ app(account: "${app}") { card { account name line } } }`)).app?.card;
         if (card) named.push(card);
         else {
-            // (One of the account's apps that the store has no page for: called what the bar's own menu of apps calls it.)
-            const name = words(await page.evaluate((app) => document.querySelector(`#panel-net [data-open="${app}"]`)?.textContent ?? "", app));
+            // (One of the account's apps that the store has no page for: called what the dock itself calls it.)
+            const name = words(await page.evaluate((app) => window.__home.appNames[app] ?? "", app));
             if (name) named.push({ account: app, name, line: "", byMenu: true });
         }
     }
