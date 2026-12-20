@@ -39,6 +39,58 @@ const ANY_SELL: Ratio = Ratio {
     base: u64::MAX,
 };
 
+/// 4n where a share is not a whole number of atoms (`exit-net-entry-rounded`): THE KEPT
+/// PRODUCT AT A BUY-OUT. The pool before carol: 98,765,433 base, 10,124,999,908 quote,
+/// 100,000,000 shares. Her 1,012,499 shares cost, rounded up,
+/// ceil(98,765,433 * 1,012,499 / 10^8) = ceil(999,999.02) = 1,000,000 base (one more share
+/// would cost 1,000,001) and ceil(10,124,999,908 * 1,012,499 / 10^8) = 102,515,523 quote:
+/// the pool with her money in is 99,765,433 and 10,227,515,431 on 101,012,499 shares. The
+/// slice that buys alice out retires as many shares and puts aside, rounded down,
+/// floor(99,765,433 * 1,012,499 / 101,012,499) = 999,999 base and
+/// floor(10,227,515,431 * 1,012,499 / 101,012,499) = 102,515,522 quote. One atom of each
+/// stays; the share count is what it was; the product is set again from the reserves.
+/// The step check passes it: `state` checks every step (until 20 Dec the check called a
+/// product that moved with the share count unchanged "moved in a trade").
+#[test]
+fn a_buy_out_sets_the_product_again() {
+    let pool = |steps, faults| {
+        let m = at("exit-net-entry-rounded", steps, faults);
+        let p = &m.markets[&1];
+        (p.x, p.y, p.t, p.k)
+    };
+    // Before her the product is the one set at creation: bob's take did not move it.
+    assert_eq!(
+        pool(3, Faults::NONE),
+        (
+            98_765_433,
+            10_124_999_908,
+            100_000_000,
+            100_000_000 * 10_000_000_000
+        )
+    );
+    assert_eq!(
+        pool(4, Faults::NONE),
+        (
+            98_765_434,
+            10_124_999_909,
+            100_000_000,
+            98_765_434 * 10_124_999_909
+        )
+    );
+    let checked = state("exit-net-entry-rounded", 4);
+    assert_eq!(checked.markets[&1].k, 98_765_434 * 10_124_999_909);
+    // Planted: the slice leaves the product as the entry set it, with her money in.
+    assert_eq!(
+        pool(4, Faults::one(Fault::ProductNotSetAtExit)),
+        (
+            98_765_434,
+            10_124_999_909,
+            100_000_000,
+            99_765_433 * 10_227_515_431
+        )
+    );
+}
+
 /// actions-2.md section 7, rule 18s: T = 100,000,000 shares, 600 s,
 /// qcarry = 0: num = 50,000 * 100,000,000 * 600 = 3 * 10^15;
 /// 3 * 10^15 / (86,400 * 10^6) = 34,722 and 19,200,000,000 over.

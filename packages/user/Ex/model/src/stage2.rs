@@ -1680,7 +1680,9 @@ impl Run {
             m.t -= retired;
             // The slice is an exit: the kept product is set again from the reserves as
             // they stand now (point 6, 2), as stage 1's `exitPool` does.
-            m.k = m.x as u128 * m.y as u128;
+            if !f.has(Fault::ProductNotSetAtExit) {
+                m.k = m.x as u128 * m.y as u128;
+            }
         }
         let touched: Vec<u32> = legs.iter().map(|l| l.generation).collect();
         self.x2.slices.extend(legs);

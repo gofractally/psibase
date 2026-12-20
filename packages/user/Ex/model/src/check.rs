@@ -273,7 +273,10 @@ pub fn check_step(
         if w(a.fx).mul(t0) < w(b.fx).mul(t1) || w(a.fy).mul(t0) < w(b.fy).mul(t1) {
             return fail(format!("share value: market {id}: the pot per share fell"));
         }
-        if a.t == b.t && a.k != b.k {
+        // Stage 2 (4n): an entry that buys leavers out mints as many shares as its
+        // slice retires. It is an entry and an exit: both set the product again.
+        let bought_out = out.more.slices.iter().any(|s| s.market == *id && s.net);
+        if a.t == b.t && a.k != b.k && !bought_out {
             return fail(format!(
                 "I6: market {id}: the kept product moved in a trade"
             ));

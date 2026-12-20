@@ -1297,6 +1297,16 @@ fn queue() -> Vec<(String, Value)> {
     );
 
     out.push(
+        s2("exit-net-entry-rounded", &["4n", "18s", "I5'", "I6", "4c"], "4n where a share is not a whole number of atoms: the product is set again. Bob's take leaves the pool 98,765,433 base against 100,000,000 shares. Alice then waits with 50,000,000 shares. Carol enters in proportion with 1,000,000 base: she is minted 1,012,499 shares (one more would cost 1,000,001) and pays in what they cost rounded UP; at once as many waiting shares are retired and what they are worth is put aside for alice rounded DOWN. The share count is what it was; an atom of base and an atom of quote stay in the pool, and the pool's kept product is set again from the reserves as they then stand (an entry and an exit both set it; no trade moved it). (Planted: the slice leaves the product as the entry set it.)", QUEUE)
+            .queue_market()
+            .step("bob", take(1, BUY, 1_234_567, ANY_BUY, 0))
+            .step("alice", exit(1, 50_000_000, (0, 0)))
+            .same()
+            .step("carol", enter_in(1, 1, 1_000_000, u64::MAX))
+            .done(),
+    );
+
+    out.push(
         s2("exit-claim-payments", &["18b", "18s", "I5'", "I12", "I1'", "I13"], "Rule 18b. Before any slice a claim has nothing to pay and nothing to burn: `nothing to claim`. After the slice of the pin alice's claim pays her part of both tokens POOL -> SPOT (`data.w` = `exit`) and burns the 34,722 retired shares (QUEUE -> ISSUER, then the burn): supply = T + RETIRED before and after (I5'). A second claim in the block is `nothing to claim`. Carol has no exit: `no exit`. The row stays while shares of it wait; event 14 says its `taken` and `burnt`.", QUEUE)
             .queue_market()
             .step("alice", exit(1, 50_000_000, (0, 0)))
