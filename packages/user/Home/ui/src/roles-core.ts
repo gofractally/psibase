@@ -6,6 +6,7 @@
 //
 // WHAT AN APP IS TOLD is the account in use and the level, and NEVER THE PERSON (`appSession`): an app presents the
 // same interface whichever member is browsing.
+import { accountNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import type { Action, Level } from "./roles-hooks";
 
 /** One role entered: the account, its name for people, and the level the step into it gave. */
@@ -288,12 +289,15 @@ export const settingsOwner = (person: string, path: RolePath): { person: string;
 /** The name a device keeps a person's settings in a role under: beside the person's own, never the same. */
 export const settingsSlot = (person: string, path: RolePath): string => (path.length ? `${person}/roles/${path[path.length - 1].account}` : person);
 
-/** The role stack as Home keeps it across a reload of its page, read strictly; anything else is no stack. */
+/**
+ * The role stack as Home keeps it across a reload of its page, read strictly; anything else is no stack. (A rung is an
+ * account, by the tree's one rule for its name, packages/shared-ui/lib/account-form.ts: it may begin with a digit.)
+ */
 export const keptPath = (text: string | null): Entered[] => {
     try {
         const kept: unknown = JSON.parse(text ?? "null");
         if (!Array.isArray(kept) || kept.length > MAX_PATH) return [];
-        const ok = kept.every((s: Partial<Entered> | null) => !!s && typeof s.account === "string" && /^[a-z][a-z0-9-]{0,23}$/.test(s.account) && typeof s.name === "string" && s.name.length <= 64 && (s.level === "view" || s.level === "propose" || s.level === "approve") && (s.ownedBy === undefined || typeof s.ownedBy === "string"));
+        const ok = kept.every((s: Partial<Entered> | null) => !!s && typeof s.account === "string" && accountNamePattern.test(s.account) && typeof s.name === "string" && s.name.length <= 64 && (s.level === "view" || s.level === "propose" || s.level === "approve") && (s.ownedBy === undefined || typeof s.ownedBy === "string"));
         return ok ? (kept as Entered[]).map((s) => ({ account: s.account, name: s.name, level: s.level, ...(s.ownedBy ? { ownedBy: s.ownedBy } : {}) })) : [];
     } catch {
         return [];

@@ -1,5 +1,6 @@
 // The dock as an installed app: what is decided without a browser (pwa.ts
 // does the rest). README, "Installed as an app".
+import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 
 /** Where the installed app was when it was last put away: the dock's own address, for the next launch. */
 export const LAST_KEY = "home.pwa.last";
@@ -415,13 +416,14 @@ export const onComputer = (at: { width: "narrow" | "wide"; userAgent: string; ma
 
 /**
  * WHERE THE INSTALLED APP STARTS: where it was put away, when it is launched at its start address. Only an address of
- * an app in the dock (`/@<app>/…`), only for the installed app, only for the launch itself (not a reload, not an
- * address somebody opened). Undefined: as the address says.
+ * an app in the dock (`/@<app>/…`, the app's name by the tree's one rule: packages/shared-ui/lib/account-form.ts), only
+ * for the installed app, only for the launch itself (not a reload, not an address somebody opened). Undefined: as the
+ * address says.
  */
 export const resumeAt = (launch: { standalone: boolean; first: boolean; path: string; search: string; hash: string; last: string | null }): string | undefined => {
     if (!launch.standalone || !launch.first || launch.path !== "/" || launch.search || launch.hash) return undefined;
     const last = launch.last;
-    if (typeof last !== "string" || last.length > 2100 || !/^\/@[a-z0-9-]+\//.test(last) || last.includes("\\") || last.startsWith("//")) return undefined;
+    if (typeof last !== "string" || last.length > 2100 || !appNamePattern.test(/^\/@([^/]*)\//.exec(last)?.[1] ?? "") || last.includes("\\") || last.startsWith("//")) return undefined;
     return last;
 };
 
@@ -431,7 +433,7 @@ export const resumeAt = (launch: { standalone: boolean; first: boolean; path: st
  * which is not one of the dock's apps (the dock shows a plain line for it and frames nothing): nothing either, so
  * the installed app does not start at that line the next time.
  */
-export const lastOf = (path: string, front: string | undefined): string | null => (front && /^[a-z0-9-]+$/.test(front) && path.startsWith(`/@${front}/`) ? path.slice(0, 2100) : null);
+export const lastOf = (path: string, front: string | undefined): string | null => (front && appNamePattern.test(front) && path.startsWith(`/@${front}/`) ? path.slice(0, 2100) : null);
 
 /**
  * A NEW BUILD OF THE SHELL IS READY. Whether it takes over NOW (the page is loaded again, on the new build) or waits
