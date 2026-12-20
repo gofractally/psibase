@@ -170,6 +170,14 @@ fn out_of_fuel(error: &str) -> String {
     format!("{who} is out of fuel: the network bills every transaction, and nothing is left to pay for this one")
 }
 
+/// NO LIMIT OF THE CALLER'S, for [`Driver::step`] and what steps on it:
+/// the step ends when something came, or at a time somebody set (a
+/// deadline of the broker's, a wake a view or a screen asked for, the
+/// module check), and for nothing else. A loop somebody sits at waits
+/// like this: it has no clock of its own, and does not turn while
+/// nothing happens.
+pub const NO_LIMIT: Duration = Duration::MAX;
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -5278,6 +5286,52 @@ pub(crate) mod tests {
 
     /// The driver of alice's broker process with the plugin of `shop`,
     /// and its views. Nothing here reaches a node or a vault.
+    /// A FUTURE, AND HOW OFTEN IT WAS POLLED. Run as a task of its own
+    /// (`spawn_local`), it is polled when something wakes it and at no
+    /// other time: a loop that waits for what can come is not polled
+    /// while nothing happens, and one that wakes on a clock is.
+    pub(crate) struct Polled<F> {
+        inner: std::pin::Pin<Box<F>>,
+        polls: std::rc::Rc<std::cell::Cell<u64>>,
+    }
+
+    impl<F: std::future::Future> Polled<F> {
+        pub(crate) fn of(inner: F) -> (Self, std::rc::Rc<std::cell::Cell<u64>>) {
+            let polls = std::rc::Rc::new(std::cell::Cell::new(0));
+            let polled = Polled {
+                inner: Box::pin(inner),
+                polls: polls.clone(),
+            };
+            (polled, polls)
+        }
+    }
+
+    impl<F: std::future::Future> std::future::Future for Polled<F> {
+        type Output = F::Output;
+        fn poll(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<F::Output> {
+            self.polls.set(self.polls.get() + 1);
+            self.inner.as_mut().poll(cx)
+        }
+    }
+
+    /// Whether the task `polls` counts for CAME TO REST: for a second and
+    /// a half nothing woke it. (Time has to pass to see that nothing
+    /// happens in it. Looked for up to four times: what the task's start
+    /// left behind may wake it once more.)
+    pub(crate) async fn at_rest(polls: &std::rc::Rc<std::cell::Cell<u64>>) -> bool {
+        for _ in 0..4 {
+            let before = polls.get();
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            if polls.get() == before {
+                return true;
+            }
+        }
+        false
+    }
+
     pub(crate) fn a_driver(name: &str, outside: bool) -> (Driver, Fake, OwnHome) {
         a_driver_of(name, outside, "alice", "shop")
     }

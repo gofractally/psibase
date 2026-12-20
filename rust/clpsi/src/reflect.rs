@@ -367,6 +367,20 @@ pub async fn session(driver: &mut Driver, plugin: &Plugin) -> Result<()> {
             }
         }
     });
+    session_on(driver, plugin, &mut rx).await
+}
+
+/// THE LOOP OF `clpsi session`, on the lines it is given, until there are
+/// no more. Between two lines the driver goes on (what the node sends,
+/// what a module asked to be woken for). The loop WAITS FOR WHAT CAN
+/// COME: a line, or the end of the driver's step, which ends when
+/// something came or at a time somebody set. It has NO CLOCK OF ITS OWN:
+/// while nothing happens it does not turn.
+async fn session_on(
+    driver: &mut Driver,
+    plugin: &Plugin,
+    lines: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+) -> Result<()> {
     let mut events = VecDeque::new();
     let error = |e: anyhow::Error| {
         format!(
@@ -376,8 +390,8 @@ pub async fn session(driver: &mut Driver, plugin: &Plugin) -> Result<()> {
     };
     loop {
         let line = tokio::select! {
-            line = rx.recv() => match line { Some(line) => line, None => return Ok(()) },
-            _ = driver.step(Duration::from_millis(200)) => continue,
+            line = lines.recv() => match line { Some(line) => line, None => return Ok(()) },
+            _ = driver.step(crate::driver::NO_LIMIT) => continue,
         };
         let line = line.trim();
         let (command, rest) = line.split_once(' ').unwrap_or((line, ""));
@@ -460,6 +474,36 @@ mod tests {
         std::fs::write(dir.join("--odd"), b"o").unwrap();
         std::env::set_current_dir(&dir).unwrap();
         std::env::current_dir().unwrap()
+    }
+
+    /// WITH NOTHING HAPPENING, THE LOOP OF `clpsi session` DOES NOT TURN.
+    /// It waits for a line and for the driver's step, and has no clock of
+    /// its own. Seen as the loop's task: nothing wakes it while no line
+    /// comes; a line does (it is answered on standard output), and with
+    /// no more lines the loop ends.
+    ///
+    /// FAULT CAUGHT: a limit of the loop's own on the driver's step (as
+    /// it was: 200 ms).
+    #[tokio::test]
+    async fn the_loop_of_a_session_does_not_turn_while_nothing_happens() {
+        use crate::driver::tests::{a_driver, at_rest, Polled};
+        let (mut driver, _shop, _home) = a_driver("session-loop-rest", false);
+        let plugin = plugin();
+        let (lines, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let (looped, polls) =
+            Polled::of(async move { session_on(&mut driver, &plugin, &mut rx).await });
+        let outside = async {
+            let looped = tokio::task::spawn_local(looped);
+            assert!(at_rest(&polls).await, "the loop turns with nothing to do");
+            lines.send("events".to_string()).unwrap();
+            drop(lines);
+            let ended = tokio::time::timeout(Duration::from_secs(10), looped).await;
+            assert!(
+                matches!(ended, Ok(Ok(Ok(())))),
+                "the session's loop did not end with its lines"
+            );
+        };
+        tokio::task::LocalSet::new().run_until(outside).await;
     }
 
     #[test]

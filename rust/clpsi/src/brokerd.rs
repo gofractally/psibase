@@ -665,7 +665,6 @@ async fn serve_on(
     // read at the next turn with a terminal attached ([`session_said`]):
     // with none, nobody is to be told what it says.
     let mut session_written = false;
-    let tick = Duration::from_millis(250);
 
     enum Event {
         Tick,
@@ -673,14 +672,19 @@ async fn serve_on(
         From(u64, In),
     }
     'serve: loop {
+        // HOW LONG THE DRIVER'S STEP MAY LAST when nothing comes. With a
+        // terminal attached: as long as nothing comes (the step ends by
+        // itself at the times somebody set). With none: until the grace
+        // is over, which ends this process. The loop has NO CLOCK OF ITS
+        // OWN: while nothing happens it does not turn.
         let limit = match seats.is_empty() {
-            false => tick,
+            false => crate::driver::NO_LIMIT,
             true => {
                 let left = grace.saturating_sub(alone_since.elapsed());
                 if left.is_zero() || session_over {
                     break 'serve;
                 }
-                tick.min(left)
+                left
             }
         };
         // The driver is stepped ONCE, whoever is attached; then each
@@ -2109,13 +2113,44 @@ mod tests {
         crate::driver::tests::OwnHome,
         PathBuf,
     ) {
-        use crate::driver::tests::{a_driver_at, another_process_writes_the_session};
         // (A short name: a socket's path has a small bound.)
         let dir = std::env::temp_dir().join(format!(
             "c{tag}{}h{}",
             std::process::id(),
             crate::driver::now_ms() % 100_000
         ));
+        let socket = dir.join("broker").join("t.sock");
+        a_process_of_alice_on(dir, socket)
+    }
+
+    /// The same, on the socket a terminal of alice's looks for
+    /// ([`socket_path`] of her directory in the home). With them: the
+    /// home, and that directory of hers.
+    fn a_process_of_alice_where_her_terminals_look(
+        tag: &str,
+    ) -> (
+        Driver,
+        tokio::net::UnixListener,
+        crate::driver::tests::OwnHome,
+        PathBuf,
+    ) {
+        // (A shorter name still: that socket's own name is longer.)
+        let dir = std::env::temp_dir().join(format!("c{tag}{}", std::process::id()));
+        let hers = dir.join("c0ffee").join("alice");
+        let (driver, listener, home, _socket) = a_process_of_alice_on(dir, socket_path(&hers));
+        (driver, listener, home, hers)
+    }
+
+    fn a_process_of_alice_on(
+        dir: PathBuf,
+        socket: PathBuf,
+    ) -> (
+        Driver,
+        tokio::net::UnixListener,
+        crate::driver::tests::OwnHome,
+        PathBuf,
+    ) {
+        use crate::driver::tests::{a_driver_at, another_process_writes_the_session};
         let (mut driver, _plugin, home) = a_driver_at(dir.clone(), true, "alice", "shop");
         // (Nobody listens yet: the writer tells nobody, and is not held.)
         another_process_writes_the_session(&home, Some("alice"));
@@ -2123,7 +2158,6 @@ mod tests {
         let sockets = dir.join("broker");
         std::fs::create_dir_all(&sockets).unwrap();
         assert!(!tell_session_written(&sockets.join("nobody.sock")));
-        let socket = sockets.join("t.sock");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
         (driver, listener, home, socket)
     }
@@ -2155,6 +2189,106 @@ mod tests {
             ..Key::default()
         };
         write.write_all(&packed(kind::KEY, &key)).await.unwrap();
+    }
+
+    /// WITH NOTHING HAPPENING, THE LOOP OF A BROKER PROCESS DOES NOT TURN.
+    /// With a terminal attached it waits for its socket, its terminals'
+    /// records and the driver's step (which ends when something came, or
+    /// at a time somebody set). With none it waits for the end of its
+    /// grace as well, which ends it. It has no clock of its own. Seen as
+    /// the loop's task: nothing wakes it while its terminal's person does
+    /// nothing; and from its last terminal's leaving to its own end,
+    /// three seconds later, it is woken a few times, not four times a
+    /// second.
+    ///
+    /// FAULTS CAUGHT: a limit of the loop's own on the driver's step (as
+    /// it was: 250 ms), with a terminal attached, and with none.
+    #[tokio::test]
+    async fn the_loop_of_a_broker_process_does_not_turn_while_nothing_happens() {
+        use crate::driver::tests::{at_rest, Polled};
+        let (driver, listener, _home, socket) = a_process_of_alice("lr");
+        let (process, polls) = Polled::of(serve_on(
+            driver,
+            listener,
+            Vec::new(),
+            "psibase.test".to_string(),
+            Duration::from_secs(3),
+        ));
+        let outside = async {
+            let process = tokio::task::spawn_local(process);
+            let (read, mut write) = a_terminal_attaches(&socket).await;
+            // ITS TERMINAL'S PERSON DOES NOTHING: the loop comes to rest, and nothing wakes it.
+            assert!(at_rest(&polls).await, "the loop turns with nothing to do");
+            // THE TERMINAL LEAVES, the last one. The process waits for the end of its grace and for
+            // nothing else: it is woken for the leaving and for that end, and ends.
+            let before = polls.get();
+            write.write_all(&bare(kind::BYE)).await.unwrap();
+            let ended = tokio::time::timeout(Duration::from_secs(20), process).await;
+            assert!(ended.is_ok(), "the process did not end after its grace");
+            let turns = polls.get() - before;
+            assert!(
+                turns <= 5,
+                "from its last terminal's leaving to its end the loop turned {turns} times"
+            );
+            drop((read, write));
+        };
+        tokio::task::LocalSet::new().run_until(outside).await;
+    }
+
+    /// WITH NOTHING HAPPENING, THE LOOP OF A TERMINAL ON A BROKER PROCESS
+    /// DOES NOT TURN EITHER: what most terminals are (`tui::attended` on
+    /// a seat of the process, attached as a clpsi attaches). It waits for
+    /// its terminal's events and for the process's records, with no
+    /// limit of its own. Seen as the loop's task: nothing wakes it while
+    /// nobody does anything, and the key that leaves ends it.
+    ///
+    /// FAULT CAUGHT: a limit of the terminal loop's own on its step (as
+    /// it was: 250 ms).
+    #[tokio::test]
+    async fn the_loop_of_a_terminal_on_a_broker_process_does_not_turn_while_nothing_happens() {
+        use crate::driver::tests::{at_rest, Polled};
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+        let (driver, listener, _home, hers) = a_process_of_alice_where_her_terminals_look("tr");
+        let process = serve_on(
+            driver,
+            listener,
+            Vec::new(),
+            "psibase.test".to_string(),
+            Duration::from_secs(60),
+        );
+        let outside = async {
+            let _process = tokio::task::spawn_local(process);
+            let hello = Hello {
+                version: VERSION,
+                cols: 100,
+                rows: 30,
+                ..Hello::default()
+            };
+            let start = || -> Result<std::process::Child> { bail!("a test starts no process") };
+            let Ok(Attach::Attached(remote)) = attach(&hers, hello, &start).await else {
+                panic!("the terminal was not attached")
+            };
+            let mut seat = crate::tui::Seat::Remote(remote);
+            let (terminal, mut events) = mpsc::unbounded_channel();
+            let (looped, polls) = Polled::of(async move {
+                let mut out = Vec::new();
+                let outcome = crate::tui::attended(&mut seat, &mut events, &mut out).await;
+                outcome.map(|_| out)
+            });
+            let looped = tokio::task::spawn_local(looped);
+            // NOBODY DOES ANYTHING: the terminal's loop comes to rest, and nothing wakes it.
+            assert!(at_rest(&polls).await, "the loop turns with nothing to do");
+            // The key that leaves (Ctrl-Q) wakes it and ends it; what it painted was the screen.
+            let leave = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL);
+            terminal.send(Event::Key(leave)).unwrap();
+            let painted = tokio::time::timeout(Duration::from_secs(10), looped)
+                .await
+                .expect("the loop did not end at the key that leaves")
+                .unwrap()
+                .unwrap();
+            assert!(!painted.is_empty(), "nothing was painted");
+        };
+        tokio::task::LocalSet::new().run_until(outside).await;
     }
 
     /// A SIGN-OUT WRITTEN BY ANOTHER PROCESS REACHES EVERY TERMINAL OF THE

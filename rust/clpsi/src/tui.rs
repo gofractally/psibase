@@ -1586,6 +1586,21 @@ pub async fn interactive(mut app: Seat) -> Result<Outcome> {
         .lock()
         .await;
 
+    attended(&mut app, &mut rx, &mut out).await
+}
+
+/// THE LOOP OF AN ATTENDED TERMINAL. The screen is painted where it
+/// changed, and then the loop WAITS FOR WHAT CAN COME: an event of the
+/// terminal (`events`), or the end of the session's step, which ends when
+/// the network, the socket or the broker process brought something, or
+/// at a time somebody set (a deadline, a wake a view or a screen asked
+/// for). It has NO CLOCK OF ITS OWN: while nothing happens it does not
+/// turn.
+pub(crate) async fn attended(
+    app: &mut Seat,
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<ct::Event>,
+    out: &mut impl Write,
+) -> Result<Outcome> {
     let mut shown: Option<Grid> = None;
     loop {
         if let Some(outcome) = app.over() {
@@ -1593,19 +1608,19 @@ pub async fn interactive(mut app: Seat) -> Result<Outcome> {
         }
         let grid = app.grid();
         if shown.as_ref() != Some(&grid) {
-            paint(&mut out, &grid, shown.as_ref())?;
+            paint(&mut *out, &grid, shown.as_ref())?;
             shown = Some(grid);
         }
         // Whichever comes first: the terminal, or the network and the socket.
         tokio::select! {
-            _ = app.step(Duration::from_millis(250)) => {}
-            event = rx.recv() => {
+            _ = app.step(crate::driver::NO_LIMIT) => {}
+            event = events.recv() => {
                 let Some(event) = event else { return Ok(app.leave()) };
-                if terminal_event(&mut app, event) {
+                if terminal_event(app, event) {
                     return Ok(app.leave());
                 }
-                while let Ok(event) = rx.try_recv() {
-                    if terminal_event(&mut app, event) {
+                while let Ok(event) = events.try_recv() {
+                    if terminal_event(app, event) {
                         return Ok(app.leave());
                     }
                 }
@@ -2057,6 +2072,46 @@ mod tests {
         app.signin = None;
         app.after(&mut driver).await;
         assert_eq!(pending(&driver), None);
+    }
+
+    /// WITH NOTHING HAPPENING, THE LOOP OF AN ATTENDED TERMINAL DOES NOT
+    /// TURN. It waits for the terminal's events and for its session's
+    /// step, which ends when something came or at a time somebody set;
+    /// it has no clock of its own. Seen as the loop's task: nothing wakes
+    /// it while nobody touches the terminal, and the key that leaves ends
+    /// it. (A terminal whose session runs in its own process, on its
+    /// home screen; its screen goes to a buffer.)
+    ///
+    /// FAULTS CAUGHT: a limit of the loop's own on its step (as it was:
+    /// 250 ms); the step's limit cut to a second.
+    #[tokio::test]
+    async fn the_loop_of_an_attended_terminal_does_not_turn_while_nothing_happens() {
+        use crate::driver::tests::{another_process_writes_the_session, at_rest, Polled};
+        let (mut driver, _plugin, home) = a_driver("tui-loop-rest", false);
+        another_process_writes_the_session(&home, Some("alice"));
+        driver.attend();
+        let mut seat = Seat::local(driver, None, Vec::new(), "psibase.test", (100, 30)).unwrap();
+        let (terminal, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let (looped, polls) = Polled::of(async move {
+            let mut out = Vec::new();
+            let outcome = attended(&mut seat, &mut events, &mut out).await;
+            outcome.map(|_| out)
+        });
+        let outside = async {
+            let looped = tokio::task::spawn_local(looped);
+            // NOBODY TOUCHES THE TERMINAL: its loop comes to rest, and nothing wakes it.
+            assert!(at_rest(&polls).await, "the loop turns with nothing to do");
+            // The key that leaves (Ctrl-Q) wakes it and ends it; what it painted was the screen.
+            let leave = ct::KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL);
+            terminal.send(ct::Event::Key(leave)).unwrap();
+            let painted = tokio::time::timeout(Duration::from_secs(10), looped)
+                .await
+                .expect("the loop did not end at the key that leaves")
+                .unwrap()
+                .unwrap();
+            assert!(!painted.is_empty(), "nothing was painted");
+        };
+        tokio::task::LocalSet::new().run_until(outside).await;
     }
 
     /// A TERMINAL'S STEP WITH NOTHING TO DO LASTS AS LONG AS ITS CALLER
