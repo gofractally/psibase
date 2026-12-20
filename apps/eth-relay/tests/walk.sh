@@ -145,3 +145,37 @@ replayed() {
         python3 -c 'import json,sys; a=json.load(open(sys.argv[1])); b=json.load(open(sys.argv[2])); sys.exit(0 if (a["finalized_slot"], a["finalized_root"], a["paused"]) == (b["finalized_slot"], b["finalized_root"], False) else 1)' "$W/state-2.json" "$W/state-3.json"
 }
 step "the same proof sent again changes nothing: finality is where it was and the relay is not paused" replayed
+
+# WHAT A CLIENT READS OF IT: the deployed query service (ethrelay+1), asked
+# at the relay's own host what the relay's client plugin asks, in the
+# plugin's own words (client-plugin/src/queries.rs). It answers the
+# finality getState says and the two headers the relay took, the newest
+# taken first. The node answers only someone it knows, so relayer1 signs in
+# first. (That the relay SAYS each change as it happens is held by the
+# tests on a simulated chain; nothing here listens.)
+QUERY=$(sed -n 's/^pub const RELAY_QUERY: &str = "\(.*\)";$/\1/p' "$APP_DIR/client-plugin/src/queries.rs")
+sign_in() {
+    P login relayer1 -s "$W/relayer1.key" > "$W/login.out" || return 1
+    local token
+    token=$(sed -n 's/^[Bb]earer  *//p' "$W/login.out" | head -n 1)
+    [ -n "$token" ] && (umask 077 && printf 'Authorization: Bearer %s\n' "$token" > "$W/auth")
+}
+step "relayer1 signs in (psibase login): the node answers a query only to someone it knows" sign_in
+read_relay() {
+    [ -n "$QUERY" ] &&
+        curl -sS --max-time 30 --unix-socket "$CHAIN/socket" -H @"$W/auth" -H 'Content-Type: application/graphql' \
+            --data-binary "$QUERY" "http://ethrelay.$PSIBASE_HOST/graphql" > "$W/read.json" &&
+        python3 - "$W/read.json" "$W/state-3.json" "$W/bootstrap.json" "$W/update.json" <<'PY'
+import json, sys
+read, state, bootstrap, update = (json.load(open(p)) for p in sys.argv[1:5])
+print(json.dumps(read))
+assert not read.get("errors"), read
+relay, headers = read["data"]["relay"], read["data"]["headers"]
+block = lambda proof: proof["fact"]["fact"]["execution"]
+assert (int(relay["slot"]), relay["root"], relay["paused"], relay["reason"]) == (int(state["finalized_slot"]), state["finalized_root"], False, ""), relay
+assert (int(relay["period"]), relay["kept"], relay["capacity"]) == (int(state["period"]), 2, 32), relay
+assert int(relay["time"]) + 12 * 257 == int(relay["staleAt"]) < int(relay["expiresAt"]), relay
+assert [(int(h["number"]), h["hash"]) for h in headers] == [(block(p)["block_number"], block(p)["block_hash"]) for p in (update, bootstrap)], headers
+PY
+}
+step "the relay's query service (ethrelay+1) answers what its client plugin asks: the finality getState says, and the two headers taken, the newest first" read_relay
