@@ -68,12 +68,18 @@ pub fn letter(from: &str, to: &str, id: Vec<u8>, time_ms: u64, subject: &str) ->
     }
 }
 
-/// The path, in a sender's files, of the letters for `to` (named from the account's number).
+/// The path, in a sender's files, of the FIRST PART of the letters for `to` (the folder is named from the
+/// account's number).
 pub fn file_for(to: &str) -> String {
-    mail_client_plugin::api::outbox_path(to).unwrap()
+    mail_client_plugin::api::part_path(to, 0).unwrap()
 }
 
-/// `from`'s file for `to` holds exactly these letters, sealed as Mail seals
+/// The path of part `n` of them.
+pub fn part_for(to: &str, n: u32) -> String {
+    mail_client_plugin::api::part_path(to, n).unwrap()
+}
+
+/// `from`'s folder for `to` holds exactly these letters in ONE part (part 0), sealed as Mail seals
 /// them, and the chain has the pair's notice.
 pub fn put(world: &mut World, from: &str, to: &str, letters_: &[Letter]) {
     let (writer, reader) = (Person::new(from), Person::new(to));
@@ -99,8 +105,51 @@ pub fn put(world: &mut World, from: &str, to: &str, letters_: &[Letter]) {
     world.notices.insert((to.to_string(), from.to_string()));
 }
 
+/// `from`'s PART `n` for `to` holds exactly these letters, sealed as Mail seals them, and the chain has
+/// the pair's notice. `salt` (1 to 200) makes the boxes' one-time keys this sender's own; a letter at the
+/// same place of the same part is sealed to the same bytes each time.
+pub fn put_part(world: &mut World, from: &str, to: &str, n: u32, letters_: &[Letter], salt: u8) {
+    let (writer, reader) = (Person::new(from), Person::new(to));
+    let mut outbox = Outbox::default();
+    for (at, letter) in letters_.iter().enumerate() {
+        let seed = |kind: u8| {
+            let mut seed = [salt; 32];
+            seed[1] = n as u8;
+            seed[2] = at as u8;
+            seed[3] = kind;
+            seed
+        };
+        outbox.letters.push(
+            letters::seal(
+                letter,
+                &CHAIN,
+                APP,
+                &reader.receiver_key(),
+                &writer.own_key(OWN_KEY),
+                &seed(1),
+                &seed(2),
+            )
+            .unwrap(),
+        );
+    }
+    world
+        .files
+        .insert((from.to_string(), part_for(to, n)), psio::to_pssz(&outbox));
+    world.notices.insert((to.to_string(), from.to_string()));
+}
+
 pub fn hex(id: &[u8]) -> String {
     id.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// How often `user`'s vault was asked about BOXES (`app_decap`): what a letter that is new costs.
+pub fn box_asks(world: &World, user: &str) -> usize {
+    world.count(&format!("vault {user} ")) - store_asks(world, user)
+}
+
+/// How often `user`'s vault sealed or opened the DEVICE'S STORE: once for a start of the plugin.
+pub fn store_asks(world: &World, user: &str) -> usize {
+    world.count(&format!("vault {user} seal")) + world.count(&format!("vault {user} open"))
 }
 
 /// How often the service was asked who left a notice: once for a read of the inbox.

@@ -5,7 +5,7 @@ mod common;
 
 use common::{number, Person, APP, CHAIN};
 use mail_client_plugin::api::{
-    Letter, Outbox, Sealed, ID_LEN, LETTER, MAX_BODY, MAX_OUTBOX, MAX_SUBJECT, OWN_COPY, OWN_KEY,
+    Letter, Outbox, Sealed, ID_LEN, LETTER, MAX_BODY, MAX_SUBJECT, OWN_COPY, OWN_KEY,
 };
 use mail_client_plugin::letters;
 use psibase_client_plugin::host::{AppKey, DecapItem};
@@ -109,7 +109,9 @@ fn a_letter_is_sealed_to_the_receiver_and_to_the_sender_and_to_nobody_else() {
     );
 
     // WHAT IS STORED is not readable text: nothing the person typed, and no name, is in the bytes.
-    let stored = letters::added(None, both).unwrap();
+    let stored = psio::to_pssz(&Outbox {
+        letters: vec![both],
+    });
     for text in ["Lunch", "Friday", "noon", "map", "alice", "bob"] {
         assert!(
             !stored
@@ -209,50 +211,6 @@ fn only_where_a_letter_was_stored_says_who_wrote_it() {
         "alice",
         "bob"
     ));
-}
-
-#[test]
-fn the_outbox_file_grows_by_one_letter_and_is_never_written_over_blind() {
-    let (alice, bob) = (Person::new("alice"), Person::new("bob"));
-    let first = sealed(&letter("alice", "bob", "one", "1"), &alice, &bob);
-    let second = sealed(&letter("alice", "bob", "two", "2"), &alice, &bob);
-    let file = letters::added(None, first.clone()).unwrap();
-    assert_eq!(
-        psio::from_pssz::<Outbox>(&file).unwrap().letters,
-        vec![first.clone()]
-    );
-    let file = letters::added(Some(&file), second.clone()).unwrap();
-    assert_eq!(
-        psio::from_pssz::<Outbox>(&file).unwrap().letters,
-        vec![first, second.clone()],
-        "the oldest first, and what was there is kept"
-    );
-    // A file that is not an outbox: nothing is made to write over it.
-    assert!(letters::added(Some(b"not an outbox"), second.clone()).is_err());
-
-    // Past the bound the OLDEST go, and the new letter is always in.
-    let big = |n: u8| Sealed {
-        to_box: vec![n; 300_000],
-        own_box: vec![n; 300_000],
-    };
-    let mut file = letters::added(None, big(1)).unwrap();
-    file = letters::added(Some(&file), big(2)).unwrap();
-    assert!(file.len() <= MAX_OUTBOX);
-    let kept = psio::from_pssz::<Outbox>(&file).unwrap().letters;
-    assert_eq!(kept, vec![big(2)]);
-    let file =
-        letters::added(Some(&letters::added(None, big(1)).unwrap()), second.clone()).unwrap();
-    assert!(file.len() <= MAX_OUTBOX);
-    assert_eq!(
-        psio::from_pssz::<Outbox>(&file).unwrap().letters,
-        vec![big(1), second]
-    );
-    // One letter that does not fit by itself is not stored at all.
-    let huge = Sealed {
-        to_box: vec![1; MAX_OUTBOX],
-        own_box: vec![1; 64],
-    };
-    assert!(letters::added(None, huge).is_err());
 }
 
 #[test]

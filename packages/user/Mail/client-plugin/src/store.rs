@@ -1,6 +1,8 @@
 //! WHAT THE PLUGIN HOLDS, for the account signed in and for no other: the
 //! inbox and the letters sent AS THEY WERE LAST READ, and the letters being
-//! sent. In memory only. Every open live query ([`crate::query::Root`]) and
+//! sent. In memory. (What outlives the plugin is the device's sealed rows,
+//! [`crate::kept`]: a read is answered from them where nothing changed.)
+//! Every open live query ([`crate::query::Root`]) and
 //! the badge ([`crate::badge`]) are answered from here.
 //!
 //! - READ when a query that selects a folder is opened and the folder is
@@ -355,6 +357,7 @@ impl Drop for Pending {
 /// Nobody is told a badge by this: the new account's is said when its
 /// inbox was read.
 pub fn signed_in(user: &str) {
+    crate::kept::signed_in(user);
     let other = HELD.with(|held| {
         let mut held = held.borrow_mut();
         let other = held.as_ref().is_some_and(|held| !same(&held.user, user));
@@ -371,5 +374,6 @@ pub fn signed_in(user: &str) {
 /// Nothing is held: a module as new (the tests' played host starts one).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn forget() {
+    crate::kept::forget();
     HELD.with(|held| *held.borrow_mut() = None);
 }

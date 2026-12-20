@@ -3,10 +3,7 @@
 //! Everything here is plain code over `psibase_app_keys` (the boxes) and
 //! the key directory's types; the plugin (`lib.rs`) only fetches and stores.
 
-use crate::api::{
-    Letter, Message, Outbox, Sealed, Sent, ID_LEN, LETTER, MAX_BODY, MAX_OUTBOX, MAX_SUBJECT,
-    OWN_COPY,
-};
+use crate::api::{Letter, Message, Sealed, Sent, ID_LEN, LETTER, MAX_BODY, MAX_SUBJECT, OWN_COPY};
 use key_roots_client_api::{self as roots, key_kind, key_state, KeyOf};
 use psibase_app_keys as keys;
 use psibase_client_plugin::names::AccountNumber;
@@ -161,30 +158,6 @@ pub fn seal(
     })
 }
 
-/// THE OUTBOX FILE WITH ONE MORE LETTER: `held` is the file as it is (None:
-/// there is none yet). A file that is there and is not an outbox is an
-/// error: nothing is written over what cannot be read. Past [`MAX_OUTBOX`]
-/// bytes the OLDEST letters go.
-pub fn added(held: Option<&[u8]>, sealed: Sealed) -> Result<Vec<u8>, String> {
-    let mut outbox = match held {
-        None => Outbox::default(),
-        Some(bytes) => psio::from_pssz::<Outbox>(bytes).map_err(|_| {
-            "the letters you already sent to this account cannot be read, so nothing was added"
-                .to_string()
-        })?,
-    };
-    outbox.letters.push(sealed);
-    let mut packed = psio::to_pssz(&outbox);
-    while packed.len() > MAX_OUTBOX && outbox.letters.len() > 1 {
-        outbox.letters.remove(0);
-        packed = psio::to_pssz(&outbox);
-    }
-    if packed.len() > MAX_OUTBOX {
-        return Err("the letter is too large to store".into());
-    }
-    Ok(packed)
-}
-
 /// The two parts of a box: its one-time key (what the vault is asked about)
 /// and the rest. None: it is not a box.
 pub fn split(sealed: &[u8]) -> Option<([u8; 33], &[u8])> {
@@ -243,7 +216,7 @@ pub fn message(letter: &Letter, unread: bool) -> Message {
         first_line: first_line(&letter.body),
         body: letter.body.clone(),
         time_ms: letter.time_ms,
-        // (Until the folder's read says when the device first saw it: `seen::order`.)
+        // (Until what the device keeps says when it first saw it: `reading::shown`.)
         order_ms: letter.time_ms,
         in_reply_to: letter.in_reply_to.as_deref().map(hex).unwrap_or_default(),
         unread,

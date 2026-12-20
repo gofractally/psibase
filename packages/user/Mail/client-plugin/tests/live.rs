@@ -79,8 +79,9 @@ fn check(world: &mut World, user: &str) -> Result<Vec<u8>, String> {
     world.again(user, "check", psio::to_pssz(&()))
 }
 
+/// How often `user`'s vault was asked about boxes (not the store's own opening, once a start).
 fn vault_asks(world: &World, user: &str) -> usize {
-    world.count(&format!("vault {user} "))
+    common::pen::box_asks(world, user)
 }
 
 /// How often `user`'s vault was asked to open the account's own copies (its plain key, kind 1): once
@@ -320,6 +321,16 @@ fn a_read_that_fails_leaves_the_inbox_that_was_held() {
         let inbox = Prepared::new(INBOX);
         let open = world.open(c.bob, inbox.request("{}"));
         world.item(c.bob, open);
+        // (A second letter is there, which the device does not know: reading it needs the vault.)
+        put(
+            &mut world,
+            c.alice,
+            c.bob,
+            &[
+                letter(c.alice, c.bob, one(), THEN_MS, "One"),
+                letter(c.alice, c.bob, id([0, 0, 0x20], 2), THEN_MS + 1, "Two"),
+            ],
+        );
         world.vault_locked = true;
         assert!(check(&mut world, c.bob).is_err());
         // What was read before still stands, with the time it was read: nothing is said again.
@@ -371,9 +382,14 @@ fn a_letter_sent_is_among_the_letters_sent_with_no_read() {
         );
         // The letter was not read back: the vault was never asked to open bob's own copy.
         assert_eq!(own_copy_asks(&world, c.bob), 0);
-        // A check reads the folder that is held, and finds the same letter there.
+        // A check reads the folder that is held: the lists of bob's own folders, and NOTHING ELSE. The
+        // letter is on the device since it was stored: no part is fetched for it and the vault is not
+        // asked to open it.
+        let (lists, fetched) = (world.count("files list to"), world.fetched.len());
         check(&mut world, c.bob).unwrap();
-        assert_eq!(own_copy_asks(&world, c.bob), 1);
+        assert_eq!(own_copy_asks(&world, c.bob), 0);
+        assert_eq!(world.fetched.len(), fetched);
+        assert_eq!(world.count("files list to") - lists, 2);
         assert!(world.items(c.bob, open).is_empty());
     }
 }

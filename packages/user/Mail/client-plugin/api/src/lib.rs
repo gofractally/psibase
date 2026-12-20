@@ -5,13 +5,20 @@
 //! - [`Letter`]: what is written. Never stored as it is: only sealed.
 //! - [`Sealed`]: one letter as two boxes, one only the receiver's vault
 //!   opens and one only the sender's own.
-//! - [`Outbox`]: ONE FILE in the sender's own files for each receiver
-//!   (`apps/mail/to/<receiver>`, written through Files' client plugin): the
-//!   letters the sender wrote to that account, the oldest first. The
-//!   file's name is made from the receiver's NUMBER ([`outbox_name`]).
+//! - [`Outbox`]: ONE PART of the letters the sender wrote to one account,
+//!   the oldest first. The letters for a receiver are a FOLDER of the
+//!   sender's own files (`apps/mail/to/<receiver>/`, written through
+//!   Files' client plugin) holding parts `0`, `1`, `2`… ([`part_path`]):
+//!   a part of [`PART_FULL`] bytes or more is full and is never written
+//!   again, so a send stores one part and a reader fetches only the part
+//!   that changed. The folder's name is made from the receiver's NUMBER
+//!   ([`outbox_name`]). Past [`MAX_KEPT`] bytes for one receiver the
+//!   oldest parts are removed and [`Head`] (`…/head`) says which part is
+//!   the first now.
 //! - On the chain: one notice for the pair (the service `mail`).
-//! - ON THE DEVICE ONLY: which letters were opened ([`ReadState`]), and
-//!   when the device first saw each letter ([`FirstSeen`]).
+//! - ON THE DEVICE ONLY, sealed (the plugin's `kept`): the letters this
+//!   device opened, which of them were read here, when it first saw each,
+//!   and what it read of each folder of parts.
 
 use psibase_client_plugin::interface;
 use psibase_client_plugin::names::AccountNumber;
@@ -33,10 +40,18 @@ pub const MAX_SUBJECT: usize = 200;
 pub const MAX_BODY: usize = 16 * 1024;
 /// A letter's id: 16 random bytes, made by the sender.
 pub const ID_LEN: usize = 16;
-/// The most bytes of one outbox file (Files takes 1,048,576 in an app's folder): past it the oldest letters go.
+/// The most bytes of one part's file (Files takes 1,048,576 in an app's folder). A part holds less: it is full
+/// at [`PART_FULL`] bytes, so the most is that and one letter.
 pub const MAX_OUTBOX: usize = 1_000_000;
-/// The folder of the app's folder that the outbox files are in.
+/// A part of this many bytes or more is full: the next letter starts the part after it.
+pub const PART_FULL: usize = 8 * 1024;
+/// The most bytes kept of the letters for one receiver, all parts together: past it the oldest parts go, with
+/// their letters (the newest part always stays).
+pub const MAX_KEPT: u64 = 1_000_000;
+/// The folder of the app's folder that the receivers' folders are in.
 pub const OUT_FOLDER: &str = "to";
+/// The name, in a receiver's folder, of the file that says which part is the first ([`Head`]).
+pub const HEAD: &str = "head";
 
 /// THE NAME OF AN ACCOUNT'S FILE in [`OUT_FOLDER`]: THE ACCOUNT'S OWN TEXT,
 /// the text of its NUMBER, so one text however the account was written.
@@ -59,10 +74,35 @@ pub fn outbox_account(name: &str) -> Option<String> {
     (outbox_name(name).as_deref() == Some(name)).then(|| name.to_string())
 }
 
-/// The path, inside the app's folder of the sender's files, of the letters
-/// for the account `to` ([`outbox_name`]). None: `to` is no account's text.
+/// The path, inside the app's folder of the sender's files, of the FOLDER
+/// of the letters for the account `to` ([`outbox_name`]). None: `to` is no
+/// account's text.
 pub fn outbox_path(to: &str) -> Option<String> {
     outbox_name(to).map(|name| format!("{OUT_FOLDER}/{name}"))
+}
+
+/// The path of part `n` of the letters for the account `to`.
+pub fn part_path(to: &str, n: u32) -> Option<String> {
+    outbox_path(to).map(|folder| format!("{folder}/{n}"))
+}
+
+/// The path of the file that says which part of the letters for `to` is the first ([`Head`]).
+pub fn head_path(to: &str) -> Option<String> {
+    outbox_path(to).map(|folder| format!("{folder}/{HEAD}"))
+}
+
+/// The part a file of a receiver's folder is, from its name: digits only, with no zero in front.
+pub fn part_number(name: &str) -> Option<u32> {
+    let number: u32 = name.parse().ok()?;
+    (number.to_string() == name).then_some(number)
+}
+
+/// WHICH PART IS THE FIRST of the letters for one receiver, once the oldest
+/// were removed ([`MAX_KEPT`]). There is no such file while nothing was
+/// removed: the first part is then part 0.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Head {
+    pub first: u32,
 }
 
 /// WHAT IS WRITTEN. Sealed whole: nothing of it is outside a box.
@@ -97,57 +137,6 @@ pub struct Outbox {
     pub letters: Vec<Sealed>,
 }
 
-/// ON THE DEVICE ONLY: the letters the account opened here. Nothing of it
-/// is sent anywhere, so opening a letter signs nothing and tells nobody.
-/// The row is the account's BY ITS NUMBER, as [`FirstSeen`]'s is: what was
-/// opened is opened whichever way the host writes the account.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct ReadState {
-    /// The text of the account's number.
-    pub user: String,
-    pub ids: Vec<Vec<u8>>,
-}
-psibase_client_plugin::table!(ReadState as "Read", persistent, String, |row| row.user.clone());
-
-/// A letter and when this device first saw it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Seen {
-    /// The other account of the letter, by its number: who wrote it (the inbox), who it is for (the letters sent).
-    pub who: u64,
-    /// The letter's id.
-    pub id: Vec<u8>,
-    /// The device's clock when the letter was first seen here: milliseconds since 1970.
-    pub ms: u64,
-}
-
-/// ON THE DEVICE ONLY: WHEN THIS DEVICE FIRST SAW EACH LETTER of an
-/// account's folders, by the device's own clock.
-///
-/// A LETTER'S TIME IS ITS WRITER'S WORD, any number at all. Wherever a
-/// letter's time ORDERS letters or makes a notice's id, it counts as the
-/// EARLIER of what the writer said and when this device first saw the
-/// letter ([`Message::order_ms`]): a letter dated in the far future is a
-/// letter first seen now, and is on top only until a newer one comes.
-///
-/// An id is written ONCE and its time never moves; a letter that is gone
-/// from its folder leaves this at the next read of that folder. The row is
-/// the account's BY ITS NUMBER (`user`: the text of the number), whichever
-/// way the host writes the account. Two devices of one account first see a
-/// letter at different moments: for a letter whose own time is not
-/// believed, they may order it differently (as each has its own
-/// [`ReadState`]).
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct FirstSeen {
-    /// The text of the account's number.
-    pub user: String,
-    pub inbox: Vec<Seen>,
-    pub sent: Vec<Seen>,
-}
-psibase_client_plugin::table!(FirstSeen as "FirstSeen", persistent, String, |row| row.user.clone());
-
-/// The most ids a device remembers as read: past it the oldest are forgotten.
-pub const MAX_READ: usize = 4096;
-
 /// A letter as the plugin holds it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Message {
@@ -162,7 +151,12 @@ pub struct Message {
     /// When it was written, BY ITS WRITER'S WORD: what a view shows as the letter's time.
     pub time_ms: u64,
     /// What ORDERS it among letters and makes its notice: the writer's time, or when this device first
-    /// saw the letter where that is earlier ([`FirstSeen`]). Not for showing.
+    /// saw the letter where that is earlier. Not for showing.
+    ///
+    /// A LETTER'S TIME IS ITS WRITER'S WORD, any number at all: a letter dated in the far future is a
+    /// letter first seen now, and is on top only until a newer one comes. When a device first saw a
+    /// letter is written once and never moves; two devices of one account first see a letter at
+    /// different moments, and may order such a letter differently.
     pub order_ms: u64,
     /// The id of the letter it answers; empty: none.
     pub in_reply_to: String,

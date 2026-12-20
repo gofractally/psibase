@@ -18,6 +18,7 @@ pub mod pen;
 
 use key_roots_client_api::{self as roots, key_kind, key_state, KeyOf};
 use mail_client_plugin::__dispatcher as plugin;
+use mail_client_plugin::files_next::{Asked, Entry, Id};
 use psibase_app_keys as keys;
 use psibase_client_plugin::envelope::{Envelope, CANCEL, HOST, NEXT, OK};
 use psibase_client_plugin::host::api::args;
@@ -140,6 +141,12 @@ pub struct World {
     pub fail_write: Option<String>,
     /// The vault answers nothing: it is locked.
     pub vault_locked: bool,
+    /// Each account's key generation in the vault: when it moves, nothing the vault sealed before opens.
+    pub generation: BTreeMap<String, u8>,
+    /// The bytes of the files the plugin fetched (`app_read`, `app_read_of`), in order.
+    pub fetched: Vec<usize>,
+    /// Every path whose content id the plugin asked for (`app_id_of`, `app_ids_of`), in order: "<account> <path>".
+    pub asked_ids: Vec<String>,
     /// Every `badge_changed` the plugin raised to its views, in order: the value.
     pub raised: Vec<psibase_client_plugin::badge::Badge>,
     /// What the plugin asks is not answered until `release`: it is kept in `kept`.
@@ -187,6 +194,81 @@ impl World {
             .find(|name| asked.is_some() && Some(number(name)) == asked)
             .cloned()
             .unwrap_or_else(|| text.to_string())
+    }
+
+    /// A FILE'S CONTENT ID, as the played Files says it: 36 bytes that are another for other bytes. (Not
+    /// a real content id, and nothing here or in the plugin works one out from the bytes.)
+    pub fn file_id(bytes: &[u8]) -> Id {
+        use std::hash::{Hash, Hasher};
+        let mut id = [1u8; 36];
+        for (at, chunk) in id[4..].chunks_mut(8).enumerate() {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            (at as u64, bytes).hash(&mut hasher);
+            chunk.copy_from_slice(&hasher.finish().to_le_bytes());
+        }
+        id
+    }
+
+    /// The files of `account` under the folder `path`: each one's path below it, and its bytes.
+    fn under(&self, account: &str, path: &str) -> Vec<(String, &Vec<u8>)> {
+        let asked = AccountNumber::from_text(account).map(|account| account.value);
+        let inside = format!("{path}/");
+        self.files
+            .iter()
+            .filter(|((owner, at), _)| Some(number(owner)) == asked && at.starts_with(&inside))
+            .map(|((_, at), bytes)| (at[inside.len()..].to_string(), bytes))
+            .collect()
+    }
+
+    /// A FOLDER'S CONTENT ID: of the folder as it is stored, so another when anything under it is another.
+    fn folder_id(&self, account: &str, path: &str) -> Option<Id> {
+        let under = self.under(account, path);
+        if under.is_empty() {
+            return None;
+        }
+        let mut all = vec![2u8];
+        for (below, bytes) in under {
+            all.extend_from_slice(below.as_bytes());
+            all.push(0);
+            all.extend_from_slice(&World::file_id(bytes));
+        }
+        Some(World::file_id(&all))
+    }
+
+    /// The content id of the file or the folder at `path` of `account`'s files; none: nothing is there.
+    pub fn id_of(&self, account: &str, path: &str) -> Option<Id> {
+        let asked = AccountNumber::from_text(account).map(|account| account.value);
+        self.files
+            .iter()
+            .find(|((owner, at), _)| Some(number(owner)) == asked && at == path)
+            .map(|(_, bytes)| World::file_id(bytes))
+            .or_else(|| self.folder_id(account, path))
+    }
+
+    /// The entries of the folder `path` of `user`'s files, each with its content id. None: no such folder.
+    fn list(&self, user: &str, path: &str) -> Option<Vec<Entry>> {
+        let mut entries: Vec<Entry> = Vec::new();
+        for (below, bytes) in self.under(user, path) {
+            match below.split_once('/') {
+                None => entries.push(Entry {
+                    name: below,
+                    kind: "file".into(),
+                    size: bytes.len() as u64,
+                    id: World::file_id(bytes),
+                }),
+                Some((folder, _)) => {
+                    if !entries.iter().any(|entry| entry.name == folder) {
+                        entries.push(Entry {
+                            name: folder.to_string(),
+                            kind: "folder".into(),
+                            size: 0,
+                            id: self.folder_id(user, &format!("{path}/{folder}")).unwrap(),
+                        });
+                    }
+                }
+            }
+        }
+        (!entries.is_empty()).then_some(entries)
     }
 
     fn key_of(&self, account: &str) -> KeyOf {
@@ -361,7 +443,10 @@ impl World {
             }
             ("ipfs", "app_read") => {
                 let (path,): (String,) = psio::from_pssz(&envelope.body).unwrap();
-                psio::to_pssz(&self.files.get(&(user.to_string(), path)).cloned())
+                let found = self.files.get(&(user.to_string(), path.clone())).cloned();
+                self.log.push(format!("files read {path}"));
+                self.fetched.extend(found.as_ref().map(Vec::len));
+                psio::to_pssz(&found)
             }
             ("ipfs", "app_read_of") => {
                 let (account, path): (String, String) = psio::from_pssz(&envelope.body).unwrap();
@@ -372,22 +457,45 @@ impl World {
                     .iter()
                     .find(|((owner, at), _)| Some(number(owner)) == asked && *at == path)
                     .map(|(_, bytes)| bytes.clone());
+                self.log.push(format!("files read_of {account} {path}"));
+                self.fetched.extend(found.as_ref().map(Vec::len));
                 psio::to_pssz(&found)
             }
             ("ipfs", "app_list") => {
                 let (path,): (String,) = psio::from_pssz(&envelope.body).unwrap();
-                let inside = format!("{path}/");
-                let entries: Vec<ipfs_client_api::apps::AppEntry> = self
-                    .files
+                self.log.push(format!("files list {path}"));
+                psio::to_pssz(&self.list(user, &path))
+            }
+            ("ipfs", "app_id_of") => {
+                let (account, path): (String, String) = psio::from_pssz(&envelope.body).unwrap();
+                self.log.push(format!("files id_of {account} {path}"));
+                self.asked_ids.push(format!("{account} {path}"));
+                psio::to_pssz(&self.id_of(&account, &path))
+            }
+            ("ipfs", "app_ids_of") => {
+                let (asked,): (Vec<Asked>,) = psio::from_pssz(&envelope.body).unwrap();
+                assert!(asked.len() <= 256, "more paths than one ask takes");
+                self.log.push(format!("files ids_of {}", asked.len()));
+                self.asked_ids.extend(
+                    asked
+                        .iter()
+                        .map(|asked| format!("{} {}", asked.account, asked.path)),
+                );
+                // (In the order asked, one answer for each path asked, a miss as none at its place.)
+                let ids: Vec<Option<Id>> = asked
                     .iter()
-                    .filter(|((account, at), _)| account == user && at.starts_with(&inside))
-                    .map(|((_, at), bytes)| ipfs_client_api::apps::AppEntry {
-                        name: at[inside.len()..].to_string(),
-                        kind: "file".into(),
-                        size: bytes.len() as u64,
-                    })
+                    .map(|asked| self.id_of(&asked.account, &asked.path))
                     .collect();
-                psio::to_pssz(&(!entries.is_empty()).then_some(entries))
+                psio::to_pssz(&ids)
+            }
+            ("ipfs", "app_remove") => {
+                let (path,): (String,) = psio::from_pssz(&envelope.body).unwrap();
+                self.log.push(format!("remove {user} {path}"));
+                let inside = format!("{path}/");
+                self.files.retain(|(owner, at), _| {
+                    !(owner == user && (*at == path || at.starts_with(&inside)))
+                });
+                Vec::new()
             }
             ("ipfs", "app_write") => {
                 let (path, bytes): (String, Vec<u8>) = psio::from_pssz(&envelope.body).unwrap();
@@ -457,6 +565,55 @@ impl World {
                 self.log
                     .push(format!("vault {user} {} {}", a.key.kind, a.items.len()));
                 psio::to_pssz(&self.people[user].decap(&a.key, &a.items))
+            }
+            (HOST, method @ ("app_seal" | "app_open")) => {
+                if self.vault_locked {
+                    broker::reply(
+                        plugin,
+                        id,
+                        psibase_client_plugin::envelope::ERROR,
+                        psio::to_pssz(&psibase_client_plugin::failure(
+                            psibase_client_plugin::kind::VAULT_LOCKED,
+                            "the vault is locked",
+                        )),
+                    );
+                    return;
+                }
+                let generation = *self.generation.entry(user.to_string()).or_default();
+                // (What the played vault seals is bound to the account, the name and the key generation.)
+                let head = |name: &str| format!("{user}\n{name}\n{generation}\n").into_bytes();
+                if method == "app_seal" {
+                    let a: args::app_seal = psio::from_pssz(&envelope.body).unwrap();
+                    self.log.push(format!("vault {user} seal"));
+                    let mut sealed = head(&a.name);
+                    sealed.extend(a.data.iter().map(|byte| byte ^ 0x5a));
+                    psio::to_pssz(&sealed)
+                } else {
+                    let a: args::app_open = psio::from_pssz(&envelope.body).unwrap();
+                    self.log.push(format!("vault {user} open"));
+                    match a.sealed.strip_prefix(&head(&a.name)[..]) {
+                        Some(rest) => {
+                            psio::to_pssz(&rest.iter().map(|byte| byte ^ 0x5a).collect::<Vec<u8>>())
+                        }
+                        None => {
+                            broker::reply(
+                                plugin,
+                                id,
+                                psibase_client_plugin::envelope::ERROR,
+                                psio::to_pssz(&psibase_client_plugin::failure(
+                                    psibase_client_plugin::kind::HOST,
+                                    "it was not sealed for this app, this account and this name",
+                                )),
+                            );
+                            return;
+                        }
+                    }
+                }
+            }
+            (HOST, "table_range") => {
+                let a: args::table_range = psio::from_pssz(&envelope.body).unwrap();
+                let store = self.devices.entry(user.to_string()).or_default();
+                psio::to_pssz(&store.range(&a.table, &a.page).unwrap())
             }
             (HOST, "table_get") => {
                 let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();

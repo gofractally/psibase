@@ -7,17 +7,21 @@
 //!   of the account's published first-contact key, so the receiver need
 //!   never have opened Mail), and to the sender's own key in this app (so
 //!   that Sent can be read on any device of the sender's). The two boxes
-//!   are added to ONE FILE of the sender's own files for that receiver
-//!   (`apps/mail/to/<receiver>`, through Files' plugin), and the chain is
-//!   told once for the pair that there is something (`mail.notify`).
-//! - INBOX asks the service who left a notice, reads each of those
-//!   accounts' file for this account from THEIR files, and has the vault
-//!   give the secret of each box (`host::app_decap`: the plugin never has a
-//!   key). A letter counts only if it says it is from the account whose
-//!   files it was in, and to this account: compared as accounts, by number
-//!   ([`letters::is_for`]), since the service says a hashed sender by the
-//!   text of its number and the letter says it by name.
-//! - READ STATE is a table on the device. Opening signs nothing.
+//!   are added to the newest PART of the sender's own folder for that
+//!   receiver (`apps/mail/to/<receiver>/<n>`, through Files' plugin:
+//!   [`reading`]), and the chain is told once for the pair that there is
+//!   something (`mail.notify`).
+//! - INBOX asks the service who left a notice, asks Files which of those
+//!   accounts' folders for this account CHANGED, fetches the parts that
+//!   did, and has the vault give the secret of each box it does not know
+//!   yet (`host::app_decap`: the plugin never has a key). A letter counts
+//!   only if it says it is from the account whose files it was in, and to
+//!   this account: compared as accounts, by number ([`letters::is_for`]),
+//!   since the service says a hashed sender by the text of its number and
+//!   the letter says it by name.
+//! - WHAT THE DEVICE KEEPS ([`kept`]), sealed: the letters it opened,
+//!   which were read here, and what it read of each folder. Opening a
+//!   letter signs nothing and tells nobody.
 //! - WHAT IS HELD ([`store`]): the inbox and the letters sent as they were
 //!   last read, in memory, for the account signed in. A view reads them as
 //!   LIVE QUERIES (`live`, the schema of [`api::live`], answered by
@@ -32,20 +36,21 @@
 pub use mail_client_api as api;
 
 pub mod badge;
+pub mod files_next;
+pub mod kept;
 pub mod letters;
 pub mod query;
-pub mod seen;
+pub mod reading;
 pub mod store;
 
-use api::{
-    ApiHandler, FirstSeen, Inbox, Message, Outbox, ReadState, Sent, MAX_READ, OWN_COPY, OWN_KEY,
-};
+use api::{ApiHandler, Sent, OWN_KEY};
 use ipfs_client_api as files;
 use key_roots_client_api as roots;
 use psibase_client_plugin::badge as pcp_badge;
 use psibase_client_plugin::host::{self, AppKey, DecapItem, MAX_APP_ITEMS};
 use psibase_client_plugin::live::Live;
-use psibase_client_plugin::{envelope, kind, Error, Remote, Result, Table};
+use psibase_client_plugin::{envelope, kind, Error, Remote, Result};
+pub(crate) use reading::{read_inbox, read_sent};
 use serde_json::Value;
 use std::cell::Cell;
 
@@ -98,7 +103,7 @@ fn random() -> Result<[u8; 32]> {
         .map_err(|_| Error::new("the host gave no randomness"))
 }
 
-fn files() -> files::apps::api::Proxy<Remote> {
+pub(crate) fn files() -> files::apps::api::Proxy<Remote> {
     // (Files asks the person, once, whether Mail may keep files for the account: no time of the plugin's.)
     files::apps::api::Proxy(Remote::new(files::SERVICE).timeout(0))
 }
@@ -184,7 +189,7 @@ pub fn read_noticed(answer: &str) -> Result<bool> {
 pub const MAX_PAGES: usize = 10;
 
 /// Everybody with a notice at the signed-in account.
-async fn senders() -> Result<Vec<String>> {
+pub(crate) async fn senders() -> Result<Vec<String>> {
     let mut all = Vec::new();
     let mut after = String::new();
     for _ in 0..MAX_PAGES {
@@ -199,7 +204,11 @@ async fn senders() -> Result<Vec<String>> {
 }
 
 /// The vault's secret for each box's one-time key under `key`, in the boxes' order.
-async fn secrets(key: AppKey, context: &[u8], ephs: &[[u8; 33]]) -> Result<Vec<Vec<u8>>> {
+pub(crate) async fn secrets(
+    key: AppKey,
+    context: &[u8],
+    ephs: &[[u8; 33]],
+) -> Result<Vec<Vec<u8>>> {
     let mut out = Vec::with_capacity(ephs.len());
     for chunk in ephs.chunks(MAX_APP_ITEMS) {
         let items = chunk
@@ -216,116 +225,6 @@ async fn secrets(key: AppKey, context: &[u8], ephs: &[[u8; 33]]) -> Result<Vec<V
         out.extend(answered);
     }
     Ok(out)
-}
-
-async fn read_ids(user: &str) -> Result<Vec<Vec<u8>>> {
-    Ok(Table::<ReadState>::new()
-        .get(&seen::key(user)?)
-        .await?
-        .map(|row| row.ids)
-        .unwrap_or_default())
-}
-
-/// THE INBOX OF `user`, READ: who left a notice, each one's file for this
-/// account from THEIR files, and what the vault opens of them.
-pub(crate) async fn read_inbox(user: &str) -> Result<Inbox> {
-    // WHO LEFT A NOTICE, and each one's file for this account, from THEIR files.
-    let mut boxes: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut unopened = 0u32;
-    // (This account's file in each sender's files: named from its NUMBER, however the host writes it.)
-    let path = api::outbox_path(user).ok_or_else(|| Error::new("not an account"))?;
-    for from in senders().await? {
-        let Some(bytes) = files().app_read_of(from.clone(), path.clone()).await? else {
-            continue;
-        };
-        match psio::from_pssz::<Outbox>(&bytes) {
-            Ok(outbox) => boxes.extend(
-                outbox
-                    .letters
-                    .into_iter()
-                    .map(|sealed| (from.clone(), sealed.to_box)),
-            ),
-            Err(_) => unopened += 1,
-        }
-    }
-    // ONE ASK OF THE VAULT for all of them: the secret of each box under this account's key in this app
-    // that senders seal to (the first-contact child). What is not a box is left out of the ask.
-    let parts: Vec<Option<([u8; 33], &[u8])>> = boxes
-        .iter()
-        .map(|(_, sealed)| letters::split(sealed))
-        .collect();
-    let ephs: Vec<[u8; 33]> = parts.iter().flatten().map(|(eph, _)| *eph).collect();
-    let mut answered = secrets(AppKey::first_contact(), api::LETTER, &ephs)
-        .await?
-        .into_iter();
-    let read = read_ids(user).await?;
-    let mut found = Vec::new();
-    for ((from, _), part) in boxes.iter().zip(&parts) {
-        let opened = part.and_then(|(_, boxed)| {
-            let secret = answered.next()?;
-            letters::open(&secret, api::LETTER, boxed)
-        });
-        match opened.filter(|letter| letters::is_for(letter, from, user)) {
-            Some(letter) => {
-                let unread = !read.contains(&letter.id);
-                found.push(letters::message(&letter, unread));
-            }
-            None => unopened += 1,
-        }
-    }
-    // (What orders them: never later than when this device first saw each.)
-    seen::order(user, seen::Folder::Inbox, &mut found, |letter| &letter.from).await?;
-    Ok(Inbox {
-        letters: letters::newest_first(found),
-        unopened,
-    })
-}
-
-/// THE LETTERS `user` WROTE, READ: its own files, and what the vault opens of them. The newest first.
-pub(crate) async fn read_sent(user: &str) -> Result<Vec<Message>> {
-    let Some(entries) = files().app_list(api::OUT_FOLDER.to_string()).await? else {
-        return Ok(Vec::new());
-    };
-    let mut boxes: Vec<(String, Vec<u8>)> = Vec::new();
-    for entry in entries.into_iter().filter(|entry| entry.kind == "file") {
-        // WHOSE FILE IT IS, from its name; a file no account's letters are in is not read.
-        let Some(to) = api::outbox_account(&entry.name) else {
-            continue;
-        };
-        let path = format!("{}/{}", api::OUT_FOLDER, entry.name);
-        let Some(bytes) = files().app_read(path).await? else {
-            continue;
-        };
-        if let Ok(outbox) = psio::from_pssz::<Outbox>(&bytes) {
-            boxes.extend(
-                outbox
-                    .letters
-                    .into_iter()
-                    .map(|sealed| (to.clone(), sealed.own_box)),
-            );
-        }
-    }
-    let parts: Vec<Option<([u8; 33], &[u8])>> = boxes
-        .iter()
-        .map(|(_, sealed)| letters::split(sealed))
-        .collect();
-    let ephs: Vec<[u8; 33]> = parts.iter().flatten().map(|(eph, _)| *eph).collect();
-    let mut answered = secrets(AppKey::plain(OWN_KEY), OWN_COPY, &ephs)
-        .await?
-        .into_iter();
-    let mut found = Vec::new();
-    for ((to, _), part) in boxes.iter().zip(&parts) {
-        let opened = part.and_then(|(_, boxed)| {
-            let secret = answered.next()?;
-            letters::open(&secret, OWN_COPY, boxed)
-        });
-        if let Some(letter) = opened.filter(|letter| letters::is_for(letter, user, to)) {
-            found.push(letters::message(&letter, false));
-        }
-    }
-    // (What orders them: never later than when this device first saw each.)
-    seen::order(user, seen::Folder::Sent, &mut found, |letter| &letter.to).await?;
-    Ok(letters::newest_first(found))
 }
 
 /// One answer of a live query: the query run over what is held, after the
@@ -470,19 +369,14 @@ impl ApiHandler for Mail {
                 transaction.add("notify", notify_action(&to)?);
                 transaction.submit().await?;
             }
-            // THE FILE for this receiver, with the letter added: one write.
-            let path = api::outbox_path(&to).ok_or_else(|| Error::new("not an account's name"))?;
-            let held = files().app_read(path.clone()).await?;
-            let file = letters::added(held.as_deref(), sealed).map_err(Error::new)?;
-            files().app_write(path, file).await
+            // THE NEWEST PART of this receiver's folder, with the letter added: one part read, one written.
+            // (What the device keeps of the letters sent has the letter from here on.)
+            reading::store_letter(&user, &to, sealed, &letter).await
         }
         .await;
         // STORED: where the letters sent are held it is one of them now, with no read. REFUSED: it is
         // gone from them, and the view that sent it is told why by this call's failure.
         if stored.is_ok() {
-            // MADE HERE, SEEN NOW. (The letter is stored: a device that cannot write this down has sent it
-            // all the same, and first sees it when the letters sent are next read.)
-            let _ = seen::made(&user, &to, &id, message.time_ms).await;
             store::sent_one(&user, message);
         }
         drop(pending);
@@ -498,21 +392,10 @@ impl ApiHandler for Mail {
         let id = letters::unhex(&id)
             .filter(|id| id.len() == api::ID_LEN)
             .ok_or_else(|| Error::new("not a letter's id"))?;
-        let mut ids = read_ids(&user).await?;
-        if ids.contains(&id) {
-            return Ok(());
-        }
-        ids.push(id.clone());
-        if ids.len() > MAX_READ {
-            let over = ids.len() - MAX_READ;
-            ids.drain(..over);
-        }
-        Table::<ReadState>::new()
-            .put(&ReadState {
-                user: seen::key(&user)?,
-                ids,
-            })
-            .await?;
+        // (Written into the letter's own row on the device, sealed. A letter the device does not know has
+        // no row: there is nothing to write.)
+        kept::ensure(&user).await?;
+        kept::mark_read(&id).await?;
         // (The letter no longer waits: the badge is one less.)
         store::opened(&user, &letters::hex(&id))
     }
@@ -521,7 +404,11 @@ impl ApiHandler for Mail {
 psibase_client_plugin::export! {
     contract: 2,
     interfaces: [api::api::Tag, api::events::api::Tag],
-    tables: [ReadState, FirstSeen],
+    tables: [
+        kept::MailBox,
+        kept::MailFile,
+        device_store::secret::DeviceStoreSecret
+    ],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&Mail, &m.method, &m.body).await
     },
